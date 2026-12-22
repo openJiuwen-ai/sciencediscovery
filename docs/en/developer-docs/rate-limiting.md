@@ -92,7 +92,7 @@ Built-ins retain these explicit manifest choices. Future/custom sources may omit
 
 LLM requests do not pass through the data-source queue described here. Current model transport lives in `packages/model` and uses Node/undici for requests and bounded pre-stream retries.
 
-The native executor uses the product model layer directly. JiuwenSwarm model traffic returns through the adapter per-run LLM proxy into the ScienceDiscovery model gateway, preserving product provider, proxy, retry, and usage semantics.
+JiuwenSwarm model traffic returns through the adapter per-run LLM proxy into the ScienceDiscovery model gateway, preserving product provider, proxy, retry, and usage semantics; Hyperbot uses its model gateway.
 
 `packages/model/src/client.ts` currently supports:
 

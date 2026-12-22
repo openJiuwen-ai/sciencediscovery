@@ -48,7 +48,7 @@ Agent 并不能直接看到全部 MCP 工具。从 connector 定义到进入模�
 | 2. 可用性过滤 | `packages/data-source/src/catalog.ts` | `McpSourceCatalog` 通过进程内 MCP 客户端 `listTools` 拉取真实 server/tool 目录,按 `mcpToolName` 匹配远端工具并用 `inputSchemasCompatible` 做 schema 兼容检查;匹配失败的进 `missingTools`,不会暴露给 Agent |
 | 3. 会话启用过滤与包装 | `packages/artifact-manager/src/mcp-workspace-tools.ts` | `createMcpWorkspaceTools` 只保留会话 `enabledConnectorIds` 中启用且 catalog 判定可用的工具,包装为 `mcp__<sourceId>__<toolId>`;description 拼接工具描述、`promptFragment` 与来源 summary/citationPolicy/caveats;execute 统一走 `McpGovernanceBroker.invoke`(权限门、输入校验、缓存、限流、CAS 审计,见 `packages/data-source/src/broker.ts`) |
 | 4. 标记 deferred | `packages/workspace/src/workspace.ts` | `createWorkspaceTools` 把每个 MCP 工具包成 `AgentTool` 时统一打 `deferred: true` 并携带 `routing`(keywords/mode/priority);内置工作区工具不打此标记 |
-| 5. 绑定给模型 | `packages/tools/src/registry.ts`、`services/api/src/native-agent/index.ts` | `ToolRegistry.visibleSpecs()` 把当前可见工具(name/description/schema)随模型请求下发;工具执行时直接在进程内 `await` 同一个处理器,治理链路不变 |
+| 5. 绑定给模型 | `packages/tools/src/registry.ts` | `ToolRegistry.visibleSpecs()` 把当前可见工具(name/description/schema)随模型请求下发;执行器经工具桥接到同一个处理器,治理链路不变 |
 
 有效来源（包括 Specialist 添加的来源）不可用或降级时，运行会显示状态及被省略的工具，健康工具仍会挂载。Agent 通过 `mcp_readiness` 判断对任务的重要性：不阻塞时记录原因并继续；重要时等待对话中的修复卡片。修复指引包含 MCP 设置和目录重新加载；重新检查不授予权限，也不修改主机。修复后，同一运行可通过 `mcp_recovered_call` 调用原先省略的工具，仍受原始来源选择和 Broker 权限约束。取消或重新检查失败不代表恢复成功。此行为与连接器选择器的状态显示互补，不代表已定位原始 0.2.0 部署故障。
 
@@ -56,9 +56,9 @@ Agent 并不能直接看到全部 MCP 工具。从 connector 定义到进入模�
 
 JiuwenSwarm 在桥接调用时按具体的 `mcp__<source>__<tool>` 资源检查恢复工具的授权。记住一个恢复工具不会授权其他来源或工具，通用恢复入口不会获得长期授权。
 
-### 3.2 模型可见性(Node 原生 loop 侧)
+### 3.2 模型可见性
 
-延迟工具的目录与晋升状态由 `packages/tools/src/deferred-tools.ts` 和 `registry.ts` 实现；下表描述 **native loop** 如何延迟披露，细节见
+延迟工具的目录与晋升状态由 `packages/tools/src/deferred-tools.ts` 和 `registry.ts` 实现；下表描述工具目录如何延迟披露，细节见
 [agent-backend.md](agent-backend.md) §6。
 
 | 机制 | 实现 | 行为 |

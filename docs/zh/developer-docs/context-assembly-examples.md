@@ -1,31 +1,22 @@
 # 上下文组装示例
 
-以下示例只运行 **Node native executor**。JiuwenSwarm 单独组装模型上下文，见 [Agent 后端](../reference/agent-backends.md)。
+以下示例直接运行 `packages/context` 的组装器；曾运行它们的进程内 native executor 已移除。JiuwenSwarm 与 Hyperbot 自行组装模型上下文，见 [Agent 后端](../reference/agent-backends.md)。
 
-这些示例由当前 Agent 系统通过真实的进程内路径生成：
+这些示例经由进程内上下文组装路径生成（现在只有包测试覆盖）：
 
 ```text
-NativeAgent
-  -> ContextAssembler（Default 或 Dynamic）
+ContextAssembler（Default 或 Dynamic）
   -> ProviderModelClient recorder
 ```
 
 只替换外部模型传输。Contributor 收集、Skill 状态、ToolRegistry promotion、预算、渲染、窗口、校验和
 最终 `ModelInput` 交接均为生产代码。
 
-生成完整 JSON 文件：
-
-```bash
-pnpm --filter @sciencediscovery/api build
-SCIENCE_AGENT_CONTEXT_EXAMPLE_DIR=.tmp/context-examples \
-  node --test services/api/dist/native-agent/context-assembly.integration.test.js
-```
-
-每个 JSON 包含：
+生成完整 JSON 文件的生成器（`context-assembly.integration.test.js`）已随 native executor 删除；每个 JSON 包含：
 
 ```json
 {
-  "generatedBy": "NativeAgent -> ContextAssembler -> ProviderModelClient recorder",
+  "generatedBy": "Agent runtime -> ContextAssembler -> ProviderModelClient recorder",
   "mode": "dynamic",
   "scope": "main",
   "structuredInput": {},

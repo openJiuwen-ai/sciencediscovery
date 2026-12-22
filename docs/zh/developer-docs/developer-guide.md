@@ -7,7 +7,7 @@
 第一次进入仓库时，建议按这个顺序：
 
 1. [整体运行时架构](architecture.md)
-   - 先理解 Hyperbot、JiuwenSwarm 与 native 三种 executor、adapter、API、Runner 和 sidecar 的关系。
+   - 先理解 Hyperbot 与 JiuwenSwarm 两个 executor、adapter、API、Runner 和 sidecar 的关系。
 
 2. [仓库布局](repository-layout.md)
    - 再理解 capability package、service composition 和代码入口。
@@ -16,7 +16,7 @@
    - 理解 Project / Session / Run、权限、存储和产品级生命周期。
 
 4. [Agent 后端](agent-backend.md)
-   - 只在需要修改 native executor 或 executor seam 时深入。
+   - 只在需要修改 executor seam 或后端共享 helper 时深入。
 
 5. [组件与插件机制](plugins.md)
    - 新增跨产品能力前先确认 ownership 和扩展入口。
@@ -48,15 +48,14 @@
 
 ### 2.2 Agent executor 可替换
 
-当前有三条 executor：
+当前有两条 executor：
 
 - **Hyperbot**：`services/api/src/agent-run/hyperbot-agent.ts`（本地源码、Docker 与发行包的默认后端）
 - **JiuwenSwarm**：`services/api/src/agent-run/jiuwenswarm-agent.ts` + `services/adapter/`
-- **native**：`services/api/src/native-agent/`
 
 `services/api/src/agent-run/create-agent-run.ts` 是公共 seam。
 
-本地源码（`--mode local`）、Docker 与默认发行包使用 Hyperbot。Docker 和发行包启动内置服务，本地源码连接已配置的服务。启动脚本支持 `--jiuwenswarm`，Docker Compose 可在 `.env` 中设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm`。使用 `--no-jiuwenswarm` 或设置 `SCIENCE_AGENT_EXECUTOR=native` 可切换为原生循环。
+本地源码（`--mode local`）、Docker 与默认发行包使用 Hyperbot。Docker 和发行包启动内置服务，本地源码连接已配置的服务。启动脚本支持 `--jiuwenswarm`，Docker Compose 可在 `.env` 中设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm`。进程内 native executor 已移除：`SCIENCE_AGENT_EXECUTOR=native` 和 `--no-jiuwenswarm` 都会报错，未设置 executor 时在创建 run 处报配置错误。
 
 ### 2.3 Runner 只负责执行
 
@@ -109,7 +108,6 @@
 | HTTP/API 行为 | `services/api/src/http/index.ts` |
 | Run 生命周期 | `services/api/src/agent-run/orchestrators.ts` |
 | executor 选择 | `services/api/src/agent-run/create-agent-run.ts` |
-| native Agent loop | `services/api/src/native-agent/` |
 | JiuwenSwarm 适配 | `services/adapter/` + `jiuwenswarm-agent.ts` |
 | Hyperbot 适配 | `services/api/src/agent-run/hyperbot-agent.ts` + `hyperbot-model-gateway.ts` |
 | Tool 合同 | `packages/tools` |
@@ -163,8 +161,7 @@ Developer Docs 中的优先级：
 - 不要根据目录名猜 ownership。
 - 不要在 `services/api` 复制已经迁到 package 的 capability。
 - 不要把 `services/gateway` 当成当前 Agent HTTP gateway。
-- 不要假设生产环境永远使用 native Agent loop。
-- 不要只修 native executor 而忽略 JiuwenSwarm 或 Hyperbot 的语义。
+- 不要假设生产环境使用某个特定 executor；看 `SCIENCE_AGENT_EXECUTOR`。
 - 不要扩大 executor → runner 的遗留依赖豁免。
 - 不要绕过 `pnpm architecture:check` 引入新的反向依赖。
 

@@ -1,8 +1,8 @@
 # Dynamic context assembly
 
-This page describes the **native Node executor**. The JiuwenSwarm and Hyperbot executors own their model history, compaction and dynamic context; these native assembly modes are not a switch for them. See [Agent backends](../reference/agent-backends.md).
+The in-process **native executor** that drove the dynamic context assembly below has been removed; JiuwenSwarm and Hyperbot own their model history, compaction and dynamic context. The `packages/context` assembly machinery still ships for capability packages and tests, but it is not a switch for the two backends. See [Agent backends](../reference/agent-backends.md).
 
-ScienceDiscovery assembles model context entirely inside the Node process.
+`packages/context` assembles model context inside the Node process.
 `packages/runtime-core` depends only on the stable `ContextAssembler` port;
 prompt policy, dynamic contributors, budgets, history windows, and validation
 remain implementations in `packages/context`.
@@ -125,7 +125,7 @@ invocation-local messages with explicit `source` and `trust` attributes.
 ### Registering a package Contributor
 
 Capability packages expose a `ContextContributorFactory`; they do not import
-or modify `NativeAgent`:
+or modify the agent runtime:
 
 ```ts
 import type { ContextContributorFactory } from "@sciencediscovery/context";
@@ -301,14 +301,9 @@ trace phases, exact inputs received by `ProviderModelClient`, and a history
 over the compaction threshold that retains Plan and Skill references without
 duplicating the Skill body.
 
-Export the three reproducible examples with:
-
-```bash
-SCIENCE_AGENT_CONTEXT_EXAMPLE_DIR=.tmp/context-examples \
-  node --test services/api/dist/native-agent/context-assembly.integration.test.js
-```
-
-See [context assembly examples](context-assembly-examples.md).
+The example generator that lived in the removed native executor
+(`context-assembly.integration.test.js`) no longer exists; the packages' own
+tests are under `packages/context/src`. See [context assembly examples](context-assembly-examples.md).
 
 ## Delivery boundary
 

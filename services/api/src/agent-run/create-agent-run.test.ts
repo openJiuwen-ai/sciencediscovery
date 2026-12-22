@@ -26,7 +26,7 @@ import {
   type AgentHistoryMessage,
 } from "@sciencediscovery/orchestration";
 
-import type { NativeAgentHandle, NativeAgentOptions } from "./agent-runtime.js";
+import type { AgentRuntimeHandle, AgentRuntimeOptions } from "./agent-runtime.js";
 import { createAgentRun, type AgentRunHandle } from "./create-agent-run.js";
 import { runMainRequestExecution, runSubagentTask } from "./orchestrators.js";
 
@@ -45,7 +45,7 @@ test("createAgentRun forwards capability-package context factories through the c
     id: "memory.context",
     create: () => ({ id: "memory.snapshot", scopes: ["main"], async contribute() { return {}; } }),
   };
-  let received: NativeAgentOptions["contextContributorFactories"];
+  let received: AgentRuntimeOptions["contextContributorFactories"];
   const prepareToolResultNotice = () => undefined;
   const takeResearchGuidance = async () => "Check coverage";
   const profile = createMainAgentProfile({
@@ -91,7 +91,7 @@ test("the run handle reports the bound only when the executor can name one", asy
       workspaceRoot: "/workspace",
     }),
     {
-      createAgent: (options): NativeAgentHandle => ({
+      createAgent: (options): AgentRuntimeHandle => ({
         abort() {},
         beginExternalWait: () => () => undefined,
         enforcedMaxModelTurns: options.maxModelTurns ?? 128,
@@ -113,7 +113,7 @@ test("the run handle reports the bound only when the executor can name one", asy
       workspaceRoot: "/workspace",
     }),
     {
-      createAgent: (): NativeAgentHandle => ({
+      createAgent: (): AgentRuntimeHandle => ({
         abort() {},
         beginExternalWait: () => () => undefined,
         async execute() { return { finalMessages: [{ role: "assistant", content: "done" }] }; },
@@ -131,7 +131,7 @@ test("createAgentRun executes once and returns the canonical final history", asy
   const observed: AgentEvent[] = [];
   const histories: AgentHistoryMessage[][] = [];
   const timeoutOptions: Array<{ idle?: number; turn?: number }> = [];
-  const createAgent = (options: NativeAgentOptions): NativeAgentHandle => ({
+  const createAgent = (options: AgentRuntimeOptions): AgentRuntimeHandle => ({
     abort() {},
     beginExternalWait: () => () => undefined,
     async execute() {
@@ -180,7 +180,7 @@ test("createAgentRun executes once and returns the canonical final history", asy
 
 test("createAgentRun forwards long gateway history without Node-side compaction", async () => {
   const histories: AgentHistoryMessage[][] = [];
-  const createAgent = (options: NativeAgentOptions): NativeAgentHandle => ({
+  const createAgent = (options: AgentRuntimeOptions): AgentRuntimeHandle => ({
     abort() {},
     beginExternalWait: () => () => undefined,
     async execute() {
@@ -224,7 +224,7 @@ test("reviewer correction is a second AgentRun with explicit canonical history h
   const receivedHistories: AgentHistoryMessage[][] = [];
   const receivedContracts: Array<string | undefined> = [];
   let runCount = 0;
-  const createAgent = (options: NativeAgentOptions): NativeAgentHandle => ({
+  const createAgent = (options: AgentRuntimeOptions): AgentRuntimeHandle => ({
     abort() {},
     beginExternalWait: () => () => undefined,
     async execute() {
@@ -282,7 +282,7 @@ test("request execution forwards external waits only to its active AgentRun", as
   let finishExecute: (() => void) | undefined;
   let pauseCount = 0;
   let releaseCount = 0;
-  const createAgent = (): NativeAgentHandle => ({
+  const createAgent = (): AgentRuntimeHandle => ({
     abort() {},
     beginExternalWait() {
       pauseCount += 1;
@@ -406,7 +406,7 @@ test("runSubagentTask returns an unstarted handle visible before synchronous max
   let executeCount = 0;
   let abortCount = 0;
   let receivedRunContract: string | undefined;
-  const createAgent = (options: NativeAgentOptions): NativeAgentHandle => ({
+  const createAgent = (options: AgentRuntimeOptions): AgentRuntimeHandle => ({
     abort() {
       abortCount += 1;
     },

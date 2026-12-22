@@ -5,7 +5,7 @@ This guide is for developers and code agents modifying ScienceDiscovery. Its goa
 ## 1. Recommended reading order
 
 1. [Runtime architecture](architecture.md)
-   - Understand the Hyperbot, JiuwenSwarm, and native executors, adapter, API, Runner, and sidecars.
+   - Understand the Hyperbot and JiuwenSwarm executors, adapter, API, Runner, and sidecars.
 
 2. [Repository layout](repository-layout.md)
    - Understand capability ownership, service composition, and code entry points.
@@ -14,7 +14,7 @@ This guide is for developers and code agents modifying ScienceDiscovery. Its goa
    - Understand Project / Session / Run lifecycle, permission, storage, and product orchestration.
 
 4. [Agent backend](agent-backend.md)
-   - Dive deeper only when changing the native executor or executor seam.
+   - Dive deeper only when changing the executor seam or shared backend helpers.
 
 5. [Plugin architecture](plugins.md)
    - Check ownership and extension points before adding cross-product capability.
@@ -50,11 +50,10 @@ Current executors:
 
 - **Hyperbot**: `services/api/src/agent-run/hyperbot-agent.ts` (default for local source, Docker, and release packages)
 - **JiuwenSwarm**: `services/api/src/agent-run/jiuwenswarm-agent.ts` + `services/adapter/`
-- **native**: `services/api/src/native-agent/`
 
 The shared seam is `services/api/src/agent-run/create-agent-run.ts`.
 
-Local source (`--mode local`), Docker, and default release packages use Hyperbot. Docker and the release packages start the bundled runtime. Local source connects to a configured service. Use `--jiuwenswarm` with the stack launcher or set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` in the Compose `.env` to select JiuwenSwarm. `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native` selects the native loop.
+Local source (`--mode local`), Docker, and default release packages use Hyperbot. Docker and the release packages start the bundled runtime. Local source connects to a configured service. Use `--jiuwenswarm` with the stack launcher or set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` in the Compose `.env` to select JiuwenSwarm. The in-process native executor was removed: `SCIENCE_AGENT_EXECUTOR=native` and `--no-jiuwenswarm` are errors, and an unset executor is a configuration error at run creation.
 
 ### 2.3 Runner only owns execution
 
@@ -105,7 +104,6 @@ Reusable/domain behavior belongs in `packages/`. Services own:
 | HTTP/API behavior | `services/api/src/http/index.ts` |
 | Run lifecycle | `services/api/src/agent-run/orchestrators.ts` |
 | executor selection | `services/api/src/agent-run/create-agent-run.ts` |
-| native Agent loop | `services/api/src/native-agent/` |
 | JiuwenSwarm integration | `services/adapter/` + `jiuwenswarm-agent.ts` |
 | Hyperbot integration | `services/api/src/agent-run/hyperbot-agent.ts` + `hyperbot-model-gateway.ts` |
 | Tool contracts | `packages/tools` |
@@ -159,8 +157,7 @@ This cleanup removes explicit MVP/M1/M2 phase-delivery documents so code agents 
 - Do not infer ownership from directory names.
 - Do not recreate capability policy in `services/api` after it moved to a package.
 - Do not treat `services/gateway` as the current Agent HTTP gateway.
-- Do not assume production always uses the native Agent loop.
-- Do not change only the native executor when JiuwenSwarm or Hyperbot semantics also need adaptation.
+- Do not assume production uses a specific executor; check `SCIENCE_AGENT_EXECUTOR`.
 - Do not widen the executor → runner legacy dependency exemption.
 - Do not bypass `pnpm architecture:check` with new reverse dependencies.
 

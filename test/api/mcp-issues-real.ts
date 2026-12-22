@@ -4,8 +4,8 @@
 /**
  * E2E-META
  * Purpose: #1749 real Agent + Inspector record counts, ledger/CAS and model-facing count.
- * Steps: own API/MCP fixtures; Inspector call; real native Agent call; verify durable records and tool result.
- * Environment: fresh .tmp/r data and ephemeral ports, empty bundled MCP configuration, native executor.
+ * Steps: own API/MCP fixtures; Inspector call; real JiuwenSwarm Agent call; verify durable records and tool result.
+ * Environment: fresh .tmp/r data and ephemeral ports, empty bundled MCP configuration, JiuwenSwarm executor (SCIENCE_AGENT_ADAPTER_URL).
  * Type: real
  * LLM: real SCIENCE_AGENT_LLM_* endpoint, no model stub.
  * WebSearch: none. PaperSources: none.
@@ -23,6 +23,8 @@ import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 
 assert.equal(process.env.MCP_ISSUES_REAL, "1", "set MCP_ISSUES_REAL=1 to authorize the live-model journey");
+const adapterUrl = process.env.SCIENCE_AGENT_ADAPTER_URL;
+assert.ok(adapterUrl, "SCIENCE_AGENT_ADAPTER_URL (a running JiuwenSwarm adapter) is required for the real Agent call");
 const model = process.env.SCIENCE_AGENT_LLM_MODEL;
 const baseUrl = process.env.SCIENCE_AGENT_LLM_BASE_URL;
 const apiToken = process.env.SCIENCE_AGENT_LLM_API_TOKEN;
@@ -35,7 +37,7 @@ const localToken = randomUUID(), codes = [randomUUID(), randomUUID()];
 const records = codes.map((code, index) => ({ identifier: `owned-record-${index + 1}`, title: `Owned record ${index + 1}`,
   url: `https://example.org/owned/${index + 1}`, code }));
 Object.assign(process.env, {
-  SCIENCE_AGENT_EXECUTOR: "native", SCIENCE_AGENT_AUTH_TOKEN: localToken,
+  SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: adapterUrl, SCIENCE_AGENT_AUTH_TOKEN: localToken,
   SCIENCE_AGENT_DATA_DIR: dataDir, SCIENCE_DISCOVERY_DATA_DIR: dataDir,
   SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH: extensions, SCIENCE_AGENT_SAMPLE_SESSION: "0",
   SCIENCE_AGENT_MODEL_CATALOG_URL: "", SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: "0",
@@ -72,7 +74,7 @@ function object(value: unknown): Record<string, unknown> {
 function array(value: unknown): unknown[] { assert.ok(Array.isArray(value)); return value; }
 const { createApiServer, closeApiServer, loadServerConfig } = await import("../../services/api/src/http/index.js");
 const report: Record<string, unknown> = { outcome: "FAIL", sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-  executor: "native", model, scientificProvider: "owned synthetic MCP fixture" };
+  executor: "jiuwenswarm", model, scientificProvider: "owned synthetic MCP fixture" };
 try {
   const fixtureUrl = await listen(fixture);
   apiServer = createApiServer(loadServerConfig({ ...process.env, SCIENCE_AGENT_PORT: "0" }));

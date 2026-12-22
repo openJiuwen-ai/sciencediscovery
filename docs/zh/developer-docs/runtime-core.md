@@ -1,6 +1,6 @@
 # Runtime Core 边界
 
-本文描述进程内 **native executor** 的执行内核。JiuwenSwarm 与 Hyperbot 运行自己的 Agent loop；共同的产品控制面见[运行时架构](architecture.md)。
+本文描述 `@sciencediscovery/runtime-core` 的内核合同。曾将该内核接到 API 的进程内 native executor 已移除；JiuwenSwarm 与 Hyperbot 运行各自的 Agent loop。共同的产品控制面见[运行时架构](architecture.md)。
 
 `@sciencediscovery/runtime-core` 是稳定、与领域无关的执行内核。它拥有 Agent Loop 状态机，
 只负责所有 Agent 执行共有的不变量：
@@ -18,9 +18,9 @@
 - `ToolDispatcher` 应用工具策略并返回一条规范历史消息；
 - `RunEventSink` 将中性的生命周期事件投射到日志、SSE 或指标。
 
-`services/api/src/bootstrap/runtime.ts` 是组合根。它的原生 Agent 适配器将端口连接到提示词构建、
-历史压缩、模型传输、工具注册表、权限门禁、溯源钩子和 SSE 事件。这些策略刻意保留在 Runtime
-Core 外。子 Agent 通过既有的 `task` 工具派发，因此内核不定义独立的 Agent 派发路径。
+`services/api/src/bootstrap/runtime.ts` 是组合根；native executor 移除后已没有生产执行器接在它上面。
+Runtime Core 之外的策略（提示词构建、历史压缩、模型传输、工具注册表、权限门禁、溯源钩子和 SSE 事件）
+现在位于两个真实后端中。子 Agent 通过既有的 `task` 工具派发，因此内核不定义独立的 Agent 派发路径。
 
 依赖方向为：
 

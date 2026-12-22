@@ -72,7 +72,7 @@ export interface AgentRunHandle {
   partialHistory(): AgentHistoryMessage[];
   /** Whether the agent this run created will pull pressed messages at a turn
    *  boundary. Absent means the backend does not report it, which is read as
-   *  "no" — see `NativeAgentHandle.deliversPendingUserMessages`. */
+   *  "no" — see `AgentRuntimeHandle.deliversPendingUserMessages`. */
   deliversPendingUserMessages(): boolean;
   /** The turn bound the executor actually enforced, when it can name one. */
   readonly enforcedMaxModelTurns?: number;
@@ -150,7 +150,7 @@ export function configuredAgentExecutor(
     // created, with the configuration error the operator can act on.
     return {
       name: "hyperbot" as const,
-      factory: (): AgentRuntimeHandle => {
+      factory: (_options: AgentRuntimeOptions): AgentRuntimeHandle => {
         throw hyperbotUnconfiguredError(connectionError, hyperbotEnv);
       },
       steerSupported: false,
@@ -175,7 +175,7 @@ export function configuredAgentExecutor(
   // No supported backend configured: do not silently fall back; fail when a run is created.
   return {
     name: "unconfigured" as const,
-    factory: (): AgentRuntimeHandle => {
+    factory: (_options: AgentRuntimeOptions): AgentRuntimeHandle => {
       throw unconfiguredAgentExecutorError();
     },
     steerSupported: false,

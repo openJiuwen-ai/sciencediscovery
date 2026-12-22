@@ -1,13 +1,13 @@
 # Agent 后端
 
-本地源码和新版桌面安装包、Linux 二进制包默认使用 Hyperbot。源码模式连接已配置的 Hyperbot Headless 服务。Docker 镜像默认自动启动内置的 Hyperbot。源码模式如需切到 JiuwenSwarm，先运行一次 `scripts/jiuwenswarm.sh setup`，启动时加 `--jiuwenswarm`。使用 `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native` 可选择 Node 原生循环。绕过启动器直接启动 API 时，未设置 `SCIENCE_AGENT_EXECUTOR` 会选择 native。
+本地源码和新版桌面安装包、Linux 二进制包默认使用 Hyperbot。源码模式连接已配置的 Hyperbot Headless 服务。Docker 镜像默认自动启动内置的 Hyperbot。源码模式如需切到 JiuwenSwarm，先运行一次 `scripts/jiuwenswarm.sh setup`，启动时加 `--jiuwenswarm`。进程内 native executor 已移除：`--no-jiuwenswarm` 和 `SCIENCE_AGENT_EXECUTOR=native` 会被明确拒绝；绕过启动器直接启动 API 且未设置 `SCIENCE_AGENT_EXECUTOR` 时，创建 run 会报错而不是回落到某个后端。受支持的取值为 `jiuwenswarm` 和 `hyperbot`。
 
 | 启动方式 | Agent executor | 对外 `:4310` | API |
 | --- | --- | --- | --- |
 | `./scripts/start-stack.sh --mode local` | Hyperbot | API | `:4310` |
 | `./scripts/start-stack.sh --mode local --jiuwenswarm` | JiuwenSwarm | adapter | `:4410` |
 | `docker compose up` | Hyperbot | API | `:4310` |
-| `./scripts/start-stack.sh --mode local --no-jiuwenswarm` | native | API | `:4310` |
+| `./scripts/start-stack.sh --mode docker --jiuwenswarm` | JiuwenSwarm | adapter | `:4410` |
 
 adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Project、Session、权限、工作区工具、Runner 执行、Artifact、溯源和运行事件仍由 API 管理。JiuwenSwarm 保存自己的模型对话与上下文；在 API 可见历史里编辑或回退消息，不会重写它的对话。模型调用经 adapter 和 API 模型网关转发。JiuwenSwarm 模式下可用带访问令牌的 `GET /agent/info` 检查对外入口。
 
@@ -123,7 +123,7 @@ SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
 
 使用默认 JiuwenSwarm 工具时，模型工具表里保留产品的 `web_search`/`web_fetch`，隐藏 JiuwenSwarm 的 `free_search`、`paid_search` 和 `fetch_webpage`，产品 Web 设置随之生效。设置 `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm` 则改回 JiuwenSwarm 自己的网页工具。没有对应替代的产品工具继续可用。Swarm 原生子代理不具备平台 `task` 的工作区、产品工具、审批、交接、溯源及任务卡片，需要这些能力时应保持默认的 `task`。
 
-部分实现文档**仅适用于 native executor**，包括[原生 Agent 后端](../developer-docs/agent-backend.md)中的上下文压缩、重复工具调用阈值和原生延迟工具可见性；不能直接套用于 JiuwenSwarm。另见[运行时架构](../developer-docs/architecture.md)、[子代理编排](../developer-docs/subagent-orchestration.md)及[历史迁移记录](jiuwenswarm-migration-status.md)。
+另见[运行时架构](../developer-docs/architecture.md)、[子代理编排](../developer-docs/subagent-orchestration.md)及[历史迁移记录](jiuwenswarm-migration-status.md)。实现页[Agent 后端](../developer-docs/agent-backend.md)描述两个后端共用的运行时 helper 与语义。
 
 ## 工具归属与发现决策
 

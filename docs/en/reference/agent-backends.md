@@ -1,13 +1,13 @@
 # Agent backends
 
-Hyperbot is the default Agent backend for local source and new desktop and binary packages. Local source mode connects to a configured Hyperbot Headless deployment. The Docker image starts its bundled Hyperbot runtime by default. For local JiuwenSwarm, run `scripts/jiuwenswarm.sh setup` once and pass `--jiuwenswarm`. Use `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native` to select the Node loop. A direct API process without a launcher still selects native when `SCIENCE_AGENT_EXECUTOR` is unset.
+Hyperbot is the default Agent backend for local source and new desktop and binary packages. Local source mode connects to a configured Hyperbot Headless deployment. The Docker image starts its bundled Hyperbot runtime by default. For local JiuwenSwarm, run `scripts/jiuwenswarm.sh setup` once and pass `--jiuwenswarm`. The in-process native executor was removed: `--no-jiuwenswarm` and `SCIENCE_AGENT_EXECUTOR=native` are rejected with an error, and a direct API process with no `SCIENCE_AGENT_EXECUTOR` fails when a run is created instead of falling back to a backend. The supported values are `jiuwenswarm` and `hyperbot`.
 
 | Startup | Agent executor | Public `:4310` | API |
 | --- | --- | --- | --- |
 | `./scripts/start-stack.sh --mode local` | Hyperbot | API | `:4310` |
 | `./scripts/start-stack.sh --mode local --jiuwenswarm` | JiuwenSwarm | adapter | `:4410` |
 | `docker compose up` | Hyperbot | API | `:4310` |
-| `./scripts/start-stack.sh --mode local --no-jiuwenswarm` | native | API | `:4310` |
+| `./scripts/start-stack.sh --mode docker --jiuwenswarm` | JiuwenSwarm | adapter | `:4410` |
 
 The adapter bridges runs to JiuwenSwarm and proxies remaining HTTP routes to the API. The API still owns Projects, Sessions, permissions, workspace tools, Runner execution, Artifacts, provenance, and run events. JiuwenSwarm holds its own model conversation and context; editing or rolling back the API's visible history does not rewrite that conversation. Model calls pass through the adapter and API model gateway. Check the active public front door with authenticated `GET /agent/info` in JiuwenSwarm mode.
 
@@ -123,7 +123,7 @@ With JiuwenSwarm's default Skill mechanism, its saved global switches are author
 
 With JiuwenSwarm's default tools, the product `web_search`/`web_fetch` stay in the model's tool list and JiuwenSwarm's `free_search`, `paid_search` and `fetch_webpage` are hidden, so the product Web settings take effect under JiuwenSwarm too. `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm` restores JiuwenSwarm's Web tools instead. Product tools without a JiuwenSwarm counterpart remain available. Native Swarm subagents have a different boundary: they do not receive the platform task workspace, product tools, approval flow, handoff, provenance, or task cards. Use `task` for those features.
 
-Some implementation pages describe only the **native executor**, including [Agent backend](../developer-docs/agent-backend.md), its context compaction, repeated-tool-call thresholds, and native deferred-tool visibility. Their statements do not automatically apply to JiuwenSwarm or Hyperbot. See [runtime architecture](../developer-docs/architecture.md), [subagent orchestration](../developer-docs/subagent-orchestration.md), and the [historical migration record](jiuwenswarm-migration-status.md) for more detail.
+See [runtime architecture](../developer-docs/architecture.md), [subagent orchestration](../developer-docs/subagent-orchestration.md), and the [historical migration record](jiuwenswarm-migration-status.md) for more detail. The implementation page [Agent backend](../developer-docs/agent-backend.md) describes the shared runtime helpers and semantics used by both backends.
 
 Skills enabled in user settings are available in ordinary JiuwenSwarm sessions, including SDK-native skills. Desktop has no project/session skill selector; ordinary sessions inherit the globally enabled catalog. Legacy explicit backend selections and specific Specialist restrictions retain their existing semantics; no stored settings are migrated or overridden. Skills are loaded directly through `skill_tool`, with `read_skill` as a fallback. Global SDK browsing tools (`skill_index` and `search_skill`) are hidden to avoid exposing unscoped catalogs. Starting a run does not change global skill switches. Explicit `prepend` retains the SDK prompt and its global catalog for compatibility. On the Hyperbot backend, the **Skills** page in the left rail lists and switches the skills Hyperbot can load — the bundled root and managed packages — through the shared state file, applying without a restart; managed packages are staged by revision, and a package that breaks Hyperbot's catalog rules stays stored but is not loaded.
 
