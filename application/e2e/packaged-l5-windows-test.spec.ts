@@ -22,13 +22,20 @@
  *
  *   1. J5-statistical-analysis-and-report (from test/journey-real-request.spec.ts / J5):
  *      Natural-language statistical analysis -> Python execution -> Markdown deliverable in Workspace panel.
+ *   2. idea-tree-water-treatment-catalyst-research (from test/journey-idea-tree-l5.spec.ts):
+ *      Autonomous Idea Tree research (water-treatment Fe-Mn catalysts) -> Task panel tree & reload persistence.
  */
 import { rmSync } from "node:fs";
 
 import { expect, test, type Page, type Response } from "@playwright/test";
 
-import type { SessionRun } from "../../packages/schema/src/index.ts";
+import type { IdeaResearchSummary, SessionRun } from "../../packages/schema/src/index.ts";
 import { openNewDraftAndSubmit, openWorkspacePanel, prepareElectronRealSession } from "./packaged-windows-real.ts";
+import {
+  ensureFullAccessPermission,
+  ensureModelSelectedInWindow,
+  openNewSessionThroughUi,
+} from "./support.ts";
 
 const L5_WIN_TAGS = [
   "@real",
@@ -124,6 +131,108 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
       await win.reload({ waitUntil: "domcontentloaded" });
       await expect(win.getByRole("button", { name: "设置", exact: true })).toBeVisible({ timeout: 20_000 });
       await win.screenshot({ path: info.outputPath("j5-statistical-analysis-04-reloaded.png") });
+    } finally {
+      await client.close();
+      rmSync(workRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    }
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Adapted from test/journey-idea-tree-l5.spec.ts — launch an autonomous Idea Tree research (water-treatment Fe-Mn catalysts) from the real Windows Electron UI and verify the Idea Tree card and Task panel render and persist across reload.
+   * Steps:
+   *   1. Launch the packaged Windows Electron client and register the live LLM and set thinking mode/effort to enabled/low in Settings UI.
+   *   2. Click 新建会话 in the Electron window and submit the water-treatment catalyst Idea Tree research prompt.
+   *   3. Verify an Idea Tree research is created via the live API and surfaces in the Electron window, then reload and verify persistence.
+   * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot + Evolve stack and live LLM.
+   * Type: real
+   * LLM: Live OpenAI-compatible model configured by E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
+   * WebSearch: none requested
+   * PaperSources: none requested
+   * MCP: Built-in HyperBot Idea Tree tools.
+   * OtherExternal: Configured live LLM endpoint.
+   * Credentials: CI_ALLOW_REAL=1, E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
+   * CostSideEffects: Billable live LLM calls for Idea Tree exploration; temporary dirs removed in finally.
+   */
+  test("idea-tree-water-treatment-catalyst-research", async ({}, info) => {
+    test.setTimeout(900_000);
+    const { client, headers, workRoot, modelProfileId } = await prepareElectronRealSession(info);
+
+    try {
+      const win = client.window;
+      await win.screenshot({ path: info.outputPath("idea-tree-water-treatment-01-loaded.png") });
+
+      const objective = "探索用于近中性水处理的低成本铁锰催化剂（考虑活性、回收与溶出），不要检索文献，区分假设与证据。";
+      await openNewSessionThroughUi(win);
+      await expect(win.getByRole("heading", { name: "ScienceDiscovery" })).toBeVisible({ timeout: 15_000 });
+
+      const composer = win.locator("#composer-textarea");
+      await expect(composer).toBeVisible({ timeout: 20_000 });
+      await expect(composer).toBeEnabled({ timeout: 30_000 });
+      await ensureModelSelectedInWindow(win, modelProfileId);
+      await ensureFullAccessPermission(win);
+
+      // Follow the product /idea-tree command path (mirrors journey-idea-tree-l5.real.spec.ts):
+      // first click seeds the command and opens the parameters dialog; second click submits.
+      const sendBtn = win.getByRole("button", { name: "发送", exact: true });
+      await composer.click();
+      await composer.fill(`/idea-tree ${objective}`);
+      await expect(sendBtn).toBeEnabled({ timeout: 20_000 });
+      await sendBtn.click();
+
+      const parameters = win.getByRole("dialog", { name: /^(Idea Tree parameters|研究思路树参数)$/ });
+      await expect(parameters).toBeVisible({ timeout: 20_000 });
+      await parameters.getByRole("button", { name: /^(Confirm|确定)$/, exact: true }).click();
+      await expect(parameters).toBeHidden({ timeout: 20_000 });
+      await expect(win.locator(".composer-command-text")).toHaveText("/idea-tree", { timeout: 20_000 });
+      await expect(composer).toHaveValue(objective, { timeout: 20_000 });
+
+      const messageResponsePromise = win.waitForResponse(response =>
+        response.request().method() === "POST"
+          && /\/api\/sessions\/[^/]+\/messages$/.test(new URL(response.url()).pathname),
+      { timeout: 60_000 });
+      await sendBtn.click();
+      const messageResponse = await messageResponsePromise;
+      expect(messageResponse.status()).toBe(200);
+
+      const terminal = await waitForSubmittedRunCompleted(win, messageResponse, headers, modelProfileId, 600_000);
+      expect(terminal.status).toBe("completed");
+      await win.screenshot({ path: info.outputPath("idea-tree-water-treatment-02-after-submit.png") });
+
+      // Poll until a real Idea Tree research record exists for this session (HTTP 200 with items: [] must fail).
+      const researchUrl = `${client.apiOrigin}/api/sessions/${terminal.sessionId}/idea-tree/research`;
+      let researchId = "";
+      let researchStatus = "";
+      await expect.poll(async () => {
+        const res = await fetch(researchUrl, { headers });
+        if (!res.ok) return "";
+        const body = await res.json() as { items?: IdeaResearchSummary[] };
+        const created = body.items?.[0];
+        if (!created?.research?.id) return "";
+        researchId = created.research.id;
+        researchStatus = created.research.status;
+        return researchId;
+      }, { timeout: 120_000, intervals: [1_000, 2_000, 5_000], message: "expected /idea-tree to create a research record" }).toBeTruthy();
+      expect(researchStatus).toBeTruthy();
+
+      const ideaCard = win.locator(".idea-run-card");
+      const ideaPanel = win.getByRole("region", { name: /^(Idea Tree research|研究思路树)$/ });
+      await expect(ideaCard).toBeVisible({ timeout: 30_000 });
+      await ideaCard.click();
+      await expect(ideaPanel).toBeVisible({ timeout: 30_000 });
+      await win.screenshot({ path: info.outputPath("idea-tree-water-treatment-03-panel.png") });
+
+      // Reload and assert both API record and UI card/panel persist.
+      await win.reload({ waitUntil: "domcontentloaded" });
+      await expect(win.getByRole("button", { name: "设置", exact: true })).toBeVisible({ timeout: 20_000 });
+      const reloadedRes = await fetch(researchUrl, { headers });
+      expect(reloadedRes.ok).toBe(true);
+      const reloadedBody = await reloadedRes.json() as { items?: IdeaResearchSummary[] };
+      expect(reloadedBody.items?.some((item) => item.research.id === researchId)).toBe(true);
+      await expect(ideaCard).toBeVisible({ timeout: 30_000 });
+      await ideaCard.click();
+      await expect(ideaPanel).toBeVisible({ timeout: 30_000 });
+      await win.screenshot({ path: info.outputPath("idea-tree-water-treatment-04-reloaded.png") });
     } finally {
       await client.close();
       rmSync(workRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });

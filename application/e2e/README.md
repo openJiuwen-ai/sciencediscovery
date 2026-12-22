@@ -10,8 +10,9 @@ Automated end-to-end smoke tests for the real packaged ScienceDiscovery Electron
 
 Windows L4 runs in the `daily` (Nightly) and `release` pipelines after the
 `windows-desktop` installer job succeeds, followed by Windows real-model L5
-(currently 1 case: `J5-statistical-analysis-and-report`). The remaining 7 L5
-cases (including BiomniBench and GAIA) are split into follow-up PRs (2/8–8/8).
+(currently 2 cases: `J5-statistical-analysis-and-report` and
+`idea-tree-water-treatment-catalyst-research`). The remaining 6 L5 cases
+(including BiomniBench and GAIA) are split into follow-up PRs (3/8–8/8).
 Desktop UI Mock keeps its existing workflow in `.github/workflows/ci.yml`;
 Desktop Stack Mock runs as a separate Linux L2 job in `client-e2e.yml`.
 
@@ -39,7 +40,7 @@ node application/e2e/run-packaged-smoke.mjs --exe application/release/win-unpack
 # Slow-motion visual demo on your desktop (e.g. 800ms pause between clicks/keystrokes):
 SD_E2E_SLOW_MO=800 node application/e2e/run-packaged-smoke.mjs --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"
 
-# L5 real-model Windows Electron journey (PR 1/8: J5 statistical analysis):
+# L5 real-model Windows Electron journeys (PR 2/8: J5 statistical analysis & Idea Tree):
 CI_ALLOW_REAL=1 E2E_LLM_BASE_URL=... E2E_LLM_MODEL=... E2E_LLM_TOKEN=... \
   node application/e2e/run-packaged-smoke.mjs --l5 --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"
 
@@ -55,8 +56,9 @@ node application/e2e/run-packaged-smoke.mjs --installer application/release/Scie
 Nightly and Release run the Windows installed-client suites after the Windows
 desktop installer job succeeds. The L4 Mock smoke suite and then the real-model
 L5 suite download the same `windows-desktop-installer` artifact from that run.
-Both suites must pass for the gate to pass. In this PR (1/8), Windows L5 runs
-`J5-statistical-analysis-and-report`.
+Both suites must pass for the gate to pass. In this PR (2/8), Windows L5 runs
+`J5-statistical-analysis-and-report` and
+`idea-tree-water-treatment-catalyst-research`.
 
 The **Client E2E** workflow runs Desktop Stack Mock (`desktop-stack`) on Linux.
 Desktop UI Mock remains in `.github/workflows/ci.yml`.

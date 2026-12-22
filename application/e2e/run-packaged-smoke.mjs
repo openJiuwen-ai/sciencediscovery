@@ -289,7 +289,7 @@ async function run() {
 
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
     const expected = opts.drb59 || opts.gaia ? 1 : opts.biomni ? 3
-      : opts.tier === "l5" ? (process.platform === "win32" ? 1 : 6) : 2;
+      : opts.tier === "l5" ? (process.platform === "win32" ? 2 : 6) : 2;
     const passed = pw.status === 0 && uninstallOk && installedProcessesStopped && report?.stats?.expected === expected
       && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0;
     writeSummary(resultsRoot, {
