@@ -7,8 +7,22 @@ wheel_dir="${1:?wheel output directory required}"
 tag="${2:?pinned tag required}"
 build_dir="$(mktemp -d)"
 trap 'rm -rf -- "$build_dir"' EXIT
-git clone --quiet --depth 1 --branch "$tag" \
-  "${JIUWENSWARM_GIT_URL:-https://gitcode.com/openJiuwen/jiuwenswarm.git}" "$build_dir/source"
+git_url="${JIUWENSWARM_GIT_URL:-https://gitcode.com/openJiuwen/jiuwenswarm.git}"
+cloned=0
+for attempt in 1 2 3; do
+  rm -rf -- "$build_dir/source"
+  if git clone --quiet --depth 1 --branch "$tag" "$git_url" "$build_dir/source"; then
+    cloned=1
+    break
+  fi
+  if [ "$attempt" -eq 3 ]; then break; fi
+  echo "build-swarm-wheel: git clone attempt $attempt failed for $git_url, retrying in $((attempt * 10))s" >&2
+  sleep $((attempt * 10))
+done
+if [ "$cloned" -ne 1 ]; then
+  echo "build-swarm-wheel: git clone from $git_url failed after 3 attempts" >&2
+  exit 1
+fi
 python3 "$script_dir/swarm-patches.py" apply "$build_dir/source" "$tag"
 uv build --wheel --out-dir "$wheel_dir" "$build_dir/source"
 # The wheel already carries the patched tree, but a wheel only packages the

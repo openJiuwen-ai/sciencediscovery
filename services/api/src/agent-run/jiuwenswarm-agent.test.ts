@@ -1205,6 +1205,93 @@ test("two calls to the same tool with different arguments are matched to their o
   }
 });
 
+test("a bridge call with extra arguments claims its own announcement instead of an earlier subset call", async () => {
+  const started: Array<{ args: Record<string, unknown>; id: string }> = [];
+  const probe = {
+    label: "Probe", name: "probe", description: "Answers with the arguments it ran with.",
+    parameters: Type.Object({ path: Type.String(), limit: Type.Number(), offset: Type.Optional(Type.Number()) }),
+    execute: async (_id: string, params: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify(params) }] }),
+  };
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-head", name: "probe", args: { path: "p", limit: 1 }, status: "running" } } }));
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-tail", name: "probe", args: { path: "p", offset: 3, limit: 1 }, status: "running" } } }));
+    const call = (args: Record<string, unknown>) => fetch(body.bridge.url, {
+      method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+      body: JSON.stringify({ name: "probe", arguments: args }),
+    }).then(async (reply) => ({ status: reply.status, body: await reply.json() as { isError: boolean; text: string } }));
+    // The superset call reaches the bridge first: it must claim call-tail, not call-head.
+    const tail = await call({ path: "p", offset: 3, limit: 1 });
+    const head = await call({ path: "p", limit: 1 });
+    assert.equal(tail.status, 200);
+    assert.equal(head.status, 200);
+    assert.deepEqual(JSON.parse(tail.body.text), { path: "p", offset: 3, limit: 1 });
+    assert.deepEqual(JSON.parse(head.body.text), { path: "p", limit: 1 });
+    response.end(line({ done: { finalText: "" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, toolAnnouncementTimeoutMs: 1000 } as never)(
+      options({ extraTools: [probe as never] }));
+    agent.subscribe((event) => {
+      if (event.type === "tool_execution_start") started.push({ args: event.args as Record<string, unknown>, id: event.toolCallId });
+    });
+    await agent.execute("go");
+    assert.deepEqual(started.sort((left, right) => left.id.localeCompare(right.id)), [
+      { args: { path: "p", limit: 1 }, id: "call-head" },
+      { args: { path: "p", offset: 3, limit: 1 }, id: "call-tail" },
+    ]);
+  } finally { await adapter.close(); }
+});
+
+test("an unannounced duplicate of a dispatched call is refused instead of running twice", async () => {
+  let executions = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let notifyStarted!: () => void;
+  const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+  const probe = {
+    label: "Probe", name: "probe", description: "One controlled execution.", parameters: Type.Object({ word: Type.String() }),
+    execute: async () => {
+      executions += 1;
+      notifyStarted();
+      await gate;
+      return { content: [{ type: "text" as const, text: "ran once" }] };
+    },
+  };
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const call = () => fetch(body.bridge.url, {
+      method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+      body: JSON.stringify({ name: "probe", arguments: { word: "same" } }),
+    });
+    const first = call();
+    await started;
+    const duplicate = await call();
+    assert.equal(duplicate.status, 409);
+    assert.deepEqual(await duplicate.json(), { error: "duplicate call already dispatched" });
+    release();
+    const firstReply = await first;
+    assert.equal(firstReply.status, 200);
+    assert.deepEqual(await firstReply.json(), { text: "ran once", isError: false });
+    const late = await call();
+    assert.equal(late.status, 409);
+    response.end(line({ done: { finalText: "" } }));
+  });
+  const warn = console.warn;
+  console.warn = () => undefined;
+  try {
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, toolAnnouncementTimeoutMs: 100 } as never)(
+      options({ extraTools: [probe as never] }));
+    const events = collect(agent);
+    await agent.execute("go");
+    assert.equal(executions, 1);
+    assert.equal(events.filter((event) => event.type === "tool_execution_start" && event.toolName === "probe").length, 1);
+  } finally {
+    console.warn = warn;
+    await adapter.close();
+  }
+});
+
 test("the run leaves the model-facing transcript of its tool round, as the native agent does", async () => {
   const adapter = await fakeAdapter(async ({ body }, response) => {
     response.writeHead(200);

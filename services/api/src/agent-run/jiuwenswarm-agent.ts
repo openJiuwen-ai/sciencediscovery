@@ -1206,12 +1206,17 @@ class ToolAnnouncements {
    * JiuwenSwarm fills schema defaults into the arguments and drops empty arrays and objects, so
    * "the same call" means: every argument the model sent is there unchanged, or was empty and is
    * absent. The caller then runs the tool with the announced (model's own) arguments.
+   *
+   * An exact match (the same keys and values) always wins over that subset match: a later call with
+   * extra optional arguments would otherwise consume an earlier call's announcement, handing the
+   * earlier call's id and arguments to the wrong request and leaving the later one unclaimed.
    */
   async claim(name: string, given: Record<string, unknown>, timeoutMs = 5_000):
     Promise<{ args: Record<string, unknown>; id: string; input: string } | undefined> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const index = this.pending.findIndex((call) => call.name === name && sameCall(call.args as Record<string, unknown>, given));
+      const exact = this.pending.findIndex((call) => call.name === name && exactCall(call.args as Record<string, unknown>, given));
+      const index = exact >= 0 ? exact : this.pending.findIndex((call) => call.name === name && sameCall(call.args as Record<string, unknown>, given));
       if (index >= 0) {
         const [call] = this.pending.splice(index, 1);
         return { args: call!.args as Record<string, unknown>, id: call!.id, input: call!.input };
@@ -1292,6 +1297,26 @@ const isEmptyContainer = (value: unknown) =>
 function sameCall(announced: Record<string, unknown>, given: Record<string, unknown>): boolean {
   return Object.entries(announced ?? {}).every(([key, value]) =>
     key in given ? JSON.stringify(given[key]) === JSON.stringify(value) : isEmptyContainer(value));
+}
+
+/** Exactly the same arguments: no key added and no key dropped. */
+function exactCall(announced: Record<string, unknown>, given: Record<string, unknown>): boolean {
+  const announcedKeys = Object.keys(announced ?? {});
+  const givenKeys = Object.keys(given ?? {});
+  return announcedKeys.length === givenKeys.length && sameCall(announced, given);
+}
+
+/** A stable spelling of a call, independent of the wire order of its keys. */
+function callSignature(name: string, args: unknown): string {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value !== null && typeof value === "object") {
+      return Object.fromEntries(Object.keys(value as Record<string, unknown>).sort()
+        .map((key) => [key, canonical((value as Record<string, unknown>)[key])]));
+    }
+    return value;
+  };
+  return JSON.stringify([name, canonical(args ?? {})]);
 }
 
 /** The model-facing transcript of a run, in the shape the native agent leaves behind. */
@@ -1531,6 +1556,8 @@ async function startBridge(
   onFatal: (error: Error) => void = () => {},
 ): Promise<{ url: string; close(): Promise<void> }> {
   const scheduler = new ToolScheduler(registry, announcements, announcementTimeoutMs);
+  /** Calls this bridge already dispatched (or is dispatching), by name and arguments. */
+  const dispatchedCalls = new Set<string>();
   const server: Server = createServer(async (request, response) => {
     const reply = (status: number, body: unknown) => {
       response.writeHead(status, { "content-type": "application/json" });
@@ -1561,14 +1588,25 @@ async function startBridge(
     const callSignal = AbortSignal.any([signal, disconnected.signal]);
     // Run under the model's own id and arguments, and only after the adapter has reported the call
     // (see ToolAnnouncements).
-    const claimed = await announcements.claim(tool.name, body.arguments ?? {}, announcementTimeoutMs);
+    const givenArgs = body.arguments ?? {};
+    const claimed = await announcements.claim(tool.name, givenArgs, announcementTimeoutMs);
     if (callSignal.aborted) {
       if (!response.destroyed) reply(499, { error: "MCP caller disconnected before execution" });
       return;
     }
+    // An unannounced request duplicating one this bridge already ran (or is running) must not
+    // execute again under a fresh id: the first run may have side effects, and its result belongs
+    // to the model call that made it.
+    const signature = callSignature(tool.name, givenArgs);
+    if (!claimed && dispatchedCalls.has(signature)) {
+      reply(409, { error: "duplicate call already dispatched" });
+      return;
+    }
     if (!claimed) console.warn(`[jiuwenswarm-bridge] no model call was reported for ${tool.name}; running it under a generated id`);
     const toolCallId = claimed?.id ?? randomUUID();
-    const args = claimed?.args ?? body.arguments ?? {};
+    const args = claimed?.args ?? givenArgs;
+    dispatchedCalls.add(signature);
+    if (claimed) dispatchedCalls.add(callSignature(tool.name, claimed.args));
     // A timed-out MCP client closes this HTTP response. Stop the corresponding
     // tool (notably a child agent) instead of leaving it running after the
     // parent has already received a transport failure.

@@ -303,7 +303,8 @@ def test_a_call_that_never_returns_is_stopped_before_the_deadline_is_reported(im
 
     started = time.monotonic()
     with pytest.raises(evaluator_support.DeadlineExceeded) as caught:
-        evaluator_support.call_with_deadline(module.solve, [1], timeout=0.8)
+        evaluator_support.call_with_deadline(
+            module.solve, [1], timeout=0.8, startup_timeout=30.0)
     elapsed = time.monotonic() - started
 
     assert caught.value.timeout == pytest.approx(0.8)
@@ -313,6 +314,40 @@ def test_a_call_that_never_returns_is_stopped_before_the_deadline_is_reported(im
     size = heartbeat.stat().st_size
     time.sleep(0.8)
     assert heartbeat.stat().st_size == size, "the timed-out call kept running after the deadline"
+
+
+def test_a_slow_import_does_not_consume_the_call_deadline(import_candidate):
+    """Startup has its own budget; the call's timeout starts once the candidate is ready.
+
+    A candidate whose import is slower than the per-call timeout still gets the
+    full call budget when startup is budgeted separately, instead of being
+    reported as a runaway call before it ever started.
+    """
+    module = import_candidate(
+        "import time\n"
+        "time.sleep(0.8)\n"
+        "def solve(values):\n"
+        "    return sum(values)\n"
+    )
+
+    assert evaluator_support.call_with_deadline(
+        module.solve, [1, 2, 3], timeout=0.5, startup_timeout=30.0) == 6
+
+
+def test_the_startup_budget_still_bounds_a_child_that_is_slow_to_become_ready(import_candidate):
+    """A candidate whose import outlasts the startup budget is stopped before it runs."""
+    module = import_candidate(
+        "import time\n"
+        "time.sleep(0.4)\n"
+        "def solve(values):\n"
+        "    return sum(values)\n"
+    )
+
+    started = time.monotonic()
+    with pytest.raises(evaluator_support.DeadlineExceeded):
+        evaluator_support.call_with_deadline(
+            module.solve, [1], timeout=30.0, startup_timeout=0.05)
+    assert time.monotonic() - started < 10.0
 
 
 def test_the_deadline_includes_process_startup(import_candidate):

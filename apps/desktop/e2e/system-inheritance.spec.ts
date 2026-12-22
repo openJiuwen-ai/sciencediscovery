@@ -33,6 +33,11 @@ test("R2-APPC-099 explicit model and approval choices survive opening an older s
     await page.locator(".session-menu-flyout").getByRole("button", { name: "Full access", exact: true }).click();
     await expect(page.locator(".composer-permission")).toHaveText("Full access");
   };
+  const openSession = async (title: string, id: string) => {
+    await page.locator(".side-session").filter({ hasText: title }).click();
+    await expect(page.locator("main")).toHaveAttribute("data-session-id", id);
+    await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  };
   const createdIds = new Set<string>();
   const creationPath = `/api/projects/${workspace.id}/sessions`;
   let sequence = 0;
@@ -71,9 +76,9 @@ test("R2-APPC-099 explicit model and approval choices survive opening an older s
     expect(createdBodies.at(-1).modelId).toBeUndefined(); expect(createdBodies.at(-1).settingsOverrides.reviewModelId).toBeUndefined();
   };
   try {
-    await page.reload(); await page.locator(".side-session").filter({ hasText: "Explicit preference source" }).click();
+    await page.reload(); await openSession("Explicit preference source", source.id);
     await pickB(); assertPreferred(await createAndRead());
-    await page.locator(".side-session").filter({ hasText: "Existing model A ask session" }).click();
+    await openSession("Existing model A ask session", workspace.sessionId);
     await expect(page.getByRole("button", { name: "Choose a model", exact: true })).toContainText("Round2 local model");
     await expect(page.locator(".composer-permission")).toHaveText("Ask for approval");
     assertPreferred(await createAndRead());
@@ -91,7 +96,7 @@ test("R2-APPC-099 explicit model and approval choices survive opening an older s
         Storage.prototype.getItem = function(key) { if (blocked(key)) { throw new DOMException("owned blocked preference", "SecurityError"); } return read.call(this, key); };
         Storage.prototype.setItem = function(key, value) { if (blocked(key)) { throw new DOMException("owned blocked preference", "SecurityError"); } write.call(this, key, value); };
       });
-      await page.reload(); await page.locator(".side-session").filter({ hasText: "Explicit preference source" }).click(); await pickB();
+      await page.reload(); await openSession("Explicit preference source", source.id); await pickB();
       const current = await product.api(`/api/sessions/${source.id}`);
       expect(current.modelId).toBe(blocked.id); expect(current.approvalMode).toBe("always_allow");
       const transient = await createAndRead(); expect(transient.modelId).toBe(blocked.id);
@@ -99,6 +104,8 @@ test("R2-APPC-099 explicit model and approval choices survive opening an older s
       const older = page.locator(".side-session").filter({ hasText: "Existing model A ask session" });
       if (!await older.isVisible()) await page.locator(".side-more").click();
       await older.click();
+      await expect(page.locator("main")).toHaveAttribute("data-session-id", workspace.sessionId);
+      await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
       const forgotten = await createAndRead(); expect(forgotten.modelId).toBe(product.model.id); expect(forgotten.approvalMode).toBe("ask_for_dangerous");
     } finally { await product.api(`/api/models/${blocked.id}`, { replacementModelId: product.model.id }, "DELETE"); }
   } finally {
