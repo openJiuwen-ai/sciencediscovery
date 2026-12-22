@@ -170,7 +170,7 @@ PY
   local bootstrap_env registry_yaml
   bootstrap_env="$(instance_workspace)/.env"
   registry_yaml="$JIUWENSWARM_HOME/.jiuwenswarm/instances.yaml"
-  if [[ ( "${CI_SWARM_AUTO_PORTS:-0}" == "1" || -n "${CI_SWARM_AGENT_SERVER_PORT:-}${CI_SWARM_WEB_PORT:-}${CI_SWARM_GATEWAY_PORT:-}${CI_SWARM_FRONTEND_PORT:-}" ) && -f "$bootstrap_env" ]]; then
+  if [[ ( "${CI_SWARM_AUTO_PORTS:-0}" == "1" || -n "${CI_SWARM_AGENT_SERVER_PORT:-}${CI_SWARM_WEB_PORT:-}${CI_SWARM_GATEWAY_PORT:-}${CI_SWARM_FRONTEND_PORT:-}" ) && -f "$bootstrap_env" ]] && ! is_up; then
     "$jw_bin/python" - "$bootstrap_env" "$registry_yaml" "$jw_instance" \
       "${CI_SWARM_AUTO_PORTS:-0}" \
       "AGENT_SERVER_PORT=${CI_SWARM_AGENT_SERVER_PORT:-}" \
@@ -455,8 +455,8 @@ cmd_start() {
   # whether or not the instance ever reports running.
   local ready_budget_s
   ready_budget_s="$(port_budget_seconds)" || exit 1
-  apply_config >/dev/null
   if is_up; then echo "JiuwenSwarm instance $jw_instance is already up." >&2; return; fi
+  apply_config >/dev/null
   verify_compatibility_patches
   # Detach completely (stdin, stdout, stderr): a background job that keeps the caller's stdout open
   # makes `scripts/jiuwenswarm.sh start | tee ...`, or any script capturing its output, wait forever.

@@ -361,3 +361,50 @@ if out="$(port_budget_seconds 2>/dev/null)"; then printf 'ok:%s' "$out"; else pr
   assert.equal(result.stderr.trim(),
     "SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS must be positive whole seconds");
 });
+
+test("CI_SWARM_AUTO_PORTS updates both instances.yaml and bootstrap .env when stopped", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "sd-swarm-ports-"));
+  try {
+    const home = join(temporary, "home");
+    const bin = join(temporary, "src/.venv/bin");
+    const instance = "sd-port-test";
+    const workspace = join(home, ".jiuwenswarm-instances", instance);
+    mkdirSync(join(workspace, "config"), { recursive: true });
+    mkdirSync(join(home, ".jiuwenswarm"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(home, ".sciencediscovery-owned"), "sciencediscovery\n");
+    writeFileSync(join(workspace, "config/config.yaml"), "progressive_tool_enabled: true\n");
+    writeFileSync(join(workspace, ".env"), "AGENT_SERVER_PORT=19092\nWEB_PORT=20000\nGATEWAY_PORT=20001\nFRONTEND_PORT=6173\n");
+    writeFileSync(join(home, ".jiuwenswarm/instances.yaml"),
+      `instances:\n  ${instance}:\n    ports:\n      agent_server: 19092\n      web: 20000\n      gateway: 20001\n      frontend: 6173\n`);
+    writeFileSync(join(bin, "python"), `#!/usr/bin/env bash\nexec python3 "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "jiuwenswarm-start"), `#!/usr/bin/env bash\nprintf 'Status: stopped\\n'\n`, { mode: 0o755 });
+    const env = {
+      ...process.env,
+      SCIENCE_AGENT_JIUWENSWARM_OVERRIDES: "1",
+      JIUWENSWARM_SRC: join(temporary, "src"),
+      JIUWENSWARM_HOME: home,
+      JIUWENSWARM_INSTANCE: instance,
+      CI_SWARM_AUTO_PORTS: "1",
+    };
+    execFileSync("bash", ["scripts/jiuwenswarm.sh", "setup"], { cwd: repo, env, encoding: "utf8" });
+    const envText = readFileSync(join(workspace, ".env"), "utf8");
+    const yamlText = readFileSync(join(home, ".jiuwenswarm/instances.yaml"), "utf8");
+    const ports = ["AGENT_SERVER_PORT", "WEB_PORT", "GATEWAY_PORT", "FRONTEND_PORT"].map(key => {
+      const match = envText.match(new RegExp(`^${key}=(\\d+)$`, "m"));
+      assert.ok(match, `${key} missing from .env`);
+      return Number(match[1]);
+    });
+    assert.equal(new Set(ports).size, 4, `ports must be distinct: ${ports.join(",")}`);
+    for (const [yamlKey, port] of [["agent_server", ports[0]], ["web", ports[1]], ["gateway", ports[2]], ["frontend", ports[3]]]) {
+      assert.match(yamlText, new RegExp(`\\b${yamlKey}:\\s*${port}\\b`));
+    }
+    execFileSync("bash", ["scripts/jiuwenswarm.sh", "setup"], {
+      cwd: repo,
+      env: { ...env, CI_SWARM_AUTO_PORTS: "0", CI_SWARM_GATEWAY_PORT: "29123" },
+      encoding: "utf8",
+    });
+    assert.match(readFileSync(join(workspace, ".env"), "utf8"), /^GATEWAY_PORT=29123$/m);
+    assert.match(readFileSync(join(home, ".jiuwenswarm/instances.yaml"), "utf8"), /\bgateway:\s*29123\b/);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+});
