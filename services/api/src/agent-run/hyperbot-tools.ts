@@ -203,7 +203,7 @@ export async function prepareHyperbotTools(
     // Bot without native web_search (or a failed grant read) still submits the
     // product web_search the Session enabled.
     const registry = createToolRegistry({
-      ...options, projectArtifactReadTool, loadedSkillIds,
+      ...options, projectArtifactReadTool, loadedSkillIds, restrictSkillPackageReads: true,
       webSearch: nativeSearch ? undefined : options.webSearch, ...(nativePageReader && { webFetch: undefined }),
     }, plugins, durable, {
       deferTool: toolDeferral(options.eagerToolNames),

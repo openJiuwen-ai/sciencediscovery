@@ -582,6 +582,9 @@ export interface WorkspaceAgentOptions {
   toolPolicy?: ToolFilterPolicy;
   readOnlyWorkspaceRoot?: string;
   skillPackagesRoot?: string;
+  /** Hide mounted Skill packages from list_files and refuse them in read_file
+   *  while keeping them runnable through run_shell scriptPath. */
+  restrictSkillPackageReads?: boolean;
   workspaceRoot: string;
 }
 
