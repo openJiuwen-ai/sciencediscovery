@@ -173,8 +173,11 @@ async function modelDrawn(canvas: Locator): Promise<boolean> {
     context.drawImage(source, 0, 0);
     const { data } = context.getImageData(0, 0, scratch.width, scratch.height);
     // Mol* paints onto white, so anything darker than the paper is the model.
+    // A transparent pixel is the unpainted WebGL canvas (Mol* asks for an alpha
+    // channel), not a model: reading only the red byte would treat it as dark.
     for (let index = 0; index < data.length; index += 4 * 53) {
-      if ((data[index] ?? 255) < 240) return true;
+      const alpha = data[index + 3] ?? 0;
+      if (alpha !== 0 && (data[index] ?? 255) < 240) return true;
     }
     return false;
   });
