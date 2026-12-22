@@ -4,12 +4,13 @@
  *   see the effective value and its source where the model is chosen for a run, and
  *   start a run with that default in force (#2139).
  * Steps: 1. Open 设置 › 模型 and open the model's row.
- *   2. Turn thinking on and choose an effort; the row writes the profile.
- *   3. Reopen the row after a reload: the saved pair is what is rendered.
+ *   2. Choose an effort stop on the single slider; the row writes the profile.
+ *   3. Reopen the row after a reload: the saved stop is what the slider shows.
  *   4. Open the composer's model menu: the effective pair and its source are shown.
  *   5. Send a message: the run starts with that model, so the journey reaches a run.
- *   6. On an endpoint with no thinking control, the menu says nothing is sent
- *      instead of naming a pair.
+ *   6. On an endpoint with no thinking control, the settings row shows only the
+ *      short unsupported sentence and the menu says nothing is sent instead of
+ *      naming a pair.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; the answer is fixture data.
@@ -100,30 +101,37 @@ test("a model's thinking default is configured in settings and shown before a ru
   await page.goto("/");
   await page.locator(".side-session-name").first().click();
 
-  // 1–2. The row writes the profile; the effort list is the one the variant
-  // declared, and the value is sent untranslated.
+  // 1–2. The row offers one slider and writes the profile with the stop the
+  // variant declared, sending the provider's own untranslated effort string.
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByTitle("模型档案与服务商凭据").click();
   const row = settings.locator(".model-row").first();
   await row.locator(".model-row-main").click();
-  const mode = row.getByRole("combobox", { name: "思考模式", exact: true });
-  await expect(mode).toHaveValue("auto");
-  await mode.selectOption("enabled");
+  await expect(row.getByRole("combobox")).toHaveCount(0);
+  const slider = row.getByRole("slider", { name: "思考强度", exact: true });
+  await expect(slider).toHaveValue("0");
+  await expect(slider).toHaveAttribute("aria-valuetext", "跟随服务商默认");
+  await expect(row.getByRole("button", { name: "默认", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await row.getByRole("button", { name: "high", exact: true }).click();
   await expect.poll(() => mock.state.models[0]?.thinkingMode).toBe("enabled");
+  await expect.poll(() => mock.state.models[0]?.thinkingEffort).toBe("high");
   expect(modelWrites.at(-1)).toContain('"thinkingMode":"enabled"');
-  // The profile has no stored stop, and the client does not invent one: the
-  // service fills its default, which is why the body names no effort here.
-  expect(modelWrites.at(-1)).not.toContain("thinkingEffort");
+  expect(modelWrites.at(-1)).toContain('"thinkingEffort":"high"');
+  await expect(slider).toHaveValue("4");
+  await expect(slider).toHaveAttribute("aria-valuetext", "high");
 
-  // 3. Reopening after a reload renders the saved pair, not the default.
+  // 3. Reopening after a reload renders the saved stop, not the default.
   await page.reload();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const reopened = page.getByRole("dialog", { name: "设置" });
   await reopened.getByTitle("模型档案与服务商凭据").click();
   const savedRow = reopened.locator(".model-row").first();
   await savedRow.locator(".model-row-main").click();
-  await expect(savedRow.getByRole("combobox", { name: "思考模式", exact: true })).toHaveValue("enabled");
+  const savedSlider = savedRow.getByRole("slider", { name: "思考强度", exact: true });
+  await expect(savedSlider).toHaveValue("4");
+  await expect(savedSlider).toHaveAttribute("aria-valuetext", "high");
+  await expect(savedRow.getByRole("button", { name: "high", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await expect(reopened).toBeHidden();
 
@@ -131,6 +139,7 @@ test("a model's thinking default is configured in settings and shown before a ru
   await page.locator(".composer-model-pill").click();
   const menuLine = page.locator(".model-menu-thinking");
   await expect(menuLine).toContainText("思考：开启");
+  await expect(menuLine).toContainText("high");
   await expect(menuLine).toContainText("模型默认");
   await page.keyboard.press("Escape");
 
@@ -160,4 +169,26 @@ test("an endpoint without a thinking control says that nothing is sent", async (
   const menuLine = page.locator(".model-menu-thinking");
   await expect(menuLine).toContainText("思考：不发送");
   await expect(menuLine).not.toContainText("·");
+});
+
+test("an endpoint without a thinking control shows only the short sentence in settings", async ({ page }) => {
+  await installMockApi(page, {
+    models: [{ ...MODEL, apiVariant: "openai", id: "model-1", name: "Plain Chat" }],
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await settings.getByTitle("模型档案与服务商凭据").click();
+  const row = settings.locator(".model-row").first();
+  await row.locator(".model-row-main").click();
+  const thinking = row.locator(".model-thinking");
+  await expect(thinking.locator(".model-thinking-title")).toHaveText("思考");
+  await expect(thinking).toHaveText(/^\s*思考\s*当前api不支持\s*$/u);
+  await expect(thinking).not.toContainText("不声明思考控制");
+  await expect(thinking).not.toContainText("已保存的模式或强度会保留");
+  await expect(thinking).not.toContainText("这是这个模型自己的默认值");
+  await expect(thinking.locator("select")).toHaveCount(0);
+  await expect(thinking.getByRole("slider")).toHaveCount(0);
+  await expect(thinking.locator("button")).toHaveCount(0);
 });

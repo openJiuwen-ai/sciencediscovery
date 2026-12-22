@@ -33,6 +33,10 @@ import {
   effectiveThinking,
   modelThinkingView,
   THINKING_INHERIT_MODE,
+  thinkingSliderChange,
+  thinkingSliderIndex,
+  thinkingSliderStops,
+  thinkingSliderStopCurrent,
 } from "../src/app/model-thinking.js";
 
 function profile(over: Partial<ModelProfile> = {}): ModelProfile {
@@ -116,6 +120,143 @@ describe("the choices a model offers", () => {
     assert.equal(view.mismatch, undefined);
     assert.deepEqual(view.effortChoices, []);
     assert.deepEqual(view.modeChoices, [THINKING_INHERIT_MODE]);
+  });
+});
+
+describe("the stops on the row's single slider", () => {
+  it("puts the provider default first, then off only when disabled is offered, then the declared efforts", () => {
+    const view = modelThinkingView(profile({ apiVariant: "deepseek" }), PROVIDERS);
+    const stops = thinkingSliderStops(view);
+    assert.deepEqual(stops.map((stop) => stop.id), ["auto", "disabled", "low", "medium", "high", "xhigh", "max"]);
+    assert.deepEqual(stops.map((stop) => stop.mode), ["auto", "disabled", "enabled", "enabled", "enabled", "enabled", "enabled"]);
+    assert.equal(stops[2]?.kind, "effort");
+    assert.equal(stops[2]?.kind === "effort" ? stops[2].effort : undefined, "low");
+  });
+
+  it("omits off where the variant does not declare disabled, and keeps the variant's own effort order", () => {
+    const gemini = thinkingSliderStops(modelThinkingView(profile({ apiVariant: "gemini" }), PROVIDERS));
+    assert.deepEqual(gemini.map((stop) => stop.id), ["auto", "low", "medium", "high"]);
+    assert.equal(gemini.some((stop) => stop.id === "disabled"), false);
+
+    const kimi = thinkingSliderStops(modelThinkingView(profile({ apiVariant: "kimi-k3" }), PROVIDERS));
+    assert.deepEqual(kimi.map((stop) => stop.id), ["auto", "low", "high", "max"]);
+    assert.equal(kimi.some((stop) => stop.id === "disabled"), false);
+  });
+
+  it("uses a declared effort list instead of the vendor's stops", () => {
+    const view = modelThinkingView(profile({
+      apiVariant: "deepseek",
+      facts: { thinkingEfforts: ["low", "high"] },
+    }), PROVIDERS);
+    assert.deepEqual(thinkingSliderStops(view).map((stop) => stop.id), ["auto", "disabled", "low", "high"]);
+  });
+
+  it("keeps an On stop for a supported variant that declares no effort stops", () => {
+    for (const apiVariant of ["qwen", "minimax"] as const) {
+      const view = modelThinkingView(profile({ apiVariant }), PROVIDERS);
+      assert.equal(view.controls.supported, true, `${apiVariant} still supports thinking`);
+      assert.deepEqual(view.effortChoices, []);
+      assert.deepEqual(thinkingSliderStops(view).map((stop) => stop.id), ["auto", "disabled", "on"]);
+      assert.deepEqual(thinkingSliderChange(thinkingSliderStops(view)[2]!), { thinkingMode: "enabled" });
+    }
+  });
+
+  it("offers no slider stops on an endpoint that cannot express thinking", () => {
+    const view = modelThinkingView(profile({ apiVariant: "openai" }), PROVIDERS);
+    assert.deepEqual(thinkingSliderStops(view), []);
+  });
+
+  it("maps the stored pair onto a legal stop without rewriting it", () => {
+    const deepseek = profile({ apiVariant: "deepseek", thinkingEffort: "high", thinkingMode: "enabled" });
+    const deepseekView = modelThinkingView(deepseek, PROVIDERS);
+    const deepseekStops = thinkingSliderStops(deepseekView);
+    assert.equal(thinkingSliderIndex(deepseekView, deepseekStops), 4, "high is after auto/off/low/medium");
+
+    const auto = profile({ apiVariant: "deepseek", thinkingEffort: "max", thinkingMode: "auto" });
+    assert.equal(thinkingSliderIndex(modelThinkingView(auto, PROVIDERS), deepseekStops), 0);
+    const off = profile({ apiVariant: "deepseek", thinkingEffort: "high", thinkingMode: "disabled" });
+    assert.equal(thinkingSliderIndex(modelThinkingView(off, PROVIDERS), deepseekStops), 1);
+
+    // Gemini has no disabled stop: a stored disabled is a mismatch, not a
+    // phantom off position; the thumb rests on the provider default.
+    const geminiView = modelThinkingView(profile({ apiVariant: "gemini", thinkingMode: "disabled" }), PROVIDERS);
+    assert.equal(thinkingSliderIndex(geminiView, thinkingSliderStops(geminiView)), 0);
+    assert.deepEqual(geminiView.mismatch, { mode: "disabled" });
+
+    // An effort this endpoint no longer declares lands on a declared stop
+    // (high when present) while the mismatch note still names the stored one.
+    const mismatchView = modelThinkingView(profile({
+      apiVariant: "gemini",
+      facts: { thinkingEfforts: ["low", "high"] },
+      thinkingEffort: "max",
+      thinkingMode: "enabled",
+    }), PROVIDERS);
+    assert.deepEqual(mismatchView.mismatch, { effort: "max" });
+    assert.equal(thinkingSliderIndex(mismatchView, thinkingSliderStops(mismatchView)), 2);
+
+    const qwenView = modelThinkingView(profile({ apiVariant: "qwen", thinkingMode: "enabled" }), PROVIDERS);
+    assert.equal(thinkingSliderIndex(qwenView, thinkingSliderStops(qwenView)), 2);
+  });
+
+  it("narrows a stored effort mismatch to the same stop effectiveThinking would use", () => {
+    // Responses declares only low/xhigh here, and a stored max narrows to
+    // xhigh on the run path (constrainCatalogThinking). The thumb must land on
+    // that stop rather than the first declared effort, while the mismatch
+    // note and the stored record still name max.
+    const stored = profile({
+      apiVariant: "responses",
+      facts: { thinkingEfforts: ["low", "xhigh"] },
+      thinkingEffort: "max",
+      thinkingMode: "enabled",
+      model: "gpt-5.5",
+    });
+    const view = modelThinkingView(stored, PROVIDERS);
+    assert.deepEqual(view.effortChoices, ["low", "xhigh"]);
+    assert.deepEqual(view.mismatch, { effort: "max" });
+    assert.equal(view.narrowedEffort, "xhigh");
+    const stops = thinkingSliderStops(view);
+    const shown = stops[thinkingSliderIndex(view, stops)];
+    assert.equal(shown?.kind === "effort" ? shown.effort : undefined, "xhigh");
+    assert.deepEqual(
+      effectiveThinking({ settingsOverrides: {} } as unknown as SessionDetail, stored),
+      { effort: "xhigh", mode: "enabled", source: "model" },
+      "the slider and the run path agree on the narrowed effort",
+    );
+    assert.equal(stored.thinkingEffort, "max", "reading never rewrites the stored value");
+  });
+
+  it("keeps the high fallback when a narrower list has no xhigh declaration", () => {
+    const stored = profile({
+      apiVariant: "responses",
+      facts: { thinkingEfforts: ["low", "high"] },
+      thinkingEffort: "max",
+      thinkingMode: "enabled",
+      model: "gpt-5.5",
+    });
+    const view = modelThinkingView(stored, PROVIDERS);
+    const stops = thinkingSliderStops(view);
+    assert.equal(view.narrowedEffort, "high");
+    const shown = stops[thinkingSliderIndex(view, stops)];
+    assert.equal(shown?.kind === "effort" ? shown.effort : undefined, "high");
+    assert.deepEqual(
+      effectiveThinking({ settingsOverrides: {} } as unknown as SessionDetail, stored),
+      { effort: "high", mode: "enabled", source: "model" },
+    );
+  });
+
+  it("writes only the choices the variant declares, preserving the stored effort for auto and off", () => {
+    const deepseek = profile({ apiVariant: "deepseek", thinkingEffort: "max", thinkingMode: "enabled" });
+    const view = modelThinkingView(deepseek, PROVIDERS);
+    const stops = thinkingSliderStops(view);
+    const auto = stops[0]!;
+    const off = stops[1]!;
+    const max = stops.find((stop) => stop.id === "max")!;
+    assert.deepEqual(thinkingSliderChange(auto), { thinkingMode: "auto" });
+    assert.deepEqual(thinkingSliderChange(off), { thinkingMode: "disabled" });
+    assert.deepEqual(thinkingSliderChange(max), { thinkingMode: "enabled", thinkingEffort: "max" });
+    assert.equal(thinkingSliderStopCurrent(view, auto), false);
+    assert.equal(thinkingSliderStopCurrent(view, off), false);
+    assert.equal(thinkingSliderStopCurrent(view, max), true);
   });
 });
 

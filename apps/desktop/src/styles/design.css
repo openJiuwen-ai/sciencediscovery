@@ -7024,6 +7024,30 @@ button.upload-card:focus-visible {
   font-weight: 600;
 }
 
+/* #2691: the row's one slider reuses the Idea Tree intensity slider; only the
+   keyboard ring and busy state are spelled out for this surface. */
+.model-thinking-slider .idea-intensity-range:focus-visible {
+  border-radius: 999px;
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.model-thinking-slider .idea-intensity-stop {
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.model-thinking-slider .idea-intensity-stop:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.model-thinking-slider .idea-intensity-range:disabled,
+.model-thinking-slider .idea-intensity-stop:disabled {
+  cursor: default;
+  opacity: .5;
+}
+
 /* #2139: the effective thinking pair the next run uses, above the model list. */
 .model-menu-thinking {
   border-bottom: 1px solid var(--border-soft);
