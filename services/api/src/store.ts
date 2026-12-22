@@ -38,7 +38,6 @@ import { canonicalize, markExternalWorkspaceRoot, resetExternalWorkspaceCoordina
 import { dirname, isAbsolute, posix, relative, resolve, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
-import { AgentWatches } from "./agent-watches.js";
 import { ScheduleService } from "./schedule/service.js";
 import { ShellExecutions } from "./shell-executions.js";
 import { WorkspaceTransfers } from "./workspace-transfers.js";
@@ -1025,7 +1024,6 @@ export class SessionStore {
     return this.pluginControl;
   }
   private notificationStore?: AgentNotifications;
-  private watchStore?: AgentWatches;
   private scheduleStore?: ScheduleService;
   private shellExecutionStore?: ShellExecutions;
   private transferStore?: WorkspaceTransfers;
@@ -1114,11 +1112,6 @@ export class SessionStore {
   get shellExecutions(): ShellExecutions {
     if (!this.shellExecutionStore) throw new Error("Shell Execution storage is not initialized");
     return this.shellExecutionStore;
-  }
-
-  get watches(): AgentWatches {
-    if (!this.watchStore) throw new Error("Watch storage is not initialized");
-    return this.watchStore;
   }
 
   get schedules(): ScheduleService {
@@ -1345,7 +1338,6 @@ export class SessionStore {
       const session = this.getSession(sessionId);
       return !session || Boolean(session.archivedAt) || isEvidenceSessionReadOnly(session);
     });
-    this.watchStore = new AgentWatches(this.database, this.notificationStore);
     this.scheduleStore = new ScheduleService(this.database);
     this.scheduleStore.setSessionStatus((sessionId) => {
       const session = this.getSession(sessionId);
@@ -1354,18 +1346,6 @@ export class SessionStore {
     });
     this.transferStore = new WorkspaceTransfers(this.database, new VersionStore(this.dataDir));
     this.shellExecutionStore = new ShellExecutions(this.database, new VersionStore(this.dataDir), this.notificationStore);
-    this.shellExecutionStore.setWatches(this.watchStore);
-    this.watchStore.setSessionAvailable((sessionId) => {
-      const session = this.getSession(sessionId);
-      if (!session) return "missing";
-      return session.archivedAt ? "archived" : "active";
-    });
-    this.watchStore.setTargetResolver("execution", async (owner, targetId) => {
-      const row = this.shellExecutionStore!.snapshot(owner.sessionId, owner.agentId).find((item) => item.id === targetId);
-      if (!row) return { status: "missing", terminal: true, missing: true };
-      const status = String(row.state);
-      return { status, terminal: ["completed", "failed", "cancelled"].includes(status) };
-    });
     // [W34-①] Fully lazy key resolution. W33-1 kept the DPAPI unwrap for
     // data dirs WITH ciphertext rows (hasAnySecret gate) — measured 5371ms
     // inside session_store on the 14th package's real-user first start
@@ -7754,7 +7734,6 @@ export class SessionStore {
     if (!session) throw new Error("Session not found");
     // Close the wake gate before yielding to catalog persistence. Restore does not reopen it.
     this.notifications.stop(sessionId);
-    this.watches.stopSession(sessionId, "session_archived");
     this.schedules.pauseSession(sessionId, "session_archived");
     if (!session.archivedAt) {
       session.archivedAt = new Date().toISOString();
@@ -7846,7 +7825,6 @@ export class SessionStore {
     this.cleanupConfigurationSession(session.id);
     this.activeRunIndex.delete(session.id);
     this.notifications.deleteSession(session.id);
-    this.watches.deleteSession(session.id);
     this.schedules.deleteSession(session.id);
     this.retireDeletedData(operation, roots);
     });
@@ -7903,7 +7881,6 @@ export class SessionStore {
       this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
       this.cleanupConfigurationSession(session.id);
       this.notifications.deleteSession(session.id);
-      this.watches.deleteSession(session.id);
       this.schedules.deleteSession(session.id);
       this.activeRunIndex.delete(session.id);
     }

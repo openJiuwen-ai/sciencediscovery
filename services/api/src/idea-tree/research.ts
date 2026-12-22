@@ -184,7 +184,8 @@ export function createIdeaResearchClient(options: {
       const views: IdeaResearchView[] = operation === "revisions" ? [] : body.items ?? (body.research ? [body] : []);
       for (const view of views) {
         if (terminal(view.research.status)) {
-          options.store.watches?.settleTarget("idea_research", view.research.id, view.research.status);
+          options.store.notifications?.background({ sessionId, agentId: "main" }, view.research.id,
+            `Background task Idea Tree research ${view.research.id} finished with status ${view.research.status}. Read it with get_idea_research and report to the user.`);
         }
         if (terminal(view.research.status) && grants.has(view.research.id) && grants.get(view.research.id) === observedGrants.get(view.research.id)) retire(view.research.id);
       }
@@ -215,7 +216,8 @@ export function createIdeaResearchClient(options: {
           // that same state carrying the mark of a run that started and stopped
           // again. Retire the grant and report the view: telling the caller it
           // failed would invite a retry, and a retried create makes a second one.
-          options.store.watches?.settleTarget("idea_research", issued, status);
+          options.store.notifications?.background({ sessionId, agentId: "main" }, issued,
+            `Background task Idea Tree research ${issued} finished with status ${status}. Read it with get_idea_research and report to the user.`);
           retire(issued);
           return known.view;
         }
@@ -258,7 +260,8 @@ export function createIdeaResearchClient(options: {
         // coming for it, so this 404 is the only chance to release the grant —
         // otherwise it is read every five seconds until `close()`.
         if (error instanceof CommandRefused && error.status === 404) {
-          options.store.watches?.settleMissing("idea_research", researchId);
+          options.store.notifications?.background({ sessionId, agentId: "main" }, researchId,
+            `Background task Idea Tree research ${researchId} no longer exists. Report this to the user; do not retry.`);
           retire(researchId);
         }
       });
@@ -317,7 +320,7 @@ export function createIdeaResearchClient(options: {
    * one of those would kill the run the user just resumed. The token captured
    * here is the same generation check `invoke` makes of the grant it saw.
    */
-  function follow(body: ReadableStream<Uint8Array>, researchId: string, signal: AbortSignal) {
+  function follow(body: ReadableStream<Uint8Array>, sessionId: string, researchId: string, signal: AbortSignal) {
     watchers.set(researchId, (watchers.get(researchId) ?? 0) + 1);
     const generation = grants.get(researchId)?.token;
     let left = false;
@@ -346,7 +349,8 @@ export function createIdeaResearchClient(options: {
           try {
             const parsed = JSON.parse(line.slice(6)) as { research?: { status?: string } };
             if (terminal(parsed.research?.status)) {
-              options.store.watches?.settleTarget("idea_research", researchId, parsed.research!.status!);
+              options.store.notifications?.background({ sessionId, agentId: "main" }, researchId,
+                `Background task Idea Tree research ${researchId} finished with status ${parsed.research!.status!}. Read it with get_idea_research and report to the user.`);
               settle();
             }
           } catch {
@@ -373,7 +377,7 @@ export function createIdeaResearchClient(options: {
       body: JSON.stringify({operation: "get", projectId: session.projectId, sessionId, researchId}), signal,
     });
     if (!response.ok || !response.body) throw new Error(`Research stream failed: HTTP ${response.status}`);
-    return follow(response.body, researchId, signal);
+    return follow(response.body, sessionId, researchId, signal);
   }
   async function summary(sessionId: string, researchId?: string) {
     // The list is a summary projection now, so it only supplies the newest id.

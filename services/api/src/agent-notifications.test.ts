@@ -244,43 +244,13 @@ test("SessionStore archive closes the gate; restoring the Session retains record
   assert.equal(store.notifications.timers(owner).length, 0);
 });
 
-test("execution watches are scoped to the Agent that owns the execution", async (context) => {
-  const root = await mkdtemp(join(tmpdir(), "watch-store-"));
-  context.after(async () => { await store.whenDeletionsSettle(); await rm(root, { recursive: true, force: true }); });
-  const store = new SessionStore(root);
-  await store.load();
-  const project = await store.createProject("Watch scope");
-  const session = await store.createSession(project.id, "Watch scope", {}, {}, { allowUnconfiguredModel: true });
-  const main = { sessionId: session.id, agentId: "main" };
-  const child = { sessionId: session.id, agentId: "subagent:child" };
-  await store.shellExecutions.restoreHistorical({
-    id: "exec-child", ...child, runnerId: "local", workspaceId: "workspace", turnId: "turn",
-    state: "running", queuedAt: new Date().toISOString(), accepted: true, provenance: "unconfirmed",
-  });
-  await assert.rejects(store.watches.create(main, { targetKind: "execution", targetId: "exec-child" }), /was not found/);
-  await assert.rejects(store.watches.create(child, { targetKind: "execution", targetId: "exec-child" }), /already ended \(status: cancelled\)/);
-  await store.deleteSession(session.id, session.id);
-  assert.equal(store.watches.listSession(session.id).length, 0);
-});
-
-test("archiving a session stops waiting and paused watches and emits no notice", async (context) => {
-  const root = await mkdtemp(join(tmpdir(), "watch-archive-"));
-  context.after(async () => { await store.whenDeletionsSettle(); await rm(root, { recursive: true, force: true }); });
-  const store = new SessionStore(root);
-  await store.load();
-  const project = await store.createProject("Watch archive");
-  const session = await store.createSession(project.id, "Watch archive", {}, {}, { allowUnconfiguredModel: true });
-  const owner = { sessionId: session.id, agentId: "main" };
-  store.watches.setTargetResolver("evolve_run", async () => ({ status: "running", terminal: false }));
-  store.watches.setTargetResolver("idea_research", async () => ({ status: "running", terminal: false }));
-  const waiting = await store.watches.create(owner, { targetKind: "evolve_run", targetId: "run-1" });
-  const paused = await store.watches.create(owner, { targetKind: "idea_research", targetId: "research-1" });
-  store.watches.pause(owner, paused.id);
-  await store.archiveSession(session.id);
-  assert.equal(store.watches.get(owner, waiting.id)!.state, "stopped");
-  assert.equal(store.watches.get(owner, paused.id)!.state, "stopped");
-  assert.equal(store.watches.settleTarget("evolve_run", "run-1", "succeeded"), 0);
-  assert.equal(store.notifications.unread(owner).length, 0);
-  await store.restoreSession(session.id);
-  assert.equal(store.watches.get(owner, waiting.id)!.state, "stopped", "restore does not revive a stopped watch");
+test("a background completion is one notice per target and wakes its owner once", (context) => {
+  const { inbox } = fixture(context);
+  inbox.background(main, "evolve-run-1", "evolve run finished");
+  inbox.background(main, "evolve-run-1", "duplicate terminal notice");
+  assert.equal(inbox.unread(main).length, 1);
+  const batch = inbox.prepareDelivery(main)!;
+  assert.equal(batch.notifications[0]!.kind, "background");
+  assert.match(batch.notifications[0]!.message, /finished/);
+  assert.equal(inbox.acknowledge(batch), true);
 });

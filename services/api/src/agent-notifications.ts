@@ -7,7 +7,7 @@ import type { ExecutionOwner } from "@sciencediscovery/schema";
 
 export interface AgentNotification extends ExecutionOwner {
   id: string;
-  kind: "execution" | "timer" | "watch";
+  kind: "execution" | "timer" | "background";
   sourceId: string;
   message: string;
   createdAt: number;
@@ -220,10 +220,10 @@ export class AgentNotifications {
     });
   }
 
-  /** A background watch reached its terminal condition. One notice per watch
-   *  id; the watch service guarantees the watch is closed exactly once. */
-  watch(owner: ExecutionOwner, watchId: string, message: string): void {
-    this.insert(owner, "watch", watchId, message);
+  /** A background task reached its terminal condition. One notice per target
+   *  id; callers that can fire more than once rely on that uniqueness. */
+  background(owner: ExecutionOwner, sourceId: string, message: string): void {
+    this.insert(owner, "background", sourceId, message);
   }
 
   /**
