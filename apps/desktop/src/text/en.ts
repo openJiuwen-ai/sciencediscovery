@@ -3804,7 +3804,6 @@ export const EN: Text = {
       evolve: "Evolve search",
       idea: "Idea Tree research",
       execution: "Background command",
-      subagent: "Subagent",
       watch: "Scheduled watch",
     },
     status: {

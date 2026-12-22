@@ -3862,7 +3862,6 @@ export const ZH = {
       evolve: "evolve 搜索",
       idea: "Idea Tree 研究",
       execution: "后台命令",
-      subagent: "子 Agent",
       watch: "定时检查",
     },
     status: {

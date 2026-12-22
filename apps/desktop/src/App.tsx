@@ -1771,9 +1771,8 @@ export function App({ initialToken }: Props) {
   };
 
   /** Open a task from the transcript footer or the panel list in the right
-   *  panel. Evolve and Idea Tree reuse their own detail views; a subagent folds
-   *  into the existing child record; executions and watches open the unified
-   *  detail below. */
+   *  panel. Evolve and Idea Tree reuse their own detail views; executions and
+   *  watches open the unified detail below. */
   const openBackgroundTask = (task: BackgroundTaskView) => {
     const detailId = task.detailRef.id !== "" ? task.detailRef.id : task.id;
     setOpenSubagentId(undefined);
@@ -1789,12 +1788,7 @@ export function App({ initialToken }: Props) {
     setEvolveRunId(undefined);
     setIdeaResearchId(undefined);
     setLegacyOpen(false);
-    if (task.kind === "subagent") {
-      setSelectedBackground(undefined);
-      setOpenSubagentId(detailId);
-    } else {
-      setSelectedBackground({ kind: task.kind, id: task.id });
-    }
+    setSelectedBackground({ kind: task.kind, id: task.id });
     setPanelGroup("task");
     setWorkspaceOpen(true);
   };

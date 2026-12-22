@@ -16,7 +16,7 @@
  * The unified background-task section at the foot of the transcript.
  *
  * Every kind of task the session runs in the background — evolve searches,
- * Idea Tree research, background commands, subagents and watches — appears
+ * Idea Tree research, background commands and watches — appears
  * here as one card. Active tasks are never folded; ended tasks fold behind a
  * count. Clicking a card opens a compact detail directly beneath it, and the
  * same actions the server allows are offered without leaving the conversation.
@@ -69,8 +69,6 @@ export function TaskKindIcon({ kind }: { kind: BackgroundTaskKind }) {
       return <><circle cx="12" cy="5.5" r="2.4" /><circle cx="6" cy="18.5" r="2.4" /><circle cx="18" cy="18.5" r="2.4" /><path d="M12 7.9v4.3M12 12.2L7.2 16.4M12 12.2l4.8 4.2" /></>;
     case "execution":
       return <><rect height="15" rx="2.5" width="18" x="3" y="4.5" /><path d="M7 9.5l3 2.5-3 2.5M12.5 14.5H17" /></>;
-    case "subagent":
-      return <><circle cx="9" cy="8" r="3" /><path d="M3.5 19c.7-3 2.9-4.6 5.5-4.6S13.8 16 14.5 19" /><circle cx="17" cy="9.5" r="2.2" /><path d="M15.6 14.6c2.6 0 4.3 1.3 4.9 3.9" /></>;
     case "watch":
       return <><circle cx="12" cy="12.5" r="8" /><path d="M12 8.5v4.2l2.8 1.7M9.5 2.8h5" /></>;
     }
@@ -238,10 +236,6 @@ function InlineTaskDetail({
   } else if (task.kind === "execution") {
     push(TEXT.backgroundTasks.inline.lastState, taskStatusLabel(task.status));
     if (percent !== undefined) push(TEXT.backgroundTasks.inline.progress, progressText(task, percent));
-    push(TEXT.backgroundTasks.inline.summary, task.summary.trim());
-    push(TEXT.backgroundTasks.inline.target, targetText);
-  } else if (task.kind === "subagent") {
-    push(TEXT.backgroundTasks.inline.status, taskStatusLabel(task.status));
     push(TEXT.backgroundTasks.inline.summary, task.summary.trim());
     push(TEXT.backgroundTasks.inline.target, targetText);
   } else {

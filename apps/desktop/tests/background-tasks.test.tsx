@@ -77,7 +77,6 @@ test("actions follow the server list and the capability boundary", () => {
     "evolve has no pause/resume even if a payload names them",
   );
   assert.deepEqual(availableTaskActions(task({ id: "x", kind: "execution", actions: everyAction })), ["stop"]);
-  assert.deepEqual(availableTaskActions(task({ id: "s", kind: "subagent", actions: everyAction })), ["stop"]);
   assert.deepEqual(
     availableTaskActions(watch({ id: "w", status: "running", actions: ["pause", "stop"] })),
     ["pause", "stop"],
@@ -114,7 +113,7 @@ test("panel grouping puts blocked first, watches last among in-flight tasks, end
   const pausedIdea = task({ id: "i", kind: "idea", status: "paused" });
   const runningWatch = watch({ id: "w", status: "running" });
   const done = task({ id: "d", kind: "execution", status: "completed" });
-  const failed = task({ id: "f", kind: "subagent", status: "failed" });
+  const failed = task({ id: "f", kind: "execution", status: "failed" });
   const groups = groupPanelTasks([runningWatch, done, pausedIdea, blocked, evolve, failed]);
   assert.deepEqual(groups.blocked.map((row) => row.id), ["b"]);
   assert.deepEqual(groups.active.map((row) => row.id), ["i", "e", "w"], "non-watch order is kept; watch sorts after the work it watches");
@@ -134,7 +133,7 @@ test("the sidebar state prefers running, then blocked, then paused", () => {
 });
 
 test("every running state — watches included — is named 运行中", () => {
-  for (const kind of ["evolve", "idea", "execution", "subagent", "watch"] as const) {
+  for (const kind of ["evolve", "idea", "execution", "watch"] as const) {
     assert.equal(taskStatusLabel("running"), TEXT.backgroundTasks.status.running);
     assert.ok(taskStatusLabel("running").includes("运行中"));
     assert.equal(task({ id: kind, kind }).kind, kind);
@@ -184,7 +183,7 @@ test("the transcript footer keeps active cards visible and folds ended ones behi
     task({ id: "i", kind: "idea", title: "Idea 研究", status: "paused", summary: "生成假设 · 12.3k tokens", actions: ["resume", "stop"] }),
     task({ id: "w", kind: "watch", title: "等待 evolve 结束", status: "running", summary: "目标运行中 · 最多等到 10:00", actions: ["pause", "stop"] }),
     task({ id: "c", kind: "execution", title: "已完成的命令", status: "completed", summary: "done" }),
-    task({ id: "f", kind: "subagent", title: "失败的子 Agent", status: "failed", summary: "failed" }),
+    task({ id: "f", kind: "execution", title: "失败的命令", status: "failed", summary: "failed" }),
   ];
   const markup = renderToStaticMarkup(
     <BackgroundTasksSection
@@ -200,7 +199,7 @@ test("the transcript footer keeps active cards visible and folds ended ones behi
   assert.ok(markup.includes("Idea 研究"));
   assert.ok(markup.includes("等待 evolve 结束"));
   assert.ok(!markup.includes("已完成的命令"), "completed cards start folded");
-  assert.ok(!markup.includes("失败的子 Agent"));
+  assert.ok(!markup.includes("失败的命令"));
   assert.ok(markup.includes("已完成 / 已结束 2"));
   assert.ok(markup.includes("3 个进行中"));
   // Distinct kind marks and status pills.
@@ -218,8 +217,8 @@ test("the transcript footer keeps active cards visible and folds ended ones behi
   assert.doesNotMatch(markup, /已检查|下次检查|立即检查/u);
 });
 
-test("all five kind icons are distinct and labelled by kind, with watch never called 监视中", () => {
-  const tasks = (["evolve", "idea", "execution", "subagent", "watch"] as const).map((kind) =>
+test("all four kind icons are distinct and labelled by kind, with watch never called 监视中", () => {
+  const tasks = (["evolve", "idea", "execution", "watch"] as const).map((kind) =>
     task({
       id: kind,
       kind,
@@ -232,7 +231,7 @@ test("all five kind icons are distinct and labelled by kind, with watch never ca
   const markup = renderToStaticMarkup(
     <BackgroundTasksSection client={staticClient()} onAction={() => {}} onOpenTask={() => {}} sessionId="s1" tasks={tasks} />,
   );
-  for (const kind of ["evolve", "idea", "execution", "subagent", "watch"]) {
+  for (const kind of ["evolve", "idea", "execution", "watch"]) {
     assert.ok(markup.includes(`bg-kind-icon is-${kind}`));
   }
   assert.doesNotMatch(markup, /监视中|等待中/u);
@@ -362,7 +361,7 @@ test("the panel list groups blocked, in-flight and ended tasks and offers the sa
     task({ id: "b", kind: "execution", title: "需要授权的命令", status: "blocked", actions: ["stop"] }),
     task({ id: "e", kind: "evolve", title: "evolve 搜索", status: "running", actions: ["pause", "stop"] }),
     watch({ id: "w", title: "监视任务", status: "running", actions: ["pause", "stop"] }),
-    task({ id: "d", kind: "subagent", title: "完成的子 Agent", status: "completed" }),
+    task({ id: "d", kind: "execution", title: "完成的命令", status: "completed" }),
   ];
   const opened: string[] = [];
   const handled: string[] = [];

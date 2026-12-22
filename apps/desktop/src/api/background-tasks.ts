@@ -14,7 +14,7 @@
 
 /**
  * The session's unified background tasks: one read over evolve searches,
- * Idea Tree researches, background executions, subagents and watches, plus
+ * Idea Tree researches, background executions and watches, plus
  * the single control entry point for pausing, resuming and stopping them.
  *
  * The server owns which actions a task supports (`actions[]`); this client
@@ -24,7 +24,7 @@
 
 import type { ApiClient } from "./client.js";
 
-export type BackgroundTaskKind = "evolve" | "idea" | "execution" | "subagent" | "watch";
+export type BackgroundTaskKind = "evolve" | "idea" | "execution" | "watch";
 
 export type BackgroundTaskStatus =
   | "running"
@@ -107,7 +107,7 @@ export const EMPTY_BACKGROUND_COUNTS: BackgroundTaskCounts = {
   completed: 0,
 };
 
-const KINDS: readonly BackgroundTaskKind[] = ["evolve", "idea", "execution", "subagent", "watch"];
+const KINDS: readonly BackgroundTaskKind[] = ["evolve", "idea", "execution", "watch"];
 const ACTIONS: readonly BackgroundTaskAction[] = ["pause", "resume", "stop"];
 export const ACTIVE_BACKGROUND_STATUSES: ReadonlySet<BackgroundTaskStatus> = new Set(["running", "paused", "blocked"]);
 const STATUS_ALIASES: Record<string, BackgroundTaskStatus> = {

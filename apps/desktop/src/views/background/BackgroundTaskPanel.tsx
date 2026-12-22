@@ -304,7 +304,6 @@ export function BackgroundTaskDetail({
     if (value.trim() !== "") rows.push({ label, value });
   };
   if (task.kind === "execution") push(TEXT.backgroundTasks.inline.lastState, taskStatusLabel(task.status));
-  if (task.kind === "subagent") push(TEXT.backgroundTasks.inline.status, taskStatusLabel(task.status));
   if (task.summary.trim() !== "") push(TEXT.backgroundTasks.inline.summary, task.summary.trim());
   if (task.target !== undefined) {
     const status = task.target.status === undefined ? "" : ` · ${targetStatusLabel(task.target.status)}`;

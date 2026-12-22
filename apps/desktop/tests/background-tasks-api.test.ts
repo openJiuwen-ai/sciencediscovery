@@ -87,7 +87,6 @@ test("server counts win when present; a partial payload falls back to computed c
     { id: "a", kind: "idea", status: "paused" },
     { id: "b", kind: "execution", status: "blocked" },
     { id: "c", kind: "evolve", status: "failed" },
-    { id: "d", kind: "subagent", status: "running" },
   ];
   const provided = normalizeBackgroundTaskListResponse({
     tasks,
@@ -96,7 +95,7 @@ test("server counts win when present; a partial payload falls back to computed c
   assert.deepEqual(provided.counts, { active: 9, blocked: 2, paused: 1, completed: 3 });
 
   const partial = normalizeBackgroundTaskListResponse({ tasks, counts: { blocked: 4 } });
-  assert.deepEqual(partial.counts, { active: 3, blocked: 4, paused: 1, completed: 1 });
+  assert.deepEqual(partial.counts, { active: 2, blocked: 4, paused: 1, completed: 1 });
 
   assert.deepEqual(normalizeBackgroundTaskListResponse(null), {
     tasks: [],
