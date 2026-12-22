@@ -299,6 +299,9 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const [dragging, setDragging] = useState(false);
   const [file, setFile] = useState<File>(), [inspection, setInspection] = useState<PackageInspection>();
   const [inspectedProject, setInspectedProject] = useState<string>();
+  const [inspectNonce, setInspectNonce] = useState(0);
+  const inspectAttempt = useRef("");
+  const inspectSeq = useRef(0);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   /** Whether a dialog is on screen, for a callback that settles after it left. */
   const dialogRef = useRef(dialog);
@@ -313,7 +316,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
    * belongs to that dialog: left in `error`, it is drawn on the page once the
    * dialog is gone, which reads as the cancel itself having failed.
    */
-  function close() { setError(""); setDialog(undefined); }
+  function close() { inspectSeq.current += 1; inspectAttempt.current = ""; setError(""); setDialog(undefined); }
   // The preview service's own sentence: shown under 技术细节/Technical details, never as
   // the visible lead, which stays localized (#1347 review).
   const [estimateError, setEstimateError] = useState("");
@@ -693,15 +696,31 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     }
     finally { busyRef.current = false; setBusy(false); }
   }
+  function inspectSelected(selected: File, destination: string) {
+    const key = `${selected.name}:${selected.size}:${selected.lastModified}:${destination}:${inspectNonce}`;
+    inspectAttempt.current = key;
+    const seq = ++inspectSeq.current;
+    void perform(async () => {
+      const next = await inspectPackage(client, destination, selected);
+      if (seq !== inspectSeq.current || dialogRef.current !== "import") return;
+      setInspection(next);
+      setInspectedProject(destination);
+    }, true);
+  }
   useEffect(() => {
     // File selection can happen before the inbox project id is known. Inspect
     // once the destination exists so the import button does not stay disabled.
-    if (dialog !== "import" || !file || !projectId || inspection || busy) return;
-    void perform(async () => {
-      setInspection(await inspectPackage(client, projectId, file));
-      setInspectedProject(projectId);
-    }, true);
-  }, [busy, client, dialog, file, inspection, projectId]);
+    // A failed inspect must not restart just because the busy flag settled.
+    if (dialog !== "import") {
+      inspectSeq.current += 1;
+      inspectAttempt.current = "";
+      return;
+    }
+    if (!file || !projectId || inspection) return;
+    const key = `${file.name}:${file.size}:${file.lastModified}:${projectId}:${inspectNonce}`;
+    if (inspectAttempt.current === key) return;
+    inspectSelected(file, projectId);
+  }, [client, dialog, file, inspection, inspectNonce, projectId]);
   async function copyResearch(id?: string) {
     const source = id ? detail : activeDetail;
     if (!source || copying.current || copy?.state === "copying" || (id ? isEvidenceSessionReadOnly(source) : !canContinue)) return;
@@ -890,7 +909,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
               <div className="research-file-card-header">
                 <span aria-hidden="true" className="research-file-card-icon"><svg fill="none" height="20" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="20"><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v5h4" /></svg></span>
                 <span className="research-file-card-body"><b>{file.name}</b><span>{formatBytes(file.size)}</span></span>
-                <label className="research-file-card-reselect">{t.reselect}<input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); if (selected && projectId) void perform(async () => { setInspection(await inspectPackage(client, projectId, selected)); setInspectedProject(projectId); }, true); }} /></label>
+                <label className="research-file-card-reselect">{t.reselect}<input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); inspectAttempt.current = ""; if (selected && projectId) inspectSelected(selected, projectId); }} /></label>
               </div>
               {inspection ? <>
                 <p className="research-import-meta">{inspection.manifest.source.title ? <><b>{inspection.manifest.source.title}</b> · </> : null}{inspection.objectCount} {t.objects} · {t.recordsBytes} {formatBytes(inspection.recordsBytes)}</p>
@@ -909,12 +928,13 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
 
             </div>
           ) : (
-            <label className={`research-package-upload${dragging ? " is-dragging" : ""}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); const selected = event.dataTransfer.files[0]; if (!selected || busy) return; setFile(selected); setInspection(undefined); setInspectedProject(undefined); if (projectId) void perform(async () => { setInspection(await inspectPackage(client, projectId, selected)); setInspectedProject(projectId); }, true); }}><svg aria-hidden="true" className="research-upload-icon" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11a3 3 0 0 1 3-3h8l4 4h12a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><circle cx="31" cy="13" r="7" fill="white"/><path d="M31 9v8m-4-4h8"/></svg><strong>{t.choose}</strong><span>{t.dropHint}</span><input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); if (selected && projectId) void perform(async () => { setInspection(await inspectPackage(client, projectId, selected)); setInspectedProject(projectId); }, true); }} /></label>
+            <label className={`research-package-upload${dragging ? " is-dragging" : ""}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); const selected = event.dataTransfer.files[0]; if (!selected || busy) return; setFile(selected); setInspection(undefined); setInspectedProject(undefined); inspectAttempt.current = ""; if (projectId) inspectSelected(selected, projectId); }}><svg aria-hidden="true" className="research-upload-icon" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11a3 3 0 0 1 3-3h8l4 4h12a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><circle cx="31" cy="13" r="7" fill="white"/><path d="M31 9v8m-4-4h8"/></svg><strong>{t.choose}</strong><span>{t.dropHint}</span><input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); inspectAttempt.current = ""; if (selected && projectId) inspectSelected(selected, projectId); }} /></label>
           )}
         </> : <p>{t.branchHint}</p>}
         {error ? <div role="alert" className="research-package-error">
           <p>{error}</p>
           {estimateError && error === t.estimateFailed ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{estimateError}</code></details> : null}
+          {dialog === "import" && file && projectId && !inspection ? <button className="secondary-button" disabled={busy} onClick={() => { inspectAttempt.current = ""; setInspectNonce(value => value + 1); }} type="button">{t.retryInspect}</button> : null}
         </div> : null}
       </div>
       <footer className="modal-footer"><button aria-label={dialog === "branch" ? t.closeBranch : undefined} className="secondary-button" disabled={busy} onClick={() => close()} type="button">{dialog === "branch" ? t.close : t.cancelAction}</button><button className="primary-button" disabled={busy || (dialog === "export" ? !preview?.revision || estimating || blockedByLimit || !previewMatchesSelection : dialog === "import" ? !inspection : !messageId || !detail || isEvidenceSessionReadOnly(detail) || copy?.state === "copying")} type="button" onClick={() => {
