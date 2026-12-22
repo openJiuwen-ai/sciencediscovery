@@ -360,6 +360,13 @@ export function createPlatformServices(
   const evolveRunTokens = new RunTokenRegistry();
   const ideaResearch = createIdeaResearchClient({ url: config.evolve.url, token: config.evolve.internalToken, connection: () => evolveAvailability.connection(),
     apiOrigin: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`, store, tokens: evolveRunTokens });
+  store.watches.setTargetResolver("evolve_run", async (owner, targetId) => {
+    const run = await evolutionStore.readRun(targetId);
+    if (!run || run.sessionId !== owner.sessionId) return { status: "missing", terminal: true, missing: true };
+    return { status: run.status, terminal: !isEvolveRunActive(run.status), title: run.goal.statement };
+  });
+  store.watches.setTargetResolver("idea_research", async (owner, targetId) =>
+    ideaResearch.targetStatus(owner.sessionId, targetId));
   const evolveCas = new CasStore(config.dataDir);
   const evolveCandidates = new CandidateSources(
     config.dataDir, process.env.SCIENCE_AGENT_EVOLVE_CANDIDATE_DIR?.trim() || undefined,
@@ -381,6 +388,7 @@ export function createPlatformServices(
     // the sidecar is loopback-only anyway.
     {
       apiOrigin: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`,
+      onRunSettled: (runId, status) => { store.watches.settleTarget("evolve_run", runId, status); },
       cas: evolveCas,
       workspacePath: (sessionId: string) => store.workspacePath(sessionId),
       workspaceVersions: new VersionStore(store.dataDir),
@@ -849,6 +857,9 @@ export async function initializePlatformServices(
     .catch((error: unknown) => {
       apiLog.warn("evolve_boot_failed", { reason: error instanceof Error ? error.message : String(error) });
     });
+  await store.watches.reconcile().catch((error: unknown) => {
+    apiLog.warn("watch_reconcile_failed", { reason: error instanceof Error ? error.message : String(error) });
+  });
 
   const startupSettings = store.getMemoryGraphSettings();
   // The sidecar starts on `local`, so only a Neo4j choice needs pushing.

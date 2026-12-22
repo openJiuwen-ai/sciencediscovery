@@ -218,6 +218,9 @@ export interface EvolveOrchestratorOptions {
    * side that can read it.
    */
   publishResult?: (input: { run: EvolveRun; winnerCodeHash: string }) => Promise<void>;
+  /** Told whenever a run reaches a terminal status, including boots that
+   *  adopt an orphaned run. Used by background watches. */
+  onRunSettled?: (runId: string, status: EvolveRun["status"]) => void;
 }
 
 export interface StartEvolveRunInput {
@@ -545,6 +548,7 @@ export class EvolveOrchestrator {
             + "same design"
           : "the control plane restarted and this search was interrupted; it can be resumed",
       });
+      this.notifyRunSettled(run.id, "failed");
       adopted += 1;
     }
     if (adopted) apiLog.info("evolve_runs_adopted", { count: adopted });
@@ -950,6 +954,7 @@ export class EvolveOrchestrator {
     if (current && !isEvolveRunActive(current.status)) return; // already terminal
     if (bestNodeIndex !== undefined) await this.store.patchRun(runId, { bestNodeIndex });
     await this.store.finishRun(runId, status, failure);
+    this.notifyRunSettled(runId, status);
     if (status === "succeeded" && bestNodeIndex !== undefined) {
       await this.publishWinner(runId, bestNodeIndex);
     } else {
@@ -1022,6 +1027,16 @@ export class EvolveOrchestrator {
       } catch (error) {
         apiLog.warn("evolve_settle_listener_failed", { reason: String(error), runId });
       }
+    }
+  }
+
+  /** Terminal-status hook for background watches; it does not affect the
+   *  run's lifecycle and a failure to notify must not fail the run. */
+  private notifyRunSettled(runId: string, status: EvolveRun["status"]): void {
+    try {
+      this.options.onRunSettled?.(runId, status);
+    } catch (error) {
+      apiLog.warn("evolve_run_settled_hook_failed", { reason: String(error), runId });
     }
   }
 

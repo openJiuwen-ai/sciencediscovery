@@ -183,6 +183,9 @@ export function createIdeaResearchClient(options: {
       // command that can carry a terminal status answers a view.
       const views: IdeaResearchView[] = operation === "revisions" ? [] : body.items ?? (body.research ? [body] : []);
       for (const view of views) {
+        if (terminal(view.research.status)) {
+          options.store.watches?.settleTarget("idea_research", view.research.id, view.research.status);
+        }
         if (terminal(view.research.status) && grants.has(view.research.id) && grants.get(view.research.id) === observedGrants.get(view.research.id)) retire(view.research.id);
       }
       return body;
@@ -212,6 +215,7 @@ export function createIdeaResearchClient(options: {
           // that same state carrying the mark of a run that started and stopped
           // again. Retire the grant and report the view: telling the caller it
           // failed would invite a retry, and a retried create makes a second one.
+          options.store.watches?.settleTarget("idea_research", issued, status);
           retire(issued);
           return known.view;
         }
@@ -253,7 +257,10 @@ export function createIdeaResearchClient(options: {
         // its read-back both failed before it existed. No terminal state is ever
         // coming for it, so this 404 is the only chance to release the grant —
         // otherwise it is read every five seconds until `close()`.
-        if (error instanceof CommandRefused && error.status === 404) retire(researchId);
+        if (error instanceof CommandRefused && error.status === 404) {
+          options.store.watches?.settleMissing("idea_research", researchId);
+          retire(researchId);
+        }
       });
     }
   }, RETIRE_SWEEP_MS);
@@ -338,7 +345,10 @@ export function createIdeaResearchClient(options: {
           if (!line.startsWith("data: ")) continue;
           try {
             const parsed = JSON.parse(line.slice(6)) as { research?: { status?: string } };
-            if (terminal(parsed.research?.status)) settle();
+            if (terminal(parsed.research?.status)) {
+              options.store.watches?.settleTarget("idea_research", researchId, parsed.research!.status!);
+              settle();
+            }
           } catch {
             // A frame we cannot read is not a terminal state.
           }
@@ -380,5 +390,16 @@ export function createIdeaResearchClient(options: {
       id: n.id, hypothesis: n.hypothesis, status: n.status, score: n.score, insight: n.insight,
     })), insight: view.graph.nodes.find(n => n.id === "ROOT")?.insight };
   }
-  return { command, restore, cleanup, events, summary, close() { clearInterval(timer); for (const id of [...grants.keys()]) retire(id); } };
+  async function targetStatus(sessionId: string, researchId: string) {
+    try {
+      const view: IdeaResearchView = await command(sessionId, "get", { researchId });
+      return { status: view.research.status, terminal: terminal(view.research.status), title: view.research.objective };
+    } catch (error) {
+      if (error instanceof CommandRefused && error.status === 404) {
+        return { status: "missing", terminal: true, missing: true };
+      }
+      throw error;
+    }
+  }
+  return { command, restore, cleanup, events, summary, targetStatus, close() { clearInterval(timer); for (const id of [...grants.keys()]) retire(id); } };
 }
