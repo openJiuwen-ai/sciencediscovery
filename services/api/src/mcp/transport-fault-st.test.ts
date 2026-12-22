@@ -270,10 +270,10 @@ test("M01 (#2114): a read timeout keeps its budget in the typed envelope", async
   assert.equal(timeout.failure?.kind, "transport");
   assert.equal(timeout.failure?.failureKind, "timeout");
   assert.equal(f.fault.state.calls, 1, "the delayed tool call reached the server");
-  // The attempt inherits the invocation deadline, which can have already spent time.
-  const budget = timeout.failure?.budgetS;
-  assert.ok(typeof budget === "number" && budget > 0 && budget <= saved.timeoutSeconds,
-    `the timeout records a positive attempt budget within the saved deadline: ${budget}`);
+  // The saved ceiling equals the saved deadline and is what the envelope
+  // records: a one-second budget must never be reported as a drifted 0.999.
+  assert.equal(timeout.failure?.budgetS, saved.timeoutSeconds,
+    "the per-call timeout is the recorded budget");
   assert.equal(timeout.failure?.endpoint, f.faultOrigin);
   assert.equal(timeout.failure?.method, "POST");
   assert.doesNotMatch(JSON.stringify(timeout), /\/mcp/);

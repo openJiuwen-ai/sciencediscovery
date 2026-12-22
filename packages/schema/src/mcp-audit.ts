@@ -46,7 +46,10 @@ export interface McpFailureEnvelope {
   phase?: string;
   /** HTTP method the failed request used, when the producer knows it. */
   method?: string;
-  /** Present only for a timeout; other failures must not carry it. */
+  /** Present only for a timeout; other failures must not carry it. Records the
+   * budget that actually limited the call in seconds: the configured per-call
+   * ceiling, or the smaller remaining invocation deadline when the deadline was
+   * tighter or a retry narrowed it. */
   budgetS?: number;
   toolId?: string;
   message?: string;

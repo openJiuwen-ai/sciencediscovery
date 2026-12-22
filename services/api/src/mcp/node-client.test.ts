@@ -27,7 +27,7 @@ import type { LogFields, OperationalLogger } from "@sciencediscovery/operational
 import type { McpInvokeRequest, ResolvedProxy } from "@sciencediscovery/schema";
 
 import { effectiveRouting, loadExtensionsConfig } from "./extensions-config.js";
-import { McpNodeClient, proxyEnvOverlay, readFailureEnvelope, resolveMcpPython, sourceHttpFailure, ToolReportedError } from "./node-client.js";
+import { McpNodeClient, mcpTimeoutBudgetMs, proxyEnvOverlay, readFailureEnvelope, resolveMcpPython, sourceHttpFailure, ToolReportedError } from "./node-client.js";
 
 const SDK_SERVER = import.meta.resolve("@modelcontextprotocol/sdk/server/index.js");
 const SDK_STDIO = import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js");
@@ -1134,6 +1134,82 @@ test("#2114: an aborted MCP transport is a transport failure, not semantic", asy
     assert.equal(attempt.failure?.exception, "AbortError");
     assert.equal(attempt.failure?.endpoint, fixture.origin);
     assert.equal(attempt.failure?.method, "POST");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2334: the timeout budget is the tighter of the call ceiling and the invocation deadline", () => {
+  // The configured ceiling is the number the per-call timeout enforces; the
+  // invocation deadline is the total the broker handed over. Record whichever
+  // one actually bounded the call, never the deadline minus bookkeeping drift.
+  const ceilingEqualDeadline = mcpTimeoutBudgetMs({ executionTimeoutMs: 1_000, remainingMs: 1_000, toolCallTimeoutSeconds: 1 });
+  assert.deepEqual(ceilingEqualDeadline, { budgetMs: 1_000, timeoutMs: 1_000 },
+    "equal ceiling and deadline record the configured ceiling: 1 s, not 0.999");
+  const deadlineDrifted = mcpTimeoutBudgetMs({ executionTimeoutMs: 1_000, remainingMs: 998, toolCallTimeoutSeconds: 1 });
+  assert.deepEqual(deadlineDrifted, { budgetMs: 1_000, timeoutMs: 998 },
+    "bookkeeping drift before the attempt does not lower the recorded budget");
+  const ceilingTighter = mcpTimeoutBudgetMs({ executionTimeoutMs: 5_000, remainingMs: 4_500, toolCallTimeoutSeconds: 1 });
+  assert.deepEqual(ceilingTighter, { budgetMs: 1_000, timeoutMs: 1_000 },
+    "a two-second deadline under a one-second ceiling records the ceiling");
+  const deadlineTighter = mcpTimeoutBudgetMs({ executionTimeoutMs: 1_000, remainingMs: 1_000, toolCallTimeoutSeconds: 30 });
+  assert.deepEqual(deadlineTighter, { budgetMs: 1_000, timeoutMs: 1_000 },
+    "a tighter deadline records the remaining deadline, never the 30 s ceiling");
+  const noCeiling = mcpTimeoutBudgetMs({ executionTimeoutMs: 5_000, remainingMs: 3_250 });
+  assert.deepEqual(noCeiling, { budgetMs: 3_250, timeoutMs: 3_250 },
+    "without a per-call ceiling the remaining deadline is the budget");
+  const retry = mcpTimeoutBudgetMs({ attemptNumber: 2, executionTimeoutMs: 1_000, remainingMs: 400, toolCallTimeoutSeconds: 1 });
+  assert.deepEqual(retry, { budgetMs: 400, timeoutMs: 400 },
+    "a retry narrowed by the remaining deadline reports the narrowed budget, not the ceiling");
+});
+
+test("#2334: a 1 s ceiling under a 1 s invocation deadline records budgetS 1 in a real timeout", async () => {
+  const fixture = await faultClient({ toolCallTimeoutSeconds: 1 });
+  try {
+    fixture.setMode("delay");
+    const request = faultRequest();
+    request.execution.timeoutMs = 1_000;
+    const response = await fixture.client.invoke(request);
+    fixture.release();
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "timeout");
+    assert.equal(attempt.failure?.budgetS, 1, "the equal ceiling and deadline record 1 s, not the drifted remainder");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2334: a tighter invocation deadline records the remaining budget, not the larger ceiling", async () => {
+  const fixture = await faultClient({ toolCallTimeoutSeconds: 30 });
+  try {
+    fixture.setMode("delay");
+    const request = faultRequest();
+    request.execution.timeoutMs = 1_000;
+    const response = await fixture.client.invoke(request);
+    fixture.release();
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "timeout");
+    const budget = attempt.failure?.budgetS;
+    assert.ok(typeof budget === "number" && budget > 0 && budget <= 1,
+      `the deadline bounded the call, so the budget stays within 1 s and never reports the 30 s ceiling: ${budget}`);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2334: without a per-call ceiling the timeout budget stays the remaining deadline", async () => {
+  const fixture = await faultClient();
+  try {
+    fixture.setMode("delay");
+    const request = faultRequest();
+    request.execution.timeoutMs = 1_000;
+    const response = await fixture.client.invoke(request);
+    fixture.release();
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "timeout");
+    const budget = attempt.failure?.budgetS;
+    assert.ok(typeof budget === "number" && budget > 0 && budget <= 1,
+      `an uncapped server records the remaining deadline as its budget: ${budget}`);
   } finally {
     await fixture.cleanup();
   }
