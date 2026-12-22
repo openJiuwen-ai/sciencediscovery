@@ -146,14 +146,14 @@ export class McpSourceCatalog {
   /** Ask the app layer whether each ready source is actually usable. The
    *  catalog stays a generic status table; the probe owns any connector-specific
    *  configuration and upstream request (review F3). */
-  private async probeReadiness(): Promise<void> {
+  private async probeReadiness(statuses: Map<string, McpSourceStatus> = this.statuses): Promise<void> {
     if (!this.readinessProbe) return;
     for (const source of this.registry.list()) {
       const id = source.manifest.id;
-      const current = this.statuses.get(id);
+      const current = statuses.get(id);
       if (!current) continue;
       const down = (status: SourceReadinessOverride["status"], error?: string): void => {
-        this.statuses.set(id, {
+        statuses.set(id, {
           ...current, availableTools: [], missingTools: Object.keys(source.manifest.tools),
           status, ...(error ? { error } : {}),
         });
@@ -228,6 +228,10 @@ export class McpSourceCatalog {
     if (this.inFlight) await this.inFlight.catch(() => undefined);
     const liveRevision = this.configurationRevision?.();
     if (this.catalog && liveRevision !== undefined && this.catalogRevision === liveRevision) {
+      // A source waiting for a local service changes no configuration: the
+      // cached snapshot would otherwise stay `waiting` for this explicit
+      // reload path until some unrelated read re-probes it.
+      if (this.listStatuses().some((status) => status.status === "waiting")) await this.reprobeReadiness();
       return this.getCatalog()!;
     }
     return this.reload(signal);
@@ -249,10 +253,15 @@ export class McpSourceCatalog {
     const catalog = this.catalog;
     if (!catalog || !this.readinessProbe) return;
     this.readinessRun = (async () => {
-      for (const source of this.registry.list()) {
-        this.statuses.set(source.manifest.id, statusFor(source.manifest, catalog));
-      }
-      await this.probeReadiness();
+      // Derive the next status map off to the side and publish it only once
+      // the probe has settled: a reader during the probe keeps seeing the
+      // previous status (e.g. `waiting`) instead of an unverified, catalog-
+      // derived `ready`.
+      const next = new Map<string, McpSourceStatus>();
+      for (const source of this.registry.list()) next.set(source.manifest.id, statusFor(source.manifest, catalog));
+      await this.probeReadiness(next);
+      this.statuses.clear();
+      for (const [id, status] of next) this.statuses.set(id, status);
     })().finally(() => { this.readinessRun = undefined; });
     return this.readinessRun;
   }

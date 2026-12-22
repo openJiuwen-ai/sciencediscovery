@@ -54,19 +54,9 @@ function stubTransport(catalog: McpCatalog, invoke: McpTransportClient["invoke"]
   };
 }
 
-test("MCP source API exposes only native MCP sources", async (context) => {
-  const previousWikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
-  const previousWikiToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
-  delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
-  delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
-  context.after(() => {
-    if (previousWikiUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
-    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousWikiUrl;
-    if (previousWikiToken === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
-    else process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = previousWikiToken;
-  });
-  const dataDir = await mkdtemp(resolve(tmpdir(), "sciencediscovery-mcp-api-"));
-  const config: ServerConfig = {
+
+function sourceApiConfig(dataDir: string): ServerConfig {
+  return {
     authToken: "test-token",
     dataDir,
     gatewayIdleTimeoutMs: 240_000,
@@ -94,6 +84,21 @@ test("MCP source API exposes only native MCP sources", async (context) => {
     memoryGraph: { url: "http://127.0.0.1:17674", internalToken: "test" },
     evolve: { url: "http://127.0.0.1:4313", internalToken: "test" },
   };
+}
+
+test("MCP source API exposes only native MCP sources", async (context) => {
+  const previousWikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  const previousWikiToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  context.after(() => {
+    if (previousWikiUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousWikiUrl;
+    if (previousWikiToken === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = previousWikiToken;
+  });
+  const dataDir = await mkdtemp(resolve(tmpdir(), "sciencediscovery-mcp-api-"));
+  const config: ServerConfig = sourceApiConfig(dataDir);
   const wiki = createLlmWikiSource("http://127.0.0.1:8100");
   let wikiReachable = false;
   const wikiProbe: McpTransportClient["invoke"] = async (request) => {
@@ -215,4 +220,71 @@ test("MCP source API exposes only native MCP sources", async (context) => {
     .every((source) => source.status.status === "unavailable"));
   assert.ok(sources.every((source) => Object.keys(source.manifest.tools).length > 0));
   assert.equal(sources.find((source) => source.manifest.id === "uniprot")?.manifest.transport.type, "mcp");
+});
+
+test("POST /api/mcp/sources/reload re-probes a waiting source without a configuration change", async (context) => {
+  const previousWikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  const previousWikiToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  context.after(() => {
+    if (previousWikiUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousWikiUrl;
+    if (previousWikiToken === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = previousWikiToken;
+  });
+  const dataDir = await mkdtemp(resolve(tmpdir(), "sciencediscovery-mcp-reload-"));
+  const wiki = createLlmWikiSource("http://127.0.0.1:8100");
+  let wikiReachable = false;
+  const wikiProbe: McpTransportClient["invoke"] = async (request) => {
+    if (request.serverId !== "llm-wiki" || request.toolName !== "search") throw new Error("not invoked in this test");
+    const healthy: McpInvokeResponse = { attempts: [], content: [], durationMs: 1, isError: false, requestId: request.requestId, serverId: "llm-wiki", structuredContent: { sources: [] }, toolName: "search" };
+    const unreachable: McpInvokeResponse = { attempts: [], content: [{ text: "ConnectError from 127.0.0.1:8100", type: "text" }], durationMs: 1, isError: true, requestId: request.requestId, serverId: "llm-wiki", structuredContent: { ok: false, kind: "transport", failureKind: "unreachable" }, toolName: "search" };
+    return wikiReachable ? healthy : unreachable;
+  };
+  const server = createApiServer(sourceApiConfig(dataDir), {
+    mcpTransport: stubTransport({
+      loadedAt: new Date().toISOString(),
+      revision: "catalog-reload",
+      servers: [{
+        description: "LLM Wiki",
+        enabled: true,
+        id: "llm-wiki",
+        tools: Object.values(wiki.manifest.tools).map((tool) => ({
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+          name: tool.mcpToolName ?? tool.id,
+          schemaHash: `wiki-${tool.id}`,
+        })),
+        transport: "stdio",
+      }],
+    }, wikiProbe),
+  });
+  context.after(async () => {
+    await closeApiServer(server);
+    await cleanupTempDir(dataDir, { label: "mcp source-api reload dataDir" });
+  });
+  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const listed = await fetch(`${origin}/api/mcp/sources`, { headers: { authorization: "Bearer test-token" } })
+      .then((response) => response.json() as Promise<Array<{ manifest: { id: string }; status: McpSourceStatus }>>)
+      .catch(() => []);
+    if (listed.find((source) => source.manifest.id === "llm-wiki")?.status.status === "waiting") break;
+    if (Date.now() >= deadline) assert.fail("fixture API did not bring llm-wiki to waiting within 30s");
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  // Starting the local service changes no configuration: the explicit reload
+  // endpoint re-probes a waiting source instead of returning the cached status.
+  wikiReachable = true;
+  const reload = await fetch(`${origin}/api/mcp/sources/reload`, {
+    method: "POST",
+    headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(reload.status, 200);
+  const body = await reload.json() as { sources: McpSourceStatus[] };
+  assert.equal(body.sources.find((status) => status.sourceId === "llm-wiki")?.status, "ready");
+  assert.deepEqual(body.sources.find((status) => status.sourceId === "llm-wiki")?.availableTools.sort(), ["get_page", "get_pages", "search"]);
 });

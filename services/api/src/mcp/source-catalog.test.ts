@@ -202,6 +202,78 @@ test("Wiki readiness waits for an unreachable local service and re-probes to rea
   }
 });
 
+test("a readiness re-probe keeps the previous status while the probe is in flight", async () => {
+  const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  const source = createLlmWikiSource("http://127.0.0.1:8100");
+  const registry = createMcpSourceRegistry().register(source);
+  const remoteCatalog: McpCatalog = {
+    loadedAt: "2026-01-01T00:00:00Z", revision: "wiki-reprobe",
+    servers: [{ id: "llm-wiki", enabled: true, transport: "stdio",
+      tools: Object.values(source.manifest.tools).map((tool) => ({ name: tool.mcpToolName ?? tool.id,
+        description: tool.description, inputSchema: tool.inputSchema, schemaHash: "test" })) }],
+  };
+  const unreachable = { attempts: [], content: [{ text: "ConnectError from 127.0.0.1:8100", type: "text" }], durationMs: 1, isError: true, requestId: "test", serverId: "llm-wiki", structuredContent: { ok: false, kind: "transport", failureKind: "unreachable" }, toolName: "search" } as McpInvokeResponse;
+  const healthy = { attempts: [], content: [], durationMs: 1, isError: false, requestId: "test", serverId: "llm-wiki", structuredContent: { sources: [] }, toolName: "search" } as McpInvokeResponse;
+  let reachable = false;
+  let releaseProbe!: () => void;
+  let probeGate = Promise.resolve();
+  const gateway = { async catalog() { return remoteCatalog; }, async reload() { return remoteCatalog; },
+    invoke: async () => { if (reachable) await probeGate; return reachable ? healthy : unreachable; } } as McpTransportClient;
+  const catalog = new McpSourceCatalog(registry, gateway, undefined, undefined, undefined, undefined,
+    createLlmWikiReadiness({ source: () => registry.get("llm-wiki"), gateway, proxy: () => undefined }));
+  try {
+    delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    await catalog.refresh();
+    assert.equal(catalog.getStatus("llm-wiki").status, "waiting");
+    reachable = true;
+    probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+    const reprobe = catalog.reprobeReadiness();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The catalog-derived `ready` is not published until the probe answers.
+    assert.equal(catalog.getStatus("llm-wiki").status, "waiting");
+    assert.deepEqual(catalog.getStatus("llm-wiki").availableTools, []);
+    releaseProbe();
+    await reprobe;
+    assert.equal(catalog.getStatus("llm-wiki").status, "ready");
+  } finally {
+    if (previousUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousUrl;
+  }
+});
+
+test("reloadIfChanged re-probes a waiting source when the configuration revision is unchanged", async () => {
+  const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  const source = createLlmWikiSource("http://127.0.0.1:8100");
+  const registry = createMcpSourceRegistry().register(source);
+  const remoteCatalog: McpCatalog = {
+    loadedAt: "2026-01-01T00:00:00Z", revision: "wiki-reload",
+    servers: [{ id: "llm-wiki", enabled: true, transport: "stdio",
+      tools: Object.values(source.manifest.tools).map((tool) => ({ name: tool.mcpToolName ?? tool.id,
+        description: tool.description, inputSchema: tool.inputSchema, schemaHash: "test" })) }],
+  };
+  const unreachable = { attempts: [], content: [{ text: "ConnectError from 127.0.0.1:8100", type: "text" }], durationMs: 1, isError: true, requestId: "test", serverId: "llm-wiki", structuredContent: { ok: false, kind: "transport", failureKind: "unreachable" }, toolName: "search" } as McpInvokeResponse;
+  const healthy = { attempts: [], content: [], durationMs: 1, isError: false, requestId: "test", serverId: "llm-wiki", structuredContent: { sources: [] }, toolName: "search" } as McpInvokeResponse;
+  let reachable = false;
+  let reloads = 0;
+  const gateway = { async catalog() { return remoteCatalog; }, async reload() { reloads += 1; return remoteCatalog; },
+    invoke: async () => reachable ? healthy : unreachable } as McpTransportClient;
+  const catalog = new McpSourceCatalog(registry, gateway, undefined, undefined, undefined, () => "rev-1",
+    createLlmWikiReadiness({ source: () => registry.get("llm-wiki"), gateway, proxy: () => undefined }));
+  try {
+    delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    await catalog.refresh();
+    assert.equal(catalog.getStatus("llm-wiki").status, "waiting");
+    reachable = true;
+    const result = await catalog.reloadIfChanged();
+    assert.equal(reloads, 0, "unchanged revision must not reset connections");
+    assert.equal(result.revision, "wiki-reload");
+    assert.equal(catalog.getStatus("llm-wiki").status, "ready");
+  } finally {
+    if (previousUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousUrl;
+  }
+});
+
 test("disabled source lookup comes from the app layer and does not infer disabled from unavailable status", async () => {
   const registry = createMcpSourceRegistry().register(adapter(manifest()));
   const remoteCatalog: McpCatalog = {

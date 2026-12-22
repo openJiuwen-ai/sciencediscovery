@@ -1081,8 +1081,11 @@ export class McpNodeClient {
             ...(stderrTail ? { stderrTail } : {}),
             toolName: request.toolName,
           });
-          if (finalStatus === "transport-error") {
+          if (finalStatus === "transport-error" && !reported) {
             // A dead stdio subprocess or dropped connection: reconnect on retry.
+            // A transport envelope the server itself reported (its upstream is
+            // unreachable) comes from a healthy session; closing it would respawn
+            // the bridge on every poll of a waiting source.
             await this.closeSession(request.serverId, "transport_error");
           }
         }

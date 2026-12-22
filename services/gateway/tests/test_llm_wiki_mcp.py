@@ -132,10 +132,24 @@ class LlmWikiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["truncated_by_budget"])
 
     async def test_http_errors_redirects_and_oversized_results_are_not_hidden(self):
-        for status in [302, 404, 503]:
-            with self.client(lambda request: httpx.Response(status, headers={"location": "http://other.test"})):
-                with self.assertRaises(httpx.HTTPStatusError):
+        # A redirect is never followed: it is a malformed Wiki answer.
+        with self.client(lambda request: httpx.Response(302, headers={"location": "http://other.test"})):
+            with self.assertRaisesRegex(ValueError, "unexpected redirect HTTP 302"):
+                await wiki.get_page("a.md")
+        # HTTP failures carry the shared typed envelope, so the readiness
+        # classifier sees the statusCode instead of a generic "request failed".
+        for status, failure_kind in [(404, "semantic-error"), (503, "server-error")]:
+            with self.client(lambda request, status=status: httpx.Response(status, headers={"location": "http://other.test"})):
+                with self.assertRaises(RuntimeError) as caught:
                     await wiki.get_page("a.md")
+            envelope = caught.exception.envelope
+            self.assertEqual(envelope["kind"], "http")
+            self.assertEqual(envelope["statusCode"], status)
+            self.assertEqual(envelope["failureKind"], failure_kind)
+        # A non-JSON reply is an invalid response, not a decoder traceback.
+        with self.client(lambda request: httpx.Response(200, content=b"<html>not json</html>")):
+            with self.assertRaisesRegex(ValueError, "Invalid LLM Wiki JSON response"):
+                await wiki.get_page("a.md")
         with self.client(lambda request: httpx.Response(200, content=b"x" * 101)), patch.object(wiki, "MAX_RESPONSE_BYTES", 100):
             with self.assertRaisesRegex(ValueError, "RESPONSE_TOO_LARGE"):
                 await wiki.get_page("a.md")
