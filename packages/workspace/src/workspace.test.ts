@@ -719,6 +719,8 @@ test("run_shell rejects non-Bash scriptPath before dispatch and keeps Bash scrip
   await writeFile(resolve(root, "analysis.py"), "s = 'GGCCAT'\nprint(len(s))\n");
   await writeFile(resolve(root, "analysis.R"), "cat('ok\\n')\n");
   await writeFile(resolve(root, "python-tool.sh"), "#!/usr/bin/env python3\nprint('py')\n");
+  await writeFile(resolve(root, "analysis.js"), "console.log('js')\n");
+  await writeFile(resolve(root, "node-tool.sh"), "#!/usr/bin/env node\nconsole.log('node')\n");
   await writeFile(resolve(root, "plain-bash"), "printf 'plain\\n'\n");
   await writeFile(resolve(root, "nested.bash"), "#!/usr/bin/env bash\nprintf 'nested\\n'\n");
   context.after(() => rm(fixtureRoot, { force: true, recursive: true }));
@@ -741,10 +743,12 @@ test("run_shell rejects non-Bash scriptPath before dispatch and keeps Bash scrip
   const tool = tools.find((candidate) => candidate.name === "run_shell");
   assert.ok(tool);
 
-  for (const [scriptPath, reason] of [
-    ["analysis.py", /Python script/u],
-    ["analysis.R", /R script/u],
-    ["python-tool.sh", /non-Bash interpreter "python3"/u],
+  for (const [scriptPath, reason, example] of [
+    ["analysis.py", /Python script/u, /command="python analysis\.py"/u],
+    ["analysis.R", /R script/u, /command="Rscript analysis\.R"/u],
+    ["python-tool.sh", /non-Bash interpreter "python3"/u, /command="python python-tool\.sh"/u],
+    ["analysis.js", /JavaScript script/u, /command="node analysis\.js"/u],
+    ["node-tool.sh", /non-Bash interpreter "node"/u, /command="node node-tool\.sh"/u],
   ] as const) {
     const rejected = await tool.execute("shell-rejected", { scriptPath });
     assert.equal(rejected.isError, true, `${scriptPath} must be rejected before Bash runs it`);
@@ -758,7 +762,10 @@ test("run_shell rejects non-Bash scriptPath before dispatch and keeps Bash scrip
     assert.match(details.error.message, new RegExp(scriptPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"));
     assert.match(details.error.message, /scriptPath only accepts Bash scripts/u);
     assert.match(details.error.message, /No command was dispatched/u);
-    assert.match(details.error.message, /command="(?:python|Rscript) /u);
+    assert.match(details.error.message, example);
+    if (scriptPath === "analysis.js" || scriptPath === "node-tool.sh") {
+      assert.doesNotMatch(details.error.message, /python/iu, "non-Python rejections must not suggest python");
+    }
   }
   assert.deepEqual(executedCodes, [], "non-Bash scripts never reach the shell");
 
