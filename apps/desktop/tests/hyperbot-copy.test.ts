@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 
 import { TEXT } from "../src/text.js";
 import {
-  hyperbotFieldLabels, hyperbotMissingLabels, hyperbotMissingSummary,
+  hyperbotFieldLabels, hyperbotMissingLabels,
 } from "../src/views/settings/hyperbot-copy.js";
 
 test("Hyperbot connection fields are named in the active dictionary", () => {
@@ -35,14 +35,11 @@ test("Hyperbot connection fields are named in the active dictionary", () => {
 test("a missing field is reported in the order the server sent it", () => {
   const labels = hyperbotFieldLabels();
   assert.deepEqual(hyperbotMissingLabels(["token", "url"]), [labels.token, labels.url]);
-  assert.equal(hyperbotMissingSummary(["url"]), TEXT.settings.system.hyperbot.missing(labels.url));
-  assert.equal(hyperbotMissingSummary(["url", "model"]),
-    TEXT.settings.system.hyperbot.missing(`${labels.url}, ${labels.model}`));
+
 });
 
 test("an unknown field id still reaches the user", () => {
   // A newer server may name a field this build has no label for. Dropping it
   // would produce a summary that hides the reason the connection is unusable.
   assert.deepEqual(hyperbotMissingLabels(["futureField"]), ["futureField"]);
-  assert.match(hyperbotMissingSummary(["futureField"]), /futureField/);
 });

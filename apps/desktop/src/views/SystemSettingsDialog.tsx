@@ -33,7 +33,6 @@ import { NetworkSettings } from "./settings/NetworkSettings.js";
 import { RuntimeSettings } from "./settings/RuntimeSettings.js";
 import { QuotaSettings } from "./settings/QuotaSettings.js";
 import { WebSearchSettings } from "./settings/WebSearchSettings.js";
-import { HyperbotSettings } from "./settings/HyperbotSettings.js";
 import { ProxySettings } from "./settings/ProxySettings.js";
 import { SkillsSettings } from "./settings/SkillsSettings.js";
 import { McpServers } from "./settings/system/McpServers.js";
@@ -59,7 +58,6 @@ export type SettingsGroup =
   | "remote"
   | "quotas"
   | "web"
-  | "hyperbot"
   | "proxies"
   | "timeouts"
   | "session-management"
@@ -70,7 +68,7 @@ type CategoryId = "system" | "intelligence" | "connection" | "workspace" | "abou
 const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
   { groups: ["general"], id: "system" },
   { groups: ["models", "usage", "idea-tree", "memory", "web"], id: "intelligence" },
-  { groups: ["sandbox-network", "hyperbot", "proxies", "remote"], id: "connection" },
+  { groups: ["sandbox-network", "proxies", "remote"], id: "connection" },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" },
   // 关于 is a page the reader opens once, not one they work in, so it stands
   // alone at the bottom of the menu. Its category has no name of its own: the
@@ -240,18 +238,8 @@ export function SystemSettingsDialog({
   // drawer that traps first can call preventDefault and this one stands down.
   useDialogFocusTrap(panel, { initial: "panel" });
 
-  // The Hyperbot page is only useful on a build whose executor is Hyperbot;
-  // `/api/health` reports `hyperbotConfigured` only on those builds, which
-  // `state.hyperbot` mirrors. Listing it on every other build opens a page
-  // that can only say its settings do not apply here (#2580).
-  const categories = state.hyperbot === undefined
-    ? CATEGORIES.map((category) => ({
-      ...category,
-      groups: category.groups.filter((item) => item !== "hyperbot"),
-    }))
-    : CATEGORIES;
-  const navCategories = filterSettingsGroups(navQuery, TEXT.settings.system.groups, categories);
-  const navMatches = filteredSettingsGroups(navQuery, TEXT.settings.system.groups, categories);
+  const navCategories = filterSettingsGroups(navQuery, TEXT.settings.system.groups, CATEGORIES);
+  const navMatches = filteredSettingsGroups(navQuery, TEXT.settings.system.groups, CATEGORIES);
   const filtering = navQuery.trim() !== "";
   const meta = TEXT.settings.system.groups[group];
 
@@ -326,8 +314,6 @@ export function SystemSettingsDialog({
         return <QuotaSettings client={client} onSaved={actions.applyQuotaSettings} />;
       case "web":
         return <WebSearchSettings client={client} onConfirm={actions.confirmAction} />;
-      case "hyperbot":
-        return <HyperbotSettings client={client} />;
       case "proxies":
         return <ProxySettings client={client} onConfirm={actions.confirmAction} />;
       case "timeouts":

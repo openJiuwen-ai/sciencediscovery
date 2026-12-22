@@ -13,16 +13,13 @@
 // limitations under the License.
 
 /**
- * Wording for the Hyperbot connection, shared by the settings page and the
- * first-run guide.
+ * Wording for the Hyperbot connection first-run guide.
  *
  * The server reports stable field identifiers (`url`, `token`, `modelRoute`,
  * `model`) rather than sentences, because it has no interface language. These
- * helpers turn them into the labels of the active dictionary, once, so the two
- * surfaces cannot disagree about which field is missing.
+ * helpers turn them into the labels of the active dictionary.
  */
 
-import type { HyperbotConnectionSource } from "../../api/hyperbot.js";
 import { TEXT } from "../../text.js";
 
 /** The field labels, in the order the connection needs them. */
@@ -33,18 +30,4 @@ export function hyperbotFieldLabels(): Record<string, string> {
 export function hyperbotMissingLabels(missing: readonly string[]): string[] {
   const fields = hyperbotFieldLabels();
   return missing.map((field) => fields[field] ?? field);
-}
-
-export function hyperbotMissingSummary(missing: readonly string[]): string {
-  return TEXT.settings.system.hyperbot.missing(hyperbotMissingLabels(missing).join(", "));
-}
-
-export function hyperbotSourceLabel(source: HyperbotConnectionSource | null): string | undefined {
-  const text = TEXT.settings.system.hyperbot;
-  switch (source) {
-    case "env": return text.sourceEnv;
-    case "file": return text.sourceFile;
-    case "preset": return text.sourcePreset;
-    default: return undefined;
-  }
 }

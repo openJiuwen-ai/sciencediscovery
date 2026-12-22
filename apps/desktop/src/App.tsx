@@ -2159,17 +2159,13 @@ export function App({ initialToken }: Props) {
 
   // A Hyperbot build with no usable connection gets its own screen instead of
   // a chat that fails on every message. It is dismissible, so a reader can
-  // still reach 设置 › Hyperbot 连接 or use the rest of the workspace (#2173).
+  // still use the rest of the workspace (#2173).
   if (state.hyperbot && !state.hyperbot.configured && !hyperbotGuideDismissed) {
     return (
       <>
         <HyperbotSetupScreen
           client={client}
           onConfigured={() => actions.retryBoot()}
-          onOpenSettings={() => {
-            setHyperbotGuideDismissed(true);
-            openSettings("hyperbot");
-          }}
           onSkip={() => setHyperbotGuideDismissed(true)}
           status={state.hyperbot}
         />

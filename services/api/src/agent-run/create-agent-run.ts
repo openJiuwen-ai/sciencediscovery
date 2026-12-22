@@ -95,7 +95,7 @@ function hyperbotUnconfiguredError(reason?: string, env: NodeJS.ProcessEnv = {})
     ? `missing ${missing.join(", ")}`
     : "its connection settings are incomplete");
   const error = new Error(
-    `Hyperbot needs its connection settings: ${detail}. Open Settings › Hyperbot connection and add them.`,
+    `Hyperbot needs its connection settings: ${detail}. Ask your administrator to complete the Hyperbot connection settings.`,
   ) as Error & { code: string };
   error.code = "hyperbot-unconfigured";
   return error;

@@ -90,7 +90,6 @@ describe("settings entry on a failed run", () => {
       ["model-credential-missing", "models"],
       ["transport-error", "proxies"],
       ["timeout", "timeouts"],
-      ["hyperbot-unconfigured", "hyperbot"],
     ];
     for (const [code, group] of cases) {
       const html = render({ error: { code, message: "failed" }, status: "failed", terminal: true }, { onOpenSettings: () => {} });
@@ -101,7 +100,7 @@ describe("settings entry on a failed run", () => {
   it("draws no control for a class whose sentence names no in-app place", () => {
     // The last three send the reader to the composer's model chooser, which is
     // not the profile registry Settings › Models manages.
-    for (const code of ["rate-limited", "semantic-error", "stream-dropped",
+    for (const code of ["hyperbot-unconfigured", "rate-limited", "semantic-error", "stream-dropped",
       "server-error", "stream-unreadable", "invalid-tool-call"]) {
       const html = render({ error: { code, message: "failed" }, status: "failed", terminal: true }, { onOpenSettings: () => {} });
       assert.doesNotMatch(html, /class="run-failure-settings"/u, code);

@@ -188,8 +188,10 @@ describe("the settings rows that keep their explanation painted", () => {
     // two more source tags (five rows): 12 painted, 24 hidden, still 36 tags.
     // 设置 › 科学记忆 (#2688) keeps its one hinted row and marks it visible:
     // still 36 rows, 13 painted and 24 − 1 = 23 hidden.
-    assert.equal(rows.length, 36, "a Row gained or lost a hint");
+    // Removing the Hyperbot connection page removes its seven hidden hints:
+    // 36 - 7 = 29 total rows, and 23 - 7 = 16 hidden hints.
+    assert.equal(rows.length, 29, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 23, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 16, "a hint escaped the mark without joining the allowance");
   });
 });
