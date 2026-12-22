@@ -947,6 +947,9 @@ test("a terminal research writes one background completion notice", async () => 
   const store = {
     ...storeWith({}),
     notifications: { background: (owner: unknown, id: string, message: string) => calls.push({ owner, id, message }) },
+    isIdeaBackgroundTarget: () => true,
+    clearIdeaBackgroundTarget: () => {},
+    recordIdeaBackgroundTarget: () => {},
   };
   const original = globalThis.fetch;
   globalThis.fetch = (async () => ({
@@ -965,6 +968,81 @@ test("a terminal research writes one background completion notice", async () => 
     assert.deepEqual(calls[0]!.owner, { sessionId: "s1", agentId: "main" });
     assert.equal(calls[0]!.id, "research-1");
     assert.match(calls[0]!.message, /finished with status completed/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+function trackedStore(initialTracked = true) {
+  const calls = { background: [] as Array<{ id: string; message: string }>, markRead: [] as string[], cleared: [] as string[], recorded: [] as string[] };
+  let tracked = initialTracked;
+  const store = {
+    ...storeWith({}),
+    notifications: {
+      background: (_owner: unknown, id: string, message: string) => calls.background.push({ id, message }),
+      markRead: (_owner: unknown, _kind: string, id: string) => { calls.markRead.push(id); return true; },
+    },
+    isIdeaBackgroundTarget: () => tracked,
+    clearIdeaBackgroundTarget: (_session: string, id: string) => { tracked = false; calls.cleared.push(id); },
+    recordIdeaBackgroundTarget: (_session: string, id: string) => calls.recorded.push(id),
+  };
+  return { store, calls };
+}
+
+test("listing or pausing a resting research never emits a completion notice", async () => {
+  const { store, calls } = trackedStore(false);
+  const original = globalThis.fetch;
+  let status = "paused";
+  globalThis.fetch = (async () => ({
+    ok: true,
+    json: async () => ({ research: { id: "research-1", status, objective: "Compare", phase: "ideate", round: 1, batch: [], batchCompleted: 0, tokens: 0 },
+      graph: { edges: [], nodes: [], objective: "Compare", revision: 0, treeId: "research-1" } }),
+  })) as never;
+  try {
+    const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens });
+    await client.command("s1", "list");
+    await client.command("s1", "pause", { researchId: "research-1" });
+    assert.deepEqual(calls.background, []);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("the Agent reading a terminal research marks its background notice read", async () => {
+  const { store, calls } = trackedStore();
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => ({
+    ok: true,
+    json: async () => ({
+      research: { id: "research-1", status: "completed", objective: "Compare" },
+      graph: { edges: [], nodes: [{ id: "ROOT", insight: "done", kind: "insight" }], objective: "Compare", revision: 0, treeId: "research-1" },
+    }),
+  })) as never;
+  try {
+    const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens });
+    await client.summary("s1", "research-1");
+    assert.equal(calls.background.length, 1);
+    assert.deepEqual(calls.markRead, ["research-1"]);
+    assert.deepEqual(calls.cleared, ["research-1"]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a persisted target is checked after a restart with no in-memory grant", async () => {
+  const { store, calls } = trackedStore();
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => ({
+    ok: true,
+    json: async () => ({ research: { id: "research-1", status: "completed", objective: "Compare" },
+      graph: { edges: [], nodes: [], objective: "Compare", revision: 0, treeId: "research-1" } }),
+  })) as never;
+  try {
+    const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens });
+    await client.targetStatus("s1", "research-1");
+    await client.targetStatus("s1", "research-1");
+    assert.equal(calls.background.length, 1, "the unique notice and cleared target stop a second wake");
+    assert.match(calls.background[0]!.message, /finished with status completed/);
   } finally {
     globalThis.fetch = original;
   }
