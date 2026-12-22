@@ -67,7 +67,11 @@ async def _request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
             async with client.stream(method, url, **kwargs) as response:
                 if response.is_redirect:
                     raise ValueError(f"Invalid LLM Wiki response: unexpected redirect HTTP {response.status_code}")
-                raise_for_status(response)
+                if response.status_code >= 400:
+                    # The shared helper reads the body to classify a 406; a
+                    # streamed response has not loaded it yet.
+                    await response.aread()
+                    raise_for_status(response)
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
                     body.extend(chunk)

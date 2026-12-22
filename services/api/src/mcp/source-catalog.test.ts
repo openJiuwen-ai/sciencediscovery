@@ -274,6 +274,42 @@ test("reloadIfChanged re-probes a waiting source when the configuration revision
   }
 });
 
+test("a stale re-probe does not overwrite a catalog applied while it was in flight", async () => {
+  const registry = createMcpSourceRegistry().register(adapter(manifest()));
+  const withTools: McpCatalog = {
+    loadedAt: "2026-01-01T00:00:00Z", revision: "rev-1",
+    servers: [{ enabled: true, id: "demo-server", transport: "stdio", tools: [{
+      name: "search", description: "Search", schemaHash: "s",
+      inputSchema: { additionalProperties: false, properties: { query: { type: "string" } }, required: ["query"], type: "object" },
+    }] }],
+  };
+  const withoutTools: McpCatalog = {
+    loadedAt: "2026-01-02T00:00:00Z", revision: "rev-2",
+    servers: [{ enabled: true, id: "demo-server", transport: "stdio", tools: [] }],
+  };
+  let current = withTools;
+  let releaseProbe!: () => void;
+  let probeGate = Promise.resolve();
+  let probes = 0;
+  const readinessProbe = async () => { probes += 1; if (probes === 2) await probeGate; return undefined; };
+  const gateway = { async catalog() { return current; }, async reload() { return current; },
+    invoke: async () => { throw new Error("unused"); } } as McpTransportClient;
+  const catalog = new McpSourceCatalog(registry, gateway, undefined, undefined, undefined, undefined, readinessProbe);
+  await catalog.refresh();
+  assert.equal(catalog.getStatus("demo").status, "ready");
+  probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+  const reprobe = catalog.reprobeReadiness();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  // A configuration change lands while the re-probe is still in flight.
+  current = withoutTools;
+  await catalog.reload();
+  assert.equal(catalog.getStatus("demo").status, "degraded");
+  releaseProbe();
+  await reprobe;
+  assert.equal(catalog.getStatus("demo").status, "degraded",
+    "the stale re-probe must not overwrite the newer catalog's statuses");
+});
+
 test("disabled source lookup comes from the app layer and does not infer disabled from unavailable status", async () => {
   const registry = createMcpSourceRegistry().register(adapter(manifest()));
   const remoteCatalog: McpCatalog = {
