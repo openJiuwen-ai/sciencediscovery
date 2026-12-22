@@ -1847,3 +1847,215 @@ test("imported writable copies compare retrieval off, both channels and one fail
     await rm(root, { force: true, recursive: true });
   }
 });
+
+test("writable copy keeps the open child receipt until history Check again re-reads it", async () => {
+  setLanguage("zh-CN");
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-import-recheck-"));
+  const continueBodies: unknown[] = [];
+  const receipts: ContinueReceipt[] = [];
+  const reads: string[] = [];
+  let dual: ReactTestRenderer | undefined;
+  let panel: ReactTestRenderer | undefined;
+  let server = await startHelper(root, "history");
+  try {
+    const tracked = helperClient(server, { continueBodies, receipts });
+    const client = {
+      ...tracked,
+      request: async (path: string, init: RequestInit = {}) => {
+        if ((init.method ?? "GET") === "GET") reads.push(path);
+        return await tracked.request(path, init);
+      },
+    };
+    const source = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-import-recheck-source" }),
+    }) as { id: string; firstSession: { id: string } };
+    const seeded = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed-diagnostic", root, source.firstSession.id, source.id,
+    ]);
+    const sourceRunId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+    const sourcePlan = await client.request(`/api/evolve/runs/${sourceRunId}/round`) as {
+      lastRound: { engineRound: number; commitId: string };
+      nextItems: Array<{ itemId: string }>;
+    };
+    const sourceContinue = await client.request(`/api/evolve/runs/${sourceRunId}/continue`, {
+      method: "POST",
+      body: JSON.stringify({
+        requestId: "v01-desktop-import-recheck-n3",
+        sessionId: source.firstSession.id,
+        engineRound: sourcePlan.lastRound.engineRound,
+        commitId: sourcePlan.lastRound.commitId,
+        retrievalEnabled: false,
+        items: sourcePlan.nextItems,
+      }),
+    }) as ContinueReceipt;
+    assert.equal(sourceContinue.executionCounts.n3, 1);
+
+    const exported = await client.raw(
+      `/api/projects/${source.id}/research-package?sessionId=${source.firstSession.id}&level=complete`,
+    );
+    assert.equal(exported.ok, true, await exported.clone().text());
+    const packageBytes = Buffer.from(await exported.arrayBuffer());
+    const target = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-import-recheck-target" }),
+    }) as { id: string; firstSession: { id: string } };
+    const imported = await client.raw(
+      `/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`,
+      { method: "POST", body: packageBytes },
+    );
+    assert.equal(imported.ok, true, await imported.text());
+    const snapshotRuns = await client.request(`/api/evolve/runs?sessionId=${target.firstSession.id}`) as EvolveRun[];
+    const snapshotRun = snapshotRuns.find((item) => item.origin === "snapshot" && item.sourceRunId === sourceContinue.childRun.id)
+      ?? snapshotRuns.find((item) => item.origin === "snapshot");
+    assert.ok(snapshotRun, "imported snapshot did not restore a read-only run");
+    const snapshotSeq = snapshotRun.lastSeq;
+    const snapshotCount = snapshotRuns.length;
+
+    const started = await client.request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+      method: "POST",
+      body: JSON.stringify({ requestId: "v01-desktop-import-recheck-copy" }),
+    }) as { id: string };
+    const copied = await waitUntilReady(async () =>
+      await client.request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as {
+        state: string; error?: string; entrySessionId?: string;
+      },
+    "writable research copy");
+    assert.equal(copied.state, "ready", copied.error);
+    const copySessionId = copied.entrySessionId!;
+
+    await server.stop();
+    const historySeed = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed-history", root, copySessionId,
+    ]);
+    server = await startHelper(root, "history");
+    const live = helperClient(server, { continueBodies, receipts });
+    const liveClient = {
+      ...live,
+      request: async (path: string, init: RequestInit = {}) => {
+        if ((init.method ?? "GET") === "GET") reads.push(path);
+        return await live.request(path, init);
+      },
+    };
+    const history = JSON.parse(historySeed.stdout) as { versionId: string; sha256: string };
+    const copyParent = await findCopyParent(liveClient, copySessionId);
+    const caseId = await authorizeCopyHistory(
+      liveClient, copySessionId, history.versionId, history.sha256, ["sequence", "structure"],
+    );
+    await writeHistoryFlag(root, "v01-structure-hit", true);
+
+    await act(async () => {
+      panel = create(<EvolveContinuePanel
+        client={liveClient as never}
+        onError={(message) => { throw new Error(message); }}
+        onRunChanged={() => {}}
+        run={copyParent}
+      />);
+    });
+    await enableCopySeqPreview(panel!);
+    const textOf = (node: { children: Array<unknown> } | string): string =>
+      typeof node === "string" ? node : node.children.map((child) => textOf(child as { children: Array<unknown> } | string)).join("");
+    await waitFor(
+      () => panel!.root.findAll((node) => node.props?.className === "evolve-continue-preview")
+        .map((node) => textOf(node)).join("").includes(caseId),
+      "copy preview hit",
+    );
+    const receiptIndex = receipts.length;
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length === receiptIndex + 1, "copy continue receipt");
+    const receipt = receipts[receiptIndex]!;
+    assertLocalCitations(receipt.retrieval, caseId, history.versionId, history.sha256, "copy continue");
+    assert.equal(receipt.executionCounts.A, 0);
+    assert.equal(receipt.executionCounts.B, 0);
+    assert.equal(receipt.executionCounts.n3, 0);
+    assert.equal(receipt.executionCounts.n4, 1);
+    const childId = receipt.childRun.id;
+    const copyRuns = await liveClient.request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
+    const copyChild = copyRuns.find((item) => item.id === childId);
+    assert.ok(copyChild, "writable copy child run missing");
+    assert.equal(copyChild.resumedFromRunId, copyParent.id);
+    await act(async () => panel!.unmount());
+    panel = undefined;
+
+    await act(async () => {
+      dual = create(
+        <>
+          <HistoryChannelStatus client={liveClient as never} sessionId={copySessionId} />
+          <EvolveContinuePanel
+            client={liveClient as never}
+            onError={(message) => { throw new Error(message); }}
+            onRunChanged={() => {}}
+            run={copyChild}
+          />
+        </>,
+      );
+    });
+    const receiptText = () => dual!.root.findAll((node) => node.props?.className === "evolve-continue-result")
+      .map((node) => textOf(node)).join("");
+    await waitFor(
+      () => receiptText().includes(history.sha256) && receiptText().includes("n4")
+        && Boolean(dual!.root.findAll((node) =>
+          node.type === "button" && String(node.props.children) === TEXT.researchHistory.retry)[0]),
+      "open child receipt with verified citation",
+    );
+    const postsBefore = continueBodies.length;
+    const childGetsBeforeDelete = reads.filter((path) => path === `/api/evolve/runs/${childId}/continue`).length;
+
+    await liveClient.request(`/api/sessions/${copySessionId}/research-history/sources/source-a`, { method: "DELETE" });
+    await liveClient.request(`/api/sessions/${copySessionId}/research-history/sources/source-b`, { method: "DELETE" });
+    const revoked = await liveClient.request(`/api/evolve/runs/${childId}/continue`) as ContinueReceipt;
+    assert.deepEqual(revoked.retrieval?.hits, []);
+    assert.equal(revoked.executionCounts.n4, 1);
+    assert.ok(receiptText().includes(history.sha256), "open child panel dropped citations before Check again");
+
+    const readsBeforeClick = reads.length;
+    await act(async () => {
+      dual!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.researchHistory.retry)[0]!.props.onClick();
+    });
+    await waitFor(
+      () => reads.slice(readsBeforeClick).includes(`/api/evolve/runs/${childId}/continue`)
+        && !receiptText().includes(history.sha256)
+        && receiptText().includes("n4"),
+      "history Check again re-read the open child receipt",
+      () => receiptText(),
+    );
+    assert.equal(receiptText().includes(caseId), false, "recheck kept a revoked case");
+    assert.ok(receiptText().includes(TEXT.evolve.continueRound.reused(receipt.reused.join(", ") || TEXT.evolve.continueRound.none)));
+    assert.ok(receiptText().includes(TEXT.evolve.continueRound.recomputed(receipt.recomputed.join(", ") || TEXT.evolve.continueRound.none)));
+    assert.equal(continueBodies.length, postsBefore, "Check again submitted continue again");
+    assert.equal(
+      reads.filter((path) => path === `/api/evolve/runs/${childId}/continue`).length > childGetsBeforeDelete,
+      true,
+      "Check again did not GET the child receipt",
+    );
+
+    const snapshotRunsAfter = await liveClient.request(`/api/evolve/runs?sessionId=${target.firstSession.id}`) as EvolveRun[];
+    assert.equal(snapshotRunsAfter.length, snapshotCount);
+    assert.equal(snapshotRunsAfter.find((item) => item.id === snapshotRun.id)?.lastSeq, snapshotSeq);
+    const snapshotPlan = await liveClient.request(`/api/evolve/runs/${snapshotRun.id}/round`) as { canContinue: boolean };
+    assert.equal(snapshotPlan.canContinue, false);
+    const snapshotContinue = await live.raw(`/api/evolve/runs/${snapshotRun.id}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-desktop-import-recheck-snapshot",
+        sessionId: target.firstSession.id,
+        engineRound: 1,
+        commitId: "c1",
+        retrievalEnabled: false,
+        items: sourcePlan.nextItems,
+      }),
+    });
+    assert.equal(snapshotContinue.status, 409);
+    assert.match(await snapshotContinue.text(), /read-only snapshot run cannot start a continuation/);
+  } finally {
+    if (dual) await act(async () => dual!.unmount());
+    if (panel) await act(async () => panel!.unmount());
+    await server.stop();
+    await rm(root, { force: true, recursive: true });
+  }
+});
