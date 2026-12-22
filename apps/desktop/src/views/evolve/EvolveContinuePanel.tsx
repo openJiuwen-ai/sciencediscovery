@@ -70,6 +70,52 @@ function roundIdentity(plan: EvolveContinuePlan | undefined): string | undefined
   return `${plan.lastRound.engineRound}\n${plan.lastRound.commitId}`;
 }
 
+function receiptHasCitations(receipt: EvolveContinueResult | undefined): boolean {
+  return Boolean(receipt?.retrieval?.hits.some((hit) => hit.citations.length > 0));
+}
+
+function receiptIdentityMatches(
+  receipt: EvolveContinueResult | undefined,
+  expected: { parentRunId: string; childRunId: string; sessionId: string; requestId?: string },
+): boolean {
+  if (!receipt?.childRun?.id || !receipt.parentRunId) return false;
+  if (receipt.parentRunId !== expected.parentRunId) return false;
+  if (receipt.childRun.id !== expected.childRunId) return false;
+  if (receipt.childRun.sessionId && receipt.childRun.sessionId !== expected.sessionId) return false;
+  if (receipt.childRun.resumedFromRunId && receipt.childRun.resumedFromRunId !== expected.parentRunId) return false;
+  return true;
+}
+
+function receiptRequestMatches(
+  receipt: EvolveContinueResult | undefined,
+  expectedRequestId: string | undefined,
+): boolean {
+  if (!expectedRequestId) return true;
+  return Boolean(receipt?.requestId) && receipt!.requestId === expectedRequestId;
+}
+
+function receiptIdentityComplete(
+  receipt: EvolveContinueResult | undefined,
+  expected: { parentRunId: string; childRunId: string; sessionId: string; requestId?: string },
+): boolean {
+  if (!receiptIdentityMatches(receipt, expected)) return false;
+  if (receipt!.childRun.sessionId !== expected.sessionId) return false;
+  if (!receiptRequestMatches(receipt, expected.requestId)) return false;
+  return true;
+}
+
+function withoutCitations(receipt: EvolveContinueResult): EvolveContinueResult {
+  if (!receipt.retrieval) return receipt;
+  return {
+    ...receipt,
+    retrieval: {
+      ...receipt.retrieval,
+      hits: [],
+      channels: receipt.retrieval.channels.map((channel) => ({ ...channel, hits: 0 })),
+    },
+  };
+}
+
 export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Props) {
   const [plan, setPlan] = useState<EvolveContinuePlan | undefined>();
   const [result, setResult] = useState<EvolveContinueResult | undefined>();
@@ -90,6 +136,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const submitSeq = useRef(0);
   const receiptEpoch = useRef(0);
   const postedChildId = useRef<string | undefined>(undefined);
+  const postedRequestId = useRef<string | undefined>(undefined);
   const mounted = useRef(true);
   const liveSession = useRef(run.sessionId);
   const liveRun = useRef(run.id);
@@ -218,6 +265,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       shownRound.current = undefined;
       requestId.current = undefined;
       postedChildId.current = undefined;
+      postedRequestId.current = undefined;
       receiptEpoch.current += 1;
       setPlan(undefined);
       setResult(undefined);
@@ -243,6 +291,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         setFailed(false);
         if (shownRound.current !== undefined) {
           postedChildId.current = undefined;
+          postedRequestId.current = undefined;
           receiptEpoch.current += 1;
           setResult(undefined);
           clearPreview();
@@ -253,15 +302,35 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       setPlan(next);
       setPlanFailed(false);
       setRefreshing(false);
-      if (!run.resumedFromRunId) return;
+      if (!run.resumedFromRunId && !postedChildId.current) return;
       const readEpoch = receiptEpoch.current;
       const receiptTarget = postedChildId.current ?? run.id;
+      const expected = postedChildId.current
+        ? {
+          parentRunId: run.id,
+          childRunId: postedChildId.current,
+          sessionId: run.sessionId,
+          requestId: postedRequestId.current ?? requestId.current,
+        }
+        : {
+          parentRunId: run.resumedFromRunId!,
+          childRunId: run.id,
+          sessionId: run.sessionId,
+        };
       try {
         const receipt = await getEvolveContinueReceipt(client, receiptTarget);
         if (cancelled || epoch !== planEpoch.current || readEpoch !== receiptEpoch.current) return;
-        if (postedChildId.current && receipt.childRun.id !== postedChildId.current) return;
-        if (!postedChildId.current && (receipt.childRun.id !== run.id || receipt.childRun.sessionId !== run.sessionId)) {
-          setResult(undefined);
+        if (!receiptIdentityComplete(receipt, expected)) {
+          if (receiptIdentityMatches(receipt, expected) && !receiptHasCitations(receipt) && receiptRequestMatches(receipt, expected.requestId)) {
+            setResult(receipt);
+            return;
+          }
+          if (!postedChildId.current) {
+            setResult(undefined);
+            clearPreview();
+            return;
+          }
+          clearStaleCitations();
           return;
         }
         setResult(receipt);
@@ -339,9 +408,25 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         ...(retrievalObject ? { retrievalObject } : {}),
       });
       if (!submitIsCurrent(seq, requestedSession, requestedRun, round)) return;
+      const expected = {
+        parentRunId: requestedRun,
+        childRunId: next.childRun?.id ?? "",
+        sessionId: requestedSession,
+        requestId: requestId.current,
+      };
+      if (!next.childRun?.id || !receiptIdentityMatches(next, expected)) {
+        setFailed(true);
+        onErrorRef.current(TEXT.evolve.continueRound.failed);
+        return;
+      }
       postedChildId.current = next.childRun.id;
+      postedRequestId.current = requestId.current;
       receiptEpoch.current += 1;
-      setResult(next);
+      setResult(
+        receiptIdentityComplete(next, expected) || (!receiptHasCitations(next) && receiptRequestMatches(next, expected.requestId))
+          ? next
+          : withoutCitations(next),
+      );
       // A continue receipt re-verifies evidence. Drop the earlier preview and
       // any in-flight preview so only the receipt rows remain on screen.
       clearPreview();
