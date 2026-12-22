@@ -106,7 +106,7 @@ test('PRs without selected Desktop cases require builds; merge requires UI-ST; d
 
 test('all distribution profiles require the JiuwenSwarm Docker image independently of the test backend',()=>{
   for (const profile of ['pr','daily','release']) {
-    for (const backend of ['hyperbot', 'jiuwenswarm', 'legacy']) {
+    for (const backend of ['hyperbot', 'jiuwenswarm']) {
       const policy = route('workflow_dispatch', profile, backend);
       assert.equal(policy.backend, backend);
       assert.equal(policy.distribution, true);
@@ -134,11 +134,11 @@ test('all distribution profiles require the JiuwenSwarm Docker image independent
 });
 
 test('backend changes execution identity but never selects a different case',()=>{
-  const a=plan(),b=plan('legacy');
+  const a=plan(),b=plan('hyperbot');
   assert.deepEqual(a.entries.map(e=>e.id),b.entries.map(e=>e.id));
   assert.notEqual(a.digest,b.digest);
   assert.equal(verifyResults(a,a.entries.map(passed)).exitCode,0);
-  assert.equal(verifyResults(a,a.entries.map(e=>({...passed(e),actualBackend:'legacy'}))).passed,0);
+  assert.equal(verifyResults(a,a.entries.map(e=>({...passed(e),actualBackend:'hyperbot'}))).passed,0);
   assert.equal(verifyResults(a,b.entries.map(passed)).exitCode,1);
 });
 

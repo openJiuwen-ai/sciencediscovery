@@ -89,7 +89,7 @@ test('Hyperbot preserves the plan cases and accounts only for its observed backe
   assert(!checked.problems.some(({ code }) => code === 'UNSUPPORTED_BACKEND_FIXTURE'));
   const results = selected.entries.map(pass);
   assert.equal(verifyResults(selected, results).exitCode, 1);
-  assert.equal(verifyResults(selected, results.map(result => ({ ...result, actualBackend: 'legacy' }))).exitCode, 1);
+  assert.equal(verifyResults(selected, results.map(result => ({ ...result, actualBackend: 'jiuwenswarm' }))).exitCode, 1);
   assert.equal(verifyResults(selected, results.map(result => ({ ...result, actualBackend: 'hyperbot' }))).exitCode, 0);
 });
 test('concrete OS instance is selected correctly for multi-OS tests', () => {
@@ -163,10 +163,10 @@ test('task delegation capability is backend-neutral while Swarm-native requireme
 test('Desktop real capability annotations are gated by the launcher and backend', async () => {
   const check = (backend, requirements) => preflight(plan([item({ runner: 'playwright', requirements })], {
     execution: { backend },
-  }), { platform: 'linux', arch: 'x64', env: {} });
+  }), { platform: 'linux', arch: 'x64', env: { SCIENCE_E2E_HYPERBOT_HOME: '/tmp/hyperbot' } });
   assert.equal((await check('jiuwenswarm', ['managed-python', 'swarm-task'])).ok, true);
-  assert.equal((await check('legacy', ['managed-python'])).ok, true);
-  const blocked = await check('legacy', ['swarm-task', 'unknown']);
+  assert.equal((await check('hyperbot', ['managed-python'])).ok, true);
+  const blocked = await check('hyperbot', ['swarm-task', 'unknown']);
   assert.deepEqual(blocked.problems.map(({ requirement }) => requirement), ['swarm-task', 'unknown']);
   assert.ok(blocked.problems.every(({ code }) => code === 'UNSUPPORTED_BACKEND_CAPABILITY'));
 
