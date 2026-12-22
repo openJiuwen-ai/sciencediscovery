@@ -259,7 +259,78 @@ test("rejected diagnostic bytes leave no success and the same request can retry"
       (await itemBytes(dataDir, again.childRun.id, "req-retry", "n3")).toString("utf8"),
       "n3:digest-n3:A:first|B:first",
     );
+    const children = (await store.listRuns()).filter((run) => run.resumedFromRunId === runId);
+    assert.equal(children.length, 1);
+    assert.equal(children[0]?.id, again.childRun.id);
   } finally {
     await rm(dataDir, { force: true, recursive: true });
   }
 });
+
+for (const mode of ["same", "repeat-failure", "changed-item", "different-parent", "success-repeat", "concurrent"] as const) {
+  test(`diagnostic request retry stays one child for ${mode}`, async () => {
+    const dataDir = await mkdtemp(resolve(tmpdir(), "e05-request-retry-"));
+    const logPath = resolve(dataDir, "items.log");
+    process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = logPath;
+    const store = new EvolutionStore(dataDir);
+    await store.initialize();
+    try {
+      const { runId, sessionId } = await publishedRound(store);
+      const manifest = await readCommittedRoundManifest(dataDir, runId, 1, "c1");
+      assert.ok(manifest);
+      const request = {
+        requestId: "r-n3",
+        sessionId,
+        engineRound: 1,
+        commitId: "c1",
+        items: nextContinueItems(asSpecs(manifest.items)),
+        retrievalEnabled: false,
+      };
+      const fixture = resolve(dataDir, "emit.py");
+      await writeFile(
+        fixture,
+        "#!/usr/bin/env python3\nimport sys\nsys.stdin.buffer.read()\nsys.stdout.buffer.write(bytes([65,255,66]))\n",
+        { mode: 0o700 },
+      );
+      const children = async () => (await store.listRuns()).filter((run) => run.resumedFromRunId === runId);
+      if (mode !== "success-repeat") {
+        process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = fixture;
+        await assert.rejects(control(store).continueFromRound(runId, request), /not ordinary text/);
+        if (mode === "repeat-failure") {
+          await assert.rejects(control(store).continueFromRound(runId, request), /not ordinary text/);
+        }
+      }
+      process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = previousPython || "python3";
+      const cold = new EvolutionStore(dataDir);
+      await cold.initialize();
+      if (mode === "changed-item" || mode === "different-parent") {
+        const otherParent = mode === "different-parent" ? (await publishedRound(cold)).runId : runId;
+        const other = mode === "changed-item"
+          ? { ...request, items: request.items.map((item) => item.itemId === "n3" ? { ...item, inputDigest: "changed-n3" } : item) }
+          : request;
+        await assert.rejects(control(cold).continueFromRound(otherParent, other), /different request/);
+        assert.deepEqual(await logLines(logPath), []);
+      }
+      if (mode === "concurrent") {
+        const [left, right] = await Promise.all([
+          control(cold).continueFromRound(runId, request),
+          control(cold).continueFromRound(runId, request),
+        ]);
+        assert.equal(left.childRun.id, right.childRun.id);
+        assert.deepEqual(left.executionCounts, { A: 0, B: 0, n3: 1 });
+        assert.deepEqual(await logLines(logPath), ["n3"]);
+        assert.equal((await children()).length, 1);
+        return;
+      }
+      const good = await control(cold).continueFromRound(runId, request);
+      const again = await control(cold).continueFromRound(runId, request);
+      assert.equal(good.childRun.id, again.childRun.id);
+      assert.deepEqual(good.executionCounts, { A: 0, B: 0, n3: 1 });
+      assert.deepEqual(await logLines(logPath), ["n3"]);
+      assert.equal((await children()).length, 1);
+    } finally {
+      restore("SCIENCEDISCOVERY_EVOLVE_PYTHON", previousPython);
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  });
+}

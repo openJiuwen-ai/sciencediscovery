@@ -1118,15 +1118,18 @@ export async function continueFromCommittedRound(
       const lockedReplay = await replayAuthorizedReceipt(store, parentRunId, request, options);
       if (lockedReplay) return lockedReplay;
 
-      let intent = await readIntent(dataDir, request.requestId);
-      if (intent?.status === "failed" && intent.reason === DIAGNOSTIC_OUTPUT_REJECTION) {
-        await rm(intentPath(dataDir, request.requestId), { force: true });
-        intent = undefined;
+      const intent = await readIntent(dataDir, request.requestId);
+      const identity = requestIdentity(parentRunId, request);
+      // Identity is checked before the intent file changes. A diagnostic
+      // rejection keeps this request bound to the child it already reserved.
+      if (intent && intent.identity !== identity) {
+        throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
       }
-      if (intent) {
-        if (intent.identity !== requestIdentity(parentRunId, request)) {
-          throw new ContinueRoundError("continue requestId already belongs to a different request", 409);
-        }
+      const boundChildId = intent?.childRunId ?? await readChildLink(dataDir, request.requestId);
+      const diagnosticRetry = intent?.status === "failed"
+        && intent.reason === DIAGNOSTIC_OUTPUT_REJECTION
+        && Boolean(boundChildId);
+      if (intent && !diagnosticRetry) {
         if (intent.status === "failed") {
           throw new ContinueRoundError(intent.reason ?? "continue request failed", 409);
         }
@@ -1160,26 +1163,41 @@ export async function continueFromCommittedRound(
 
       const isolated = Boolean(versionScope && await scopeCatalogIsolated(dataDir, versionScope));
       const executor = options.executor ?? await defaultContinueExecutor(parent, isolated ? undefined : dataDir);
-      const identity = requestIdentity(parentRunId, request);
       let child: EvolveRun | undefined;
       let childRunId: string | undefined;
       try {
-        childRunId = randomUUID();
-        await writeAtomic(intentPath(dataDir, request.requestId), {
-          format: CONTINUE_RECEIPT_FORMAT,
-          requestId: request.requestId,
-          identity,
-          status: "started",
-          childRunId,
-        } satisfies ContinueIntent);
-        child = await store.createRun({
-          id: childRunId,
-          goal: parent.goal,
-          ...(parent.projectId ? { projectId: parent.projectId } : {}),
-          ...(versionScope ? { researchScopeId: versionScope } : {}),
-          resumedFromRunId: parent.id,
-          sessionId: parent.sessionId,
-        });
+        childRunId = diagnosticRetry ? boundChildId : randomUUID();
+        if (!childRunId) {
+          throw new ContinueRoundError(intent?.reason ?? "continue request failed", 409);
+        }
+        const existing = diagnosticRetry ? await store.readRun(childRunId) : undefined;
+        if (!diagnosticRetry) {
+          await writeAtomic(intentPath(dataDir, request.requestId), {
+            format: CONTINUE_RECEIPT_FORMAT,
+            requestId: request.requestId,
+            identity,
+            status: "started",
+            childRunId,
+          } satisfies ContinueIntent);
+        }
+        if (existing) {
+          if (!childBelongsToContinue(existing, parent, request, parentRunId)) {
+            throw new ContinueRoundError("continue receipt does not match the child run", 409);
+          }
+          if (existing.status === "succeeded") {
+            throw new ContinueRoundError("continue request already started and cannot be executed again", 409);
+          }
+          child = await store.patchRun(existing.id, { status: "running", error: undefined, failure: undefined });
+        } else {
+          child = await store.createRun({
+            id: childRunId,
+            goal: parent.goal,
+            ...(parent.projectId ? { projectId: parent.projectId } : {}),
+            ...(versionScope ? { researchScopeId: versionScope } : {}),
+            resumedFromRunId: parent.id,
+            sessionId: parent.sessionId,
+          });
+        }
 
         const produced = new Map<string, ResolvedRoundVersion>();
         const childItems: RoundManifestItem[] = [];
