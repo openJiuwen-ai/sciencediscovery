@@ -80,6 +80,30 @@ function localHistoryEvidence(store: Ports["store"], sessionId: string): LocalEv
   return { versionIds, hashes };
 }
 
+function localHistoryEvidenceForSessions(store: Ports["store"], sessionIds: readonly string[]): LocalEvidence {
+  const versionIds = new Set<string>();
+  const hashes = new Map<string, string>();
+  for (const sessionId of sessionIds) {
+    const local = localHistoryEvidence(store, sessionId);
+    for (const versionId of local.versionIds) versionIds.add(versionId);
+    for (const [versionId, hash] of local.hashes) hashes.set(versionId, hash);
+  }
+  return { versionIds, hashes };
+}
+
+function packagedHistoryMappingsForExport(
+  rows: HistoryMapping[],
+  artifacts: Array<{ versions: Array<{ id: string; content: { hash: string } }> }>,
+): HistoryMapping[] {
+  const hashes = new Map<string, string>();
+  for (const artifact of artifacts) {
+    for (const version of artifact.versions) hashes.set(version.id, version.content.hash);
+  }
+  return rows.filter((row) =>
+    hashes.has(row.versionId)
+    && hashes.get(row.evidenceVersionId) === row.sha256);
+}
+
 function remapHistoryMappings(
   rows: HistoryMapping[],
   versionIdMap: Map<string, string>,
@@ -1114,6 +1138,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     const selectedArtifacts = packagedArtifacts.map((artifact) => ({ ...artifact, versions: artifact.versions.map((version) => ({ ...version,
       ...(level === "necessary" && version.baseVersionId && !artifactVersionIds.has(version.baseVersionId) ? { baseVersionId: undefined } : {}),
     })) }));
+    packagedHistoryMappings = packagedHistoryMappingsForExport(packagedHistoryMappings, selectedArtifacts);
     const selectedSessionRecords: ExportSessionRecord[] = [];
     for (const record of sessionRecords) {
       const filterFiles = (paths: Set<string>) => ({ workspace: record.workspace.filter((file) => paths.has(file.path)), workspaceProvenance: record.workspaceProvenance.filter((file) => paths.has(file.file.path)) });
@@ -1924,6 +1949,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
             const remapped = remapHistoryMappings(records.historyMappings, versionIdMap, scopeId);
             omissions.push(...remapped.omissions);
             const generation = historyMappings.generation(scopeId);
+            const scopeSessions = restoredSessionIds.filter((id) => researchScopeId(store, id) === scopeId);
             const importedMappings = await historyMappings.importLocal(
               scopeId,
               remapped.mappings.map((row) => ({
@@ -1931,7 +1957,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
                 generation,
                 sourceEpoch: historyMappings.sourceEpoch(scopeId, row.sourceId),
               })),
-              localHistoryEvidence(store, sessionId),
+              localHistoryEvidenceForSessions(store, scopeSessions),
             );
             omissions.push(...importedMappings.omitted);
           }
@@ -2157,6 +2183,9 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         // original failure is the one to report, so a cleanup failure is swallowed.
         for (const affectedSessionId of new Set([...restoredSessionIds, ...affected.map((session) => session.id)])) {
           try { await engine.cleanup(projectId, affectedSessionId); } catch { /* the engine may also be the failure */ }
+        }
+        if (historyMappings) {
+          try { await historyMappings.retire([`snapshot:${operationId}`]); } catch { /* keep the original import failure */ }
         }
         throw error;
       }
