@@ -1848,24 +1848,77 @@ test("imported writable copies compare retrieval off, both channels and one fail
   }
 });
 
-test("writable copy keeps the open child receipt until history Check again re-reads it", async () => {
+type ChildGetGate = {
+  armed: boolean;
+  hang: boolean;
+  hold: Promise<void>;
+  release: () => void;
+  started: number;
+  completed: ContinueReceipt[];
+};
+
+function createChildGetGate(): ChildGetGate {
+  let release = (): void => {};
+  const hold = new Promise<void>((resolveHold) => { release = resolveHold; });
+  return { armed: false, hang: false, hold, release, started: 0, completed: [] };
+}
+
+function gatedLiveClient(
+  server: { origin: string },
+  hooks: { continueBodies: unknown[]; receipts: ContinueReceipt[] },
+  childPath: () => string,
+  gate: ChildGetGate,
+) {
+  const live = helperClient(server, hooks);
+  return {
+    live,
+    client: {
+      ...live,
+      request: async (path: string, init: RequestInit = {}) => {
+        const method = init.method ?? "GET";
+        const gated = gate.armed && method === "GET" && path === childPath();
+        if (gated) {
+          gate.started += 1;
+          if (gate.hang) await gate.hold;
+        }
+        const body = await live.request(path, init);
+        if (gated && !gate.hang) await gate.hold;
+        if (gated) gate.completed.push(body as ContinueReceipt);
+        return body;
+      },
+    },
+  };
+}
+
+function channelEmptyText(channel: "sequence" | "structure"): string {
+  return TEXT.evolve.continueRound.channelCalled(
+    channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure,
+    TEXT.evolve.continueRound.calledYes,
+    "empty",
+    0,
+  );
+}
+
+function receiptAppliedEmpty(text: string, sha256: string): boolean {
+  return text.includes(channelEmptyText("sequence"))
+    && text.includes(channelEmptyText("structure"))
+    && !text.includes(sha256);
+}
+
+async function runWritableCopyDualPanelRecheck(hang: boolean): Promise<void> {
   setLanguage("zh-CN");
-  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-import-recheck-"));
+  const root = await mkdtemp(resolve(tmpdir(), hang ? "v01-desktop-import-recheck-hang-" : "v01-desktop-import-recheck-"));
   const continueBodies: unknown[] = [];
   const receipts: ContinueReceipt[] = [];
-  const reads: string[] = [];
+  const gate = createChildGetGate();
+  gate.hang = hang;
+  let childPath = "";
   let dual: ReactTestRenderer | undefined;
   let panel: ReactTestRenderer | undefined;
   let server = await startHelper(root, "history");
   try {
     const tracked = helperClient(server, { continueBodies, receipts });
-    const client = {
-      ...tracked,
-      request: async (path: string, init: RequestInit = {}) => {
-        if ((init.method ?? "GET") === "GET") reads.push(path);
-        return await tracked.request(path, init);
-      },
-    };
+    const client = tracked;
     const source = await client.request("/api/projects", {
       method: "POST",
       body: JSON.stringify({ name: "v01-desktop-import-recheck-source" }),
@@ -1929,14 +1982,12 @@ test("writable copy keeps the open child receipt until history Check again re-re
       "--import", "tsx", helper, "seed-history", root, copySessionId,
     ]);
     server = await startHelper(root, "history");
-    const live = helperClient(server, { continueBodies, receipts });
-    const liveClient = {
-      ...live,
-      request: async (path: string, init: RequestInit = {}) => {
-        if ((init.method ?? "GET") === "GET") reads.push(path);
-        return await live.request(path, init);
-      },
-    };
+    const { live, client: liveClient } = gatedLiveClient(
+      server,
+      { continueBodies, receipts },
+      () => childPath,
+      gate,
+    );
     const history = JSON.parse(historySeed.stdout) as { versionId: string; sha256: string };
     const copyParent = await findCopyParent(liveClient, copySessionId);
     const caseId = await authorizeCopyHistory(
@@ -1973,6 +2024,7 @@ test("writable copy keeps the open child receipt until history Check again re-re
     assert.equal(receipt.executionCounts.n3, 0);
     assert.equal(receipt.executionCounts.n4, 1);
     const childId = receipt.childRun.id;
+    childPath = `/api/evolve/runs/${childId}/continue`;
     const copyRuns = await liveClient.request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
     const copyChild = copyRuns.find((item) => item.id === childId);
     assert.ok(copyChild, "writable copy child run missing");
@@ -2002,7 +2054,6 @@ test("writable copy keeps the open child receipt until history Check again re-re
       "open child receipt with verified citation",
     );
     const postsBefore = continueBodies.length;
-    const childGetsBeforeDelete = reads.filter((path) => path === `/api/evolve/runs/${childId}/continue`).length;
 
     await liveClient.request(`/api/sessions/${copySessionId}/research-history/sources/source-a`, { method: "DELETE" });
     await liveClient.request(`/api/sessions/${copySessionId}/research-history/sources/source-b`, { method: "DELETE" });
@@ -2011,27 +2062,46 @@ test("writable copy keeps the open child receipt until history Check again re-re
     assert.equal(revoked.executionCounts.n4, 1);
     assert.ok(receiptText().includes(history.sha256), "open child panel dropped citations before Check again");
 
-    const readsBeforeClick = reads.length;
+    gate.armed = true;
     await act(async () => {
       dual!.root.findAll((node) =>
         node.type === "button" && String(node.props.children) === TEXT.researchHistory.retry)[0]!.props.onClick();
     });
+    await waitFor(() => gate.started > 0, "post-click child receipt GET started");
+    await act(async () => { await new Promise((resolveWait) => setTimeout(resolveWait, 80)); });
+    const hidden = receiptText();
+    assert.equal(gate.completed.length, 0, "held child GET completed before release");
+    assert.equal(hidden.includes(history.sha256), false, "recheck did not hide the old citation");
+    assert.ok(hidden.includes("n4"), "local hide dropped execution facts");
+    assert.equal(receiptAppliedEmpty(hidden, history.sha256), false, "held GET already looked like an applied empty receipt");
+    assert.equal(continueBodies.length, postsBefore, "Check again submitted continue again");
+
+    if (hang) {
+      assert.equal(gate.completed.length, 0, "hanging child GET returned a receipt");
+      assert.equal(receiptAppliedEmpty(receiptText(), history.sha256), false, "hanging child GET was treated as applied");
+      return;
+    }
+
+    gate.release();
     await waitFor(
-      () => reads.slice(readsBeforeClick).includes(`/api/evolve/runs/${childId}/continue`)
-        && !receiptText().includes(history.sha256)
-        && receiptText().includes("n4"),
-      "history Check again re-read the open child receipt",
+      () => gate.completed.length > 0 && receiptAppliedEmpty(receiptText(), history.sha256) && receiptText().includes("n4"),
+      "history Check again applied the delayed child receipt",
       () => receiptText(),
     );
+    const applied = gate.completed[0]!;
+    assert.equal(applied.childRun.id, childId);
+    assert.equal(applied.childRun.sessionId, copySessionId);
+    assert.equal(applied.childRun.resumedFromRunId, copyParent.id);
+    assert.deepEqual(applied.retrieval?.hits, []);
+    assert.equal(applied.retrieval?.channels.find((channel) => channel.channel === "sequence")?.status, "empty");
+    assert.equal(applied.retrieval?.channels.find((channel) => channel.channel === "structure")?.status, "empty");
+    assert.equal(applied.retrieval?.channels.find((channel) => channel.channel === "sequence")?.hits, 0);
+    assert.equal(applied.retrieval?.channels.find((channel) => channel.channel === "structure")?.hits, 0);
+    assert.equal(applied.executionCounts.n4, 1);
     assert.equal(receiptText().includes(caseId), false, "recheck kept a revoked case");
     assert.ok(receiptText().includes(TEXT.evolve.continueRound.reused(receipt.reused.join(", ") || TEXT.evolve.continueRound.none)));
     assert.ok(receiptText().includes(TEXT.evolve.continueRound.recomputed(receipt.recomputed.join(", ") || TEXT.evolve.continueRound.none)));
     assert.equal(continueBodies.length, postsBefore, "Check again submitted continue again");
-    assert.equal(
-      reads.filter((path) => path === `/api/evolve/runs/${childId}/continue`).length > childGetsBeforeDelete,
-      true,
-      "Check again did not GET the child receipt",
-    );
 
     const snapshotRunsAfter = await liveClient.request(`/api/evolve/runs?sessionId=${target.firstSession.id}`) as EvolveRun[];
     assert.equal(snapshotRunsAfter.length, snapshotCount);
@@ -2053,9 +2123,18 @@ test("writable copy keeps the open child receipt until history Check again re-re
     assert.equal(snapshotContinue.status, 409);
     assert.match(await snapshotContinue.text(), /read-only snapshot run cannot start a continuation/);
   } finally {
+    gate.release();
     if (dual) await act(async () => dual!.unmount());
     if (panel) await act(async () => panel!.unmount());
     await server.stop();
     await rm(root, { force: true, recursive: true });
   }
+}
+
+test("writable copy keeps the open child receipt until history Check again re-reads it", async () => {
+  await runWritableCopyDualPanelRecheck(false);
+});
+
+test("hanging child receipt GET after Check again is not treated as an applied recheck", async () => {
+  await runWritableCopyDualPanelRecheck(true);
 });
