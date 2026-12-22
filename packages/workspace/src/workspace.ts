@@ -1045,13 +1045,10 @@ async function readFirstLine(hostPath: string): Promise<string> {
  * scripts after authorization and before dispatch, so a Python or R file is
  * never handed to Bash as syntax errors (#2752).
  */
-function quotedCommandPath(
-  script: { environmentVariable?: string; path: string },
-  requestedPath: string,
-): string {
+function quotedCommandPath(script: { environmentVariable?: string; path: string }): string {
   const word = script.environmentVariable
     ? `"\${${script.environmentVariable}}"/${shellQuote(script.path)}`
-    : shellQuote(requestedPath);
+    : shellQuote(script.path);
   return word.replaceAll('"', '\\"');
 }
 
@@ -1066,7 +1063,7 @@ async function nonBashScriptRejection(
     { constraint: "scriptPath must be a Bash script", field: "scriptPath", received: requestedPath },
   );
 
-  const quotedPath = quotedCommandPath(script, requestedPath);
+  const quotedPath = quotedCommandPath(script);
   const genericGuidance = "Run it through command with the script's own explicit interpreter instead, rather than passing it to Bash via scriptPath.";
   const extensionKind = nonBashExtensionKind(script.hostPath);
   if (extensionKind) {

@@ -747,14 +747,14 @@ test("run_shell rejects non-Bash scriptPath before dispatch and keeps Bash scrip
   assert.ok(tool);
 
   for (const [scriptPath, reason, example] of [
-    ["analysis.py", /Python script/u, /command="python 'analysis\.py'"/u],
-    ["analysis.R", /R script/u, /command="Rscript 'analysis\.R'"/u],
-    ["python-tool.sh", /non-Bash interpreter "python3"/u, /command="python 'python-tool\.sh'"/u],
-    ["analysis.js", /JavaScript script/u, /command="node 'analysis\.js'"/u],
-    ["node-tool.sh", /non-Bash interpreter "node"/u, /command="node 'node-tool\.sh'"/u],
-    ["analysis script.py", /Python script/u, /command="python 'analysis script\.py'"/u],
-    ["analysis'script.py", /Python script/u, /command="python 'analysis'\\"'\\"'script\.py'"/u],
-    ["analysis.awk", /awk script/u, /command="awk -f 'analysis\.awk'"/u],
+    ["analysis.py", /Python script/u, /command="python '\/workspace\/analysis\.py'"/u],
+    ["analysis.R", /R script/u, /command="Rscript '\/workspace\/analysis\.R'"/u],
+    ["python-tool.sh", /non-Bash interpreter "python3"/u, /command="python '\/workspace\/python-tool\.sh'"/u],
+    ["analysis.js", /JavaScript script/u, /command="node '\/workspace\/analysis\.js'"/u],
+    ["node-tool.sh", /non-Bash interpreter "node"/u, /command="node '\/workspace\/node-tool\.sh'"/u],
+    ["analysis script.py", /Python script/u, /command="python '\/workspace\/analysis script\.py'"/u],
+    ["analysis'script.py", /Python script/u, /command="python '\/workspace\/analysis'\\"'\\"'script\.py'"/u],
+    ["analysis.awk", /awk script/u, /command="awk -f '\/workspace\/analysis\.awk'"/u],
   ] as const) {
     const rejected = await tool.execute("shell-rejected", { scriptPath });
     assert.equal(rejected.isError, true, `${scriptPath} must be rejected before Bash runs it`);
@@ -807,7 +807,7 @@ test("run_shell rejection guidance preserves Skill aliases and quotes non-Bash p
 
   const workspaceRejected = await tool.execute("skill-reject-workspace", { scriptPath: "scripts/analysis.py" });
   const workspaceMessage = (workspaceRejected.details as { error: { message: string } }).error.message;
-  assert.match(workspaceMessage, /command="python 'scripts\/analysis\.py'"/u);
+  assert.match(workspaceMessage, /command="python '\/workspace\/scripts\/analysis\.py'"/u);
 
   for (const scriptPath of [
     "$SCIENCEDISCOVERY_SKILLS_DIR/selected-skill/scripts/analysis script.py",
@@ -820,6 +820,39 @@ test("run_shell rejection guidance preserves Skill aliases and quotes non-Bash p
     assert.match(message, /command="python \\"\$\{SCIENCEDISCOVERY_SKILLS_DIR\}\\"\/'selected-skill\/scripts\/analysis script\.py'"/u,
       `${scriptPath} guidance must quote the path and keep the Skills variable expandable`);
   }
+  assert.equal(executed, 0);
+});
+
+test("run_shell rejection guidance uses the resolved host path for unmounted /workspace aliases (#2752)", async (context) => {
+  const root = await mkdtemp(resolve(tmpdir(), "workspace-no-mount-"));
+  const script = resolve(root, "analysis.py");
+  await writeFile(script, "print('host')\n");
+  context.after(() => rm(root, { force: true, recursive: true }));
+  let asked = 0;
+  let executed = 0;
+  const tools = createWorkspaceTools(root, {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    executeShell: async () => {
+      executed += 1;
+      throw new Error("non-Bash script must not dispatch");
+    },
+    sandboxKindFor: async () => {
+      asked += 1;
+      return "none";
+    },
+  });
+  const tool = tools.find((candidate) => candidate.name === "run_shell");
+  assert.ok(tool);
+
+  const rejected = await tool.execute("no-mount", { scriptPath: "/workspace/analysis.py" });
+  assert.equal(rejected.isError, true);
+  const message = (rejected.details as { ok: false; error: { message: string } }).error.message;
+  const hostPath = await realpath(script);
+  const escapedHostPath = hostPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  assert.match(message, new RegExp(`command="python '${escapedHostPath}'"`, "u"));
+  assert.doesNotMatch(message, /command="python '\/workspace\//u, "an unmounted /workspace alias must not be suggested");
+  assert.equal(asked, 1);
   assert.equal(executed, 0);
 });
 
