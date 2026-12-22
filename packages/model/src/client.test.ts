@@ -31,6 +31,7 @@ import { installTestModelCatalog } from "./models-dev.fixture.js";
 import {
   classifyModelWireError,
   EmptyModelTurnError,
+  isContentPolicyRejection,
   isModelInputTooLargeError,
   modelEndpointIdentity,
   modelWireDiagnosticsOf,
@@ -1321,6 +1322,17 @@ test("HTTP/2 stream resets classify as network for model-stream retry", () => {
   // Existing socket classes stay network; unrelated product errors stay unknown.
   assert.equal(classifyModelWireError(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })), "network");
   assert.equal(classifyModelWireError(new Error("assistant refused the tool")), "unknown");
+});
+
+test("a 403 content-policy refusal is recognized without relabelling ordinary 403s", () => {
+  const sensitiveImage = 'Model request failed with status 403: {"error":{"message":"Input image may contain sensitive information. Modify the request and try again.","type":"permission_error","code":"403"}}';
+  assert.equal(isContentPolicyRejection(sensitiveImage), true);
+  assert.equal(isContentPolicyRejection("Model request failed with status 403: content_filter"), true);
+  // An ordinary 403 is still an auth/forbidden failure; a moderation phrase
+  // without a 403 status is not enough on its own.
+  assert.equal(isContentPolicyRejection("Model request failed with status 403: forbidden"), false);
+  assert.equal(isContentPolicyRejection("Model request failed with status 401: sensitive information"), false);
+  assert.equal(isContentPolicyRejection("content policy violation"), false);
 });
 
 test("Retry-After accepts delay-seconds and HTTP dates without interpreting other numeric inputs as dates", () => {

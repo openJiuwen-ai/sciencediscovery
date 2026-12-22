@@ -19,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { setTimeout as delay } from "node:timers/promises";
-import type { ModelTurn, ModelUsage, streamModelTurn } from "@sciencediscovery/model";
+import { ModelRequestError, type ModelTurn, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import { Type } from "typebox";
@@ -874,6 +874,35 @@ test("a model stream failure still reports the stream, not the reported class", 
     assert.doesNotMatch(error.message, /adapter failure/, "the reported class is not appended as well");
     const { classifyRunFailure } = await import("../run-failure.js");
     assert.equal(classifyRunFailure(error), "stream-dropped");
+  } finally {
+    await adapter.close();
+  }
+});
+
+test("a gateway-recorded content-policy 403 is carried as its own failure", async () => {
+  // The provider refused the request for an input image its moderation flagged.
+  // JiuwenSwarm only reports the fixed string, so the gateway's content-policy
+  // record must travel in the appended hint; otherwise the 403 reads as an auth
+  // failure and sends the reader to re-sign in.
+  const detail = 'Model request failed with status 403: {"error":{"message":"Input image may contain sensitive information. Modify the request and try again.","type":"permission_error","code":"403"}}';
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [] }),
+    }).then(r => r.text()).catch(() => undefined);
+    response.end(line({ event: { type: "run.failed", error: "interaction round execution failed" } })
+      + line({ done: { finalText: "" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async () => { throw new ModelRequestError(detail, 403); },
+    })(options());
+    const error = await agent.execute("go").then(() => undefined, (failure: Error) => failure);
+    assert.ok(error);
+    assert.match(error.message, /http status 403; content policy rejection/);
+    const { classifyRunFailure } = await import("../run-failure.js");
+    assert.equal(classifyRunFailure(error), "content-policy");
   } finally {
     await adapter.close();
   }

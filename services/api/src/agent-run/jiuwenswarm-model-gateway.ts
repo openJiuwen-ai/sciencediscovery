@@ -27,6 +27,7 @@ import {
   EmptyTurnRecoveryExhaustedError,
   EmptyTurnReplay,
   classifyModelWireError,
+  isContentPolicyRejection,
   isEmptyTerminalTurn,
   modelEndpointIdentity,
   streamModelTurn,
@@ -76,7 +77,15 @@ export interface ModelGateway {
    * Counts and classifications only — never prompts, answers, headers or
    * credentials — so it is safe to surface in the run's terminal error.
    */
-  lastStreamFailure(): { requestId: string; classification: ModelWireErrorClass; httpStatus?: number } | undefined;
+  lastStreamFailure(): {
+    requestId: string;
+    classification: ModelWireErrorClass;
+    httpStatus?: number;
+    /** A 403 the provider refused for the request's content (e.g. a sensitive
+     *  input image), not for its credential. Carried as a boolean so the run
+     *  can classify it without copying the provider's prose into the record. */
+    contentPolicy?: true;
+  } | undefined;
   /** Payload-free metadata for active requests; never includes prompts or arguments. */
   diagnostics(): Array<{ id: string; purpose: "task" | "auxiliary"; phase: string; elapsedMs: number;
     upstreamChunks: number; downstreamChunks: number; upstreamIdleMs: number; downstreamIdleMs: number }>;
@@ -1145,8 +1154,12 @@ export function prepareModelGateway(
       // reason this run stopped. A classified HTTP status travels with the class so
       // the reader can tell a rejected credential from an unavailable provider.
       if (!auxiliary) {
+        const contentPolicy = failure instanceof ModelRequestError
+          && failure.statusCode === 403
+          && isContentPolicyRejection(failure.message);
         lastStreamFailure = { requestId: id, classification,
-          ...(failure instanceof ModelRequestError ? { httpStatus: failure.statusCode } : {}) };
+          ...(failure instanceof ModelRequestError ? { httpStatus: failure.statusCode } : {}),
+          ...(contentPolicy ? { contentPolicy: true as const } : {}) };
       }
       trace(controller.signal.aborted ? "cancelled" : "error", true);
       const status = failure instanceof ModelRequestError && failure.statusCode >= 400 && failure.statusCode < 600 ? failure.statusCode : 502;

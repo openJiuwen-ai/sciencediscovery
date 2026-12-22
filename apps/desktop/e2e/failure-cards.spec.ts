@@ -326,6 +326,105 @@ test("a model without a saved API key is explained in both languages", async ({ 
   });
 });
 
+test("a content-policy 403 is explained in the reader's language, not as an auth failure", async ({ page, journey }) => {
+  const raw = 'Model request failed with status 403: {"error":{"message":"litellm.APIError: APIError: OpenAIException - Input image may contain sensitive information. Modify the request and try again.\\n\\nLiteLLM: model group \'deepseek-v4.1-flash-1017\' failed with the error above. No fallback was attempted.","type":"permission_error","param":null,"code":"403"}}';
+  let turn = 0;
+  const session = makeSession({ title: "内容审核拒绝的模型" });
+  const runs: ReplayRecord[] = [];
+  const mock = await installMockApi(page, { sessions: [session], runsBySession: { [session.id]: runs } });
+  await page.addInitScript(({ key, token }) => {
+    localStorage.setItem(key, token);
+    if (localStorage.getItem("sciencediscovery-desktop:locale") === null) {
+      localStorage.setItem("sciencediscovery-desktop:locale", "zh-CN");
+    }
+  }, { key: TOKEN_STORAGE_KEY, token: randomUUID() });
+
+  await page.route(`**/api/sessions/${session.id}/configuration-requests`, route => route.fulfill({
+    body: JSON.stringify({ items: [] }), contentType: "application/json", status: 200,
+  }));
+  await page.route(`**/api/sessions/${session.id}/idea-tree/research`, route => route.fulfill({
+    body: JSON.stringify({ items: [] }), contentType: "application/json", status: 200,
+  }));
+  await page.route(`**/api/sessions/${session.id}/idea-tree/graph*`, route => route.fulfill({
+    body: JSON.stringify({ graph: null, hasIdeaTreeRun: false, treeIds: [] }), contentType: "application/json", status: 200,
+  }));
+
+  // The upstream model gateway refused the request because an input image was
+  // flagged as possibly sensitive. It arrives as HTTP 403, but it is not an auth
+  // failure: the card must say so and keep the raw English only in 技术详情.
+  await page.route(`**/api/sessions/${session.id}/messages`, async route => {
+    turn++;
+    const { content } = route.request().postDataJSON() as { content: string };
+    const user = { id: `user-${turn}`, role: "user", content, createdAt: CREATED_AT };
+    const run = {
+      id: `run-${turn}`, sessionId: session.id, userMessageId: user.id,
+      createdAt: CREATED_AT, finishedAt: CREATED_AT, prompt: content, queueOrder: turn, status: "failed",
+    };
+    const events = [
+      { run: { ...run, status: "running" }, type: "run.queued" },
+      { model: { name: "DeepSeek" }, runId: run.id, settings: {}, type: "run.started" },
+      { error: raw, errorCode: "content-policy", type: "run.failed" },
+      { run, status: run.status, type: "run.status" },
+    ];
+    const stored = mock.state.sessions[0];
+    if (!stored) throw new Error("Mock Session is missing");
+    stored.messages = [...(stored.messages ?? []), user];
+    runs.push({ run, events });
+    await route.fulfill({
+      body: events.map((event, index) => `id: ${index + 1}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+      contentType: "text/event-stream", status: 200,
+    });
+  });
+
+  const cards = page.locator(".run-failure");
+  const openSession = async () => {
+    await page.goto("/");
+    const project = page.locator(".side-project-toggle").filter({ hasText: "默认项目" });
+    await expect(project).toBeVisible();
+    if (await project.getAttribute("aria-expanded") === "false") await project.click();
+    const group = page.locator(".side-project").filter({ has: project }).locator("..");
+    await group.locator(".side-session").filter({ hasText: session.title }).click();
+    await expect(page.locator("#composer-textarea")).toBeEnabled();
+  };
+
+  journey.scenario({
+    goal: "模型因输入内容可能敏感而返回 403 时，卡片用读者语言说明原因与错误码，不误导为模型鉴权失败。",
+    preconditions: ["Desktop Vite 页面", "每页独立的内存 API/SSE mock，无真实后端或模型", "上游网关对输入图片返回 403 内容审核错误"],
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSession();
+
+  await journey.step("中文界面读懂内容审核 403", "标题说明内容可能包含敏感信息，正文显示错误码 403 和修改内容的建议，不出现鉴权失败或重新登录；原始英文诊断默认折叠。", async () => {
+    await page.locator("#composer-textarea").fill("把这张海报上的 logo 缩小一点");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await expect(cards).toHaveCount(1);
+    await expect(cards.locator("h3")).toHaveText("内容可能包含敏感信息");
+    await expect(cards.locator(".run-failure-summary")).toContainText("错误码 403");
+    await expect(cards.locator(".run-failure-summary")).toContainText("敏感信息");
+    await expect(cards.locator(".run-failure-summary")).not.toContainText(/鉴权|重新登录|凭据/);
+    await expect(cards.locator("pre")).toBeHidden();
+  });
+
+  await journey.step("展开中文技术详情核对原始诊断", "展开后显示稳定失败码 content-policy 与上游返回的原始英文错误，便于排查。", async () => {
+    await cards.locator("summary").click();
+    await expect(cards.locator("pre")).toBeVisible();
+    await expect(cards.locator("pre")).toContainText("sensitive information");
+    await expect(cards.locator("pre")).toContainText("403");
+    await expect(cards.locator(".run-failure-code")).toHaveText("content-policy");
+  });
+
+  await journey.step("英文界面重放同一失败", "切换界面语言并重新打开会话后，同一历史失败卡片用英文说明内容敏感与 error code 403，不提示重新登录。", async () => {
+    await page.evaluate(() => localStorage.setItem("sciencediscovery-desktop:locale", "en"));
+    await openSession();
+    await expect(cards).toHaveCount(1);
+    await expect(cards.locator("h3")).toHaveText("Content may contain sensitive information");
+    await expect(cards.locator(".run-failure-summary")).toContainText("error code 403");
+    await expect(cards.locator(".run-failure-summary")).toContainText("sensitive information");
+    await expect(cards.locator(".run-failure-summary")).not.toContainText(/credentials|sign in again/i);
+    await expect(cards.locator("pre")).toBeHidden();
+  });
+});
+
 test("tool results localize runner, egress and proxy diagnostics without changing English", async ({ page, journey }) => {
   const session = makeSession();
   const runs: ReplayRecord[] = [];

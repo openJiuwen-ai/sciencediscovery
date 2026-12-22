@@ -1871,6 +1871,31 @@ test("a classified HTTP failure keeps the provider's status alongside its class"
   }
 });
 
+test("a 403 content-policy refusal is recorded apart from a rejected credential", async () => {
+  // Both arrive as HTTP 403; only the content-policy wording says the request
+  // was refused for what it contains. The record carries that as a flag so the
+  // run can classify it without copying the provider's prose.
+  const contentPolicy = new ModelRequestError(
+    'Model request failed with status 403: {"error":{"message":"Input image may contain sensitive information. Modify the request and try again.","type":"permission_error","code":"403"}}',
+    403,
+  );
+  const first = fakeStreamer(contentPolicy);
+  const g1 = await gateway(first.streamer);
+  try {
+    assert.equal((await post(g1, { messages: [], stream: false })).status, 403);
+    assert.equal(g1.lastStreamFailure()?.httpStatus, 403);
+    assert.equal(g1.lastStreamFailure()?.contentPolicy, true);
+  } finally { await g1.close(); }
+
+  const forbidden = new ModelRequestError("Model request failed with status 403: forbidden", 403);
+  const second = fakeStreamer(forbidden);
+  const g2 = await gateway(second.streamer);
+  try {
+    assert.equal((await post(g2, { messages: [], stream: false })).status, 403);
+    assert.equal(g2.lastStreamFailure()?.contentPolicy, undefined);
+  } finally { await g2.close(); }
+});
+
 test("an empty terminal turn records the empty shape it ended on, not a network break", async () => {
   const emptyTurn = answer({ assistantMessage: { role: "assistant", content: "" }, toolCalls: [], completionObserved: true,
     wireDiagnostics: EMPTY_WIRE });
