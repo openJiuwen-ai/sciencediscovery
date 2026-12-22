@@ -25,6 +25,10 @@ async function skillSource(id: string): Promise<string> {
   return await readFile(new URL(`../../../skills/${id}/SKILL.md`, import.meta.url), "utf8");
 }
 
+async function teamWorkflowSource(): Promise<string> {
+  return await readFile(new URL("../../../skills/science-research-team/references/workflow.md", import.meta.url), "utf8");
+}
+
 test("literature skills share the required Methods/Search record fields", async () => {
   for (const id of SKILLS) {
     const source = await skillSource(id);
@@ -57,6 +61,18 @@ test("life-science-evidence-brief discloses methods, coverage and output languag
   assert.match(source, /systematic review/u);
   for (const basis of ["explicit request", "interface language", "default English"]) {
     assert.ok(source.includes(basis), `life-science-evidence-brief is missing the language basis "${basis}"`);
+  }
+});
+
+test("science-research-team Knowledge Summary carries the search record verbatim", async () => {
+  const source = await teamWorkflowSource();
+  assert.match(source, /^### Methods Used$/mu);
+  assert.match(source, /copy the literature-searcher Methods\/Search record verbatim/u);
+  for (const field of SEARCH_RECORD_FIELDS) {
+    assert.ok(source.includes(`${field}:`), `workflow.md is missing the "${field}:" field`);
+  }
+  for (const marker of ["not computed", "out of scope", "not applied", "not provided"]) {
+    assert.ok(source.includes(marker), `workflow.md is missing "${marker}"`);
   }
 });
 
