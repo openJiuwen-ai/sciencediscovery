@@ -15,7 +15,8 @@
 /**
  * Local synthetic HTTP helper for the desktop continue joint test.
  *
- * `start <dataDir> [none|sequence]` prints the origin and keeps the server alive.
+ * `start <dataDir> [none|sequence|diagnostic|history]` prints the origin and keeps the server alive.
+ * `history` keeps the diagnostic executor and counts synthetic sequence/structure adapter calls.
  * `seed <dataDir> <sessionId> <projectId>` writes a stub run whose last
  * committed round is A and B. Counts still come from the real continue entry.
  * `seed-history <dataDir> <sessionId>` writes one artifact version for history queries.
@@ -165,6 +166,25 @@ async function historyObjectId(dataDir: string): Promise<string> {
   }
 }
 
+async function readAdapterCalls(dataDir: string): Promise<{ sequence: number; structure: number }> {
+  try {
+    return JSON.parse(await readFile(resolve(dataDir, "v01-adapter-calls.json"), "utf8")) as {
+      sequence: number;
+      structure: number;
+    };
+  } catch {
+    return { sequence: 0, structure: 0 };
+  }
+}
+
+async function structureShouldFail(dataDir: string): Promise<boolean> {
+  try {
+    return (await readFile(resolve(dataDir, "v01-fail-structure"), "utf8")).trim() === "1";
+  } catch {
+    return false;
+  }
+}
+
 async function seedHistory(dataDir: string, sessionId: string): Promise<{ versionId: string; sha256: string }> {
   const sessions = new SessionStore(dataDir);
   sessions.setAvailableSkillIds([]);
@@ -180,10 +200,20 @@ async function seedHistory(dataDir: string, sessionId: string): Promise<{ versio
 }
 
 async function start(dataDir: string, mode = "none"): Promise<void> {
-  if (mode === "diagnostic") {
+  if (mode === "diagnostic" || mode === "history") {
     process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
     process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = resolve(dataDir, "diagnostic-items.log");
   }
+  const adapterCalls = await readAdapterCalls(dataDir);
+  let adapterWrite = Promise.resolve();
+  const bumpAdapter = async (channel: "sequence" | "structure") => {
+    adapterCalls[channel] += 1;
+    adapterWrite = adapterWrite.then(() => writeFile(
+      resolve(dataDir, "v01-adapter-calls.json"),
+      JSON.stringify(adapterCalls),
+    ));
+    await adapterWrite;
+  };
   const graphPath = resolve(dataDir, "v01-graph.json");
   const loadGraph = async () => {
     try {
@@ -266,6 +296,29 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
         },
       },
     } : {}),
+    ...(mode === "history" ? {
+      historyAdapters: {
+        sequence: {
+          async search(query: { versionId: string; generation: number }) {
+            await bumpAdapter("sequence");
+            return [{
+              channel: "sequence" as const,
+              externalId: "mmseqs-1",
+              objectId: query.versionId,
+              generation: query.generation,
+              basis: { metric: "bits", value: 42, unit: "bit" },
+            }];
+          },
+        },
+        structure: {
+          async search() {
+            await bumpAdapter("structure");
+            if (await structureShouldFail(dataDir)) throw new Error("synthetic structure adapter failed");
+            return [];
+          },
+        },
+      },
+    } : {}),
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -314,6 +367,6 @@ if (invoked) {
     await completeDiagnosticRun(dataDir, sessionId);
     process.stdout.write(`${JSON.stringify({ runId: sessionId })}\n`);
   } else {
-    throw new Error("usage: start <dataDir> [none|sequence|diagnostic] | seed <dataDir> <sessionId> <projectId> [commitId] | seed-diagnostic <dataDir> <sessionId> <projectId> | seed-pending <dataDir> <sessionId> <projectId> | complete-diagnostic <dataDir> <runId> | seed-history <dataDir> <sessionId>");
+    throw new Error("usage: start <dataDir> [none|sequence|diagnostic|history] | seed <dataDir> <sessionId> <projectId> [commitId] | seed-diagnostic <dataDir> <sessionId> <projectId> | seed-pending <dataDir> <sessionId> <projectId> | complete-diagnostic <dataDir> <runId> | seed-history <dataDir> <sessionId>");
   }
 }
