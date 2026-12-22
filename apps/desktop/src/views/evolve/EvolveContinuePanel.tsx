@@ -85,6 +85,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const [previewFailed, setPreviewFailed] = useState(false);
   const requestId = useRef<string | undefined>(undefined);
   const previewSeq = useRef(0);
+  const submitSeq = useRef(0);
+  const mounted = useRef(true);
   const liveSession = useRef(run.sessionId);
   const liveRun = useRef(run.id);
   const liveArtifact = useRef(artifactId);
@@ -123,7 +125,30 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     && liveArtifact.current === artifact
     && liveVersion.current === version;
 
-  useEffect(() => () => { previewSeq.current += 1; }, []);
+  const submitIsCurrent = (
+    seq: number,
+    sessionId: string,
+    runId: string,
+    round: string | undefined,
+  ): boolean => mounted.current
+    && seq === submitSeq.current
+    && liveSession.current === sessionId
+    && liveRun.current === runId
+    && shownRound.current === round;
+
+  const invalidateSubmit = (): void => {
+    submitSeq.current += 1;
+    setBusy(false);
+  };
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      previewSeq.current += 1;
+      submitSeq.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     if (!retrievalEnabled || blocked || typeof client.request !== "function") {
@@ -177,9 +202,11 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       setFailed(false);
       setPlanFailed(false);
       clearPreview();
+      invalidateSubmit();
     }
     if (blocked || typeof client.request !== "function") {
       setRefreshing(false);
+      invalidateSubmit();
       return;
     }
     // A progress update must not submit the plan from the previous read.
@@ -193,7 +220,10 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         requestId.current = undefined;
         setResult(undefined);
         setFailed(false);
-        if (shownRound.current !== undefined) clearPreview();
+        if (shownRound.current !== undefined) {
+          clearPreview();
+          invalidateSubmit();
+        }
       }
       shownRound.current = nextRound;
       setPlan(next);
@@ -240,26 +270,34 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
 
   const submit = useCallback(async (): Promise<void> => {
     if (busy || refreshing || planFailed || !plan?.canContinue || !plan.lastRound) return;
-    const epoch = planEpoch.current;
+    const seq = submitSeq.current;
     const round = roundIdentity(plan);
+    const requestedSession = run.sessionId;
+    const requestedRun = run.id;
+    const engineRound = plan.lastRound.engineRound;
+    const commitId = plan.lastRound.commitId;
+    const items = plan.nextItems ?? plan.lastRound.items;
+    const retrievalObject = retrievalEnabled && versionId && versions.some((version) => version.id === versionId && version.artifactId === artifactId)
+      ? { versionId }
+      : undefined;
     if (!requestId.current) {
-      requestId.current = await continueRequestId(run.id, plan.lastRound.engineRound, plan.lastRound.commitId);
+      const generated = await continueRequestId(requestedRun, engineRound, commitId);
+      if (!submitIsCurrent(seq, requestedSession, requestedRun, round)) return;
+      if (!requestId.current) requestId.current = generated;
     }
-    if (epoch !== planEpoch.current || round !== shownRound.current) return;
+    if (!submitIsCurrent(seq, requestedSession, requestedRun, round) || !requestId.current) return;
     setBusy(true);
     try {
-      const next = await continueEvolveRun(client, run.id, {
+      const next = await continueEvolveRun(client, requestedRun, {
         requestId: requestId.current,
-        sessionId: run.sessionId,
-        engineRound: plan.lastRound.engineRound,
-        commitId: plan.lastRound.commitId,
-        items: plan.nextItems ?? plan.lastRound.items,
+        sessionId: requestedSession,
+        engineRound,
+        commitId,
+        items,
         retrievalEnabled,
-        ...(retrievalEnabled && versionId && versions.some((version) => version.id === versionId && version.artifactId === artifactId)
-          ? { retrievalObject: { versionId } }
-          : {}),
+        ...(retrievalObject ? { retrievalObject } : {}),
       });
-      if (epoch !== planEpoch.current || round !== shownRound.current) return;
+      if (!submitIsCurrent(seq, requestedSession, requestedRun, round)) return;
       setResult(next);
       // A continue receipt re-verifies evidence. Drop the earlier preview and
       // any in-flight preview so only the receipt rows remain on screen.
@@ -267,11 +305,11 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       setFailed(false);
       onRunChangedRef.current();
     } catch (reason: unknown) {
-      if (epoch !== planEpoch.current || round !== shownRound.current) return;
+      if (!submitIsCurrent(seq, requestedSession, requestedRun, round)) return;
       setFailed(true);
       onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setBusy(false);
+      if (submitIsCurrent(seq, requestedSession, requestedRun, round)) setBusy(false);
     }
   }, [artifactId, busy, clearPreview, client, plan, planFailed, refreshing, retrievalEnabled, run.id, run.sessionId, versionId, versions]);
 
