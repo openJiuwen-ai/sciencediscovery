@@ -51,5 +51,11 @@ export function reopenSubagentForContinuation(previous: Subagent): Subagent {
 export function settleSubagentContinuation(previous: Subagent, current: Subagent): Subagent {
   if (previous.interruptedByRestart) return current;
   if (!FAILURE_STATUSES.has(previous.status) || current.status !== "completed") return current;
-  return { ...current, status: previous.status, ...(previous.error ? { error: previous.error } : {}) };
+  return {
+    ...current,
+    status: previous.status,
+    ...(previous.error ? { error: previous.error } : {}),
+    ...(previous.resultValidation ? { resultValidation: previous.resultValidation } : {}),
+    ...(previous.stopReason ? { stopReason: previous.stopReason } : {}),
+  };
 }

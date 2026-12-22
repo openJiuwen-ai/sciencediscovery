@@ -3285,9 +3285,10 @@ async function executeAgentRun(
           subagent = settleSubagentContinuation(continuation, subagent);
         }
         // Persist the reason alongside the status so a consumer does not have to
-        // parse the error prose, and a continuation that restores the previous
-        // failure recomputes the same reason (#2702).
-        subagent = { ...subagent, stopReason: subagentStopReason(subagent) };
+        // parse the error prose. A continuation that restores the previous
+        // failure already carries that task's stopReason, so only derive a new
+        // one when the turn did not settle to a prior outcome (#2702).
+        subagent = { ...subagent, stopReason: subagent.stopReason ?? subagentStopReason(subagent) };
         subagent = await store.updateSubagent(subagent);
         if (confirmedForeground) store.notifications.acknowledge(confirmedForeground);
         await emit({ subagent, type: "subagent.updated" });
