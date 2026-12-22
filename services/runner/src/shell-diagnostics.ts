@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
-import type { SandboxKind, ShellExecutionDiagnostic } from "@sciencediscovery/schema";
+import type { SandboxKind, SandboxNetworkMode, ShellExecutionDiagnostic } from "@sciencediscovery/schema";
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve, win32 } from "node:path";
 
@@ -23,6 +23,15 @@ export interface ShellFailureContext {
    * supplies this evidence for the exit-49 alias shape.
    */
   pythonAliasOnPath?: boolean;
+  /**
+   * Effective network policy of this execution (`"host"` for unrestricted
+   * direct execution). Only `"none"` adds the policy diagnostic to a resolver
+   * or unreachable failure: the sandbox cut egress below the gateway, so the
+   * wording looks like a DNS outage when it is the policy the user chose
+   * (#1593). Optional so callers without a policy snapshot keep their
+   * historical behavior.
+   */
+  networkPolicy?: SandboxNetworkMode | "host";
 }
 
 /**
@@ -561,6 +570,46 @@ function windowsStorePythonAlias(
 }
 
 /**
+ * Wording that means "the outbound attempt never got a network answer":
+ * resolver failures from curl, glibc, macOS/BSD, Python, Node.js and the
+ * kernel's unreachable errors. Under `none` mode these are the symptom of the
+ * sandbox policy, not of a broken resolver (#1593).
+ */
+const SANDBOX_NETWORK_FAILURE = /(?:Could not resolve host(?::|$)|Temporary failure in name resolution|Name or service not known|nodename nor servname provided, or not known|getaddrinfo (?:ENOTFOUND|EAI_AGAIN|failed)\b|socket\.gaierror|Network is unreachable|ENETUNREACH|No route to host|EHOSTUNREACH)/iu;
+
+/**
+ * The stable policy sentence for a `none`-mode failure. The opening clause is
+ * the same wording the egress gateway uses when it refuses a request
+ * (`egress-gateway.ts`), so the desktop dictionary can regenerate it in the
+ * active language; the rest explains that DNS is not at fault and names the
+ * consent path for the hosts the command actually needs. No host is named:
+ * `none` has no gateway to observe one, and `networkDeniedHosts` is only for
+ * observed denials.
+ */
+export const SANDBOX_NETWORK_DISABLED_INSTRUCTION =
+  "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id.";
+
+/**
+ * A command under `networkPolicy: "none"` failed with a resolver or
+ * unreachable wording. Without this the model sees only `curl: (6) Could not
+ * resolve host` and concludes the DNS is flaky (#1593). The diagnostic states
+ * the policy and the way to request access; it never fills
+ * `networkDeniedHosts`, which only holds denials a gateway observed.
+ */
+function sandboxNetworkDisabled(
+  exitCode: number,
+  stderr: string,
+  context?: ShellFailureContext,
+): ShellExecutionDiagnostic | undefined {
+  if (exitCode === 0 || context?.networkPolicy !== "none") return undefined;
+  if (!SANDBOX_NETWORK_FAILURE.test(stderr)) return undefined;
+  return {
+    code: "SANDBOX_NETWORK_DISABLED",
+    instruction: SANDBOX_NETWORK_DISABLED_INSTRUCTION,
+  };
+}
+
+/**
  * Interpret a Shell failure. `stderr` stays the evidence; this only adds the
  * conclusion and the next step, and only where the wording is unambiguous.
  */
@@ -574,5 +623,6 @@ export function shellFailureDiagnostic(
     ?? windowsStorePythonAlias(exitCode, stderr, sandbox, context)
     ?? commandNotFound(exitCode, stderr, sandbox)
     ?? sandboxWriteDenied(exitCode, stderr, sandbox)
-    ?? sandboxCurlWriteDenied(exitCode, stderr, sandbox, context);
+    ?? sandboxCurlWriteDenied(exitCode, stderr, sandbox, context)
+    ?? sandboxNetworkDisabled(exitCode, stderr, context);
 }

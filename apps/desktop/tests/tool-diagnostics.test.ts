@@ -183,6 +183,26 @@ describe("a tool result re-renders runner and egress diagnostics in Chinese", ()
     const output = "stdout: tunnel connection failed: retrying\nstderr: timed out after 3 ms";
     assert.equal(localizeToolDiagnostics(output), output);
   });
+
+  it("localizes the none-mode policy diagnostic inside the JSON result envelope", () => {
+    setLanguage("zh-CN");
+    // #1593: the runner's instruction travels in the run_shell result metadata
+    // line; replacing it must keep that JSON parseable and the code/policy intact.
+    const instruction = "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id.";
+    const line = JSON.stringify({
+      executionId: "probe", exitCode: 6, networkPolicy: "none",
+      diagnostic: { code: "SANDBOX_NETWORK_DISABLED", instruction },
+    });
+    const localized = localizeToolDiagnostics(line);
+    assert.match(localized, /本次执行已关闭沙箱网络访问/);
+    assert.match(localized, /request_sandbox_network/);
+    assert.match(localized, /network_authorization_id/);
+    assert.doesNotMatch(localized, /DNS-style failure|not a DNS problem/);
+    const parsed = JSON.parse(localized) as { networkPolicy: string; diagnostic: { code: string; instruction: string } };
+    assert.equal(parsed.networkPolicy, "none");
+    assert.equal(parsed.diagnostic.code, "SANDBOX_NETWORK_DISABLED");
+    assert.notEqual(parsed.diagnostic.instruction, instruction);
+  });
 });
 
 describe("an English UI keeps the producers' English diagnostics", () => {
@@ -193,6 +213,7 @@ describe("an English UI keeps the producers' English diagnostics", () => {
       "Direct shell execution timed out after 5000 ms",
       "example.org:443 is not in the sandbox network allowed domains",
       "sandbox network access is disabled for this execution",
+      "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id.",
       "10.0.0.1 is an IP address; sandbox network access allows domain names only",
       "10.0.0.1 is a private address; enable private network access to allow it",
       "mirror.test resolves only to private or loopback addresses; enable private network access to allow it",

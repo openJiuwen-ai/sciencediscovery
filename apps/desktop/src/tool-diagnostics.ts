@@ -35,10 +35,14 @@ import { TEXT } from "./text.js";
  * `executor.ts`, `egress-gateway.ts` and the proxy client, so a program's own
  * log line is only rewritten when it reproduces one of those exact sentences;
  * the timeout labels are the six `executor.ts`/`kernel-manager.ts`/
- * `shell-session-manager.ts` emits.
+ * `shell-session-manager.ts` emits. The none-mode policy instruction (#1593)
+ * is a fixed, host-free sentence inside the result's JSON metadata line, so it
+ * is matched as one literal phrase rather than by line boundary.
  */
 const TIMEOUT =
   /\b(Direct shell execution|Shell execution|Python execution|R execution|Persistent kernel evaluation|Persistent shell evaluation) timed out after (\d+) ms\b/g;
+const NETWORK_DISABLED_POLICY =
+  /sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem\. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id\./g;
 const NETWORK_DISABLED = /(^|; )([ \t]*)sandbox network access is disabled for this execution\b/gm;
 const DOMAIN_NOT_ALLOWED =
   /(^|; )([ \t]*)(\[[^\]\s;]{1,64}\]|[^\s:;]{1,512}):(\d{1,5}) is not in the sandbox network allowed domains\b/gm;
@@ -71,6 +75,10 @@ export function localizeToolDiagnostics(text: string): string {
   return text
     .replace(TIMEOUT, (_match: string, label: string, timeoutMs: string) =>
       TEXT.toolDiagnostics.timeout(label, Number(timeoutMs)))
+    // The full none-mode policy instruction (#1593) precedes the short gateway
+    // sentence: it starts with the same words, so the short pattern would
+    // otherwise rewrite only the prefix and leave the rest in English.
+    .replace(NETWORK_DISABLED_POLICY, () => TEXT.toolDiagnostics.networkDisabledPolicy)
     .replace(NETWORK_DISABLED, (_match: string, boundary: string, indent: string) =>
       keep(boundary, indent) + TEXT.toolDiagnostics.networkDisabled)
     .replace(DOMAIN_NOT_ALLOWED, (_match: string, boundary: string, indent: string, host: string, port: string) =>

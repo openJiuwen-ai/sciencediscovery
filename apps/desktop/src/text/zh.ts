@@ -3642,6 +3642,10 @@ export const ZH = {
     timeout: (_label: string, timeoutMs: number) => runnerExecTimeout(timeoutMs / 1000),
     /** `egress-gateway.ts` 的会话级出口决定。 */
     networkDisabled: "本次执行已关闭沙箱网络访问。",
+    /** `shell-diagnostics.ts` 的 `SANDBOX_NETWORK_DISABLED` 指令（#1593）：
+     *  无网络模式下被 seccomp/命名空间挡住的联网命令只报解析失败，这段说明
+     *  让用户和模型知道是沙箱策略关闭了网络，不是 DNS 故障。 */
+    networkDisabledPolicy: "本次执行已关闭沙箱网络访问，所以这次 DNS 解析失败是沙箱策略在拦截出站访问，不是 DNS 故障。如果这条命令需要联网，请用 request_sandbox_network 声明它需要的确切主机，并在新的 run_shell 调用中带上返回的 network_authorization_id 重试。",
     domainNotAllowed: (host: string, port: number) =>
       `沙箱网络拒绝访问 ${host}:${port}：它不在允许的域名列表中。`,
     ipLiteral: (host: string) =>

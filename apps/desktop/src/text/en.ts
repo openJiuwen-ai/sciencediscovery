@@ -3597,6 +3597,7 @@ export const EN: Text = {
   toolDiagnostics: {
     timeout: (label: string, timeoutMs: number) => `${label} timed out after ${timeoutMs} ms`,
     networkDisabled: "sandbox network access is disabled for this execution",
+    networkDisabledPolicy: "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id.",
     domainNotAllowed: (host: string, port: number) =>
       `${host}:${port} is not in the sandbox network allowed domains`,
     ipLiteral: (host: string) =>

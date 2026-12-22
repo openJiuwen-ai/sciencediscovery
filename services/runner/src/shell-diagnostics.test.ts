@@ -396,3 +396,74 @@ test("a quoted copy failure names the destination too", () => {
     "cp: cannot create regular file '/private/var/folders/68/xx/T/b.csv': Operation not permitted\n";
   assert.equal(shellFailureDiagnostic(1, stderr, "seatbelt")?.path, "/private/var/folders/68/xx/T/b.csv");
 });
+
+// #1593: under `networkPolicy: "none"` the sandbox cuts egress at the seccomp
+// and namespace layer, so an outbound attempt reaches the command as a DNS or
+// unreachable error. The wording alone reads like a resolver outage; the
+// diagnostic states that the policy, not DNS, refused the access.
+const NETWORK_DISABLED_INSTRUCTION =
+  "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id.";
+
+test("a none-mode execution whose command fails with a resolver error gets the policy diagnostic", () => {
+  const curl = "curl: (6) Could not resolve host: arxiv.org\n";
+  for (const sandbox of ["bubblewrap", "seatbelt"] as const) {
+    assert.deepEqual(
+      shellFailureDiagnostic(6, curl, sandbox, { networkPolicy: "none" }),
+      { code: "SANDBOX_NETWORK_DISABLED", instruction: NETWORK_DISABLED_INSTRUCTION },
+      `sandbox=${sandbox}`,
+    );
+  }
+  // The policy diagnostic never turns the failure into a gateway denial: the
+  // host list is owned by the allowlist path and is not inferred here.
+  assert.equal("networkDeniedHosts" in (shellFailureDiagnostic(6, curl, "bubblewrap", { networkPolicy: "none" }) ?? {}), false);
+});
+
+test("every resolver and unreachable wording under none mode maps to the same policy diagnostic", () => {
+  const shapes = [
+    "curl: (6) Could not resolve host: arxiv.org\n",
+    "curl: (7) Failed to connect to arxiv.org port 443 after 0 ms: Couldn't connect to server\npython: Temporary failure in name resolution\n",
+    "socket.gaierror: [Errno -3] Temporary failure in name resolution\n",
+    "requests.exceptions.ConnectionError: HTTPSConnectionPool(host='pypi.org'): Max retries exceeded (Caused by NameResolutionError: Name or service not known)\n",
+    "urllib.error.URLError: <urlopen error [Errno 8] nodename nor servname provided, or not known>\n",
+    "Error: getaddrinfo ENOTFOUND registry.npmjs.org\n",
+    "Error: connect ENETUNREACH 140.82.112.3:443\n",
+    "bash: connect: Network is unreachable\n",
+    "ssh: connect to host github.com port 22: No route to host\n",
+  ];
+  for (const stderr of shapes) {
+    assert.equal(
+      shellFailureDiagnostic(6, stderr, "bubblewrap", { networkPolicy: "none" })?.code,
+      "SANDBOX_NETWORK_DISABLED",
+      stderr.trim(),
+    );
+  }
+});
+
+test("the policy diagnostic is not attached when the network policy allows egress, is unknown, or the command failed for another reason", () => {
+  const curl = "curl: (6) Could not resolve host: arxiv.org\n";
+  for (const policy of ["domain-allowlist", "open", "host", undefined] as const) {
+    assert.equal(
+      shellFailureDiagnostic(6, curl, "bubblewrap", { networkPolicy: policy }),
+      undefined,
+      `policy=${String(policy)}`,
+    );
+  }
+  // No policy context at all keeps the historical behavior for every caller.
+  assert.equal(shellFailureDiagnostic(6, curl, "bubblewrap"), undefined);
+  assert.equal(shellFailureDiagnostic(6, curl, "seatbelt"), undefined);
+  // A successful command is not explained by the policy.
+  assert.equal(shellFailureDiagnostic(0, curl, "bubblewrap", { networkPolicy: "none" }), undefined);
+  // Under none mode an ordinary script failure stays undiagnosed.
+  assert.equal(shellFailureDiagnostic(1, "ModuleNotFoundError: No module named 'PIL'\n", "bubblewrap", { networkPolicy: "none" }), undefined);
+  // Under none mode a specific, host-independent diagnosis outside the network
+  // class still wins: an unset variable or a missing command is not a network
+  // policy symptom.
+  assert.equal(
+    shellFailureDiagnostic(1, "bash: FOO: unbound variable\n", "bubblewrap", { networkPolicy: "none" })?.code,
+    "SHELL_UNBOUND_VARIABLE",
+  );
+  assert.equal(
+    shellFailureDiagnostic(127, "bash: missing: command not found\n", "bubblewrap", { networkPolicy: "none" })?.code,
+    "COMMAND_NOT_FOUND",
+  );
+});

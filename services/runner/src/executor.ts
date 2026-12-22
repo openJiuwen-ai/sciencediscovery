@@ -2349,6 +2349,7 @@ export async function executeShell(
     command: request.code,
     cwd: launch.hostCwd ?? launch.chdir,
     platform: process.platform,
+    networkPolicy: networkAccess.mode,
     ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
   });
 
@@ -2645,8 +2646,10 @@ async function runDirectShell(
     "baseline",
     onOutput,
   ));
-  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none",
-    directShellFailureContext(request.code, chdir, process.platform, source.pathEnv));
+  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none", {
+    ...directShellFailureContext(request.code, chdir, process.platform, source.pathEnv),
+    networkPolicy: networkAccess.mode,
+  });
 
   const after = await workspaceSnapshot(workspaceRoot);
   const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
