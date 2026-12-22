@@ -494,7 +494,12 @@ test("desktop preview then continue drops one revoked source and replays the sam
 });
 
 type ContinueReceipt = {
-  childRun: { id: string };
+  childRun: {
+    id: string;
+    sessionId?: string;
+    resumedFromRunId?: string;
+    researchScopeId?: string;
+  };
   reused: string[];
   recomputed: string[];
   executionCounts: Record<string, number>;
@@ -759,6 +764,18 @@ function helperClient(
       if (!response.ok) throw new Error(`${path}: ${response.status}`);
       return response;
     },
+    raw: async (path: string, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      if (method !== "GET") hooks.writes?.push(`${method} ${path}`);
+      return await fetch(`${server.origin}${path}`, {
+        ...init,
+        signal: AbortSignal.timeout(60_000),
+        headers: {
+          authorization: "Bearer test-token",
+          ...(init.headers ?? {}),
+        },
+      });
+    },
   };
 }
 
@@ -968,42 +985,267 @@ test("EvolveDetail retries the same continue request after a lost receipt", asyn
   }
 });
 
-test("EvolveDetail keeps a snapshot run read-only and issues no continue write", async () => {
+async function waitUntilReady(
+  read: () => Promise<{ state: string; error?: string; entrySessionId?: string }>,
+  label: string,
+): Promise<{ state: string; error?: string; entrySessionId?: string }> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const current = await read();
+    if (current.state !== "copying") return current;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+test("EvolveDetail keeps an imported snapshot read-only and continues a writable copy", async () => {
   setLanguage("zh-CN");
-  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-detail-snapshot-"));
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-import-joint-"));
   const writes: string[] = [];
   const continueBodies: unknown[] = [];
+  const receipts: ContinueReceipt[] = [];
   let panel: ReactTestRenderer | undefined;
-  let server: { origin: string; stop: () => Promise<void> } | undefined;
+  let server = await startHelper(root, "diagnostic");
   try {
-    const seeded = await seedContinueSession(root, "v01-desktop-detail-snapshot");
-    server = seeded.server;
-    const client = helperClient(server, { continueBodies, writes });
-    const parent = (await client.request(`/api/evolve/runs?sessionId=${seeded.sessionId}`) as EvolveRun[])
-      .find((item) => item.id === seeded.runId);
-    assert.ok(parent);
+    const client = helperClient(server, { continueBodies, receipts, writes });
+    const source = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-import-source" }),
+    }) as { id: string; firstSession: { id: string } };
+    const seeded = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed-diagnostic", root, source.firstSession.id, source.id,
+    ]);
+    const sourceRunId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+    const sourcePlan = await client.request(`/api/evolve/runs/${sourceRunId}/round`) as {
+      lastRound: { engineRound: number; commitId: string };
+      nextItems: Array<{ itemId: string }>;
+    };
+    const sourceContinue = await client.request(`/api/evolve/runs/${sourceRunId}/continue`, {
+      method: "POST",
+      body: JSON.stringify({
+        requestId: "v01-desktop-import-n3",
+        sessionId: source.firstSession.id,
+        engineRound: sourcePlan.lastRound.engineRound,
+        commitId: sourcePlan.lastRound.commitId,
+        retrievalEnabled: false,
+        items: sourcePlan.nextItems,
+      }),
+    }) as ContinueReceipt;
+    assert.equal(sourceContinue.executionCounts.A, 0);
+    assert.equal(sourceContinue.executionCounts.B, 0);
+    assert.equal(sourceContinue.executionCounts.n3, 1);
+    const sourceChildId = sourceContinue.childRun.id;
+    const sourceRunsBefore = await client.request(`/api/evolve/runs?sessionId=${source.firstSession.id}`) as EvolveRun[];
+
+    const exported = await client.raw(
+      `/api/projects/${source.id}/research-package?sessionId=${source.firstSession.id}&level=complete`,
+    );
+    assert.equal(exported.ok, true, await exported.clone().text());
+    const packageBytes = Buffer.from(await exported.arrayBuffer());
+    const target = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-import-target" }),
+    }) as { id: string; firstSession: { id: string } };
+    const imported = await client.raw(
+      `/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`,
+      { method: "POST", body: packageBytes },
+    );
+    assert.equal(imported.ok, true, await imported.text());
+    const snapshotSession = await client.request(`/api/sessions/${target.firstSession.id}`) as {
+      researchSnapshot?: { role: string; operationId: string };
+    };
+    assert.equal(snapshotSession.researchSnapshot?.role, "imported_snapshot");
+    const snapshotRuns = await client.request(`/api/evolve/runs?sessionId=${target.firstSession.id}`) as EvolveRun[];
+    const snapshotRun = snapshotRuns.find((item) => item.origin === "snapshot" && item.sourceRunId === sourceChildId)
+      ?? snapshotRuns.find((item) => item.origin === "snapshot");
+    assert.ok(snapshotRun, "imported snapshot did not restore a read-only run");
+    assert.equal(snapshotRun.origin, "snapshot");
+    assert.notEqual(snapshotRun.id, sourceChildId);
+    const snapshotPlan = await client.request(`/api/evolve/runs/${snapshotRun.id}/round`) as {
+      canContinue: boolean;
+      lastRound: { engineRound: number; commitId: string } | null;
+      nextItems: Array<{ itemId: string }> | null;
+    };
+    assert.equal(snapshotPlan.canContinue, false);
+
     await act(async () => {
       panel = create(<EvolveDetail
         client={client as never}
         onError={(message) => { throw new Error(message); }}
         onRunChanged={() => {}}
-        run={{ ...parent, origin: "snapshot" }}
+        run={snapshotRun}
       />);
     });
     await waitFor(
       () => JSON.stringify(panel!.toJSON()).includes(TEXT.evolve.continueRound.snapshot),
-      "snapshot continue block",
+      "imported snapshot continue block",
     );
     assert.equal(panel!.root.findAll((node) =>
       node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue).length, 0);
-    assert.equal(continueBodies.length, 0);
-    assert.equal(writes.some((item) => item.includes("/continue")), false);
-    const children = (await client.request(`/api/evolve/runs?sessionId=${seeded.sessionId}`) as EvolveRun[])
-      .filter((item) => item.resumedFromRunId === seeded.runId);
-    assert.equal(children.length, 0);
+    assert.equal(continueBodies.length, 1);
+    assert.equal(writes.filter((item) => item.includes("/continue")).length, 1);
+
+    const snapshotContinue = await client.raw(`/api/evolve/runs/${snapshotRun.id}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-desktop-import-snapshot",
+        sessionId: target.firstSession.id,
+        engineRound: snapshotPlan.lastRound?.engineRound ?? 1,
+        commitId: snapshotPlan.lastRound?.commitId ?? "c1",
+        retrievalEnabled: false,
+        items: snapshotPlan.nextItems ?? sourcePlan.nextItems,
+      }),
+    });
+    assert.equal(snapshotContinue.status, 409);
+    assert.match(await snapshotContinue.text(), /read-only snapshot run cannot start a continuation/);
+    const snapshotRunsAfter = await client.request(`/api/evolve/runs?sessionId=${target.firstSession.id}`) as EvolveRun[];
+    assert.equal(snapshotRunsAfter.length, snapshotRuns.length);
+    assert.equal(snapshotRunsAfter.find((item) => item.id === snapshotRun.id)?.lastSeq, snapshotRun.lastSeq);
+    const sourceRunsAfter = await client.request(`/api/evolve/runs?sessionId=${source.firstSession.id}`) as EvolveRun[];
+    assert.deepEqual(sourceRunsAfter.map((item) => item.id).sort(), sourceRunsBefore.map((item) => item.id).sort());
+    const replayClient = helperClient(server);
+    const sourceReplay = await replayClient.request(`/api/evolve/runs/${sourceRunId}/continue`, {
+      method: "POST",
+      body: JSON.stringify({
+        requestId: "v01-desktop-import-n3",
+        sessionId: source.firstSession.id,
+        engineRound: sourcePlan.lastRound.engineRound,
+        commitId: sourcePlan.lastRound.commitId,
+        retrievalEnabled: false,
+        items: sourcePlan.nextItems,
+      }),
+    }) as ContinueReceipt;
+    assert.equal(sourceReplay.childRun.id, sourceChildId);
+    assert.equal(sourceReplay.executionCounts.A, 0);
+    assert.equal(sourceReplay.executionCounts.B, 0);
+    assert.equal(sourceReplay.executionCounts.n3, 1);
+
+    await act(async () => panel!.unmount());
+    panel = undefined;
+
+    const started = await client.request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+      method: "POST",
+      body: JSON.stringify({ requestId: "v01-desktop-import-copy" }),
+    }) as { id: string; state: string; error?: string; entrySessionId?: string };
+    const copied = await waitUntilReady(async () =>
+      await client.request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as {
+        state: string; error?: string; entrySessionId?: string;
+      },
+    "writable research copy");
+    assert.equal(copied.state, "ready", copied.error);
+    const copySessionId = copied.entrySessionId!;
+    const copySession = await client.request(`/api/sessions/${copySessionId}`) as {
+      researchSnapshot?: { role: string; operationId: string };
+    };
+    assert.equal(copySession.researchSnapshot?.role, "research_copy");
+    assert.notEqual(copySession.researchSnapshot?.operationId, snapshotSession.researchSnapshot?.operationId);
+    const copyRuns = await client.request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
+    let copyParent: EvolveRun | undefined;
+    let copyPlan: {
+      lastRound: { engineRound: number; commitId: string; items: Array<{ itemId: string; versionId?: string }> };
+      nextItems: Array<{ itemId: string }>;
+    } | undefined;
+    for (const run of copyRuns) {
+      const plan = await client.request(`/api/evolve/runs/${run.id}/round`) as {
+        canContinue: boolean;
+        lastRound: { engineRound: number; commitId: string; items: Array<{ itemId: string; versionId?: string }> } | null;
+        nextItems: Array<{ itemId: string }> | null;
+      };
+      if (plan.canContinue && plan.lastRound?.items.some((item) => item.itemId === "n3")
+        && plan.nextItems?.some((item) => item.itemId === "n4")) {
+        copyParent = run;
+        copyPlan = { lastRound: plan.lastRound, nextItems: plan.nextItems };
+      }
+    }
+    assert.ok(copyParent, "writable copy did not keep the n3 round");
+    assert.ok(copyPlan);
+    assert.equal(copyParent.origin, undefined);
+    assert.notEqual(copyParent.id, sourceChildId);
+    assert.notEqual(copyParent.id, snapshotRun.id);
+    assert.ok(copyParent.resumedFromRunId);
+    assert.notEqual(copyParent.resumedFromRunId, sourceRunId);
+    assert.equal(copyRuns.some((item) => item.id === copyParent!.resumedFromRunId), true);
+    assert.equal(copyParent.researchScopeId?.startsWith("snapshot:"), true);
+    assert.notEqual(copyParent.researchScopeId, snapshotRun.researchScopeId);
+    const sourceChild = sourceRunsBefore.find((item) => item.id === sourceChildId);
+    assert.ok(sourceChild);
+    assert.notEqual(copyParent.researchScopeId, sourceChild.researchScopeId);
+    const copyVersionIds = copyPlan.lastRound.items.map((item) => item.versionId).filter((versionId): versionId is string => Boolean(versionId));
+    assert.ok(copyVersionIds.length >= 3);
+    assert.equal(snapshotRun.sourceRunId, sourceChildId);
+    assert.equal(copyParent.sourceRunId, sourceChildId);
+    assert.equal(copyParent.sessionId, copySessionId);
+    assert.equal(copyParent.projectId, target.id);
+    const continueIdentity = JSON.stringify({
+      id: copyParent.id,
+      sessionId: copyParent.sessionId,
+      projectId: copyParent.projectId,
+      resumedFromRunId: copyParent.resumedFromRunId,
+      researchScopeId: copyParent.researchScopeId,
+    });
+    for (const sourceId of [source.id, source.firstSession.id, sourceRunId, sourceChildId, snapshotRun.id]) {
+      assert.equal(continueIdentity.includes(sourceId), false);
+    }
+
+    await act(async () => {
+      panel = create(<EvolveDetail
+        client={client as never}
+        onError={(message) => { throw new Error(message); }}
+        onRunChanged={() => {}}
+        run={copyParent!}
+      />);
+    });
+    await waitFor(
+      () => Boolean(panel?.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]),
+      "copy continue button",
+    );
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length === 2, "copy continue receipt");
+    assert.equal(receipts[1]!.executionCounts.A, 0);
+    assert.equal(receipts[1]!.executionCounts.B, 0);
+    assert.equal(receipts[1]!.executionCounts.n3, 0);
+    assert.equal(receipts[1]!.executionCounts.n4, 1);
+    const copyChildId = receipts[1]!.childRun.id;
+    assert.notEqual(copyChildId, sourceChildId);
+    const copyBody = continueBodies[1] as { sessionId: string; items: Array<{ itemId: string; versionId?: string }> };
+    assert.equal(copyBody.sessionId, copySessionId);
+    assert.equal(receipts[1]!.childRun.resumedFromRunId, copyParent.id);
+    assert.equal(receipts[1]!.childRun.sessionId, copySessionId);
+    assert.equal(receipts[1]!.childRun.researchScopeId, copyParent.researchScopeId);
+    const copyContinueIdentity = JSON.stringify({
+      sessionId: copyBody.sessionId,
+      childId: receipts[1]!.childRun.id,
+      childSessionId: receipts[1]!.childRun.sessionId,
+      resumedFromRunId: receipts[1]!.childRun.resumedFromRunId,
+      researchScopeId: receipts[1]!.childRun.researchScopeId,
+    });
+    for (const sourceId of [
+      source.id, source.firstSession.id, sourceRunId, sourceChildId, snapshotRun.id,
+    ]) assert.equal(copyContinueIdentity.includes(sourceId), false);
+    const sourceRunsAfterCopy = await client.request(`/api/evolve/runs?sessionId=${source.firstSession.id}`) as EvolveRun[];
+    assert.deepEqual(sourceRunsAfterCopy.map((item) => item.id).sort(), sourceRunsBefore.map((item) => item.id).sort());
+
+    await act(async () => panel!.unmount());
+    panel = undefined;
+    await server.stop();
+    server = await startHelper(root, "diagnostic");
+    const restarted = helperClient(server, { continueBodies, receipts, writes });
+    const replay = await restarted.request(`/api/evolve/runs/${copyParent.id}/continue`, {
+      method: "POST",
+      body: JSON.stringify(copyBody),
+    }) as ContinueReceipt;
+    assert.equal(replay.childRun.id, copyChildId);
+    assert.equal(replay.executionCounts.A, 0);
+    assert.equal(replay.executionCounts.B, 0);
+    assert.equal(replay.executionCounts.n3, 0);
+    assert.equal(replay.executionCounts.n4, 1);
   } finally {
     if (panel) await act(async () => panel!.unmount());
-    await server?.stop();
+    await server.stop();
     await rm(root, { force: true, recursive: true });
   }
 });
