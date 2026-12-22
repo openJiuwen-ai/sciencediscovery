@@ -29,7 +29,6 @@ import { checks } from './checks.mjs';
 import { planGroups, schedule, utWorkers, stWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
 import { startSwarm, withoutSwarm } from './swarm.mjs';
 import { availableParallelism, tmpdir, totalmem } from 'node:os';
-import { createServer as createNetServer } from 'node:net';
 
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 // Source-loaded JavaScript workspaces participate in V8 coverage as-is. Only
@@ -433,36 +432,16 @@ export async function main(args=process.argv.slice(2)) {
     const swarmRuntimeRoot=process.env.SCIENCE_AGENT_DATA_DIR?.trim()||process.env.CI_RUNTIME_DIR||join(outputDir,'runtime');
     const swarmState=resolve(root,swarmRuntimeRoot,'swarm');
     const swarmStartLock=process.env.CI_SWARM_START_LOCK?.trim()||join(tmpdir(),'sciencediscovery-jiuwenswarm-start.lock');
-    const reservePorts=async count=>{
-      const servers=[],ports=[];
-      try{
-        for(let i=0;i<count;i++){
-          const srv=createNetServer();
-          await new Promise((res,rej)=>{srv.once('error',rej);srv.listen(0,'127.0.0.1',res);});
-          servers.push(srv);ports.push(String(srv.address().port));
-        }
-        return ports;
-      }finally{
-        await Promise.all(servers.map(srv=>new Promise(res=>srv.close(res))));
-      }
-    };
     const instanceCount=declaring.length?(stQuery?Math.min(workers,declaring.length):1):0;
-    const allocatedPorts=instanceCount?await reservePorts(instanceCount*4):[];
     const instances=Array.from({length:instanceCount},(_,slot)=>({
       instance:`sd-st-${process.pid}-${slot+1}`,log:join(outputDir,`swarm-${slot+1}.log`),readyMs:null,exitCode:null,
-      ports:{
-        CI_SWARM_AGENT_SERVER_PORT:allocatedPorts[slot*4],
-        CI_SWARM_WEB_PORT:allocatedPorts[slot*4+1],
-        CI_SWARM_GATEWAY_PORT:allocatedPorts[slot*4+2],
-        CI_SWARM_FRONTEND_PORT:allocatedPorts[slot*4+3],
-      },
     }));
     const swarms=instances.map((record,slot)=>{
       const stateDir=join(swarmState,record.instance);
       const requested=Date.now();
       const swarm=startSwarm({root,log:record.log,env:{
         ...env,
-        ...record.ports,
+        CI_SWARM_AUTO_PORTS:'1',
         JIUWENSWARM_INSTANCE:record.instance,
         // The state directory the wrapper builds its adapter environment, log
         // and registry under; the registry is also the SDK's own HOME, so two
