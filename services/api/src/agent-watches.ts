@@ -48,6 +48,11 @@ export interface WatchOptions {
 export const DEFAULT_WATCH_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 export const MAX_WATCH_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 export const MAX_ACTIVE_WATCHES_PER_OWNER = 5;
+/** How often the dispatcher re-reads active targets between terminal events.
+ *  Idea Tree research runs in another process, so its settle hooks only fire
+ *  while this process has a grant or an open stream; after a restart a watch
+ *  still needs to observe the research finishing. */
+export const WATCH_RECHECK_INTERVAL_MS = 15_000;
 
 interface WatchRow {
   id: string;
@@ -199,19 +204,35 @@ export class AgentWatches {
       lastStatus = observed.status;
     }
 
-    const active = this.db.prepare("SELECT COUNT(*) AS count FROM agent_watches WHERE session = ? AND agent = ? AND state IN ('waiting', 'paused')")
-      .get(owner.sessionId, owner.agentId) as { count: number };
-    if (Number(active.count) >= this.maxActivePerOwner) {
-      throw new Error(`At most ${this.maxActivePerOwner} active watches per Agent; cancel one first`);
-    }
-
     const now = this.clock();
     const watch: AgentWatch = {
       id: randomUUID(), ...owner, targetKind: input.targetKind, targetId, state: "waiting",
       createdAt: now, deadlineAt: now + timeoutMs, ...(lastStatus ? { lastStatus } : {}),
     };
-    this.db.prepare("INSERT INTO agent_watches (id, session, agent, target_kind, target_id, state, created, deadline, last_status, last_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(watch.id, owner.sessionId, owner.agentId, watch.targetKind, targetId, watch.state, now, watch.deadlineAt, lastStatus ?? null, now);
+    // The resolver above awaited; another create may have registered the same
+    // target or filled the cap in the meantime. Re-check and insert in one
+    // synchronous transaction so parallel calls stay idempotent and bounded.
+    this.db.exec("SAVEPOINT watch_create");
+    try {
+      const raced = this.db.prepare(`SELECT * FROM agent_watches
+        WHERE session = ? AND agent = ? AND target_kind = ? AND target_id = ? AND state IN ('waiting', 'paused')`)
+        .get(owner.sessionId, owner.agentId, input.targetKind, targetId) as unknown as WatchRow | undefined;
+      if (raced) {
+        this.db.exec("RELEASE watch_create");
+        return rowToWatch(raced);
+      }
+      const active = this.db.prepare("SELECT COUNT(*) AS count FROM agent_watches WHERE session = ? AND agent = ? AND state IN ('waiting', 'paused')")
+        .get(owner.sessionId, owner.agentId) as { count: number };
+      if (Number(active.count) >= this.maxActivePerOwner) {
+        throw new Error(`At most ${this.maxActivePerOwner} active watches per Agent; cancel one first`);
+      }
+      this.db.prepare("INSERT INTO agent_watches (id, session, agent, target_kind, target_id, state, created, deadline, last_status, last_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(watch.id, owner.sessionId, owner.agentId, watch.targetKind, targetId, watch.state, now, watch.deadlineAt, lastStatus ?? null, now);
+      this.db.exec("RELEASE watch_create");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO watch_create; RELEASE watch_create");
+      throw error;
+    }
     return watch;
   }
 
@@ -294,23 +315,29 @@ export class AgentWatches {
   /** Deadline tick, called from the dispatcher loop before inbox delivery. */
   async pollDeadlines(): Promise<number> {
     const now = this.clock();
+    await this.recheckStale(now);
     const rows = this.db.prepare("SELECT * FROM agent_watches WHERE state = 'waiting' AND deadline <= ?")
       .all(now) as unknown as WatchRow[];
     let settled = 0;
     for (const row of rows) {
       const watch = rowToWatch(row);
-      let lastStatus = watch.lastStatus;
-      const resolver = this.resolvers.get(watch.targetKind);
+      // Re-read after earlier awaits: a cancel, pause or settlement may have
+      // changed the row since it was listed.
+      const before = this.requireWaiting(watch.id);
+      if (!before) continue;
+      let lastStatus = before.lastStatus;
+      const resolver = this.resolvers.get(before.targetKind);
       if (resolver) {
         try {
-          const observed = await resolver({ sessionId: watch.sessionId, agentId: watch.agentId }, watch.targetId);
+          const observed = await resolver({ sessionId: before.sessionId, agentId: before.agentId }, before.targetId);
+          if (!this.requireWaiting(before.id)) continue;
           if (observed?.missing) {
-            this.complete(watch, "completed", "target_missing", "missing", missingNotice(watch.targetKind, watch.targetId));
+            this.complete(before, "completed", "target_missing", "missing", missingNotice(before.targetKind, before.targetId));
             settled += 1;
             continue;
           }
           if (observed?.terminal) {
-            this.complete(watch, "completed", observed.status, observed.status, watchNotice(watch.targetKind, watch.targetId, observed.status));
+            this.complete(before, "completed", observed.status, observed.status, watchNotice(before.targetKind, before.targetId, observed.status));
             settled += 1;
             continue;
           }
@@ -319,10 +346,30 @@ export class AgentWatches {
           // A read failure at the deadline is not proof the target is gone.
         }
       }
-      this.complete(watch, "timed_out", "timeout", lastStatus, timeoutNotice(watch.targetKind, watch.targetId, lastStatus));
+      if (!this.requireWaiting(before.id)) continue;
+      this.complete(before, "timed_out", "timeout", lastStatus, timeoutNotice(before.targetKind, before.targetId, lastStatus));
       settled += 1;
     }
     return settled;
+  }
+
+  private requireWaiting(id: string): AgentWatch | undefined {
+    const row = this.db.prepare("SELECT * FROM agent_watches WHERE id = ? AND state = 'waiting'")
+      .get(id) as unknown as WatchRow | undefined;
+    return row ? rowToWatch(row) : undefined;
+  }
+
+  /** Re-read targets that have not been checked for a while, independent of
+   *  in-memory settle hooks (needed for out-of-process targets after boot). */
+  private async recheckStale(now: number): Promise<void> {
+    const rows = this.db.prepare(`SELECT * FROM agent_watches
+      WHERE state = 'waiting' AND (last_checked IS NULL OR last_checked <= ?)`)
+      .all(now - WATCH_RECHECK_INTERVAL_MS) as unknown as WatchRow[];
+    for (const row of rows) {
+      const watch = rowToWatch(row);
+      if (!this.requireWaiting(watch.id)) continue;
+      await this.reconcileOne(watch);
+    }
   }
 
   /** Re-read every active watch, e.g. after an API restart. */
@@ -348,24 +395,30 @@ export class AgentWatches {
     try {
       observed = await resolver({ sessionId: watch.sessionId, agentId: watch.agentId }, watch.targetId);
     } catch {
+      this.db.prepare("UPDATE agent_watches SET last_checked = ? WHERE id = ? AND state = 'waiting'").run(this.clock(), watch.id);
       return;
     }
-    if (!observed) return;
+    if (!observed) {
+      this.db.prepare("UPDATE agent_watches SET last_checked = ? WHERE id = ? AND state = 'waiting'").run(this.clock(), watch.id);
+      return;
+    }
+    const current = this.get({ sessionId: watch.sessionId, agentId: watch.agentId }, watch.id);
+    if (!current || (current.state !== "waiting" && current.state !== "paused")) return;
     if (observed.missing) {
-      if (watch.state === "waiting") this.complete(watch, "completed", "target_missing", "missing", missingNotice(watch.targetKind, watch.targetId));
+      if (current.state === "waiting") this.complete(current, "completed", "target_missing", "missing", missingNotice(current.targetKind, current.targetId));
       return;
     }
     if (observed.terminal) {
-      if (watch.state === "waiting") {
-        this.complete(watch, "completed", observed.status, observed.status, watchNotice(watch.targetKind, watch.targetId, observed.status));
+      if (current.state === "waiting") {
+        this.complete(current, "completed", observed.status, observed.status, watchNotice(current.targetKind, current.targetId, observed.status));
       } else {
         this.db.prepare("UPDATE agent_watches SET last_status = ?, last_checked = ? WHERE id = ?")
-          .run(observed.status, this.clock(), watch.id);
+          .run(observed.status, this.clock(), current.id);
       }
       return;
     }
     this.db.prepare("UPDATE agent_watches SET last_status = ?, last_checked = ? WHERE id = ?")
-      .run(observed.status, this.clock(), watch.id);
+      .run(observed.status, this.clock(), current.id);
   }
 
   deleteSession(sessionId: string): void {
