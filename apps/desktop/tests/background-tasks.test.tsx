@@ -189,7 +189,6 @@ test("the transcript footer keeps active cards visible and folds ended ones behi
     <BackgroundTasksSection
       client={staticClient()}
       onAction={() => {}}
-      onOpenTask={() => {}}
       sessionId="s1"
       tasks={activeTasks}
     />,
@@ -229,7 +228,7 @@ test("all four kind icons are distinct and labelled by kind, with watch never ca
     }),
   );
   const markup = renderToStaticMarkup(
-    <BackgroundTasksSection client={staticClient()} onAction={() => {}} onOpenTask={() => {}} sessionId="s1" tasks={tasks} />,
+    <BackgroundTasksSection client={staticClient()} onAction={() => {}} sessionId="s1" tasks={tasks} />,
   );
   for (const kind of ["evolve", "idea", "execution", "watch"]) {
     assert.ok(markup.includes(`bg-kind-icon is-${kind}`));
@@ -239,7 +238,6 @@ test("all four kind icons are distinct and labelled by kind, with watch never ca
 
 test("clicking a card expands inline detail; actions do not toggle it", async () => {
   const actions: Array<{ id: string; action: BackgroundTaskAction }> = [];
-  const opened: string[] = [];
   const tasks = [
     task({ id: "e", kind: "evolve", title: "evolve 搜索", status: "running", summary: "第 4/10 代", progress: { percent: 40 }, actions: ["stop"], target: { kind: "evolve_run", id: "e", title: "提高亲和力", status: "running" } }),
   ];
@@ -249,18 +247,14 @@ test("clicking a card expands inline detail; actions do not toggle it", async ()
       <BackgroundTasksSection
         client={staticClient()}
         onAction={(clicked, action) => { actions.push({ id: clicked.id, action }); }}
-        onOpenTask={(clicked) => { opened.push(clicked.id); }}
         sessionId="s1"
         tasks={tasks}
       />,
     );
   });
-  assert.ok(!JSON.stringify(view.toJSON()).includes("在右栏打开"));
-
   const toggle = () => view.root.findAll((node) => node.type === "button" && node.props.className === "bg-card-toggle")[0]!;
   await act(async () => { toggle().props.onClick(); });
   const expanded = JSON.stringify(view.toJSON());
-  assert.ok(expanded.includes("在右栏打开"));
   assert.ok(expanded.includes("提高亲和力"));
   assert.ok(expanded.includes("第 4/10 代"));
 
@@ -269,15 +263,11 @@ test("clicking a card expands inline detail; actions do not toggle it", async ()
     .find((node) => String(node.props.className).includes("bg-btn"))!;
   await act(async () => { stop.props.onClick({ stopPropagation() {} }); });
   assert.deepEqual(actions, [{ id: "e", action: "stop" }]);
-  assert.ok(JSON.stringify(view.toJSON()).includes("在右栏打开"), "action press keeps the inline detail open");
-
-  const open = view.root.findAll((node) => node.type === "button" && node.children.includes("在右栏打开"))[0]!;
-  await act(async () => { open.props.onClick(); });
-  assert.deepEqual(opened, ["e"]);
+  assert.ok(JSON.stringify(view.toJSON()).includes("提高亲和力"), "action press keeps the inline detail open");
 
   // Clicking the toggle again collapses it.
   await act(async () => { toggle().props.onClick(); });
-  assert.ok(!JSON.stringify(view.toJSON()).includes("在右栏打开"));
+  assert.ok(!JSON.stringify(view.toJSON()).includes("提高亲和力"));
   await act(async () => { view.unmount(); });
 });
 
@@ -293,8 +283,7 @@ test("idea inline detail shows the phase and token count supplied by the live re
         client={staticClient()}
         extras={extras}
         onAction={() => {}}
-        onOpenTask={() => {}}
-        sessionId="s1"
+          sessionId="s1"
         tasks={tasks}
       />,
     );
@@ -331,8 +320,7 @@ test("watch inline detail reads the watch record and shows only creation/termina
       <BackgroundTasksSection
         client={client}
         onAction={() => {}}
-        onOpenTask={() => {}}
-        sessionId="s1"
+          sessionId="s1"
         tasks={[detail]}
       />,
     );
@@ -463,14 +451,14 @@ test("the footer header folds and unfolds every background task card", async () 
     task({ id: "d", kind: "execution", title: "已结束的命令", status: "completed" }),
   ];
   const markup = renderToStaticMarkup(
-    <BackgroundTasksSection client={staticClient()} onAction={() => {}} onOpenTask={() => {}} sessionId="s1" tasks={tasks} />,
+    <BackgroundTasksSection client={staticClient()} onAction={() => {}} sessionId="s1" tasks={tasks} />,
   );
   assert.doesNotMatch(markup, /统一收入|右栏「任务」/u, "the old panel hint is gone");
 
   let view!: ReactTestRenderer;
   await act(async () => {
     view = create(
-      <BackgroundTasksSection client={staticClient()} onAction={() => {}} onOpenTask={() => {}} sessionId="s1" tasks={tasks} />,
+      <BackgroundTasksSection client={staticClient()} onAction={() => {}} sessionId="s1" tasks={tasks} />,
     );
   });
   const cards = () => view.root.findAll((node) => node.type === "div" && String(node.props.className).includes("bg-cards"));

@@ -63,7 +63,7 @@ import { sessionReadOnly, writableAction } from "./app/session-read-only.js";
 import { useIdeaResearches } from "./app/use-idea-researches.js";
 import { useBackgroundTasks } from "./app/use-background-tasks.js";
 import { type BackgroundTaskExtra } from "./app/background-tasks.js";
-import type { BackgroundTaskAction, BackgroundTaskKind, BackgroundTaskView } from "./api/background-tasks.js";
+import type { BackgroundTaskAction, BackgroundTaskView } from "./api/background-tasks.js";
 import { useJiuwenReadiness, jwReadyFromBridge, reportUiPainted, wizardIntroHandled } from "./app/shell-bridge.js";
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
@@ -116,7 +116,6 @@ import { EvolveCreateDialog } from "./views/evolve/EvolveCreateDialog.js";
 import { IdeaTreeOverrideDialog } from "./views/idea/IdeaTreeOverrideDialog.js";
 import { defersIdeaSend } from "./idea/send-gate.js";
 import { BackgroundTasksSection } from "./views/background/BackgroundTasks.js";
-import { BackgroundTaskDetail, WatchDetail } from "./views/background/BackgroundTaskPanel.js";
 import { ideaResearchPhaseLabel } from "./views/idea/IdeaResearchLabels.js";
 import { EvolveDetail } from "./views/evolve/EvolveDetail.js";
 import { EvolveStallNotice } from "./views/EvolveStallNotice.js";
@@ -441,7 +440,6 @@ export function App({ initialToken }: Props) {
   const [evolveRunId, setEvolveRunId] = useState<string>();
   /** A background task without its own detail panel state (execution, watch,
    *  or a task whose richer view is not loaded), selected from the list. */
-  const [selectedBackground, setSelectedBackground] = useState<{ kind: BackgroundTaskKind; id: string }>();
   /** Set the moment a design command leaves the composer, and cleared when the
    *  new run opens or the reader moves on. Only a run this window started opens
    *  任务 by itself: a reload or a session switch leaves the panel where it was,
@@ -509,7 +507,6 @@ export function App({ initialToken }: Props) {
     setEvolveRunId(undefined);
     // A research id is the previous session's, so it goes with the run id.
     setIdeaResearchId(undefined);
-    setSelectedBackground(undefined);
     setLegacyOpen(false);
     setAwaitingRun(false);
     setAwaitingIdea(false);
@@ -1736,12 +1733,6 @@ export function App({ initialToken }: Props) {
   /** The run the 任务 tab shows when the reader selected one. The right panel
    *  only carries details; the unified background list lives in the transcript. */
   const evolveRun = evolveRunId === undefined ? undefined : evolve.runs.find((run) => run.id === evolveRunId);
-  const selectedBackgroundTask = selectedBackground === undefined
-    ? undefined
-    : background.tasks.find((task) => task.kind === selectedBackground.kind && task.id === selectedBackground.id);
-  const selectedEvolveTask = evolveRunId === undefined
-    ? undefined
-    : background.tasks.find((task) => task.kind === "evolve" && (task.id === evolveRunId || task.detailRef.id === evolveRunId));
 
   const showEvolveRun = (id: string) => {
     setEvolveRunId(id);
@@ -1750,7 +1741,6 @@ export function App({ initialToken }: Props) {
     // to stay usable in a session that has both.
     setIdeaResearchId(undefined);
     setLegacyOpen(false);
-    setSelectedBackground(undefined);
     setOpenSubagentId(undefined);
     setOpenTool(undefined);
     setPanelGroup("task");
@@ -1763,36 +1753,11 @@ export function App({ initialToken }: Props) {
     setIdeaResearchId(id);
     setEvolveRunId(undefined);
     setLegacyOpen(false);
-    setSelectedBackground(undefined);
     setOpenSubagentId(undefined);
     setOpenTool(undefined);
     setPanelGroup("task");
     setWorkspaceOpen(true);
   };
-
-  /** Open a task from the transcript footer or the panel list in the right
-   *  panel. Evolve and Idea Tree reuse their own detail views; executions and
-   *  watches open the unified detail below. */
-  const openBackgroundTask = (task: BackgroundTaskView) => {
-    const detailId = task.detailRef.id !== "" ? task.detailRef.id : task.id;
-    setOpenSubagentId(undefined);
-    setOpenTool(undefined);
-    if (task.kind === "evolve") {
-      showEvolveRun(detailId);
-      return;
-    }
-    if (task.kind === "idea") {
-      showIdeaResearch(detailId);
-      return;
-    }
-    setEvolveRunId(undefined);
-    setIdeaResearchId(undefined);
-    setLegacyOpen(false);
-    setSelectedBackground({ kind: task.kind, id: task.id });
-    setPanelGroup("task");
-    setWorkspaceOpen(true);
-  };
-
 
   const actBackgroundTask = async (task: BackgroundTaskView, action: BackgroundTaskAction) => {
     const result = await background.act(task.kind, task.id, action);
@@ -2356,7 +2321,7 @@ export function App({ initialToken }: Props) {
                   ideaLegacy={legacy.graph ? (
                     <LegacyIdeaCard
                       graph={legacy.graph}
-                      onOpen={() => { setLegacyOpen(true); setIdeaResearchId(undefined); setEvolveRunId(undefined); setSelectedBackground(undefined); setOpenSubagentId(undefined); setOpenTool(undefined); setPanelGroup("task"); setWorkspaceOpen(true); }}
+                      onOpen={() => { setLegacyOpen(true); setIdeaResearchId(undefined); setEvolveRunId(undefined); setOpenSubagentId(undefined); setOpenTool(undefined); setPanelGroup("task"); setWorkspaceOpen(true); }}
                     />
                   ) : null}
                   ideaNotice={idea.unavailable || idea.error || legacy.error ? (
@@ -2380,7 +2345,6 @@ export function App({ initialToken }: Props) {
                       client={client}
                       extras={backgroundExtras}
                       onAction={actBackgroundTask}
-                      onOpenTask={openBackgroundTask}
                       pending={background.pending}
                       sessionId={state.sessionId}
                       tasks={background.tasks}
@@ -2484,31 +2448,8 @@ export function App({ initialToken }: Props) {
                       onRunChanged={() => void refreshEvolve()}
                       run={evolveRun}
                     />
-                    : selectedEvolveTask !== undefined
-                      ? <BackgroundTaskDetail
-                        onAction={actBackgroundTask}
-                        onBack={() => setEvolveRunId(undefined)}
-                        pending={background.pending}
-                        task={selectedEvolveTask}
-                      />
-                      : undefined
-                  : selectedBackground !== undefined && selectedBackgroundTask !== undefined
-                    ? selectedBackground.kind === "watch"
-                      ? <WatchDetail
-                        client={client}
-                        onAction={actBackgroundTask}
-                        onBack={() => setSelectedBackground(undefined)}
-                        pending={background.pending}
-                        sessionId={state.sessionId}
-                        task={selectedBackgroundTask}
-                      />
-                      : <BackgroundTaskDetail
-                        onAction={actBackgroundTask}
-                        onBack={() => setSelectedBackground(undefined)}
-                        pending={background.pending}
-                        task={selectedBackgroundTask}
-                      />
-                    : undefined}
+                    : undefined
+                  : undefined}
           tabs={state.tabs}
           tool={openTool}
         />

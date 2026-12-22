@@ -171,7 +171,6 @@ function InlineTaskDetail({
   extras,
   pending,
   onAction,
-  onOpenTask,
   onCollapse,
 }: {
   client: ApiClient;
@@ -180,7 +179,6 @@ function InlineTaskDetail({
   extras?: ReadonlyMap<string, BackgroundTaskExtra>;
   pending?: ReadonlySet<string>;
   onAction: (task: BackgroundTaskView, action: BackgroundTaskAction) => void | Promise<void>;
-  onOpenTask: (task: BackgroundTaskView) => void;
   onCollapse: () => void;
 }) {
   const [watch, setWatch] = useState<WatchView>();
@@ -286,9 +284,6 @@ function InlineTaskDetail({
       ) : null}
       <div className="bg-inline-actions">
         <TaskActionButtons pending={pending} onAction={onAction} task={task} variant="large" />
-        <button className="bg-btn" onClick={() => onOpenTask(task)} type="button">
-          {TEXT.backgroundTasks.openInPanel}
-        </button>
         <button className="bg-btn is-ghost" onClick={onCollapse} type="button">
           {TEXT.backgroundTasks.collapse}
         </button>
@@ -309,7 +304,6 @@ function InlineTaskCard({
   extras,
   pending,
   onAction,
-  onOpenTask,
 }: {
   client: ApiClient;
   sessionId: string;
@@ -319,7 +313,6 @@ function InlineTaskCard({
   extras?: ReadonlyMap<string, BackgroundTaskExtra>;
   pending?: ReadonlySet<string>;
   onAction: (task: BackgroundTaskView, action: BackgroundTaskAction) => void | Promise<void>;
-  onOpenTask: (task: BackgroundTaskView) => void;
 }) {
   const actions = availableTaskActions(task);
   const detailId = `bg-detail-${task.kind}-${task.id}`.replace(/[^a-zA-Z0-9_-]/gu, "_");
@@ -369,7 +362,6 @@ function InlineTaskCard({
             extras={extras}
             onAction={onAction}
             onCollapse={onToggle}
-            onOpenTask={onOpenTask}
             pending={pending}
             sessionId={sessionId}
             task={task}
@@ -387,7 +379,6 @@ export interface BackgroundTasksSectionProps {
   extras?: ReadonlyMap<string, BackgroundTaskExtra>;
   pending?: ReadonlySet<string>;
   onAction: (task: BackgroundTaskView, action: BackgroundTaskAction) => void | Promise<void>;
-  onOpenTask: (task: BackgroundTaskView) => void;
 }
 
 export function BackgroundTasksSection({
@@ -397,7 +388,6 @@ export function BackgroundTasksSection({
   extras,
   pending,
   onAction,
-  onOpenTask,
 }: BackgroundTasksSectionProps) {
   const [expandedKey, setExpandedKey] = useState<string>();
   const [completedOpen, setCompletedOpen] = useState(false);
@@ -422,7 +412,6 @@ export function BackgroundTasksSection({
       extras={extras}
       key={backgroundTaskKey(task)}
       onAction={onAction}
-      onOpenTask={onOpenTask}
       onToggle={() => toggle(task)}
       pending={pending}
       sessionId={sessionId}

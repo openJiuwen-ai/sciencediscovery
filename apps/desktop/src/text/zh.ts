@@ -3849,7 +3849,6 @@ export const ZH = {
     completedToggle: (count: number) => `已完成 / 已结束 ${count}`,
     expandHint: "在对话流中展开详情",
     collapseHint: "收起详情",
-    openInPanel: "在右栏打开",
     collapse: "收起",
     backToList: "返回后台任务",
     elapsed: (duration: string) => `已运行 ${duration}`,

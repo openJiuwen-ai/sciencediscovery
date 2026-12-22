@@ -3791,7 +3791,6 @@ export const EN: Text = {
     completedToggle: (count: number) => `Completed / ended ${count}`,
     expandHint: "Expand details in the conversation",
     collapseHint: "Collapse details",
-    openInPanel: "Open in panel",
     collapse: "Collapse",
     backToList: "Back to background tasks",
     elapsed: (duration: string) => `Running for ${duration}`,
