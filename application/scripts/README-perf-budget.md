@@ -338,8 +338,9 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
 - **已就绪**（本 PR）：机制件 + CLI + 单测，纯函数零行为变化。
 - **本地一键**（本 PR）：`perf-local-metrics.sh` 把 CI 跑的门禁链原样搬到
   本地（对现成 DMG，无需先构建），产 `win安装包性能报告.html` 单文件离线报告
-  （六指标卡片 + 证据日志）；真机全链验证过（本分支自出包，arm64 DMG，
-  六指标六项全部实测）；且首跑即在残留检查中抓到真实孤儿进程（app 侧
+  （七指标卡片 + 证据日志）；真机全链验证过（本分支自出包，arm64 DMG，
+  当时为六指标、六项全部实测——⑦ 提示词数量为后加，另见下）；且首跑即在
+  残留检查中抓到真实孤儿进程（app 侧
   退出清理缺口，单独跟踪）。**macOS 侧已真机跑通全链；Windows 侧是结构
   镜像，尚未在真机或 CI 上执行过**：`perf-local-metrics.sh` /
   `perf-local-metrics-win.ps1` 同构，`perf-smoke-mac.sh` /
@@ -374,7 +375,7 @@ Linux **没有** Electron 桌面安装包：`application/electron-builder.yml` �
 win (NSIS) + mac (DMG/zip)。产品线是 `scripts/package-binary-release.sh`
 产出的单文件 `ScienceDiscovery-*-linux-{x86_64|aarch64}`（`./ScienceDiscovery serve`）。
 
-因此六指标里 **③首次初始化 / ④热启动 / ⑤首对话**（依赖 Electron shell
+因此七指标里 **③首次初始化 / ④热启动 / ⑤首对话**（依赖 Electron shell
 timeline + `perf-smoke-*.sh|ps1`）在 Linux 上**客观上做不到**，禁止用假
 sessions 凑看板。
 
@@ -392,6 +393,7 @@ node application/scripts/perf-linux-binary-metrics.mjs --binary <built-binary>
 | ② 安装时长 | `ScienceDiscovery extract --to` 墙钟（`install-extract`） |
 | ③④⑤ 启动态 / 首对话 | **未测**（无桌面壳；见 capability.json） |
 | ⑥ 卸载残留 | extract 目录删除后的进程/足迹扫描（ports 在 extract-only 路径记 ok） |
+| ⑦ 提示词数量 | 仅 hyperbot 后端：`perf-api-gate.mjs` 从 api 日志首个 `prompt-size` 打点落 `perf-7-prompt-size-linux.json`（一期仅观测，无数值线） |
 
-后续若要三端六指标对齐：给 electron-builder 加 linux 目标 +
+后续若要三端七指标对齐：给 electron-builder 加 linux 目标 +
 `perf-smoke-linux`，再上传 sessions.json。

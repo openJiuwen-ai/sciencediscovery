@@ -552,6 +552,60 @@ test("no gate file under either name behaves exactly as before", () => {
   }
 });
 
+test("⑦ prompt-size rows enter the history chain as observed rows and never strike", () => {
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    writeNamedGate(cur, metricFileName("7-prompt-size", TAG), "7-prompt-size", "ci-linux", [
+      { component: "prompt-size", durationMs: 54486, chars: 54486, verdict: "observed", budget: null },
+      { component: "prompt-size-system", durationMs: 25045, chars: 25045, verdict: "observed", budget: null },
+      { component: "prompt-size-history", durationMs: 703, chars: 703, verdict: "observed", budget: null },
+      { component: "prompt-size-tools", durationMs: 28738, chars: 28738, verdict: "observed", budget: null },
+    ]);
+    const res = runStrike(cur);
+    assert.equal(res.status, 0, "⑦ rows are observed-only and must never fail the run");
+    assert.match(res.stdout, /4 rows across 1 gates/);
+    assert.doesNotMatch(res.stdout, /REG /, "no regression row may be invented from observed rows");
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
+    assert.equal(trend.history.length, 1);
+    const gates = trend.history[0].gates;
+    assert.equal(gates.length, 1);
+    assert.equal(gates[0].gate, "7-prompt-size");
+    assert.equal(gates[0].rows.length, 4);
+    const big = gates[0].rows.find((r) => r.component === "prompt-size");
+    assert.ok(big, "the ⑦ headline row is chained");
+    assert.equal(big.durationMs, 54486, "⑦ keeps its character count in durationMs");
+    assert.equal(big.verdict, "observed");
+    assert.equal(big.sessionKind, undefined, "a single-point marker carries no sessionKind");
+    assert.deepEqual(trend.history[0].regressions, []);
+    assert.equal(trend.history[0].summary.regression, 0);
+    assert.equal(trend.history[0].summary.ok, 0);
+  } finally {
+    rmSync(cur, { recursive: true, force: true });
+  }
+});
+
+test("⑦ prompt-size is in the chain's flat gate list (removing it breaks the ⑦ trend card in CI)", () => {
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    // The report's history source is this chain; if ⑦ were dropped from
+    // FLAT_GATE_METRICS the file would exist and be uploaded but no ⑦ rows
+    // would reach the entry. Pin the gate label here so a future removal
+    // fails this test instead of silently emptying the ⑦ trend in CI.
+    writeNamedGate(cur, metricFileName("7-prompt-size", TAG), "7-prompt-size", "ci-linux", [
+      { component: "prompt-size", durationMs: 54486, verdict: "observed", budget: null },
+    ]);
+    writeGate(cur, "sessions", "ci-linux", [OK("run-enqueue", "first")]);
+    const res = runStrike(cur);
+    assert.equal(res.status, 0);
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
+    const labels = trend.history[0].gates.map((g) => g.gate);
+    assert.ok(labels.includes("7-prompt-size"), `chain gates must include 7-prompt-size; got ${labels.join(", ")}`);
+    assert.ok(labels.includes("sessions"), "sessions still collected alongside ⑦");
+  } finally {
+    rmSync(cur, { recursive: true, force: true });
+  }
+});
+
 test("the chain carrier is never ingested as a gate under either name", () => {
   const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
   try {

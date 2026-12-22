@@ -873,12 +873,22 @@ const history = (() => {
   if (current) {
     const last = runs.length ? runs[runs.length - 1] : null;
     const key = (r) => `${r.component}|${r.sessionKind ?? ""}|${r.durationMs}`;
-    const measuredKeys = new Set((last?.rows ?? []).filter((r) => typeof r.durationMs === "number").map(key));
-    const mine = current.rows.filter((r) => typeof r.durationMs === "number");
+    // [SD-PERF] 7th metric (prompt-size) and the CLI compat window: a chain
+    // entry written before perf-two-strike collected ⑦ carries none of its
+    // rows, so this containment test failed on the four ⑦ rows alone and the
+    // current run was appended a second time — every curve drew it twice and
+    // the note read 此前 1 次采集 over a single run. Drop ⑦ rows from the
+    // test so "the last entry IS this run" still holds; the ⑦ rows are then
+    // grafted onto the relabelled entry below so the ⑦ curve keeps its point.
+    const isPromptSizeRow = (r) => typeof r?.component === "string" && r.component.startsWith("prompt-size");
+    const measuredKeys = new Set((last?.rows ?? []).filter((r) => typeof r.durationMs === "number" && !isPromptSizeRow(r)).map(key));
+    const mine = current.rows.filter((r) => typeof r.durationMs === "number" && !isPromptSizeRow(r));
     const sameRun = mine.length > 0 && mine.every((r) => measuredKeys.has(key(r)));
     if (last && sameRun) {
       last.label = "本次";
       last.machine = last.machine || current.machine;
+      const psRows = current.rows.filter(isPromptSizeRow);
+      if (psRows.length > 0) last.rows = [...last.rows.filter((r) => !isPromptSizeRow(r)), ...psRows];
     } else {
       runs.push({ label: "本次", rows: current.rows, machine: current.machine });
     }
