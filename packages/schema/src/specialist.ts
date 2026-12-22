@@ -25,7 +25,7 @@ export type ExternalSpecialistRuntimeKind = "codex" | "claude-code" | "acp";
  * non-empty list is `specific`, two empty lists are `all`.
  */
 export type SpecialistCapabilityAccess = "all" | "specific";
-export type SpecialistRuntime = { kind: "native" } | { [K in ExternalSpecialistRuntimeKind]: { kind: K; model?: string; fallback?: boolean; execution?: "sandbox" | "direct"; timeoutSeconds?: number; reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" } }[ExternalSpecialistRuntimeKind];
+export type SpecialistRuntime = { kind: "native" } | { [K in ExternalSpecialistRuntimeKind]: { kind: K; model?: string; execution?: "sandbox" | "direct"; timeoutSeconds?: number; reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" } }[ExternalSpecialistRuntimeKind];
 
 export interface Specialist {
   /** Optional tool-name ceiling for native execution; [] allows no tools. */

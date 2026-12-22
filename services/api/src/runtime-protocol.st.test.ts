@@ -67,7 +67,7 @@ test("R2-RT-001 real sandboxed Claude and ACP malformed protocols and distinct b
     sandboxProvider: "bubblewrap", bwrapPath: "/usr/bin/bwrap", scientificEnvsEnabled: false, execTimeoutMs: 0, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 100_000_000, npuBrokerEnabled: false });
   context.after(async () => { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); await rm(root, { recursive: true, force: true }); });
   const runner = new RunnerClient(`http://127.0.0.1:${boundPort(server)}`, token);
-  let dispatches = 0, fallback = 0;
+  let dispatches = 0;
   const owner = basename(root);
   const homes = new Set<string>();
   const scan = async () => {
@@ -94,7 +94,7 @@ test("R2-RT-001 real sandboxed Claude and ACP malformed protocols and distinct b
   const invoke = async (kind: "claude-code" | "acp", mode: string) => {
     const binary = resolve(root, `${kind}-${mode}.cjs`); await writeFile(binary, fixtureSource(mode, owner)); await chmod(binary, 0o755);
     const observed: SpecialistRuntimeEvent[] = [], adapter = kind === "acp" ? new AcpSpecialistAdapter({ binary }) : new ClaudeCodeSpecialistAdapter({ binary });
-    const agent = codexAgentFactory({ runtime: { kind, fallback: true }, adapter, maxTurns: 4, credential: async () => "owned-runtime-secret", onRuntimeEvent: async event => { observed.push(event); } })({ config: { baseUrl: "http://unused.invalid", model: "owned-model", dataDir: root },
+    const agent = codexAgentFactory({ runtime: { kind }, adapter, maxTurns: 4, credential: async () => "owned-runtime-secret", onRuntimeEvent: async event => { observed.push(event); } })({ config: { baseUrl: "http://unused.invalid", model: "owned-model", dataDir: root },
         workspaceRoot: workspace, sessionId: "owned-protocol-session", enabledConnectorIds: [], executePython: async () => { throw new Error("Python not requested"); }, executeShell });
     const started = Date.now(), deadline = setTimeout(() => agent.abort(), 10_000);
     try { return { value: await agent.execute("Owned transport fixture task"), observed, elapsed: Date.now() - started }; }
@@ -112,13 +112,13 @@ test("R2-RT-001 real sandboxed Claude and ACP malformed protocols and distinct b
       assert.doesNotMatch(result.error.message + JSON.stringify(result.observed), /owned-runtime-secret/u);
       assert.ok(result.elapsed < 10_000, `${kind}/${mode} must diagnose before task deadline`);
       assert.equal(dispatches - before, mode.startsWith("post-") ? 1 : 0, `${kind}/${mode} no unvalidated batch or fallback dispatch`);
-      assert.equal(fallback, 0); assert.equal(result.observed.some(event => event.type === "fallback"), false);
+      assert.equal(result.observed.some(event => event.type === "failure"), true);
       assert.equal(await readFile(resolve(workspace, "dispatch.txt"), "utf8"), mode.startsWith("post-") ? "once\n" : "");
       const healthy = await invoke(kind, "healthy"); assert.equal(healthy.error, undefined, String(healthy.error)); assert.ok(healthy.value); assert.equal(dispatches - before, mode.startsWith("post-") ? 2 : 1);
     }
     const before = dispatches, boundary = await invoke(kind, "boundary");
     assert.equal(boundary.error, undefined, `${kind} legitimate outer metadata/notification padding at unchanged transport budget: ${String(boundary.error)}`);
-    assert.equal(dispatches, before); assert.equal(fallback, 0);
+    assert.equal(dispatches, before);
   }
   clearInterval(timer);
   await scanning;

@@ -46,7 +46,7 @@ export function codexAgentFactory(config: {
     };
     const execute: AgentRuntimeHandle["execute"] = async prompt => {
       const parameters = Type.Object({
-        model: Type.Optional(Type.String()), fallback: Type.Optional(Type.Boolean()),
+        model: Type.Optional(Type.String()),
         timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 86400 })),
         reasoningEffort: Type.Optional(Type.Union([Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh")])),
       }, { additionalProperties: false });

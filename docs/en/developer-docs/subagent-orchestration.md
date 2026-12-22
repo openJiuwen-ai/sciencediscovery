@@ -4,8 +4,8 @@
 
 ScienceDiscovery defaults to platform `task` dispatch: each child receives an independent
 AgentRun. Dispatch and execution are separate choices. With the JiuwenSwarm executor,
-both the main and platform-dispatched children execute through Swarm; the built-in
-executor instead uses the Node agent loop.
+both the main and platform-dispatched children execute through Swarm; with the Hyperbot
+executor, both execute through Hyperbot.
 
 ```text
 main (Swarm) → platform task / child AgentRun → child (Swarm)

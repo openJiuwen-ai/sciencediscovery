@@ -18,7 +18,8 @@ const decision = (tool: string | null = null, args = "{}") => JSON.stringify({ t
 
 test("all runtimes accept only credential-free metadata", () => {
   for (const kind of ["codex", "claude-code", "acp"]) {
-    assert.deepEqual(normalizeSpecialistRuntime({ kind, model: "model", fallback: false }), { kind, model: "model", fallback: false });
+    assert.deepEqual(normalizeSpecialistRuntime({ kind, model: "model" }), { kind, model: "model" });
+    assert.throws(() => normalizeSpecialistRuntime({ kind, fallback: false }), /Unknown runtime option/);
     for (const field of ["apiKey", "env", "args", "command", "token", "binary"]) assert.throws(() => normalizeSpecialistRuntime({ kind, [field]: "secret" }));
   }
 });
@@ -54,7 +55,7 @@ test("main agent configures settings; runtime secrets remain session/provider sc
     const session = await store.createSession(project.id, "P3", {}, {}, { allowUnconfiguredModel: true });
     for (const kind of ["codex", "claude-code", "acp"] as const) {
       const specialist = await store.createSpecialist({ name: kind, description: "test", instructions: "test", runtime: { kind } });
-      await mainRuntimeConfigTool(store).execute("config", { specialistId: specialist.id, settings: { model: "requested-model", fallback: false } });
+      await mainRuntimeConfigTool(store).execute("config", { specialistId: specialist.id, settings: { model: "requested-model" } });
       assert.equal(store.getSpecialist(specialist.id)?.runtime?.kind, kind);
       let child = await store.createSubagent(session.id, "lead", { specialistId: specialist.id, description: "test", prompt: "work" });
       child = await store.updateSubagent({ ...child, runtimeInput: { id: kind, runtime: kind, state: "pending" } });

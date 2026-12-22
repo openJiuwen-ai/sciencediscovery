@@ -346,7 +346,7 @@ test("advanced settings requested in the conversation reach the next SDK turn", 
   const root = await mkdtemp(join(tmpdir(), "sd-settings-"));
   try {
     const models: (string | undefined)[] = [];
-    const turns = [events(decision("configure_specialist_runtime", JSON.stringify({ model: "new-model", reasoningEffort: "low", timeoutSeconds: 30, fallback: false }))), events(decision())];
+    const turns = [events(decision("configure_specialist_runtime", JSON.stringify({ model: "new-model", reasoningEffort: "low", timeoutSeconds: 30 }))), events(decision())];
     let configured: unknown;
     const create = codexAgentFactory({ maxTurns: 3, credential: async () => "test-secret", onRuntimeEvent: async () => {},
       configure: async value => { configured = value; },
@@ -356,9 +356,9 @@ test("advanced settings requested in the conversation reach the next SDK turn", 
       }),
     });
     const handle = create({ config: { baseUrl: "http://unused", model: "unused", dataDir: root }, workspaceRoot: root, sessionId: "settings", enabledConnectorIds: [], executePython: async () => { throw Error("unused"); }, executeShell: async () => { throw Error("unused"); } });
-    const result = await handle.execute("Use new-model, low reasoning, 30 seconds and disable fallback.");
+    const result = await handle.execute("Use new-model, low reasoning and 30 seconds.");
     assert.equal(result.finalMessages.at(-1)?.content, "Finished");
-    assert.deepEqual(configured, { kind: "codex", model: "new-model", reasoningEffort: "low", timeoutSeconds: 30, fallback: false });
+    assert.deepEqual(configured, { kind: "codex", model: "new-model", reasoningEffort: "low", timeoutSeconds: 30 });
     assert.deepEqual(models, [undefined, "new-model"]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -368,19 +368,19 @@ test("external runtime failures reject explicitly without silent fallback", asyn
   const root = await mkdtemp(join(tmpdir(), "sd-fallback-"));
   try {
     const options = { config: { baseUrl: "http://unused", model: "unused", dataDir: root }, workspaceRoot: root, sessionId: "fallback", enabledConnectorIds: [], executePython: async () => { throw Error("unused"); }, executeShell: async () => { throw Error("unused"); } };
-    for (const [error, enabled] of [
-      [new SpecialistUnavailableError("Auth unavailable"), true],
-      [new SpecialistUnavailableError("Process unavailable"), false],
-      [new CodexRuntimeError("turn budget"), true],
-      [new DOMException("cancelled", "AbortError"), true],
-      [new DOMException("deadline", "TimeoutError"), true],
+    for (const error of [
+      new SpecialistUnavailableError("Auth unavailable"),
+      new SpecialistUnavailableError("Process unavailable"),
+      new CodexRuntimeError("turn budget"),
+      new DOMException("cancelled", "AbortError"),
+      new DOMException("deadline", "TimeoutError"),
     ] as const) {
       const observed: SpecialistRuntimeEvent[] = [];
-      const create = codexAgentFactory({ runtime: { kind: "codex", fallback: enabled }, maxTurns: 2, credential: async () => "test-secret",
+      const create = codexAgentFactory({ runtime: { kind: "codex" }, maxTurns: 2, credential: async () => "test-secret",
         adapter: { invoke: async () => { throw error; } }, onRuntimeEvent: async event => { observed.push(event); },
       });
       await assert.rejects(create(options).execute("Task"), error);
-      assert.equal(observed.some(event => event.type === "fallback"), false);
+      assert.equal(observed.some(event => event.type === "failure"), true);
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -427,6 +427,5 @@ test("unavailable external specialist fails explicitly without native fallback",
     await assert.rejects(handle.execute("Task"), SpecialistUnavailableError);
     assert.equal(handle.enforcedMaxModelTurns, undefined);
     assert.equal(observed.some(event => event.type === "failure" && event.reason === "unavailable"), true);
-    assert.equal(observed.some(event => event.type === "fallback"), false);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
