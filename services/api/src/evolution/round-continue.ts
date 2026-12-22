@@ -151,6 +151,16 @@ type ContinueReceipt = {
   result: ContinueRoundResult;
 };
 
+type ContinueExecutorKind = "python-diagnostic" | "in-process" | "custom";
+
+type ContinueCompletedItem = {
+  itemId: string;
+  identity: string;
+  versionId: string;
+  sha256: string;
+  dependsOn: Array<{ itemId: string; versionId: string; sha256: string }>;
+};
+
 type ContinueIntent = {
   format: typeof CONTINUE_RECEIPT_FORMAT;
   requestId: string;
@@ -158,6 +168,10 @@ type ContinueIntent = {
   status: "started" | "done" | "failed";
   childRunId?: string;
   reason?: string;
+  /** How this request started executing. A retry keeps this choice. */
+  executor?: ContinueExecutorKind;
+  /** Items whose bytes were verified. The round stays unpublished until every item is present. */
+  completed?: ContinueCompletedItem[];
   /** Recoverable success payload. Kept off the receipt `result` field until commit finishes. */
   commit?: ContinueRoundResult;
 };
@@ -428,12 +442,38 @@ export async function resolverForProject(
  * Explicit diagnostic continue uses the Python sidecar module.
  * A missing interpreter is a failure, not a reason to count the item here.
  */
-async function defaultContinueExecutor(run: EvolveRun, dataDir: string | undefined): Promise<RoundItemExecutor> {
-  if (process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC === "1" && run.goal.engine === "stub") {
+function implicitExecutorKind(run: EvolveRun): ContinueExecutorKind {
+  return process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC === "1" && run.goal.engine === "stub"
+    ? "python-diagnostic"
+    : "in-process";
+}
+
+function pythonDiagnosticReady(run: EvolveRun): boolean {
+  return process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC === "1" && run.goal.engine === "stub";
+}
+
+async function executorForKind(
+  kind: ContinueExecutorKind,
+  run: EvolveRun,
+  dataDir: string | undefined,
+  explicit?: RoundItemExecutor,
+): Promise<RoundItemExecutor> {
+  if (kind === "custom") {
+    if (!explicit) throw new ContinueRoundError("continue executor is unavailable", 409);
+    return explicit;
+  }
+  if (kind === "python-diagnostic") {
+    if (!pythonDiagnosticReady(run)) {
+      throw new ContinueRoundError("diagnostic item subprocess is unavailable", 409);
+    }
     const { PythonDiagnosticRoundExecutor } = await import("./diagnostic-continue.js");
     return new PythonDiagnosticRoundExecutor();
   }
   return new CountingRoundExecutor(dataDir);
+}
+
+async function defaultContinueExecutor(run: EvolveRun, dataDir: string | undefined): Promise<RoundItemExecutor> {
+  return executorForKind(implicitExecutorKind(run), run, dataDir);
 }
 
 /** Counting executor used to prove reuse skipped a real call. */
@@ -826,14 +866,59 @@ async function settleFailedContinue(
       await store.finishRun(childRunId, "failed", reason).catch(() => undefined);
     }
   }
+  const previous = await readIntent(store.dataDir, request.requestId).catch(() => undefined);
   await writeAtomic(intentPath(store.dataDir, request.requestId), {
     format: CONTINUE_RECEIPT_FORMAT,
     requestId: request.requestId,
     identity,
     status: "failed",
     ...(childRunId ? { childRunId } : {}),
+    ...(previous?.executor ? { executor: previous.executor } : {}),
+    ...(previous?.completed?.length ? { completed: previous.completed } : {}),
     reason,
   } satisfies ContinueIntent).catch(() => undefined);
+}
+
+function savedItemMatches(
+  saved: ContinueCompletedItem,
+  item: ContinueItemSpec,
+  childItems: RoundManifestItem[],
+): boolean {
+  if (saved.itemId !== item.itemId || saved.identity !== identityOf(item)) return false;
+  if (saved.dependsOn.length !== item.dependsOn.length) return false;
+  return item.dependsOn.every((dependency) => {
+    const recorded = saved.dependsOn.find((entry) => entry.itemId === dependency);
+    const current = childItems.find((entry) => entry.itemId === dependency);
+    return Boolean(
+      recorded
+      && current?.versionId
+      && current.sha256
+      && recorded.versionId === current.versionId
+      && recorded.sha256 === current.sha256,
+    );
+  });
+}
+
+async function rememberCompletedItem(
+  dataDir: string,
+  request: ContinueRoundRequest,
+  identity: string,
+  childRunId: string,
+  executor: ContinueExecutorKind,
+  item: ContinueCompletedItem,
+): Promise<void> {
+  const current = await readIntent(dataDir, request.requestId);
+  const completed = [...(current?.completed ?? []).filter((entry) => entry.itemId !== item.itemId), item];
+  await writeAtomic(intentPath(dataDir, request.requestId), {
+    format: CONTINUE_RECEIPT_FORMAT,
+    requestId: request.requestId,
+    identity,
+    status: current?.status ?? "started",
+    childRunId,
+    executor: current?.executor ?? executor,
+    ...(current?.reason ? { reason: current.reason } : {}),
+    completed,
+  } satisfies ContinueIntent);
 }
 
 async function replayAuthorizedReceipt(
@@ -1138,6 +1223,16 @@ export async function continueFromCommittedRound(
         }
         throw new ContinueRoundError("continue request already started and cannot be executed again", 409);
       }
+      if (diagnosticRetry) {
+        if (!boundChildId) throw new ContinueRoundError("continue child run is missing", 409);
+        const bound = await store.readRun(boundChildId);
+        if (!bound || !childBelongsToContinue(bound, parent, request, parentRunId)) {
+          throw new ContinueRoundError(
+            bound ? "continue receipt does not match the child run" : "continue child run is missing",
+            409,
+          );
+        }
+      }
 
       const manifest = await readCommittedRoundManifest(dataDir, parent.id, request.engineRound, request.commitId);
       if (!manifest) {
@@ -1162,7 +1257,18 @@ export async function continueFromCommittedRound(
       await assertContinueAccess(store, parentRunId, request, options.sessions);
 
       const isolated = Boolean(versionScope && await scopeCatalogIsolated(dataDir, versionScope));
-      const executor = options.executor ?? await defaultContinueExecutor(parent, isolated ? undefined : dataDir);
+      const executorKind: ContinueExecutorKind = diagnosticRetry
+        ? (intent?.executor ?? implicitExecutorKind(parent))
+        : (options.executor ? "custom" : implicitExecutorKind(parent));
+      if (executorKind === "python-diagnostic" && !pythonDiagnosticReady(parent)) {
+        throw new ContinueRoundError("diagnostic item subprocess is unavailable", 409);
+      }
+      const executor = await executorForKind(
+        executorKind,
+        parent,
+        isolated ? undefined : dataDir,
+        options.executor,
+      );
       let child: EvolveRun | undefined;
       let childRunId: string | undefined;
       try {
@@ -1171,6 +1277,9 @@ export async function continueFromCommittedRound(
           throw new ContinueRoundError(intent?.reason ?? "continue request failed", 409);
         }
         const existing = diagnosticRetry ? await store.readRun(childRunId) : undefined;
+        if (diagnosticRetry && !existing) {
+          throw new ContinueRoundError("continue child run is missing", 409);
+        }
         if (!diagnosticRetry) {
           await writeAtomic(intentPath(dataDir, request.requestId), {
             format: CONTINUE_RECEIPT_FORMAT,
@@ -1178,6 +1287,8 @@ export async function continueFromCommittedRound(
             identity,
             status: "started",
             childRunId,
+            executor: executorKind,
+            completed: [],
           } satisfies ContinueIntent);
         }
         if (existing) {
@@ -1202,6 +1313,7 @@ export async function continueFromCommittedRound(
         const produced = new Map<string, ResolvedRoundVersion>();
         const childItems: RoundManifestItem[] = [];
         const executionCounts: Record<string, number> = {};
+        const savedItems = new Map((intent?.completed ?? []).map((entry) => [entry.itemId, entry]));
         for (const item of dependencyOrder(request.items)) {
           const decision = plan.find((entry) => entry.itemId === item.itemId)!;
           if (decision.decision === "reuse") {
@@ -1233,6 +1345,34 @@ export async function continueFromCommittedRound(
             });
             continue;
           }
+          const saved = savedItems.get(item.itemId);
+          if (saved && savedItemMatches(saved, item, childItems)) {
+            if (options.authorizeItem && !(await options.authorizeItem(item, parent))) {
+              throw new ContinueRoundError(`continue item ${item.itemId} is not authorized`, 403);
+            }
+            await verifiedArtifactContent(store, child.id, saved.versionId, saved.sha256, true);
+            executionCounts[item.itemId] = 0;
+            decision.decision = "reuse";
+            decision.reason = "completed item already verified";
+            decision.versionId = saved.versionId;
+            decision.sha256 = saved.sha256;
+            produced.set(saved.versionId, { versionId: saved.versionId, sha256: saved.sha256 });
+            childItems.push({
+              itemId: item.itemId,
+              inputDigest: item.inputDigest,
+              programVersion: item.programVersion,
+              modelVersion: item.modelVersion,
+              configDigest: item.configDigest,
+              randomness: item.randomness,
+              status: "completed",
+              versionId: saved.versionId,
+              sha256: saved.sha256,
+              dependsOn: item.dependsOn,
+              ...(item.caseId ? { caseId: item.caseId } : {}),
+              artifactSource: "file",
+            });
+            continue;
+          }
           // Recheck before each new execution. An item already started may
           // finish; a later dependent item must not start after revocation.
           await assertContinueAccess(store, parentRunId, request, options.sessions);
@@ -1243,11 +1383,6 @@ export async function continueFromCommittedRound(
           const executed = await executor.execute(item, { inputs });
           const version = await persistExecutorOutput(dataDir, child.id, item, executed);
           produced.set(version.versionId, version);
-          if (isolated && versionScope) {
-            await writeScopedRoundVersion(dataDir, versionScope, version);
-          } else {
-            await writeRoundVersion(dataDir, version);
-          }
           executionCounts[item.itemId] = executor instanceof CountingRoundExecutor
             ? executor.count(item.itemId)
             : (executionCounts[item.itemId] ?? 0) + 1;
@@ -1265,6 +1400,24 @@ export async function continueFromCommittedRound(
             ...(item.caseId ? { caseId: item.caseId } : {}),
             artifactSource: "file",
           });
+          await rememberCompletedItem(dataDir, request, identity, child.id, executorKind, {
+            itemId: item.itemId,
+            identity: identityOf(item),
+            versionId: version.versionId,
+            sha256: version.sha256,
+            dependsOn: item.dependsOn.map((dependency) => {
+              const upstream = childItems.find((entry) => entry.itemId === dependency);
+              if (!upstream?.versionId || !upstream.sha256) {
+                throw new ContinueRoundError(`dependency ${dependency} is unreadable`, 409);
+              }
+              return { itemId: dependency, versionId: upstream.versionId, sha256: upstream.sha256 };
+            }),
+          });
+        }
+        // Catalog entries and the round manifest wait until every item is verified.
+        for (const version of produced.values()) {
+          if (isolated && versionScope) await writeScopedRoundVersion(dataDir, versionScope, version);
+          else await writeRoundVersion(dataDir, version);
         }
 
         const commitId = childCommitId(request.requestId);
