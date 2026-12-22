@@ -391,9 +391,10 @@ const rowsOf = (doc, pick) => (doc?.rows || []).filter(pick);
 // once, on the last chat window, while the first window carries ⑤. Selecting
 // only the first answered launch therefore threw the later-chat rows away and
 // left ⑤b reading 未采到 even though later-chat-e2e was measured. They are
-// collected from EVERY chat window instead, one row per component: a measured
-// row always wins over a skipped/notApplicable twin (Windows stacks round 0/2
-// exemptions around round 1's measurement), and ties prefer the later window.
+// collected from EVERY chat window instead, one row per component: a judged
+// verdict always outranks a skipped/notApplicable twin (Windows stacks round
+// 0/2 exemptions around round 1's measurement), even when a failure row has
+// `durationMs: null`, and measured rows still win same-verdict ties.
 const LATER_CHAT_COMPS = new Set(["later-chat-e2e", "later-chat-app"]);
 const isMeasuredChatRow = (r) => Boolean(r) && typeof r.durationMs === "number" && r.verdict !== "skipped" && !r.notApplicable;
 const CHAT_ROW_RANK = { hang: 5, misordered: 5, regression: 4, blocked: 3, ok: 2, observed: 1, "not-judged": 1, skipped: 0 };
@@ -403,9 +404,15 @@ function pickLaterChatRows(all) {
     if (!r || !LATER_CHAT_COMPS.has(r.component)) continue;
     const prev = picked.get(r.component);
     if (!prev) { picked.set(r.component, r); continue; }
-    const score = (row) => isMeasuredChatRow(row)
-      ? 100 + (CHAT_ROW_RANK[row.verdict] ?? 0)
-      : row.notApplicable ? 10 : 1;
+    // Verdict severity decides first, independent of numeric duration: a
+    // hang/misordered/blocked row emitted with durationMs:null is still a
+    // judged failure and must never lose to a skipped/notApplicable twin.
+    // Within one verdict, a measured row beats a null-duration row, and a
+    // notApplicable exemption beats a plain skipped row; equal scores prefer
+    // the later window.
+    const score = (row) => (CHAT_ROW_RANK[row.verdict] ?? 0) * 100
+      + (isMeasuredChatRow(row) ? 10 : 0)
+      + (row.notApplicable ? 1 : 0);
     if (score(r) >= score(prev)) picked.set(r.component, r);
   }
   return [...picked.values()];

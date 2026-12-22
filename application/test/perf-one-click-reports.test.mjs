@@ -902,6 +902,55 @@ test("plan renderer (p): an all-skipped/notApplicable ⑤b never renders as 通�
   }
 });
 
+test("plan renderer (o2): Windows 3-launch null-duration later-chat failures outrank skipped/notApplicable twins", () => {
+  const notApplicable = (component, sessionIndex, sessionKind) => ({
+    component, sessionIndex, sessionKind, verdict: "skipped", durationMs: null, budget: 180000,
+    notApplicable: true, note: "no later chat was answered",
+  });
+  for (const [e2eVerdict, appVerdict] of [["hang", "misordered"], ["misordered", "hang"]]) {
+    const tmp = tmpDir(`win-3launch-5b-null-${e2eVerdict}-${appVerdict}`);
+    try {
+      write(tmp, "perf-5-first-chat-win.json", {
+        ...docBase,
+        firstChat: { windowMs: 3272, complete: true, missing: [], modelCalls: 1, modelNames: ["sd-mock"] },
+        rows: [
+          // Round 0: no user data, no chat — later-chat rows are exemptions.
+          { component: "first-chat-e2e", sessionIndex: 0, sessionKind: "first", verdict: "skipped", durationMs: null, budget: 180000 },
+          notApplicable("later-chat-e2e", 0, "first"),
+          notApplicable("later-chat-app", 0, "first"),
+          // Round 1: the answered launch judges ⑤b; both failures carry
+          // durationMs:null, exactly as judgeComponent writes a hang/misordered row.
+          { component: "first-chat-e2e", sessionIndex: 1, sessionKind: "first", verdict: "ok", durationMs: 3272, budget: 180000 },
+          { component: "later-chat-e2e", sessionIndex: 1, sessionKind: "first", verdict: e2eVerdict, durationMs: null, budget: 180000 },
+          { component: "later-chat-app", sessionIndex: 1, sessionKind: "first", verdict: appVerdict, durationMs: null, budget: 180000 },
+          // Round 2: warm launch sends no later chat — another skipped twin.
+          notApplicable("later-chat-e2e", 2, "warm"),
+          notApplicable("later-chat-app", 2, "warm"),
+        ],
+      });
+      const html = render(tmp);
+      const later = planCardOf(html, "⑤b 后续对话");
+      assert.match(later, /<span class="r-badge bad">超时\/超标<\/span>/,
+        `${e2eVerdict}/${appVerdict}: ⑤b must wear the red failure badge, not 跳过`);
+      assert.ok(!/<span class="r-badge (skip|ok|obs)">/.test(later),
+        `${e2eVerdict}/${appVerdict}: a judged failure must never render as skipped/passing`);
+      assert.match(later, /later-chat-app/,
+        `${e2eVerdict}/${appVerdict}: the failing later-chat-app row is still named on the ⑤b card`);
+      assert.match(html, /hang 失败项 <b>1<\/b>/,
+        `${e2eVerdict}/${appVerdict}: the hang row is counted exactly once`);
+      const run = spawnSync(process.execPath, [PLAN, tmp, "--out", join(tmp, "..", "null-failure-out.html")], { encoding: "utf8" });
+      assert.equal(run.status, 0, `${e2eVerdict}/${appVerdict}: stderr: ${run.stderr}`);
+      assert.match(run.stdout, /hang rows 1 · obs rows 1 · reg rows 0/,
+        `${e2eVerdict}/${appVerdict}: row counters keep the null-duration failure and do not double-count it`);
+      const row = ledgerRow(html, "<b>后续对话（整窗 · 第 2 条起）（总）</b>");
+      assert.match(row, e2eVerdict === "hang" ? />超时\/超标</ : />口径错误</,
+        `${e2eVerdict}/${appVerdict}: the ⑤b ledger row carries the gate's verdict label`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
 test("plan renderer (q): row counters include measured later-chat rows across chat windows without double counting", () => {
   const tmp = tmpDir("linux-5b-counters");
   try {
