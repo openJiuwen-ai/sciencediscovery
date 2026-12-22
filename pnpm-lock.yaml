@@ -1078,11 +1078,11 @@ packages:
       hono: ^4
 
   '@hyperbot/contracts@file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz':
-    resolution: {integrity: sha512-NOcXMH8pxn3013I0oTG8WXmgNUk1+3vuJtV6pgxM0hqkX+ySk8E4mPqIocni7YW8XSZBvMbj1y1aIVASCtR3KQ==, tarball: file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz}
+    resolution: {integrity: sha512-HZ1g8DC608gTWbP4uLgNZwzgz9/ZcPL8IfIXrm9Nqwp2KK3SRwExbegm46hCAjW7QUWUABoNi1cZM8FzFzKYXA==, tarball: file:vendor/hyperbot/hyperbot-contracts-0.0.3.tgz}
     version: 0.0.3
 
   '@hyperbot/sdk@file:vendor/hyperbot/hyperbot-sdk-0.0.3.tgz':
-    resolution: {integrity: sha512-YMW+UNxB5FvydVgizRr5Nj2YJcDwdVEYtt8EtBwfaykHdzY2+Yl58KeEFjMzN1LuKZY7z6l17MvP65YH/ypTew==, tarball: file:vendor/hyperbot/hyperbot-sdk-0.0.3.tgz}
+    resolution: {integrity: sha512-uth9Ikas38aXLDEyPioJ/4KQHhgGUY6DdBmcA3FUDbvfFmtKa6rKdWFQSIzmhF2Gqf4axzsQ5tqB11RZfds8sA==, tarball: file:vendor/hyperbot/hyperbot-sdk-0.0.3.tgz}
     version: 0.0.3
 
   '@img/colour@1.1.0':

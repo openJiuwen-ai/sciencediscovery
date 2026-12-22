@@ -38,7 +38,7 @@ export const SKILL_FRONTMATTER_MAX_BYTES = 2048;
 /** Largest document window a Hyperbot server can negotiate (capability v1
  *  `maxDocumentBytes`). Both the extension and the API listing treat a
  *  document at or below this size as unsplit. */
-export const MAX_NATIVE_DOCUMENT_BYTES = 32_768;
+export const MAX_NATIVE_DOCUMENT_BYTES = 49_152;
 
 export function normalizeSkillField(value) {
   return typeof value === "string" ? value.replace(/\s+/gu, " ").trim() : "";

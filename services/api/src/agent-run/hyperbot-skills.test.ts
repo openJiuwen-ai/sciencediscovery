@@ -224,14 +224,14 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
   // Hyperbot's catalog rules reject an empty description on a short document;
   // the package stays in the catalog but must not be offered as a switchable skill.
   await writeManaged("broken", "---\nname: broken\n---\n\nNo description.\n");
-  // A capable Hyperbot server accepts documents up to 32 KiB without
+  // A capable Hyperbot server accepts documents up to 48 KiB without
   // splitting, so a package in that range must carry a valid original header;
   // the listing validates conservatively against that largest window.
   await writeManaged("legacy-split", `---\nname: legacy-split\n---\n\n${"x".repeat(8_000)}\n`);
   await writeManaged("long-valid", `---\nname: long-valid\ndescription: Long but valid\n---\n\n${"x".repeat(8_000)}\n`);
-  // Above 32 KiB every supported server splits the document and generates a
+  // Above 48 KiB every supported server splits the document and generates a
   // header whose description falls back to the name.
-  await writeManaged("oversized", `---\nname: oversized\n---\n\n${"x".repeat(33_000)}\n`);
+  await writeManaged("oversized", `---\nname: oversized\n---\n\n${"x".repeat(50_000)}\n`);
   // Frontmatter is parsed with the catalog's YAML semantics, including block
   // scalars, indented plain values, spaced/quoted keys and quoted or escaped
   // multi-line descriptions.
@@ -240,14 +240,14 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
   await writeManaged("key-spaces", "---\nname: key-spaces\ndescription : Spaced description\n---\n\nBody.\n");
   await writeManaged("quoted-key", "---\n\"name\": quoted-key\n\"description\": \"Quoted description\"\n---\n\nBody.\n");
   await writeManaged("multiline-quoted",
-    `---\nname: multiline-quoted\ndescription: "Caf\\xE9\n  au lait"\n---\n\n${"x".repeat(33_000)}\n`);
+    `---\nname: multiline-quoted\ndescription: "Caf\\xE9\n  au lait"\n---\n\n${"x".repeat(50_000)}\n`);
   await writeManaged("escaped",
-    `---\nname: escaped\ndescription: "escaped \\"quote\\" and \\u4e2d"\n---\n\n${"x".repeat(33_000)}\n`);
+    `---\nname: escaped\ndescription: "escaped \\"quote\\" and \\u4e2d"\n---\n\n${"x".repeat(50_000)}\n`);
   // Split packages get a generated header. String descriptions that YAML
   // would read as booleans/null/numbers must stay quoted strings.
   for (const value of ["true", "null", "123"]) {
     await writeManaged(`oversized-${value}`,
-      `---\nname: oversized-${value}\ndescription: "${value}"\n---\n\n${"x".repeat(33_000)}\n`);
+      `---\nname: oversized-${value}\ndescription: "${value}"\n---\n\n${"x".repeat(50_000)}\n`);
   }
   const managedIds = [
     "broken", "escaped", "folded", "indented", "key-spaces", "legacy-split", "long-valid",
@@ -307,7 +307,7 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
     assert.equal(answer.skills.find((skill) => skill.name === name)?.description, description, name);
   }
   // The listing and the extension's staging must agree on every package.
-  const readLimits = { documentBytes: 32_768, resourceBytes: 16_384 };
+  const readLimits = { documentBytes: 49_152, resourceBytes: 16_384 };
   for (const id of managedIds) {
     const bytes = await readFile(resolve(dataDir, "skills", id, "revisions", "1", "package", "SKILL.md"));
     let staged = true;
