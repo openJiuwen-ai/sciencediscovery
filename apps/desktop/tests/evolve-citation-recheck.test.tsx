@@ -495,3 +495,215 @@ describe("session citation recheck from history Check again", () => {
     }
   });
 });
+
+describe("in-flight continue POST overlapping citation recheck", () => {
+  const parent = run({ id: "run-1", sessionId: "session-1" });
+  const postedChild = child;
+
+  function continueButton(view: ReactTestRenderer) {
+    return view.root.findAll((node) =>
+      node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue && !node.props.disabled)[0];
+  }
+
+  function panelRecheckButton(view: ReactTestRenderer) {
+    return view.root.findAll((node) =>
+      node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.recheckCitations)[0];
+  }
+
+  async function mountParent(client: { request: (path: string, init?: { method?: string; body?: string }) => Promise<unknown> }) {
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <>
+          <HistoryChannelStatus client={client as never} sessionId="session-1" />
+          <EvolveContinuePanel client={client as never} onError={() => {}} onRunChanged={() => {}} run={parent} />
+        </>,
+      );
+    });
+    await settle(view, () => Boolean(continueButton(view)));
+    return view;
+  }
+
+  for (const entry of ["history", "panel"] as const) {
+    for (const mode of ["revoked", "still-valid", "unreachable"] as const) {
+      it(`${entry} recheck during in-flight POST then ${mode} child receipt`, async () => {
+        setLanguage("zh-CN");
+        let releasePost!: () => void;
+        const heldPost = new Promise<void>((resolve) => { releasePost = resolve; });
+        let releaseGet!: () => void;
+        const heldGet = new Promise<void>((resolve) => { releaseGet = resolve; });
+        let holdGet = false;
+        let posts = 0;
+        let requestId = "";
+        const reads: string[] = [];
+        const client = {
+          request: async (path: string, init?: { method?: string; body?: string }) => {
+            if (path.endsWith("/research-history")) return historyStatus;
+            if (path.endsWith("/artifacts")) return [];
+            if (path.endsWith("/round")) return parentPlan;
+            if (path.endsWith("/continue")) {
+              if (init?.method === "POST") {
+                posts += 1;
+                requestId = JSON.parse(init.body!).requestId as string;
+                await heldPost;
+                return { ...postedReceipt, requestId, childRun: postedChild };
+              }
+              reads.push(path);
+              if (holdGet) await heldGet;
+              if (mode === "unreachable") throw new Error("offline");
+              if (mode === "still-valid") return { ...postedReceipt, requestId, childRun: postedChild };
+              return {
+                ...postedReceipt,
+                requestId,
+                childRun: postedChild,
+                retrieval: { ...retrieval, hits: [], channels: [] },
+              };
+            }
+            throw new Error(`unexpected ${path}`);
+          },
+        };
+        const view = await mountParent(client);
+        try {
+          await act(async () => { continueButton(view)!.props.onClick(); });
+          await settle(view, () => posts === 1);
+          await act(async () => {
+            if (entry === "history") retryButton(view)!.props.onClick();
+            else panelRecheckButton(view)!.props.onClick();
+          });
+          holdGet = true;
+          await act(async () => { releasePost(); });
+          await settle(view, () => resultText(view).includes("run-2") && resultText(view).includes("n3"));
+          const pending = resultText(view);
+          assert.equal(pending.includes("old-hash"), false, `${entry} ${mode} flashed POST citations before re-read`);
+          assert.ok(pending.includes("run-2") && pending.includes("n3"), `${entry} ${mode} dropped execution facts`);
+          await act(async () => { releaseGet(); });
+          await settle(view, () => reads.some((path) => path.includes("/run-2/continue")));
+          const after = resultText(view);
+          assert.equal(posts, 1, `${entry} ${mode} submitted continue again`);
+          assert.ok(reads.some((path) => path.includes("/run-2/continue")), `${entry} ${mode} skipped the child receipt GET`);
+          assert.ok(after.includes("run-2") && after.includes("n3"), `${entry} ${mode} lost the legal child`);
+          if (mode === "still-valid") {
+            assert.ok(after.includes("old-hash"), `${entry} dropped still-valid rechecked citations`);
+          } else {
+            assert.equal(after.includes("old-hash"), false, `${entry} ${mode} kept unverified citations`);
+          }
+        } finally {
+          releasePost();
+          releaseGet();
+          await act(async () => view.unmount());
+        }
+      });
+    }
+  }
+
+  it("keeps one continue POST across consecutive rechecks while the POST is in flight", async () => {
+    setLanguage("zh-CN");
+    let releasePost!: () => void;
+    const heldPost = new Promise<void>((resolve) => { releasePost = resolve; });
+    let posts = 0;
+    let requestId = "";
+    const reads: string[] = [];
+    const client = {
+      request: async (path: string, init?: { method?: string; body?: string }) => {
+        if (path.endsWith("/research-history")) return historyStatus;
+        if (path.endsWith("/artifacts")) return [];
+        if (path.endsWith("/round")) return parentPlan;
+        if (path.endsWith("/continue")) {
+          if (init?.method === "POST") {
+            posts += 1;
+            requestId = JSON.parse(init.body!).requestId as string;
+            await heldPost;
+            return { ...postedReceipt, requestId, childRun: postedChild };
+          }
+          reads.push(path);
+          return {
+            ...postedReceipt,
+            requestId,
+            childRun: postedChild,
+            retrieval: { ...retrieval, hits: [], channels: [] },
+          };
+        }
+        throw new Error(`unexpected ${path}`);
+      },
+    };
+    const view = await mountParent(client);
+    try {
+      await act(async () => { continueButton(view)!.props.onClick(); });
+      await settle(view, () => posts === 1);
+      await act(async () => { retryButton(view)!.props.onClick(); });
+      await act(async () => { panelRecheckButton(view)!.props.onClick(); });
+      await act(async () => { releasePost(); });
+      await settle(view, () => reads.some((path) => path.includes("/run-2/continue")) && resultText(view).includes("n3"));
+      const after = resultText(view);
+      assert.equal(posts, 1, "consecutive rechecks submitted continue again");
+      assert.equal(after.includes("old-hash"), false, "consecutive rechecks kept unverified citations");
+      assert.ok(after.includes("run-2") && after.includes("n3"), "consecutive rechecks dropped execution facts");
+    } finally {
+      releasePost();
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not write a late in-flight POST into another session", async () => {
+    setLanguage("zh-CN");
+    let releasePost!: () => void;
+    const heldPost = new Promise<void>((resolve) => { releasePost = resolve; });
+    let posts = 0;
+    const reads: string[] = [];
+    const client = {
+      request: async (path: string, init?: { method?: string; body?: string }) => {
+        if (path.endsWith("/research-history")) return historyStatus;
+        if (path.endsWith("/artifacts")) return [];
+        if (path.endsWith("/round")) return parentPlan;
+        if (path.endsWith("/continue")) {
+          if (init?.method === "POST") {
+            posts += 1;
+            await heldPost;
+            const requestId = JSON.parse(init.body!).requestId as string;
+            return { ...postedReceipt, requestId, childRun: postedChild };
+          }
+          reads.push(path);
+          return postedReceipt;
+        }
+        throw new Error(`unexpected ${path}`);
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <>
+          <HistoryChannelStatus client={client as never} sessionId="session-1" />
+          <EvolveContinuePanel client={client as never} onError={() => {}} onRunChanged={() => {}} run={parent} />
+        </>,
+      );
+    });
+    try {
+      await settle(view, () => Boolean(continueButton(view)));
+      await act(async () => { continueButton(view)!.props.onClick(); });
+      await settle(view, () => posts === 1);
+      await act(async () => { retryButton(view)!.props.onClick(); });
+      await act(async () => {
+        view.update(
+          <>
+            <HistoryChannelStatus client={client as never} sessionId="session-2" />
+            <EvolveContinuePanel
+              client={client as never}
+              onError={() => {}}
+              onRunChanged={() => {}}
+              run={run({ id: "run-9", sessionId: "session-2" })}
+            />
+          </>,
+        );
+      });
+      await act(async () => { releasePost(); });
+      for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+      const after = JSON.stringify(view.toJSON());
+      assert.equal(after.includes("old-hash"), false, "late POST wrote citations into another session");
+      assert.equal(after.includes("run-2"), false, "late POST wrote the previous child into another session");
+      assert.equal(posts, 1);
+    } finally {
+      releasePost();
+      await act(async () => view.unmount());
+    }
+  });
+});
