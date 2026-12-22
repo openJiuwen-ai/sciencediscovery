@@ -14,7 +14,11 @@ pattern instead:
       paper      paper_worker.py as a LOOSE FILE (runpy; -I contract needs
                  a real path -- same rule as the vendored puct runner,
                  probe A3)
-      candidate  the evolve sandbox runner; -I semantics preserved
+      script channels  `-I <script> [args...]` and bare absolute `<path>.py`
+                 map onto runpy.run_path (issue #2472): sandbox_command() and
+                 evaluator_support.call_with_deadline() pass these shapes
+                 once sys.executable is this exe (no `candidate` entry --
+                 that module never existed)
       evaluator-support  DATA-ONLY (issue #2469): serves the readable
                  evaluator_support.py staged below as a data file
   - candidates four: collect_all numpy/pandas/scipy/scikit-learn (the
@@ -26,8 +30,8 @@ Divergence list vs the jw delta (this spec's six):
   2. no jw gates (build_config sync / frontend dist) -- this tree has none
   3. excludes: the SAME subtraction set (0018 is jw-side; here the
      payload-slim sweep remains authoritative -- onnxruntime etc.)
-  4. paper_worker.py + the vendored puct runner staged as loose files
-     next to the exe (TOC datas, NOT the PYZ)
+  4. paper_worker.py + the vendored puct and openevolve runners staged as
+     loose files next to the exe (TOC datas, NOT the PYZ)
   5. matplotlib is NOT collected (absent in this venv; evolve scoring
      never imports it -- assertion in verify_evolve_candidate_runtime)
   6. name sd-services; console=True (managed child, same as jw)
@@ -180,9 +184,17 @@ datas += d
 binaries += b
 hiddenimports += h
 
-# --- the vendored puct runner: LOOSE FILE (probe A3 / -I contract) ---
+# --- the vendored runners: LOOSE FILES (probe A3 / -I contract) ---
 _vendor_dir = os.path.join(sd_repo_root, "services", "evolve", "src", "sciencediscovery_evolve", "vendor", "puct")
 datas += [(_vendor_dir, "sciencediscovery_evolve/vendor/puct")]
+# openevolve/evaluator.py resolves its runner the same way
+# (`RUNNER = Path(__file__).with_name("runner.py")`) and passes it as the
+# first argv element to sandbox_command; frozen, __file__ points into the PYZ
+# unless the directory is staged on disk like puct (issue #2472, W3).
+_vendor_dir_oe = os.path.join(sd_repo_root, "services", "evolve", "src", "sciencediscovery_evolve", "vendor", "openevolve")
+if not os.path.isfile(os.path.join(_vendor_dir_oe, "runner.py")):
+    raise SystemExit(f"SD-D3: openevolve runner.py missing for freeze: {_vendor_dir_oe}")
+datas += [(_vendor_dir_oe, "sciencediscovery_evolve/vendor/openevolve")]
 
 # --- paper_worker.py: LOOSE FILE next to the exe (runpy file entry) ---
 _paper_worker = os.path.join(sd_repo_root, "services", "paper", "paper_worker.py")

@@ -25,12 +25,21 @@ from pathlib import Path
 
 
 def run() -> str | None:
+    from sciencediscovery_evolve.vendor.openevolve import evaluator as openevolve_evaluator
     from sciencediscovery_evolve.vendor.puct import runner
 
     file = getattr(runner, "__file__", None)
     assert file, "vendored puct runner has no __file__ (hollow module?)"
     resolved = Path(file).resolve()
     assert resolved.is_file(), f"runner.__file__ is not a real file on disk: {resolved}"
+
+    # openevolve/evaluator.py resolves its runner the same way and hands it to
+    # sandbox_command as a file path, so it needs the same on-disk staging
+    # (issue #2472; the spec stages vendor/openevolve as a datas directory).
+    openevolve_runner = Path(openevolve_evaluator.RUNNER).resolve()
+    assert openevolve_runner.is_file(), (
+        f"vendor/openevolve runner is not a real file on disk: {openevolve_runner}"
+    )
 
     target = __import__("verify_lib").target()
     if target == "frozen":
@@ -39,12 +48,15 @@ def run() -> str | None:
         # or a PYZ-internal path; -I subprocess exec of that fails. The
         # spawn contract (D3 P1-3) must pass an on-disk path instead.
         archive_markers = (".zip/", ".pyz", "base_library")
-        hits = [m for m in archive_markers if m in str(resolved).lower()]
-        assert not hits, (
-            f"vendored runner resolves into an archive ({hits}) — the -I "
-            "subprocess spawn cannot execute it. It must be staged as a "
-            "loose on-disk file in the onedir (TOC datas entry)."
+        for label, path in (("puct", resolved), ("openevolve", openevolve_runner)):
+            hits = [m for m in archive_markers if m in str(path).lower()]
+            assert not hits, (
+                f"vendored {label} runner resolves into an archive ({hits}) — the -I "
+                "subprocess spawn cannot execute it. It must be staged as a "
+                "loose on-disk file in the onedir (TOC datas entry)."
+            )
+        return (
+            f"PASS: runners are loose on-disk files at {resolved} and {openevolve_runner}"
         )
-        return f"PASS: runner is a loose on-disk file at {resolved}"
 
     return None
