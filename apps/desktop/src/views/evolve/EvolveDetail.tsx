@@ -52,8 +52,7 @@ import { decideResume } from "../../evolve/resume-policy.js";
 import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "../dialog-escape.js";
 import { CandidateInspector } from "./CandidateInspector.js";
 import { EvolveContinuePanel } from "./EvolveContinuePanel.js";
-import { EvolveNodeList } from "./EvolveNodeList.js";
-import { EvolveTree } from "./EvolveTree.js";
+import { EvolveTreeSection } from "./EvolveTreeSection.js";
 import { ScoreChart } from "./ScoreChart.js";
 
 /** Between resumes: long enough for a restarting server to listen again. */
@@ -398,27 +397,18 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
         <ScoreChart onSelect={setSelectedIndex} view={view} />
       </section>
 
-      <section className="evolve-section">
-        <h3 className="evolve-section-title">{TEXT.evolve.detail.treeTitle}</h3>
-        <div className="evolve-tree-layout">
-          <EvolveNodeList
-            bestIndex={best?.nodeIndex}
-            candidates={view.candidates}
-            cdr={algorithm === "cdr"}
-            onSelect={setSelectedIndex}
-            population={population}
-            selectedIndex={selectedIndex}
-          />
-          <EvolveTree
-            bestIndex={best?.nodeIndex}
-            candidates={view.candidates}
-            cdr={algorithm === "cdr"}
-            onSelect={setSelectedIndex}
-            population={population}
-            selectedIndex={selectedIndex}
-          />
-        </div>
-      </section>
+      <EvolveTreeSection
+        bestIndex={best?.nodeIndex}
+        candidates={view.candidates}
+        cdr={algorithm === "cdr"}
+        key={run.id}
+        lastSequence={view.lastSequence}
+        onSelect={setSelectedIndex}
+        population={population}
+        runSequence={run.lastSeq}
+        selectedIndex={selectedIndex}
+        stage={stage}
+      />
 
       <EvolveContinuePanel client={client} onError={onError} onRunChanged={onRunChanged} run={run} />
 
