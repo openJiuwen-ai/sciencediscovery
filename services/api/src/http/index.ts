@@ -1816,7 +1816,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (scopedSession && !["GET", "HEAD", "OPTIONS"].includes(request.method ?? "GET")) {
         const suffix = scopedSession[2] ?? "";
         const management = suffix === "" && request.method === "DELETE"
-          || /^\/(archive|restore|research-continuations|conversation-branches)(?:\/|$)/.test(suffix);
+          || /^\/(archive|restore|research-continuations|conversation-branches)(?:\/|$)/.test(suffix)
+          // History query is a read implemented as POST. An imported snapshot
+          // stays write-locked, but the reader still has to verify citations.
+          || /^\/research-history\/query$/.test(suffix);
         const target = decodePathParam(scopedSession[1]!, "sessionId");
         if (!management && isEvidenceSessionReadOnly(store.getSession(target))) throw new SessionEvidenceLockedError();
       }

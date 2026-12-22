@@ -39,7 +39,9 @@ function isExecutionLedgerPath(path: string): boolean {
   return /[\\/]execution-runs[\\/][^\\/]+\.json$/u.test(path);
 }
 import { SessionStoreHttpError, artifactNameKey, isDeliveredRun } from "./store.js";
-import { RESEARCH_CASE_FORMAT, rebuildResearchCaseIndex } from "./research-cases.js";
+import { RESEARCH_CASE_FORMAT, rebuildResearchCaseIndex, researchScopeId } from "./research-cases.js";
+import type { LocalEvidence, PersistentHistoryMappingStore } from "./research-history-mapping.js";
+import type { HistoryMapping } from "./research-history-query.js";
 import { apiLog } from "./logging.js";
 import type { createPlatformServices } from "./bootstrap/platform.js";
 import { createContinuationOperations } from "./research-continuations.js";
@@ -62,7 +64,40 @@ type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGr
    * engine answered with no research.
    */
   ideaResearch?: ResearchEngine;
+  historyMappings?: PersistentHistoryMappingStore;
 };
+
+function localHistoryEvidence(store: Ports["store"], sessionId: string): LocalEvidence {
+  const versionIds = new Set<string>();
+  const hashes = new Map<string, string>();
+  for (const artifact of store.listArtifacts(sessionId)) {
+    if (artifact.deletedAt) continue;
+    for (const version of store.listArtifactVersions(sessionId, artifact.id)) {
+      versionIds.add(version.id);
+      hashes.set(version.id, version.content.hash);
+    }
+  }
+  return { versionIds, hashes };
+}
+
+function remapHistoryMappings(
+  rows: HistoryMapping[],
+  versionIdMap: Map<string, string>,
+  scopeId: string,
+): { mappings: HistoryMapping[]; omissions: string[] } {
+  const mappings: HistoryMapping[] = [];
+  const omissions: string[] = [];
+  for (const row of rows) {
+    const versionId = versionIdMap.get(row.versionId);
+    const evidenceVersionId = versionIdMap.get(row.evidenceVersionId);
+    if (!versionId || !evidenceVersionId) {
+      omissions.push(`history:${row.externalId}:local evidence is missing`);
+      continue;
+    }
+    mappings.push({ ...row, scopeId, versionId, evidenceVersionId });
+  }
+  return { mappings, omissions };
+}
 const unavailableIdeaResearch = {
   command: async (): Promise<never> => { throw new Error("Idea Tree research engine is not available"); },
   restore: async (): Promise<never> => { throw new Error("Idea Tree research engine is not available"); },
@@ -530,7 +565,7 @@ export const IDEA_RESEARCH_IMPORT_OMISSION = "This package does not carry Idea T
  */
 export type ImportedPackageSource = { imported?: ImportedResearchPackage; packageFile?: string; bytes?: Buffer };
 
-export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder, caseIndex, semanticRecall, ideaResearch }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
+export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder, caseIndex, semanticRecall, ideaResearch, historyMappings }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
   const engine = ideaResearch ?? unavailableIdeaResearch;
   const researchPackageProvider = researchPackagePlugin.create().contribution.provider;
   const previewDependencies = new Map<string, Set<string>>();
@@ -1024,6 +1059,21 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       omissions.push(`Evolution (evolve) search runs were capped at ${MAX_RUNS}: ${evolveRuns.truncated} older runs are not carried.`);
     }
     omissions.push(...evolveRuns.omissions);
+    let packagedHistoryMappings: HistoryMapping[] = [];
+    if (historyMappings) {
+      try {
+        await historyMappings.load();
+        const seen = new Set<string>();
+        for (const session of sessions) {
+          const scopeId = researchScopeId(store, session.id);
+          if (!scopeId || seen.has(scopeId)) continue;
+          seen.add(scopeId);
+          packagedHistoryMappings.push(...historyMappings.snapshot(scopeId));
+        }
+      } catch {
+        omissions.push("History mappings could not be read while exporting; imported sessions will not restore sequence or structure citations.");
+      }
+    }
     const evolveCandidateSources: Array<{ hash: string; objectPath: string; runId: string }> = [];
     for (const { run } of evolveRuns.runs) {
       try {
@@ -1300,6 +1350,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         ...(evolveRuns.runs.length ? { evolve: { runs: evolveRuns.runs, candidates: evolveCandidateSources } } : {}),
         ...(packageMemoryGraph ? { memoryGraph: packageMemoryGraph } : {}),
         ...(memoryGraphSummary ? { memoryGraphSummary } : {}),
+        ...(packagedHistoryMappings.length ? { historyMappings: packagedHistoryMappings } : {}),
       },
       trajectoryMembers: split.members,
       objects: [...objects.values()],
@@ -1558,6 +1609,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           memoryGraph?: MemoryGraphSnapshot;
           memoryGraphSummary?: ScientificMemorySummary;
           versionObjects?: ReturnType<typeof versionRefs>;
+          historyMappings?: HistoryMapping[];
         };
         /** Source run id -> restored run id; filled by the evolve restore and
          *  read by the artifact pass, which runs after the session loop. */
@@ -1856,6 +1908,33 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           const restoredArtifactId = artifactIdMap.get(artifact.id);
           const owner = targetBySource.get(artifact.createdInSessionId) ?? restoredSessionIds[0];
           if (restoredArtifactId && owner) await store.restoreArtifactMetadata(owner, restoredArtifactId, artifact);
+        }
+
+        if (historyMappings && Array.isArray(records.historyMappings) && records.historyMappings.length) {
+          await historyMappings.load();
+          const restoredScopes = new Set<string>();
+          for (const sessionId of restoredSessionIds) {
+            const scopeId = researchScopeId(store, sessionId);
+            if (!scopeId) {
+              omissions.push(`history:${sessionId}:session has no research scope`);
+              continue;
+            }
+            if (restoredScopes.has(scopeId)) continue;
+            restoredScopes.add(scopeId);
+            const remapped = remapHistoryMappings(records.historyMappings, versionIdMap, scopeId);
+            omissions.push(...remapped.omissions);
+            const generation = historyMappings.generation(scopeId);
+            const importedMappings = await historyMappings.importLocal(
+              scopeId,
+              remapped.mappings.map((row) => ({
+                ...row,
+                generation,
+                sourceEpoch: historyMappings.sourceEpoch(scopeId, row.sourceId),
+              })),
+              localHistoryEvidence(store, sessionId),
+            );
+            omissions.push(...importedMappings.omitted);
+          }
         }
 
         for (const [index, source] of sourceSessions.entries()) {
