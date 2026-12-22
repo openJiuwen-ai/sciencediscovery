@@ -1104,6 +1104,25 @@ export class SessionStore {
     return provider.baseUrl.trim().replace(/\/+$/, "") === this.managedCreditsBaseUrl;
   }
 
+  /** Idea Tree researches whose completion must reach the Agent even if the
+   *  client that started them restarted before the engine finished. */
+  recordIdeaBackgroundTarget(sessionId: string, researchId: string): void {
+    this.database!.prepare("INSERT OR IGNORE INTO idea_background_targets(session, research) VALUES (?, ?)").run(sessionId, researchId);
+  }
+
+  isIdeaBackgroundTarget(sessionId: string, researchId: string): boolean {
+    return Boolean(this.database!.prepare("SELECT 1 FROM idea_background_targets WHERE session = ? AND research = ?").get(sessionId, researchId));
+  }
+
+  clearIdeaBackgroundTarget(sessionId: string, researchId: string): void {
+    this.database!.prepare("DELETE FROM idea_background_targets WHERE session = ? AND research = ?").run(sessionId, researchId);
+  }
+
+  listIdeaBackgroundTargets(): Array<{ sessionId: string; researchId: string }> {
+    return (this.database!.prepare("SELECT session, research FROM idea_background_targets ORDER BY session, research").all() as Array<{ session: string; research: string }>)
+      .map((row) => ({ sessionId: String(row.session), researchId: String(row.research) }));
+  }
+
   get notifications(): AgentNotifications {
     if (!this.notificationStore) throw new Error("Notification storage is not initialized");
     return this.notificationStore;
@@ -1248,6 +1267,11 @@ export class SessionStore {
       CREATE TABLE IF NOT EXISTS model_secrets (
         model_id TEXT PRIMARY KEY,
         encrypted_token TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS idea_background_targets (
+        session TEXT NOT NULL,
+        research TEXT NOT NULL,
+        PRIMARY KEY(session, research)
       );
       CREATE TABLE IF NOT EXISTS web_provider_secrets (
         provider TEXT PRIMARY KEY,
@@ -7826,6 +7850,7 @@ export class SessionStore {
     this.activeRunIndex.delete(session.id);
     this.notifications.deleteSession(session.id);
     this.schedules.deleteSession(session.id);
+    this.database!.prepare("DELETE FROM idea_background_targets WHERE session = ?").run(session.id);
     this.retireDeletedData(operation, roots);
     });
   }
@@ -7882,6 +7907,7 @@ export class SessionStore {
       this.cleanupConfigurationSession(session.id);
       this.notifications.deleteSession(session.id);
       this.schedules.deleteSession(session.id);
+      this.database!.prepare("DELETE FROM idea_background_targets WHERE session = ?").run(session.id);
       this.activeRunIndex.delete(session.id);
     }
     this.retireDeletedData(operation, roots);
