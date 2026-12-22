@@ -52,6 +52,7 @@ The stack entry also drives the migrated deterministic research journeys through
 | `literature-review-context.spec.ts` | Bounded output recovery and Swarm context compression evidence |
 | `literature-review-lifecycle.spec.ts` | Malformed model output, queueing, failure, deadline, and cancellation recovery |
 | `literature-review-sources.spec.ts` | Offline literature source fallback, governed PDF handling, and source identity |
+| `literature-methods-disclosure.spec.ts` | Brief-scan Methods/Search disclosure, provider failure/fallback/empty counts, and desktop language policy in saved and visible reports (mocked fixture only; real-provider verification is separate) |
 | `swarm-research.spec.ts` | Child tool failure recovery and parent artifact delivery |
 | `swarm-tool-failure.spec.ts` | Validation, HTTP 503, and disconnect recovery with concurrent child survival |
 | `swarm-specialist-mcp.spec.ts` | Custom Specialist instructions, dedicated MCP access, and citation isolation |
