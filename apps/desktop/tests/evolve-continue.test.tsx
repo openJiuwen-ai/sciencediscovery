@@ -881,3 +881,107 @@ describe("V01 evidence after a new round or a new receipt", () => {
     });
   }
 });
+
+describe("V01 revalidation while the continue receipt is in flight", () => {
+  for (const mode of ["ordinary", "refresh-success", "refresh-failure", "receipt-first", "next-round", "after-unmount", "late-preview"] as const) {
+    it(mode, async () => {
+      setLanguage("zh-CN");
+      let current = run({ status: "succeeded", lastSeq: 3 });
+      let release!: () => void;
+      let unmounted = false;
+      const hold = new Promise<void>((resolve) => { release = resolve; });
+      const errors: string[] = [];
+      let submits = 0;
+      let updates = 0;
+      let reads = 0;
+      const posts: Array<{ requestId: string }> = [];
+      const kept = { caseId: "kept-row", channels: [], citations: [] };
+      const expired = { caseId: "revoked-row", channels: [], citations: [] };
+      const api = {
+        request: async (path: string, init?: { body?: string }) => {
+          if (path.endsWith("/round")) {
+            reads += 1;
+            const snapshot = plan();
+            if (mode === "next-round" && reads > 1) snapshot.lastRound = { ...snapshot.lastRound!, commitId: "c2", engineRound: 2 };
+            return snapshot;
+          }
+          if (path.endsWith("/artifacts")) return [{ id: "one", logicalName: "input.txt" }];
+          if (path.includes("/versions")) return [{ id: "v1", artifactId: "one" }];
+          if (path.endsWith("/research-history/query")) {
+            if (mode === "late-preview") await hold;
+            return { object: { versionId: "v1" }, scopeId: "scope", channels: [], hits: [expired, kept], nativeVerified: false };
+          }
+          if (path.endsWith("/continue")) {
+            submits += 1;
+            posts.push(JSON.parse(init!.body!) as { requestId: string });
+            assert.equal(JSON.parse(init!.body!).commitId, "c1");
+            if (mode !== "late-preview") await hold;
+            if (mode === "refresh-failure") throw new Error("receipt unavailable");
+            return {
+              parentRunId: "run-1", childRun: { id: "one-child" }, reused: ["A", "B"], recomputed: ["C"],
+              retrieval: { enabled: true, called: true, nativeVerified: false, channels: [], hits: [kept] },
+            };
+          }
+          throw new Error(path);
+        },
+      };
+      let view!: ReactTestRenderer;
+      const render = () => (
+        <EvolveContinuePanel key={current.id} client={api as never} run={current} onRunChanged={() => { updates += 1; }} onError={(message) => errors.push(message)} />
+      );
+      const content = () => JSON.stringify(view.toJSON());
+      const settle = async () => { await flush(); await flush(); };
+      const click = async (label: string) => {
+        const button = view.root.findAll((node) => node.type === "button" && node.props.children === label && !node.props.disabled)[0];
+        assert.ok(button, label);
+        await act(async () => { button.props.onClick(); });
+        await settle();
+      };
+      await act(async () => { view = create(render()); });
+      try {
+        await settle();
+        await act(async () => {
+          view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0]!.props.onChange({ target: { checked: true } });
+        });
+        await settle();
+        await click(TEXT.evolve.continueRound.preview);
+        if (mode !== "late-preview") assert.ok(content().includes("revoked-row"));
+        await click(TEXT.evolve.continueRound.continue);
+        assert.equal(submits, 1);
+        if (mode === "after-unmount") {
+          await act(async () => view.unmount());
+          unmounted = true;
+        }
+        if (mode === "receipt-first") {
+          await act(async () => { release(); });
+          await settle();
+        }
+        if (mode.startsWith("refresh") || mode === "next-round" || mode === "receipt-first") {
+          current = { ...current, lastSeq: 4 };
+          await act(async () => { view.update(render()); });
+          await settle();
+          assert.equal(reads, 2);
+        }
+        if (mode !== "receipt-first") {
+          await act(async () => { release(); });
+          await settle();
+        }
+        const html = unmounted ? "" : content();
+        if (mode === "after-unmount" || mode === "next-round") {
+          assert.equal(updates, 0, "expired success callback");
+          assert.equal(errors.length, 0);
+          assert.ok(!html.includes("one-child") && !html.includes("revoked-row"));
+        } else if (mode === "refresh-failure") {
+          assert.ok(html.includes(TEXT.evolve.continueRound.retry), "same-round error lost during refresh");
+          assert.equal(errors.length, 1);
+        } else {
+          assert.ok(!html.includes("revoked-row"), "revoked row remains after continue reply");
+          assert.ok(html.includes("one-child") && html.includes("kept-row"), "same-round receipt lost");
+          assert.equal(updates, 1);
+        }
+      } finally {
+        if (!unmounted) await act(async () => view.unmount());
+      }
+    });
+  }
+});
