@@ -48,8 +48,10 @@ test("native read capacity is enabled only for a compatible server capability", 
     assert.equal(nativeSkillReadLimits(missing), undefined);
   }
   assert.deepEqual(nativeSkillReadLimits(capability), { documentBytes: 32_768, resourceBytes: 16_384 });
+  assert.deepEqual(nativeSkillReadLimits({ ...capability, maxDocumentBytes: 49_152 }),
+    { documentBytes: 49_152, resourceBytes: 16_384 });
   assert.deepEqual(nativeSkillReadLimits({ ...capability, maxDocumentBytes: 1_000_000 }),
-    { documentBytes: 32_768, resourceBytes: 16_384 }, "a server cannot make SD stage unlimited documents");
+    { documentBytes: 49_152, resourceBytes: 16_384 }, "a server cannot make SD stage unlimited documents");
 });
 
 test("capable servers receive full research Skills while old servers split only oversized documents", async t => {
@@ -90,6 +92,17 @@ test("expanded staging preserves bundle limits and does not grow the legacy mand
   assert.deepEqual(plan.omitted, [{ path: "references/c.md", reason: "budget" }]);
   const giant = new Map([["SKILL.md", Buffer.from(`---\nname: probe\ndescription: Probe\n---\n${"x".repeat(40_000)}`)]]);
   assert.deepEqual(planNativeSkill("probe", giant, readLimits), planNativeSkill("probe", giant));
+  const readLimits48k = nativeSkillReadLimits({ ...capability, maxDocumentBytes: 49_152 });
+  const expanded = planNativeSkill("probe", new Map([
+    ["SKILL.md", giant.get("SKILL.md")],
+    ["references/a.md", Buffer.from("r".repeat(16_000))],
+    ["references/b.md", Buffer.from("r".repeat(16_000))],
+  ]), readLimits48k);
+  assert.equal(expanded.split, false);
+  assert.equal(expanded.attached.length, 1);
+  assert.deepEqual(expanded.omitted, [{ path: "references/b.md", reason: "budget" }]);
+  const over48k = new Map([["SKILL.md", Buffer.from(`---\nname: probe\ndescription: Probe\n---\n${"x".repeat(50_000)}`)]]);
+  assert.deepEqual(planNativeSkill("probe", over48k, readLimits48k), planNativeSkill("probe", over48k));
   assert.throws(() => planNativeSkill("probe", giant, { documentBytes: 1_000_000, resourceBytes: 4096 }), /Invalid/);
 });
 
