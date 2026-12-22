@@ -360,13 +360,6 @@ export function createPlatformServices(
   const evolveRunTokens = new RunTokenRegistry();
   const ideaResearch = createIdeaResearchClient({ url: config.evolve.url, token: config.evolve.internalToken, connection: () => evolveAvailability.connection(),
     apiOrigin: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`, store, tokens: evolveRunTokens });
-  store.watches.setTargetResolver("evolve_run", async (owner, targetId) => {
-    const run = await evolutionStore.readRun(targetId);
-    if (!run || run.sessionId !== owner.sessionId) return { status: "missing", terminal: true, missing: true };
-    return { status: run.status, terminal: !isEvolveRunActive(run.status), title: run.goal.statement };
-  });
-  store.watches.setTargetResolver("idea_research", async (owner, targetId) =>
-    ideaResearch.targetStatus(owner.sessionId, targetId));
   const evolveCas = new CasStore(config.dataDir);
   const evolveCandidates = new CandidateSources(
     config.dataDir, process.env.SCIENCE_AGENT_EVOLVE_CANDIDATE_DIR?.trim() || undefined,
@@ -702,6 +695,19 @@ export function createPlatformServices(
 
 export type PlatformServices = ReturnType<typeof createPlatformServices>;
 
+/** Register the target-status readers used by watches. Must run after
+ *  `store.load()` has created the watch store. */
+export function registerWatchTargetResolvers(services: Pick<PlatformServices, "store" | "evolutionStore" | "ideaResearch">): void {
+  const { store, evolutionStore, ideaResearch } = services;
+  store.watches.setTargetResolver("evolve_run", async (owner, targetId) => {
+    const run = await evolutionStore.readRun(targetId);
+    if (!run || run.sessionId !== owner.sessionId) return { status: "missing", terminal: true, missing: true };
+    return { status: run.status, terminal: !isEvolveRunActive(run.status), title: run.goal.statement };
+  });
+  store.watches.setTargetResolver("idea_research", async (owner, targetId) =>
+    ideaResearch.targetStatus(owner.sessionId, targetId));
+}
+
 /** Restore durable work and make the composed platform ready for requests. */
 export async function initializePlatformServices(
   services: PlatformServices,
@@ -714,6 +720,7 @@ export async function initializePlatformServices(
     evolutionStore,
     evolveOrchestrator,
     evolveRuntimeFactory,
+    ideaResearch,
     ideaTreeAuthorities,
     ideaTreeRepository,
     mcpBroker,
@@ -746,6 +753,7 @@ export async function initializePlatformServices(
   }
   store.setAvailableSkillIds(skillCatalog.ids());
   await initializeComponent("session_store", () => store.load());
+  registerWatchTargetResolvers({ store, evolutionStore, ideaResearch });
   // A first install opens on one real Session rather than an empty sidebar.
   // Its own runs are finished, so run recovery leaves them alone. A sample
   // that cannot be written costs the user a convenience, not the service,

@@ -163,3 +163,68 @@ test("missing targets stop a watch; deleting a session drops its watches", async
   watches.deleteSession("session");
   assert.equal(watches.list(main).length, 0);
 });
+
+test("parallel creates for the same target stay idempotent and respect the cap", async (t) => {
+  const db = new DatabaseSync(":memory:"); t.after(() => db.close());
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const notifications = new AgentNotifications(db, () => false);
+  const watches = new AgentWatches(db, notifications);
+  let calls = 0;
+  watches.setTargetResolver("evolve_run", async () => {
+    calls += 1;
+    await gate;
+    return { status: "running", terminal: false };
+  });
+  const creates = Promise.all([
+    watches.create(main, { targetKind: "evolve_run", targetId: "run-1" }),
+    watches.create(main, { targetKind: "evolve_run", targetId: "run-1" }),
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  release!();
+  const [a, b] = await creates;
+  assert.equal(a.id, b.id);
+  assert.equal(watches.list(main).length, 1);
+  assert.ok(calls >= 1);
+});
+
+test("cancelling while a deadline resolver is in flight keeps the watch stopped and writes no notice", async (t) => {
+  const db = new DatabaseSync(":memory:"); t.after(() => db.close());
+  let now = 1_000;
+  const notifications = new AgentNotifications(db, () => false, () => now);
+  const watches = new AgentWatches(db, notifications, { clock: () => now });
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let creates = 0;
+  watches.setTargetResolver("evolve_run", async () => {
+    creates += 1;
+    if (creates > 1) await gate;
+    return { status: "running", terminal: false };
+  });
+  const watch = await watches.create(main, { targetKind: "evolve_run", targetId: "run-1", timeoutSeconds: 10 });
+  now = 11_000;
+  const polling = watches.pollDeadlines();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  watches.cancel(main, watch.id);
+  release!();
+  assert.equal(await polling, 0);
+  assert.equal(watches.get(main, watch.id)!.state, "stopped");
+  assert.equal(notifications.unread(main).length, 0);
+});
+
+test("a restarted watch re-checks an out-of-process research and wakes when it finishes", async (t) => {
+  const db = new DatabaseSync(":memory:"); t.after(() => db.close());
+  let now = 1_000;
+  const notifications = new AgentNotifications(db, () => false, () => now);
+  const first = new AgentWatches(db, notifications, { clock: () => now });
+  first.setTargetResolver("idea_research", async () => ({ status: "running", terminal: false }));
+  const watch = await first.create(main, { targetKind: "idea_research", targetId: "research-1", timeoutSeconds: 3600 });
+  // A new process has no in-memory grant; the periodic re-check observes the end.
+  const restarted = new AgentWatches(db, notifications, { clock: () => now });
+  restarted.setTargetResolver("idea_research", async () => ({ status: "completed", terminal: true }));
+  now = 1_000 + 16_000;
+  await restarted.pollDeadlines();
+  assert.equal(restarted.get(main, watch.id)!.state, "completed");
+  assert.equal(notifications.unread(main).length, 1);
+  assert.match(notifications.unread(main)[0]!.message, /finished with status completed/);
+});

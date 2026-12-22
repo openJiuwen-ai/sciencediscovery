@@ -69,3 +69,20 @@ test("the MCP refresh trigger lives in the ready hook, not the boot (W37-2)", as
     "platform.ts must not trigger mcpCatalog.refresh() at all — the initial refresh belongs to http/index.ts's ready.then hook, outside the boot IO window (W37-2)",
   );
 });
+
+
+test("watch target resolvers are registered only after the session store is loaded", async () => {
+  const source = await readFile(platformSourcePath, "utf8");
+  const initStart = source.indexOf("export async function initializePlatformServices");
+  assert.ok(initStart > 0);
+  const init = source.slice(initStart);
+  const loadAt = init.indexOf("initializeComponent(\"session_store\", () => store.load())");
+  const resolverAt = init.indexOf("registerWatchTargetResolvers(");
+  assert.ok(loadAt > 0, "initializePlatformServices must load the session store");
+  assert.ok(resolverAt > loadAt, "watch resolvers must be registered after store.load() creates the watch store");
+  const createStart = source.indexOf("export function createPlatformServices");
+  const typeStart = source.indexOf("export type PlatformServices");
+  assert.ok(createStart > 0 && typeStart > createStart);
+  const create = source.slice(createStart, typeStart);
+  assert.doesNotMatch(create, /store\.watches\.setTargetResolver/, "createPlatformServices runs before store.load() and must not touch the watch store");
+});

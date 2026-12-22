@@ -1263,7 +1263,7 @@ export class SessionStore {
       return session.archivedAt ? "archived" : "active";
     });
     this.watchStore.setTargetResolver("execution", async (owner, targetId) => {
-      const row = this.shellExecutionStore!.snapshot(owner.sessionId).find((item) => item.id === targetId);
+      const row = this.shellExecutionStore!.snapshot(owner.sessionId, owner.agentId).find((item) => item.id === targetId);
       if (!row) return { status: "missing", terminal: true, missing: true };
       const status = String(row.state);
       return { status, terminal: ["completed", "failed", "cancelled"].includes(status) };

@@ -243,3 +243,22 @@ test("SessionStore archive closes the gate; restoring the Session retains record
   assert.equal(store.notifications.unread(owner).length, 0);
   assert.equal(store.notifications.timers(owner).length, 0);
 });
+
+test("execution watches are scoped to the Agent that owns the execution", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "watch-store-"));
+  context.after(async () => { await store.whenDeletionsSettle(); await rm(root, { recursive: true, force: true }); });
+  const store = new SessionStore(root);
+  await store.load();
+  const project = await store.createProject("Watch scope");
+  const session = await store.createSession(project.id, "Watch scope", {}, {}, { allowUnconfiguredModel: true });
+  const main = { sessionId: session.id, agentId: "main" };
+  const child = { sessionId: session.id, agentId: "subagent:child" };
+  await store.shellExecutions.restoreHistorical({
+    id: "exec-child", ...child, runnerId: "local", workspaceId: "workspace", turnId: "turn",
+    state: "running", queuedAt: new Date().toISOString(), accepted: true, provenance: "unconfirmed",
+  });
+  await assert.rejects(store.watches.create(main, { targetKind: "execution", targetId: "exec-child" }), /was not found/);
+  await assert.rejects(store.watches.create(child, { targetKind: "execution", targetId: "exec-child" }), /already ended \(status: cancelled\)/);
+  await store.deleteSession(session.id, session.id);
+  assert.equal(store.watches.listSession(session.id).length, 0);
+});
