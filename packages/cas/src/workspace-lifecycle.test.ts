@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { VersionStore } from "./versioning.js";
 import { withWorkspaceMutation } from "./workspace-lease.js";
-import { withWorkspaceAdmission, withWorkspaceRetirement } from "./workspace-lifecycle.js";
+import { withWorkspaceAdmission, withWorkspaceRetirement, WorkspaceRetirementBusyError,
+  WorkspaceRetirementConflictError } from "./workspace-lifecycle.js";
 
 test("retirement drains admitted writes, rejects queued/new writes and keeps unrelated roots parallel", async (t) => {
   const data = await mkdtemp(join(tmpdir(), "lifecycle-"));
@@ -74,4 +75,47 @@ test("overlapping retirement is rejected, but a retired child does not prevent l
   });
   await withWorkspaceRetirement(versions, [parent], "parent", async () => {});
   await assert.rejects(withWorkspaceAdmission(versions, join(parent, "new"), async () => {}), /deleted/);
+});
+
+test("only a pending fence whose owner has no live journal is cleared; a live owner keeps blocking", async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "lifecycle-dangling-"));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const root = join(data, "workspace"); await mkdir(root);
+  const versions = new VersionStore(data);
+  await assert.rejects(withWorkspaceRetirement(versions, [root], "dead-owner", async () => {
+    throw new Error("simulated interruption");
+  }), /simulated interruption/);
+  // Without proof that the owner is dead, the leftover fence still blocks.
+  await assert.rejects(withWorkspaceRetirement(versions, [root], "next-owner", async () => {}),
+    (error: unknown) => error instanceof WorkspaceRetirementConflictError && error.code === "WORKSPACE_RETIREMENT_CONFLICT");
+  await assert.rejects(withWorkspaceRetirement(versions, [root], "next-owner", async () => {}, undefined, {
+    isDanglingOwner: async () => false,
+  }), (error: unknown) => error instanceof WorkspaceRetirementConflictError && error.holder === "dead-owner");
+  let ran = false;
+  await withWorkspaceRetirement(versions, [root], "next-owner", async () => { ran = true; }, undefined, {
+    isDanglingOwner: async (owner) => owner === "dead-owner",
+  });
+  assert.equal(ran, true);
+});
+
+test("a retirement that times out waiting for a workspace lock leaves no fence behind", async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "lifecycle-timeout-"));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const root = join(data, "workspace"); await mkdir(root);
+  const versions = new VersionStore(data);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  const writer = withWorkspaceMutation(versions, root, async () => {
+    entered.resolve();
+    await release.promise;
+  }, { kind: "test" });
+  await entered.promise;
+  await assert.rejects(withWorkspaceRetirement(versions, [root], "timed-out-owner", async () => {}, undefined, {
+    lockTimeoutMs: 120,
+  }), (error: unknown) => error instanceof WorkspaceRetirementBusyError && error.code === "WORKSPACE_RETIREMENT_BUSY");
+  release.resolve(); await writer;
+  let ran = false;
+  await withWorkspaceRetirement(versions, [root], "later-owner", async () => { ran = true; });
+  assert.equal(ran, true);
 });

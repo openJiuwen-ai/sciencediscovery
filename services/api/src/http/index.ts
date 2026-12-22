@@ -925,6 +925,49 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     }
   };
 
+  // A Reviewer write failure must never keep a Session undeletable. Log it and
+  // retry with backoff while the Session still exists; once the Session's
+  // records are gone, only this process's timer/worker state can remain, which
+  // `discardSession` drops.
+  const cancelReviewerAuditForDeletion = async (sessionId: string): Promise<void> => {
+    try {
+      await reviewerAuditCoordinator.cancelSession(sessionId);
+      return;
+    } catch (error) {
+      apiLog.warn("session_delete_side_cleanup_failed", {
+        step: "reviewer_audit_cancel", sessionId, errorMessage: shortErrorMessage(error),
+      });
+    }
+    const retryDelaysMs = [200, 500, 1_000];
+    const attempt = (index: number): void => {
+      const timer = setTimeout(() => {
+        void (async () => {
+          if (!store.getSession(sessionId)) {
+            reviewerAuditCoordinator.discardSession(sessionId);
+            apiLog.info("session_delete_side_cleanup_retry_settled", {
+              step: "reviewer_audit_cancel", sessionId, attempt: index + 1, outcome: "session_removed",
+            });
+            return;
+          }
+          try {
+            await reviewerAuditCoordinator.cancelSession(sessionId);
+            apiLog.info("session_delete_side_cleanup_retry_settled", {
+              step: "reviewer_audit_cancel", sessionId, attempt: index + 1, outcome: "cancelled",
+            });
+          } catch (error) {
+            apiLog.warn("session_delete_side_cleanup_retry_failed", {
+              step: "reviewer_audit_cancel", sessionId, attempt: index + 1, errorMessage: shortErrorMessage(error),
+            });
+            if (index + 1 < retryDelaysMs.length) attempt(index + 1);
+            else reviewerAuditCoordinator.discardSession(sessionId);
+          }
+        })();
+      }, retryDelaysMs[index]!);
+      timer.unref();
+    };
+    attempt(0);
+  };
+
   const sessionHasResearchHistory = async (sessionId: string): Promise<boolean> => {
     // A session is importable only while it is truly unused. Keep this check
     // broader than the visible transcript: background runs, artifact planning,
@@ -4556,50 +4599,110 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (sessionMatch && request.method === "DELETE") {
-        if (await sessionHasActiveRun(store, sessionMatch[1]!)) {
-          return sendError(response, 409, "Cannot delete a Session during an active run");
-        }
+        const sessionId = sessionMatch[1]!;
         const body = await readJson<DeleteResourceRequest>(request);
         // Refuse a mismatch before the sweep: stopping a search is
         // irreversible, and a delete the store will reject must not end one.
-        if ((body.confirmationId ?? "") !== sessionMatch[1]!) {
+        if ((body.confirmationId ?? "") !== sessionId) {
           return sendError(response, 400, "Session deletion confirmation does not match the target");
         }
+        // Deleting an already-deleted Session is a success: a retry after a
+        // committed delete (or a double click) must converge instead of
+        // surfacing "Session not found" as an internal error.
+        if (!store.getSession(sessionId)) {
+          sendJson(response, 200, { deleted: sessionId });
+          return;
+        }
+        try {
+          if (await sessionHasActiveRun(store, sessionId)) {
+            return sendError(response, 409, "Cannot delete a Session during an active run");
+          }
         // The 409 guard only sees conversation runs. A live evolution search
         // owned by this Session is stopped before the record it belongs to
         // disappears, or the sidecar keeps spending where nobody can see it.
         // The graph mirror is fire-and-forget, so a late record can briefly
         // re-create nodes after cleanup; that residue is known.
-        await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, [sessionMatch[1]!],
-          "the Session was deleted; this search was stopped");
-        const ideaTreeState = (await store.listSessionRuns(sessionMatch[1]!))
-          .some((run) => run.settingsSnapshot.ideaTreeEnabled)
-          ? ideaTreeRepository(sessionMatch[1]!)
-          : undefined;
+        try {
+          await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, [sessionId],
+            "the Session was deleted; this search was stopped");
+        } catch (error) {
+          apiLog.warn("session_delete_side_cleanup_failed", {
+            step: "evolve_stop", sessionId, errorMessage: shortErrorMessage(error),
+          });
+        }
+        let ideaTreeState: ReturnType<typeof ideaTreeRepository> | undefined;
+        try {
+          const runs = await store.listSessionRuns(sessionId);
+          // Older run records predate the Idea Tree setting; a missing
+          // snapshot means "off", not a reason to fail the deletion.
+          if (runs.some((run) => (run as { settingsSnapshot?: { ideaTreeEnabled?: boolean } } | undefined)
+            ?.settingsSnapshot?.ideaTreeEnabled === true)) {
+            ideaTreeState = ideaTreeRepository(sessionId);
+          }
+        } catch (error) {
+          apiLog.warn("session_delete_side_cleanup_failed", {
+            step: "idea_tree_probe", sessionId, errorMessage: shortErrorMessage(error),
+          });
+        }
         // Before the record disappears: once it is gone nothing can name the
         // kernels left behind, so the teardown attempt is unconditional.
-        await teardownSessionKernels(sessionMatch[1]!, "Session was deleted; persistent memory was lost");
+        await teardownSessionKernels(sessionId, "Session was deleted; persistent memory was lost");
         // Cancel delayed and active Reviewer work while its durable task
         // records still exist. Otherwise a quiet-window timer can wake after
         // deletion and attempt to read a Session that no longer exists.
-        await reviewerAuditCoordinator.cancelSession(sessionMatch[1]!);
-        const researchProjectId = store.getSession(sessionMatch[1]!)!.projectId;
-        await store.deleteSession(sessionMatch[1]!, body.confirmationId ?? "");
-        forgetSessionDisclosures(sessionMatch[1]!);
-        exportPreviews.cancel(researchProjectId, sessionMatch[1]!);
-        void ideaResearch.cleanup(researchProjectId, sessionMatch[1]!).catch(error => {
-          console.warn("Could not clean up deleted Session research:", error);
+        await cancelReviewerAuditForDeletion(sessionId);
+        const researchProjectId = store.getSession(sessionId)?.projectId;
+        await store.deleteSession(sessionId, body.confirmationId ?? "");
+        // Post-commit cleanups are best-effort: the catalog and files are
+        // already gone, so a sidecar/memory failure must not turn a completed
+        // delete into an error the user would retry in vain.
+        const cleanup = (step: string, action: () => unknown): void => {
+          try {
+            const result = action();
+            if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+              void Promise.resolve(result).catch((error) => apiLog.warn("session_delete_side_cleanup_failed", {
+                step, sessionId, errorMessage: shortErrorMessage(error),
+              }));
+            }
+          } catch (error) {
+            apiLog.warn("session_delete_side_cleanup_failed", {
+              step, sessionId, errorMessage: shortErrorMessage(error),
+            });
+          }
+        };
+        cleanup("disclosures", () => forgetSessionDisclosures(sessionId));
+        cleanup("export_previews", () => {
+          if (researchProjectId) exportPreviews.cancel(researchProjectId, sessionId);
         });
-        void ideaTreeState?.deleteAll().catch((error) => {
-          console.warn("Could not clean up deleted Session Idea Trees:", error);
+        cleanup("idea_research", () => {
+          if (researchProjectId) return ideaResearch.cleanup(researchProjectId, sessionId);
         });
+        cleanup("idea_tree", () => ideaTreeState?.deleteAll());
         // Soft-mark this session's Artifact versions + physically delete its
         // private nodes in the memory graph. Fire-and-forget: the store deletion
         // has already committed; a degraded/unreachable graph never blocks the
         // HTTP response (the sink swallows errors — graph is a mirror).
-        memoryGraphSink.cleanupSession(sessionMatch[1]!);
-        sendJson(response, 200, { deleted: sessionMatch[1] });
+        cleanup("memory_graph", () => memoryGraphSink.cleanupSession(sessionId));
+        sendJson(response, 200, { deleted: sessionId });
         return;
+        } catch (error) {
+          if (error instanceof ApiStatusError) throw error;
+          if (error instanceof SessionStoreHttpError) {
+            apiLog.warn("session_delete_failed", {
+              sessionId, code: error.code ?? "SESSION_DELETION_FAILED",
+              statusCode: error.statusCode, errorMessage: shortErrorMessage(error),
+            });
+            throw error;
+          }
+          apiLog.error("session_delete_failed", {
+            sessionId, code: "SESSION_DELETION_FAILED", errorMessage: shortErrorMessage(error),
+          });
+          throw new ApiStatusError(
+            503,
+            "The Session could not be deleted because an unexpected step failed. Retry; if it still fails, restart the app and try again.",
+            "SESSION_DELETION_FAILED",
+          );
+        }
       }
 
       const papersMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/papers$/);

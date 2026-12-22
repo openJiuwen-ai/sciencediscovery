@@ -61,6 +61,7 @@ function taskToolCallId(origin: ReviewerAuditTask["origin"], taskId: string, che
  */
 export class ReviewerAuditCoordinator {
   private readonly active = new Map<string, AbortController>();
+  private readonly activeSessions = new Map<string, string>();
   /** One automatic audit for the whole API process; manual review is not throttled here. */
   private automaticTaskId: string | undefined;
   private readonly draining = new Set<string>();
@@ -181,11 +182,21 @@ export class ReviewerAuditCoordinator {
     }
   }
 
-  async cancelSession(sessionId: string): Promise<boolean> {
+  /** Drop this process's scheduled/active Reviewer work for a Session without
+   *  any durable write. Deletion calls this when durable cancellation failed
+   *  and the Session's records are gone, so no timer or worker wakes for it. */
+  discardSession(sessionId: string): void {
     const scheduled = this.timers.get(sessionId);
     if (scheduled) clearTimeout(scheduled);
     this.timers.delete(sessionId);
     this.pendingWakeAt.delete(sessionId);
+    for (const [taskId, controller] of this.active) {
+      if (this.activeSessions.get(taskId) === sessionId) controller.abort();
+    }
+  }
+
+  async cancelSession(sessionId: string): Promise<boolean> {
+    this.discardSession(sessionId);
     const tasks = await this.store.listReviewerAuditTasks(sessionId);
     const activeTaskIds = new Set(tasks
       .filter((item) => item.status === "queued" || item.status === "running")
@@ -479,6 +490,7 @@ export class ReviewerAuditCoordinator {
           }
           controller = new AbortController();
           this.active.set(task.id, controller);
+          this.activeSessions.set(task.id, task.sessionId);
           // [F5] The deep-audit execution reads getModelApiToken synchronously
           // (reviewer credentials reuse the session's main-Agent model), and
           // this drain can be reached with the key unresolved: the resume
@@ -543,7 +555,10 @@ export class ReviewerAuditCoordinator {
             });
           }
         } finally {
-          if (controller) this.active.delete(task.id);
+          if (controller) {
+            this.active.delete(task.id);
+            this.activeSessions.delete(task.id);
+          }
           if (this.automaticTaskId === task.id) this.automaticTaskId = undefined;
         }
       }

@@ -246,6 +246,11 @@
       "owner": "api",
       "tests": [
         {
+          "source": "services/api/src/http/session-deletion.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
           "source": "services/api/src/server.test.ts",
           "layer": "st",
           "complexity": "C3"
@@ -5616,6 +5621,11 @@
       "risk": "P1",
       "owner": "api",
       "tests": [
+        {
+          "source": "services/api/src/http/session-deletion.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
         {
           "source": "services/api/src/store-external-workspace.test.ts",
           "layer": "ut",
