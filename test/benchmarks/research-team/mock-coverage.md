@@ -73,6 +73,15 @@ Run `apps/desktop/e2e-stack/literature-review-sources.spec.ts` with `E2E_LITERAT
 and `E2E_SWARM_TASK=1`. Missing fixture opt-in is reported as BLOCKED; an enabled
 fixture with incorrect responses fails assertions, never becomes a skip.
 
+`apps/desktop/e2e-stack/literature-methods-disclosure.spec.ts` uses the same
+offline fixture to validate a brief CRISPR/SCD scan's Methods/Search disclosure
+in both the saved artifact and the visible report, covering provider failure,
+fallback records, empty results (`not computed` counts), both desktop interface
+locales and an explicit language request. This is deterministic mocked
+verification only: it does not contact live literature providers. A real-provider
+verification must be run and reported separately with live credentials, so the
+mocked result is never presented as real-provider evidence.
+
 ### Context stack (LR-08)
 
 Use a separate Swarm instance, not the instance running real benchmarks. Enable

@@ -50,7 +50,8 @@ export function literatureSource() {
         if (!source) throw new Error(`Unconfigured fixture tool ${request.toolName}`);
         const toolId = Object.entries(source.manifest.tools).find(([, t]) => t.mcpToolName === request.toolName)[0];
         const input = request.arguments ?? request.input ?? {};
-        events.push({ kind: 'invoke', source: source.manifest.id, toolId, input, timestamp: Date.now() });
+        const event = { kind: 'invoke', source: source.manifest.id, toolId, input, timestamp: Date.now() };
+        events.push(event);
         const sourceId = source.manifest.id;
         const identifier = sourceId === 'arxiv' ? (input.identifier ?? '2401.00001') : '12345678';
         const url = sourceId === 'arxiv' ? `https://arxiv.org/abs/${identifier}` : `https://pubmed.ncbi.nlm.nih.gov/${identifier}/`;
@@ -74,6 +75,11 @@ export function literatureSource() {
         }
         const isError = String(input.query ?? '').includes('LR_FAIL');
         if (String(input.query ?? '').includes('LR_EMPTY')) result.records = [];
+        // Keep the provider outcome on the recorded event so deterministic
+        // journeys can assert failure, fallback and empty records without
+        // parsing tool output envelopes.
+        event.outcome = isError ? 'provider_failure' : result.records.length === 0 ? 'empty' : 'records';
+        event.recordCount = isError ? 0 : result.records.length;
         return { requestId: 'offline', serverId: request.serverId, toolName: request.toolName,
           durationMs: 1, attempts: [], isError, content: isError ? [{ type: 'text', text: 'LR_RATE_LIMIT: synthetic source unavailable; choose another source' }] : [{ type: 'json', value: result }] };
       },

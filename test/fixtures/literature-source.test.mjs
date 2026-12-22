@@ -47,6 +47,24 @@ test('download fixture distinguishes a real PDF, login HTML, corrupt PDF and acc
 });
 
 
+test('offline source records provider failure, fallback success and empty records', async () => {
+  const fixture = literatureSource();
+  const sources = createPublicBiomedSources(['arxiv', 'pubmed']);
+  const tool = (id) => sources.find((source) => source.manifest.id === id).manifest.tools.search.mcpToolName;
+  const failed = await fixture.mcpTransport.invoke({ toolName: tool('pubmed'), arguments: { query: 'CRISPR base editing sickle cell disease LR_FAIL' } });
+  assert.equal(failed.isError, true);
+  const fallback = await fixture.mcpTransport.invoke({ toolName: tool('arxiv'), arguments: { query: 'CRISPR base editing sickle cell disease' } });
+  assert.equal(fallback.isError, false);
+  assert.match(fallback.content[0].value.records[0].abstract, /LR_SOURCE_A/);
+  const empty = await fixture.mcpTransport.invoke({ toolName: tool('pubmed'), arguments: { query: 'LR_EMPTY' } });
+  assert.equal(empty.content[0].value.records.length, 0);
+  assert.deepEqual(fixture.events.map(({ source, outcome, recordCount }) => ({ source, outcome, recordCount })), [
+    { source: 'pubmed', outcome: 'provider_failure', recordCount: 0 },
+    { source: 'arxiv', outcome: 'records', recordCount: 1 },
+    { source: 'pubmed', outcome: 'empty', recordCount: 0 },
+  ]);
+});
+
 test('LR-14 fixture puts recovery evidence beyond the model string budget', async () => {
   const fixture = literatureSource();
   const source = createPublicBiomedSources(['arxiv'])[0];
