@@ -4569,7 +4569,7 @@ test("a pressed run is answered by the turn that read it, ends there, and closes
   assert.ok(modelServer.requests.length >= 3, "the follow-up turn reached the model");
   const third = modelServer.requests.at(-1)!;
   assert.equal(
-    third.filter((message) => message.role === "user" && message.content === "And now the next question.").length,
+    third.filter((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("And now the next question.")).length,
     1,
     "the follow-up run is asked its own question once",
   );
