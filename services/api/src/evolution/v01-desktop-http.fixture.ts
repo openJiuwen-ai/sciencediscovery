@@ -161,8 +161,12 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
     process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
     process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = resolve(dataDir, "diagnostic-items.log");
   }
-  const graph = createServer((_request, response) => {
+  const graph = createServer((request, response) => {
     response.setHeader("content-type", "application/json");
+    if (request.url === "/internal/research-package/export") {
+      response.end(JSON.stringify({ nodes: [], edges: [] }));
+      return;
+    }
     response.end(JSON.stringify({ ok: true, status: "healthy", reason: "not_available" }));
   });
   await new Promise<void>((done) => graph.listen(0, "127.0.0.1", done));
