@@ -633,9 +633,28 @@ async function recallSkillLibrarySkills(
   return await skillLibraryCatalog.resolveSkills(result.candidates);
 }
 
+/**
+ * The Specialist a task names, by id or by the name its documentation uses.
+ *
+ * A name no Specialist carries fails the task instead of running a general
+ * child. The record would otherwise show a subagent that did the work without
+ * the Specialist's instructions, skills and connectors, while the caller was
+ * told the Specialist ran.
+ */
+export function resolveRequestedSpecialist(
+  store: Pick<SessionStore, "getSpecialist" | "listSpecialists">,
+  requested: string,
+): Specialist {
+  const byId = store.getSpecialist(requested);
+  if (byId) return byId;
+  const byName = store.listSpecialists().filter((candidate) => candidate.name.toLocaleLowerCase() === requested.toLocaleLowerCase());
+  if (byName.length === 1) return byName[0]!;
+  throw new Error(`Unknown specialist "${requested}". Use one of: ${store.listSpecialists().map((candidate) => candidate.id).join(", ")}.`);
+}
+
 function resolveSubagentSpecialist(store: SessionStore, sessionSpecialistId: string | undefined, input: SubagentInput): Specialist | undefined {
   const requestedSpecialistId = input.specialistId?.trim();
-  if (requestedSpecialistId) return store.getSpecialist(requestedSpecialistId);
+  if (requestedSpecialistId) return resolveRequestedSpecialist(store, requestedSpecialistId);
   return store.getSpecialist(sessionSpecialistId);
 }
 

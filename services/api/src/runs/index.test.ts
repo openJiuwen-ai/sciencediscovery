@@ -38,6 +38,7 @@ import {
   queuedRunMessage,
   reportUiLocale,
   resolveSpecialistCapabilities,
+  resolveRequestedSpecialist,
   hasConversation,
   resolveArtifactCitations,
   skillAuthoringCommandPrompt,
@@ -914,4 +915,23 @@ test("a Hyperbot Bot without native web_search records the product Web search th
   assert.equal(await webSearchReadyForRun({ webSearch, settings: () => freeEngine,
     nativeWebSearchAvailable: async () => { throw new Error("no Hyperbot run"); } }), true,
   "a non-Hyperbot run never probes the Bot");
+});
+
+test("a task names its Specialist by id or by the name its documentation uses, and an unknown name fails loudly", () => {
+  const specialists = [
+    { id: "builtin-literature-searcher", name: "literature-searcher" },
+    { id: "builtin-evidence-extractor", name: "evidence-extractor" },
+  ];
+  const store = {
+    getSpecialist: (id?: string) => specialists.find((candidate) => candidate.id === id),
+    listSpecialists: () => specialists,
+  } as unknown as Parameters<typeof resolveRequestedSpecialist>[0];
+  assert.equal(resolveRequestedSpecialist(store, "builtin-literature-searcher").id, "builtin-literature-searcher");
+  assert.equal(resolveRequestedSpecialist(store, "literature-searcher").id, "builtin-literature-searcher");
+  assert.equal(resolveRequestedSpecialist(store, "Literature-Searcher").id, "builtin-literature-searcher");
+  assert.throws(() => resolveRequestedSpecialist(store, "report-writer"), (error: Error) => {
+    assert.match(error.message, /Unknown specialist "report-writer"/);
+    assert.match(error.message, /builtin-literature-searcher, builtin-evidence-extractor/);
+    return true;
+  });
 });
