@@ -667,3 +667,125 @@ describe("the evolve continue panel refreshes the committed round", () => {
     }
   });
 });
+
+describe("V01 scope of evidence previews", () => {
+  for (const mode of ["current", "off", "selection", "late", "reordered", "deleted", "closed", "pending-version"] as const) {
+    it(mode, async () => {
+      setLanguage("zh-CN");
+      let finish!: (data: unknown) => void;
+      const held = new Promise((resolve) => { finish = resolve; });
+      const calls: string[] = [];
+      const posts: Array<{ retrievalObject?: { versionId: string } }> = [];
+      function answer(versionId: string) {
+        const hits = mode === "closed" ? [] : [{
+          caseId: `evidence-${versionId}`,
+          channels: [],
+          citations: [{ name: "example", version: 1, sha256: "sample" }],
+        }];
+        return {
+          scopeId: "scope",
+          object: { versionId },
+          nativeVerified: false,
+          hits,
+          channels: [{
+            channel: "sequence",
+            status: mode === "closed" ? "closed" : "hits",
+            hits,
+            rejected: 0,
+            ...(mode === "closed" ? { reason: "fixture disabled", called: false } : { called: true }),
+          }],
+        };
+      }
+      const client = {
+        request: async (path: string, init?: { body?: string }) => {
+          if (path.endsWith("/round")) return plan();
+          if (path.endsWith("/artifacts")) return [{ id: "doc-a", logicalName: "one.txt" }, { id: "doc-b", logicalName: "two.txt" }];
+          if (path.includes("/versions")) {
+            if (path.includes("doc-b")) return held;
+            return [{ id: "v-old", artifactId: "doc-a" }, { id: "v-new", artifactId: "doc-a" }];
+          }
+          if (path.endsWith("/research-history/query")) {
+            const versionId = JSON.parse(init!.body!).object.versionId as string;
+            calls.push(versionId);
+            if (calls.length === 1 && ["late", "reordered"].includes(mode)) return held;
+            return answer(versionId);
+          }
+          if (path.endsWith("/continue")) {
+            posts.push(JSON.parse(init!.body!) as { retrievalObject?: { versionId: string } });
+            return {
+              parentRunId: "run-1",
+              childRun: { id: "child-X" },
+              reused: ["A"],
+              recomputed: ["n3"],
+              retrieval: {
+                enabled: true, called: true, elapsedMs: 1, nativeVerified: false, source: "synthetic-adapter", channels: [], hits: [],
+              },
+            };
+          }
+          throw new Error(`Unexpected path ${path}`);
+        },
+      };
+      let view!: ReactTestRenderer;
+      await act(async () => {
+        view = create(<EvolveContinuePanel client={client as never} run={run()} onRunChanged={() => {}} onError={() => {}} />);
+      });
+      const settle = async () => { await flush(); await flush(); await flush(); };
+      const click = async (label: string) => {
+        const button = view.root.findAll((node) => node.type === "button" && node.props.children === label && !node.props.disabled)[0];
+        if (!button) return false;
+        await act(async () => { button.props.onClick(); });
+        await settle();
+        return true;
+      };
+      const toggle = async (checked: boolean) => {
+        const input = view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0]!;
+        await act(async () => { input.props.onChange({ target: { checked } }); });
+        await settle();
+      };
+      const choose = async (index: number, value: string) => {
+        const select = view.root.findAll((node) => node.type === "select")[index]!;
+        await act(async () => { select.props.onChange({ target: { value } }); });
+        await settle();
+      };
+      const html = () => JSON.stringify(view.toJSON());
+      const labels = TEXT.evolve.continueRound;
+      try {
+        await settle();
+        await toggle(true);
+        if (mode === "pending-version") {
+          await choose(0, "doc-b");
+          await click(labels.continue);
+          assert.notEqual(posts[0]?.retrievalObject?.versionId, "v-new", "submitted doc-a version after selecting doc-b");
+          return;
+        }
+        assert.ok(await click(labels.preview), "preview unavailable");
+        assert.deepEqual(calls, ["v-new"]);
+        if (mode === "closed") {
+          assert.ok(html().includes("fixture disabled"));
+          assert.ok(!html().includes(labels.channelCalled(TEXT.researchHistory.sequence, labels.calledYes, "closed", 0)), "closed channel marked as called");
+          return;
+        }
+        if (mode !== "late" && mode !== "reordered") assert.ok(html().includes("evidence-v-new"), "baseline preview missing");
+        if (mode === "current") return;
+        if (mode === "off" || mode === "late") await toggle(false);
+        if (mode === "selection" || mode === "reordered") await choose(1, "v-old");
+        if (mode === "reordered") {
+          assert.ok(await click(labels.preview));
+          assert.ok(html().includes("evidence-v-old"), "new response absent");
+        }
+        if (mode === "late" || mode === "reordered") {
+          await act(async () => { finish(answer("v-new")); });
+          await settle();
+        }
+        if (mode === "deleted") {
+          assert.ok(await click(labels.continue));
+          assert.equal(posts.length, 1);
+        }
+        assert.ok(!html().includes("evidence-v-new"), `stale evidence remains for ${mode}`);
+        if (mode === "reordered") assert.ok(html().includes("evidence-v-old"));
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+  }
+});

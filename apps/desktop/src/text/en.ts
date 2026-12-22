@@ -3313,6 +3313,8 @@ export const EN: Text = {
       retrievalNative: "Native MMseqs2 and Foldseek are unverified. These results come from a test adapter or an explicit degradation.",
       channelCalled: (name: string, called: string, status: string, hits: number) =>
         `${name} ${called}, status ${status}, verified hits ${hits}`,
+      channelStatus: (name: string, status: string, hits: number) =>
+        `${name} status ${status}, verified hits ${hits}`,
       calledYes: "called",
       calledNo: "not called",
     },

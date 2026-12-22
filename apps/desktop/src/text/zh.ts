@@ -3363,6 +3363,8 @@ export const ZH = {
       retrievalNative: "原生 MMseqs2 与 Foldseek 尚未验证。当前结果来自测试适配器或明确降级。",
       channelCalled: (name: string, called: string, status: string, hits: number) =>
         `${name}${called}，状态 ${status}，已核验命中 ${hits}`,
+      channelStatus: (name: string, status: string, hits: number) =>
+        `${name}状态 ${status}，已核验命中 ${hits}`,
       calledYes: "已调用",
       calledNo: "未调用",
     },

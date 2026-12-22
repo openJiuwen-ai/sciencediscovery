@@ -84,6 +84,11 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const [preview, setPreview] = useState<ResearchHistoryQuery | undefined>();
   const [previewFailed, setPreviewFailed] = useState(false);
   const requestId = useRef<string | undefined>(undefined);
+  const previewSeq = useRef(0);
+  const liveArtifact = useRef(artifactId);
+  const liveVersion = useRef(versionId);
+  liveArtifact.current = artifactId;
+  liveVersion.current = versionId;
   const planEpoch = useRef(0);
   const shownRun = useRef(run.id);
   const shownRound = useRef<string | undefined>(undefined);
@@ -93,12 +98,19 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   onRunChangedRef.current = onRunChanged;
   const blocked = localReason(run);
 
+  const clearPreview = useCallback((): void => {
+    previewSeq.current += 1;
+    setPreview(undefined);
+    setPreviewFailed(false);
+  }, []);
+
   useEffect(() => {
     if (!retrievalEnabled || blocked || typeof client.request !== "function") {
       setArtifacts([]);
       setVersions([]);
       setArtifactId("");
       setVersionId("");
+      clearPreview();
       return;
     }
     let cancelled = false;
@@ -110,24 +122,27 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       if (!cancelled) setArtifacts([]);
     });
     return () => { cancelled = true; };
-  }, [blocked, client, retrievalEnabled, run.sessionId]);
+  }, [blocked, clearPreview, client, retrievalEnabled, run.sessionId]);
 
   useEffect(() => {
-    if (!retrievalEnabled || !artifactId) {
+    setVersions([]);
+    setVersionId("");
+    clearPreview();
+    if (!retrievalEnabled || !artifactId) return;
+    let cancelled = false;
+    const requestedArtifact = artifactId;
+    void listArtifactVersions(client, run.sessionId, artifactId).then((next) => {
+      if (cancelled || liveArtifact.current !== requestedArtifact) return;
+      const owned = next.filter((version) => version.artifactId === requestedArtifact);
+      setVersions(owned);
+      setVersionId(owned[owned.length - 1]?.id ?? "");
+    }).catch(() => {
+      if (cancelled || liveArtifact.current !== requestedArtifact) return;
       setVersions([]);
       setVersionId("");
-      return;
-    }
-    let cancelled = false;
-    void listArtifactVersions(client, run.sessionId, artifactId).then((next) => {
-      if (cancelled) return;
-      setVersions(next);
-      setVersionId(next[next.length - 1]?.id ?? "");
-    }).catch(() => {
-      if (!cancelled) setVersions([]);
     });
     return () => { cancelled = true; };
-  }, [artifactId, client, retrievalEnabled, run.sessionId]);
+  }, [artifactId, clearPreview, client, retrievalEnabled, run.sessionId]);
 
   useEffect(() => {
     const epoch = ++planEpoch.current;
@@ -170,19 +185,41 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   }, [blocked, client, reload, run.id, run.lastSeq, run.status]);
 
   const previewEvidence = useCallback(async (): Promise<void> => {
-    if (!retrievalEnabled || !versionId) return;
+    if (!retrievalEnabled || !versionId || !versions.some((version) => version.id === versionId && version.artifactId === artifactId)) {
+      return;
+    }
+    const seq = ++previewSeq.current;
+    const requestedSession = run.sessionId;
+    const requestedRun = run.id;
+    const requestedRound = shownRound.current;
+    const requestedArtifact = artifactId;
+    const requestedVersion = versionId;
     setPreview(undefined);
     setPreviewFailed(false);
     try {
-      setPreview(await queryResearchHistory(client, run.sessionId, {
+      const next = await queryResearchHistory(client, run.sessionId, {
         object: { versionId },
         channels: ["sequence", "structure"],
-      }));
+      });
+      if (seq !== previewSeq.current
+        || requestedSession !== run.sessionId
+        || requestedRun !== run.id
+        || requestedRound !== shownRound.current
+        || liveArtifact.current !== requestedArtifact
+        || liveVersion.current !== requestedVersion) {
+        return;
+      }
+      setPreview(next);
     } catch (reason: unknown) {
+      if (seq !== previewSeq.current
+        || liveArtifact.current !== requestedArtifact
+        || liveVersion.current !== requestedVersion) {
+        return;
+      }
       setPreviewFailed(true);
       onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     }
-  }, [client, retrievalEnabled, run.sessionId, versionId]);
+  }, [artifactId, client, retrievalEnabled, run.id, run.sessionId, versionId, versions]);
 
   const submit = useCallback(async (): Promise<void> => {
     if (busy || refreshing || planFailed || !plan?.canContinue || !plan.lastRound) return;
@@ -201,10 +238,13 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         commitId: plan.lastRound.commitId,
         items: plan.nextItems ?? plan.lastRound.items,
         retrievalEnabled,
-        ...(retrievalEnabled && versionId ? { retrievalObject: { versionId } } : {}),
+        ...(retrievalEnabled && versionId && versions.some((version) => version.id === versionId && version.artifactId === artifactId)
+          ? { retrievalObject: { versionId } }
+          : {}),
       });
       if (epoch !== planEpoch.current || round !== shownRound.current) return;
       setResult(next);
+      if (!next.retrieval?.hits.length) clearPreview();
       setFailed(false);
       onRunChangedRef.current();
     } catch (reason: unknown) {
@@ -214,7 +254,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     } finally {
       setBusy(false);
     }
-  }, [busy, client, plan, planFailed, refreshing, retrievalEnabled, run.id, run.sessionId, versionId]);
+  }, [artifactId, busy, clearPreview, client, plan, planFailed, refreshing, retrievalEnabled, run.id, run.sessionId, versionId, versions]);
 
   const reason = blocked
     ?? (plan && !plan.canContinue ? (plan.reason ?? TEXT.evolve.continueRound.noRound) : undefined);
@@ -245,7 +285,10 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         <label className="evolve-continue-hint">
           <input
             checked={retrievalEnabled}
-            onChange={(event) => setRetrievalEnabled(event.target.checked)}
+            onChange={(event) => {
+              setRetrievalEnabled(event.target.checked);
+              if (!event.target.checked) clearPreview();
+            }}
             type="checkbox"
           />
           {TEXT.evolve.continueRound.retrieval}
@@ -254,12 +297,20 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       {retrievalEnabled && artifacts.length ? (
         <label className="evolve-continue-hint">
           {TEXT.evolve.continueRound.retrievalObject}
-          <select value={artifactId} onChange={(event) => setArtifactId(event.target.value)}>
+          <select value={artifactId} onChange={(event) => {
+            setVersions([]);
+            setVersionId("");
+            clearPreview();
+            setArtifactId(event.target.value);
+          }}>
             {artifacts.map((artifact) => (
               <option key={artifact.id} value={artifact.id}>{artifact.logicalName ?? artifact.id}</option>
             ))}
           </select>
-          <select value={versionId} onChange={(event) => setVersionId(event.target.value)}>
+          <select value={versionId} onChange={(event) => {
+            clearPreview();
+            setVersionId(event.target.value);
+          }}>
             {versions.map((version) => (
               <option key={version.id} value={version.id}>{version.id}</option>
             ))}
@@ -277,12 +328,18 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           <p>{TEXT.evolve.continueRound.retrievalNative}</p>
           {preview.channels.map((channel) => (
             <p key={channel.channel}>
-              {TEXT.evolve.continueRound.channelCalled(
-                channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure,
-                TEXT.evolve.continueRound.calledYes,
-                channel.status,
-                channel.hits.length,
-              )}
+              {channel.called === true || channel.called === false
+                ? TEXT.evolve.continueRound.channelCalled(
+                  channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure,
+                  channel.called ? TEXT.evolve.continueRound.calledYes : TEXT.evolve.continueRound.calledNo,
+                  channel.status,
+                  channel.hits.length,
+                )
+                : TEXT.evolve.continueRound.channelStatus(
+                  channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure,
+                  channel.status,
+                  channel.hits.length,
+                )}
               {channel.reason ? ` ${channel.reason}` : ""}
             </p>
           ))}

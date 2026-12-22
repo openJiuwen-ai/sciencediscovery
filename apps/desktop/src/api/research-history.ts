@@ -58,6 +58,7 @@ export interface HistoryChannelQueryResult {
   reason?: string;
   hits: HistoryVerifiedHit[];
   rejected: number;
+  called?: boolean;
 }
 
 export interface ResearchHistoryQuery {
