@@ -808,7 +808,7 @@ class NativeAgent implements NativeAgentHandle {
         ? new DefaultContextAssembler<WireMessage>({
           budget: contextBudget,
           compactor,
-          onAssembled: async (assembly, turn) => {
+          onAssembled: (assembly, turn) => this.withoutIdleDeadline(async () => {
             const budget = budgetForModelInput(assembly.modelInput);
             if (budget) lastContextBudget = budget;
             await writeTrace(turn, {
@@ -817,7 +817,7 @@ class NativeAgent implements NativeAgentHandle {
               llmInput: assembly.modelInput,
               selectedPath: "legacy",
             });
-          },
+          }),
           systemPrompt: this.systemPrompt,
           tools: () => this.inputState!.read<{ specs: ReturnType<ToolRegistry<WireMessage>["visibleSpecs"]> }>("tools").specs,
         })
@@ -830,7 +830,7 @@ class NativeAgent implements NativeAgentHandle {
           compactor,
           contextId: this.contextId,
           mode: contextMode,
-          onTrace: async (trace) => {
+          onTrace: (trace) => this.withoutIdleDeadline(async () => {
             // The trace budget describes the assembly attempt. Shadow mode
             // attempts dynamic assembly but sends the legacy request, so only
             // the request path actually used may feed `model.usage` evidence.
@@ -903,7 +903,7 @@ class NativeAgent implements NativeAgentHandle {
               ...(trace.recovery ? { recovery: trace.recovery } : {}),
               selectedPath: trace.used,
             });
-          },
+          }),
           registry: this.createContextRegistry(contextScope),
           scope: contextScope,
           systemPrompt: this.systemPrompt,
@@ -955,54 +955,62 @@ class NativeAgent implements NativeAgentHandle {
         maxModelTurns: effectiveModelTurns(this.options.maxModelTurns),
         maxParallelToolCalls: configuredMaxParallelToolCalls(),
         contextAssembler: {
-          assemble: (input) => this.withoutIdleDeadline(async () => {
+          assemble: async (input) => {
             // Overflow retries change the history window, not the underlying facts.
             if (!input.recovery || this.inputStateTurn !== input.turn || !this.inputState) {
-              const provider = (id: string, read: () => unknown | Promise<unknown>, fidelity: "captured" | "reference-only" = "captured"): StateProvider => ({
-                id,
-                capture: async () => {
-                  const value = jsonValue(await read());
-                  return { id, schemaVersion: 1, revision: createHash("sha256").update(canonicalState(value)).digest("hex"), value, fidelity };
-                },
-              });
-              const boundaryRef = sharedBoundaryWorkspace?.turn === input.turn - 1 ? sharedBoundaryWorkspace.ref : undefined;
-              sharedBoundaryWorkspace = undefined;
-              const workspaceProvider: StateProvider[] = this.versionRecorder
-                ? [boundaryRef
-                  ? {
-                    id: "workspace",
-                    capture: async () => ({ id: "workspace", schemaVersion: 1, revision: boundaryRef.digest, value: boundaryRef, fidelity: "captured" }),
-                  }
-                  : this.versionRecorder.workspaceStateProvider()]
-                : [];
-              const tCapture = performance.now();
-              this.inputState = await captureStateView({
-                id: `${this.contextId}:${input.turn}`,
-                scope: this.options.sessionId,
-                signal: input.signal,
-                providers: [
-                  provider("context.durable", () => this.durableContext.snapshot()),
-                  provider("tools", () => ({ snapshot: this.toolRegistry.snapshot(), promptSections: this.toolRegistry.promptSections(), specs: this.toolRegistry.visibleSpecs() })),
-                  provider("runtime", () => this.runtimeState()),
-                  provider("authorities", async () => await this.options.versioning?.readAuthorities?.() ?? null, "reference-only"),
-                  ...workspaceProvider,
-                  ...(this.plugins?.contributions.flatMap((item) => item.stateProviders) ?? []),
-                  ...(this.options.stateProviders ?? []),
-                ],
-              });
-              this.inputStateTurn = input.turn;
-              if (this.versionRecorder) {
-                runLog.info("trajectory.state_capture", {
-                  executor: "native", sessionId: this.options.sessionId,
-                  trajectoryId: this.options.versioning!.trajectoryId, turn: input.turn,
-                  reusedBoundaryWorkspace: Boolean(boundaryRef),
-                  captureStateMs: Math.round(performance.now() - tCapture),
+              await this.withoutIdleDeadline(async () => {
+                const provider = (id: string, read: () => unknown | Promise<unknown>, fidelity: "captured" | "reference-only" = "captured"): StateProvider => ({
+                  id,
+                  capture: async () => {
+                    const value = jsonValue(await read());
+                    return { id, schemaVersion: 1, revision: createHash("sha256").update(canonicalState(value)).digest("hex"), value, fidelity };
+                  },
                 });
-              }
+                const boundaryRef = sharedBoundaryWorkspace?.turn === input.turn - 1 ? sharedBoundaryWorkspace.ref : undefined;
+                sharedBoundaryWorkspace = undefined;
+                const workspaceProvider: StateProvider[] = this.versionRecorder
+                  ? [boundaryRef
+                    ? {
+                      id: "workspace",
+                      capture: async () => ({ id: "workspace", schemaVersion: 1, revision: boundaryRef.digest, value: boundaryRef, fidelity: "captured" }),
+                    }
+                    : this.versionRecorder.workspaceStateProvider()]
+                  : [];
+                const tCapture = performance.now();
+                this.inputState = await captureStateView({
+                  id: `${this.contextId}:${input.turn}`,
+                  scope: this.options.sessionId,
+                  signal: input.signal,
+                  providers: [
+                    provider("context.durable", () => this.durableContext.snapshot()),
+                    provider("tools", () => ({ snapshot: this.toolRegistry.snapshot(), promptSections: this.toolRegistry.promptSections(), specs: this.toolRegistry.visibleSpecs() })),
+                    provider("runtime", () => this.runtimeState()),
+                    provider("authorities", async () => await this.options.versioning?.readAuthorities?.() ?? null, "reference-only"),
+                    ...workspaceProvider,
+                    ...(this.plugins?.contributions.flatMap((item) => item.stateProviders) ?? []),
+                    ...(this.options.stateProviders ?? []),
+                  ],
+                });
+                this.inputStateTurn = input.turn;
+                if (this.versionRecorder) {
+                  runLog.info("trajectory.state_capture", {
+                    executor: "native", sessionId: this.options.sessionId,
+                    trajectoryId: this.options.versioning!.trajectoryId, turn: input.turn,
+                    reusedBoundaryWorkspace: Boolean(boundaryRef),
+                    captureStateMs: Math.round(performance.now() - tCapture),
+                  });
+                }
+              });
             }
-            await this.versionRecorder?.captureInputState(this.inputState, input.turn, [...input.history]);
+            await this.withoutIdleDeadline(async () => {
+              if (!this.inputState) throw new Error("Agent input state is not captured");
+              await this.versionRecorder?.captureInputState(this.inputState, input.turn, [...input.history]);
+            });
+            // Compaction runs a real model stream inside assemble. It must stay
+            // under the idle watchdog: suspending the deadline here would let a
+            // stalled summary call hang until the hard turn deadline.
             return contextAssembler.assemble({ ...input, history: projectConfigurationHistory(input.history) });
-          }),
+          },
         },
         modelClient: {
           isInputTooLargeError: error => modelClient.isInputTooLargeError(error),

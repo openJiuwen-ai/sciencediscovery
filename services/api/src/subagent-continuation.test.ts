@@ -6,6 +6,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import type { Subagent } from "@sciencediscovery/schema";
+import { subagentStopReason } from "@sciencediscovery/workspace";
 import { reopenSubagentForContinuation, settleSubagentContinuation } from "./subagent-continuation.js";
 
 function subagent(overrides: Partial<Subagent>): Subagent {
@@ -37,6 +38,32 @@ test("a wake turn that closes normally does not turn a failed task into a clean 
   for (const status of ["timed_out", "cancelled"] as const) {
     assert.equal(settleSubagentContinuation(subagent({ status, error: "cap" }), turn).status, status);
   }
+});
+
+test("a wake turn that closes normally keeps a validation-failed task's stop reason", () => {
+  const validationFailed = {
+    errors: ["missing required output"],
+    status: "failed" as const,
+    validatedAt: "2026-09-16T01:00:00.000Z",
+  };
+  const failed = subagent({
+    status: "failed",
+    error: "Result validation failed",
+    finishedAt: "2026-09-16T01:00:00.000Z",
+    resultValidation: validationFailed,
+    stopReason: "result_validation_failed",
+  });
+  const turn = subagent({
+    status: "completed",
+    finishedAt: "2026-09-16T02:00:00.000Z",
+    resultValidation: { errors: [], status: "passed", validatedAt: "2026-09-16T02:00:00.000Z" },
+    turnCount: 3,
+  });
+  const settled = settleSubagentContinuation(failed, turn);
+  assert.equal(settled.status, "failed");
+  assert.deepEqual(settled.resultValidation, validationFailed);
+  assert.equal(settled.stopReason, "result_validation_failed");
+  assert.equal(subagentStopReason(settled), "result_validation_failed");
 });
 
 test("reopening an interrupted child drops the placeholder the API exit left behind", () => {
