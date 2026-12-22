@@ -497,7 +497,6 @@ class AgentRunner:
         self._permissions_on = False
         self._tool_approvals: dict[tuple[str, str], str] = {}
         self._pending_permission_deletes: set[str] = set()
-        self._tainted_servers: set[str] = set()
         # Gateway question ids are model tool-call ids and can repeat across runs.
         # Expose a fresh adapter id to callers and retain the gateway id for the answer.
         self.pending_approvals: dict[str, tuple[Any, RunEventMapper, str]] = {}
@@ -587,20 +586,6 @@ class AgentRunner:
         await self.models.ensure_default(ModelProfile(
             DEFAULT_ALIAS, f"{self.settings.public_url}/llm/default/v1", self.routes.default_key, "OpenAI"))
 
-    def taint_shared_tools(self, server: str, reason: str) -> None:
-        """Mark a shared MCP server generation for rotation on future runs.
-
-        If JiuwenSwarm reports `Ability not found in resource_mgr: mcp_<server>_...`
-        for a tool on the active shared server, rotating only for future runs
-        avoids interrupting sibling runs still holding that generation, and
-        `release_shared_tools` retires it once the last run ends.
-        """
-        if not server or server in self._tainted_servers:
-            return
-        self._tainted_servers.add(server)
-        trace_boundary("mcp.server.tainted", server=server, reason=reason)
-        logger.warning("Marking shared MCP server %s for rotation (%s)", server, reason)
-
     async def ensure_shared_tools(self, tools: list[dict[str, Any]], timeout_s: int) -> str:
         """Give JiuwenSwarm the one MCP server for every run's tools (see mcp_server), and its list again when a run
         brought a tool (or an argument) it did not have. Returns the server's name for this run, which holds it until
@@ -637,8 +622,7 @@ class AgentRunner:
             preview = ToolsetRegistry()
             preview.shared = {name: tool for name, tool in old_shared.items() if name in retained}
             changed = preview.merge(tools) or set(old_shared) != set(preview.shared)
-            tainted = self._server in self._tainted_servers
-            if self._shared_registered and not changed and not tainted:
+            if self._shared_registered and not changed:
                 await self._apply_approvals([{"name": name, "approval": level} for name, level in policies.items()], self._server)
                 self._approval_levels = policies
                 self.registry.shared = preview.shared
@@ -699,7 +683,6 @@ class AgentRunner:
 
     async def _retire(self, server: str) -> None:
         self._server_runs.pop(server, None)
-        self._tainted_servers.discard(server)
         retired_approvals = [key for key in self._tool_approvals if key[0] == server]
         self._server_tools.pop(server, None)
         for method in ("mcp.disconnect", "mcp.delete_custom"):
@@ -877,8 +860,6 @@ class AgentRunner:
                         chunk = str(event.get("chunk", ""))
                         if "Ability not found in resource_mgr:" in chunk:
                             logger.warning("Swarm reported missing ability on server=%s: %s", live.server, chunk[:300])
-                            if live.server_held and f"mcp_{live.server}_" in chunk:
-                                self.taint_shared_tools(live.server, "mcp ability missing")
                     if event["type"] == "run.failed":
                         live.terminal_status = "failed"
                     elif event["type"] == "run.cancelled":
