@@ -26,7 +26,7 @@ const { test } = createTest(import.meta.url, {
 });
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -505,8 +505,9 @@ type ContinueReceipt = {
   executionCounts: Record<string, number>;
   retrieval?: {
     nativeVerified: boolean;
-    hits: Array<{ caseId: string }>;
-    channels: Array<{ channel: string; status: string }>;
+    elapsedMs?: number;
+    hits: Array<{ caseId: string; citations?: Array<{ versionId: string }> }>;
+    channels: Array<{ channel: string; status: string; called?: boolean; hits?: number }>;
   };
 };
 
@@ -799,6 +800,37 @@ async function seedContinueSession(root: string, name: string) {
   const versionId = (JSON.parse(historySeed.stdout) as { versionId: string; sha256: string }).versionId;
   const sha256 = (JSON.parse(historySeed.stdout) as { versionId: string; sha256: string }).sha256;
   return { server, sessionId, runId, versionId, sha256 };
+}
+
+async function enableCopySeqPreview(panel: ReactTestRenderer): Promise<void> {
+  await waitFor(
+    () => Boolean(panel.root.findAll((node) =>
+      node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]),
+    "continue button",
+  );
+  await act(async () => {
+    panel.root.findAll((node) =>
+      node.type === "input" && node.props.type === "checkbox")[0]!.props.onChange({ target: { checked: true } });
+  });
+  await waitFor(
+    () => panel.root.findAll((node) => node.type === "option")
+      .some((node) => String(node.props.children).startsWith("seq.fa")),
+    "copy seq.fa option",
+  );
+  const artifactSelect = panel.root.findAll((node) => node.type === "select")[0]!;
+  const seq = artifactSelect.findAll((node) => node.type === "option")
+    .find((node) => String(node.props.children).startsWith("seq.fa"));
+  assert.ok(seq);
+  await act(async () => { artifactSelect.props.onChange({ target: { value: seq.props.value } }); });
+  await waitFor(
+    () => Boolean(panel.root.findAll((node) =>
+      node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.preview)[0]),
+    "preview button",
+  );
+  await act(async () => {
+    panel.root.findAll((node) =>
+      node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.preview)[0]!.props.onClick();
+  });
 }
 
 async function enableSeqPreview(panel: ReactTestRenderer): Promise<void> {
@@ -1243,6 +1275,316 @@ test("EvolveDetail keeps an imported snapshot read-only and continues a writable
     assert.equal(replay.executionCounts.B, 0);
     assert.equal(replay.executionCounts.n3, 0);
     assert.equal(replay.executionCounts.n4, 1);
+  } finally {
+    if (panel) await act(async () => panel!.unmount());
+    await server.stop();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+async function readDiagnosticLog(root: string): Promise<string[]> {
+  try {
+    const text = (await readFile(resolve(root, "diagnostic-items.log"), "utf8")).trim();
+    return text ? text.split("\n") : [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+async function readAdapterCalls(root: string): Promise<{ sequence: number; structure: number }> {
+  try {
+    return JSON.parse(await readFile(resolve(root, "v01-adapter-calls.json"), "utf8")) as {
+      sequence: number;
+      structure: number;
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { sequence: 0, structure: 0 };
+    throw error;
+  }
+}
+
+function callDelta(
+  before: { sequence: number; structure: number },
+  after: { sequence: number; structure: number },
+) {
+  return { sequence: after.sequence - before.sequence, structure: after.structure - before.structure };
+}
+
+async function findCopyParent(
+  client: ReturnType<typeof helperClient>,
+  sessionId: string,
+): Promise<EvolveRun> {
+  const runs = await client.request(`/api/evolve/runs?sessionId=${sessionId}`) as EvolveRun[];
+  for (const run of runs) {
+    const plan = await client.request(`/api/evolve/runs/${run.id}/round`) as {
+      canContinue: boolean;
+      lastRound: { items: Array<{ itemId: string }> } | null;
+      nextItems: Array<{ itemId: string }> | null;
+    };
+    if (plan.canContinue && plan.lastRound?.items.some((item) => item.itemId === "n3")
+      && plan.nextItems?.some((item) => item.itemId === "n4")) {
+      return run;
+    }
+  }
+  throw new Error(`writable copy ${sessionId} did not keep the n3 round`);
+}
+
+async function authorizeCopyHistory(
+  client: ReturnType<typeof helperClient>,
+  sessionId: string,
+  versionId: string,
+  sha256: string,
+): Promise<string> {
+  const saved = await client.request(`/api/sessions/${sessionId}/research-cases`, {
+    method: "POST",
+    body: JSON.stringify({
+      goal: "align", action: "search", outcome: "hit", conditions: "batch A",
+      limitations: "one sequence", evidenceVersionIds: [versionId],
+    }),
+  }) as { caseId: string };
+  await client.request(`/api/sessions/${sessionId}/research-history/import`, {
+    method: "POST",
+    body: JSON.stringify({
+      mappings: [{
+        channel: "sequence", externalId: "mmseqs-1", versionId, sourceId: "source-a",
+        caseId: saved.caseId, evidenceVersionId: versionId, sha256,
+      }],
+    }),
+  });
+  return saved.caseId;
+}
+
+test("imported writable copies compare retrieval off, both channels and one failed channel", async () => {
+  setLanguage("zh-CN");
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-import-retrieval-"));
+  const continueBodies: unknown[] = [];
+  const receipts: ContinueReceipt[] = [];
+  let panel: ReactTestRenderer | undefined;
+  let server = await startHelper(root, "history");
+  const report: Record<string, unknown> = { adapter: "synthetic-test", nativeVerified: false };
+  try {
+    let client = helperClient(server, { continueBodies, receipts });
+    const source = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-import-retrieval-source" }),
+    }) as { id: string; firstSession: { id: string } };
+    const seeded = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed-diagnostic", root, source.firstSession.id, source.id,
+    ]);
+    const sourceRunId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+    const sourcePlan = await client.request(`/api/evolve/runs/${sourceRunId}/round`) as {
+      lastRound: { engineRound: number; commitId: string };
+      nextItems: Array<{ itemId: string }>;
+    };
+    const sourceContinue = await client.request(`/api/evolve/runs/${sourceRunId}/continue`, {
+      method: "POST",
+      body: JSON.stringify({
+        requestId: "v01-desktop-import-retrieval-n3",
+        sessionId: source.firstSession.id,
+        engineRound: sourcePlan.lastRound.engineRound,
+        commitId: sourcePlan.lastRound.commitId,
+        retrievalEnabled: false,
+        items: sourcePlan.nextItems,
+      }),
+    }) as ContinueReceipt;
+    assert.equal(sourceContinue.executionCounts.A, 0);
+    assert.equal(sourceContinue.executionCounts.B, 0);
+    assert.equal(sourceContinue.executionCounts.n3, 1);
+    assert.deepEqual(await readDiagnosticLog(root), ["n3"]);
+
+    const exported = await client.raw(
+      `/api/projects/${source.id}/research-package?sessionId=${source.firstSession.id}&level=complete`,
+    );
+    assert.equal(exported.ok, true, await exported.clone().text());
+    const packageBytes = Buffer.from(await exported.arrayBuffer());
+    const target = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-import-retrieval-target" }),
+    }) as { id: string; firstSession: { id: string } };
+    const imported = await client.raw(
+      `/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`,
+      { method: "POST", body: packageBytes },
+    );
+    assert.equal(imported.ok, true, await imported.text());
+
+    const copyOnce = async (requestId: string) => {
+      const started = await client.request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+        method: "POST",
+        body: JSON.stringify({ requestId }),
+      }) as { id: string };
+      const copied = await waitUntilReady(async () =>
+        await client.request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as {
+          state: string; error?: string; entrySessionId?: string;
+        },
+      requestId);
+      assert.equal(copied.state, "ready", copied.error);
+      return copied.entrySessionId!;
+    };
+    const copySessions = [
+      await copyOnce("v01-desktop-import-retrieval-off"),
+      await copyOnce("v01-desktop-import-retrieval-on"),
+      await copyOnce("v01-desktop-import-retrieval-degrade"),
+    ];
+    assert.equal(new Set(copySessions).size, 3);
+
+    await server.stop();
+    const historySeeds = [];
+    for (const sessionId of copySessions) {
+      const seededHistory = await runFile(process.execPath, [
+        "--import", "tsx", helper, "seed-history", root, sessionId,
+      ]);
+      historySeeds.push(JSON.parse(seededHistory.stdout) as { versionId: string; sha256: string });
+    }
+    server = await startHelper(root, "history");
+    client = helperClient(server, { continueBodies, receipts });
+
+    const modes = ["off", "on", "degrade"] as const;
+    const measured: Record<string, unknown> = {};
+    const replayBodies: unknown[] = [];
+    const copyParents: string[] = [];
+    for (const [index, mode] of modes.entries()) {
+      const sessionId = copySessions[index]!;
+      const history = historySeeds[index]!;
+      const copyParent = await findCopyParent(client, sessionId);
+      copyParents.push(copyParent.id);
+      assert.equal(copyParent.sessionId, sessionId);
+      assert.notEqual(copyParent.id, sourceContinue.childRun.id);
+      const artifacts = await client.request(`/api/sessions/${sessionId}/artifacts`) as Array<{ id: string; logicalName?: string }>;
+      assert.equal(artifacts.some((artifact) => String(artifact.logicalName ?? "").startsWith("seq.fa")), true);
+      const caseId = await authorizeCopyHistory(client, sessionId, history.versionId, history.sha256);
+      if (mode === "degrade") await writeFile(resolve(root, "v01-fail-structure"), "1");
+      else await writeFile(resolve(root, "v01-fail-structure"), "0");
+
+      const beforePreview = await readAdapterCalls(root);
+      await act(async () => {
+        panel = create(<EvolveDetail
+          client={client as never}
+          onError={(message) => { throw new Error(message); }}
+          onRunChanged={() => {}}
+          run={copyParent}
+        />);
+      });
+      let previewWallMs = 0;
+      let previewHits = 0;
+      if (mode !== "off") {
+        const previewStarted = Date.now();
+        await enableCopySeqPreview(panel!);
+        const textOf = (node: { children: Array<unknown> } | string): string =>
+          typeof node === "string" ? node : node.children.map((child) => textOf(child as { children: Array<unknown> } | string)).join("");
+        await waitFor(
+          () => panel!.root.findAll((node) => node.props.className === "evolve-continue-preview")
+            .map((node) => textOf(node)).join("").includes(caseId),
+          `${mode} preview hit`,
+        );
+        previewWallMs = Date.now() - previewStarted;
+        previewHits = 1;
+      } else {
+        await waitFor(
+          () => Boolean(panel?.root.findAll((node) =>
+            node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]),
+          "off continue button",
+        );
+      }
+      const afterPreview = await readAdapterCalls(root);
+      const previewDelta = callDelta(beforePreview, afterPreview);
+      if (mode === "off") assert.deepEqual(previewDelta, { sequence: 0, structure: 0 });
+      else assert.deepEqual(previewDelta, { sequence: 1, structure: 1 });
+
+      const beforeContinue = await readAdapterCalls(root);
+      const continueStarted = Date.now();
+      const receiptIndex = receipts.length;
+      await act(async () => {
+        panel!.root.findAll((node) =>
+          node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      await waitFor(() => receipts.length === receiptIndex + 1, `${mode} continue receipt`);
+      const continueWallMs = Date.now() - continueStarted;
+      const receipt = receipts[receiptIndex]!;
+      const afterContinue = await readAdapterCalls(root);
+      const continueDelta = callDelta(beforeContinue, afterContinue);
+      assert.equal(receipt.executionCounts.A, 0);
+      assert.equal(receipt.executionCounts.B, 0);
+      assert.equal(receipt.executionCounts.n3, 0);
+      assert.equal(receipt.executionCounts.n4, 1);
+      assert.equal(receipt.retrieval?.nativeVerified, false);
+      if (mode === "off") {
+        assert.deepEqual(continueDelta, { sequence: 0, structure: 0 });
+        assert.equal(receipt.retrieval?.hits.length ?? 0, 0);
+      } else {
+        assert.deepEqual(continueDelta, { sequence: 2, structure: 2 });
+        assert.deepEqual(receipt.retrieval?.hits.map((hit) => hit.caseId), [caseId]);
+        for (const citation of receipt.retrieval?.hits[0]?.citations ?? []) {
+          assert.equal(citation.versionId, history.versionId);
+        }
+      }
+      if (mode === "degrade") {
+        assert.equal(receipt.retrieval?.channels.find((channel) => channel.channel === "structure")?.status, "unavailable");
+        assert.equal(receipt.retrieval?.channels.find((channel) => channel.channel === "sequence")?.status, "hits");
+      }
+      const continueBody = continueBodies[continueBodies.length - 1];
+      replayBodies.push(continueBody);
+      const childId = receipt.childRun.id;
+
+      await client.request(`/api/sessions/${sessionId}/research-history/sources/source-a`, { method: "DELETE" });
+      const beforeReplay = await readAdapterCalls(root);
+      const replayStarted = Date.now();
+      const replay = await client.request(`/api/evolve/runs/${copyParent.id}/continue`, {
+        method: "POST",
+        body: JSON.stringify(continueBody),
+      }) as ContinueReceipt;
+      const replayWallMs = Date.now() - replayStarted;
+      const afterReplay = await readAdapterCalls(root);
+      const replayDelta = callDelta(beforeReplay, afterReplay);
+      assert.equal(replay.childRun.id, childId);
+      assert.equal(replay.executionCounts.A, 0);
+      assert.equal(replay.executionCounts.B, 0);
+      assert.equal(replay.executionCounts.n3, 0);
+      assert.equal(replay.executionCounts.n4, 1);
+      assert.equal(replay.retrieval?.nativeVerified, false);
+      assert.equal(replay.retrieval?.hits.length ?? 0, 0);
+      if (mode === "off") assert.deepEqual(replayDelta, { sequence: 0, structure: 0 });
+      else assert.equal(replayDelta.sequence >= 1, true);
+
+      measured[mode] = {
+        preview: { ...previewDelta, hits: previewHits, wallMs: previewWallMs },
+        continue: {
+          ...continueDelta,
+          hits: receipt.retrieval?.hits.length ?? 0,
+          channels: receipt.retrieval?.channels,
+          elapsedMs: receipt.retrieval?.elapsedMs,
+          wallMs: continueWallMs,
+          counts: receipt.executionCounts,
+        },
+        replayAfterDelete: {
+          ...replayDelta,
+          child: replay.childRun.id,
+          hits: replay.retrieval?.hits.length ?? 0,
+          wallMs: replayWallMs,
+          counts: replay.executionCounts,
+        },
+      };
+
+      await act(async () => panel!.unmount());
+      panel = undefined;
+    }
+
+    const logAfterCopies = await readDiagnosticLog(root);
+    assert.deepEqual(logAfterCopies, ["n3", "n4", "n4", "n4"]);
+    await server.stop();
+    server = await startHelper(root, "history");
+    client = helperClient(server, { continueBodies, receipts });
+    const restarted = await client.request(`/api/evolve/runs/${copyParents[1]}/continue`, {
+      method: "POST",
+      body: JSON.stringify(replayBodies[1]),
+    }) as ContinueReceipt;
+    assert.equal(restarted.childRun.id, (measured.on as { replayAfterDelete: { child: string } }).replayAfterDelete.child);
+    assert.equal(restarted.executionCounts.n4, 1);
+    assert.equal(restarted.retrieval?.hits.length ?? 0, 0);
+    assert.deepEqual(await readDiagnosticLog(root), ["n3", "n4", "n4", "n4"]);
+    report.groups = measured;
+    report.executorLog = await readDiagnosticLog(root);
+    console.log(JSON.stringify(report));
   } finally {
     if (panel) await act(async () => panel!.unmount());
     await server.stop();
