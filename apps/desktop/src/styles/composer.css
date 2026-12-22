@@ -713,3 +713,12 @@
   opacity: .5;
   cursor: default;
 }
+
+/* Persisted local-path chips above a sent user bubble, right aligned with it. */
+.user-context-tray {
+  justify-content: flex-end;
+  padding: 0;
+}
+@media (max-width: 720px) {
+  .context-chip-name { max-width: 160px; }
+}

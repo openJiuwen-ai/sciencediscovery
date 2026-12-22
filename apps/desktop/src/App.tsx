@@ -940,7 +940,13 @@ export function App({ initialToken }: Props) {
    * press re-render every answer it sits in — which is the bulk of the wait
    * between the press and the dialog.
    */
+  const revealContextReferenceRef = useRef(actions.revealContextReference);
+  revealContextReferenceRef.current = actions.revealContextReference;
   const openReference = useCallback((reference: ComposerReference, sessionId?: string) => {
+    if (reference.kind === "local_path") {
+      void revealContextReferenceRef.current(reference);
+      return;
+    }
     if (reference.kind === "artifact") {
       // A new document is a new reading: the panel link belonged to the one
       // before it.

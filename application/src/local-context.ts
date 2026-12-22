@@ -31,7 +31,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, win32 } from "node:path";
+import { basename, isAbsolute, join, relative, sep, win32 } from "node:path";
 
 export const MAX_LOCAL_CONTEXT_FOLDER_ENTRIES = 500;
 const REGISTRY_FILE = "local-context-paths.json";
@@ -107,7 +107,10 @@ export function validateLocalContextPath(value: unknown):
 
 function pathIsInside(path: string, parent: string): boolean {
   const candidate = relative(parent, path);
-  return candidate === "" || (!candidate.startsWith("..") && !isAbsolute(candidate));
+  // A sibling named `..data.csv` is inside the folder: only an exact `..` or a
+  // path beginning `../` (the platform separator) is outside.
+  return candidate === ""
+    || (candidate !== ".." && !candidate.startsWith(`..${sep}`) && !isAbsolute(candidate));
 }
 
 function registryFile(dir: string): string {

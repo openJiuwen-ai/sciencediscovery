@@ -31,6 +31,7 @@ import {
 } from "../src/app/local-context.js";
 import { TEXT } from "../src/text.js";
 import { AddContextMenu, ContextReferenceTray } from "../src/views/Composer.js";
+import { UserRow } from "../src/views/Conversation.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 const host = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean; window?: unknown };
@@ -158,6 +159,9 @@ test("the add-context menu without a shell disables its choices and says why", a
     assert.equal([...markup.matchAll(/<button[^>]*disabled=""/gu)].length, 2);
     assert.match(markup, new RegExp(TEXT.localContext.noShell));
     assert.match(markup, new RegExp(TEXT.localContext.readOnlyNote));
+    assert.ok(TEXT.localContext.readOnlyNote.includes("#1767"), "the UI says mount enforcement is pending #1767");
+    assert.doesNotMatch(TEXT.localContext.readOnlyNote, /由执行沙箱约束|enforces read-only/u,
+      "the UI does not claim sandbox-enforced read-only while #1767 is unmerged");
   });
 });
 
@@ -347,4 +351,44 @@ test("the context tray renders a chip per reference and calls open/remove per ch
   await act(async () => { view?.unmount(); });
   assert.deepEqual(opened, [references[0]]);
   assert.deepEqual(removed, ["/tmp/folder"]);
+});
+
+test("a sent user turn keeps its persisted local_path chips and reveals them without remove controls", async () => {
+  host.IS_REACT_ACT_ENVIRONMENT = true;
+  const references: ComposerReference[] = [
+    { id: "/tmp/a.csv", kind: "local_path", label: "a.csv", path: "/tmp/a.csv", pathKind: "file" },
+    { id: "/tmp/folder", kind: "local_path", label: "folder", path: "/tmp/folder", pathKind: "directory" },
+  ];
+  const opened: ComposerReference[] = [];
+  let view: ReactTestRenderer | undefined;
+  await act(async () => {
+    view = create(React.createElement(UserRow, {
+      content: "Inspect these.",
+      onReferenceClick: (reference) => opened.push(reference),
+      references,
+    }));
+  });
+  const painted = JSON.stringify(view!.toJSON());
+  assert.match(painted, /a\.csv/);
+  assert.match(painted, /folder/);
+  assert.match(painted, new RegExp(TEXT.localContext.openInFileManager("a.csv")));
+  assert.equal(view!.root.findAllByType("button")
+    .some((node) => typeof node.props["aria-label"] === "string" && node.props["aria-label"].startsWith("移除 ")), false,
+  "a sent turn keeps its chips but has no composer remove control");
+  const open = view!.root.findAllByType("button")
+    .find((node) => node.props["aria-label"] === TEXT.localContext.openInFileManager("folder"));
+  assert.ok(open);
+  await act(async () => { open!.props.onClick(); });
+  await act(async () => { view?.unmount(); });
+  assert.deepEqual(opened, [references[1]]);
+
+  const nonLocal = renderToStaticMarkup(React.createElement(UserRow, {
+    content: "No local refs.",
+    references: [
+      { id: "artifact-1", kind: "artifact", label: "artifact1" },
+      { id: "", kind: "local_path", label: "empty", path: "" },
+    ],
+  }));
+  assert.doesNotMatch(nonLocal, /context-tray|context-chip/u, "non-local and malformed references leave no empty chip");
+  assert.doesNotMatch(nonLocal, /a\.csv/u);
 });
