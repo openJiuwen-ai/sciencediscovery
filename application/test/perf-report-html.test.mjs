@@ -4415,6 +4415,219 @@ test("[SD-PERF-⑤b] ⑤b's trend curve is the later-chat window (later-chat-e2e
   }
 });
 
+// --- Linux D3 sessions[] multi-window ⑤b (later-chat) ---------------------------
+const D3_ROW = (component, verdict, durationMs, extra = {}) => ({
+  component, verdict, durationMs, budget: 180000, sessionKind: "first", ...extra,
+});
+const d3ChatLedger = (windowMs, modelMs, appMs, ordinal) => ({
+  windowMs, sumMs: windowMs, residualMs: 0, complete: true, missing: [],
+  modelMs, appMs, modelCalls: 1, modelNames: ["sd-mock"], chatOrdinal: ordinal, dataDirCold: true, answered: true,
+  parts: [{ key: "run-enqueue", ms: 18 }], nested: [],
+});
+const linuxD3HtmlDoc = ({ firstE2e = 1418, laterE2e = 418, laterApp = 412 } = {}) => ({
+  machine: "linux-x64", generatedAt: "2026-12-21T12:00:00.000Z", toleranceRatio: 1.4,
+  kind: "first-chat", agentBackend: "jiuwenswarm", exitCode: 0,
+  sessions: [
+    {
+      kind: "first", outcome: "answered",
+      rows: [
+        D3_ROW("first-chat-e2e", "ok", firstE2e),
+        D3_ROW("first-chat-app", "ok", firstE2e - 756, {
+          modelMs: 756, modelCalls: 1, windowMs: firstE2e, modelRemoved: true, modelNames: ["sd-mock"],
+        }),
+      ],
+      summary: { hang: 0, regression: 0, ok: 2, blocked: 0, skipped: 0 },
+      firstChat: d3ChatLedger(firstE2e, 756, firstE2e - 756, 1),
+    },
+    {
+      kind: "first", outcome: "answered",
+      rows: [
+        D3_ROW("later-chat-e2e", "ok", laterE2e),
+        D3_ROW("later-chat-app", "ok", laterApp, {
+          windowMs: laterE2e, modelMs: laterE2e - laterApp, modelCalls: 1,
+          modelRemoved: true, modelNames: ["sd-mock"],
+          chats: [{ windowMs: laterE2e, modelMs: laterE2e - laterApp, appMs: laterApp, modelCalls: 1 }],
+        }),
+      ],
+      summary: { hang: 0, regression: 0, ok: 2, blocked: 0, skipped: 0 },
+      firstChat: d3ChatLedger(laterE2e, laterE2e - laterApp, laterApp, 2),
+    },
+  ],
+});
+
+for (const filename of ["perf-5-first-chat-linux.json", "sessions.json"]) {
+  for (const [label, firstE2e, laterE2e, laterApp] of [["x64", 1418, 418, 412], ["arm64", 662, 188, 184]]) {
+    test(`[SD-PERF-⑤b] Linux D3 multi-window ${filename} (${label}) renders the measured later-chat card with model name`, () => {
+      const dir = tmp();
+      try {
+        writeFileSync(join(dir, filename), JSON.stringify(linuxD3HtmlDoc({ firstE2e, laterE2e, laterApp })));
+        const res = runReport(dir);
+        assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+        const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+        const card = laterCards(html)[0];
+        assert.ok(card, "the ⑤b card renders");
+        const expectedLater = laterE2e >= 1000 ? `${(laterE2e / 1000).toFixed(1)}s` : `${laterE2e}ms`;
+        assert.match(card, new RegExp(`<span class="span-value">${expectedLater.replace(".", "\\.")}</span>`),
+          "⑤b's big number is the measured later-chat-e2e from the later session");
+        assert.match(card, /<span class="model-kind kind-mock">mock 模型（打桩）<\/span>/,
+          "⑤b keeps the mock-model tag");
+        assert.match(card, /sd-mock（打桩 mock，非真实模型）/,
+          "⑤b keeps the recorded model name");
+        assert.ok(!card.includes("不适用"), "a measured later chat must not hit the notApplicable card");
+        assert.ok(!/badge[^>]*>(不适用|未判定|跳过（合理）)/.test(card), "it is a judged card");
+        const five = firstCards(html)[0];
+        assert.ok(five, "the ⑤ card renders");
+        const expectedFirst = firstE2e >= 1000 ? `${(firstE2e / 1000).toFixed(1)}s` : `${firstE2e}ms`;
+        assert.match(five, new RegExp(`<span class="span-value">${expectedFirst.replace(".", "\\.")}</span>`),
+          "⑤ still shows the first answered window");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+test("[SD-PERF-⑤b] Windows/macOS multi-session docs pick the measured later-chat row over skipped/notApplicable twins", () => {
+  const skippedLater = (r, extra = {}) => LATER_CHAT_ROW_IN_TEST(r)
+    ? { ...r, verdict: "skipped", durationMs: null, notApplicable: true, note: "no later chat was answered", ...extra }
+    : r;
+  function LATER_CHAT_ROW_IN_TEST(r) { return r.component === "later-chat-e2e" || r.component === "later-chat-app"; }
+  const cases = [
+    {
+      label: "Windows 3 launch",
+      doc: {
+        machine: "ci-test", generatedAt: "2026-12-21T12:00:00.000Z", toleranceRatio: 1.4, exitCode: 0,
+        sessions: [
+          { kind: "first", rows: [D3_ROW("first-chat-e2e", "skipped", null), skippedLater(D3_ROW("later-chat-e2e", "skipped", null))], summary: { hang: 0, regression: 0, ok: 0, blocked: 0, skipped: 2 } },
+          {
+            kind: "first",
+            rows: [D3_ROW("first-chat-e2e", "ok", 3272), D3_ROW("later-chat-e2e", "ok", 612)],
+            summary: { hang: 0, regression: 0, ok: 2, blocked: 0, skipped: 0 },
+            firstChat: d3ChatLedger(3272, 100, 3172, 1),
+          },
+          { kind: "warm", rows: [skippedLater(D3_ROW("later-chat-e2e", "skipped", null, { sessionKind: "warm" }))], summary: { hang: 0, regression: 0, ok: 0, blocked: 0, skipped: 1 } },
+        ],
+      },
+      expected: "612ms",
+    },
+    {
+      label: "macOS 2 launch",
+      doc: {
+        machine: "ci-test", generatedAt: "2026-12-21T12:00:00.000Z", toleranceRatio: 1.4, exitCode: 0,
+        sessions: [
+          {
+            kind: "first",
+            rows: [D3_ROW("first-chat-e2e", "ok", 4100), D3_ROW("later-chat-e2e", "ok", 520)],
+            summary: { hang: 0, regression: 0, ok: 2, blocked: 0, skipped: 0 },
+            firstChat: d3ChatLedger(4100, 100, 4000, 1),
+          },
+          { kind: "warm", rows: [skippedLater(D3_ROW("later-chat-e2e", "skipped", null, { sessionKind: "warm" }))], summary: { hang: 0, regression: 0, ok: 0, blocked: 0, skipped: 1 } },
+        ],
+      },
+      expected: "520ms",
+    },
+  ];
+  for (const c of cases) {
+    const dir = tmp();
+    try {
+      writeFileSync(join(dir, "sessions.json"), JSON.stringify(c.doc));
+      const res = runReport(dir);
+      assert.equal(res.status, 0, `${c.label}: stderr: ${res.stderr}`);
+      const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+      const card = laterCards(html)[0];
+      assert.ok(card, `${c.label}: the ⑤b card renders`);
+      assert.match(card, new RegExp(`<span class="span-value">${c.expected}</span>`),
+        `${c.label}: ⑤b picks the measured later-chat row, not a skipped/notApplicable twin`);
+      assert.ok(!card.includes("不适用"), `${c.label}: notApplicable must not fire over a measured later chat`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("[SD-PERF-⑤b] multi-window ⑤b counts a failing measured later chat once and never turns all-skipped into a pass", () => {
+  const dir = tmp();
+  try {
+    const notApplicableLater = (r) => (r.component === "later-chat-e2e"
+      ? { ...r, verdict: "skipped", durationMs: null, notApplicable: true, note: "no later chat was answered" }
+      : r);
+    const failing = {
+      machine: "ci-test", generatedAt: "2026-12-21T12:00:00.000Z", toleranceRatio: 1.4, exitCode: 1,
+      sessions: [
+        { kind: "first", rows: [notApplicableLater(D3_ROW("later-chat-e2e", "skipped", null))], summary: { hang: 0, regression: 0, ok: 0, blocked: 0, skipped: 1 } },
+        {
+          kind: "first",
+          rows: [D3_ROW("first-chat-e2e", "ok", 3272), D3_ROW("later-chat-e2e", "hang", 90000)],
+          summary: { hang: 1, regression: 0, ok: 1, blocked: 0, skipped: 0 },
+          firstChat: d3ChatLedger(3272, 100, 3172, 1),
+        },
+        { kind: "warm", rows: [notApplicableLater(D3_ROW("later-chat-e2e", "skipped", null, { sessionKind: "warm" }))], summary: { hang: 0, regression: 0, ok: 0, blocked: 0, skipped: 1 } },
+      ],
+    };
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(failing));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+    assert.match(html, /<span class="meta">hang 1 · 口径错误 0 · regression 0/,
+      "the measured later-chat hang is counted once, not once per session");
+    const card = laterCards(html)[0];
+    assert.match(card, /<header><span class="title">⑤b 后续对话<\/span><span class="badge"[^>]*>超时\/超标<\/span>/,
+      "⑤b's badge turns red for the measured hang");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const allSkipped = tmp();
+  try {
+    const doc = linuxD3HtmlDoc({ firstE2e: 1418 });
+    doc.sessions[1].rows = [
+      D3_ROW("later-chat-e2e", "skipped", null, { notApplicable: true, note: "no later chat was answered" }),
+      D3_ROW("later-chat-app", "skipped", null, { notApplicable: true, note: "no later chat was answered" }),
+    ];
+    doc.sessions[1].summary = { hang: 0, regression: 0, ok: 0, blocked: 0, skipped: 2, notApplicable: 2 };
+    writeFileSync(join(allSkipped, "perf-5-first-chat-linux.json"), JSON.stringify(doc));
+    const res = runReport(allSkipped);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(allSkipped, "win安装包性能报告.html"), "utf8");
+    const card = laterCards(html)[0];
+    assert.match(card, /<header><span class="title">⑤b 后续对话<\/span>[^<]*<span[^>]*>不适用<\/span>/,
+      "all-skipped/notApplicable ⑤b stays 不适用, never green");
+    assert.ok(!/badge[^>]*>通过/.test(card), "it must not wear a passing badge");
+  } finally {
+    rmSync(allSkipped, { recursive: true, force: true });
+  }
+});
+
+test("[SD-PERF-⑤b] Linux D3 multi-window ⑤b history plots the measured later-chat points from every run", () => {
+  const parent = tmp();
+  const cur = join(parent, "20261218-100000");
+  const prev = join(parent, "20261217-100000");
+  try {
+    mkdirSync(cur, { recursive: true });
+    mkdirSync(prev, { recursive: true });
+    const prevDoc = linuxD3HtmlDoc({ firstE2e: 4000, laterE2e: 500, laterApp: 490 });
+    prevDoc.generatedAt = "2026-12-17T12:00:00.000Z";
+    prevDoc.sessions[0].rows.push(D3_ROW("later-chat-e2e", "skipped", null, { notApplicable: true, note: "no later chat was answered" }));
+    writeFileSync(join(prev, "perf-5-first-chat-linux.json"), JSON.stringify(prevDoc));
+    const curDoc = linuxD3HtmlDoc({ firstE2e: 1418, laterE2e: 418, laterApp: 412 });
+    curDoc.generatedAt = "2026-12-18T12:00:00.000Z";
+    curDoc.sessions[0].rows.push(D3_ROW("later-chat-e2e", "skipped", null, { notApplicable: true, note: "no later chat was answered" }));
+    writeFileSync(join(cur, "perf-5-first-chat-linux.json"), JSON.stringify(curDoc));
+    const res = runReport(cur);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(cur, "win安装包性能报告.html"), "utf8");
+    const trend = html.split('<details class="card trend"').slice(1).find((s) => s.includes("⑤b 后续对话"));
+    assert.ok(trend, "the ⑤b trend card renders");
+    assert.match(trend, /<span class="title">⑤b 后续对话 · 趋势（左起最早 → 右最新：/,
+      "both runs are on ⑤b's trend");
+    assert.ok(trend.includes("500ms") && trend.includes("418ms"),
+      "the trend plots the earlier measured later chat and the current one");
+    assert.match(trend, /<polyline fill="none" stroke="#0ea5e9" stroke-width="2" points="[^"]+"/,
+      "the two measured points are connected on ⑤b's curve (skipped twins are not counted)");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 // --- [SD-PERF] G7: backend + fixture dimension --------------------------------------
 // The report must state WHICH backend this run measured and (for a Hyperbot run)
 // which fixture answered, so a JiuwenSwarm artifact is never read as Hyperbot and
