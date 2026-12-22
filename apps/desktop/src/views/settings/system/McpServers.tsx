@@ -106,13 +106,16 @@ function statusLabel(status: string): string {
     case "degraded": return text.statusDegraded;
     case "misconfigured": return text.statusMisconfigured;
     case "unavailable": return text.statusUnavailable;
+    case "waiting": return text.statusWaiting;
     default: return status;
   }
 }
 
 function catalogTone(status: string): string {
   if (status === "ready") return "ok";
-  if (status === "disabled") return "off";
+  // A source waiting for its local service is a hint, not a fault: draw the
+  // neutral dot rather than the warning colour.
+  if (status === "disabled" || status === "waiting") return "off";
   return "warn";
 }
 
@@ -667,7 +670,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                 {visibleBuiltins.map((source) => <McpServerCard key={source.manifest.id}
                   name={source.manifest.displayName || source.manifest.id} description={source.manifest.description || ""} builtin
                   status={statusLabel(source.status.status)} tone={catalogTone(source.status.status)} tools={Object.keys(source.manifest.tools ?? {}).length}
-                  selected={selectionIntent[source.manifest.id] ?? isSelected(source.manifest.id)} saving={saving.has(source.manifest.id)} busy={rowPending.has(source.manifest.id) || saving.has(source.manifest.id) || batchPending} switchDisabled={rowPending.has(source.manifest.id)} onSelect={() => void toggleDefaultUse(source.manifest.id)}
+                  selected={selectionIntent[source.manifest.id] ?? isSelected(source.manifest.id)} saving={saving.has(source.manifest.id)} busy={rowPending.has(source.manifest.id) || saving.has(source.manifest.id) || batchPending} switchDisabled={rowPending.has(source.manifest.id) || source.status.status === "waiting"} onSelect={() => void toggleDefaultUse(source.manifest.id)}
                   onOpen={() => openDetails(source.manifest.id)} onTry={() => void tryServer(source.manifest.id)} tryDisabled={source.status.status !== "ready" || !onTry} />)}
 
               </div>
@@ -684,6 +687,8 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
         onDelete={() => { if (detailServerView) { setDetailId(undefined); removeServer(detailServerView); } }}
         returnFocus={detailFocus.current}
         status={statusLabel(detailServer?.status ?? detailSource?.status.status ?? "untested")}
+        notice={detailSource?.status.status === "waiting" ? TEXT.settings.system.mcp.waitingLocalService : undefined}
+        switchDisabled={detailSource?.status.status === "waiting"}
         selected={selectionIntent[detailId ?? ""] ?? isSelected(detailId ?? "")} busy={busy || batchPending || (detailId !== undefined && rowPending.has(detailId))} saving={detailId !== undefined && saving.has(detailId)} onClose={() => setDetailId(undefined)}
         authorizationUrl={detailId ? authorizingUrls[detailId] : undefined}
         onEdit={() => { if (detailServerView) openEdit(detailServerView); }} onTest={() => { if (detailServerView) testServer(detailServerView); }}

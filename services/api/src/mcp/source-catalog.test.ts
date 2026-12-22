@@ -28,6 +28,7 @@ import { createLlmWikiSource } from "@sciencediscovery/mcp-sources";
 
 import type { McpTransportClient } from "@sciencediscovery/data-source";
 import { inputSchemasCompatible, McpSourceCatalog } from "@sciencediscovery/data-source";
+import { createLlmWikiReadiness } from "./llm-wiki-readiness.js";
 
 function manifest(): McpSourceManifest {
   return {
@@ -128,7 +129,7 @@ test("source catalog marks missing MCP tools as degraded", async () => {
   assert.deepEqual(catalog.getStatus("demo").missingTools, ["search"]);
 });
 
-test("Wiki readiness distinguishes missing configuration, failed upstream, authentication, and recovery", async () => {
+test("Wiki readiness waits for the local service when unconfigured and reports configured failures", async () => {
   const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
   const previousToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
   const source = createLlmWikiSource("http://127.0.0.1:8100");
@@ -141,47 +142,38 @@ test("Wiki readiness distinguishes missing configuration, failed upstream, authe
   };
   let upstream: McpTransportClient["invoke"] = async () => { throw new Error("connection refused"); };
   const gateway = { async catalog() { return remoteCatalog; }, async reload() { return remoteCatalog; }, invoke: (request, signal) => upstream(request, signal) } as McpTransportClient;
-  // The readiness decision belongs to the app layer now, so this test supplies the
-  // same probe `bootstrap/platform.ts` does: configuration state, a health search
-  // through the gateway, and the reason mapping (review F14). The configured flag
-  // is explicit rather than read from the environment, because this file shares a
-  // process with suites that legitimately set the same variables.
-  let configured = false;
-  const wikiReadiness = async (sourceId: string) => {
-    if (sourceId !== "llm-wiki") return undefined;
-    if (!configured) return { error: "LLM Wiki origin is not configured", status: "misconfigured" as const };
-    try {
-      const source = registry.get("llm-wiki");
-      const tool = source.manifest.tools.search!;
-      const response = await gateway.invoke({
-        arguments: { query: "health", limit: 1 },
-        context: { projectId: "", sessionId: "", toolCallId: "readiness", turnId: "readiness" },
-        execution: { maxResponseBytes: 2_000_000, retryPolicy: { ...tool.retryPolicy, maxAttempts: 1 }, timeoutMs: 5000 },
-        requestId: "llm-wiki-readiness", serverId: "llm-wiki", toolName: "search",
-      });
-      if (response.isError) throw new Error("upstream request failed");
-      await source.normalizeResult({ source: source.manifest, tool, retrievedAt: new Date().toISOString() }, {
-        content: response.content, isError: response.isError,
-        ...(response.structuredContent !== undefined ? { structuredContent: response.structuredContent } : {}),
-      });
-      return undefined;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const reason = /\b(401|403)\b/.test(message) ? "authentication failed"
-        : /timeout|timed out|deadline/i.test(message) ? "timed out"
-          : /Invalid LLM Wiki|must contain pages|JSON/i.test(message) ? "invalid search response" : "request failed";
-      return { error: `LLM Wiki upstream check failed: ${reason}`, status: "unavailable" as const };
-    }
-  };
+  const wikiReadiness = createLlmWikiReadiness({
+    source: () => registry.get("llm-wiki"),
+    gateway,
+    proxy: () => undefined,
+  });
   const catalog = new McpSourceCatalog(registry, gateway, undefined, undefined, undefined, undefined, wikiReadiness);
+  const healthy: McpTransportClient["invoke"] = async (request) => {
+    assert.deepEqual(request.arguments, { query: "health", limit: 1 });
+    return { attempts: [], content: [], durationMs: 1, isError: false, requestId: "test", serverId: "llm-wiki", structuredContent: { sources: [] }, toolName: "search" } as McpInvokeResponse;
+  };
   try {
     delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
     await catalog.refresh();
-    assert.equal(catalog.getStatus("llm-wiki").status, "misconfigured");
+    // No origin configured: the default is the local service, not started yet.
+    assert.equal(catalog.getStatus("llm-wiki").status, "waiting");
     assert.deepEqual(catalog.getStatus("llm-wiki").availableTools, []);
 
-    configured = true;
+    // The local service answers at the default origin: the source is connected.
+    upstream = healthy;
+    await catalog.reload();
+    assert.equal(catalog.getStatus("llm-wiki").status, "ready");
+    assert.deepEqual(catalog.getStatus("llm-wiki").availableTools.sort(), ["get_page", "get_pages", "search"]);
+
+    // A typed "unreachable" envelope from the bridge is the same waiting state.
+    upstream = async () => ({ attempts: [], content: [{ text: "ConnectError from 127.0.0.1:8100", type: "text" }], durationMs: 1, isError: true, requestId: "test", serverId: "llm-wiki", structuredContent: { ok: false, kind: "transport", failureKind: "unreachable" }, toolName: "search" } as McpInvokeResponse);
+    await catalog.refresh();
+    assert.equal(catalog.getStatus("llm-wiki").status, "waiting");
+
+    // With an explicit origin, silence is an upstream failure again.
     process.env.SCIENCE_AGENT_LLM_WIKI_URL = "http://127.0.0.1:8100";
+    upstream = async () => { throw new Error("connection refused"); };
     await catalog.refresh();
     assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
     assert.deepEqual(catalog.getStatus("llm-wiki").availableTools, []);
@@ -195,10 +187,7 @@ test("Wiki readiness distinguishes missing configuration, failed upstream, authe
     assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
 
     process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = "secret";
-    upstream = async (request) => {
-      assert.deepEqual(request.arguments, { query: "health", limit: 1 });
-      return { attempts: [], content: [], durationMs: 1, isError: false, requestId: "test", serverId: "llm-wiki", structuredContent: { sources: [] }, toolName: "search" } as McpInvokeResponse;
-    };
+    upstream = healthy;
     await catalog.reload();
     assert.equal(catalog.getStatus("llm-wiki").status, "ready");
     assert.deepEqual(catalog.getStatus("llm-wiki").availableTools.sort(), ["get_page", "get_pages", "search"]);

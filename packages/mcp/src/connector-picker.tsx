@@ -139,12 +139,12 @@ export function ConnectorPicker({
             // not applied, so it is shown as such instead of as checked.
             const notApplied = replacesSession && !inherited && enabledIds.includes(connector.id);
             const selected = effectiveIds.has(connector.id);
-            const unavailable = connector.id !== "web" && (status?.status === "misconfigured"
+            const unavailable = connector.id !== "web" && (status?.status === "misconfigured" || status?.status === "waiting"
               || (selected && (!status || status.status !== "ready" || !status.availableTools.length)));
             // A source that cannot be used is disabled until it is usable; an
             // unknown status is "not known yet", not a refusal. This is a rule
             // over statuses, so another source can rely on it too (review F6).
-            const blocked = !!status && (status.status === "misconfigured" || status.status === "unavailable"
+            const blocked = !!status && (status.status === "misconfigured" || status.status === "unavailable" || status.status === "waiting"
               || status.status === "disabled" || (status.status === "ready" && !status.availableTools.length));
             return <li key={connector.id}>
               <label>

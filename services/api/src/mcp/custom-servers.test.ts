@@ -563,7 +563,9 @@ test("LLM Wiki settings validate the origin, encrypt the token, preserve it on e
   const manager = new CustomMcpServers(dir, registry, () => undefined, async () => undefined);
   try {
     await manager.load();
-    assert.equal(manager.transportConfig().servers["llm-wiki"]?.enabled, false);
+    // Without an origin the bridge still starts against its local default
+    // (http://127.0.0.1:8100), so a local service started later can be found.
+    assert.equal(manager.transportConfig().servers["llm-wiki"]?.enabled, true);
     for (const invalid of ["ftp://example.test", "http://user:pass@example.test", "http://example.test/api/v1"]) {
       await assert.rejects(manager.saveWikiSettings({ url: invalid, token: "secret" }));
     }

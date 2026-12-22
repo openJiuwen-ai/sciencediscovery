@@ -193,7 +193,10 @@ export interface McpSourceStatus {
   lastOutage?: McpSourceOutage;
   missingTools: McpToolId[];
   sourceId: McpSourceId;
-  status: "degraded" | "disabled" | "misconfigured" | "ready" | "unavailable";
+  /** `waiting` is a source whose required local service is not running yet: it
+   *  has nothing wrong to configure, so it is neither `misconfigured` nor a
+   *  fault, and it exposes no tools until that service answers. */
+  status: "degraded" | "disabled" | "misconfigured" | "ready" | "unavailable" | "waiting";
 }
 
 /** One classified upstream outage, as the readiness view reports it. */

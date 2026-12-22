@@ -305,9 +305,9 @@ export class CustomMcpServers {
   transportConfig(): ExtensionsConfigFile {
     const base = loadExtensionsConfig();
     const servers = { ...base.servers };
-    if (servers["llm-wiki"] && !process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim()) {
-      servers["llm-wiki"] = { ...servers["llm-wiki"], enabled: false };
-    }
+    // The bundled llm-wiki bridge starts even when SCIENCE_AGENT_LLM_WIKI_URL is
+    // unset: the bridge falls back to the local http://127.0.0.1:8100 origin, so
+    // the readiness probe can see a local service the reader starts later.
     for (const [id, config] of Object.entries(this.configs)) servers[id] = entry(config);
     return { ...base, servers, signature: createHash("sha256").update(JSON.stringify(servers)).digest("hex") };
   }

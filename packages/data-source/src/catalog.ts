@@ -70,7 +70,9 @@ export function inputSchemasCompatible(
 /** What an app-supplied readiness probe can say about a ready source. */
 export interface SourceReadinessOverride {
   error?: string;
-  status: "misconfigured" | "unavailable";
+  /** `waiting` means the service the source needs has not been started yet;
+   *  it is a hint, not a configuration fault. */
+  status: "misconfigured" | "unavailable" | "waiting";
 }
 
 function statusFor(manifest: McpSourceManifest, catalog: McpCatalog): McpSourceStatus {
