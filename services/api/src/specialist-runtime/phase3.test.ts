@@ -19,7 +19,9 @@ const decision = (tool: string | null = null, args = "{}") => JSON.stringify({ t
 test("all runtimes accept only credential-free metadata", () => {
   for (const kind of ["codex", "claude-code", "acp"]) {
     assert.deepEqual(normalizeSpecialistRuntime({ kind, model: "model" }), { kind, model: "model" });
-    assert.throws(() => normalizeSpecialistRuntime({ kind, fallback: false }), /Unknown runtime option/);
+    // A stored `fallback` from an earlier release is accepted and dropped, not rejected.
+    assert.deepEqual(normalizeSpecialistRuntime({ kind, fallback: false }), { kind });
+    assert.throws(() => normalizeSpecialistRuntime({ kind, fallback: "yes" }), /Invalid fallback option/);
     for (const field of ["apiKey", "env", "args", "command", "token", "binary"]) assert.throws(() => normalizeSpecialistRuntime({ kind, [field]: "secret" }));
   }
 });
