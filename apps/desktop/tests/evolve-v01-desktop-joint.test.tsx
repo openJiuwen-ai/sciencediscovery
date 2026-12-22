@@ -36,6 +36,7 @@ import type { EvolveRun } from "@sciencediscovery/schema";
 
 import { setLanguage, TEXT } from "../src/text.js";
 import { EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
+import { EvolveDetail } from "../src/views/evolve/EvolveDetail.js";
 import { HistoryChannelStatus } from "../src/views/HistoryChannelStatus.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -711,3 +712,298 @@ test("desktop continue retries after a lost receipt, source revoke and helper re
   await retryAfterLostReceipt(true);
 });
 
+function helperClient(
+  server: { origin: string },
+  hooks: {
+    continueBodies?: unknown[];
+    receipts?: ContinueReceipt[];
+    dropFirstContinue?: { value: boolean };
+    writes?: string[];
+  } = {},
+) {
+  return {
+    request: async (path: string, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      if (method !== "GET") hooks.writes?.push(`${method} ${path}`);
+      const response = await fetch(`${server.origin}${path}`, {
+        ...init,
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          authorization: "Bearer test-token",
+          ...(init.body ? { "content-type": "application/json" } : {}),
+          ...(init.headers ?? {}),
+        },
+      });
+      const text = await response.text();
+      if (!response.ok) throw new Error(`${path}: ${response.status} ${text.slice(0, 240)}`);
+      const body = text ? JSON.parse(text) : undefined;
+      if (path.endsWith("/continue") && init.body) {
+        hooks.continueBodies?.push(JSON.parse(String(init.body)));
+        if (hooks.dropFirstContinue?.value) {
+          hooks.dropFirstContinue.value = false;
+          throw new Error("continue receipt lost");
+        }
+        hooks.receipts?.push(body);
+      }
+      return body;
+    },
+    fetchStream: async (path: string, init: RequestInit = {}) => {
+      const response = await fetch(`${server.origin}${path}`, {
+        ...init,
+        headers: {
+          authorization: "Bearer test-token",
+          accept: "text/event-stream",
+          ...(init.headers ?? {}),
+        },
+      });
+      if (!response.ok) throw new Error(`${path}: ${response.status}`);
+      return response;
+    },
+  };
+}
+
+async function seedContinueSession(root: string, name: string) {
+  let server = await startHelper(root, "none");
+  const bootstrap = helperClient(server);
+  const created = await bootstrap.request("/api/projects", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  }) as { id: string; firstSession: { id: string } };
+  const sessionId = created.firstSession.id;
+  const seeded = await runFile(process.execPath, [
+    "--import", "tsx", helper, "seed", root, sessionId, created.id,
+  ]);
+  const runId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+  await server.stop();
+  const historySeed = await runFile(process.execPath, [
+    "--import", "tsx", helper, "seed-history", root, sessionId,
+  ]);
+  server = await startHelper(root, "sequence");
+  const versionId = (JSON.parse(historySeed.stdout) as { versionId: string; sha256: string }).versionId;
+  const sha256 = (JSON.parse(historySeed.stdout) as { versionId: string; sha256: string }).sha256;
+  return { server, sessionId, runId, versionId, sha256 };
+}
+
+async function enableSeqPreview(panel: ReactTestRenderer): Promise<void> {
+  await waitFor(
+    () => Boolean(panel.root.findAll((node) =>
+      node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]),
+    "continue button",
+  );
+  await act(async () => {
+    panel.root.findAll((node) =>
+      node.type === "input" && node.props.type === "checkbox")[0]!.props.onChange({ target: { checked: true } });
+  });
+  await waitFor(
+    () => panel.root.findAll((node) => node.type === "option")
+      .some((node) => String(node.props.children) === "seq.fa"),
+    "seq.fa option",
+  );
+  const artifactSelect = panel.root.findAll((node) => node.type === "select")[0]!;
+  const seq = artifactSelect.findAll((node) => node.type === "option")
+    .find((node) => String(node.props.children) === "seq.fa");
+  assert.ok(seq);
+  await act(async () => { artifactSelect.props.onChange({ target: { value: seq.props.value } }); });
+  await waitFor(
+    () => Boolean(panel.root.findAll((node) =>
+      node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.preview)[0]),
+    "preview button",
+  );
+  await act(async () => {
+    panel.root.findAll((node) =>
+      node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.preview)[0]!.props.onClick();
+  });
+}
+
+test("EvolveDetail continues a synthetic round to a receipt without recomputing A or B", async () => {
+  setLanguage("zh-CN");
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-detail-continue-"));
+  const continueBodies: unknown[] = [];
+  const receipts: ContinueReceipt[] = [];
+  let panel: ReactTestRenderer | undefined;
+  let server: { origin: string; stop: () => Promise<void> } | undefined;
+  try {
+    const seeded = await seedContinueSession(root, "v01-desktop-detail-continue");
+    server = seeded.server;
+    const client = helperClient(server, { continueBodies, receipts });
+    const kept = await client.request(`/api/sessions/${seeded.sessionId}/research-cases`, {
+      method: "POST",
+      body: JSON.stringify({
+        goal: "align", action: "search", outcome: "hit", conditions: "batch A",
+        limitations: "one sequence", evidenceVersionIds: [seeded.versionId],
+      }),
+    }) as { caseId: string };
+    await client.request(`/api/sessions/${seeded.sessionId}/research-history/import`, {
+      method: "POST",
+      body: JSON.stringify({
+        mappings: [{
+          channel: "sequence", externalId: "mmseqs-1", versionId: seeded.versionId, sourceId: "source-a",
+          caseId: kept.caseId, evidenceVersionId: seeded.versionId, sha256: seeded.sha256,
+        }],
+      }),
+    });
+    const parent = (await client.request(`/api/evolve/runs?sessionId=${seeded.sessionId}`) as EvolveRun[])
+      .find((item) => item.id === seeded.runId);
+    assert.ok(parent);
+    await act(async () => {
+      panel = create(<EvolveDetail
+        client={client as never}
+        onError={(message) => { throw new Error(message); }}
+        onRunChanged={() => {}}
+        run={parent}
+      />);
+    });
+    await enableSeqPreview(panel!);
+    const textOf = (node: { children: Array<unknown> } | string): string =>
+      typeof node === "string" ? node : node.children.map((child) => textOf(child as { children: Array<unknown> } | string)).join("");
+    await waitFor(
+      () => panel!.root.findAll((node) => node.props.className === "evolve-continue-preview")
+        .map((node) => textOf(node)).join("").includes(kept.caseId),
+      "detail preview hit",
+    );
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length === 1, "detail continue receipt");
+    assert.equal(continueBodies.length, 1);
+    assert.equal(receipts[0]!.retrieval?.nativeVerified, false);
+    assert.deepEqual(receipts[0]!.retrieval?.hits.map((hit) => hit.caseId), [kept.caseId]);
+    for (const itemId of ["A", "B"]) assert.equal(receipts[0]!.executionCounts[itemId], 0);
+    assert.equal(receipts[0]!.recomputed.length, 1);
+    assert.equal(receipts[0]!.executionCounts[receipts[0]!.recomputed[0]!], 1);
+    const replay = await client.request(`/api/evolve/runs/${seeded.runId}/continue`, {
+      method: "POST",
+      body: JSON.stringify(continueBodies[0]),
+    }) as ContinueReceipt;
+    assert.equal(replay.childRun.id, receipts[0]!.childRun.id);
+    for (const itemId of ["A", "B"]) assert.equal(replay.executionCounts[itemId], 0);
+    assert.equal(replay.executionCounts[receipts[0]!.recomputed[0]!], 1);
+  } finally {
+    if (panel) await act(async () => panel!.unmount());
+    await server?.stop();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("EvolveDetail retries the same continue request after a lost receipt", async () => {
+  setLanguage("zh-CN");
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-detail-retry-"));
+  const continueBodies: unknown[] = [];
+  const receipts: ContinueReceipt[] = [];
+  const dropFirstContinue = { value: true };
+  const errors: string[] = [];
+  let panel: ReactTestRenderer | undefined;
+  let server: { origin: string; stop: () => Promise<void> } | undefined;
+  try {
+    const seeded = await seedContinueSession(root, "v01-desktop-detail-retry");
+    server = seeded.server;
+    const client = helperClient(server, { continueBodies, receipts, dropFirstContinue });
+    const kept = await client.request(`/api/sessions/${seeded.sessionId}/research-cases`, {
+      method: "POST",
+      body: JSON.stringify({
+        goal: "align", action: "search", outcome: "hit", conditions: "batch A",
+        limitations: "one sequence", evidenceVersionIds: [seeded.versionId],
+      }),
+    }) as { caseId: string };
+    await client.request(`/api/sessions/${seeded.sessionId}/research-history/import`, {
+      method: "POST",
+      body: JSON.stringify({
+        mappings: [{
+          channel: "sequence", externalId: "mmseqs-1", versionId: seeded.versionId, sourceId: "source-a",
+          caseId: kept.caseId, evidenceVersionId: seeded.versionId, sha256: seeded.sha256,
+        }],
+      }),
+    });
+    let parent = (await client.request(`/api/evolve/runs?sessionId=${seeded.sessionId}`) as EvolveRun[])
+      .find((item) => item.id === seeded.runId);
+    assert.ok(parent);
+    const originalSeq = parent.lastSeq;
+    const render = (run: EvolveRun) => (
+      <EvolveDetail
+        client={client as never}
+        onError={(message) => { errors.push(message); }}
+        onRunChanged={() => {}}
+        run={run}
+      />
+    );
+    await act(async () => { panel = create(render(parent!)); });
+    await enableSeqPreview(panel!);
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(
+      () => Boolean(panel?.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.retry)[0]),
+      "detail retry after lost receipt",
+    );
+    assert.equal(continueBodies.length, 1);
+    assert.equal(errors.length, 1);
+    parent = { ...parent, lastSeq: originalSeq + 1 };
+    await act(async () => { panel!.update(render(parent!)); });
+    await waitFor(
+      () => Boolean(panel?.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.retry)[0]),
+      "detail retry after same-round refresh",
+    );
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.retry)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length === 1, "detail retry receipt");
+    assert.equal(continueBodies.length, 2);
+    assert.deepEqual(continueBodies[0], continueBodies[1]);
+    for (const itemId of ["A", "B"]) assert.equal(receipts[0]!.executionCounts[itemId], 0);
+    assert.equal(receipts[0]!.recomputed.length, 1);
+    assert.equal(receipts[0]!.executionCounts[receipts[0]!.recomputed[0]!], 1);
+    const children = (await client.request(`/api/evolve/runs?sessionId=${seeded.sessionId}`) as EvolveRun[])
+      .filter((item) => item.resumedFromRunId === seeded.runId);
+    assert.equal(children.length, 1);
+    assert.equal(children[0]!.id, receipts[0]!.childRun.id);
+  } finally {
+    if (panel) await act(async () => panel!.unmount());
+    await server?.stop();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("EvolveDetail keeps a snapshot run read-only and issues no continue write", async () => {
+  setLanguage("zh-CN");
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-detail-snapshot-"));
+  const writes: string[] = [];
+  const continueBodies: unknown[] = [];
+  let panel: ReactTestRenderer | undefined;
+  let server: { origin: string; stop: () => Promise<void> } | undefined;
+  try {
+    const seeded = await seedContinueSession(root, "v01-desktop-detail-snapshot");
+    server = seeded.server;
+    const client = helperClient(server, { continueBodies, writes });
+    const parent = (await client.request(`/api/evolve/runs?sessionId=${seeded.sessionId}`) as EvolveRun[])
+      .find((item) => item.id === seeded.runId);
+    assert.ok(parent);
+    await act(async () => {
+      panel = create(<EvolveDetail
+        client={client as never}
+        onError={(message) => { throw new Error(message); }}
+        onRunChanged={() => {}}
+        run={{ ...parent, origin: "snapshot" }}
+      />);
+    });
+    await waitFor(
+      () => JSON.stringify(panel!.toJSON()).includes(TEXT.evolve.continueRound.snapshot),
+      "snapshot continue block",
+    );
+    assert.equal(panel!.root.findAll((node) =>
+      node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue).length, 0);
+    assert.equal(continueBodies.length, 0);
+    assert.equal(writes.some((item) => item.includes("/continue")), false);
+    const children = (await client.request(`/api/evolve/runs?sessionId=${seeded.sessionId}`) as EvolveRun[])
+      .filter((item) => item.resumedFromRunId === seeded.runId);
+    assert.equal(children.length, 0);
+  } finally {
+    if (panel) await act(async () => panel!.unmount());
+    await server?.stop();
+    await rm(root, { force: true, recursive: true });
+  }
+});
