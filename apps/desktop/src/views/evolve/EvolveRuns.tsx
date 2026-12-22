@@ -111,6 +111,14 @@ function EvolveRunCard({
   const [retrying, setRetrying] = useState(false);
   useElapsedClock(active);
   const elapsed = elapsedSeconds(run);
+  const clock = elapsed !== null
+    ? TEXT.evolve.elapsed(elapsed)
+    : isEvolveRunActive(run.status)
+      ? TEXT.evolve.notStarted
+      : evolveStatusLabel(run.status);
+  const lineage = run.resumedFromRunId
+    ? TEXT.evolve.childRun(run.resumedFromRunId)
+    : TEXT.evolve.rootRun;
   const failure = evolveFailureLabel(run);
   const dropped = evolveDroppedNotice(run);
   const retry = async () => {
@@ -146,9 +154,8 @@ function EvolveRunCard({
         <span className="evolve-run-text">
           <span className="evolve-run-title">{evolveShortTitle(run.goal.statement)}</span>
           <span className="evolve-run-meta">
-            <span className="evolve-run-elapsed">
-              {elapsed === null ? TEXT.evolve.notStarted : TEXT.evolve.elapsed(elapsed)}
-            </span>
+            <span className="evolve-run-elapsed">{clock}</span>
+            <span className="evolve-run-lineage">{lineage}</span>
             {run.goal.checkpointMode === "auto"
               ? <span className="evolve-chip-auto">{TEXT.evolve.autoPace}</span>
               : null}

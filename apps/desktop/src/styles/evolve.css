@@ -165,6 +165,16 @@
 
 /* The name and the clock are one column; the clock keeps its line even when
    the name is long enough to be cut with an ellipsis. */
+.evolve-run-lineage {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-hint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .evolve-run-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -1347,7 +1357,7 @@
 
 .evolve-overview {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   border: 1px solid #eee;
   border-radius: 12px;
   overflow: hidden;
@@ -1421,6 +1431,8 @@
 .evolve-continue {
   position: relative;
   z-index: 1;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .evolve-continue-button {
@@ -1443,7 +1455,20 @@
   flex-direction: column;
   gap: 4px;
   margin-top: 10px;
+  min-width: 0;
+  max-width: 100%;
   font-size: 12px;
+}
+
+.evolve-continue-result p,
+.evolve-continue-preview p,
+.evolve-continue-retrieval p,
+.evolve-continue-id {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
 }
 
 /* ── the chart ─────────────────────────────────────────────────────────────── */

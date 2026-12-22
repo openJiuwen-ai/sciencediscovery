@@ -3089,6 +3089,8 @@ export const EN: Text = {
     /* The run card at the foot of the transcript: waiting to start, or how long
        the search has been going. */
     notStarted: "Not started",
+    rootRun: "Parent run",
+    childRun: (parentId: string) => `Child run · parent ${parentId}`,
     working: "Optimising",
     elapsed: (seconds: number) => {
       const whole = Math.max(0, Math.floor(seconds));
@@ -3360,6 +3362,7 @@ export const EN: Text = {
       valid: "Valid / total",
       generations: "Generations",
       algorithm: "Algorithm",
+      engine: "Execution engine",
       tokens: "Token",
       chartTitle: "Live search results",
       locateBest: "Find best",

@@ -192,6 +192,60 @@ test("a card names the search, how long it took and where it stands", () => {
   assert.doesNotMatch(html, /evolve-run-spin/);
 });
 
+test("a finished card without startedAt uses the actual status", () => {
+  const html = renderToStaticMarkup(
+    <EvolveRuns
+      onOpen={() => {}}
+      runs={[run({
+        finishedAt: "2026-10-01T09:38:20.000Z",
+        id: "done-no-start",
+        startedAt: undefined,
+        status: "succeeded",
+      })]}
+    />,
+  );
+  assert.match(html, /evolve-run-state is-good">已完成/);
+  assert.doesNotMatch(html, /尚未启动/);
+});
+
+test("same-name parent and child cards show their lineage", () => {
+  const html = renderToStaticMarkup(
+    <EvolveRuns
+      onOpen={() => {}}
+      runs={[
+        run({ id: "parent-1", status: "succeeded", finishedAt: "2026-10-01T09:38:20.000Z" }),
+        run({
+          id: "child-1",
+          resumedFromRunId: "parent-1",
+          status: "succeeded",
+          finishedAt: "2026-10-01T09:40:00.000Z",
+        }),
+      ]}
+    />,
+  );
+  assert.match(html, /父运行/);
+  assert.match(html, /子运行 · 父 parent-1/);
+});
+
+test("the task panel names the execution engine beside the algorithm", () => {
+  const html = renderToStaticMarkup(
+    <EvolveDetail
+      client={client}
+      onError={() => {}}
+      onRunChanged={() => {}}
+      run={run({
+        finishedAt: "2026-10-01T09:38:20.000Z",
+        goal: { ...run().goal, engine: "stub" },
+        status: "succeeded",
+      })}
+    />,
+  );
+  assert.match(html, />算法</);
+  assert.match(html, />puct</);
+  assert.match(html, />执行引擎</);
+  assert.match(html, />stub</);
+});
+
 test("a live card says it is working rather than repeating its status", () => {
   const html = renderToStaticMarkup(
     <EvolveRuns onOpen={() => {}} runs={[run({ finishedAt: undefined })]} />,
@@ -549,10 +603,10 @@ test("the task panel leads with the totals, the chart, the tree and the budget",
     />,
   );
 
-  for (const label of ["最优解", "有效节点数/总数", "层数", "算法", "Token"]) {
+  for (const label of ["最优解", "有效节点数/总数", "层数", "算法", "执行引擎", "Token"]) {
     assert.match(html, new RegExp(label), `${label}: the overview has a cell`);
   }
-  assert.equal((html.match(/evolve-overview-cell/g) ?? []).length, 5);
+  assert.equal((html.match(/evolve-overview-cell/g) ?? []).length, 6);
   // The run's algorithm stands in before the first event arrives.
   assert.match(html, />puct</);
 

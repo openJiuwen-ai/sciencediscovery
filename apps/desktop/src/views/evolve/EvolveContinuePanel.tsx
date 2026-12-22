@@ -538,7 +538,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
             </p>
           ))}
           {preview.hits.map((hit) => (
-            <p key={hit.caseId}>
+            <p className="evolve-continue-id" key={hit.caseId}>
               {hit.caseId}
               {hit.channels.map((channel) => ` ${channel.basis.metric} ${channel.basis.value} ${channel.basis.unit}`).join("")}
               {hit.citations.map((citation) => ` ${citation.name} ${citation.version} ${citation.sha256}`).join("")}
@@ -594,7 +594,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
                 </p>
               ))}
               {result.retrieval.hits.map((hit) => (
-                <p key={hit.caseId}>
+                <p className="evolve-continue-id" key={hit.caseId}>
                   {hit.caseId}
                   {hit.channels.map((channel) => ` ${channel.basis.metric} ${channel.basis.value} ${channel.basis.unit}`).join("")}
                   {hit.citations.map((citation) => ` ${citation.name} ${citation.version} ${citation.sha256}`).join("")}

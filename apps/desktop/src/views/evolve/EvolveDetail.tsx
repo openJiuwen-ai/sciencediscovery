@@ -377,6 +377,10 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
           <span className="evolve-overview-value">{algorithm ?? "—"}</span>
         </div>
         <div className="evolve-overview-cell">
+          <span className="evolve-overview-label">{TEXT.evolve.detail.engine}</span>
+          <span className="evolve-overview-value">{run.goal.engine ?? "—"}</span>
+        </div>
+        <div className="evolve-overview-cell">
           <span className="evolve-overview-label">{TEXT.evolve.detail.tokens}</span>
           <span className="evolve-overview-value">{view.tokens}</span>
         </div>

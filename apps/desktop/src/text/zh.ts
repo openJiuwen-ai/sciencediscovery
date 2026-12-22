@@ -3136,6 +3136,8 @@ export const ZH = {
     /* 对话末尾那张运行卡片：等它启动，或者它已经跑了多久。分钟以下的搜索也
        要能看出在动，所以先报秒；一小时以上按设计稿写成「1小时28分钟」。 */
     notStarted: "尚未启动",
+    rootRun: "父运行",
+    childRun: (parentId: string) => `子运行 · 父 ${parentId}`,
     working: "正在优化",
     elapsed: (seconds: number) => {
       const whole = Math.max(0, Math.floor(seconds));
@@ -3408,6 +3410,7 @@ export const ZH = {
       valid: "有效节点数/总数",
       generations: "层数",
       algorithm: "算法",
+      engine: "执行引擎",
       tokens: "Token",
       chartTitle: "实时算法优化结果",
       locateBest: "定位最优",
