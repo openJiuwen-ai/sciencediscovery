@@ -42,6 +42,7 @@ import {
   hashRoundArtifact,
   lineageArtifactResolver,
   readLineageArtifactContent,
+  readRoundArtifactBytes,
   readRoundArtifactContent,
   writeRoundArtifact,
 } from "./round-artifact.js";
@@ -450,6 +451,14 @@ function implicitExecutorKind(run: EvolveRun): ContinueExecutorKind {
 
 function pythonDiagnosticReady(run: EvolveRun): boolean {
   return process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC === "1" && run.goal.engine === "stub";
+}
+
+/** A diagnostic rejection with no recorded executor stays on that subprocess.
+ *  An unrecognized value is not evidence for the in-process counter. */
+function executorKindForDiagnosticRetry(recorded: unknown): ContinueExecutorKind {
+  if (recorded === undefined) return "python-diagnostic";
+  if (recorded === "python-diagnostic" || recorded === "in-process" || recorded === "custom") return recorded;
+  throw new ContinueRoundError("continue executor is not recognized", 409);
 }
 
 async function executorForKind(
@@ -879,6 +888,22 @@ async function settleFailedContinue(
   } satisfies ContinueIntent).catch(() => undefined);
 }
 
+async function verifiedCompletedChildBytes(
+  dataDir: string,
+  childRunId: string,
+  item: ContinueItemSpec,
+  saved: ContinueCompletedItem,
+): Promise<void> {
+  const expected = continueRoundVersionId(childRunId, item);
+  if (saved.versionId !== expected) {
+    throw new ContinueRoundError(`continue item ${item.itemId} completed version does not match this child`, 409);
+  }
+  const bytes = await readRoundArtifactBytes(dataDir, childRunId, expected);
+  if (!bytes || hashRoundArtifact(bytes) !== saved.sha256) {
+    throw new ContinueRoundError(`continue item ${item.itemId} completed bytes do not match this child`, 409);
+  }
+}
+
 function savedItemMatches(
   saved: ContinueCompletedItem,
   item: ContinueItemSpec,
@@ -1258,7 +1283,7 @@ export async function continueFromCommittedRound(
 
       const isolated = Boolean(versionScope && await scopeCatalogIsolated(dataDir, versionScope));
       const executorKind: ContinueExecutorKind = diagnosticRetry
-        ? (intent?.executor ?? implicitExecutorKind(parent))
+        ? executorKindForDiagnosticRetry((intent as { executor?: unknown } | undefined)?.executor)
         : (options.executor ? "custom" : implicitExecutorKind(parent));
       if (executorKind === "python-diagnostic" && !pythonDiagnosticReady(parent)) {
         throw new ContinueRoundError("diagnostic item subprocess is unavailable", 409);
@@ -1347,10 +1372,10 @@ export async function continueFromCommittedRound(
           }
           const saved = savedItems.get(item.itemId);
           if (saved && savedItemMatches(saved, item, childItems)) {
+            await verifiedCompletedChildBytes(dataDir, child.id, item, saved);
             if (options.authorizeItem && !(await options.authorizeItem(item, parent))) {
               throw new ContinueRoundError(`continue item ${item.itemId} is not authorized`, 403);
             }
-            await verifiedArtifactContent(store, child.id, saved.versionId, saved.sha256, true);
             executionCounts[item.itemId] = 0;
             decision.decision = "reuse";
             decision.reason = "completed item already verified";
@@ -1496,6 +1521,12 @@ export async function continueFromCommittedRound(
         } else {
           const started = await readIntent(dataDir, request.requestId).catch(() => undefined);
           const persistedChild = child ?? (childRunId ? await store.readRun(childRunId) : undefined);
+          // ENOENT before the interpreter starts did not produce a result.
+          // Keep the diagnostic rejection that already made this request retryable.
+          const notStarted = error instanceof ContinueRoundError && error.code === "not-started";
+          const reasonToStore = notStarted && started?.reason === DIAGNOSTIC_OUTPUT_REJECTION
+            ? started.reason
+            : reason;
           // A failed first intent write never started the request. Retry may create
           // the child later. Once the intent or child exists, settle instead of rerunning.
           if (started || persistedChild) {
@@ -1504,7 +1535,7 @@ export async function continueFromCommittedRound(
               request,
               identity,
               persistedChild?.id ?? started?.childRunId ?? childRunId,
-              reason,
+              reasonToStore,
             );
           }
         }

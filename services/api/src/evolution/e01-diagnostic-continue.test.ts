@@ -348,6 +348,101 @@ for (const mode of ["one", "second", "changed-A", "concurrent", "deleted-child",
   });
 }
 
+for (const mode of ["control", "interpreter", "legacy", "damaged-output", "other-version", "unknown-executor"] as const) {
+  test(`diagnostic retry integrity ${mode}`, async () => {
+    const dataDir = await mkdtemp(resolve(tmpdir(), "e05-retry-integrity-"));
+    const logPath = resolve(dataDir, "items.log");
+    process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
+    process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = logPath;
+    const store = new EvolutionStore(dataDir);
+    await store.initialize();
+    try {
+      const { runId, sessionId } = await publishedRound(store);
+      const manifest = await readCommittedRoundManifest(dataDir, runId, 1, "c1");
+      assert.ok(manifest);
+      const request = {
+        requestId: "r-integrity",
+        sessionId,
+        engineRound: 1,
+        commitId: "c1",
+        items: nextContinueItems(asSpecs(manifest.items)),
+        retrievalEnabled: false,
+      };
+      if (mode !== "legacy") request.items = nextContinueItems(request.items);
+      const badId = request.items.at(-1)!.itemId;
+      const fixture = resolve(dataDir, "emit.py");
+      const program = [
+        "#!/usr/bin/env python3",
+        "import sys,json,subprocess",
+        "data=sys.stdin.buffer.read()",
+        `if json.loads(data)['itemId']==${JSON.stringify(badId)}:`,
+        "    sys.stdout.buffer.write(bytes([65,255,66]))",
+        "else:",
+        "    sys.exit(subprocess.run([sys.executable,'-m','sciencediscovery_evolve.diagnostic_item'],input=data).returncode)",
+        "",
+      ].join("\n");
+      await writeFile(fixture, program, { mode: 0o700 });
+      process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = fixture;
+      await assert.rejects(control(store).continueFromRound(runId, request), /not ordinary text/);
+      const kids = (await store.listRuns()).filter((run) => run.resumedFromRunId === runId);
+      assert.equal(kids.length, 1);
+      const child = kids[0]!;
+      const prior = await logLines(logPath);
+      const intentPath = resolve(dataDir, "evolution", "continue-requests", `${request.requestId}.intent.json`);
+      const intent = JSON.parse(await readFile(intentPath, "utf8")) as {
+        executor?: string;
+        completed?: Array<{ versionId: string; sha256: string }>;
+      };
+      if (mode === "legacy") {
+        delete intent.executor;
+        delete intent.completed;
+        await writeFile(intentPath, JSON.stringify(intent));
+        delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
+      }
+      if (mode === "damaged-output") {
+        await writeFile(roundArtifactPath(dataDir, child.id, intent.completed![0]!.versionId), "changed");
+      }
+      if (mode === "other-version") {
+        const parentA = manifest.items.find((item) => item.itemId === "A");
+        assert.ok(parentA?.versionId && parentA.sha256);
+        intent.completed![0]!.versionId = parentA.versionId;
+        intent.completed![0]!.sha256 = parentA.sha256;
+        await writeFile(intentPath, JSON.stringify(intent));
+      }
+      if (mode === "unknown-executor") {
+        intent.executor = "unknown";
+        await writeFile(intentPath, JSON.stringify(intent));
+      }
+      if (mode === "interpreter") {
+        process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = resolve(dataDir, "absent-python");
+        await assert.rejects(control(store).continueFromRound(runId, request), /unavailable/);
+        assert.deepEqual(await logLines(logPath), prior);
+      }
+      process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = previousPython || "python3";
+      const cold = new EvolutionStore(dataDir);
+      await cold.initialize();
+      if (mode === "control" || mode === "interpreter") {
+        const reply = await control(cold).continueFromRound(runId, request);
+        assert.equal(reply.childRun.id, child.id);
+        assert.equal(reply.executionCounts[badId], 1);
+        for (const [itemId, count] of Object.entries(reply.executionCounts)) {
+          if (itemId !== badId) assert.equal(count, 0);
+        }
+        assert.deepEqual(await logLines(logPath), [...prior, badId]);
+        return;
+      }
+      await assert.rejects(control(cold).continueFromRound(runId, request));
+      assert.deepEqual(await logLines(logPath), prior);
+      assert.equal(await readCommittedRoundManifest(dataDir, child.id, 1, childCommitId(request.requestId)), undefined);
+      assert.equal((await cold.listRuns()).filter((run) => run.resumedFromRunId === runId).length, 1);
+    } finally {
+      process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
+      restore("SCIENCEDISCOVERY_EVOLVE_PYTHON", previousPython);
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  });
+}
+
 for (const mode of ["same", "repeat-failure", "changed-item", "different-parent", "success-repeat", "concurrent"] as const) {
   test(`diagnostic request retry stays one child for ${mode}`, async () => {
     const dataDir = await mkdtemp(resolve(tmpdir(), "e05-request-retry-"));

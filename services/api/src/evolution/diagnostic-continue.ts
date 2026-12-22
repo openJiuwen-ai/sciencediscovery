@@ -21,6 +21,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { access } from "node:fs/promises";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +44,7 @@ const pythonSrc = fileURLToPath(new URL("../../../evolve/src/", import.meta.url)
 export class PythonDiagnosticRoundExecutor implements RoundItemExecutor {
   async execute(item: ContinueItemSpec, context?: RoundItemExecutionContext): Promise<RoundItemExecutionResult> {
     const python = process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON || "python3";
+    await refuseMissingInterpreter(python);
     const request = JSON.stringify({
       itemId: item.itemId,
       inputDigest: item.inputDigest,
@@ -64,6 +66,17 @@ function diagnosticOutput(bytes: Buffer): string | undefined {
   const decoded = bytes.toString("utf8");
   if (!Buffer.from(decoded, "utf8").equals(bytes)) return undefined;
   return ordinaryDiagnosticContent(decoded);
+}
+
+/** An absolute interpreter path that is not on disk has not started this item. */
+async function refuseMissingInterpreter(python: string): Promise<void> {
+  if (!python.includes("/") && !python.includes("\\")) return;
+  try {
+    await access(python);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+    throw new ContinueRoundError(`diagnostic item subprocess is unavailable: ${python}`, 409, "not-started");
+  }
 }
 
 function runDiagnosticItem(python: string, request: string, itemId: string): Promise<Buffer> {
@@ -91,8 +104,12 @@ function runDiagnosticItem(python: string, request: string, itemId: string): Pro
       child.kill();
       finish(new ContinueRoundError(`diagnostic item subprocess timed out for ${itemId}`, 409));
     }, 10_000);
-    child.on("error", (error) => {
-      finish(new ContinueRoundError(`diagnostic item subprocess is unavailable: ${error.message}`, 409));
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      finish(new ContinueRoundError(
+        `diagnostic item subprocess is unavailable: ${error.message}`,
+        409,
+        error.code === "ENOENT" ? "not-started" : undefined,
+      ));
     });
     child.stdout.on("data", (chunk: Buffer) => {
       stdoutBytes += chunk.length;
