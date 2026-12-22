@@ -818,6 +818,26 @@ async function resolveContinueRetrieval(
   }
 }
 
+function mergeRequestRetrieval(
+  earlier: ContinueHistoryRetrieval,
+  latest: ContinueHistoryRetrieval,
+): ContinueHistoryRetrieval {
+  const earlierChannels = new Map(earlier.channels.map((channel) => [channel.channel, channel]));
+  return {
+    ...latest,
+    called: earlier.called || latest.called,
+    elapsedMs: earlier.elapsedMs + latest.elapsedMs,
+    nativeVerified: false,
+    source: earlier.source === "synthetic-adapter" || latest.source === "synthetic-adapter"
+      ? "synthetic-adapter"
+      : "none",
+    channels: latest.channels.map((channel) => ({
+      ...channel,
+      called: channel.called || Boolean(earlierChannels.get(channel.channel)?.called),
+    })),
+  };
+}
+
 function degradeRetrieval(
   retrieval: ContinueHistoryRetrieval,
   reason: string,
@@ -1572,7 +1592,7 @@ export async function continueFromCommittedRound(
       await assertContinueAccess(store, parentRunId, request, options.sessions);
       // History is display evidence. Re-verify it before any item executes.
       // A failed lookup degrades and does not decide inheritance.
-      await resolveContinueRetrieval(request, options.retrieveHistory);
+      const preflightRetrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
       await assertContinueAccess(store, parentRunId, request, options.sessions);
 
       const isolated = Boolean(versionScope && await scopeCatalogIsolated(dataDir, versionScope));
@@ -1790,7 +1810,10 @@ export async function continueFromCommittedRound(
         const finished = await store.finishRun(child.id, "succeeded");
         // A finished child stays recorded. If the session lost write permission
         // while the round ran, do not return that result and do not rerun.
-        const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
+        const retrieval = mergeRequestRetrieval(
+          preflightRetrieval,
+          await resolveContinueRetrieval(request, options.retrieveHistory),
+        );
         await assertContinueAccess(store, parentRunId, request, options.sessions);
         const result: ContinueRoundResult = {
           ...provisional,
