@@ -3949,17 +3949,10 @@ export const ZH = {
       groupDone: (count: number) => `已完成 / 已结束 · ${count}`,
       empty: "这个会话没有后台任务",
       emptyHint: "evolve、Idea Tree、后台命令和定时检查都会出现在这里",
-      footNote: "这是会话级的统一后台任务列表：状态与排序统一，操作按后端能力提供（所有任务可停止；watch 与 Idea Tree 可暂停/继续），点击任意一行进入对应详情；会话页脚和顶部胶囊是它的轻量入口。",
+      footNote: "这是会话级的统一后台任务列表：状态与排序统一，操作按后端能力提供（所有任务可停止；watch 与 Idea Tree 可暂停/继续），点击任意一行进入对应详情；会话页脚是它的轻量入口。",
       openRow: (title: string) => `查看任务「${title}」`,
     },
-    capsule: {
-      label: "后台任务",
-      aria: (count: number, blocked: number) => blocked > 0
-        ? `后台任务 ${count}，其中 ${blocked} 个需要处理`
-        : `后台任务 ${count}`,
-      open: "打开右栏后台任务列表",
-      attention: (blocked: number) => `${blocked} 个任务需要处理`,
-    },
+
     notice: {
       title: "后台任务通知",
       fallback: "后台任务已结束",

@@ -521,7 +521,7 @@ export function App({ initialToken }: Props) {
 
   // The sidebar's per-session background summary comes from the session list.
   // A change in the open session's counts is the moment to re-read it, so the
-  // active row does not lag behind the transcript and capsule.
+  // active row does not lag behind the transcript.
   const backgroundSignature = `${background.counts.active}:${background.counts.blocked}:${background.counts.paused}`;
   const lastBackgroundSignature = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -1793,18 +1793,6 @@ export function App({ initialToken }: Props) {
     setWorkspaceOpen(true);
   };
 
-  /** The header capsule's gesture: the task group shows its unified list, not
-   *  whatever detail happened to be open. */
-  const openBackgroundTaskList = () => {
-    setEvolveRunId(undefined);
-    setIdeaResearchId(undefined);
-    setLegacyOpen(false);
-    setSelectedBackground(undefined);
-    setOpenSubagentId(undefined);
-    setOpenTool(undefined);
-    setPanelGroup("task");
-    setWorkspaceOpen(true);
-  };
 
   const actBackgroundTask = async (task: BackgroundTaskView, action: BackgroundTaskAction) => {
     const result = await background.act(task.kind, task.id, action);
@@ -2299,8 +2287,6 @@ export function App({ initialToken }: Props) {
               workspaceToggleAvailable={panelCanShow(resize.viewport)}
               view={sessionView}
               onViewChange={state.sessionId ? setSessionView : undefined}
-              background={background.counts}
-              onOpenBackgroundTasks={openBackgroundTaskList}
             />
           ) : showExpand ? (
             // The welcome page has no conversation to name, but a folded sidebar

@@ -14,7 +14,7 @@
  */
 
 /* Unified background tasks: transcript footer, right-panel 任务 group,
- * header capsule, sidebar status badges and watch detail. */
+ * sidebar status badges and watch detail. */
 
 /* ── shared marks ─────────────────────────────────────────────────────────── */
 
@@ -642,41 +642,6 @@
   border-color: var(--border-strong);
   color: #5c687a;
 }
-
-/* ── header capsule ───────────────────────────────────────────────────────── */
-
-.bg-capsule {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  border-radius: var(--radius-pill);
-  padding: 4px 11px 4px 9px;
-  font-size: 12.5px;
-  color: var(--text);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color .15s, background .15s;
-}
-
-.bg-capsule:hover { border-color: var(--primary); background: var(--primary-soft); }
-
-.bg-capsule .bg-capsule-count {
-  font-weight: 650;
-  color: var(--primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.bg-capsule.is-attention {
-  border-color: var(--warning-border);
-  background: var(--warning-soft);
-  color: var(--warning);
-}
-
-.bg-capsule.is-attention .bg-capsule-count { color: var(--warning); }
-
-.bg-capsule svg { flex: 0 0 auto; }
 
 /* ── sidebar row status ───────────────────────────────────────────────────── */
 

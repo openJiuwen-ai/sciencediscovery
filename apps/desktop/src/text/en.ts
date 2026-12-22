@@ -3781,7 +3781,7 @@ export const EN: Text = {
     },
   },
 
-  /** Unified background tasks: transcript footer, panel list, header capsule and watch detail. */
+  /** Unified background tasks: transcript footer, panel list and watch detail. */
   backgroundTasks: {
     title: "Background tasks",
     sectionAria: "Background tasks",
@@ -3891,17 +3891,10 @@ export const EN: Text = {
       groupDone: (count: number) => `Completed / ended · ${count}`,
       empty: "This session has no background tasks",
       emptyHint: "Evolve searches, Idea Tree research, background commands and scheduled watches all appear here",
-      footNote: "This is the session's unified background task list: states and ordering are shared, and actions follow backend capabilities (any task can stop; watches and Idea Tree can pause/resume). Click a row for its details; the transcript footer and header capsule are quick entries.",
+      footNote: "This is the session's unified background task list: states and ordering are shared, and actions follow backend capabilities (any task can stop; watches and Idea Tree can pause/resume). Click a row for its details; the transcript footer is a quick entry.",
       openRow: (title: string) => `Open task ${title}`,
     },
-    capsule: {
-      label: "Background tasks",
-      aria: (count: number, blocked: number) => blocked > 0
-        ? `Background tasks: ${count}, ${blocked} needing attention`
-        : `Background tasks: ${count}`,
-      open: "Open background tasks in the panel",
-      attention: (blocked: number) => `${blocked} ${blocked === 1 ? "task needs" : "tasks need"} attention`,
-    },
+
     notice: {
       title: "Background task notice",
       fallback: "Background task finished",

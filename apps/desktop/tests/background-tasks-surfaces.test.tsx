@@ -224,63 +224,6 @@ test("the unified background section is drawn at the foot of the transcript", ()
   assert.ok(markup.indexOf("ANSWER") < markup.indexOf("UNIFIED-FOOTER"));
 });
 
-test("the session bar capsule shows the active count and highlights blocked tasks", () => {
-  const plain = renderToStaticMarkup(
-    <SessionBar
-      actions={barActions}
-      background={{ active: 2, blocked: 0, paused: 1 }}
-      detail={detail()}
-      onOpenBackgroundTasks={() => {}}
-      onToggleWorkspace={() => {}}
-      workspaceOpen
-    />,
-  );
-  assert.ok(plain.includes("bg-capsule"));
-  assert.ok(!plain.includes("is-attention"));
-  assert.ok(plain.includes(`${TEXT.backgroundTasks.capsule.label}`));
-  assert.ok(plain.includes(`bg-capsule-count">2<`));
-  assert.ok(plain.includes(`aria-label="${TEXT.backgroundTasks.capsule.aria(2, 0)}"`));
-
-  const attention = renderToStaticMarkup(
-    <SessionBar
-      actions={barActions}
-      background={{ active: 3, blocked: 2, paused: 0 }}
-      detail={detail()}
-      onOpenBackgroundTasks={() => {}}
-      onToggleWorkspace={() => {}}
-      workspaceOpen
-    />,
-  );
-  assert.ok(attention.includes("bg-capsule is-attention"));
-  assert.ok(attention.includes(TEXT.backgroundTasks.capsule.attention(2)));
-
-  const bare = renderToStaticMarkup(
-    <SessionBar actions={barActions} detail={detail()} onToggleWorkspace={() => {}} workspaceOpen />,
-  );
-  assert.ok(!bare.includes("bg-capsule"));
-});
-
-test("clicking the capsule asks for the background task list", async () => {
-  let opened = 0;
-  let view!: ReactTestRenderer;
-  await act(async () => {
-    view = create(
-      <SessionBar
-        actions={barActions}
-        background={{ active: 1, blocked: 0, paused: 0 }}
-        detail={detail()}
-        onOpenBackgroundTasks={() => { opened += 1; }}
-        onToggleWorkspace={() => {}}
-        workspaceOpen
-      />,
-    );
-  });
-  const capsule = view.root.findAll((node) => node.type === "button" && String(node.props.className).includes("bg-capsule"))[0]!;
-  await act(async () => { capsule.props.onClick(); });
-  assert.equal(opened, 1);
-  await act(async () => { view.unmount(); });
-});
-
 function sidebarSession(
   id: string,
   title: string,
