@@ -387,6 +387,10 @@ def safe_dump(data):
       instances: { [instance]: { ports: { agent_server: 19092, web: 20000, gateway: 20001, frontend: 6173 } } },
     }));
     writeFileSync(join(bin, "python"), `#!/usr/bin/env bash\nPYTHONPATH="${stubPkg}" exec python3 "$@"\n`, { mode: 0o755 });
+    const start = service.indexOf("\napply_config() {");
+    const end = service.indexOf("\n}\n", service.indexOf("\nPY\n  fi\n", start));
+    assert.ok(start >= 0 && end > start, "apply_config must exist in scripts/jiuwenswarm.sh");
+    const applyConfigFn = service.slice(start + 1, end + 3);
     const runApply = (extraEnv, running = false) => {
       const script = [
         "set -euo pipefail",
@@ -395,7 +399,7 @@ def safe_dump(data):
         `jw_bin=${JSON.stringify(bin)}`,
         "instance_workspace() { echo \"$JIUWENSWARM_HOME/.jiuwenswarm-instances/$jw_instance\"; }",
         `is_up() { return ${running ? 0 : 1}; }`,
-        shellFunction("apply_config"),
+        applyConfigFn,
         "apply_config",
       ].join("\n");
       execFileSync("bash", ["-c", script], {
