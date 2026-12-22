@@ -818,12 +818,27 @@ async function resolveContinueRetrieval(
   }
 }
 
-function degradeRetrieval(retrieval: ContinueHistoryRetrieval, reason: string): ContinueHistoryRetrieval {
+function degradeRetrieval(
+  retrieval: ContinueHistoryRetrieval,
+  reason: string,
+  called: boolean,
+  elapsedMs: number,
+): ContinueHistoryRetrieval {
   return {
-    ...retrieval,
+    enabled: retrieval.enabled,
+    called,
+    elapsedMs,
+    nativeVerified: false,
+    source: "none",
     reason,
     hits: [],
-    channels: retrieval.channels.map((channel) => ({ ...channel, hits: 0 })),
+    channels: retrieval.channels.map((channel) => ({
+      channel: channel.channel,
+      called: called && channel.status !== "closed",
+      status: channel.status === "closed" ? "closed" : "unavailable",
+      reason,
+      hits: 0,
+    })),
   };
 }
 
@@ -843,11 +858,15 @@ function retainOriginalHits(
   return {
     ...found,
     enabled: true,
+    nativeVerified: false,
     hits,
-    channels: found.channels.map((channel) => ({
-      ...channel,
-      hits: hits.filter((hit) => hit.channels.some((entry) => entry.channel === channel.channel)).length,
-    })),
+    channels: found.channels.map((channel) => {
+      const retained = hits.filter((hit) => hit.channels.some((entry) => entry.channel === channel.channel)).length;
+      const status = channel.status === "closed" || channel.status === "unavailable"
+        ? channel.status
+        : retained > 0 ? "hits" : "empty";
+      return { ...channel, hits: retained, status };
+    }),
   };
 }
 
@@ -863,14 +882,10 @@ async function recheckStoredRetrieval(
   if (!retrieval.enabled) return retrieval;
   const object = stored.retrievalObject ?? fallbackObject;
   if (!object?.versionId) {
-    return retrieval.hits.length
-      ? degradeRetrieval(retrieval, "receipt is missing the original query object")
-      : retrieval;
+    return degradeRetrieval(retrieval, "receipt is missing the original query object", false, 0);
   }
   if (!lookup) {
-    return retrieval.hits.length
-      ? degradeRetrieval(retrieval, "history query is not configured")
-      : retrieval;
+    return degradeRetrieval(retrieval, "history query is not configured", false, 0);
   }
   const started = Date.now();
   try {
@@ -878,8 +893,10 @@ async function recheckStoredRetrieval(
     return retainOriginalHits(retrieval, { ...found, elapsedMs: found.elapsedMs || Date.now() - started });
   } catch (error) {
     return degradeRetrieval(
-      { ...retrieval, called: true, elapsedMs: Date.now() - started },
+      retrieval,
       error instanceof Error ? error.message : "history query unavailable",
+      true,
+      Date.now() - started,
     );
   }
 }
