@@ -51,3 +51,45 @@ test("Shell model view does not invent a diagnostic for an arbitrary exit 127", 
   const response = await tools.find(tool => tool.name === "run_shell")!.execute("call", { command: "exit 127" });
   assert.equal(JSON.parse(response.content[0]!.text.split("\n")[0]!).diagnostic, undefined);
 });
+
+test("Shell model view exposes the effective network policy and the none-mode policy diagnostic", async () => {
+  // #1593: without the policy and the diagnostic the model only saw curl's
+  // resolver wording and called the sandbox block an intermittent DNS outage.
+  const instruction =
+    "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id.";
+  const result = {
+    executionId: "probe", exitCode: 6, stdout: "", stderr: "curl: (6) Could not resolve host: arxiv.org\n",
+    networkPolicy: "none",
+    diagnostic: { code: "SANDBOX_NETWORK_DISABLED", instruction },
+  } as unknown as ShellExecutionResult;
+  const execution = { id: "probe", state: "failed", result } as AgentShellExecution;
+  for (const entry of ["synchronous", "managed"] as const) {
+    const tools = createWorkspaceTools(process.cwd(), {
+      enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+      executeShell: async () => result,
+      ...(entry === "managed" ? { shellExecutions: {
+        start: async () => execution, wait: async () => execution, get: async () => execution, list: () => [execution],
+        logs: async () => { throw new Error("unused"); }, cancel: async () => execution,
+      } } : {}),
+    });
+    const response = await tools.find(tool => tool.name === "run_shell")!.execute("call", { command: "curl https://arxiv.org" });
+    const metadata = JSON.parse(response.content[0]!.text.split("\n")[0]!) as Record<string, unknown>;
+    assert.equal(metadata.networkPolicy, "none", entry);
+    assert.deepEqual(metadata.diagnostic, { code: "SANDBOX_NETWORK_DISABLED", instruction }, entry);
+    // The host list stays absent: none mode has no gateway observation.
+    assert.equal("networkDeniedHosts" in metadata, false, entry);
+    assert.match(response.content[0]!.text, /curl: \(6\) Could not resolve host/, "stderr remains the source evidence");
+    // The audit copy carries the same policy and diagnostic without extra internals.
+    assert.equal((response.details as Record<string, unknown>).networkPolicy, "none", entry);
+  }
+});
+
+test("Shell model view omits networkPolicy for a legacy result that does not carry one", async () => {
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    executeShell: async () => ({ executionId: "probe", exitCode: 0, stdout: "ok", stderr: "" }) as ShellExecutionResult,
+  });
+  const response = await tools.find(tool => tool.name === "run_shell")!.execute("call", { command: "true" });
+  const metadata = JSON.parse(response.content[0]!.text.split("\n")[0]!) as Record<string, unknown>;
+  assert.equal("networkPolicy" in metadata, false);
+});

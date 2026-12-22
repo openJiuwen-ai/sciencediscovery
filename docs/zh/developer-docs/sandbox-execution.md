@@ -178,7 +178,12 @@ Skill 脚本或命令需要 HTTP 访问前，Agent 调用 `request_sandbox_netwo
 拒绝、取消、关闭或超时保持离线。必需的检索应明确显示阻塞/未完成及原因，禁止静默退化成
 看似完成的 web_search 报告。默认 `none` 保留原有 socket 过滤、独立网络命名空间且无桥接；
 不透明脚本失败不能可靠揭示主机，因此不保证自动弹出带具体域名的卡片。Agent/Skill 必须显式
-声明已知主机；Skill 作者应写明所需主机并要求执行前申请。MCP/Web 的宿主访问和系统配置的
+声明已知主机；由于 socket 过滤在网关之下就拒绝了出站连接，被挡住的命令看起来可能像 DNS
+故障（`curl: (6) Could not resolve host: …`）。当 `none` 模式下失败的 Shell 执行出现这类解析
+或不可达措辞时，结果会附带稳定的 `SANDBOX_NETWORK_DISABLED` 诊断，其 `instruction` 说明本次
+执行已关闭沙箱网络访问以及如何申请，`run_shell` 的模型视图也会给出本次生效的 `networkPolicy`。
+该诊断说明的是策略而不是主机：没有网关观测到拒绝，所以 `networkDeniedHosts` 仍然不出现。
+成功的命令和不含这类措辞的失败不会附带该诊断。Skill 作者应写明所需主机并要求执行前申请。MCP/Web 的宿主访问和系统配置的
 持久网络白名单独立管理；预检横幅只是辅助，不能替代执行时的对话授权。
 
 ### 3.2 沙箱内的 Ascend NPU

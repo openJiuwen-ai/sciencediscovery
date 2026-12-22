@@ -204,7 +204,7 @@ test("run_shell selects the latest environment by ID and preserves its execution
   assert.equal(executedToolCallId, "tool-call");
   const modelText = result.content[0]?.type === "text" ? result.content[0].text : "";
   assert.deepEqual(JSON.parse(modelText.split("\nstdout:\n", 1)[0]!), {
-    executionId: "execution", state: "completed", outcome: "succeeded", exitCode: 0,
+    executionId: "execution", state: "completed", outcome: "succeeded", exitCode: 0, networkPolicy: "none",
     createdFiles: [], modifiedFiles: [],
   });
   assert.match(modelText, /\nstdout:\nok\nstderr:\n$/);
@@ -3185,6 +3185,7 @@ test("run_shell exposes a compact model result without execution internals or en
     // exited 127; the outcome is derived from the exit code the same way.
     outcome: "command-failed",
     exitCode: 127,
+    networkPolicy: "domain-allowlist",
     stdout: "shell-test:\nbash\n",
     stderr: "head: command not found\n",
     createdFiles: ["report.txt"],

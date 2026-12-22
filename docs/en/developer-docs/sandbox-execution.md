@@ -162,6 +162,16 @@ mode the baseline socket filter, private namespace and absence of a bridge are
 unchanged. An opaque script cannot reliably reveal its intended hosts there:
 its failure remains visible, and the Agent/Skill must explicitly declare known
 hosts to request access. Automatic host-specific discovery is **not promised**.
+Because the socket filter rejects outbound connections below the gateway, a
+blocked command can look like a DNS outage (`curl: (6) Could not resolve
+host: …`). When such a resolver or unreachable wording appears in a failed
+Shell execution under `none`, the result carries a stable
+`SANDBOX_NETWORK_DISABLED` diagnostic whose `instruction` says that sandbox
+network access is disabled for this execution and how to request access, and
+the `run_shell` model view includes the effective `networkPolicy`. The
+diagnostic reports the policy, not a host: `networkDeniedHosts` stays absent
+because no gateway observed a denial. Successful commands and failures without
+such wording do not receive this diagnostic.
 Skill authors should identify required hosts and instruct the Agent to request
 them before running their scripts. MCP/Web host-side access and durable System
 configuration → Sandbox network settings remain separate. A preflight banner

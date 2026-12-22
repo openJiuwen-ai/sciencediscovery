@@ -224,6 +224,40 @@ describe("a tool result's runner and egress diagnostics follow the UI language",
       setLanguage("zh-CN");
     }
   });
+
+  it("shows the none-mode policy diagnostic in Chinese inside the run_shell result card", () => {
+    setLanguage("zh-CN");
+    try {
+      const instruction = "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id.";
+      const output = `${JSON.stringify({
+        executionId: "probe", state: "completed", outcome: "command-failed", exitCode: 6, networkPolicy: "none",
+        diagnostic: { code: "SANDBOX_NETWORK_DISABLED", instruction },
+      })}\nstdout:\nstderr:\ncurl: (6) Could not resolve host: arxiv.org\n`;
+      const html = card({ trace: trace({ name: "run_shell", status: "completed", output }) });
+      assert.match(html, /本次执行已关闭沙箱网络访问/);
+      assert.match(html, /request_sandbox_network/);
+      assert.match(html, /curl: \(6\) Could not resolve host: arxiv\.org/);
+      assert.doesNotMatch(html, /not a DNS problem/);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+
+  it("keeps the producer's English none-mode policy diagnosis in an English UI", () => {
+    setLanguage("en");
+    const instruction = "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id.";
+    const output = `${JSON.stringify({
+      executionId: "probe", state: "completed", outcome: "command-failed", exitCode: 6, networkPolicy: "none",
+      diagnostic: { code: "SANDBOX_NETWORK_DISABLED", instruction },
+    })}\nstdout:\nstderr:\ncurl: (6) Could not resolve host: arxiv.org\n`;
+    try {
+      const html = card({ trace: trace({ name: "run_shell", status: "completed", output }) });
+      assert.match(html, /not a DNS problem/);
+      assert.doesNotMatch(html, /本次执行已关闭沙箱网络访问/);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
 });
 
 describe("the panel shows the block the reader pressed", () => {

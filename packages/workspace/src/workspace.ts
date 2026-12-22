@@ -177,6 +177,10 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
     ...(outcome ? { outcome } : {}),
     ...(result ? {
       exitCode: result.exitCode,
+      // The effective policy is a fact the model needs to explain a blocked
+      // command (#1593): without it a `none`-mode resolver error reads as a
+      // DNS outage. `host` marks unrestricted direct execution.
+      ...(result.networkPolicy !== undefined ? { networkPolicy: result.networkPolicy } : {}),
       ...(result.stdout !== undefined ? { stdout: result.stdout } : {}),
       ...(result.stderr !== undefined ? { stderr: result.stderr } : {}),
       ...(result.diagnostic ? { diagnostic: {
