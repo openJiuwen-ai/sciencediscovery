@@ -8,8 +8,8 @@ import { SessionStore } from "./store.js";
 import { deepReviewFixture } from "./deep-review.fixture.js";
 import { waitFor } from "./native-artifact.fixture.js";
 
-export async function automaticDeepFixture(context: { after(fn: () => Promise<unknown>): void }, secondLevel: "quick" | "deep" = "deep") {
-  const f = await deepReviewFixture(context);
+export async function automaticDeepFixture(context: { after(fn: () => Promise<unknown>): void }, secondLevel: "quick" | "deep" = "deep", options: Pick<Parameters<typeof deepReviewFixture>[1] & {}, "createApi"> = {}) {
+  const f = await deepReviewFixture(context, options);
   await f.api.stop(); const store = new SessionStore(f.api.root); await store.load();
   let otherId: string;
   try {

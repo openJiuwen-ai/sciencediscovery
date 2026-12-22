@@ -10,7 +10,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { cliSystem } from "../../../test/helpers/cli-system.js";
 import { observe, runnerToken } from "../../../test/helpers/runner-process.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock", "status:external"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock", "status:external"] });
 test("R2-SVC-023 approved denial token reaches actual model for a safe new same-command call and scope controls remain governed", { timeout: 240_000 }, async t => {
   let requests = 0;
   const origin = createServer((_request, response) => { requests++; response.end("owned exact-host retrieval"); });

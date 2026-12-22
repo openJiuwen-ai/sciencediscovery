@@ -1,13 +1,16 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { ReviewerAuditTask } from "@sciencediscovery/schema";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { automaticDeepFixture } from "./automatic-deep.fixture.js";
+const createAgentApi = (ctx: Parameters<typeof agentApiFixture>[0], overrides?: Parameters<typeof agentApiFixture>[2]) =>
+  agentApiFixture(ctx, { model: "owned-review-model", token: "owned-review-token" }, overrides);
 import { waitFor } from "./native-artifact.fixture.js";
 
 test("R2-REV-001 an actual automatic Deep global lane holds B automatic work while B manual Deep reaches its own model and artifacts", { timeout: 240000 }, async context => {
-  const f = await automaticDeepFixture(context);
+  const f = await automaticDeepFixture(context, "deep", { createApi: createAgentApi });
   const a = await f.publish(f.session.id, "lane-owned-a.md");
   f.modelControl.holdSemanticVersionId = a.version.id;
   const b = await f.publish(f.otherId, "lane-owned-b.md");

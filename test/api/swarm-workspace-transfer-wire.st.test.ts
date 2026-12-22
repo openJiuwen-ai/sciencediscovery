@@ -14,19 +14,18 @@ import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type Receipt = Pick<WorkspaceTransfer, "state" | "progress" | "error" | "sourceWorkspaceId" | "targetWorkspaceId"> & { transferId: string };
 type Workspace = { id: string; runnerId: string };
 type Mapping = { source_path: string; target_path: string };
 
 async function setup(t: TestContext) {
-  const f = await swarmArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const permit = async (session: string) => {
     const endpoint = `/api/sessions/${session}`;
     const approval = await f.api.json(endpoint, { approvalMode: "always_allow" }, "PATCH");

@@ -108,7 +108,7 @@ export default class TaggedReporter {
       ...(managedEnvironmentDisabled ? { managedEnvironmentDisabled } : {}),
       durationMs:result.duration,
       actualTarget:{os:hostPlatform(process.platform),arch:hostArch(process.arch)},
-      actualBackend:e.backend === 'hyperbot' ? process.env.SCIENCE_TAG_OBSERVED_BACKEND : backendName(process.env.CI_E2E_BACKEND ?? 'jiuwenswarm'),
+      actualBackend:e.backend === 'hyperbot' ? process.env.SCIENCE_TAG_OBSERVED_BACKEND : backendName(process.env.CI_E2E_BACKEND ?? 'hyperbot'),
       errors});
     this.checkpoint();
   }

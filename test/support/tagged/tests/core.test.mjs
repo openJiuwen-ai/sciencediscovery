@@ -44,7 +44,7 @@ test('a group with a default is materialised on the identity, never on inheritan
   const declared = ['category:ut', 'os:linux', 'arch:amd64'];
   const complete = normalizeTags(declared);
   // The plan still carries a concrete value for every group.
-  assert.deepEqual(complete, ['arch:amd64', 'category:ut', 'fixture:standard', 'isolation:none', 'judge:none', 'model:none',
+  assert.deepEqual(complete, ['agent:none', 'arch:amd64', 'category:ut', 'fixture:standard', 'isolation:none', 'judge:none', 'model:none',
     'npu:none', 'os:linux', 'sandbox:none', 'status:reviewed', 'swarm:none', 'tier:l2']);
   // An explicit value wins over the default, and only that group changes.
   assert.ok(normalizeTags([...declared, 'status:external']).includes('status:external'));
@@ -91,6 +91,17 @@ test('Hyperbot preserves the plan cases and accounts only for its observed backe
   assert.equal(verifyResults(selected, results).exitCode, 1);
   assert.equal(verifyResults(selected, results.map(result => ({ ...result, actualBackend: 'legacy' }))).exitCode, 1);
   assert.equal(verifyResults(selected, results.map(result => ({ ...result, actualBackend: 'hyperbot' }))).exitCode, 0);
+});
+test('Agent runtime cases bind only their own execution to the chosen backend', () => {
+  const catalog = [item({ id: 'plain' }), item({ id: 'agent', tags: [...tags, 'agent:required'] })];
+  assert.throws(() => plan(catalog), /Agent runtime requires --backend/);
+  const selected = plan(catalog, { execution: { backend: 'hyperbot' } });
+  const [agent, plain] = selected.entries;
+  assert.equal(agent.key, 'agent@linux/amd64/hyperbot');
+  assert.equal(plain.key, 'plain@linux/amd64');
+  assert.equal(verifyResults(selected, [pass(agent), pass(plain)]).exitCode, 1);
+  assert.equal(verifyResults(selected, [{ ...pass(agent), actualBackend: 'native' }, pass(plain)]).exitCode, 1);
+  assert.equal(verifyResults(selected, [{ ...pass(agent), actualBackend: 'hyperbot' }, pass(plain)]).exitCode, 0);
 });
 test('concrete OS instance is selected correctly for multi-OS tests', () => {
   const actual = plan([item()], { targets: [target, { ...target, os: 'macos' }], selector: 'not os:linux' });
@@ -252,6 +263,17 @@ test('runs-here', () => { console.log('CASE_RAN'); });
   assert.equal(run.status, 0);
   assert.equal(run.output.includes('CASE_RAN'), true, 'the matching host runs the case');
   assert.equal(run.output.includes('platform-inapplicable'), false);
+});
+test('the direct runner skips Agent cases in mixed files and still runs ordinary cases', () => {
+  const source = `import { createTest } from ${JSON.stringify(new URL('../compat.mjs', import.meta.url).href)};
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true, tags: ['category:ut'] });
+test('ordinary-case', () => { console.log('ORDINARY_CASE_RAN'); });
+test('agent-case', { tags: ['agent:required'] }, () => { throw new Error('Agent case must use the plan'); });
+`;
+  const run = runDirect(source);
+  assert.equal(run.status, 0, run.output);
+  assert.match(run.output, /ORDINARY_CASE_RAN/);
+  assert.match(run.output, /agent-case[^\r\n]*# (?:SKIP )?requires a tagged plan/);
 });
 test('a plan frozen from a CI profile records the profile inside its digest', () => {
   const daily = plan([item()], { profile: 'daily' });

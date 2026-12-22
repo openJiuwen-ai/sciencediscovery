@@ -4,22 +4,26 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export function hyperbotChildEnvironment(processEnv = process.env) {
   const iterations = processEnv.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS?.trim();
   return iterations ? { SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS: iterations } : {};
 }
 
+const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false, dynamicPort = false, dataDir } = {}) {
   const installed = process.env.SCIENCE_E2E_HYPERBOT_HOME?.trim();
   if (!installed) throw new Error("Set SCIENCE_E2E_HYPERBOT_HOME to the unpacked Hyperbot deployment");
   const home = resolve(installed);
+  const workerPackages = resolve(home, "worker", process.platform === "win32" ? "lib" : "site-packages");
+  const bundledPython = existsSync(workerPackages);
   const anchor = createRequire(resolve(home, "server/package.json"));
   const { Store } = await import(pathToFileURL(anchor.resolve("@hyperbot/persistence")).href);
   await mkdir(root, { recursive: true });
@@ -29,7 +33,7 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
   if (webSearch) {
     await writeFile(profilePath, JSON.stringify({
       base: "personal",
-      extensions: [resolve("config/hyperbot/extension.mjs")],
+      extensions: [resolve(repositoryRoot, "config/hyperbot/extension.mjs")],
       disableFeatures: ["bot-handoff", "run-steering", "schedules", "webhooks", "app-connections", "desktop-cua"],
     }));
   }
@@ -92,8 +96,13 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
       const workerControlTimeout = process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS;
       const child = spawn(process.execPath, [resolve(home, "server/dist/headless.js"), "serve"], {
         cwd: root,
+        windowsHide: true,
         env: {
           PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          TEMP: process.env.TEMP,
+          TMP: process.env.TMP,
+          ...(bundledPython && { PYTHONPATH: workerPackages, PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" }),
           ...(workerControlTimeout && { HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS: workerControlTimeout }),
           HYPERBOT_API_TOKEN: ownerToken,
           HYPERBOT_DB: database,
@@ -102,7 +111,7 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
             HYPERBOT_WEB_SEARCH_URL: fixture.webSearchUrl }),
           HYPERBOT_PORT: String(port),
           HYPERBOT_WORKER_PORT: "0",
-          ...(!webSearch && { HYPERBOT_PROFILE: resolve("config/hyperbot/profile.json") }),
+          ...(!webSearch && { HYPERBOT_PROFILE: resolve(repositoryRoot, "config/hyperbot/profile.json") }),
           HYPERBOT_MODEL: fixture.model,
           HYPERBOT_MODEL_URL: fixture.url,
           HYPERBOT_MODEL_KEY: fixture.token,
@@ -111,6 +120,10 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
           SCIENCE_HYPERBOT_BINDING_FILE: bindingFile,
           SCIENCE_HYPERBOT_MODEL_GATEWAY_URL: `${scienceUrl}/internal/hyperbot-model`,
           SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION: "1",
+          ...(dataDir && {
+            SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: resolve(dataDir, "hyperbot", "skills-state.json"),
+            SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: resolve(dataDir, "skills"),
+          }),
           SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: bridgeToken,
           SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: modelRoute,
           ...toolCatalog,

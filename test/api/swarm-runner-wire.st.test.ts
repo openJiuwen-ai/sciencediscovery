@@ -12,12 +12,11 @@ import { registerSharedRunnerCleanup, runnerProcess, runnerToken } from "../help
 import { createTest } from "../support/tagged/compat.mjs";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type ShellCall = { name?: string; args: Record<string, unknown> };
 type ModelMessage = { role: string; tool_call_id?: string; content: string };
@@ -31,7 +30,7 @@ async function setup(t: TestContext) {
   registerSharedRunnerCleanup(t, { root, apiCleanup, runnerCleanup });
   const runner = await runnerProcess({ after: cleanup => { runnerCleanup.push(cleanup); } },
     { sandboxProvider: "bubblewrap" }, root, undefined, { SD_ST_RECORD_HTTP: "1" }, { requireGracefulShutdown: true });
-  const f = await swarmArtifactFixture({ after: cleanup => { apiCleanup.push(cleanup); } },
+  const f = await agentArtifactFixture({ after: cleanup => { apiCleanup.push(cleanup); } },
     { dataDir: root, runnerUrl: runner.origin, runnerToken });
   const health = await runner.request("/health");
   assert.equal(health.status, 200);

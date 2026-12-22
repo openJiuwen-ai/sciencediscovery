@@ -82,6 +82,15 @@ export async function runDesktopSystemLanes({ args, plan, resultDir, count }) {
       const state = join(runtime, `lane-${lane.index}`);
       await mkdir(state, { recursive: true });
       if (cancelled) throw new Error('Desktop main lanes cancelled');
+      if (process.env.ROUND2_SYSTEM_EXECUTOR === 'hyperbot') {
+        const path = join(lane.directory, 'playwright-results.json');
+        await rm(path, { force: true });
+        const code = await execute(lane, path, []);
+        const report = read(path);
+        const accounting = summarizePlaywrightReport(lane.plan, report);
+        await writeFile(join(lane.directory, 'summary.json'), JSON.stringify({ ...accounting, playwrightExitCode: code }, null, 2) + '\n');
+        return { code, report, index: lane.index, ...accounting };
+      }
       const swarm = startSwarm({ root: process.cwd(), log: join(lane.directory, 'swarm.log'), env: {
         ...lane.env, CI_RUNTIME_DIR: state, JIUWENSWARM_HOME: join(state, 'home'),
         JIUWENSWARM_INSTANCE: `desktop-main-${lane.index}-${randomUUID()}`,

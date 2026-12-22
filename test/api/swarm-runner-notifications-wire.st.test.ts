@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
+import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
@@ -12,12 +13,11 @@ import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { registerSharedRunnerCleanup, runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type Step = { name: string; args: Record<string, unknown> };
 type ToolReply = { executionId: string; state: string; exitCode?: number };
@@ -36,10 +36,13 @@ async function setup(t: TestContext) {
   const apiCleanup: Array<() => Promise<unknown>> = [];
   // Both services use this root. Keep their hooks under one owner so the
   // API finishes writing before the Runner stops and the root is removed.
-  registerSharedRunnerCleanup(t, { root: sharedRoot, apiCleanup, runnerCleanup });
+  registerSharedRunnerCleanup(t, {
+    root: sharedRoot, apiCleanup, runnerCleanup,
+    cleanupRoot: root => cleanupTempDir(root, { label: "swarm-runner-notifications-wire root" }),
+  });
   const runner = await runnerProcess({ after: cleanup => { runnerCleanup.push(cleanup); } },
-    { sandboxProvider: "bubblewrap" }, sharedRoot, undefined, { SD_ST_RECORD_HTTP: "1" });
-  const f = await swarmArtifactFixture({ after: cleanup => { apiCleanup.push(cleanup); } },
+    { sandboxProvider: "bubblewrap" }, sharedRoot, undefined, { SD_ST_RECORD_HTTP: "1" }, { requireGracefulShutdown: true });
+  const f = await agentArtifactFixture({ after: cleanup => { apiCleanup.push(cleanup); } },
     { dataDir: sharedRoot, runnerUrl: runner.origin, runnerToken });
   const root = `/api/sessions/${f.sessionId}`;
   await json(await f.api.json(root, { approvalMode: "always_allow" }, "PATCH"));

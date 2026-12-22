@@ -1,5 +1,5 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -8,12 +8,13 @@ import { join } from "node:path";
 import type { SessionRun } from "@sciencediscovery/schema";
 import type { ModelClientPolicy, streamModelTurn } from "@sciencediscovery/model";
 import { registerVisionImage } from "@sciencediscovery/workspace";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 import { prepareModelGateway } from "./agent-run/jiuwenswarm-model-gateway.js";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 import { SessionStore } from "./store.js";
 
-test("R2-CAPI-015 automatic feedback is read-only, survives a failed Lead turn and is consumed only by a successful new user task", { timeout: 130000 }, async context => {
-  const f = await nativeArtifactFixture(context);
+test("R2-CAPI-015 automatic feedback is read-only, survives a failed Lead turn and is consumed only by a successful new user task", { tags: ["agent:required"], timeout: 130000 }, async context => {
+  const f = await agentArtifactFixture(context);
   const published = await f.publish("feedback-report.md");
   const task = (await waitFor(f.tasks, rows => rows.some(row => row.artifactVersionIds.includes(published.version.id) && row.status === "completed"), 90000)).find(row => row.artifactVersionIds.includes(published.version.id))!;
   const feedback = await f.feedback(); assert.equal(feedback.length, 1); assert.equal(feedback[0]!.taskId, task.id); assert.equal(feedback[0]!.status, "ready");
@@ -50,8 +51,8 @@ test("R2-CAPI-015 automatic feedback is read-only, survives a failed Lead turn a
   await f.api.stop(); await f.api.start(); assert.equal((await f.feedback())[0]!.status, "consumed");
 });
 
-test("R2-CAPI-015 live run receives completed review feedback on its next model request without persisting it", { timeout: 130000 }, async context => {
-  const f = await nativeArtifactFixture(context);
+test("R2-CAPI-015 live run receives completed review feedback on its next model request without persisting it", { tags: ["agent:required"], timeout: 130000 }, async context => {
+  const f = await agentArtifactFixture(context);
   const firstPath = await f.upload(`live-${Date.now()}-a.md`, "# First live artifact\n");
   const secondPath = await f.upload(`live-${Date.now()}-b.md`, "# Second live artifact\n");
   f.planned.push(
@@ -89,8 +90,8 @@ test("R2-CAPI-015 live run receives completed review feedback on its next model 
   }
 });
 
-test("R2-CAPI-015 live feedback is not recorded as injected when the model request carrying it fails", { timeout: 130000 }, async context => {
-  const f = await nativeArtifactFixture(context);
+test("R2-CAPI-015 live feedback is not recorded as injected when the model request carrying it fails", { tags: ["agent:required"], timeout: 130000 }, async context => {
+  const f = await agentArtifactFixture(context);
   const firstPath = await f.upload(`fail-${Date.now()}-a.md`, "# First live artifact\n");
   const secondPath = await f.upload(`fail-${Date.now()}-b.md`, "# Second live artifact\n");
   f.planned.push(
@@ -124,10 +125,10 @@ test("R2-CAPI-015 live feedback is not recorded as injected when the model reque
   }
 });
 
-test("R2-CAPI-015 live feedback delivery is finalized before the failed run becomes observable", { timeout: 130000 }, async context => {
+test("R2-CAPI-015 live feedback delivery is finalized before the failed run becomes observable", { tags: ["agent:required"], timeout: 130000 }, async context => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const f = await nativeArtifactFixture(context, {}, undefined, undefined, {
+  const f = await agentArtifactFixture(context, {}, undefined, undefined, {
     createSessionStore: (root, config) => {
       const store = new SessionStore(root, {
         gatewayIdleTimeoutMs: config.gatewayIdleTimeoutMs,

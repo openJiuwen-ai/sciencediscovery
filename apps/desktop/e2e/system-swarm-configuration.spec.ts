@@ -23,7 +23,6 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
 import type { ConfigurationRequestView, CustomMcpServerDetails, SessionRun } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test as base, type Product } from "./system-fixture.js";
 
 const test = base.extend<{ instrumentUrl: string }>({
@@ -62,10 +61,8 @@ const test = base.extend<{ instrumentUrl: string }>({
     }
   },
 });
-test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
-test.beforeAll(verifySwarmRuntime);
 
-const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"];
+const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@agent:required"];
 const title = "Calibration settings review";
 const currentCard = (page: Page) => page.locator(".desktop-configuration .conversation-configuration-card");
 

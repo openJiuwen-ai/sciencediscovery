@@ -3,15 +3,14 @@
 
 import assert from "node:assert/strict";
 import type { PlanSnapshot, SessionRun, SessionRunEvent } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture } from "../../services/api/src/native-artifact.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { currentTest } from "../support/tagged/context.mjs";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type Item = PlanSnapshot["items"][number];
 type Message = { role: string; content: string; tool_call_id?: string };
@@ -26,15 +25,16 @@ async function json<T>(response: Response) {
   return await response.json() as T;
 }
 
-async function setup(t: Parameters<typeof nativeArtifactFixture>[0]) {
-  const variable = "SCIENCE_AGENT_JIUWENSWARM_PLANNING";
-  const previous = process.env[variable];
-  process.env[variable] = "update_plan";
-  t.after(async () => {
-    if (previous === undefined) delete process.env[variable];
-    else process.env[variable] = previous;
-  });
-  const f = await nativeArtifactFixture(t);
+async function setup(t: Parameters<typeof agentArtifactFixture>[0]) {
+  if (currentTest()?.entry.backend === "jiuwenswarm") {
+    const previous = process.env.SCIENCE_AGENT_JIUWENSWARM_PLANNING;
+    process.env.SCIENCE_AGENT_JIUWENSWARM_PLANNING = "update_plan";
+    t.after(() => {
+      if (previous === undefined) delete process.env.SCIENCE_AGENT_JIUWENSWARM_PLANNING;
+      else process.env.SCIENCE_AGENT_JIUWENSWARM_PLANNING = previous;
+    });
+  }
+  const f = await agentArtifactFixture(t);
   const run = async (prompt: string) => {
     const completed = await f.settle(await f.start(prompt));
     assert.equal(completed.status, "completed", completed.error ?? "");

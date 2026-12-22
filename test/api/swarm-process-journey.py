@@ -161,6 +161,22 @@ class Swarm:
         asyncio.run(first_ack())
         self.ack_at=time.monotonic()
         self.start_gateway_proxy()
+        self.start_provider()
+        self.trace_file=root/'adapter-trace.jsonl'
+        adapter_port=port();self.origin=f'http://127.0.0.1:{adapter_port}'
+        self.control_port = port()
+        while self.control_port == adapter_port:
+            self.control_port = port()
+        self.control_token = 'owned-control-api-token'
+        adapter_env={**os.environ,'SCIENCE_AGENT_BOUNDARY_TRACE':'1','SCIENCE_AGENT_BOUNDARY_TRACE_FILE':str(self.trace_file),'PYTHONPATH':str(REPO/'services/adapter/src'), 'SCIENCE_AGENT_HOST':'127.0.0.1','SCIENCE_AGENT_PORT':str(adapter_port),
+                     'SCIENCE_AGENT_ADAPTER_PUBLIC_URL':self.origin,'SCIENCE_AGENT_ADAPTER_TOKEN':'owned-adapter-token','SCIENCE_AGENT_EXECUTOR':'jiuwenswarm',
+                     'SCIENCE_AGENT_LEGACY_URL':f'http://127.0.0.1:{self.control_port}', 'SCIENCE_AGENT_AUTH_TOKEN':self.control_token,
+                     'SCIENCE_AGENT_JIUWENSWARM_OVERRIDES':'1','JIUWENSWARM_GATEWAY_URL':f'ws://127.0.0.1:{self.proxy_port}/tui',
+                     'JIUWENSWARM_MGMT_URL':f'ws://127.0.0.1:{self.mgmt_proxy_port}/ws','JIUWENSWARM_SRC':str(Path(self.swarm_python).parents[2]),'NO_PROXY':'127.0.0.1,localhost'}
+        self.adapter_env = adapter_env
+        self.start_adapter()
+
+    def start_provider(self):
         owner=self
 
         class Provider(BaseHTTPRequestHandler):
@@ -239,19 +255,6 @@ class Swarm:
                     except OSError:pass
         self.provider=ThreadingHTTPServer(('127.0.0.1',0),Provider);self.provider.daemon_threads=True
         threading.Thread(target=self.provider.serve_forever,daemon=True).start()
-        self.trace_file=root/'adapter-trace.jsonl'
-        adapter_port=port();self.origin=f'http://127.0.0.1:{adapter_port}'
-        self.control_port = port()
-        while self.control_port == adapter_port:
-            self.control_port = port()
-        self.control_token = 'owned-control-api-token'
-        adapter_env={**os.environ,'SCIENCE_AGENT_BOUNDARY_TRACE':'1','SCIENCE_AGENT_BOUNDARY_TRACE_FILE':str(self.trace_file),'PYTHONPATH':str(REPO/'services/adapter/src'), 'SCIENCE_AGENT_HOST':'127.0.0.1','SCIENCE_AGENT_PORT':str(adapter_port),
-                     'SCIENCE_AGENT_ADAPTER_PUBLIC_URL':self.origin,'SCIENCE_AGENT_ADAPTER_TOKEN':'owned-adapter-token','SCIENCE_AGENT_EXECUTOR':'jiuwenswarm',
-                     'SCIENCE_AGENT_LEGACY_URL':f'http://127.0.0.1:{self.control_port}', 'SCIENCE_AGENT_AUTH_TOKEN':self.control_token,
-                     'SCIENCE_AGENT_JIUWENSWARM_OVERRIDES':'1','JIUWENSWARM_GATEWAY_URL':f'ws://127.0.0.1:{self.proxy_port}/tui',
-                     'JIUWENSWARM_MGMT_URL':f'ws://127.0.0.1:{self.mgmt_proxy_port}/ws','JIUWENSWARM_SRC':str(Path(self.swarm_python).parents[2]),'NO_PROXY':'127.0.0.1,localhost'}
-        self.adapter_env = adapter_env
-        self.start_adapter()
 
     def start_adapter(self):
         self.adapter = self.launch([sys.executable, '-m', 'sciencediscovery_adapter.server'], self.adapter_env, 'adapter')
@@ -276,28 +279,40 @@ class Swarm:
                if key.lower() not in {'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'}}
         env.update(SCIENCE_AGENT_HOST='127.0.0.1', SCIENCE_AGENT_PORT=str(self.control_port),
                    SCIENCE_AGENT_AUTH_TOKEN=self.control_token, SCIENCE_AGENT_EXECUTOR='jiuwenswarm',
-                   SCIENCE_AGENT_ADAPTER_URL=self.origin, SCIENCE_AGENT_ADAPTER_TOKEN='owned-adapter-token',
                    SCIENCE_AGENT_DATA_DIR=str(data), SCIENCE_DISCOVERY_DATA_DIR=str(data), SCIENCE_AGENT_SAMPLE_SESSION='0',
                    SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH=str(extensions), SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE='0',
                    SCIENCE_AGENT_MEMORY_GRAPH_URL='http://127.0.0.1:1', SCIENCE_AGENT_RUNNER_URL='http://127.0.0.1:1',
                    NO_PROXY='127.0.0.1,localhost')
+        env.update(self.control_executor_environment())
         if self.marketplace:
             env['SCIENCE_AGENT_SKILL_HUB_URL'] = f'http://127.0.0.1:{self.provider.server_port}'
         node = os.environ.get('SCIENCE_ST_CONTROL_NODE', 'node')
         entry = REPO / 'services/api/dist/server.js'
         argv = [node, str(entry)] if entry.is_file() else [node, '--import', 'tsx', str(REPO / 'services/api/src/server.ts')]
         self.control_process = self.launch(argv, env, 'control', cwd=REPO)
-        self.control = httpx.Client(base_url=self.origin, headers={'authorization': f'Bearer {self.control_token}'},
+        self.control = httpx.Client(base_url=self.control_origin(), headers={'authorization': f'Bearer {self.control_token}'},
                                     timeout=35, trust_env=False)
 
         def ready():
             assert self.control_process.poll() is None, ''.join(self.logs[-40:])
             try:
                 response = self.control.get('/api/health', timeout=3)
-                return response.status_code == 200 and response.json().get('service') is not None
+                if response.status_code != 200:
+                    return False
+                health = response.json()
+                self.control_backend = health.get('agentExecutor')
+                if self.control_backend == 'hyperbot' and not health.get('hyperbotConfigured'):
+                    return False
+                return health.get('service') is not None
             except httpx.TransportError:
                 return False
         wait(ready, 30)
+
+    def control_origin(self):
+        return self.origin
+
+    def control_executor_environment(self):
+        return {'SCIENCE_AGENT_ADAPTER_URL': self.origin, 'SCIENCE_AGENT_ADAPTER_TOKEN': 'owned-adapter-token'}
 
     def restart_control(self):
         self.control.close()
@@ -409,10 +424,13 @@ class Swarm:
         return done[0]
 
     def close(self):
+        if hasattr(self, 'control_reservation'):
+            self.control_reservation.close()
         for _, release in getattr(self, 'held_prompts', {}).values():
             release.set()
-        try:self.sdk('jiuwenswarm.start_services',['--stop','owned-st'],check=False)
-        except BaseException:pass
+        if getattr(self, 'swarm_python', None):
+            try:self.sdk('jiuwenswarm.start_services',['--stop','owned-st'],check=False)
+            except BaseException:pass
         for child in reversed(self.children):
             if child.poll() is None:
                 child.terminate()
@@ -423,6 +441,41 @@ class Swarm:
         if hasattr(self,'provider'):self.provider.shutdown();self.provider.server_close()
         if hasattr(self,'client'):self.client.close()
         if hasattr(self,'control'):self.control.close()
+
+
+class HyperbotControl(Swarm):
+    def __init__(self, root):
+        self.root = root
+        self.logs, self.children, self.model_calls = [], [], []
+        self.model_replies, self.held_prompts, self.model_errors = {}, {}, []
+        self.marketplace = None
+        self.control_reservation = socket.socket()
+        self.control_reservation.bind(('127.0.0.1', 0))
+        self.control_port = self.control_reservation.getsockname()[1]
+        self.control_token = 'owned-control-api-token'
+        self.start_provider()
+        env_file = root / 'hyperbot-environment.json'
+        node = os.environ.get('SCIENCE_ST_CONTROL_NODE', 'node')
+        sidecar = self.launch(
+            [node, str(REPO / 'test/api/hyperbot-control-process.mjs'), str(root), str(self.control_port)],
+            os.environ, 'hyperbot', cwd=REPO,
+        )
+
+        def ready():
+            assert sidecar.poll() is None, ''.join(self.logs[-40:])
+            return json.loads(env_file.read_text()) if env_file.is_file() else None
+
+        self.hyperbot_env = wait(ready, 60)
+
+    def control_origin(self):
+        return f'http://127.0.0.1:{self.control_port}'
+
+    def start_control(self):
+        self.control_reservation.close()
+        super().start_control()
+
+    def control_executor_environment(self):
+        return self.hyperbot_env
 
 
 def parallel(system,steps):
@@ -1893,7 +1946,19 @@ def control_wait(system, session, identifier):
     return wait(settled, 60)
 
 
+def first_control_model_turns(system):
+    for call in system.model_calls:
+        if call['purpose'] == 'housekeeping' or not call['task_turn']:
+            continue
+        messages = call['body']['messages']
+        index = next((i for i in range(len(messages) - 1, -1, -1) if messages[i]['role'] == 'user'), -1)
+        if index >= 0 and not any(row['role'] in {'tool', 'assistant'} for row in messages[index + 1:]):
+            yield messages[index]['content'], call['body']
+
+
 def control_chats(system, prompt):
+    if isinstance(system, HyperbotControl):
+        return [body for content, body in first_control_model_turns(system) if prompt in str(content)]
     return [entry['frame']['params'] for entry in system.wire if entry['channel'] == 'gateway'
             and entry['direction'] == 'adapter' and entry['frame'].get('method') == 'chat.send'
             and (entry['frame'].get('params') or {}).get('query') == prompt]
@@ -1923,15 +1988,18 @@ def swarm_control_text_and_events(system, steps):
     output = 'Owned validated results: 量测 β 🧪.'
     outcome, prompt, request = control_run(system, session, label, 'Record this multilingual calibration.', [model_text(output)])
     assert outcome['settingsSnapshot']['modelId'] == model['id']
-    assert request.get('run_model'), request
+    if isinstance(system, HyperbotControl):
+        assert request['model'] == model['model'], request
+    else:
+        assert request.get('run_model'), request
     assert_control_reply(system, session, prompt, output)
     rows = control_events(system, session, outcome['id'])
     terminal = [row for row in rows if row['event']['type'] == 'run.completed']
     assert len(terminal) == 1 and terminal[0]['runId'] == outcome['id'], rows
     assert terminal[0]['event']['message']['content'] == output
     assert ''.join(row['event']['delta'] for row in rows if row['event']['type'] == 'assistant.delta') == output
-    steps.append({'expected': 'The proxied Control API stores Unicode text and one terminal event after the pinned SDK answers',
-                  'actual': {'SwarmGatewayChat': True, 'eventCount': len(rows), 'modelId': model['id']}})
+    steps.append({'expected': 'Control stores Unicode text and one terminal event after the selected Agent answers',
+                  'actual': {'agentBackend': system.control_backend, 'eventCount': len(rows), 'modelId': model['id']}})
 
 
 def swarm_control_restart_replay(system, steps):
@@ -1943,7 +2011,10 @@ def swarm_control_restart_replay(system, steps):
     assert control_events(system, session, first['id']) == events
     assert len(control_chats(system, first_prompt)) == 1
     _, _, new_chat = control_run(system, session, label, 'Recover the preceding marker.', [model_text('The marker is OMEGA-197.')])
-    assert new_chat['session_id'] == first_chat['session_id'], (first_chat, new_chat)
+    if isinstance(system, HyperbotControl):
+        assert 'Retained OMEGA-197.' in json.dumps(new_chat['messages'])
+    else:
+        assert new_chat['session_id'] == first_chat['session_id'], (first_chat, new_chat)
     last = next(item['body'] for item in reversed(system.model_calls) if item['task_turn'])
     assert 'Keep the protocol marker OMEGA-197' in json.dumps(last['messages'])
     steps.append({'expected': 'Control restarts without replaying the historical run and the same actual SDK session supplies its context',
@@ -1986,7 +2057,12 @@ def swarm_control_sibling_context_isolation(system, steps):
                           json={'title': 'Owned independent context', 'modelId': model['id']})['id']
     _, _, left = control_run(system, first, label, 'Only this scope holds PRIVATE-CAL-820.', [model_text('Recorded the private marker.')])
     _, prompt, right = control_run(system, second, label, 'Check only this sibling context.', [model_text('Independent result.')])
-    assert left['session_id'] != right['session_id'], (left, right)
+    if isinstance(system, HyperbotControl):
+        assert 'PRIVATE-CAL-820' in json.dumps(left['messages'])
+        assert 'Recorded the private marker.' not in json.dumps(right['messages'])
+        assert [row['content'] for row in control_json(system, 'GET', f'/api/sessions/{first}')['messages']][-1] == 'Recorded the private marker.'
+    else:
+        assert left['session_id'] != right['session_id'], (left, right)
     last = next(item['body'] for item in reversed(system.model_calls) if item['task_turn'])
     assert 'PRIVATE-CAL-820' not in json.dumps(last['messages'])
     assert_control_reply(system, second, prompt, 'Independent result.')
@@ -2003,7 +2079,11 @@ def swarm_control_archive_resume(system, steps):
     assert not control_chats(system, control_prompt(label, 'Keep archived work paused.'))
     control_json(system, 'POST', f'/api/sessions/{session}/restore', json={})
     _, prompt, active = control_run(system, session, label, 'Continue the restored batch.', [model_text('Restoration verified.')])
-    assert first_chat['session_id'] == active['session_id']
+    if isinstance(system, HyperbotControl):
+        assert 'Record the pre-archive batch.' in json.dumps(active['messages'])
+        assert 'Pre-archive recorded.' in json.dumps(active['messages'])
+    else:
+        assert first_chat['session_id'] == active['session_id']
     assert_control_reply(system, session, prompt, 'Restoration verified.')
     steps.append({'expected': 'Archive refuses submission upstream, then restoration reuses the live SDK conversation', 'actual': {'refusalStatus': 409}})
 
@@ -2102,9 +2182,13 @@ def swarm_control_queue_fifo(system, steps):
     assert not control_chats(system, second_prompt) and not control_chats(system, third_prompt)
     release.set()
     assert [control_wait(system, session, run['id'])['status'] for run in [held, second, third]] == ['completed'] * 3
-    dispatches = [row['frame']['params']['query'] for row in system.wire if row['channel'] == 'gateway'
-                  and row['direction'] == 'adapter' and row['frame'].get('method') == 'chat.send']
-    assert dispatches[-2:] == [second_prompt, third_prompt]
+    if isinstance(system, HyperbotControl):
+        dispatches = [str(content) for content, _ in first_control_model_turns(system)]
+        assert len(dispatches) == 3 and second_prompt in dispatches[1] and third_prompt in dispatches[2], dispatches
+    else:
+        dispatches = [row['frame']['params']['query'] for row in system.wire if row['channel'] == 'gateway'
+                      and row['direction'] == 'adapter' and row['frame'].get('method') == 'chat.send']
+        assert dispatches[-2:] == [second_prompt, third_prompt]
     assert_control_reply(system, session, third_prompt, 'Third sample complete.')
     steps.append({'expected': 'Queued runs enter the SDK in submission order after the active run ends', 'actual': {'completed': 3}})
 
@@ -2203,11 +2287,14 @@ def swarm_control_whitespace_no_dispatch(system, steps):
     label = 'control-whitespace'
     _, session, _ = control_project(system, label)
     path = f'/api/sessions/{session}/runs'
-    before = len(system.wire)
+    before = len(system.model_calls) if isinstance(system, HyperbotControl) else len(system.wire)
     denied = control_json(system, 'POST', path, 400, json={'content': '\t\r\n  '})
     assert 'Message content is required' in json.dumps(denied)
     assert control_json(system, 'GET', path) == []
-    assert not any(row['frame'].get('method') == 'chat.send' for row in system.wire[before:])
+    if isinstance(system, HyperbotControl):
+        assert len(system.model_calls) == before
+    else:
+        assert not any(row['frame'].get('method') == 'chat.send' for row in system.wire[before:])
     _, prompt, _ = control_run(system, session, label, 'Replace the empty submission with a sample.', [model_text('Corrected submission accepted.')])
     assert_control_reply(system, session, prompt, 'Corrected submission accepted.')
     steps.append({'expected': 'Blank submission creates no run or SDK turn, and the corrected message is accepted', 'actual': {'rejectionStatus': 400}})
@@ -3126,11 +3213,15 @@ def sdk_media_complete_from_runtime_override(root, steps):
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--case',required=True);identifier=parser.parse_args().case
+    parser=argparse.ArgumentParser();parser.add_argument('--case',required=True)
+    parser.add_argument('--backend', default='jiuwenswarm', choices=['jiuwenswarm', 'hyperbot'])
+    args = parser.parse_args()
+    identifier = args.case
     result={'id':identifier,'status':'FAIL','steps':[]};system=None
-    with tempfile.TemporaryDirectory(prefix='owned-real-swarm-') as root:
+    with tempfile.TemporaryDirectory(prefix=f'owned-real-{args.backend}-') as root:
         try:
-            system=Swarm.__new__(Swarm)
+            fixture = HyperbotControl if args.backend == 'hyperbot' else Swarm
+            system = fixture.__new__(fixture)
             media_cases = {
                 'ST-SWARM-MEDIA-EXPORTED': sdk_media_all_flags_in_environment,
                 'ST-SWARM-MEDIA-LEGACY': sdk_media_complete_legacy_audio,
@@ -3147,6 +3238,8 @@ def main():
             system.__init__(Path(root))
             if identifier.startswith('ST-SWARM-CONTROL-') and not identifier.startswith('ST-SWARM-CONTROL-MARKET-'):
                 system.start_control()
+                result['agentBackend'] = system.control_backend
+                assert result['agentBackend'] == args.backend, result
             {'R2-SVC-001':bridge_retries,'R2-SVC-002':lost_approval,'R2-SVC-003':reconnect_lease,'R2-SVC-005':parallel,'R2-CPY-013':binding,'R2-CPY-014':output_lease,'R2-CPY-015':cold_start,'R2-CPY-019':skills_revision,
              'ST-SWARM-TOOL-DEADLINE':tool_timeout_isolation,'ST-SWARM-APPROVAL-DENY':approval_deny,
              'ST-SWARM-APPROVAL-AUTH':unauthorized_approval,'ST-SWARM-APPROVAL-SCHEMA':invalid_approval_answer,

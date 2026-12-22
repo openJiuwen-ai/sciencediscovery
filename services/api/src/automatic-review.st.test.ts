@@ -1,9 +1,10 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import type { ArtifactReviewRun, ChatMessage, ReviewFeedback, ReviewerAuditTask, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { ownedHttp } from "./http.fixture.js";
 
 test("R2-CAPI-009 actual Native artifact declaration automatically admits a durable Quick review after the real quiet window", { timeout: 130_000 }, async context => {
   const planned: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
@@ -16,7 +17,7 @@ test("R2-CAPI-009 actual Native artifact declaration automatically admits a dura
     response.setHeader("content-type", "text/event-stream");
     response.end(`data: ${JSON.stringify({ id: "owned-auto", object: "chat.completion.chunk", model: "owned-auto-model", choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
   }); context.after(model.close);
-  const api = await apiFixture(context);
+  const api = await agentApiFixture(context, { model: "owned-auto-model", token: "owned-auto-token" });
   const profile = await api.json("/api/models", { name: "owned automatic review model", model: "owned-auto-model", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-auto-token", baseUrl: `${model.url}/v1` }, "POST"); assert.equal(profile.status, 201);
   const created = await api.json("/api/projects", { name: "owned automatic review" }, "POST"); assert.equal(created.status, 201);
   const project = await created.json() as { id: string; firstSession: { id: string } }; const sessionId = project.firstSession.id;

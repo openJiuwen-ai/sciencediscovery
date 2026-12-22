@@ -20,13 +20,11 @@
 
 import type { Page } from "@playwright/test";
 import type { SessionDetail, SessionRun, SessionRunEvent } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test, type Product } from "./system-fixture.js";
 
 const tags = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 
-test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
-test.beforeAll(verifySwarmRuntime);
+test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "hyperbot" } });
 
 async function openSession(page: Page, product: Product, session: string, title: string) {
   await product.api(`/api/sessions/${session}`, { title }, "PATCH");

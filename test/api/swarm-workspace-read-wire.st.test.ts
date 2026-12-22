@@ -7,18 +7,17 @@ import type { TestContext } from "node:test";
 import type { SessionRunEvent } from "../../packages/schema/src/index.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type Read = { path: string; offset?: number; limit?: number };
 type ToolMessage = { role: string; tool_call_id?: string; content: string };
 
 async function setup(t: TestContext) {
-  const f = await swarmArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const scope = "/api/sessions/" + f.sessionId;
   const upload = async (path: string, content: string | readonly number[]) => {
     const form = new FormData();

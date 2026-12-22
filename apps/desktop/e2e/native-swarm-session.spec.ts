@@ -25,17 +25,19 @@ import { createServer, request } from "node:http";
 import { resolve } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
 import type { SessionDetail, SessionRun } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test as base } from "./native-fixture.js";
 import { expectOwnedPartialAnswer, type Product } from "./system-fixture.js";
 
 const test = base.extend({
   productEnvironment: [async ({ browserName: _browserName }, use) => {
-    await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" });
+    await use({ SCIENCE_AGENT_EXECUTOR: "hyperbot" });
   }, { scope: "worker" }],
   nativeEnvironment: async ({ product }, use) => {
     const adapter = process.env.SCIENCE_AGENT_ADAPTER_URL;
-    if (!adapter) throw new Error("The native shell fixture requires a running JiuwenSwarm Adapter");
+    if (!adapter) {
+      await use({ SD_SHELL_UI_URL: product.desktop });
+      return;
+    }
     // The installed shell reaches /agent/info on its UI origin. The dev Vite
     // proxy serves only Control routes, so relay readiness to the live Adapter.
     const server = createServer((incoming, outgoing) => {
@@ -68,7 +70,6 @@ const test = base.extend({
     }
   },
 });
-test.beforeAll(verifySwarmRuntime);
 
 const tag = ["@category:st", "@status:external", "@isolation:global", "@os:windows", "@arch:amd64", "@model:mock", "@mocked"];
 const composer = (page: Page) => page.locator("#composer-textarea");

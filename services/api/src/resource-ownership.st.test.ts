@@ -1,10 +1,11 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { CasStore } from "@sciencediscovery/cas";
 import type { SessionRun } from "@sciencediscovery/schema";
 import type { ServerResponse } from "node:http";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { ownedHttp } from "./http.fixture.js";
 import { SessionStore } from "./store.js";
 
 test("R2-CAPI-020 corrected contract: runs are Session-scoped and artifacts remain shared only inside their Project", async context => {
@@ -25,7 +26,7 @@ test("R2-CAPI-020 corrected contract: runs are Session-scoped and artifacts rema
     }
     calls += 1; held.push(response);
   }); context.after(async () => { held.forEach(finish); await model.close(); });
-  const api = await apiFixture(context);
+  const api = await agentApiFixture(context, { model: "owned-r2", token: "owned-model-token" });
   const created = await api.json("/api/projects", { name: "owned identity boundary" }, "POST"); assert.equal(created.status, 201);
   const project = await created.json() as { id: string; firstSession: { id: string } };
   await api.stop();

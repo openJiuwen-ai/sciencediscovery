@@ -5,15 +5,13 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page } from "@playwright/test";
 
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { scriptedModel, type ScriptedModelCall } from "../../../test/helpers/journeys.ts";
 import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, TOKEN_STORAGE_KEY } from "../src/state/storage.js";
 import { expect, test as base, type Product } from "./system-fixture.js";
 
 const test = base.extend({
-  productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }); }, { scope: "worker" }],
+  productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }); }, { scope: "worker" }],
 });
-test.beforeAll(verifySwarmRuntime);
 
 const tag = ["@isolation:global", "@category:st", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@mocked"];
 

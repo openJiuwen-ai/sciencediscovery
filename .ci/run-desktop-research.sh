@@ -88,7 +88,7 @@ done
 stack=(./scripts/start-stack.sh --mode local --no-node-build)
 : > "$results/stack.log"
 unset E2E_SWARM_TASK E2E_TASK_DELEGATION
-case "${CI_E2E_BACKEND:-jiuwenswarm}" in
+case "${CI_E2E_BACKEND:-hyperbot}" in
   jiuwenswarm)
     swarm_setup=1
     bash scripts/jiuwenswarm.sh setup >> "$results/stack.log" 2>&1
@@ -97,7 +97,9 @@ case "${CI_E2E_BACKEND:-jiuwenswarm}" in
     ;;
   hyperbot)
     export HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS="${HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS:-240}"
-    export SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1
+    if [[ "$mocked" == 0 ]]; then
+      export SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1
+    fi
     export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-${E2E_LLM_TOKEN:-}}"
     hyperbot_runtime="$root/hyperbot"
     node .ci/hyperbot-e2e.mjs "$hyperbot_runtime" "$E2E_BASE_URL" > "$results/hyperbot.log" 2>&1 &

@@ -1,11 +1,14 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import type { ChatMessage } from "@sciencediscovery/schema";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { deepReviewFixture } from "./deep-review.fixture.js";
+const createAgentApi = (ctx: Parameters<typeof agentApiFixture>[0], overrides?: Parameters<typeof agentApiFixture>[2]) =>
+  agentApiFixture(ctx, { model: "owned-review-model", token: "owned-review-token" }, overrides);
 
 test("R2-CAPI-017 Deep missing credentials and real HTTP refusal retain diagnostic history and recover through an explicit new request", async context => {
-  const f = await deepReviewFixture(context);
+  const f = await deepReviewFixture(context, { createApi: createAgentApi });
   const modelId = f.profile.id;
   const settingsBefore = await (await f.api.request(`/api/sessions/${f.session.id}/reviewer-specialist/settings`)).json();
   const updateModel = async (apiToken: string | null) => {

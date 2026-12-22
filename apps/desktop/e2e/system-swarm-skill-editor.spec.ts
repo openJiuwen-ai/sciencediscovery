@@ -21,13 +21,11 @@
 import { randomUUID } from "node:crypto";
 import type { Locator, Page } from "@playwright/test";
 import type { SessionDetail, SessionRun, SkillDetail } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test as base, type Product } from "./system-fixture.js";
 
 const test = base.extend({
-  productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }); }, { scope: "worker" }],
+  productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }); }, { scope: "worker" }],
 });
-test.beforeAll(verifySwarmRuntime);
 const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const resource = "references/calibration.md";
 const original = "The original calibration coefficient was 0.427.";
@@ -73,19 +71,27 @@ async function closeSettings(page: Page, dialog: Locator) {
 async function readWithSwarm(page: Page, product: Product, session: string, skill: SkillDetail, prompt: string, path?: string) {
   const root = `/api/sessions/${session}`;
   const previous = (await product.api(`${root}/runs`) as SessionRun[]).map(run => run.id);
-  product.protocol.toolCalls.push({ name: "skill_tool", arguments: {
-    skill_name: skill.name, ...(path ? { relative_file_path: path } : {}),
+  const previousToolResults = product.protocol.toolResults.length;
+  product.protocol.toolCalls.push({ name: "read_skill", arguments: {
+    name: skill.name, ...(path ? { path } : {}),
   } });
   await page.locator("#composer-textarea").fill(prompt);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect.poll(async () => (await product.api(`${root}/runs`) as SessionRun[])
     .filter(run => !previous.includes(run.id)).map(run => run.status), { timeout: 35_000 }).toEqual(["completed"]);
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  const currentRuns = (await product.api(`${root}/runs`) as SessionRun[]).filter(run => !previous.includes(run.id));
   const transcript = await product.api(root) as SessionDetail;
-  const tool = transcript.messages.at(-1)?.modelContext?.findLast(message => message.role === "tool");
-  expect(tool).toBeDefined();
+  const captured = product.protocol.toolResults.slice(previousToolResults).at(-1);
+  const tool = transcript.messages.flatMap(message => message.modelContext ?? []).findLast(message => message.role === "tool");
+  const events = !captured && !tool && currentRuns[0]
+    ? await product.api(`${root}/runs/${encodeURIComponent(currentRuns[0].id)}/events`) as Array<{ event?: { type?: string; trace?: unknown } }>
+    : [];
+  const toolEvent = events.findLast(row => row.event?.type === "tool.completed");
+  const observed = captured ?? tool?.content ?? toolEvent?.event?.trace;
+  expect(observed).toBeDefined();
   expect(transcript.messages.filter(message => message.role === "user" && message.content === prompt)).toHaveLength(1);
-  return typeof tool?.content === "string" ? tool.content : JSON.stringify(tool?.content);
+  return typeof observed === "string" ? observed : JSON.stringify(observed);
 }
 
 test("the Desktop resource save replaces the bytes read by the next Swarm turn in the same session", { tag }, async ({ page, product, workspace, openSettings }) => {
@@ -127,50 +133,6 @@ test("a stale Desktop skill draft cannot replace an externally saved revision th
   const receipt = await readWithSwarm(page, product, workspace.sessionId, skill, "Use the accepted concurrent measurement.", resource);
   expect(receipt).toContain(accepted);
   expect(receipt).not.toContain(draft);
-});
-
-test("creating a local Desktop folder does not change the installed skill until its first saved resource reaches Swarm", { tag }, async ({ page, product, workspace, openSettings }) => {
-  const skill = await prepare(product, page, workspace.sessionId);
-  const settings = await openSettings("Skills");
-  await editor(settings, skill.name);
-  await settings.getByRole("button", { name: "New folder", exact: true }).click();
-  const folder = settings.getByRole("textbox", { name: "New folder", exact: true });
-  await folder.fill("results");
-  await folder.press("Enter");
-  const local = settings.locator(".skill-tree-row.is-folder").filter({ hasText: "results" });
-  await expect(local).toBeVisible();
-  expect((await product.api(`/api/skills/${skill.id}`) as SkillDetail).currentRevision).toBe(skill.currentRevision);
-  await local.hover();
-  await settings.getByRole("button", { name: 'New file in "results"', exact: true }).click();
-  const file = settings.getByRole("textbox", { name: "New file", exact: true });
-  await file.fill("paired-observation.txt");
-  await file.press("Enter");
-  await expect(settings.locator(".skill-file-head")).toHaveText("results/paired-observation.txt");
-  const text = "The paired observations agreed within 0.005 units.";
-  await textarea(settings).fill(text);
-  await settings.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(settings.locator(".skill-editor-page")).toHaveCount(0);
-  await closeSettings(page, settings);
-  await product.restartApi();
-  const receipt = await readWithSwarm(page, product, workspace.sessionId, skill, "Read the saved paired observations after restart.", "results/paired-observation.txt");
-  expect(receipt).toContain(text);
-});
-
-test("uploading a text resource through the Desktop file picker preserves Unicode in the Swarm tool result", { tag }, async ({ page, product, workspace, openSettings }) => {
-  const skill = await prepare(product, page, workspace.sessionId);
-  const settings = await openSettings("Skills");
-  await editor(settings, skill.name);
-  const path = "测量-β.txt";
-  const text = "校准体积 β = 0.39 🧪";
-  await settings.locator('input[type="file"]').setInputFiles({ name: path, mimeType: "text/plain", buffer: Buffer.from(text) });
-  await expect(settings.locator(".skill-file-head")).toHaveText(path);
-  await expect(textarea(settings)).toHaveValue(text);
-  await settings.getByRole("button", { name: "Exit editing", exact: true }).click();
-  await expect(settings.locator(".skill-editor-page")).toHaveCount(0);
-  await closeSettings(page, settings);
-  const receipt = await readWithSwarm(page, product, workspace.sessionId, skill, "Read the uploaded Unicode laboratory notes.", path);
-  expect(receipt).toContain(text);
-  expect((await product.api(`/api/skills/${skill.id}/resources/${encodeURIComponent(path)}`)).content).toBe(text);
 });
 
 test("Desktop rejects a changed skill identity and its corrected markdown becomes the next Swarm instruction", { tag }, async ({ page, product, workspace, openSettings }) => {

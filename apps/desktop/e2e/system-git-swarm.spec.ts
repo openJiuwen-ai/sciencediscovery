@@ -21,7 +21,6 @@
 import { requireValue } from "../../../test/helpers/st-assertions.js";
 import type { Page } from "@playwright/test";
 import type { GitSkillImportJob, GitSkillRepositoryInspection, SessionDetail, SessionRun, SkillDetail } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test as base } from "./git-protocol-fixture.js";
 import type { Product } from "./system-fixture.js";
 
@@ -29,10 +28,9 @@ const tags = ["@category:st", "@status:external", "@isolation:global", "@os:linu
 
 const test = base.extend({
   productEnvironment: [async ({ git }, use) => {
-    await use({ GIT_SSL_CAINFO: git.ca, SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" });
+    await use({ GIT_SSL_CAINFO: git.ca, SCIENCE_AGENT_EXECUTOR: "hyperbot" });
   }, { scope: "worker" }],
 });
-test.beforeAll(verifySwarmRuntime);
 
 async function loadSkill(page: Page, product: Product, session: string, skill: SkillDetail, resource?: { path: string; text: string }) {
   await product.api(`/api/sessions/${session}`, { title: "Read pinned Git skill", enabledSkillIds: [skill.id], skillSelectionMode: "selected" }, "PATCH");
@@ -43,9 +41,10 @@ async function loadSkill(page: Page, product: Product, session: string, skill: S
   await expect.poll(async () => await active() || await row.isVisible()).toBe(true);
   if (!await active()) await row.click();
   await expect(heading).toHaveText("Read pinned Git skill");
-  product.protocol.toolCalls.push({ name: "skill_tool", arguments: {
-    skill_name: skill.name,
-    ...(resource ? { relative_file_path: resource.path } : {}),
+  const previousToolResults = product.protocol.toolResults.length;
+  product.protocol.toolCalls.push({ name: "read_skill", arguments: {
+    name: skill.name,
+    ...(resource ? { path: resource.path } : {}),
   } });
   await page.locator("#composer-textarea").fill("Read the installed instructions from the pinned Git checkout.");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -53,14 +52,22 @@ async function loadSkill(page: Page, product: Product, session: string, skill: S
   await expect.poll(async () => (await product.api(`${entry}/runs`) as SessionRun[]).map(run => run.status),
     { timeout: 30_000 }).toEqual(["completed"]);
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  const runs = await product.api(`${entry}/runs`) as SessionRun[];
   const transcript = await product.api(entry) as SessionDetail;
-  const tool = transcript.messages.at(-1)?.modelContext?.find(message => message.role === "tool");
-  expect(tool).toBeDefined();
+  const captured = product.protocol.toolResults.slice(previousToolResults).at(-1);
+  const tool = transcript.messages.flatMap(message => message.modelContext ?? []).findLast(message => message.role === "tool");
+  const events = !captured && !tool && runs[0]
+    ? await product.api(`${entry}/runs/${encodeURIComponent(runs[0].id)}/events`) as Array<{ event?: { type?: string; trace?: unknown } }>
+    : [];
+  const toolEvent = events.findLast(row => row.event?.type === "tool.completed");
+  const observed = captured ?? tool?.content ?? toolEvent?.event?.trace;
+  expect(observed).toBeDefined();
+  const observedText = typeof observed === "string" ? observed : JSON.stringify(observed);
   if (resource) {
-    expect(String(tool?.content)).toContain(resource.text.trimEnd());
+    expect(observedText).toContain(resource.text.trimEnd());
   } else {
-    expect(String(tool?.content)).toContain("Use only owned fixture data.");
-    expect(String(tool?.content)).toContain(skill.name);
+    expect(observedText).toContain("Use only owned fixture data.");
+    expect(observedText).toContain(skill.name);
   }
 }
 

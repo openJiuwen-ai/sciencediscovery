@@ -9,6 +9,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { verifySwarmRuntime } from "../../../test/support/tagged/swarm.mjs";
+import { prepareHyperbotRuntime, type HyperbotSidecar } from "../../../test/helpers/hyperbot-runtime.mjs";
 import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, TOKEN_STORAGE_KEY } from "../src/state/storage.js";
 import type { Language } from "../src/text.js";
 
@@ -25,6 +26,7 @@ export type Product = {
     release: () => void;
     streamFailureStatus?: number;
     toolCalls: { name: string; arguments: Record<string, unknown> }[];
+    toolResults: string[];
   };
 };
 async function listen(server: Server) {
@@ -66,20 +68,25 @@ export const test = base.extend<{
     await appendFile(resolve(evidenceDir, "executions.jsonl"), JSON.stringify({ title: info.title, cases: info.annotations.filter(x => x.type === "case").map(x => x.description), file: info.file, line: info.line, status: info.status, actual_os: platform(), duration_ms: info.duration, error: info.error?.message }) + "\n");
   }, { auto: true }],
   product: [async ({ productEnvironment }, use) => {
-    const executor = productEnvironment.SCIENCE_AGENT_EXECUTOR ?? process.env.ROUND2_SYSTEM_EXECUTOR ?? "jiuwenswarm";
-    if (executor !== "jiuwenswarm") throw new Error("Round 2 Desktop ST requires the JiuwenSwarm executor");
+    const executor = productEnvironment.SCIENCE_AGENT_EXECUTOR ?? process.env.ROUND2_SYSTEM_EXECUTOR ?? "hyperbot";
+    if (executor !== "jiuwenswarm" && executor !== "hyperbot") throw new Error(`Unsupported Desktop ST executor: ${executor}`);
     // Adapter contract specs provide their own HTTP boundary fixture explicitly.
-    if (!productEnvironment.SCIENCE_AGENT_ADAPTER_URL) {
+    if (executor === "jiuwenswarm" && !productEnvironment.SCIENCE_AGENT_ADAPTER_URL) {
       await verifySwarmRuntime({ ...process.env, ...productEnvironment, SCIENCE_AGENT_EXECUTOR: executor });
     }
     const directory = await mkdtemp(resolve(tmpdir(), "sd-round2-desktop-"));
     const data = resolve(directory, "data"), token = randomUUID(), calls: string[] = [], logs: string[] = [];
     const pending = new Set<() => void>();
-    const protocol: Product["protocol"] = { hold: false, toolCalls: [], release: () => { protocol.hold = false; for (const done of pending) done(); pending.clear(); } };
+    const protocol: Product["protocol"] = { hold: false, toolCalls: [], toolResults: [], release: () => { protocol.hold = false; for (const done of pending) done(); pending.clear(); } };
     const model = createServer(async (request, response) => {
       calls.push(`${request.method} ${request.url}`);
       let raw = ""; for await (const chunk of request) raw += String(chunk);
       const body = raw ? JSON.parse(raw) : {};
+      if (Array.isArray(body.messages)) {
+        for (const message of body.messages) {
+          if (message?.role === "tool" && typeof message.content === "string") protocol.toolResults.push(message.content);
+        }
+      }
       if (body.stream) {
         if (protocol.streamFailureStatus !== undefined && protocol.toolCalls.length === 0) {
           response.writeHead(protocol.streamFailureStatus, { "content-type": "application/json" });
@@ -118,7 +125,7 @@ export const test = base.extend<{
     const secondarySlot = productEnvironment.ROUND2_REAL_SCIENCE === "1" ? await reservePort() : undefined;
     const secondaryPort = secondarySlot?.port;
     const origin = `http://127.0.0.1:${apiPort}`, desktop = `http://127.0.0.1:${uiPort}`;
-    const env = { ...process.env, ...productEnvironment, SCIENCE_AGENT_HOST: "127.0.0.1", SCIENCE_AGENT_PORT: String(apiPort), SCIENCE_AGENT_AUTH_TOKEN: token,
+    const env: NodeJS.ProcessEnv = { ...process.env, ...productEnvironment, SCIENCE_AGENT_HOST: "127.0.0.1", SCIENCE_AGENT_PORT: String(apiPort), SCIENCE_AGENT_AUTH_TOKEN: token,
       SCIENCE_AGENT_DATA_DIR: data, SCIENCE_DISCOVERY_DATA_DIR: data, SCIENCE_AGENT_SAMPLE_SESSION: "0",
       SCIENCE_AGENT_EXECUTOR: executor,
       SCIENCE_AGENT_ACCOUNTS_URL: productEnvironment.ROUND2_ACCOUNTS_URL ?? "http://127.0.0.1:1",
@@ -133,7 +140,15 @@ export const test = base.extend<{
     const launchApi = () => start([resolve(backendRoot, "services/api/dist/server.js")], backendRoot);
     let apiChild: ChildProcess | undefined;
     let uiChild: ChildProcess | undefined, runnerChild: ChildProcess | undefined;
+    let hyperbot: HyperbotSidecar | undefined;
     try {
+      if (executor === "hyperbot") {
+        for (const key of Object.keys(env)) if (key.startsWith("SCIENCE_AGENT_HYPERBOT_")) delete env[key];
+        const runtime = await prepareHyperbotRuntime(resolve(directory, "agent"), { tools: true, dynamicPort: true, dataDir: data });
+        hyperbot = await runtime.start(origin, { url: "http://127.0.0.1:1/v1", token: "owned-fixture-key", model: "round2-local" });
+        await hyperbot.checkWorker();
+        Object.assign(env, runtime.env);
+      }
       if (runnerOrigin && runnerPort) {
         await mkdir(data, { recursive: true });
         const bootstrap = resolve(directory, "owned-runner.mjs");
@@ -158,6 +173,9 @@ export const test = base.extend<{
         if (status !== undefined ? response.status !== status : !response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
         return text ? JSON.parse(text) : undefined;
       };
+      const health = await api("/api/health");
+      expect(health.agentExecutor).toBe(executor);
+      if (executor === "hyperbot") expect(health.hyperbotConfigured).toBe(true);
       const profile = await api("/api/models", { name: "Round2 local model", model: "round2-local", apiToken: "owned-fixture-key", apiVariant: "openai", baseUrl: `http://127.0.0.1:${modelPort}/v1` });
       await api("/api/settings", { modelId: profile.id }, "PUT");
       await uiSlot.release();
@@ -181,6 +199,7 @@ export const test = base.extend<{
       await Promise.all([apiSlot, uiSlot, runnerSlot, secondarySlot].map(slot => slot?.release()));
       await writeFile(setupRelease, "release on fixture cleanup").catch(() => {});
       if (uiChild) await stop(uiChild); if (apiChild) await stop(apiChild); if (runnerChild) await stop(runnerChild);
+      await hyperbot?.close();
       protocol.release(); model.closeAllConnections(); await new Promise<void>(done => model.close(() => done()));
       await mkdir(evidenceDir, { recursive: true });
       await writeFile(resolve(evidenceDir, `product-${process.pid}.log`), logs.join(""));

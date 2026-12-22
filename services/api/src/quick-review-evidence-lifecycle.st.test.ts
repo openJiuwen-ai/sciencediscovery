@@ -12,7 +12,7 @@ import { apiFixture, ownedHttp } from "./http.fixture.js";
 import { SessionStore } from "./store.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"],
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"],
 });
 
 type Payload = Record<string, unknown>;

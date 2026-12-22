@@ -8,9 +8,9 @@ import { resolve } from "node:path";
 import type { SkillReviewDraft, SkillDescriptor, SkillDetail, SkillLibrary, SkillLibraryVersion, ConfirmSkillReviewDraftResult } from "@sciencediscovery/schema";
 import { SkillCatalog } from "@sciencediscovery/specialist";
 import { repositoryRoot } from "./bootstrap/config.js";
-import { apiFixture } from "./http.fixture.js";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "status:external", "fixture:privileged"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "status:external", "fixture:privileged"] });
 
 async function denyManagedIndex(context: { after(callback: () => Promise<unknown>): void }, directory: string) {
   const source = `import ctypes,os,struct,sys
@@ -40,7 +40,7 @@ os.close(fd)
 
 test("R2-PKG-002 a durable reviewed Library publication reconciles after real managed index denial and API restart without duplicate versions", { timeout: 180_000 }, async context => {
   assert.equal(process.getuid?.(), 0, "owned fanotify permission denial requires root");
-  const api = await apiFixture(context), skillId = "owned-reviewed-install", libraryId = "owned-reviewed-recovery";
+  const api = await agentApiFixture(context, { model: "owned-draft-model", token: "owned-draft-token" }), skillId = "owned-reviewed-install", libraryId = "owned-reviewed-recovery";
   await api.stop();
   const seed = new SkillCatalog(api.root, repositoryRoot); await seed.load();
   const created = await seed.createReviewDraft({ name: skillId, description: "Owned publication followed by managed installation recovery.", instructions: "# Owned workflow\n\nUse the reviewed checklist.",

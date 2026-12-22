@@ -7,12 +7,11 @@ import type { ScientificArtifact, ScientificArtifactVersion, SessionRun } from "
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external", "fixture:sdk"],
 });
-before(verifySwarmRuntime);
 
 type Published = {
   artifact_id: string;
@@ -31,8 +30,8 @@ async function read<T>(response: Response, status = 200): Promise<T> {
   return await response.json() as T;
 }
 
-async function setup(t: Parameters<typeof swarmArtifactFixture>[0]) {
-  const f = await swarmArtifactFixture(t);
+async function setup(t: Parameters<typeof agentArtifactFixture>[0]) {
+  const f = await agentArtifactFixture(t);
   let declarationCount = 0;
   const at = (session: string) => `/api/sessions/${session}`;
   const upload = async (path: string, text: string, session = f.sessionId) => {

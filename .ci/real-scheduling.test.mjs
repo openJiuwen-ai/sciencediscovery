@@ -312,6 +312,10 @@ test('the affected plan controls service and Desktop ST and scheduled profiles r
   assert.match(jobs['st-real'], /^    environment: nightly-research$/m);
   assert.match(jobs['st-real'], /SCIENCE_AGENT_LLM_API_TOKEN: \$\{\{ secrets\.E2E_LLM_TOKEN \}\}/);
   assert.match(jobs['st-real'], /run: pnpm ci:st:real/);
+  for (const layer of ['ut', 'st']) {
+    assert.ok(jobs[layer].includes('uses: ./.github/actions/provision-tagged-hyperbot'));
+    assert.ok(jobs[layer].includes('pnpm ci:' + layer + ' -- --backend hyperbot --profile'));
+  }
 });
 
 test('Nightly and Release call all external ST groups outside the PR and merge queue workflow', () => {
@@ -322,7 +326,13 @@ test('Nightly and Release call all external ST groups outside the PR and merge q
   const external = readWorkflow('external-st');
   assert.match(external, /^on:\n  workflow_call:\n\n/m);
   assert.match(external, /args=\(--category st --tier l2 --status external/);
-  assert.match(external, /fixture: \[standard, sdk, privileged\]/);
+  const fixturesBlock = external.match(/\bfixture:\n((?:\s+-\s+\w+\n)+)/);
+  assert.ok(fixturesBlock, 'external-st matrix must list fixtures');
+  const fixtures = [...fixturesBlock[1].matchAll(/-\s+(\w+)/g)].map(([, value]) => value);
+  assert.deepEqual(fixtures, ['standard', 'sdk', 'privileged']);
+  assert.match(external, /--backend hyperbot/);
+  assert.match(external, /entry\.actualBackend === 'hyperbot'/);
+  assert.match(external, /agent:required/);
   const worker = external.split('\n  st-external:\n')[1];
   for (const [event, refType, expected] of [
     ['pull_request', 'branch', false], ['merge_group', 'branch', false],
@@ -406,9 +416,8 @@ function isExternalSt(tags) {
 
 test('every external ST matrix fixture still selects at least one external-ST source', () => {
   const external = readWorkflow('external-st');
-  const matrix = external.match(/^\s*fixture:\s*\[([^\]]+)\]/m);
-  assert.ok(matrix, 'external-st.yml must declare the fixture matrix');
-  const fixtures = matrix[1].split(',').map(value => value.trim()).filter(Boolean);
+  const fixturesBlock = external.match(/\bfixture:\n((?:\s+-\s+\w+\n)+)/);
+  const fixtures = fixturesBlock ? [...fixturesBlock[1].matchAll(/-\s+(\w+)/g)].map(([, value]) => value) : [];
   assert.ok(fixtures.length > 0, 'the fixture matrix must not be empty');
 
   const sources = [...new Set([

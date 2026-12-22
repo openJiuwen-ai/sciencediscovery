@@ -47,13 +47,15 @@ export async function apiFixture(
   options: {
     createServer?: typeof createApiServer;
     createSessionStore?: (root: string, config: ServerConfig) => SessionStore;
+    prepareSidecar?: (config: ServerConfig) => Promise<() => Promise<void>>;
   } = {},
 ) {
-  const createServerImpl = options.createServer ?? createApiServer;
+  const { createServer: createServerImpl = createApiServer, prepareSidecar } = options;
   const root = await mkdtemp(resolve(tmpdir(), "round2-http-"));
   const config = round2Config(root, overrides);
   const allocateCallbackPort = config.port === 0 && process.env.SCIENCE_AGENT_EXECUTOR?.trim() === "jiuwenswarm";
   let server: Server | undefined;
+  let closeSidecar: (() => Promise<void>) | undefined;
   let origin = "";
   const stop = async () => { if (server) { const current = server; server = undefined; await closeApiServer(current); } };
   const startDependencies = () => {
@@ -63,46 +65,54 @@ export async function apiFixture(
       ...dependencies, ...(sessionStore ? { sessionStore } : {}) };
   };
   const start = async () => {
-    if (!allocateCallbackPort) {
-      server = createServerImpl(config, startDependencies());
-      await new Promise<void>(done => server!.listen(config.port, "127.0.0.1", done));
-      origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-      return;
-    }
-    // createApiServer eagerly captures apiOrigin from config.port during
-    // construction, so reserve an ephemeral port before creating the server and
-    // retry on EADDRINUSE if another process claims it before listen() binds.
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const reservation = await ownedHttp((_req, res) => { res.statusCode = 503; res.end(); });
-      const candidatePort = (reservation.server.address() as AddressInfo).port;
-      await reservation.close();
-      config.port = candidatePort;
-      const candidate = createServerImpl(config, startDependencies());
+    const reservePort = allocateCallbackPort || (prepareSidecar && config.port === 0);
+    const attempts = reservePort ? 10 : 1;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const reservation = reservePort ? await ownedHttp((_request, response) => response.end()) : undefined;
+      let candidate: Server;
+      try {
+        if (reservation) config.port = Number(new URL(reservation.url).port);
+        if (prepareSidecar && !closeSidecar) closeSidecar = await prepareSidecar(config);
+        candidate = createServerImpl(config, startDependencies());
+      } finally {
+        await reservation?.close();
+      }
       try {
         await new Promise<void>((resolve, reject) => {
           candidate.once("error", reject);
-          candidate.listen(candidatePort, "127.0.0.1", () => {
+          candidate.listen(config.port, "127.0.0.1", () => {
             candidate.off("error", reject);
             resolve();
           });
         });
         server = candidate;
-        origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
         return;
       } catch (error) {
         await closeApiServer(candidate);
-        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || attempt === 9) throw error;
+        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || attempt + 1 === attempts) throw error;
+        await closeSidecar?.();
+        closeSidecar = undefined;
       }
     }
   };
   context.after(async () => {
-    await stop();
-    // Recursive removal can see a transient ENOTEMPTY while closed handles unwind.
-    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    try {
+      try { await stop(); } finally { await closeSidecar?.(); }
+    } finally {
+      // Recursive removal can see a transient ENOTEMPTY while closed handles unwind.
+      await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    }
   });
+  const request = (path: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    if (!headers.has("authorization")) headers.set("authorization", `Bearer ${config.authToken}`);
+    // Sidecar callbacks keep the API on the same port across restarts.
+    // Do not reuse a client socket belonging to the previous server.
+    if (prepareSidecar) headers.set("connection", "close");
+    return fetch(`${origin}${path}`, { ...init, headers, signal: init.signal ?? AbortSignal.timeout(15_000) });
+  };
   await start();
-  const request = (path: string, init: RequestInit = {}) => fetch(`${origin}${path}`, { ...init,
-    headers: { authorization: `Bearer ${config.authToken}`, ...(init.headers ?? {}) }, signal: init.signal ?? AbortSignal.timeout(15_000) });
   const json = (path: string, body: unknown, method = "PUT") => request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   return { root, config, request, json, start, stop, get origin() { return origin; } };
 }

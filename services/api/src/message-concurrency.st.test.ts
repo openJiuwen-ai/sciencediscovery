@@ -1,12 +1,13 @@
 import { requireValue, responseJson } from "../../../test/helpers/st-assertions.js";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { CasStore } from "@sciencediscovery/cas";
 import type { ChatMessage, ReviewerAuditTask, SessionRun } from "@sciencediscovery/schema";
 import { SessionStore } from "./store.js";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { ownedHttp } from "./http.fixture.js";
 
 test("R2-STORE-002 actual API lead messages and Reviewer checkpoints remain durably visible under concurrent publication", async context => {
   const model = await ownedHttp(async (request, response) => {
@@ -17,7 +18,7 @@ test("R2-STORE-002 actual API lead messages and Reviewer checkpoints remain dura
     response.setHeader("content-type", "text/event-stream");
     response.end(`data: ${JSON.stringify({ id: "owned-concurrent", object: "chat.completion.chunk", model: "owned-concurrent", choices: [{ index: 0, delta: { role: "assistant", content: "Owned concurrent reply persisted." }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
   }); context.after(model.close);
-  const api = await apiFixture(context);
+  const api = await agentApiFixture(context, { model: "owned-concurrent", token: "owned-concurrent-token" });
   const response = await api.json("/api/projects", { name: "owned concurrent publication" }, "POST"); assert.equal(response.status, 201);
   const project = await response.json() as { firstSession: { id: string } }; const sessionId = project.firstSession.id;
   await api.stop(); const store = new SessionStore(api.root); await store.load();
