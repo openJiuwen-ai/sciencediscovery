@@ -23,64 +23,22 @@ const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
-import { spawn, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { startV01Helper } from "../../../scripts/evolve-memory/v01-helper-process.js";
+
 const runFile = promisify(execFile);
 const helper = fileURLToPath(new URL("../../../services/api/src/evolution/v01-desktop-http.fixture.ts", import.meta.url));
 const tool = fileURLToPath(new URL("../../../scripts/evolve-memory/prepare-synthetic-history-package.ts", import.meta.url));
 const renderer = fileURLToPath(new URL("./support/app-import-evolve-render.ts", import.meta.url));
 
-async function waitForHealth(origin: string): Promise<void> {
-  let last = "no health response";
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    try {
-      const response = await fetch(`${origin}/health`);
-      last = `${response.status} ${await response.text()}`;
-      if (response.ok) return;
-    } catch (error) {
-      last = error instanceof Error ? error.message : String(error);
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
-  }
-  throw new Error(`helper health did not become ready: ${last}`);
-}
-
 async function startHelper(root: string, mode: string): Promise<{ origin: string; stop: () => Promise<void> }> {
-  const child = spawn(process.execPath, ["--import", "tsx", helper, "start", root, mode], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
-  const origin = await new Promise<string>((resolveOrigin, reject) => {
-    const timer = setTimeout(() => reject(new Error(`helper did not start: ${stderr}`)), 30_000);
-    child.stdout?.on("data", (chunk: Buffer) => {
-      const line = chunk.toString().trim().split("\n")[0];
-      if (!line) return;
-      clearTimeout(timer);
-      resolveOrigin((JSON.parse(line) as { origin: string }).origin);
-    });
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`helper exited ${code}: ${stderr}`));
-    });
-  });
-  await waitForHealth(origin);
-  return {
-    origin,
-    stop: async () => {
-      if (child.exitCode !== null) return;
-      child.kill("SIGTERM");
-      await new Promise<void>((resolveStop, rejectStop) => {
-        const timer = setTimeout(() => rejectStop(new Error(`helper did not exit: ${stderr}`)), 15_000);
-        child.on("exit", () => { clearTimeout(timer); resolveStop(); });
-      });
-    },
-  };
+  return await startV01Helper({ helperPath: helper, root, mode });
 }
 
 async function requestJson<T>(origin: string, path: string, init: RequestInit = {}): Promise<T> {

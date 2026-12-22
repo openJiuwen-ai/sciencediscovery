@@ -25,7 +25,6 @@ const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -36,6 +35,7 @@ import type { EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
 import { setLanguage, TEXT } from "../src/text.js";
 import { EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+import { startV01Helper } from "../../../scripts/evolve-memory/v01-helper-process.js";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
@@ -78,34 +78,7 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
 }
 
 async function startHelper(root: string): Promise<{ origin: string; stop: () => Promise<void> }> {
-  const child = spawn(process.execPath, ["--import", "tsx", helper, "start", root, "none"], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
-  const origin = await new Promise<string>((resolveOrigin, reject) => {
-    const timer = setTimeout(() => reject(new Error(`helper did not start: ${stderr}`)), 30_000);
-    child.stdout?.on("data", (chunk: Buffer) => {
-      const line = chunk.toString().trim().split("\n")[0];
-      if (!line) return;
-      clearTimeout(timer);
-      resolveOrigin((JSON.parse(line) as { origin: string }).origin);
-    });
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`helper exited ${code}: ${stderr}`));
-    });
-  });
-  return {
-    origin,
-    stop: async () => {
-      child.kill("SIGTERM");
-      await new Promise<void>((resolveStop) => {
-        const timer = setTimeout(resolveStop, 2_000);
-        child.on("exit", () => { clearTimeout(timer); resolveStop(); });
-      });
-    },
-  };
+  return await startV01Helper({ helperPath: helper, root, mode: "none" });
 }
 
 test("the continue panel reuses the stub first round and keeps counts after retry and restart", async () => {

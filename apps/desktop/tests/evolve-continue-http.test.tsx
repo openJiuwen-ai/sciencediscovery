@@ -27,7 +27,7 @@ const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
-import { spawn, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -39,6 +39,7 @@ import type { EvolveRun } from "@sciencediscovery/schema";
 import { setLanguage, TEXT } from "../src/text.js";
 import { EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+import { startV01Helper } from "../../../scripts/evolve-memory/v01-helper-process.js";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
@@ -56,24 +57,8 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
 test("the continue panel reuses committed items and executes only the server-added item once", async () => {
   setLanguage("zh-CN");
   const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-http-"));
-  const child = spawn(process.execPath, ["--import", "tsx", helper, "start", root], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
-  const origin = await new Promise<string>((resolveOrigin, reject) => {
-    const timer = setTimeout(() => reject(new Error(`helper did not start: ${stderr}`)), 30_000);
-    child.stdout?.on("data", (chunk: Buffer) => {
-      const line = chunk.toString().trim().split("\n")[0];
-      if (!line) return;
-      clearTimeout(timer);
-      resolveOrigin((JSON.parse(line) as { origin: string }).origin);
-    });
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`helper exited ${code}: ${stderr}`));
-    });
-  });
+  const server = await startV01Helper({ helperPath: helper, root, mode: "none" });
+  const origin = server.origin;
 
   const posted: Array<{ items: Array<{ itemId: string }>; requestId: string }> = [];
   const receipts: Array<{
@@ -165,31 +150,13 @@ test("the continue panel reuses committed items and executes only the server-add
     assert.equal(runs.length, 2);
   } finally {
     if (view) await act(async () => view!.unmount());
-    child.kill("SIGTERM");
+    await server.stop();
     await rm(root, { force: true, recursive: true });
   }
 });
 
-async function startHelper(root: string): Promise<{ origin: string; stop: () => void }> {
-  const child = spawn(process.execPath, ["--import", "tsx", helper, "start", root], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
-  const origin = await new Promise<string>((resolveOrigin, reject) => {
-    const timer = setTimeout(() => reject(new Error(`helper did not start: ${stderr}`)), 30_000);
-    child.stdout?.on("data", (chunk: Buffer) => {
-      const line = chunk.toString().trim().split("\n")[0];
-      if (!line) return;
-      clearTimeout(timer);
-      resolveOrigin((JSON.parse(line) as { origin: string }).origin);
-    });
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`helper exited ${code}: ${stderr}`));
-    });
-  });
-  return { origin, stop: () => { child.kill("SIGTERM"); } };
+async function startHelper(root: string): Promise<{ origin: string; stop: () => Promise<void> }> {
+  return await startV01Helper({ helperPath: helper, root, mode: "none" });
 }
 
 test("chained continues stay bounded and a remounted retry reuses the same child", async () => {
@@ -319,7 +286,7 @@ test("chained continues stay bounded and a remounted retry reuses the same child
     assert.equal(receipts[beforeLong]!.executionCounts[receipts[beforeLong]!.recomputed[0]!], 1);
   } finally {
     if (view) await act(async () => view!.unmount());
-    server.stop();
+    await server.stop();
     await rm(root, { force: true, recursive: true });
   }
 });

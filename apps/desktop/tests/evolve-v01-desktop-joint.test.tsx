@@ -25,7 +25,7 @@ const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
-import { spawn, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -39,6 +39,7 @@ import { EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js"
 import { EvolveDetail } from "../src/views/evolve/EvolveDetail.js";
 import { HistoryChannelStatus } from "../src/views/HistoryChannelStatus.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+import { startV01Helper } from "../../../scripts/evolve-memory/v01-helper-process.js";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
@@ -53,52 +54,8 @@ async function waitFor(check: () => boolean, label: string, detail?: () => strin
   throw new Error(`timed out waiting for ${label}${detail ? `: ${detail()}` : ""}`);
 }
 
-async function waitForHealth(origin: string): Promise<void> {
-  let last = "no health response";
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    try {
-      const response = await fetch(`${origin}/health`);
-      last = `${response.status} ${await response.text()}`;
-      if (response.ok) return;
-    } catch (error) {
-      last = error instanceof Error ? error.message : String(error);
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
-  }
-  throw new Error(`helper health did not become ready: ${last}`);
-}
-
 async function startHelper(root: string, mode = "none"): Promise<{ origin: string; stop: () => Promise<void> }> {
-  const child = spawn(process.execPath, ["--import", "tsx", helper, "start", root, mode], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
-  const origin = await new Promise<string>((resolveOrigin, reject) => {
-    const timer = setTimeout(() => reject(new Error(`helper did not start: ${stderr}`)), 30_000);
-    child.stdout?.on("data", (chunk: Buffer) => {
-      const line = chunk.toString().trim().split("\n")[0];
-      if (!line) return;
-      clearTimeout(timer);
-      resolveOrigin((JSON.parse(line) as { origin: string }).origin);
-    });
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`helper exited ${code}: ${stderr}`));
-    });
-  });
-  await waitForHealth(origin);
-  return {
-    origin,
-    stop: async () => {
-      if (child.exitCode !== null) return;
-      child.kill("SIGTERM");
-      await new Promise<void>((resolveStop, rejectStop) => {
-        const timer = setTimeout(() => rejectStop(new Error(`helper did not exit: ${stderr}`)), 15_000);
-        child.on("exit", () => { clearTimeout(timer); resolveStop(); });
-      });
-    },
-  };
+  return await startV01Helper({ helperPath: helper, root, mode });
 }
 
 test("the same session shows desktop channel degradation and reuses counts after restart", async () => {
