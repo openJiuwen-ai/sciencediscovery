@@ -512,3 +512,89 @@ test("three launches: an unjudged cold start still reaches the ③ artifact's no
   }
 });
 
+
+// --- [SD-PERF] 7th metric: prompt-size -------------------------------------
+//
+// ⑦ is observation only: the gate appends perf-7-prompt-size-<platform>.json
+// when the log carries a prompt-size mark inside the first ANSWERED chat
+// window, and never touches the exit code. No mark → no file (file absent =
+// unmeasured); a mark outside an answered window is not attributed to ⑦.
+
+// One prompt-size mark inserted right before first-byte-enter in chatLedger()
+// (i.e. inside the answered first chat window, before the model call).
+const PS_LINE = "2026-12-07T12:00:05.000Z INFO [api] event=sd-perf component=prompt-size phase=mark elapsed=0ms chars=4321 systemChars=1234 historyChars=2100 toolsChars=987 messageCount=1";
+const withPromptSizeMark = (log) => log.replace(
+  /^.*component=first-byte phase=enter elapsed=0ms$/m,
+  PS_LINE + "\n$&",
+);
+
+test("⑦ prompt-size: a mark in the first answered chat files perf-7-prompt-size-<platform>.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "perf-gate-ps."));
+  try {
+    const log = join(dir, "api.log");
+    const metrics = join(dir, "metrics");
+    const base = chatLedger();
+    writeFileSync(log, withPromptSizeMark(base));
+    const res = gateStatus(log, { SD_PERF_JSON_DIR: metrics });
+    // Not asserting exit 0: in --hang-only a warm launch's own rows can still
+    // hang on this fixture (same as the accounting test above). What this case
+    // pins is the filed ⑦ artifact, not the launch verdict.
+    const tag = writerPlatform();
+    const out = join(metrics, metricFileName("7-prompt-size", tag));
+    assert.ok(existsSync(out), "the ⑦ artifact must be written when a mark exists");
+    const doc = JSON.parse(readFileSync(out, "utf8"));
+    assert.equal(doc.kind, "prompt-size");
+    const big = doc.rows.find((r) => r.component === "prompt-size");
+    assert.ok(big, "the headline prompt-size row is present");
+    assert.equal(big.durationMs, 4321, "durationMs carries the character count");
+    assert.equal(big.verdict, "observed", "phase 1 is observation only");
+    assert.equal(big.budget, null, "no numeric line");
+    const parts = doc.rows.filter((r) => r.component.startsWith("prompt-size-"));
+    assert.deepEqual(parts.map((r) => [r.component, r.durationMs]), [
+      ["prompt-size-system", 1234],
+      ["prompt-size-history", 2100],
+      ["prompt-size-tools", 987],
+    ]);
+    assert.equal(big.durationMs, parts.reduce((n, r) => n + r.durationMs, 0), "chars = system + history + tools");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("⑦ prompt-size: no mark files no perf-7 artifact and never changes the exit code", () => {
+  const dir = mkdtempSync(join(tmpdir(), "perf-gate-ps."));
+  try {
+    const log = join(dir, "api.log");
+    const metrics = join(dir, "metrics");
+    writeFileSync(log, chatLedger());
+    gateStatus(log, { SD_PERF_JSON_DIR: metrics });
+    const tag = writerPlatform();
+    assert.equal(existsSync(join(metrics, metricFileName("7-prompt-size", tag))), false,
+      "no mark → no file (file absent = unmeasured)");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("⑦ prompt-size: a prompt-size mark does not change the verdict vs the same log without it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "perf-gate-ps."));
+  try {
+    const logA = join(dir, "a.log");
+    const logB = join(dir, "b.log");
+    writeFileSync(logA, chatLedger());
+    writeFileSync(logB, withPromptSizeMark(chatLedger()));
+    const a = gateStatus(logA);
+    const b = gateStatus(logB);
+    assert.equal(b.status, a.status, "adding a ⑦ mark never changes the exit code");
+    const da = JSON.parse(a.stdout);
+    const db = JSON.parse(b.stdout);
+    assert.equal(db.exitCode, da.exitCode, "the JSON exitCode is unchanged too");
+    assert.deepEqual(
+      db.sessions[0].rows.map((r) => [r.component, r.verdict, r.durationMs]),
+      da.sessions[0].rows.map((r) => [r.component, r.verdict, r.durationMs]),
+      "the ⑤ rows are byte-identical with and without the ⑦ mark — ⑦ is not a judged pair",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

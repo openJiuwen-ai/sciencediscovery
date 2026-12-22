@@ -82,7 +82,23 @@ export function parsePerfLine(line, lastTsMs) {
   // but PAIRS use atMs (wall) arithmetic, never offset subtraction.
   const api = API_RE.exec(rest);
   if (api) {
-    return { domain: "api", event: `${api[1]}-${api[2]}`, atMs, offsetMs: Number(api[3]), raw: line };
+    const event = { domain: "api", event: `${api[1]}-${api[2]}`, atMs, offsetMs: Number(api[3]), raw: line };
+    if (api[1] === "prompt-size") {
+      // [SD-PERF] 7th metric: one prompt-size sample per task request, written
+      // by the hyperbot model gateway. The detail fields are optional for the
+      // event to exist in the timeline, but a sample without them cannot be
+      // judged: dropped (null) rather than guessed from a partial line.
+      const fields = PROMPT_SIZE_FIELDS_RE.exec(rest);
+      if (!fields) return null;
+      event.promptSize = {
+        chars: Number(fields[1]),
+        systemChars: Number(fields[2]),
+        historyChars: Number(fields[3]),
+        toolsChars: Number(fields[4]),
+        messages: Number(fields[5]),
+      };
+    }
+    return event;
   }
   // [SD-PERF-⑤] model domain: the gateway's one-line wire record per model
   // request, written by jiuwenswarm-model-gateway.ts:476 and
@@ -140,6 +156,9 @@ const STACK_JW_RE = /\[SD-PERF\] (stack|jw) ([\w.-]+) \+(\d+)ms/;
 // sdPerfApiMark) — it is nobody's pair half and lands in the timeline as
 // "<marker>-mark".
 const API_RE = /\[api\] event=sd-perf component=([\w-]+) phase=(\w+) elapsed=(\d+)ms/;
+// [SD-PERF] 7th metric detail fields on the prompt-size mark line (see
+// services/api/src/agent-run/sd-perf.ts sdPerfApiPromptSize).
+const PROMPT_SIZE_FIELDS_RE = /\[api\] event=sd-perf component=prompt-size phase=mark elapsed=0ms chars=(\d+) systemChars=(\d+) historyChars=(\d+) toolsChars=(\d+) messageCount=(\d+)/;
 // Shell events can be multi-word ("bootstrap unpack-enter",
 // "start-stack pre-API") and carry +Nms / elapsed=Nms / total=Nms.
 const SHELL_RE = /\[perf\] (.+?) (?:\+|elapsed=|total=)(\d+)ms/;

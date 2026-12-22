@@ -30,7 +30,7 @@ const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> appli
 const moduleUrl = (f) => pathToFileURL(join(here, "scripts", "lib", f)).href;
 const {
   PLATFORM_TAGS, METRIC_IDS, metricFileName, writerPlatform, readCandidates,
-  readMetricDoc, readSessionsView,
+  readMetricDoc, readSessionsView, PROMPT_SIZE_COMPONENT, PROMPT_SIZE_PARTS, promptSizeRows,
 } = await import(moduleUrl("perf-metrics-files.mjs"));
 
 function tmp(t) {
@@ -227,4 +227,35 @@ test("a purely pre-rename dir still reads its one legacy document whole", (t) =>
   const view = readSessionsView(dir);
   assert.equal(view.doc.machine, "old-run");
   assert.equal(view.doc.sessions.length, 2, "both sessions survive — a pre-rename pack still renders");
+});
+
+// --- [SD-PERF] 7th metric: prompt-size rows ----------------------------------
+test("⑦ prompt-sizeRows: one headline row (chars) plus three breakdown rows that sum to it", () => {
+  const rows = promptSizeRows({ chars: 4321, systemChars: 1234, historyChars: 2100, toolsChars: 987, messages: 3 });
+  assert.equal(rows.length, 4, "headline + system/history/tools");
+  const big = rows[0];
+  assert.equal(big.component, PROMPT_SIZE_COMPONENT);
+  assert.equal(big.durationMs, 4321, "durationMs carries the character count (same carrier as ①'s MB)");
+  assert.equal(big.chars, 4321);
+  assert.equal(big.systemChars, 1234);
+  assert.equal(big.historyChars, 2100);
+  assert.equal(big.toolsChars, 987);
+  assert.equal(big.messages, 3);
+  assert.equal(big.verdict, "observed", "phase 1 is observation only — no numeric line");
+  assert.equal(big.budget, null, "no budget line");
+  assert.match(big.note, /messages 3 条/);
+  for (const r of rows) {
+    assert.equal(r.verdict, "observed", `${r.component} is observation only`);
+    assert.equal(r.budget, null, `${r.component} carries no budget`);
+  }
+  const parts = rows.slice(1);
+  assert.deepEqual(parts.map((r) => r.component), PROMPT_SIZE_PARTS.map((p2) => p2.component));
+  assert.deepEqual(parts.map((r) => r.durationMs), [1234, 2100, 987]);
+  assert.equal(
+    parts.reduce((n, r) => n + r.durationMs, 0),
+    big.durationMs,
+    "chars = systemChars + historyChars + toolsChars by construction",
+  );
+  // distinct components: the report's sub-metrics table and the row list agree
+  assert.equal(new Set(rows.map((r) => r.component)).size, 4);
 });

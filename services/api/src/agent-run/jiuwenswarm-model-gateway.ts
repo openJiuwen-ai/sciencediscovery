@@ -18,7 +18,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { recordingStage, waitForRecording } from "./recording-wait.js";
 import { recordInvalidArguments } from "./model-argument-diagnostics.js";
-import { sdPerfApi } from "./sd-perf.js";
+import { sdPerfApi, sdPerfApiPromptSize } from "./sd-perf.js";
 import { MAX_AUTH_RENEWALS, isInvalidTokenMessage, waitForRenewedToken } from "../auth-renewal.js";
 
 import {
@@ -439,6 +439,13 @@ export interface ModelGatewayLifecycle {
    * id. Only the model-facing copy changes; saved conversation/history stays raw.
    */
   toolResultFeedback?: ModelWireToolResultFeedback;
+  /**
+   * Emit the 7th perf metric (prompt-size sample, in chars) once per task
+   * request at the point the final wire payload is assembled. Opt-in and off
+   * by default: the gateway is shared with jiuwenswarm, whose log must stay
+   * byte-for-byte unchanged — only the hyperbot backend sets this.
+   */
+  promptSizeInstrumentation?: boolean;
 }
 
 // The pinned Swarm forked compressor retains tool schemas for prefix caching.
@@ -981,6 +988,20 @@ export function prepareModelGateway(
       }
       // Admission listeners can abort the run when its turn budget is spent.
       signal.throwIfAborted();
+      // [SD-PERF] 7th metric: prompt size (chars) of the final payload this
+      // request sends to the model. Measured here, request-level, after every
+      // rewrite (exposeTools, historyPrefix, review feedback, guidance, steer,
+      // pending user messages) is applied and before any stream attempt — so
+      // retries and recovery turns reuse this one sample instead of writing a
+      // line each. Opt-in via the lifecycle flag: only the hyperbot backend
+      // turns it on; jiuwenswarm's shared gateway log stays untouched.
+      if (!auxiliary && lifecycle?.promptSizeInstrumentation) {
+        const systemChars = systemPrompt.length;
+        const historyChars = JSON.stringify(history).length;
+        const toolsChars = JSON.stringify(tools).length;
+        sdPerfApiPromptSize({ chars: systemChars + historyChars + toolsChars, systemChars,
+          historyChars, toolsChars, messages: history.length });
+      }
       if (body.stream) {
         // Headers wait for the first byte of the answer so that a refused request is a real HTTP error.
         let started = false;

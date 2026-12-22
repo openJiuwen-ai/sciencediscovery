@@ -72,6 +72,39 @@ export function sdPerfApiMark(marker: SdPerfApiMarker, elapsedMs: number): void 
   apiLog.info("sd-perf", { component: marker, phase: "mark", elapsed: `${elapsedMs}ms` });
 }
 
+/** Prompt-size sample written once per task model request (7th perf metric).
+ *
+ * `chars` is the headline: total CHARACTER count of what is sent to the
+ * model (`systemPrompt.length + JSON.stringify(history).length +
+ * JSON.stringify(tools).length`). The three addends and the message count
+ * ride the same line as details only. It is a marker (`phase=mark`, not an
+ * enter/done pair): the timeline reads the first line of the first chat
+ * window, never pairs it. Only the hyperbot backend turns this on; the
+ * shared gateway leaves jiuwenswarm's log untouched.
+ */
+export interface SdPerfPromptSize {
+  chars: number;
+  systemChars: number;
+  historyChars: number;
+  toolsChars: number;
+  messages: number;
+}
+
+export function sdPerfApiPromptSize(size: SdPerfPromptSize): void {
+  apiLog.info("sd-perf", {
+    component: "prompt-size", phase: "mark", elapsed: "0ms",
+    chars: size.chars, systemChars: size.systemChars, historyChars: size.historyChars,
+    toolsChars: size.toolsChars,
+    // NOTE: the log key MUST be `messageCount`, not `messages`. The operational
+    // logger's redaction table (packages/operational-logging redaction.ts
+    // BULK_PAYLOAD_KEY = /^(?:...|messages?|...)$/i) turns a field literally
+    // named `messages` into "[OMITTED]" — the timeline parser's \d+ then
+    // fails and the whole ⑦ line is dropped. The internal field stays
+    // `messages`; only the log key is renamed.
+    messageCount: size.messages,
+  });
+}
+
 /** Times one await. Zero-behavior-change wrapper: exceptions propagate untouched. */
 export async function sdPerfApiSegment<T>(
   segment: SdPerfApiSegment,

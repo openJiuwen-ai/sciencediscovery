@@ -27,7 +27,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 
 import { configureApiLogging } from "../logging.js";
-import { sdPerfApi, sdPerfApiMark, sdPerfApiSegment, type SdPerfApiSegment } from "./sd-perf.js";
+import { sdPerfApi, sdPerfApiMark, sdPerfApiPromptSize, sdPerfApiSegment, type SdPerfApiSegment } from "./sd-perf.js";
 
 function lines(tmpLogDir: string): string[] {
   return readFileSync(join(tmpLogDir, "data", "logs", "api.log"), "utf8").split("\n").filter((l) => l.includes("sd-perf"));
@@ -126,6 +126,26 @@ test("a mark is one line with phase=mark, never an enter/done half", () => {
     // and the timestamp the parser pairs against is on the line (the api
     // domain's only shared clock with the shell side).
     assert.match(line, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z /);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// [SD-PERF] 7th metric: the prompt-size sample is ONE marker line carrying the
+// character count and its three addends — the timeline parser's
+// PROMPT_SIZE_FIELDS_RE reads exactly this shape, so a field rename turns the
+// parser's sample into null (the ⑦ card would read 未测量).
+test("sdPerfApiPromptSize writes one prompt-size mark with the chars + three addends", () => {
+  const dir = tmpLog();
+  try {
+    configureApiLogging(join(dir, "data"));
+    sdPerfApiPromptSize({ chars: 4321, systemChars: 1234, historyChars: 2100, toolsChars: 987, messages: 3 });
+    const logged = lines(dir);
+    assert.equal(logged.length, 1, "a prompt-size sample is exactly one line");
+    const [line] = logged;
+    assert.ok(line, "the sample left no sd-perf line in api.log");
+    assert.match(line, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z INFO \[api\] event=sd-perf /);
+    assert.match(line, /component=prompt-size phase=mark elapsed=0ms chars=4321 systemChars=1234 historyChars=2100 toolsChars=987 messageCount=3/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

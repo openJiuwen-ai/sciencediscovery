@@ -71,7 +71,7 @@ import {
   firstChatAccounting,
 } from "./lib/parse-perf-timeline.mjs";
 import { judgeComponent, judgeSession, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
-import { readMetricDoc, readSessionsView } from "./lib/perf-metrics-files.mjs";
+import { readMetricDoc, readSessionsView, promptSizeRows as d3PromptSizeRows } from "./lib/perf-metrics-files.mjs";
 // The per-metric prose lives in ONE module so this report and the automation
 // report cannot describe the same metric differently. ⑤ in particular is a
 // single window row, never a sum of its nested segments — a renderer that
@@ -532,7 +532,7 @@ function installFacts(installDirOverride = null) {
     bundleSizeBytes: null,
     // The DMG the user actually installed from. The bytes are the bytes: this
     // number is identical to the automation's size.json installer figure when
-    // both came from the same build, and showing it is what lets the six-metric
+    // both came from the same build, and showing it is what lets the seven-metric
     // report put a real measurement next to the automation's budget line
     // instead of leaving ① with no real-side value at all.
     dmgPath: null,
@@ -957,11 +957,18 @@ function chatRuns(apiText, shellText = "") {
     // report say 首对话 or 后续对话.
     const accounting = firstChatAccounting(slice, events);
     const durations = durationsByName(slice);
+    // [SD-PERF] 7th metric: the first prompt-size mark inside this window (the
+    // parser attaches the detail fields as `event.promptSize`; a mark without
+    // them is dropped, never guessed from a partial line).
+    const promptSize = slice.find(
+      (e) => e.domain === "api" && e.event === "prompt-size-mark" && e.promptSize,
+    )?.promptSize ?? null;
     runs.push({
       index: k,
       startedAt: isoOf(events[from]),
       accounting,
       durations,
+      promptSize,
       // The evidence that this run reached its terminal state WITH an answer,
       // not merely that it ended. See pickFirstChat() for why these two.
       closed: accounting.windowMs !== null,
@@ -1454,12 +1461,16 @@ function automationHistory(historyRoot) {
     const size = readMetricDoc(dir, "1-installer-size")?.doc ?? null;
     const install = readMetricDoc(dir, "2-install-duration")?.doc ?? null;
     const uninstall = readMetricDoc(dir, "6-uninstall-residue")?.doc ?? null;
+    // [SD-PERF] 7th metric: the automation chain writes perf-7-prompt-size-*.
+    // Observation only; a dir without the file simply contributes no ⑦ point.
+    const promptSize = readMetricDoc(dir, "7-prompt-size")?.doc ?? null;
     const view = readSessionsView(dir);
     const sessions = view.doc && !view.doc.parseError ? view.doc : null;
-    if (!size && !install && !sessions && !uninstall) continue;
-    const docs = { size, install, sessions, uninstall };
+    if (!size && !install && !sessions && !uninstall && !promptSize) continue;
+    const docs = { size, install, sessions, uninstall, promptSize };
     const iso = docs.sessions?.generatedAt || docs.size?.generatedAt
-      || docs.install?.generatedAt || docs.uninstall?.generatedAt || null;
+      || docs.install?.generatedAt || docs.uninstall?.generatedAt
+      || docs.promptSize?.generatedAt || null;
     const t = iso ? Date.parse(iso) : stampEpoch(stamp);
     if (!Number.isFinite(t)) continue;
     runs.push({ stamp, t, ...docs });
@@ -1582,13 +1593,23 @@ function automationMetric(run, id, realSpan = null) {
     // verdict so the ⑥ card can lay out a pass/fail strip instead of a curve.
     return { v: null, verdict: worstOf(rows), budget: null };
   }
+  if (id === "prompt-size") {
+    // [SD-PERF] 7th metric: the automation chain's big row is the headline
+    // prompt-size row (`durationMs` carries the character count, as ① carries
+    // MB in `durationMs`). Observation only: verdict is always observed.
+    const row = (run.promptSize?.rows || []).find(
+      (r) => r.component === "prompt-size" && typeof r.durationMs === "number",
+    );
+    if (!row) return null;
+    return { v: row.durationMs, verdict: row.verdict ?? "observed", budget: null };
+  }
   return null;
 }
 
 /**
- * The real machine's six values, from the live reading.
+ * The real machine's seven values, from the live reading.
  *
- * `missing` is a first-class verdict, not an empty cell. Two of the six are
+ * `missing` is a first-class verdict, not an empty cell. Two of the seven are
  * structurally unmeasurable here and pretending otherwise is the one thing
  * this report exists to prevent:
  *
@@ -1757,6 +1778,25 @@ export function realMetrics(data, automation) {
       : chat ? "没有 first-chat-e2e 行（窗口未闭合）" : "日志里没有对话",
   };
 
+  // ⑦ — prompt characters of the first answered chat's first task request.
+  // Observation only (phase 1): no numeric line, never an exit-code failure.
+  const ps = chat?.promptSize ?? null;
+  out["prompt-size"] = ps
+    ? {
+      v: ps.chars,
+      unit: "chars",
+      budget: null,
+      verdict: "observed",
+      note: `system ${ps.systemChars} + history ${ps.historyChars} + tools ${ps.toolsChars}（messages ${ps.messages} 条）；仅 hyperbot 后端；一期仅观测，无数值线`,
+    }
+    : {
+      v: null,
+      unit: "chars",
+      budget: null,
+      verdict: "missing",
+      note: "本次日志无 prompt-size 行（stub/fixed 路由或旧包）；仅 hyperbot 后端会写",
+    };
+
   // ⑥ — macOS has nothing to sweep.
   const isMac = process.platform === "darwin";
   out.uninstall = {
@@ -1834,6 +1874,9 @@ function verdictBadge(v) {
 function fmtValue(v, unit) {
   if (v === null || v === undefined) return "—";
   if (unit === "MB") return `${Math.round(v * 10) / 10}MB`;
+  // [SD-PERF] 7th metric: character count, same shape as the detailed report's
+  // fmtChars (`${Math.round(n)} chars`) so the two reports print one format.
+  if (unit === "chars") return `${Math.round(v)} chars`;
   const x = Number.isInteger(v) ? v : Math.round(v * 10) / 10;
   return x >= 1000 ? `${(x / 1000).toFixed(1)}s` : `${x}ms`;
 }
@@ -1984,7 +2027,7 @@ export function sizeFailureCount(data, automation) {
 }
 
 // ---------------------------------------------------------------------------
-// the six metric cards' rows, from the live reading
+// the seven metric cards' rows, from the live reading
 
 export function sizeRows(data, automation) {
   // Newest wins, matching sizeVerdict(): the chain is ascending, so walking it
@@ -2191,10 +2234,37 @@ function uninstallRows() {
       : "本机未执行卸载，无残留数据",
   }];
 }
+
+/** [SD-PERF] ⑦ — prompt characters of the first answered chat's first task request.
+ * Observation only: no numeric line, verdict is always `observed`, never an
+ * exit-code failure. Rows reuse promptSizeRows() from perf-metrics-files so
+ * the real report, the automation chain and the gate write ONE row shape. */
+function promptSizeRows(data) {
+  const chat = pickFirstChat(data.chats);
+  const size = chat?.promptSize ?? null;
+  if (!size) {
+    return [{
+      component: "prompt-size",
+      value: null,
+      unit: "chars",
+      budget: null,
+      verdict: "missing",
+      note: "本次日志无 prompt-size 行（stub/fixed 路由或旧包）；仅 hyperbot 后端会写",
+    }];
+  }
+  return d3PromptSizeRows(size).map((r) => ({
+    component: r.component,
+    value: r.durationMs,
+    unit: "chars",
+    budget: null,
+    verdict: "observed",
+    note: r.note,
+  }));
+}
 // ---------------------------------------------------------------------------
-// the six metrics
+// the seven metrics
 //
-// The SAME six the automation report carries, in the same order and with the
+// The SAME seven the automation report carries, in the same order and with the
 // same titles, because the point of this report is to be read side by side
 // with that one. What differs is which side of the comparison is measured
 // here and which is the yardstick.
@@ -2213,6 +2283,10 @@ const METRICS = [
   { id: "session-warm", title: "④ 热启动", unit: "ms", kind: "warm", rows: (d) => launchRows(d, "warm") },
   { id: "first-chat", title: "⑤ 首对话", unit: "ms", rows: chatRows },
   { id: "uninstall", title: "⑥ 卸载残留", unit: null, rows: () => uninstallRows(), noCurve: true },
+  // [SD-PERF] 7th metric: the same order the detailed report cards print
+  // (① ② ③ ④ ⑤ ⑤b ⑥ ⑦). Observation only — no numeric line, starts as
+  // `observed` when measured, `missing` only when the log has no mark.
+  { id: "prompt-size", title: "⑦ 提示词数量", unit: "chars", rows: promptSizeRows },
 ];
 
 // Why each metric's automation line is a yardstick and not the same quantity.
@@ -2292,6 +2366,10 @@ const COMPARABILITY = {
   // (first-chat-e2e, run-enqueue → run 终态), the user's own timing
   // definition; first-chat-app (model removed) is a small metric listed apart.
   "first-chat": "同一口径：大数字 = 整窗 first-chat-e2e（run-enqueue → run 终态，含模型往返）；小指标 first-chat-app = 整窗减去落在窗口内的模型段（已去除模型），分列不混用。",
+  // [SD-PERF] 7th metric: prompt characters (system + history + tools) of the
+  // first answered chat's first task request. Observation only — no numeric
+  // line, never affects the exit code.
+  "prompt-size": "同一口径：首对话首轮任务请求发出前发送给模型的提示词字符数（chars = system + history + tools）；不是 token 数、不是消息条数；仅 hyperbot 后端；一期仅观测，无数值线。",
   // The reason ⑥ is not comparable depends on the host. Hard-coding the macOS
   // story makes the card state something false on Linux and Windows, where an
   // installer-style uninstall does exist and simply did not run here.
@@ -2414,7 +2492,7 @@ export function renderHtml(data, ctx = {}) {
       : measuredReal < 2 ? "（再跑一次即连成线）" : "";
     const hint = svg
       ? `${esc(comparability(m.id))} 实测 ${measuredReal} 次${growth} · 自动化 ${autoPoints.length} 次`
-      : `没有可画的时长：两边都没有测量值${m.structurallyMissing ? "（本机无此项）" : ""}。${esc(comparability(m.id))}`;
+      : `没有可画的${m.unit === "chars" ? "数值" : "时长"}：两边都没有测量值${m.structurallyMissing ? "（本机无此项）" : ""}。${esc(comparability(m.id))}`;
 
     return `<details class="card trend" open>
   <summary><span class="title">${esc(m.title)}</span>${verdictBadge(worstOf(rows))}<span class="chev" aria-hidden="true">▾</span></summary>
@@ -2450,9 +2528,9 @@ export function renderHtml(data, ctx = {}) {
   }).join("\n");
 
   // --- headline ----------------------------------------------------------
-  // Counted per METRIC, not per table row. There are six metrics (that is
-  // what 六指标 means) and ③④ alone contribute ten components each, so a
-  // row count printed "实测 28/6" — a number that cannot exist. A metric is
+  // Counted per METRIC, not per table row. There are seven metrics (that is
+  // what 七指标 means) and ③④ alone contribute ten components each, so a
+  // row count printed "实测 28/7" — a number that cannot exist. A metric is
   // counted as measured when its own headline row carries a number, and its
   // badge is the worst thing its rows say.
   const cardState = METRICS.map((m) => ({ id: m.id, rows: live[m.id], worst: worstOf(live[m.id]) }));
@@ -2467,8 +2545,8 @@ export function renderHtml(data, ctx = {}) {
     ? `${failedMetrics.map((c) => METRICS.find((m) => m.id === c.id).title).join("、")} 超出判定线`
     : missingMetrics.length > 0
       ? `已测项全部在预算线内 · ${missingMetrics.length} 项测不出来`
-      : "六项全部在预算线内";
-  const overallMeta = `实测 ${measuredMetrics.length}/6 · 缺失 ${missingMetrics.length}`
+      : "七项全部在预算线内";
+  const overallMeta = `实测 ${measuredMetrics.length}/7 · 缺失 ${missingMetrics.length}`
     + ` · 无需看护 ${naMetrics.length}`
     + ` · 自动化历史 ${automation.length} 次 · 真机历史 ${realPast.length} 次`;
 
@@ -2614,7 +2692,7 @@ export function renderHtml(data, ctx = {}) {
   <div class="section-title">历史趋势曲线</div>
   ${trendCards}
 
-  <div class="section-title">六指标卡片</div>
+  <div class="section-title">七指标卡片</div>
   ${metricCards}
 
   <div class="section-title">证据</div>
@@ -2714,7 +2792,7 @@ function main() {
     0,
   );
   // ①'s verdict counts too. The report renders the size card and colours the
-  // banner from all six groups, so a size row over its line is a failing report
+  // banner from all seven groups, so a size row over its line is a failing report
   // — and the usage text promises `0 = every judged row is ok or within
   // tolerance`. It used to be excluded from `failures` altogether, so the HTML
   // said 超出判定线 while the command exited 0 and the text summary said
@@ -2769,7 +2847,7 @@ function main() {
   // --- the snapshot -------------------------------------------------------
   //
   // The trend needs a history and the only place a real-machine point can come
-  // from is a previous real run. So this run writes its own six values to
+  // from is a previous real run. So this run writes its own seven values to
   // release/real-install/<stamp>/real.json and the NEXT run reads them back.
   //
   // It is written before renderHtml() so the file named in the report's

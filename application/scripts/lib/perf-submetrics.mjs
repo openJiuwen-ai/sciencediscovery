@@ -42,6 +42,11 @@
 //     out — the list is empty on purpose.
 //   - ⑥ is three pass/fail sweeps (processes / ports / data footprint), each a
 //     residue class; together they ARE the metric.
+//   - ⑦ prompt-size is a character count, not a time window: its big number is
+//     the total chars and the three rows below it are the system / history /
+//     tools breakdown that SUMS to it (chars = systemChars + historyChars +
+//     toolsChars). They are emitted by the same prompt-size mark, not event
+//     pairs, so no containment applies.
 //
 // This table is deliberately NOT used for judging. The gate still judges every
 // component in perf-budget.json and the banner still counts every failure; the
@@ -82,6 +87,11 @@ export const SUBMETRIC_OF = {
   // is no stamped segment to break the window into.
   "later-chat": [],
   uninstall: ["processes", "ports", "data-footprint"],
+  // [SD-PERF] 7th metric: the headline is chars = system + history + tools, so
+  // its three listed breakdown rows ARE the parts that sum to the big number.
+  // They are not event pairs (no PAIRS entry), so the pair-table test has a
+  // dedicated branch for this card (like size / uninstall).
+  "prompt-size": ["prompt-size-system", "prompt-size-history", "prompt-size-tools"],
 };
 
 /** The small metrics a card lists beneath its big number, in display order.

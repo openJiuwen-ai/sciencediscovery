@@ -3,7 +3,7 @@
 // did not measure.
 //
 //   F19  a directory missing sessions.json/uninstall.json (the documented
-//        --skip-smoke shape, a dead smoke) must NOT render 六指标全部通过
+//        --skip-smoke shape, a dead smoke) must NOT render 七指标全部通过
 //   F24  a size doc with a not-judged row (exit 3) must not wear a green
 //        badge; a single-session doc must still render the ④ card; all six
 //        metric groups always render, missing ones as not-run
@@ -11,7 +11,7 @@
 //   F21   a not-run card renders its reason (why the metric is missing)
 //   F27  an all-skipped ⑤ (the no-chat smoke exemption — every local run
 //        and every scheduled smoke) is NOT a measurement: the banner must
-//        say 未测完, not 六指标全部通过, while the exemption is relayed
+//        say 未测完, not 七指标全部通过, while the exemption is relayed
 //   F28  the meta counters count each row ONCE — a session summary covers
 //        the api rows too, and the ⑤ block counts those again; one hanging
 //        api row must read "hang 1", never "hang 2"
@@ -74,8 +74,21 @@ const INSTALL_OK = {
   rows: [{ component: "install-dit", durationMs: 52000, verdict: "ok", budget: 180000, sessionKind: "install" }],
   exitCode: 0,
 };
+// [SD-PERF] 7th metric (prompt-size): the exact row shape
+// perf-metrics-files.promptSizeRows() writes — big row (chars = system +
+// history + tools) plus three part rows, every verdict observed, budget null.
+const PROMPT_SIZE_OK = {
+  machine: "ci-test", generatedAt: "t", kind: "prompt-size", exitCode: 0,
+  rows: [
+    { component: "prompt-size", durationMs: 12345, chars: 12345, systemChars: 2345, historyChars: 5000, toolsChars: 5000, messages: 2, verdict: "observed", budget: null, note: "首对话首轮任务请求发出前提示词字符数 = system + history + tools（messages 2 条）；仅 hyperbot 后端；一期仅观测，无数值线" },
+    { component: "prompt-size-system", durationMs: 2345, chars: 2345, verdict: "observed", budget: null, note: "system prompt 字符数（最终 systemPrompt.length）" },
+    { component: "prompt-size-history", durationMs: 5000, chars: 5000, verdict: "observed", budget: null, note: "history 字符数（消息列表 JSON.stringify 后的长度）" },
+    { component: "prompt-size-tools", durationMs: 5000, chars: 5000, verdict: "observed", budget: null, note: "tools 字符数（工具定义 JSON.stringify 后的长度）" },
+  ],
+};
+const writePromptSize = (dir) => writeFileSync(join(dir, "perf-7-prompt-size-win.json"), JSON.stringify(PROMPT_SIZE_OK));
 
-test("F19: a skip-smoke-shaped dir (size+install only) reads 未测完, never 六指标全部通过", () => {
+test("F19: a skip-smoke-shaped dir (size+install only) reads 未测完, never 七指标全部通过", () => {
   const dir = tmp();
   try {
     writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
@@ -84,22 +97,22 @@ test("F19: a skip-smoke-shaped dir (size+install only) reads 未测完, never �
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
     assert.ok(html.includes("未测完"), "the headline must name the unmeasured groups");
-    assert.ok(!html.includes("六指标全部通过"), "half the metrics were never measured — ALL-OK is the false-green F19 pins");
-    assert.ok(html.includes("未测量 4/6"), "the meta line counts the unmeasured groups");
+    assert.ok(!html.includes("七指标全部通过"), "half the metrics were never measured — ALL-OK is the false-green F19 pins");
+    assert.ok(html.includes("未测量 5/7"), "the meta line counts the unmeasured groups (③④⑤⑥⑦)");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("F19: an empty directory reports 未测量 6/6 and still renders all six cards", () => {
+test("F19: an empty directory reports 未测量 7/7 and still renders all seven cards", () => {
   const dir = tmp();
   try {
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    assert.ok(!html.includes("六指标全部通过"));
-    assert.ok(html.includes("未测量 6/6"));
-    for (const t of ["① 安装包大小", "② 安装时长", "③ 首次初始化", "④ 热启动", "⑤ 首对话", "⑥ 卸载残留"]) {
+    assert.ok(!html.includes("七指标全部通过"));
+    assert.ok(html.includes("未测量 7/7"));
+    for (const t of ["① 安装包大小", "② 安装时长", "③ 首次初始化", "④ 热启动", "⑤ 首对话", "⑥ 卸载残留", "⑦ 提示词数量"]) {
       assert.ok(html.includes(t), `group ${t} must always render`);
     }
   } finally {
@@ -114,7 +127,7 @@ test("F19: a corrupt gate JSON surfaces its parse error as the group's reason, n
     const res = runReport(dir);
     assert.equal(res.status, 0);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    assert.ok(!html.includes("六指标全部通过"));
+    assert.ok(!html.includes("七指标全部通过"));
     assert.ok(html.includes("解析失败"), "the corrupt file's reason must be visible");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -233,13 +246,13 @@ test("F20: --out <path> before the directory does not swallow the directory", ()
     assert.equal(res2.status, 0, `stderr: ${res2.stderr}`);
     const html = readFileSync(out, "utf8");
     assert.ok(html.includes("① 安装包大小"), "the report was written from the right dir despite flag-before-positional");
-    assert.ok(!html.includes("六指标全部通过"), "sanity: still honest about unmeasured groups");
+    assert.ok(!html.includes("七指标全部通过"), "sanity: still honest about unmeasured groups");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("the full six-metric shape (all files present, no hang/regression) is the ONLY way to 六指标全部通过", () => {
+test("the full six-metric shape (all files present, no hang/regression) is the ONLY way to 七指标全部通过", () => {
   const dir = tmp();
   try {
     writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
@@ -273,24 +286,25 @@ test("the full six-metric shape (all files present, no hang/regression) is the O
         { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
       ],
     }));
+    writePromptSize(dir);
     const res = runReport(dir);
     assert.equal(res.status, 0);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    assert.ok(html.includes("六指标全部通过"), "all six groups judged with real api rows — the one shape that earns the label");
-    assert.ok(html.includes("未测量 0/6"));
+    assert.ok(html.includes("七指标全部通过"), "all seven groups judged with real api rows — the one shape that earns the label");
+    assert.ok(html.includes("未测量 0/7"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("F27: an all-skipped ⑤ (no-chat smoke shape) reads 未测完, never 六指标全部通过", () => {
+test("F27: an all-skipped ⑤ (no-chat smoke shape) reads 未测完, never 七指标全部通过", () => {
   const dir = tmp();
   try {
     writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
     writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
     // the author's own local-run shape: six files, sessions carry a first
     // session whose api rows are ALL skipped (no chat sent) — the headline
-    // used to read 六指标全部通过 while the ⑤ card itself said 未测量.
+    // used to read 七指标全部通过 while the ⑤ card itself said 未测量.
     writeFileSync(join(dir, "sessions.json"), JSON.stringify({
       machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
       sessions: [
@@ -316,12 +330,13 @@ test("F27: an all-skipped ⑤ (no-chat smoke shape) reads 未测完, never 六�
         { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
       ],
     }));
+    writePromptSize(dir);
     const res = runReport(dir);
     assert.equal(res.status, 0);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    assert.ok(!html.includes("六指标全部通过"), "F27: ⑤ was exempted, not measured — ALL-OK is the false green");
+    assert.ok(!html.includes("七指标全部通过"), "F27: ⑤ was exempted, not measured — ALL-OK is the false green");
     assert.ok(html.includes("未测完"), "the banner must name ⑤ as unmeasured");
-    assert.ok(html.includes("未测量 1/6"), "the meta counts the exempted ⑤");
+    assert.ok(html.includes("未测量 1/7"), "the meta counts the exempted ⑤");
     assert.ok(html.includes("未发送对话（无对话豁免）"), "the exemption is relayed as the reason");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -376,11 +391,11 @@ test("F28: one hanging api row counts once — the meta reads hang 1, never hang
     const res = runReport(dir);
     assert.equal(res.status, 0);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    // the meta line: `hang N · 口径错误 N · regression N · 未测量 N/6`.
+    // the meta line: `hang N · 口径错误 N · regression N · 未测量 N/7`.
     // 口径错误 sits between hang and regression because perf-gate exits 1 on
     // it exactly as it does on hang — a banner that counted only hang would
     // read 全部通过 over a run the gate rejected.
-    const m = html.match(/hang (\d+) · 口径错误 (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
+    const m = html.match(/hang (\d+) · 口径错误 (\d+) · regression (\d+) · 未测量 (\d+)\/7/);
     assert.ok(m, "the meta line renders");
     assert.equal(m[1], "1", "F28: the single hanging api row counts ONCE (session-summary + ⑤-block used to double it)");
     assert.equal(m[2], "0", "no inverted pair in this fixture");
@@ -438,7 +453,7 @@ test("F29: the two-round smoke renders each ⑤ component ONCE — never duplica
   }
 });
 
-test("F31: all six files present but one not-judged size row reads 未测完, never 六指标全部通过", () => {
+test("F31: all six files present but one not-judged size row reads 未测完, never 七指标全部通过", () => {
   const dir = tmp();
   try {
     // the F31 shape: an exit-3 size doc whose manifest lacks a piece — the
@@ -480,12 +495,13 @@ test("F31: all six files present but one not-judged size row reads 未测完, ne
         { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
       ],
     }));
+    writePromptSize(dir);
     const res = runReport(dir);
     assert.equal(res.status, 0);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    assert.ok(!html.includes("六指标全部通过"), "F31: a judged group carrying an unmeasured row must not earn the green banner");
+    assert.ok(!html.includes("七指标全部通过"), "F31: a judged group carrying an unmeasured row must not earn the green banner");
     assert.ok(html.includes("未测完"), "the banner names the partially-unmeasured group");
-    assert.ok(html.includes("未测量 1/6"), "the meta counts the group with row-level gaps");
+    assert.ok(html.includes("未测量 1/7"), "the meta counts the group with row-level gaps");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -496,7 +512,7 @@ test("F30: a warm-round api hang never vanishes — merged into ⑤ and counted 
   try {
     // the F30 shape: first session judged a full ok chat, warm session's
     // run-enqueue is hang — the F29 one-session selection dropped the warm
-    // verdict entirely (banner read 六指标全部通过, meta hang 0).
+    // verdict entirely (banner read 七指标全部通过, meta hang 0).
     writeFileSync(join(dir, "sessions.json"), JSON.stringify({
       machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 1,
       sessions: [
@@ -520,11 +536,11 @@ test("F30: a warm-round api hang never vanishes — merged into ⑤ and counted 
     assert.equal(res.status, 0);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
     // the measured hang is visible in the meta — counted ONCE
-    const m = html.match(/hang (\d+) · 口径错误 (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
+    const m = html.match(/hang (\d+) · 口径错误 (\d+) · regression (\d+) · 未测量 (\d+)\/7/);
     assert.ok(m, "the meta line renders");
     assert.equal(m[1], "1", "F30: the warm round's hang must survive the merge (the one-session selection dropped it)");
     assert.equal(m[2], "0", "no inverted pair in this fixture");
-    assert.ok(!html.includes("六指标全部通过"), "a measured hang can never coexist with the green banner");
+    assert.ok(!html.includes("七指标全部通过"), "a measured hang can never coexist with the green banner");
     // the ⑤ table shows the merged row ONCE with the worse verdict
     const cards = html.split('<section class="card"').slice(1);
     const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
@@ -583,6 +599,7 @@ test("maintainer-round: the warm round's no-chat skipped never buries the first 
         },
       ],
     }));
+    writePromptSize(dir);
     const res = runReport(dir);
     assert.equal(res.status, 0);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
@@ -604,11 +621,11 @@ test("maintainer-round: the warm round's no-chat skipped never buries the first 
     assert.ok(!chatCard.includes("轮 skipped"), "a skipped (no-chat) round carries no judgement note");
     assert.ok(!/first 轮判定（warm 轮|warm 轮判定（first 轮/.test(chatCard), "one judged round only -> no cross-round note");
     // the banner does NOT name ⑤ as unmeasured — the real round judged it
-    const m = html.match(/hang (\d+) · 口径错误 (\d+) · regression (\d+) · 未测量 (\d+)\/6/);
+    const m = html.match(/hang (\d+) · 口径错误 (\d+) · regression (\d+) · 未测量 (\d+)\/7/);
     assert.ok(m, "the meta line renders");
     assert.equal(m[4], "0", "⑤ is judged: the warm round's exemption cannot un-judge the first round's measurement");
-    // the one shape that earns the green banner: ①②③④⑤⑥ all judged
-    assert.ok(html.includes("六指标全部通过"), "a really-chatted round 1 keeps the all-green label earnable");
+    // the one shape that earns the green banner: ①②③④⑤⑥⑦ all judged
+    assert.ok(html.includes("七指标全部通过"), "a really-chatted round 1 keeps the all-green label earnable");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -3221,7 +3238,7 @@ test("first-chat-e2e belongs to ⑤, never to the launch cards", () => {
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    const cards = html.split("六指标卡片")[1].split("CI 体系总览")[0];
+    const cards = html.split("七指标卡片")[1].split("CI 体系总览")[0];
     const cardOf = (t) => (cards.split(`<section class="card">`).find((s) => s.includes(t)) || "");
     assert.ok(cardOf("⑤ 首对话").includes("first-chat-e2e"), "⑤ carries the end-to-end window");
     assert.ok(!cardOf("③ 首次初始化").includes("first-chat-e2e"), "③ must not carry a chat row");
@@ -3256,7 +3273,7 @@ test("a budget far from the data stops setting the y scale, and says so", () => 
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    const trend = html.split("历史趋势曲线")[1].split("六指标卡片")[0];
+    const trend = html.split("历史趋势曲线")[1].split("七指标卡片")[0];
     assert.ok(trend.includes("超出本图范围"), "the off-scale budget is stated, never silently missing");
     // the axis follows the data (~2s), not the off-scale budget line (180s)
     const ticks = [...trend.matchAll(/class="tick">([\d.]+)(s|ms)</g)]
@@ -3289,7 +3306,7 @@ test("W9③: the 合计 budget line comes from the table, so it cannot move with
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    const trend = html.split("历史趋势曲线")[1].split("六指标卡片")[0];
+    const trend = html.split("历史趋势曲线")[1].split("七指标卡片")[0];
     // The 合计 dashed line: api-ready 3920 + shell-boot 8638 = 12558ms,
     // identical in both runs. Under the old mixed sum the two runs differed
     // (90000 vs 12558), so the reference line depended on the measurement.
@@ -3333,7 +3350,7 @@ test("SD-PERF-③: the ③ trend curve is wizard-ui-ready alone — never a sum 
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    const trend = html.split("历史趋势曲线")[1].split("六指标卡片")[0];
+    const trend = html.split("历史趋势曲线")[1].split("七指标卡片")[0];
     const card = trend.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("③ 首次初始化"));
     assert.ok(card, "the ③ trend card renders");
     const metricBlock = card.split('class="metric-curve"')[1] || "";
@@ -3354,7 +3371,7 @@ test("SD-PERF-③: the ③ trend curve is wizard-ui-ready alone — never a sum 
 // `first` sessions (a wizard round and a with-data round). The report shows
 // only the wizard round's rows under ③ — but narrowing what is MEASURED must
 // not narrow what can FAIL. Before these tests a hang in the other round
-// vanished from the card AND from the banner, which then read 「六指标全部通过」
+// vanished from the card AND from the banner, which then read 「七指标全部通过」
 // over a gate that had exited 1 (review F1 on #2584).
 
 /** A two-round `first` fixture: `wizardRound` rows + `otherRound` rows. */
@@ -3384,7 +3401,7 @@ test("③ two rounds: a hang in the OTHER round keeps the banner red and is coun
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = stripTags(readFileSync(join(dir, "win安装包性能报告.html"), "utf8"));
-    assert.ok(!html.includes("六指标全部通过"), "a hang in the other round must not read as all-green");
+    assert.ok(!html.includes("七指标全部通过"), "a hang in the other round must not read as all-green");
     assert.match(html, /hang 1\b/, "the other round's hang is counted in the banner");
     // Scoped to the ③ card (split on its <section>, not on a phrase: the
     // glossary at the top of the page mentions every title first) and matched
@@ -3427,7 +3444,7 @@ test("③ two rounds: a wizard round whose own wizard-ui-ready hung is a hang, n
     const html = stripTags(readFileSync(join(dir, "win安装包性能报告.html"), "utf8"));
     assert.ok(!html.includes("本次启动没有走首次向导"), "a hung wizard-ui-ready IS the wizard round — it must not be reported as a launch that skipped the wizard");
     assert.match(html, /hang 1\b/, "the wizard round's own hang is counted");
-    assert.ok(!html.includes("六指标全部通过"), "and the banner stays red");
+    assert.ok(!html.includes("七指标全部通过"), "and the banner stays red");
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
@@ -3473,7 +3490,7 @@ test("⑥ has a trend card too: six metrics means six cards", () => {
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
-    const trend = html.split("历史趋势曲线")[1].split("六指标卡片")[0];
+    const trend = html.split("历史趋势曲线")[1].split("七指标卡片")[0];
     assert.ok(trend.includes("⑥ 卸载残留"), "⑥ keeps a card in the trend section");
     assert.ok(trend.includes("pf-strip"), "and shows its sweep result, not a fabricated curve");
     assert.ok(trend.includes("通过"), "the sweep verdict is rendered per run");
@@ -3651,7 +3668,7 @@ test("no doc under either name renders 未测完, never a green headline", () =>
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
     assert.ok(html.includes("未测完"), "an empty dir must name the unmeasured groups");
-    assert.ok(!html.includes("六指标全部通过"), "an empty dir must never claim a pass");
+    assert.ok(!html.includes("七指标全部通过"), "an empty dir must never claim a pass");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -4354,6 +4371,7 @@ test("[SD-PERF-⑤b] a not-applicable ⑤b (one message sent) reads 不适用 on
       ],
     }));
     writeFileSync(join(dir, "sessions.json"), JSON.stringify(doc));
+    writePromptSize(dir);
     const res = runReport(dir);
     assert.equal(res.status, 0, `stderr: ${res.stderr}`);
     const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
@@ -4364,10 +4382,10 @@ test("[SD-PERF-⑤b] a not-applicable ⑤b (one message sent) reads 不适用 on
     assert.match(card, /不适用——no later chat was answered/, "the reason is relayed verbatim");
     assert.ok(!/通过/.test(card.split("<table>")[0]), "a not-applicable card is never green");
     // The whole point: ⑤b is a sub-metric of ⑤, so "no 2nd message" must not
-    // read as a seventh metric left unmeasured — nor may the card claim ⑤b
-    // was measured when nothing answered.
-    assert.ok(html.includes("六指标全部通过"), "one-message smoke still earns the all-green banner when the six are judged");
-    assert.ok(html.includes("未测量 0/6"), "⑤b does not count toward /6");
+    // read as a metric left unmeasured — nor may the card claim ⑤b was
+    // measured when nothing answered.
+    assert.ok(html.includes("七指标全部通过"), "one-message smoke still earns the all-green banner when the seven are judged");
+    assert.ok(html.includes("未测量 0/7"), "⑤b does not count toward /7");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -4800,7 +4818,7 @@ test("G7: the Hyperbot-only guard rows wear the 新增 marker; long-standing row
 // that lists the big metric first and the small metrics under it), and two
 // columns worth reading — 起止打点 (the real event pair `xxx -> xxx`) and
 // 备注（计算方式）(how the number is produced). The section names tests have
-// anchored on for a year (历史趋势曲线 / 六指标卡片) stay in the page as the
+// anchored on for a year (历史趋势曲线 / 七指标卡片) stay in the page as the
 // block kickers, so every existing split-based assertion still lands.
 
 test("G7: the two-block layout numbers the big blocks and keeps the anchored section names", () => {
@@ -4820,16 +4838,16 @@ test("G7: the two-block layout numbers the big blocks and keeps the anchored sec
     // content — every `split("历史趋势曲线")[1].split("CI 体系总览")[0]` in this
     // suite relies on that order.
     const iTrend = html.indexOf("历史趋势曲线");
-    const iCards = html.indexOf("六指标卡片");
+    const iCards = html.indexOf("七指标卡片");
     const iGloss = html.indexOf("指标释义");
     const iCi = html.indexOf("CI 体系总览");
     assert.ok(iTrend > 0 && iCards > iTrend && iGloss > iCards && iCi > iGloss,
-      "anchored section names keep their order: 历史趋势曲线 → 六指标卡片 → 指标释义 → CI 体系总览");
+      "anchored section names keep their order: 历史趋势曲线 → 七指标卡片 → 指标释义 → CI 体系总览");
     assert.match(html, /<div class="section-kicker">大指标曲线 · 历史趋势曲线/);
-    assert.match(html, /<div class="section-kicker">当前测试 · 六指标卡片/);
-    // The "六指标卡片" block's slice (used by the ⑤ tests) still contains the cards.
-    const cardsSection = html.split("六指标卡片")[1].split("CI 体系总览")[0];
-    assert.ok(cardsSection.includes("① 安装包大小"), "the six cards still sit in the 六指标卡片 slice");
+    assert.match(html, /<div class="section-kicker">当前测试 · 七指标卡片/);
+    // The "七指标卡片" block's slice (used by the ⑤ tests) still contains the cards.
+    const cardsSection = html.split("七指标卡片")[1].split("CI 体系总览")[0];
+    assert.ok(cardsSection.includes("① 安装包大小"), "the six cards still sit in the 七指标卡片 slice");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -4862,9 +4880,9 @@ test("G7: the current-test table carries 起止打点 (real event pair) and 备�
     assert.match(html, /<thead><tr><th>组件<\/th><th>测量值<\/th><th>预算<\/th><th>判定<\/th><th>起止打点<\/th><th>备注（计算方式）<\/th><\/tr><\/thead>/,
       "the table header carries the two new columns in the asked-for order");
     // 起止打点 is the REAL event pair from the parser's pair table. Scope the
-    // lookup to the 六指标卡片 block: the trend cards (part one) render rows
+    // lookup to the 七指标卡片 block: the trend cards (part one) render rows
     // with the same component names but no 起止打点 cell.
-    const cards = html.split("六指标卡片")[1].split("指标释义")[0];
+    const cards = html.split("七指标卡片")[1].split("指标释义")[0];
     const stripTags = (s) => s.replace(/<[^>]+>/g, "");
     const rows = [...cards.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((m) => m[1].trim());
     const spanOf = (comp) => {

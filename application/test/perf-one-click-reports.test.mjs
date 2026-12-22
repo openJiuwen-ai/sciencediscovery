@@ -213,7 +213,7 @@ test("plan renderer: an empty run dir renders every group as 未采到 instead o
     const html = render(tmp);
     assert.match(html, /<title>Windows 安装包性能报告<\/title>/, "the report skeleton must still be written");
     const unmeasured = html.match(/大指标 · 未采到（本次无该指标的数据）/g) || [];
-    assert.equal(unmeasured.length, 6, "all six groups (①②③④⑤⑤b) must say 未采到 — one per card");
+    assert.equal(unmeasured.length, 7, "all seven groups (①②③④⑤⑤b⑦) must say 未采到 — one per card");
     assert.doesNotMatch(html, /TypeError|Cannot read properties/, "no exception text may leak into the report");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -318,11 +318,11 @@ test("plan renderer (a): a Linux doc whose rows live under sessions[] renders it
     assert.match(html, /大指标 · 无数据冷启动 setup-ui-ready 40\.65 s/, "③ must render its measured value from sessions[]");
     assert.match(html, /大指标 · 热启动 ui-ready 13\.84 s/, "④ must render its measured value from sessions[]");
     assert.match(html, /大指标 · first-chat-e2e 3\.27 s/, "⑤ must render its measured value from sessions[]");
-    // ①②⑤b have no doc in this dir and legitimately read 未采到; the three
+    // ①②⑤b⑦ have no doc in this dir and legitimately read 未采到; the three
     // that DO have sessions[] data must not.
     const unmeasured = html.match(/大指标 · 未采到（本次无该指标的数据）/g) || [];
-    assert.equal(unmeasured.length, 3,
-      "exactly ①②⑤b may be 未采到 — the sessions[] docs for ③④⑤ must not read as 未运行");
+    assert.equal(unmeasured.length, 4,
+      "exactly ①②⑤b⑦ may be 未采到 — the sessions[] docs for ③④⑤ must not read as 未运行");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

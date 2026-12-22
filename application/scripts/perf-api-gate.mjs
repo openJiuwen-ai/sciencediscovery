@@ -25,7 +25,9 @@
 //
 // Env:
 //   SD_PERF_MACHINE   machine tag (default "unknown")
-//   SD_PERF_JSON_DIR  write perf-5-first-chat-linux.json here (best-effort)
+//   SD_PERF_JSON_DIR  write perf-5-first-chat-linux.json here (best-effort);
+//                     [SD-PERF] also perf-7-prompt-size-<platform>.json when
+//                     the log carries a prompt-size mark (observation only)
 //   SD_PERF_AGENT_BACKEND  --agent-backend fallback (the smoke passes the flag)
 //
 // Exit:
@@ -53,6 +55,7 @@ import {
   pairEventsOf,
 } from "./lib/parse-perf-timeline.mjs";
 import { judgeComponent, accountingVerdict, componentSkipped, BUDGETS, TOLERANCE_RATIO, OUT_OF_ORDER_JITTER_MS } from "./lib/perf-verdict.mjs";
+import { writeMetricDoc, writerPlatform, metricDoc, promptSizeRows } from "./lib/perf-metrics-files.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OUT_FILE = "perf-5-first-chat-linux.json";
@@ -639,6 +642,39 @@ if (process.env.SD_PERF_JSON_DIR) {
   try {
     mkdirSync(process.env.SD_PERF_JSON_DIR, { recursive: true });
     writeFileSync(join(process.env.SD_PERF_JSON_DIR, OUT_FILE), `${JSON.stringify(doc, null, 2)}\n`);
+    // [SD-PERF] 7th metric: the first prompt-size mark of the first ANSWERED
+    // chat window (falling back to the first window that carries one). No
+    // sample → no file; observation only, never part of `exit`.
+    let promptSize = null;
+    if (firstAnswered >= 0) {
+      const win = windows[firstAnswered];
+      promptSize = win.find((e) => e.domain === "api" && e.event === "prompt-size-mark" && e.promptSize)?.promptSize ?? null;
+    }
+    if (!promptSize) {
+      for (const win of windows) {
+        const mark = win.find((e) => e.domain === "api" && e.event === "prompt-size-mark" && e.promptSize);
+        if (mark) { promptSize = mark.promptSize; break; }
+      }
+    }
+    if (promptSize) {
+      const platform = (() => { try { return writerPlatform(); } catch { return "linux"; } })();
+      writeMetricDoc(
+        process.env.SD_PERF_JSON_DIR,
+        "7-prompt-size",
+        metricDoc("7-prompt-size", {
+          machine: doc.machine,
+          generatedAt: doc.generatedAt,
+          log: doc.log,
+          agentBackend: doc.agentBackend,
+          toleranceRatio: TOLERANCE_RATIO,
+          budgetSource: join(here, "perf-budget.json"),
+          mode: doc.mode,
+          rows: promptSizeRows(promptSize),
+          exitCode: exit,
+        }),
+        platform,
+      );
+    }
   } catch (e) {
     console.error(`perf-api-gate: SD_PERF_JSON_DIR write failed: ${e.message}`);
   }

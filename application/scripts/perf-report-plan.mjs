@@ -24,7 +24,7 @@
 //   · cards follow the §7 mockup literally — a multi-sample polyline per big
 //     metric, with the budget / regression / hang line drawn when it is in
 //     range, instead of the single-dot sketch the first draft used;
-//   · the top badge reads 「六指标：X 通过 · Y 观测中 · Z 挂死 · W 回归」;
+//   · the top badge reads 「七指标：X 通过 · Y 观测中 · Z 挂死 · W 回归」;
 //   · every row without a measured baseline (the Hyperbot-specific rows and the
 //     three UI-window metrics) is 观测中 with 「待定线（hang N s）」, exactly as
 //     the mockup shows — a hang-layer-only pass is NOT reported as 通过;
@@ -63,6 +63,10 @@ const docOf = (id) => readMetricDoc(dir, id)?.doc ?? null;
 const size = docOf("1-installer-size");
 const inst = docOf("2-install-duration");
 const smoke = docOf("6-residue-scan-targets");
+// [SD-PERF] 7th metric (prompt-size): observation-only character count,
+// hyperbot backend only. No legacy name; may legitimately be absent (a
+// jiuwenswarm run or an older package writes no file) → card reads 未采到.
+const promptSize = docOf("7-prompt-size");
 
 // ③④⑤ come through the ONE normaliser the other renderers use. The raw docs
 // have three shapes — desktop gates write flat `rows`, Linux's api-only gate
@@ -149,7 +153,10 @@ function fmtMs(ms) {
   return `${Number.isInteger(s) ? s : s.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")} s`;
 }
 const fmtMB = (mb) => (mb === null || mb === undefined ? "—" : `${Math.round(mb * 10) / 10} MB`);
-const fmtVal = (row) => (row.value === null || row.value === undefined ? "—" : row.unit === "MB" ? fmtMB(row.value) : fmtMs(row.value));
+// [SD-PERF] 7th metric: prompt characters, same unit spelling as the detailed
+// report's fmtChars ("N chars") so the two reports print one format.
+const fmtChars = (n) => (n === null || n === undefined ? "—" : `${Math.round(n)} chars`);
+const fmtVal = (row) => (row.value === null || row.value === undefined ? "—" : row.unit === "MB" ? fmtMB(row.value) : row.unit === "chars" ? fmtChars(row.value) : fmtMs(row.value));
 // Budget column, in the §7 mockup's own two spellings and no others:
 //   a row with a measured baseline → 「≤ N（基线 × 1.4）」
 //   a row with no baseline yet    → 「待定线（hang N s）」
@@ -250,6 +257,11 @@ const SPAN = {
   ports: "perf-6: netstat -ano -p tcp → $portHits（命中数）",
   "data-footprint": "perf-6: Get-ChildItem -Recurse -Force → $footprintResidue（条目数）",
   "hyperbot-node": "方案新增：perf-6 进程扫描显式匹配 hyperbot\\bin\\node.exe 与 Worker（阶段 2 落地）",
+  // [SD-PERF] 7th metric: one point-in-time marker (not a two-event pair).
+  "prompt-size": "[api] component=prompt-size phase=mark chars=…（单点打点，非两事件对；首对话首轮任务请求发出前）",
+  "prompt-size-system": "[api] component=prompt-size phase=mark systemChars=…（单点打点）",
+  "prompt-size-history": "[api] component=prompt-size phase=mark historyChars=…（单点打点）",
+  "prompt-size-tools": "[api] component=prompt-size phase=mark toolsChars=…（单点打点）",
 };
 const HOW = {
   installer: "大指标 = setup.exe 文件字节直接读取，不是小指标相加；小指标是 version.json 体积分项（压缩后 vs 解压后口径不同），用于定位体积来源。",
@@ -293,6 +305,11 @@ const HOW = {
   ports: "独立判定：按 owner PID 归属（含 Hyperbot 监听端口），非盲扫端口号。",
   "data-footprint": "独立判定：安装目录仍有条目，或真实 userData 的 wizard-state.json 仍指向冒烟 throwaway dataDir，则 hang。",
   "hyperbot-node": "新增：独立判定，显式覆盖内嵌 runtime 的 node 与 Worker 子进程（阶段 2 落地；本版采集脚本未单列该行）。",
+  // [SD-PERF] 7th metric: characters, not a duration; observation only.
+  "prompt-size": "大指标 = 合计字符数 chars = systemChars + historyChars + toolsChars（最终请求的实际内容长度，非估算、非 token）。仅 hyperbot 后端、仅首对话首轮任务请求；一期仅观测，无数值线与基线，不影响退出码。",
+  "prompt-size-system": "分项直接取 systemChars（最终 systemPrompt.length），不相加。",
+  "prompt-size-history": "分项直接取 historyChars（消息列表 JSON.stringify().length），不相加。",
+  "prompt-size-tools": "分项直接取 toolsChars（工具定义 JSON.stringify().length），不相加。",
 };
 const NEW_SET = new Set(["hyperbot", "hyperbot-ready", "hyperbot-submit", "hyperbot-dispatch", "hyperbot-node"]);
 
@@ -545,6 +562,19 @@ const g5bBigRaw = pick(chatRows, "later-chat-e2e");
 const g5bBig = g5bBigRaw ? mkRow(g5bBigRaw, "ms", { name: "后续对话（整窗 · 第 2 条起）" }) : null;
 if (g5bBig) g5bBig.how = HOW["later-chat-e2e"];
 
+// ⑦ 提示词数量 (SD-PERF 7th metric): chars = system + history + tools,
+// observation only (no line, never affects an exit code). The big row is the
+// `prompt-size` row itself; the three part rows are its composition — each a
+// length, not a duration or a time-window sub-metric, so they come from the
+// same doc's rows rather than from historyValues (unit is chars).
+const promptSizeRows = (promptSize?.rows || []).filter((r) => r && r.component);
+const g7BigRaw = pick(promptSizeRows, "prompt-size");
+const g7Big = g7BigRaw ? mkRow(g7BigRaw, "chars", { name: "提示词数量（首对话首轮请求发出前）" }) : null;
+if (g7Big) g7Big.how = HOW["prompt-size"];
+const g7Small = submetricsOf("prompt-size")
+  .map((c) => (pick(promptSizeRows, c) ? mkRow(pick(promptSizeRows, c), "chars", { srcDoc: promptSize }) : null))
+  .filter(Boolean);
+
 const valText = (row) => row.valueText !== undefined ? row.valueText : fmtVal(row);
 const budText = (row) => (row.budgetText !== undefined ? row.budgetText : fmtBudget(row));
 
@@ -585,6 +615,9 @@ const groups = [
   { no: "④", title: "④ 热启动", unit: "ms", big: g4Big, small: g4Small, kind: "launch" },
   { no: "⑤", title: "⑤ 首对话", unit: "ms", big: g5Big, small: g5Small, kind: "chat" },
   { no: "⑤b", title: "⑤b 后续对话", unit: "ms", big: g5bBig, small: g5bSmall, kind: "chat", sub: true },
+  // [SD-PERF] 7th metric: prompt characters (observation only — phase 1 has
+  // no numeric line, so the card is always 观测中 when measured).
+  { no: "⑦", title: "⑦ 提示词数量", unit: "chars", big: g7Big, small: g7Small, kind: "prompt-size" },
   // ⑥ 卸载残留 is NOT a performance metric (owner, 2026-12-17: 「第6段不是性能，忽略它就行」) —
   // it is a pass/fail sweep with no duration, so it is left out of this report.
 ];
@@ -606,8 +639,9 @@ for (const g of groups) {
         : g.no === "⑤b" ? chatRows.filter((r) => LATER_CHAT_COMPS.has(r.component))
           : g.no === "①" ? (size?.rows ?? [])
             : g.no === "②" ? (inst?.rows ?? [])
-              : [];
-  g.judged = mkRowAll(pool, g.unit, g.no === "③" ? cold : g.no === "④" ? warm : g.no === "⑤" || g.no === "⑤b" ? chat : undefined);
+              : g.no === "⑦" ? promptSizeRows
+                : [];
+  g.judged = mkRowAll(pool, g.unit, g.no === "③" ? cold : g.no === "④" ? warm : g.no === "⑤" || g.no === "⑤b" ? chat : g.no === "⑦" ? promptSize : undefined);
   // Rows the gate judged but the card does not list (and does not print as the
   // big row). A FAILING one is named on the card — never promoted into the
   // small-metric list, which exists to explain the big number, not to list
@@ -709,19 +743,19 @@ const budgetVersion = (() => {
 // across hardware are not deltas); such runs are dropped and COUNTED so the
 // report can say so. A malformed source is skipped, never fatal — the
 // deliverable is the current run; history is context.
-const RUN_METRIC = { 1: "1-installer-size", 2: "2-install-duration", 3: "3-cold-start", 4: "4-warm-start", 5: "5-first-chat", "5b": "5-first-chat" };
+const RUN_METRIC = { 1: "1-installer-size", 2: "2-install-duration", 3: "3-cold-start", 4: "4-warm-start", 5: "5-first-chat", "5b": "5-first-chat", 7: "7-prompt-size" };
 // ② follows the component THIS run measured (instComp: wizard, /S, ditto or
 // extract) — a history drawn from a different one would plot a change of
 // question as a trend. ③④⑤ are matched by session KIND, not by position:
 // see RUN_SESSION_KIND.
-const RUN_COMP = { 1: "installer", 2: instComp, 3: "wizard-ui-ready", 4: "ui-ready", 5: "first-chat-e2e", "5b": "later-chat-e2e" };
+const RUN_COMP = { 1: "installer", 2: instComp, 3: "wizard-ui-ready", 4: "ui-ready", 5: "first-chat-e2e", "5b": "later-chat-e2e", 7: "prompt-size" };
 // Which launch a history point must come from, by kind: ③ is the no-user-data
 // `first` launch, ④ the `warm` one, ⑤ the `first` launch that carried the chat.
 // The old form pinned sessionIndex 0/2/1, i.e. a three-launch log; a macOS log
 // has two, so ④ never matched and its curve was empty.
-const RUN_SESSION_KIND = { 1: undefined, 2: undefined, 3: "firstCold", 4: "warm", 5: "firstChat", "5b": "firstChat" };
+const RUN_SESSION_KIND = { 1: undefined, 2: undefined, 3: "firstCold", 4: "warm", 5: "firstChat", "5b": "firstChat", 7: undefined };
 const STAMP_DIR_RE = /^\d{8}-\d{6}$/;
-const RUN_METRIC_IDS = ["1-installer-size", "2-install-duration", "3-cold-start", "4-warm-start", "5-first-chat"];
+const RUN_METRIC_IDS = ["1-installer-size", "2-install-duration", "3-cold-start", "4-warm-start", "5-first-chat", "7-prompt-size"];
 // one run dir -> its flat gate rows (any subset of the five docs, each row
 // keeping its own sessionIndex) + the run's machine tag, or null when the
 // dir holds no readable row at all.
@@ -884,7 +918,7 @@ function historyValues(metricId, comp, kind) {
   return out;
 }
 function curveValues(g) {
-  const key = g.no === "①" ? 1 : g.no === "②" ? 2 : g.no === "③" ? 3 : g.no === "④" ? 4 : g.no === "⑤" ? 5 : "5b";
+  const key = g.no === "①" ? 1 : g.no === "②" ? 2 : g.no === "③" ? 3 : g.no === "④" ? 4 : g.no === "⑤" ? 5 : g.no === "⑦" ? 7 : "5b";
   const out = historyValues(RUN_METRIC[key], RUN_COMP[key], RUN_SESSION_KIND[key]);
   if (g.big && typeof g.big.value === "number") out.push(g.big.value);
   return out;
@@ -929,14 +963,14 @@ function bigSvg(g) {
   const maxV = Math.max(...values, budget ?? 0) * 1.08 || 1;
   const y = (v) => (baseY - (v / maxV) * (baseY - top)).toFixed(1);
   const line = budget !== null && budget <= Math.max(...values, 1) * 2.2
-    ? refLine(y, budget, b.unit === "MB" ? `预算 ${Math.round(budget)}` : `回归线 ${fmtMs(budget)}`)
+    ? refLine(y, budget, b.unit === "MB" ? `预算 ${Math.round(budget)}` : b.unit === "chars" ? `预算 ${fmtChars(budget)}` : `回归线 ${fmtMs(budget)}`)
     : "";
   const col = disp(b).cls === "bad" ? "#dc2626" : disp(b).cls === "warn" ? "#d97706" : "#1d4ed8";
   return `<svg viewBox="0 0 ${W} ${H}" width="300" height="86" role="img" aria-label="${esc(g.title)}曲线">
   <line x1="6" y1="${baseY}" x2="294" y2="${baseY}" stroke="#cbd5e1"/>
   ${line}
   ${polylineOf(values, y, col)}
-  <text x="${values.length === 1 ? 150 : 286}" y="${(Number(y(values[values.length - 1])) - 9).toFixed(1)}" text-anchor="${values.length === 1 ? "middle" : "end"}" font-size="9" font-weight="700" fill="#0f172a">${esc(b.unit === "MB" ? fmtMB(b.value) : fmtMs(b.value))}</text>
+  <text x="${values.length === 1 ? 150 : 286}" y="${(Number(y(values[values.length - 1])) - 9).toFixed(1)}" text-anchor="${values.length === 1 ? "middle" : "end"}" font-size="9" font-weight="700" fill="#0f172a">${esc(b.unit === "MB" ? fmtMB(b.value) : b.unit === "chars" ? fmtChars(b.value) : fmtMs(b.value))}</text>
 </svg>`;
 }
 
@@ -948,6 +982,14 @@ function bigSvg(g) {
 // numeric launch index (`srcSess`) in its place, which matched no stamped
 // row at all and drew every small curve as a single point.
 function smallValues(row, doc) {
+  // [SD-PERF] 7th metric: char rows come from the prompt-size doc — no session
+  // kind, same metric id as the big row; history values are matched by
+  // component alone (RUN_SESSION_KIND[7] is undefined).
+  if (doc === promptSize) {
+    const out = typeof row.value === "number" ? historyValues("7-prompt-size", row.comp, undefined) : [];
+    if (typeof row.value === "number") out.push(row.value);
+    return out;
+  }
   const kind = doc === cold ? "firstCold" : doc === warm ? "warm" : doc === chat ? "firstChat" : null;
   const metricId = kind === "firstCold" ? "3-cold-start" : kind === "warm" ? "4-warm-start" : kind === "firstChat" ? "5-first-chat" : null;
   if (!metricId || typeof row.value !== "number") return typeof row.value === "number" ? [row.value] : [];
@@ -1028,7 +1070,8 @@ function hintOf(g) {
     case "④": return `大指标 · 热启动 ui-ready ${v} · startupFlow-enter → UI-PAINTED screen=ready · 展开 ${g.small.length} 条小指标曲线`;
     case "⑤": return `大指标 · first-chat-e2e ${v} / ${lineTxt} · residual ${residual ?? "—"} ms · ${modelKindShort || "模型未知"} · 展开 ${g.small.length} 条小指标曲线`;
     case "⑤b": return `大指标 · later-chat-e2e ${v}（第 2 条消息整窗）· ${modelKindShort || "模型未知"} · 展开 ${g.small.length} 条小指标曲线`;
-
+    // [SD-PERF] 7th metric: characters, observation only — no line to quote.
+    case "⑦": return `大指标 · 首轮请求提示词 ${v}（system + history + tools）· 仅 hyperbot 后端 · 仅观测无数值线 · 展开 ${g.small.length} 条分项曲线`;
   }
 }
 function legendOf(g) {
@@ -1038,12 +1081,18 @@ function legendOf(g) {
     "④": "ui-ready（warm · startupFlow-enter → UI-PAINTED screen=ready）",
     "⑤": "first-chat-e2e（run-enqueue-enter → first-chat-run-end）",
     "⑤b": "later-chat-e2e（第 2 条消息 run-enqueue-enter → first-chat-run-end）",
+    "⑦": "prompt-size（首对话首轮请求发出前字符数）",
   }[g.no];
   const budgetCol = "#d97706";
   const kind = CHAT_GROUPS.has(g.no) && modelKindShort
     ? `<span class="r-model-kind${isMockBacked ? " is-mock" : ""}">${esc(modelKindShort)}</span>`
     : "";
-  return `${kind}<span><i style="background:#1d4ed8"></i>${esc(name)}</span><span><i style="background:${budgetCol}"></i>${g.no === "①" ? "预算线" : g.big && typeof g.big.regressionLine === "number" ? "回归线（基线 × 容差）" : g.big && g.big.verdict === "regression" ? "回归线" : "上限线（hang）"}</span>`;
+  // [SD-PERF] 7th metric: observation only — there is NO line to draw, so the
+  // legend must not claim a 上限线（hang） that does not exist.
+  const lineLegend = g.no === "⑦"
+    ? `<span><i style="background:#cbd5e1"></i>无数值线（仅观测）</span>`
+    : `<span><i style="background:${budgetCol}"></i>${g.no === "①" ? "预算线" : g.big && typeof g.big.regressionLine === "number" ? "回归线（基线 × 容差）" : g.big && g.big.verdict === "regression" ? "回归线" : "上限线（hang）"}</span>`;
+  return `${kind}<span><i style="background:#1d4ed8"></i>${esc(name)}</span>${lineLegend}`;
 }
 
 // [SD-PERF-小指标] (PR #2603 review, F16) The one line a card prints for a row
@@ -1061,7 +1110,7 @@ function unlistedFailureLine(g) {
 const cardsHtml = groups.map((g) => {
   const b = g.big;
   const rowsHtml = g.small.map((r) => {
-    const unitTxt = r.unit === "MB" ? "MB" : r.unit === "count" ? "项" : "ms";
+    const unitTxt = r.unit === "MB" ? "MB" : r.unit === "count" ? "项" : r.unit === "chars" ? "字符" : "ms";
     const dot = r.isNew ? `<span class="newdot"></span>` : "";
     const extra = r.isNew ? " · 新增" : "";
     const vals = r.unit === "MB" ? (typeof r.value === "number" ? [r.value] : []) : smallValues(r, r.srcDoc);
@@ -1137,7 +1186,7 @@ const noteHtml = (() => {
 
 // --- overall badge ------------------------------------------------------------
 const overallCls = nHang > 0 ? "bad" : nReg > 0 ? "warn" : nMiss > 0 ? "obs" : "ok";
-const overallText = `六指标：${nPass} 通过 · ${nObs6} 观测中 · ${nHang} 挂死 · ${nReg} 回归${nMiss ? ` · ${nMiss} 未采到` : ""}`;
+const overallText = `七指标：${nPass} 通过 · ${nObs6} 观测中 · ${nHang} 挂死 · ${nReg} 回归${nMiss ? ` · ${nMiss} 未采到` : ""}`;
 const ribbon = `数据：本机 perf-local 实测 ${esc(dir.split(/[\\/]/).pop())}（${esc(machine)}，${esc(genAt.replace(/\.\d+Z$/, "Z"))}）· 测试包 ${esc((size?.installer?.path || "").split(/[\\/]/).pop())} · 起止打点按 materials/用户口径-六指标起止打点.md：② ${esc(INSTALL_LABEL[instComp] ?? "安装时长")}（${esc((SPAN[instComp] ?? "").replace(/^[^:]*: /, ""))}）；③ startupFlow-enter → UI-PAINTED screen=setup；④ startupFlow-enter → UI-PAINTED screen=ready；⑤ / ⑤b run-enqueue-enter → first-chat-run-end。曲线每个点 = 一次本机采集，n 随采集次数增长。`;
 
 // --- html ---------------------------------------------------------------------

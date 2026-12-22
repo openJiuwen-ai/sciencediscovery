@@ -2402,3 +2402,53 @@ test("F3: a Hyperbot gateway window lists hyperbot-submit/dispatch as nested in 
   assert.equal(fixed.complete, true);
   assert.equal(fixed.residualMs, 0);
 });
+
+// [SD-PERF] 7th metric (prompt characters): observation-only contract and the
+// log-key redaction trap. The line shape is frozen here because the gateway
+// writer, the parser and the budget note must agree on `messageCount`.
+test("perf-budget.json promptSize section is observation-only: no numeric line, no baseline", () => {
+  const budget = JSON.parse(readFileSync(join(here, "..", "scripts", "perf-budget.json"), "utf8"));
+  const section = budget.promptSize;
+  assert.ok(section, "perf-budget.json must carry the promptSize section");
+  assert.equal(section.unit, "chars");
+  assert.match(section.note, /OBSERVATION ONLY/i);
+  for (const forbidden of ["hangChars", "baselineChars", "baseline", "tolerance", "hangMs", "budget"]) {
+    assert.equal(Object.hasOwn(section, forbidden), false, `promptSize must not carry a numeric line: ${forbidden}`);
+  }
+  assert.equal(section.observed.component, "prompt-size");
+  assert.equal(section.observed.parts.length, 3);
+});
+
+test("the ⑦ prompt-size line parses only with the messageCount key: the redacted messages= form is dropped", () => {
+  const stamp = "2026-12-07T12:00:05.000Z";
+  const good = parsePerfLine(`${stamp} INFO [api] event=sd-perf component=prompt-size phase=mark elapsed=0ms chars=4321 systemChars=1234 historyChars=2100 toolsChars=987 messageCount=3`);
+  assert.equal(good?.domain, "api");
+  assert.equal(good?.event, "prompt-size-mark");
+  assert.deepEqual(good?.promptSize, { chars: 4321, systemChars: 1234, historyChars: 2100, toolsChars: 987, messages: 3 });
+
+  // operational-logging redacts a log field literally named `messages` to
+  // "[OMITTED]": the line must be dropped (null), never half-parsed with
+  // guessed numbers.
+  const redacted = parsePerfLine(`${stamp} INFO [api] event=sd-perf component=prompt-size phase=mark elapsed=0ms chars=4321 systemChars=1234 historyChars=2100 toolsChars=987 messages="[OMITTED]"`);
+  assert.equal(redacted, null);
+  // A bare detail-less marker is also dropped rather than guessed.
+  const bare = parsePerfLine(`${stamp} INFO [api] event=sd-perf component=prompt-size phase=mark elapsed=0ms`);
+  assert.equal(bare, null);
+});
+
+test("a prompt-size line does not disturb the judged session: same rows, same accounting", () => {
+  const base = syntheticFirstSession();
+  const before = componentDurations(base);
+  const mark = parsePerfLine("2026-11-24T12:07:58.640Z INFO [api] event=sd-perf component=prompt-size phase=mark elapsed=0ms chars=4321 systemChars=1234 historyChars=2100 toolsChars=987 messageCount=1");
+  assert.ok(mark, "the ⑦ line parses");
+  const at = base.findIndex((e) => e.domain === "api" && e.event === "model-dispatch-enter");
+  assert.ok(at >= 0, "the fixture has a model-dispatch-enter to anchor the mark");
+  const withMark = [...base.slice(0, at), mark, ...base.slice(at)];
+  assert.deepEqual(componentDurations(withMark), before, "a marker is not a pair half and adds no row");
+  assert.equal(windowAnswered(withMark), windowAnswered(base));
+  const beforeAcct = firstChatAccounting(base);
+  const afterAcct = firstChatAccounting(withMark);
+  assert.equal(afterAcct.complete, beforeAcct.complete);
+  assert.equal(afterAcct.residualMs, beforeAcct.residualMs);
+  assert.equal(afterAcct.sumMs, beforeAcct.sumMs);
+});
