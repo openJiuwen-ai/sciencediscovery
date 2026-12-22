@@ -195,6 +195,7 @@ test("sending a turn includes its workspace attachment and clears the tray", asy
     expect((await request).postDataJSON()).toEqual({
       content: "这个呢？",
       references: [{ id: "截图.png", kind: "workspace_file", label: "截图.png" }],
+      uiLocale: "zh-CN",
     });
     await expect(page.locator(".message.user")).toContainText("这个呢？");
     await expect(page.locator(".attach-card")).toHaveCount(0);
@@ -205,7 +206,7 @@ test("sending a turn includes its workspace attachment and clears the tray", asy
     const request = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/messages"));
     await page.locator("#composer-textarea").fill("继续");
     await page.locator("#composer-textarea").press("Enter");
-    expect((await request).postDataJSON()).toEqual({ content: "继续" });
+    expect((await request).postDataJSON()).toEqual({ content: "继续", uiLocale: "zh-CN" });
     await expect(page.locator(".message.user").last()).toContainText("继续");
   });
 });
