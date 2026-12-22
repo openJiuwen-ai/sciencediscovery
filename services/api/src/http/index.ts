@@ -1591,6 +1591,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   const settleWithin = <T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> =>
     Promise.race([promise, new Promise<T>(resolve => setTimeout(() => resolve(fallback), ms))]);
 
+  const shellExecutionRunnerFor = (sessionId: string) => (runnerId: string) => {
+    if (runnerId === "local") return runnerClient;
+    store.assertSessionAllowsRemoteRunner(sessionId, runnerId);
+    return remoteCompute.runnerClient(runnerId);
+  };
+
   const server = createServer(async (request, response) => {
     const requestId = randomUUID();
     response.setHeader("x-request-id", requestId);
@@ -2908,7 +2914,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const legacyCancelRunMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/run\/cancel$/);
       if (legacyCancelRunMatch && request.method === "POST") {
         const sessionId = decodePathParam(legacyCancelRunMatch[1]!, "sessionId");
-        await cancelCurrentSessionRun(response, store, sessionId, true);
+        await cancelCurrentSessionRun(response, store, sessionId, true, shellExecutionRunnerFor(sessionId));
         scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
           artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
           ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
@@ -4254,7 +4260,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const sessionId = decodePathParam(stopSubagentMatch[1]!, "sessionId");
         const subagentId = decodePathParam(stopSubagentMatch[2]!, "subagentId");
         if (!store.getSession(sessionId)) return sendError(response, 404, `Session not found: ${sessionId}`);
-        if (!stopSessionSubagent(store, sessionId, subagentId)) sendError(response, 404, `Subagent not found: ${subagentId}`);
+        if (!await stopSessionSubagent(store, sessionId, subagentId, shellExecutionRunnerFor(sessionId))) sendError(response, 404, `Subagent not found: ${subagentId}`);
         else sendJson(response, 200, { stopped: true, sessionId, subagentId });
         return;
       }
@@ -5316,14 +5322,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const sessionId = sessionRunCancelMatch[1]!;
         const runId = sessionRunCancelMatch[2]!;
         if (runId === "current") {
-          await cancelCurrentSessionRun(response, store, sessionId);
+          await cancelCurrentSessionRun(response, store, sessionId, false, shellExecutionRunnerFor(sessionId));
           scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
             artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
             ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
             config, memoryGraphClient, evolveRuntimeFactory);
           return;
         }
-        await cancelSessionRun(response, store, sessionId, runId);
+        await cancelSessionRun(response, store, sessionId, runId, shellExecutionRunnerFor(sessionId));
         scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
           artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
           ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
@@ -5827,11 +5833,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           return sendError(response, 404, `${noun} not found: ${id}`);
         }
         const owner = { sessionId, agentId: item.agentId };
-        const runner = (runnerId: string) => {
-          if (runnerId === "local") return runnerClient;
-          store.assertSessionAllowsRemoteRunner(sessionId, runnerId);
-          return remoteCompute.runnerClient(runnerId);
-        };
+        const runner = shellExecutionRunnerFor(sessionId);
         if (kind === "executions" && operation === "logs" && request.method === "GET") {
           const cursor = Number(url.searchParams.get("cursor") ?? 0);
           if (!Number.isSafeInteger(cursor) || cursor < 0) return sendError(response, 400, "Invalid log cursor");
@@ -6030,7 +6032,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const cancelRunMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/runs\/current\/cancel$/);
       if (cancelRunMatch && request.method === "POST") {
         const sessionId = cancelRunMatch[1]!;
-        await cancelCurrentSessionRun(response, store, sessionId);
+        await cancelCurrentSessionRun(response, store, sessionId, false, shellExecutionRunnerFor(sessionId));
         scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
           artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
           ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,

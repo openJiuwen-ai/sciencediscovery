@@ -14,6 +14,7 @@ import { apiLog } from "./logging.js";
 import { portableShellResult } from "./research-shell-result.js";
 
 type RecoveryAttempt = { context: RecoveryContext; requestDigest: string };
+type StopExecutionOutcome = { id: string; ok: boolean; error?: string };
 type Record = Omit<AgentShellExecution, "result"> & {
   resultRef?: AgentStateRef;
   historical?: boolean;
@@ -97,6 +98,10 @@ const CANCELLED_UNCONFIRMED_TIMEOUT_MS = 2_000;
  *  being rewritten. See `unavailable()`. */
 const COMMIT_RETRY_LIMIT = 5;
 class RecordedRunnerFailure extends Error {}
+/** Raised inside the managed dispatch when the owning turn was stopped before the Runner submission. */
+class TurnStoppedBeforeDispatchError extends Error {
+  constructor() { super("Run stopped before the execution was dispatched"); this.name = "TurnStoppedBeforeDispatchError"; }
+}
 
 /**
  * A Runner observation settles an outcome only when it carries a committed
@@ -251,6 +256,8 @@ const abandoned = (execution: Record, leased: boolean) => !terminal(execution.st
 export class ShellExecutions {
   private readonly active = new Map<string, Promise<void>>();
   private readonly reconciling = new Map<string, Promise<AgentShellExecution>>();
+  /** Turns the user stopped in this process: keyed by session + turn, never reused by a new run. */
+  private readonly stoppedTurns = new Map<string, number>();
   private runnerConnection?: (runnerId: string) => string;
   private readonly leaseOwner = randomUUID();
   private recovery?: ExecutionRecoveryHandlers;
@@ -265,7 +272,8 @@ export class ShellExecutions {
     private readonly waitForPoll: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     private readonly log: Pick<OperationalLogger, "info" | "warn"> = apiLog) {
     db.exec(`CREATE TABLE IF NOT EXISTS shell_executions (id TEXT PRIMARY KEY, session TEXT NOT NULL, agent TEXT NOT NULL, record TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS shell_execution_leases (id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS shell_execution_leases (id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS shell_execution_notice_suppression (execution TEXT PRIMARY KEY, session TEXT NOT NULL, agent TEXT NOT NULL);`);
     db.exec(`CREATE TABLE IF NOT EXISTS recovery_attempts (
       session TEXT NOT NULL, agent TEXT NOT NULL, token TEXT NOT NULL,
       request_digest TEXT NOT NULL, execution TEXT NOT NULL, PRIMARY KEY(session, agent, token))`);
@@ -355,7 +363,87 @@ export class ShellExecutions {
     if (this.timer) clearInterval(this.timer);
     this.timer = setInterval(() => { void this.reconcilePending().catch(() => undefined); }, 1_000);
     this.timer.unref();
+    void this.cancelSuppressedOrphans();
     void this.reconcilePending(undefined, true).catch(() => undefined);
+  }
+
+  /** Mark these turns as stopped by the user. A later submission from them is refused,
+   *  and their non-terminal executions are cancelled by `cancelForStoppedTurns`. */
+  markTurnsStopped(sessionId: string, turnIds: readonly string[]): void {
+    const now = Date.now();
+    for (const turnId of turnIds) this.stoppedTurns.set(`${sessionId}\0${turnId}`, now);
+    if (this.stoppedTurns.size > 4096) {
+      const cutoff = now - 24 * 60 * 60 * 1000;
+      for (const [key, at] of this.stoppedTurns) if (at < cutoff) this.stoppedTurns.delete(key);
+    }
+  }
+
+  isTurnStopped(sessionId: string, turnId: string): boolean {
+    return this.stoppedTurns.has(`${sessionId}\0${turnId}`);
+  }
+
+  /** Suppress the completion notice for one execution, durably and without touching
+   *  the execution record's revision (a live observer may still be writing it). */
+  private suppressExecutionNotice(execution: Record): void {
+    this.db.prepare("INSERT OR IGNORE INTO shell_execution_notice_suppression(execution, session, agent) VALUES (?, ?, ?)")
+      .run(execution.id, execution.sessionId, execution.agentId);
+  }
+
+  private noticeSuppressed(executionId: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM shell_execution_notice_suppression WHERE execution = ?").get(executionId));
+  }
+
+  /**
+   * User Stop: cancel every non-terminal execution the stopped turns started
+   * (including queued/running/unknown) and suppress their completion notices,
+   * so a cancelled task can neither land as an artifact nor answer the next
+   * user message. Terminal executions keep their record; any unread notice is
+   * marked read. Never throws: one failed Runner cancel does not stop the rest.
+   */
+  async cancelForStoppedTurns(
+    sessionId: string,
+    turnIds: ReadonlySet<string>,
+    runner?: RunnerResolver,
+  ): Promise<StopExecutionOutcome[]> {
+    const matches = this.db.prepare("SELECT record FROM shell_executions WHERE session = ? ORDER BY rowid")
+      .all(sessionId).map((row) => readRecord(String(row.record))).filter((record) => turnIds.has(record.turnId));
+    const outcomes = await Promise.all(matches.map(async (record): Promise<StopExecutionOutcome> => {
+      const owner = ownerOf(record);
+      this.notifications.markRead(owner, "execution", record.id);
+      if (record.historical || (terminal(record.state) && record.state !== "unknown")) return { id: record.id, ok: true };
+      this.suppressExecutionNotice(record);
+      if (!runner) {
+        this.log.warn("shell_execution_stop_cancel_unavailable", { ...correlation(record) });
+        return { id: record.id, ok: false, error: "Runner resolver unavailable" };
+      }
+      try {
+        await this.cancel(record.id, owner, runner, { suppressNotice: true });
+        return { id: record.id, ok: true };
+      } catch (error) {
+        this.log.warn("shell_execution_stop_cancel_failed", { ...correlation(record), ...failureFields(error), ...this.connection(record.runnerId) });
+        return { id: record.id, ok: false, error: shortErrorMessage(error) };
+      }
+    }));
+    return outcomes;
+  }
+
+  /** After an API restart, a Stop-marked execution that became `unknown` is
+   *  cancelled best-effort instead of leaving its workspace blocked. */
+  private async cancelSuppressedOrphans(): Promise<void> {
+    if (!this.recovery) return;
+    const rows = this.db.prepare(`SELECT r.record FROM shell_executions r
+      JOIN shell_execution_notice_suppression s ON s.execution = json_extract(r.record, '$.id')
+      WHERE json_extract(r.record, '$.state') IN ('queued', 'running', 'unknown')
+        AND coalesce(json_extract(r.record, '$.historical'), 0) = 0`).all();
+    for (const row of rows) {
+      const record = readRecord(String(row.record));
+      if (this.active.has(record.id)) continue;
+      try {
+        await this.cancel(record.id, ownerOf(record), (runnerId) => this.recovery!.runner(publicRecord(this.record(record.id, ownerOf(record)))), { suppressNotice: true });
+      } catch (error) {
+        this.log.warn("shell_execution_stop_recovery_failed", { ...correlation(record), ...failureFields(error), ...this.connection(record.runnerId) });
+      }
+    }
   }
 
   close(): void { this.closed = true; if (this.timer) clearInterval(this.timer); }
@@ -783,6 +871,7 @@ export class ShellExecutions {
     runner: () => RunnerClient, recordExecution: RecordExecution, contextOrAttempt?: ((id: string) => ShellExecutionContext) | RecoveryAttempt,
     finalizeFailure?: ExecutionRecoveryHandlers["finalizeFailure"], continuation?: RecoveryAttempt): Promise<AgentShellExecution> {
     ownerSignal?.throwIfAborted();
+    if (this.isTurnStopped(owner.sessionId, identity.turnId)) throw new Error("Run stopped before the execution started");
     const context = typeof contextOrAttempt === "function" ? contextOrAttempt : undefined;
     const recoveryAttempt = typeof contextOrAttempt === "function" ? continuation : contextOrAttempt;
 
@@ -891,7 +980,18 @@ export class ShellExecutions {
     };
     const work = Promise.resolve().then(async () => {
       try {
+        if (this.isTurnStopped(execution.sessionId, execution.turnId)) {
+          // The turn was stopped between start() and dispatch: settle locally
+          // without ever submitting the command to the Runner.
+          this.suppressExecutionNotice(execution);
+          this.notifications.markRead(owner, "execution", execution.id);
+          this.finish(this.record(execution.id, owner), { state: "cancelled", provenance: "unconfirmed",
+            error: "Run stopped before the execution was dispatched", outcome: "cancelled" });
+          acknowledge();
+          return;
+        }
         const result = await recordExecution(execution.id, async (request) => {
+          if (this.isTurnStopped(execution.sessionId, execution.turnId)) throw new TurnStoppedBeforeDispatchError();
           if (execution.originalExecutionContext && typeof runner().health === "function") {
             const health = await runner().health();
             execution.expectedRunnerInstanceId = health.runnerInstanceId;
@@ -900,6 +1000,12 @@ export class ShellExecutions {
           this.save(execution);
           observed = await runner().startShellExecution(request, AbortSignal.timeout(10_000));
           this.observed(execution, observed);
+          if (!terminal(observed.state) && this.isTurnStopped(execution.sessionId, execution.turnId)) {
+            // Stop raced the Runner acceptance: mark the notice suppressed and
+            // cancel by the accepted ID while the follow loop collects the outcome.
+            this.suppressExecutionNotice(execution);
+            stopOwnedExecution();
+          }
           if (ownerSignal && !terminal(observed.state)) {
             // A timeout may race the Runner's acceptance. Cancel by the accepted ID
             // and keep observing until the Runner confirms the process outcome.
@@ -928,6 +1034,13 @@ export class ShellExecutions {
         execution.runnerVersionId = observed!.version!.digest;
         this.finish(execution, { state: observed!.state, provenance: "committed", outcome: observedOutcome(observed!) });
       } catch (error) {
+        if (error instanceof TurnStoppedBeforeDispatchError) {
+          this.suppressExecutionNotice(execution);
+          this.notifications.markRead(owner, "execution", execution.id);
+          this.finish(this.record(execution.id, owner), { state: "cancelled", provenance: "unconfirmed",
+            error: "Run stopped before the execution was dispatched", outcome: "cancelled" });
+          return;
+        }
         // A lost submit response or failed provenance does not prove the command did not run.
         const recorded = error instanceof RecordedRunnerFailure;
         execution.recovery = projectExecutionRecovery(observed?.recovery);
@@ -1076,7 +1189,9 @@ export class ShellExecutions {
       const verdict = next.outcome === "command-failed" ? "; the command exited non-zero"
         : next.outcome === "network-denied" ? "; the sandbox refused at least one outbound host" : "";
       this.notifications.complete(execution, execution.id,
-        `Execution ${execution.id} on Runner ${execution.runnerId}: ${next.state}${verdict}; provenance ${next.provenance}. Use execution_status / execution_logs to inspect. Do not replay the command.`);
+        `Execution ${execution.id} on Runner ${execution.runnerId}: ${next.state}${verdict}; provenance ${next.provenance}. Use execution_status / execution_logs to inspect. Do not replay the command.`,
+        { silent: this.noticeSuppressed(execution.id) });
+      this.db.prepare("DELETE FROM shell_execution_notice_suppression WHERE execution = ?").run(execution.id);
       this.db.exec("RELEASE shell_completion");
     } catch (error) {
       this.db.exec("ROLLBACK TO shell_completion; RELEASE shell_completion");
@@ -1141,8 +1256,13 @@ export class ShellExecutions {
    * meaning for everyone who has not asked: work that never reported may still
    * be running out there.
    */
-  async cancel(id: string, owner: ExecutionOwner, runner: (id: string) => RunnerClient): Promise<AgentShellExecution> {
+  async cancel(id: string, owner: ExecutionOwner, runner: (id: string) => RunnerClient,
+    options: { suppressNotice?: boolean } = {}): Promise<AgentShellExecution> {
     let execution = this.record(id, owner);
+    if (options.suppressNotice) {
+      this.suppressExecutionNotice(execution);
+      this.notifications.markRead(owner, "execution", id);
+    }
     // Unknown after restart may still be running remotely; cancellation is safe, resubmission is not.
     if (!execution.historical && (!terminal(execution.state) || execution.state === "unknown")) {
       const unconfirmed = execution.state === "unknown";

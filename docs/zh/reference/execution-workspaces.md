@@ -10,14 +10,14 @@
 | Workspace | 一个 Agent 实例在一个 Runner 上使用的持久文件夹；Session 主 Agent 和每个子 Agent 各有独立根目录 |
 | Environment | 在 Runner 内按 ID 选择、解析为最新版本的受管环境，可同时安装 Python 和 R |
 | Revision | 记录包状态与来源，不是可选择执行的历史环境副本 |
-| Execution | 一条可持久保存、且独立于请求它的模型回合的命令记录 |
+| Execution | 一条可持久保存、且独立于请求它的模型回合的命令记录；停止该 run（或其所属子 Agent）会取消它的非终态执行 |
 | Transfer | 显式发起的文件复制操作，将已提交源快照中的文件映射到目标 Workspace |
 
 ## 执行与观察
 
 统一使用 `run_shell`，通过 `command` 或 `scriptPath` 二选一传入命令，可选 `runner_id`、`environment_id`。例如 `python -m module`、`python analysis.py`、`Rscript analysis.R`。每次都从 Workspace 根目录启动新进程，`cd`、`export` 和解释器内存不跨调用保留；本期不提供 Notebook。
 
-前台 `wait_ms` 是等待响应的预算，默认 10 秒、最多 30 秒，不是杀进程的超时。到期返回仍在运行的 Execution ID；`background: true` 在接受任务后立即返回。`execution_status`、`execution_logs`、`execution_cancel` 不另起 Shell、不取 Workspace 写锁。只有显式取消才停止作业，终态必须等进程清理和文件版本提交。
+前台 `wait_ms` 是等待响应的预算，默认 10 秒、最多 30 秒，不是杀进程的超时。到期返回仍在运行的 Execution ID；`background: true` 在接受任务后立即返回。`execution_status`、`execution_logs`、`execution_cancel` 不另起 Shell、不取 Workspace 写锁。执行在显式取消、用户停止启动它的 run 或子 Agent、所属 Agent/Session 销毁时停止；终态必须等进程清理和文件版本提交。停止 run 会取消它（及其子 Agent）启动的全部非终态执行（包括 `background: true` 提交），并压制这些执行的完成通知，使其不会唤醒新 run 或回答下一条用户消息。
 
 Session 文件面板的 **Executions & reminders** 展示执行、日志、复制和提醒。`unknown` 表示最终结果尚未确认，例如响应丢失或 API 重启，并不证明命令没运行；先检查 Runner 状态，再决定是否主动重试。Runner 已接受命令后，API 查询状态时遇到短暂错误会继续用原 Execution ID 查询，不重新提交命令。连续 5 次可重试的状态查询失败也会使结果保持 `unknown`；中间查询成功则重新计数。
 
@@ -62,7 +62,7 @@ Session 文件面板的 **Executions & reminders** 展示执行、日志、复�
 
 任务完成后，空闲的所属 Agent 开新回合，忙碌时通知留在持久队列。所属 Agent 已经通过工具调用读到的结果（前台 `run_shell` 等到了终态，或对已结束的执行调用 `execution_status` / `execution_logs`）会在那一刻标记为已读，不再开新回合；只有它没看过的结果（`background: true` 提交、等待用尽、提醒到期）才会唤醒它。子 Agent 用原 ID、原上下文、原 Workspace 续跑，不把通知转给主 Agent；唤醒回合也不会改写子 Agent 原任务的终态。`timer_create` 的 `after_ms` 与带时区的 `at` 二选一；`timer_list`、`timer_cancel` 查询和取消一次性提醒。关联 `execution_id` 后，完成事件取消尚未触发的提醒。提醒只投递文本，不执行命令、不取 Workspace 写锁；不提供循环定时器。
 
-Stop 关闭对应唤醒门；Session Stop 和 Archive 关闭整个 Session 门并取消待触发定时器。结果和通知保留。用户新请求恢复 Session，汇总主 Agent 未读通知但不重放命令；被单独停止的子 Agent 需要用户显式 Resume。恢复归档本身不重开自动化，旧定时器不会复活。
+Stop 关闭对应唤醒门；Session Stop 和 Archive 关闭整个 Session 门并取消待触发定时器。Stop 还会取消被停止 run 的非终态执行并压制它们的完成通知；其他 run 的执行结果和通知照常保留。用户新请求恢复 Session，汇总主 Agent 未读通知但不重放命令；被单独停止的子 Agent 需要用户显式 Resume。恢复归档本身不重开自动化，旧定时器不会复活。
 
 运行在模型声明产物之前被取消或失败时，对话里会列出工作区（名称与大小）。列表与完成事件一样有界（最多 500 个文件），在运行结束时扫描；到达该上限时，提示会说工作区中“至少有”这么多文件。运行写入的每个文件都保留自己的发布操作；导入文件会标注为已导入，服务端拒绝将其发布。是否发布由用户决定，停止本身不会自动声明任何产物。
 

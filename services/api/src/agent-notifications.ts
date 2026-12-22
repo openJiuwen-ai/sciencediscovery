@@ -206,9 +206,14 @@ export class AgentNotifications {
       .run(owner.sessionId, owner.agentId, executionId);
   }
 
-  complete(owner: ExecutionOwner, executionId: string, message: string): void {
+  complete(owner: ExecutionOwner, executionId: string, message: string, options: { silent?: boolean } = {}): void {
     this.transaction(() => {
-      this.insert(owner, "execution", executionId, message);
+      this.insert(owner, "execution", executionId, message, options.silent === true);
+      if (options.silent === true) {
+        // If a retained notice already existed, it must stay read as well.
+        this.db.prepare("UPDATE agent_notifications SET read_at = coalesce(read_at, ?) WHERE session = ? AND agent = ? AND kind = 'execution' AND source = ?")
+          .run(this.clock(), owner.sessionId, owner.agentId, executionId);
+      }
       // A completion supersedes a reminder for the same execution, not unrelated timers.
       this.db.prepare("UPDATE agent_timers SET state = 'cancelled' WHERE session = ? AND agent = ? AND execution = ? AND state = 'pending'")
         .run(owner.sessionId, owner.agentId, executionId);
@@ -270,8 +275,9 @@ export class AgentNotifications {
     return message;
   }
 
-  private insert(owner: ExecutionOwner, kind: AgentNotification["kind"], source: string, message: string): void {
-    this.db.prepare("INSERT OR IGNORE INTO agent_notifications(id, session, agent, kind, source, message, created) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(randomUUID(), owner.sessionId, owner.agentId, kind, source, this.validateMessage(message), this.clock());
+  private insert(owner: ExecutionOwner, kind: AgentNotification["kind"], source: string, message: string, silent = false): void {
+    const now = this.clock();
+    this.db.prepare("INSERT OR IGNORE INTO agent_notifications(id, session, agent, kind, source, message, created, read_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(randomUUID(), owner.sessionId, owner.agentId, kind, source, this.validateMessage(message), now, silent ? now : null);
   }
 }
