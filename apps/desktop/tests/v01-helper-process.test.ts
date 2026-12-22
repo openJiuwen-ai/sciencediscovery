@@ -37,6 +37,7 @@ test("helper start parses split stdout, and timeout or failed health reaps the c
   const split = resolve(root, "split-helper.mjs");
   const hang = resolve(root, "hang-helper.mjs");
   const sick = resolve(root, "sick-helper.mjs");
+  const mute = resolve(root, "mute-helper.mjs");
   await writeFile(split, `
     import { createServer } from "node:http";
     const server = createServer((_request, response) => {
@@ -65,6 +66,14 @@ test("helper start parses split stdout, and timeout or failed health reaps the c
     });
     process.on("SIGTERM", () => { server.close(() => process.exit(0)); });
   `);
+  await writeFile(mute, `
+    import { createServer } from "node:http";
+    const server = createServer(() => {});
+    server.listen(0, "127.0.0.1", () => {
+      process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + server.address().port }) + "\\n");
+    });
+    process.on("SIGTERM", () => { server.close(() => process.exit(0)); });
+  `);
 
   const started = await startV01Helper({
     helperPath: split, root, mode: "none", startTimeoutMs: 5_000, healthAttempts: 40, stopTimeoutMs: 3_000,
@@ -87,5 +96,14 @@ test("helper start parses split stdout, and timeout or failed health reaps the c
     /helper health did not become ready/,
   );
   assert.equal((await processTable()).includes(sick), false);
+
+  await assert.rejects(
+    () => startV01Helper({
+      helperPath: mute, root, mode: "none", startTimeoutMs: 5_000,
+      healthAttempts: 2, healthTimeoutMs: 150, stopTimeoutMs: 2_000,
+    }),
+    /helper health did not become ready/,
+  );
+  assert.equal((await processTable()).includes(mute), false);
   await rm(root, { force: true, recursive: true });
 });

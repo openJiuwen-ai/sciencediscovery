@@ -32,16 +32,29 @@ export interface StartV01HelperOptions {
   env?: NodeJS.ProcessEnv;
   startTimeoutMs?: number;
   healthAttempts?: number;
+  healthTimeoutMs?: number;
   stopTimeoutMs?: number;
 }
 
-async function waitForHealth(origin: string, attempts: number): Promise<void> {
+async function readHealth(origin: string, timeoutMs: number): Promise<{ ok: boolean; status: number; text: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${origin}/health`, { signal: controller.signal });
+    const text = await response.text();
+    return { ok: response.ok, status: response.status, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function waitForHealth(origin: string, attempts: number, timeoutMs: number): Promise<void> {
   let last = "no health response";
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      const response = await fetch(`${origin}/health`);
-      last = `${response.status} ${await response.text()}`;
-      if (response.ok) return;
+      const health = await readHealth(origin, timeoutMs);
+      last = `${health.status} ${health.text}`;
+      if (health.ok) return;
     } catch (error) {
       last = error instanceof Error ? error.message : String(error);
     }
@@ -110,7 +123,7 @@ export async function startV01Helper(options: StartV01HelperOptions): Promise<V0
       });
       child.once("exit", (code) => fail(new Error(`helper exited ${code}: ${stderr}`)));
     });
-    await waitForHealth(origin, options.healthAttempts ?? 120);
+    await waitForHealth(origin, options.healthAttempts ?? 120, options.healthTimeoutMs ?? 2_000);
     return {
       origin,
       stop: () => stopV01Helper(child, readStderr, options.stopTimeoutMs ?? 15_000),
