@@ -10,14 +10,18 @@ import type { TestContext } from "node:test";
 
 import { setTimeout as delay } from "node:timers/promises";
 import { RefStore, VersionStore, withWorkspaceAdmission, withWorkspaceRetirement, workspaceHeadName } from "@sciencediscovery/cas";
-import { SessionStore } from "./store.js";
+import { SessionStore, SessionStoreHttpError } from "./store.js";
 
 async function fixture(t: TestContext) {
   const data = await mkdtemp(join(tmpdir(), "store-delete-"));
   const store = new SessionStore(data); await store.load();
   // A delete returns before it has reclaimed anything; the temp directory must
   // not be removed under the work it queued.
-  t.after(async () => { await store.whenDeletionsSettle(); await rm(data, { recursive: true, force: true }); });
+  t.after(async () => {
+    await store.whenDeletionsSettle();
+    store.close();
+    await rm(data, { recursive: true, force: true });
+  });
   const project = await store.createProject("Deletion");
   const session = await store.createSession(project.id, "Session", {}, {}, { allowUnconfiguredModel: true });
   return { data, store, project, session, root: store.workspacePath(session.id), versions: new VersionStore(data) };
@@ -53,7 +57,8 @@ test("Session deletion waits for main/child commits and fences late creation; fi
   try { assert.ok(refs.head(workspaceHeadName(child))); assert.ok(refs.head(workspaceHeadName(root))); }
   finally { refs.close(); }
   const reopened = new SessionStore(data); await reopened.load();
-  assert.equal(reopened.getSession(session.id), undefined);
+  try { assert.equal(reopened.getSession(session.id), undefined); }
+  finally { reopened.close(); }
 });
 
 test("an open session stays readable until its catalog deletion commits", async (t) => {
@@ -109,6 +114,7 @@ test("startup restores a staged Session under its persistent deletion gate", asy
   assert.equal(await readFile(join(root, "input"), "utf8"), "keep");
   await reopened.mutateWorkspace(root, "recovered", async () => writeFile(join(root, "next"), "ok"));
   await assert.rejects(stat(journal), { code: "ENOENT" });
+  reopened.close();
 });
 
 test("startup finishes a reclamation that died before it moved the data", async (t) => {
@@ -128,6 +134,7 @@ test("startup finishes a reclamation that died before it moved the data", async 
   const store = new SessionStore(data); await store.load();
   await assert.rejects(stat(source), { code: "ENOENT" });
   await assert.rejects(stat(journal), { code: "ENOENT" });
+  store.close();
 });
 
 test("Project deletion waits for admitted Session creation and blocks subsequent creation", async (t) => {
@@ -146,4 +153,108 @@ test("Project deletion waits for admitted Session creation and blocks subsequent
   internal.saveCatalog = save; finish.resolve();
   const created = await creation; await deletion;
   assert.equal(store.getProject(project.id), undefined); assert.equal(store.getSession(created.id), undefined);
+});
+
+test("deleting an already-removed Session is idempotent", async (t) => {
+  const { store, session } = await fixture(t);
+  await store.deleteSession(session.id, session.id);
+  await store.whenDeletionsSettle();
+  await store.deleteSession(session.id, session.id);
+  assert.equal(store.getSession(session.id), undefined);
+});
+
+test("a dangling deletion fence without a live journal is taken over", async (t) => {
+  const { data, store, session, root, versions } = await fixture(t);
+  await writeFile(join(root, "input"), "keep");
+  const scope = dirname(root);
+  const owner = join(data, ".trash", "crashed-before-journal");
+  await assert.rejects(withWorkspaceRetirement(versions, [scope], owner, async () => {
+    throw new Error("simulated crash");
+  }), /simulated crash/);
+  await store.deleteSession(session.id, session.id);
+  await store.whenDeletionsSettle();
+  assert.equal(store.getSession(session.id), undefined);
+  await assert.rejects(stat(root), { code: "ENOENT" });
+});
+
+test("a live deletion fence keeps blocking with a readable conflict error", async (t) => {
+  const { data, store, session, root, versions } = await fixture(t);
+  await writeFile(join(root, "input"), "keep");
+  const scope = dirname(root);
+  const owner = join(data, ".trash", "live-owner");
+  await mkdir(owner, { recursive: true });
+  await writeFile(join(owner, "operation.json"), JSON.stringify({
+    root: owner, sessionIds: ["other-session"], scopes: [scope], entries: [],
+  }));
+  await assert.rejects(withWorkspaceRetirement(versions, [scope], owner, async () => {
+    throw new Error("simulated live owner");
+  }), /simulated live owner/);
+  await assert.rejects(store.deleteSession(session.id, session.id), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.statusCode === 409
+      && error.code === "SESSION_DELETION_FENCE_HELD" && /Another deletion is still holding/.test(error.message));
+  assert.ok(store.getSession(session.id));
+});
+
+test("a workspace lock that does not release in time reports a readable busy error", async (t) => {
+  const { store, session, root } = await fixture(t);
+  await writeFile(join(root, "input"), "keep");
+  store.deletionLockTimeoutMs = 300;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  const writer = store.mutateWorkspace(root, "hold-lock", async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  await assert.rejects(store.deleteSession(session.id, session.id), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.statusCode === 409
+      && error.code === "SESSION_DELETION_WORKSPACE_BUSY" && /busy with another operation/.test(error.message));
+  assert.ok(store.getSession(session.id));
+  release.resolve(); await writer;
+  await store.deleteSession(session.id, session.id);
+  assert.equal(store.getSession(session.id), undefined);
+});
+
+test("a file move refused by the OS is reported as busy and a retry then succeeds", async (t) => {
+  const { store, session, root } = await fixture(t);
+  await writeFile(join(root, "input"), "keep");
+  const moveFile = store.moveFile;
+  let refused = true;
+  store.moveFile = async (from, to) => {
+    if (refused) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+    return await moveFile.call(store, from, to);
+  };
+  await assert.rejects(store.deleteSession(session.id, session.id), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.statusCode === 409
+      && error.code === "SESSION_DELETION_FILES_BUSY" && /still in use/.test(error.message));
+  assert.ok(store.getSession(session.id));
+  assert.equal(await readFile(join(root, "input"), "utf8"), "keep");
+  refused = false;
+  await store.deleteSession(session.id, session.id);
+  await store.whenDeletionsSettle();
+  assert.equal(store.getSession(session.id), undefined);
+});
+
+test("an unreadable Session path list is reported without deleting the Session", async (t) => {
+  const { store, session } = await fixture(t);
+  const internal = store as unknown as { knownSessionDataPaths(session: unknown): string[] };
+  const list = internal.knownSessionDataPaths.bind(store);
+  internal.knownSessionDataPaths = () => { throw new Error("injected path listing failure"); };
+  await assert.rejects(store.deleteSession(session.id, session.id), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.statusCode === 503
+      && error.code === "SESSION_DELETION_PATHS_FAILED" && /Could not read the Session's data/.test(error.message));
+  assert.ok(store.getSession(session.id));
+  internal.knownSessionDataPaths = list;
+  await store.deleteSession(session.id, session.id);
+  assert.equal(store.getSession(session.id), undefined);
+});
+
+test("an unwritable deletion journal is reported without deleting the Session", async (t) => {
+  const { data, store, session } = await fixture(t);
+  await writeFile(join(data, ".trash"), "not a directory");
+  await assert.rejects(store.deleteSession(session.id, session.id), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.statusCode === 503
+      && error.code === "SESSION_DELETION_JOURNAL_FAILED" && /Could not write the deletion record/.test(error.message));
+  assert.ok(store.getSession(session.id));
 });

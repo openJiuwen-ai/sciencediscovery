@@ -97,6 +97,9 @@ export interface ApiServerDependencies {
   /** Test seam: replace the boot model-secret-key resolution (default `modelSecretKey`)
    *  so a case can hold it in flight across a close and observe its key-file write. */
   bootModelSecretKey?: (path: string) => Promise<unknown>;
+  /** Test/embedding seam: use an already-constructed store (e.g. to inject a
+   *  deletion/journal failure at the HTTP boundary). */
+  sessionStore?: SessionStore;
 }
 
 async function initializeComponent<T>(component: string, operation: () => Promise<T>): Promise<T> {
@@ -160,7 +163,7 @@ export function createPlatformServices(
   dependencies: ApiServerDependencies = {},
 ) {
   configureApiLogging(config.dataDir);
-  const store = new SessionStore(config.dataDir, {
+  const store = dependencies.sessionStore ?? new SessionStore(config.dataDir, {
     gatewayIdleTimeoutMs: config.gatewayIdleTimeoutMs,
     gatewayTurnTimeoutMs: config.gatewayTurnTimeoutMs,
     kernelIdleTimeoutMs: config.kernelIdleTimeoutMs,

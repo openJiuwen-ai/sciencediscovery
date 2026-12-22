@@ -24,7 +24,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { AUTO_APPROVAL_GRANT_CANNOT_ANSWER, decideAutoApproval, ExecutionBlocks, type AutoApprovalPlatform } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { appendFile, mkdir, open, readFile, readdir, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, readdir, realpath, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { createReadStream, realpathSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { mergePluginSettings } from "@sciencediscovery/plugin-sdk";
@@ -34,8 +34,8 @@ import { installedPlugins } from "./plugins/catalog.js";
 import { externalWorkspaceStatus, resolveExternalWorkspaceRoot, type ExternalWorkspaceStatus } from "./store/external-workspace.js";
 import { apiLog } from "./logging.js";
 import { PluginControl } from "./plugins/control.js";
-import { canonicalize, markExternalWorkspaceRoot, resetExternalWorkspaceCoordination, unmarkExternalWorkspaceRoot, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
-import { dirname, posix, relative, resolve, win32 } from "node:path";
+import { canonicalize, markExternalWorkspaceRoot, resetExternalWorkspaceCoordination, unmarkExternalWorkspaceRoot, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace, WorkspaceRetirementBusyError, WorkspaceRetirementConflictError } from "@sciencediscovery/cas";
+import { dirname, isAbsolute, posix, relative, resolve, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
 import { AgentWatches } from "./agent-watches.js";
@@ -353,7 +353,7 @@ interface StagedDeletion {
   entries: Array<{ source: string; staged: string }>;
   root: string;
   sessionIds: string[];
-  scopes?: string[];
+  scopes: string[];
   projectId?: string;
   committed?: boolean;
 }
@@ -706,6 +706,78 @@ export class SessionStoreHttpError extends Error {
   }
 }
 
+type SessionDeletionErrorCode =
+  | "SESSION_DELETION_FENCE_HELD"
+  | "SESSION_DELETION_WORKSPACE_BUSY"
+  | "SESSION_DELETION_FILES_BUSY"
+  | "SESSION_DELETION_JOURNAL_FAILED"
+  | "SESSION_DELETION_PATHS_FAILED"
+  | "SESSION_DELETION_CATALOG_FAILED"
+  | "SESSION_DELETION_FAILED";
+
+const SESSION_DELETION_ERRORS: Record<SessionDeletionErrorCode, { status: 409 | 503; message: string }> = {
+  SESSION_DELETION_FENCE_HELD: {
+    status: 409,
+    message: "Another deletion is still holding this Session's workspace. Wait a moment and try again; if it still fails, restart the app so the leftover deletion can be recovered.",
+  },
+  SESSION_DELETION_WORKSPACE_BUSY: {
+    status: 409,
+    message: "The workspace is busy with another operation that has not finished. Stop running tasks and try again; if it still fails, restart the app.",
+  },
+  SESSION_DELETION_FILES_BUSY: {
+    status: 409,
+    message: "Some files of this Session are still in use, so it could not be deleted. Close anything using those files (or stop the running task), wait a few seconds, then try again.",
+  },
+  SESSION_DELETION_JOURNAL_FAILED: {
+    status: 503,
+    message: "Could not write the deletion record for this Session. Check that the disk has free space and the data folder is writable, then try again.",
+  },
+  SESSION_DELETION_PATHS_FAILED: {
+    status: 503,
+    message: "Could not read the Session's data before deleting it. Try again; if it still fails, restart the app.",
+  },
+  SESSION_DELETION_CATALOG_FAILED: {
+    status: 503,
+    message: "Could not update the Session record for the deletion. Try deleting again; if it still fails, restart the app.",
+  },
+  SESSION_DELETION_FAILED: {
+    status: 503,
+    message: "The Session could not be deleted because an unexpected step failed. Try again; if it still fails, restart the app.",
+  },
+};
+
+function errorDetail(error: unknown, maxLength = 200): string {
+  const message = (error instanceof Error ? error.message : String(error ?? "Unknown error"))
+    .replace(/[\r\n\t]+/g, " ").trim();
+  return message.length > maxLength ? `${message.slice(0, maxLength)}…` : message;
+}
+
+function sessionDeletionError(code: SessionDeletionErrorCode, detail?: string): SessionStoreHttpError {
+  const spec = SESSION_DELETION_ERRORS[code];
+  const suffix = detail ? ` (${detail})` : "";
+  return new SessionStoreHttpError(`${spec.message}${suffix}`, spec.status, code);
+}
+
+function isTransientFileBusy(error: unknown): boolean {
+  return ["EPERM", "EBUSY", "EACCES"].includes((error as NodeJS.ErrnoException)?.code ?? "");
+}
+
+function isSqliteBusy(error: unknown): boolean {
+  const candidate = error as { errcode?: number; message?: string };
+  return [5, 6].includes(candidate?.errcode ?? -1) || /SQLITE_BUSY|database is locked/i.test(candidate?.message ?? "");
+}
+
+/** True when `child` is strictly inside `parent` on this platform. */
+function isStrictlyInside(parent: string, child: string): boolean {
+  const rel = relative(resolve(parent), resolve(child));
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function isWithinDirectory(parent: string, child: string): boolean {
+  const rel = relative(resolve(parent), resolve(child));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
 export class SessionEvidenceLockedError extends SessionStoreHttpError {
   readonly code = "SESSION_EVIDENCE_LOCKED";
   constructor() { super("导入证据快照为只读，请创建新会话继续研究。", 409); }
@@ -960,6 +1032,11 @@ export class SessionStore {
   /** Physical reclamation outlives the request that asked for it; deletes queue
    *  here so two large Workspaces are never hashed at the same time. */
   private deletionWork: Promise<void> = Promise.resolve();
+  /** Test seam: fail/observe the retrying rename used by the deletion journal
+   *  and staging moves. Production is the real `replaceFile`. */
+  moveFile = replaceFile;
+  /** Test seam: bound on waiting for Concurrent Workspace locks during deletion. */
+  deletionLockTimeoutMs = 30_000;
   /** Side-table rows whose in-memory value has not reached disk yet. They are
    *  written by `saveCatalog` in the same transaction as the catalog row, so a
    *  reader never sees a catalog naming a file whose row is missing. */
@@ -2550,7 +2627,7 @@ export class SessionStore {
         throw new Error(`Cannot restore staged data because ${entry.source} already exists`);
       }
       await mkdir(dirname(entry.source), { recursive: true });
-      await rename(entry.staged, entry.source);
+      await this.moveFile(entry.staged, entry.source);
     }
   }
 
@@ -2564,7 +2641,7 @@ export class SessionStore {
       // retired like any other Session's.
       const external = this.getProject(session.projectId)?.workspaceKind === "external";
       const root = this.workspacePath(session.id);
-      const inScope = (path: string): boolean => scopes.some((scope) => path.startsWith(`${scope}/`) || path === scope);
+      const inScope = (path: string): boolean => scopes.some((scope) => isWithinDirectory(scope, path));
       if (!external && inScope(root) && await this.pathExists(root)) roots.push(root);
       const children = resolve(this.sessionDataDir(session), "agent-workspaces");
       if (inScope(children) && await this.pathExists(children)) {
@@ -2576,46 +2653,143 @@ export class SessionStore {
     return roots;
   }
 
+  private deletionJournalError(error: unknown): SessionStoreHttpError {
+    if (error instanceof SessionStoreHttpError) return error;
+    return isTransientFileBusy(error)
+      ? sessionDeletionError("SESSION_DELETION_FILES_BUSY", errorDetail(error))
+      : sessionDeletionError("SESSION_DELETION_JOURNAL_FAILED", errorDetail(error));
+  }
+
+  private deletionPathsError(error: unknown): SessionStoreHttpError {
+    if (error instanceof SessionStoreHttpError) return error;
+    return isTransientFileBusy(error)
+      ? sessionDeletionError("SESSION_DELETION_FILES_BUSY", errorDetail(error))
+      : sessionDeletionError("SESSION_DELETION_PATHS_FAILED", errorDetail(error));
+  }
+
+  private deletionBoundaryError(error: unknown): SessionStoreHttpError {
+    if (error instanceof SessionStoreHttpError) return error;
+    if (error instanceof WorkspaceRetirementConflictError) return sessionDeletionError("SESSION_DELETION_FENCE_HELD");
+    if (error instanceof WorkspaceRetirementBusyError || isSqliteBusy(error)) {
+      return sessionDeletionError("SESSION_DELETION_WORKSPACE_BUSY");
+    }
+    if (isTransientFileBusy(error)) return sessionDeletionError("SESSION_DELETION_FILES_BUSY", errorDetail(error));
+    if (error instanceof AggregateError) {
+      return new SessionStoreHttpError(
+        "The Session could not be deleted and its files could not be restored. Restart the app so recovery can restore or finish the deletion on startup, then try again.",
+        503,
+        "SESSION_DELETION_FAILED",
+      );
+    }
+    return sessionDeletionError("SESSION_DELETION_FAILED", errorDetail(error));
+  }
+
+  /** A trash operation manifest is usable only when every path it claims stays
+   *  inside the data directory / its own staging root. A fence whose owner has
+   *  no such manifest can never be recovered and is safe to take over. */
+  private trashOperation(root: string, parsed: unknown): StagedDeletion | undefined {
+    if (!parsed || typeof parsed !== "object") return undefined;
+    const candidate = parsed as Partial<StagedDeletion>;
+    if (!Array.isArray(candidate.entries) || !Array.isArray(candidate.sessionIds)
+      || !candidate.sessionIds.every((id) => typeof id === "string")) return undefined;
+    const entries: Array<{ source: string; staged: string }> = [];
+    for (const entry of candidate.entries) {
+      if (!entry || typeof entry.source !== "string" || typeof entry.staged !== "string") return undefined;
+      if (!isStrictlyInside(this.dataDir, entry.source) || !isStrictlyInside(root, entry.staged)) return undefined;
+      entries.push({ source: entry.source, staged: entry.staged });
+    }
+    const scopes = candidate.scopes ?? entries.map((entry) => entry.source);
+    if (!Array.isArray(scopes)
+      || !scopes.every((scope) => typeof scope === "string" && isStrictlyInside(this.dataDir, scope))) return undefined;
+    return {
+      entries,
+      root,
+      sessionIds: candidate.sessionIds,
+      scopes,
+      ...(typeof candidate.projectId === "string" ? { projectId: candidate.projectId } : {}),
+      ...(candidate.committed === true ? { committed: true } : {}),
+    };
+  }
+
+  private async isDanglingDeletionOwner(owner: string): Promise<boolean> {
+    const trashRoot = resolve(this.dataDir, ".trash");
+    const resolvedOwner = resolve(owner);
+    if (!isStrictlyInside(trashRoot, resolvedOwner)) return false;
+    try {
+      const parsed = JSON.parse(await readFile(resolve(resolvedOwner, "operation.json"), "utf8"));
+      return this.trashOperation(resolvedOwner, parsed) === undefined;
+    } catch {
+      return true;
+    }
+  }
+
   private async withDeletionBoundary<T>(paths: () => string[], sessionIds: () => string[], scopes: string[],
     action: (operation: StagedDeletion, roots: string[]) => Promise<T>, projectId?: string): Promise<T> {
     const root = resolve(this.dataDir, ".trash", randomUUID());
     const operation: StagedDeletion = { entries: [], root, sessionIds: sessionIds(), scopes, projectId };
-    // The recovery journal must exist before admission closes, including a crash
-    // before the first rename. Coordination itself lives outside these paths.
-    await mkdir(root, { recursive: true });
-    await writeFile(resolve(root, "operation.json"), `${JSON.stringify(operation, null, 2)}\n`, "utf8");
     let restored = false;
+    let actionEntered = false;
+    let journalDirCreated = false;
     try {
-      const versions = new VersionStore(this.dataDir);
-      return await withWorkspaceRetirement(versions, scopes, root, async (roots, reopen) => {
-        try {
-          // Creation admitted before the fence must finish before enumerating
-          // Session roots and catalog IDs; otherwise a new Session is orphaned.
-          const distinct = [...new Set(paths())];
-          operation.sessionIds = sessionIds();
-          for (const source of distinct.filter((path) => !distinct.some((parent) => parent !== path && path.startsWith(`${parent}/`)))) {
-            if (!await this.pathExists(source)) continue;
-            const relativePath = relative(this.dataDir, source);
-            if (!relativePath || relativePath.startsWith("..")) throw new Error("Deletion path escaped the data directory");
-            operation.entries.push({ source, staged: resolve(root, "data", relativePath) });
+      // The recovery journal must exist before admission closes, including a crash
+      // before the first rename. Coordination itself lives outside these paths.
+      try {
+        await mkdir(root, { recursive: true });
+        journalDirCreated = true;
+        await writeFile(resolve(root, "operation.json"), `${JSON.stringify(operation, null, 2)}\n`, "utf8");
+      } catch (error) {
+        throw this.deletionJournalError(error);
+      }
+      try {
+        const versions = new VersionStore(this.dataDir);
+        return await withWorkspaceRetirement(versions, scopes, root, async (roots, reopen) => {
+          actionEntered = true;
+          try {
+            // Creation admitted before the fence must finish before enumerating
+            // Session roots and catalog IDs; otherwise a new Session is orphaned.
+            let distinct: string[];
+            try {
+              distinct = [...new Set(paths())];
+            } catch (error) {
+              throw this.deletionPathsError(error);
+            }
+            operation.sessionIds = sessionIds();
+            for (const source of distinct.filter((path) => !distinct.some((parent) => parent !== path && isWithinDirectory(parent, path)))) {
+              if (!await this.pathExists(source)) continue;
+              const relativePath = relative(this.dataDir, source);
+              if (!relativePath || relativePath.startsWith("..")) throw new Error("Deletion path escaped the data directory");
+              operation.entries.push({ source, staged: resolve(root, "data", relativePath) });
+            }
+            try {
+              await writeFile(resolve(root, "operation.next.json"), `${JSON.stringify(operation, null, 2)}\n`, "utf8");
+              await this.moveFile(resolve(root, "operation.next.json"), resolve(root, "operation.json"));
+            } catch (error) {
+              throw this.deletionJournalError(error);
+            }
+            // The final Workspace snapshot and the move into `.trash` are not part
+            // of the request: they run behind the fence this retirement installs,
+            // which keeps the data unreachable for as long as they take.
+            return await action(operation, roots);
+          } catch (error) {
+            if (operation.committed) throw error;
+            try { await this.rollbackStagedDeletion(operation); }
+            catch (rollbackError) { throw new AggregateError([error, rollbackError], "Deletion and rollback both failed"); }
+            restored = true;
+            reopen();
+            throw error;
           }
-          await writeFile(resolve(root, "operation.next.json"), `${JSON.stringify(operation, null, 2)}\n`, "utf8");
-          await rename(resolve(root, "operation.next.json"), resolve(root, "operation.json"));
-          // The final Workspace snapshot and the move into `.trash` are not part
-          // of the request: they run behind the fence this retirement installs,
-          // which keeps the data unreachable for as long as they take.
-          return await action(operation, roots);
-        } catch (error) {
-          if (operation.committed) throw error;
-          try { await this.rollbackStagedDeletion(operation); }
-          catch (rollbackError) { throw new AggregateError([error, rollbackError], "Deletion and rollback both failed"); }
-          restored = true;
-          reopen();
-          throw error;
-        }
-      }, () => this.deletionWorkspaceRoots(scopes));
+        }, () => this.deletionWorkspaceRoots(scopes), {
+          isDanglingOwner: (owner) => this.isDanglingDeletionOwner(owner),
+          lockTimeoutMs: this.deletionLockTimeoutMs,
+        });
+      } catch (error) {
+        throw this.deletionBoundaryError(error);
+      }
     } finally {
-      if (restored) await this.finishStagedDeletion(operation);
+      // A request that failed before it could commit or stage anything must not
+      // leave a journal behind; a committed/interrupted deletion keeps it for
+      // startup recovery.
+      if (journalDirCreated && (restored || !actionEntered)) await this.finishStagedDeletion(operation);
     }
   }
 
@@ -2626,7 +2800,7 @@ export class SessionStore {
     for (const entry of operation.entries) {
       if (!await this.pathExists(entry.source)) continue;
       await mkdir(dirname(entry.staged), { recursive: true });
-      await rename(entry.source, entry.staged);
+      await this.moveFile(entry.source, entry.staged);
     }
   }
 
@@ -2718,18 +2892,10 @@ export class SessionStore {
     for (const directory of directories.filter((entry) => entry.isDirectory())) {
       const root = resolve(trashRoot, directory.name);
       try {
-        const operation = JSON.parse(await readFile(resolve(root, "operation.json"), "utf8")) as StagedDeletion;
-        const valid = Array.isArray(operation.entries)
-          && Array.isArray(operation.sessionIds)
-          && operation.entries.every((entry) => {
-            const source = resolve(entry.source);
-            const staged = resolve(entry.staged);
-            return source.startsWith(`${this.dataDir}/`) && staged.startsWith(`${root}/`);
-          });
-        if (!valid) throw new Error("Invalid deletion operation manifest");
-        operation.root = root;
-        const scopes = operation.scopes ?? operation.entries.map((entry) => entry.source);
-        if (!scopes.every((scope) => resolve(scope).startsWith(`${this.dataDir}/`))) throw new Error("Invalid deletion scope");
+        const parsed = JSON.parse(await readFile(resolve(root, "operation.json"), "utf8"));
+        const operation = this.trashOperation(root, parsed);
+        if (!operation) throw new Error("Invalid deletion operation manifest");
+        const scopes = operation.scopes;
         await withWorkspaceRetirement(new VersionStore(this.dataDir), scopes, root, async (roots, reopen) => {
           const catalogStillReferencesData = operation.sessionIds.some((id) => Boolean(this.getSession(id)))
             || Boolean(operation.projectId && this.getProject(operation.projectId));
@@ -7619,7 +7785,7 @@ export class SessionStore {
 
   async deleteSession(sessionId: string, confirmationId: string): Promise<void> {
     const session = this.getSession(sessionId);
-    if (!session) throw new Error("Session not found");
+    if (!session) return;
     if (confirmationId !== session.id) throw new Error("Session deletion confirmation does not match the target");
     return this.withDeletionBoundary(() => this.knownSessionDataPaths(session), () => [session.id],
       [resolve(this.dataDir, "projects", session.projectId, "sessions", session.id)], async (operation, roots) => {
@@ -7628,7 +7794,7 @@ export class SessionStore {
       // open Session page can still read the session it is showing.
       await this.saveCatalog(() => {
         const current = this.getSession(session.id);
-        if (!current) throw new Error("Session not found");
+        if (!current) return;
         const remoteJobIds = new Set(this.catalog.remoteJobs.filter((job) => job.sessionId === current.id).map((job) => job.id));
         this.catalog.sessions = this.catalog.sessions.filter((item) => item.id !== current.id);
         this.catalog.permissionEpochs = this.catalog.permissionEpochs.filter((epoch) => epoch.sessionId !== current.id);
@@ -7650,8 +7816,7 @@ export class SessionStore {
       });
       operation.committed = true;
     } catch (error) {
-      await this.rollbackStagedDeletion(operation);
-      throw error;
+      throw error instanceof SessionStoreHttpError ? error : sessionDeletionError("SESSION_DELETION_CATALOG_FAILED", errorDetail(error));
     }
     this.database?.prepare("DELETE FROM permission_authorizations WHERE session_id = ?").run(session.id);
     this.database?.prepare("DELETE FROM specialist_runtime_secrets WHERE session_id IN (?, ?, ?)").run(session.id, `claude-code:${session.id}`, `acp:${session.id}`);
@@ -7707,8 +7872,7 @@ export class SessionStore {
       });
       operation.committed = true;
     } catch (error) {
-      await this.rollbackStagedDeletion(operation);
-      throw error;
+      throw error instanceof SessionStoreHttpError ? error : sessionDeletionError("SESSION_DELETION_CATALOG_FAILED", errorDetail(error));
     }
     this.database?.prepare("DELETE FROM permission_authorizations WHERE project_id = ?").run(projectId);
     for (const session of sessions) {
