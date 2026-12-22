@@ -19,19 +19,24 @@
  * score". Both are one selection, so pressing a row highlights the node and
  * opens the drawer, exactly as pressing the node does.
  *
- * The handoff sorts this list by time. That column is deliberately absent: the
- * list is in node order, which is the order the expanded events arrived in, so
- * a second ordering would only disagree with the tree beside it.
+ * Standard trees keep their original node order. CDR lists follow the
+ * visible branches in preorder so that folding a row hides its descendants.
  */
 
+import type { Ref } from "react";
 import type { EvolveCandidateView } from "../../evolve/model.js";
 import { candidateScore, formatScore, gatePassed, nodeTone, verdictOf } from "../../evolve/model.js";
+import type { TreeBranch } from "../../evolve/tree-expansion.js";
 import { TEXT } from "../../text.js";
 import { CrownGlyph } from "./glyphs.js";
 
 export interface EvolveNodeListProps {
   bestIndex?: number;
   candidates: EvolveCandidateView[];
+  branches?: TreeBranch[];
+  bestPath?: ReadonlySet<number>;
+  bestRow?: Ref<HTMLLIElement>;
+  onToggle?: (node: TreeBranch) => void;
   /** A CDR run shows the acceptance gate as its own column. */
   cdr?: boolean;
   onSelect: (index: number) => void;
@@ -40,19 +45,23 @@ export interface EvolveNodeListProps {
   selectedIndex?: number;
 }
 
-export function EvolveNodeList({ bestIndex, candidates, cdr = false, onSelect, population, selectedIndex }: EvolveNodeListProps) {
-  const rows = [...candidates].sort((left, right) =>
+export function EvolveNodeList({
+  bestIndex, bestPath, bestRow, branches, candidates, cdr = false, onSelect, onToggle, population, selectedIndex,
+}: EvolveNodeListProps) {
+  const rows = branches?.map((node) => node.candidate) ?? [...candidates].sort((left, right) =>
     Number(Boolean(left.running)) - Number(Boolean(right.running)) || left.nodeIndex - right.nodeIndex);
   return <div className="evolve-node-list">
     <header className="evolve-node-list-head">{TEXT.evolve.detail.nodeList}</header>
     {rows.length === 0
       ? <p className="evolve-tree-empty">{TEXT.evolve.detail.treeEmpty}</p>
-      : <ol className="evolve-node-rows">
+      : <ol className={branches ? "evolve-node-rows is-grouped" : "evolve-node-rows"}>
         {rows.map((candidate, at) => {
+          const branch = branches?.[at];
+          const indent = branch ? { paddingInlineStart: Math.min(branch.depth, 5) * 8 } : undefined;
           if (candidate.running) {
-            return <li key={candidate.nodeIndex}>
+            return <li key={candidate.nodeIndex} style={indent}>
               <div aria-label={TEXT.evolve.detail.pendingNode} className="evolve-node-row is-running" role="status">
-                <span aria-hidden="true" className="evolve-node-rank" />
+                {branch ? null : <span aria-hidden="true" className="evolve-node-rank" />}
                 <span aria-hidden="true" className="evolve-node-dot" />
                 <span className="evolve-node-name">
                   <span className="evolve-node-title">{TEXT.evolve.detail.pendingNode}</span>
@@ -78,14 +87,23 @@ export function EvolveNodeList({ bestIndex, candidates, cdr = false, onSelect, p
                 : best
                   ? "best"
                   : candidate.gateScore === undefined ? "quiet" : "significant";
-          return <li key={candidate.nodeIndex}>
+          return <li key={candidate.nodeIndex} style={indent} ref={best ? bestRow : undefined}>
+            {branch && onToggle && branch.childCount > 0 ? <button
+              aria-expanded={branch.expanded}
+              aria-label={TEXT.evolve.detail.toggleBranch(candidate.nodeIndex, branch.childCount, branch.expanded)}
+              className="evolve-node-toggle"
+              onClick={() => onToggle(branch)}
+              type="button"
+            >
+              {branch.expanded ? "−" : `+${branch.childCount}`}
+            </button> : null}
             <button
               aria-pressed={candidate.nodeIndex === selectedIndex}
               className={`evolve-node-row is-${tone}${candidate.nodeIndex === selectedIndex ? " is-selected" : ""}`}
               onClick={() => onSelect(candidate.nodeIndex)}
               type="button"
             >
-              <span aria-hidden="true" className="evolve-node-rank">{at + 1}.</span>
+              {branch ? null : <span aria-hidden="true" className="evolve-node-rank">{at + 1}.</span>}
               <span aria-hidden="true" className="evolve-node-dot" />
               <span className="evolve-node-name">
                 <span className="evolve-node-title">
@@ -93,6 +111,10 @@ export function EvolveNodeList({ bestIndex, candidates, cdr = false, onSelect, p
                   {best ? <span className="evolve-node-best">
                     <CrownGlyph size={13} />
                     {TEXT.evolve.detail.bestTag}
+                  </span> : null}
+                  {!best && bestPath?.has(candidate.nodeIndex) ? <span className="cdr-path-crown"
+                    role="img" title={TEXT.evolve.detail.bestPath} aria-label={TEXT.evolve.detail.bestPath}>
+                    <CrownGlyph size={16} />
                   </span> : null}
                   {member ? <span
                     aria-label={TEXT.evolve.detail.populationAria}
