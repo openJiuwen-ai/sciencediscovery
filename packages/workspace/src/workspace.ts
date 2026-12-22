@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { ArtifactPublicationError, type ArtifactPublicationFailure } from "./publication-error.js";
 import { RunnerUnavailableError, runnerBlockedModelText } from "./runner-readiness.js";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 
 const UNVERIFIED_CITATION_WARNING = "These report references matched neither a successfully read page nor a source in the evidence graph. Remove them, replace them with verified sources, or state explicitly that they were not read.";
 
@@ -926,7 +926,7 @@ async function resolveSandboxScriptPath(
   skillPackagesRoot: string | undefined,
   requestedPath: string,
   sandbox?: SandboxKind,
-): Promise<{ environmentVariable?: string; path: string }> {
+): Promise<{ environmentVariable?: string; hostPath: string; path: string }> {
   const mounted = normalizeMountedReadPath(requestedPath);
   const mountedRoot = mounted.root === "skills"
     ? skillPackagesRoot
@@ -955,16 +955,16 @@ async function resolveSandboxScriptPath(
 
   const relativeScriptPath = relative(canonicalRoot, canonicalScript).split(sep).join("/");
   if (mounted.root === "skills") {
-    return { environmentVariable: SKILL_PACKAGES_ENVIRONMENT_VARIABLE, path: relativeScriptPath };
+    return { environmentVariable: SKILL_PACKAGES_ENVIRONMENT_VARIABLE, hostPath: canonicalScript, path: relativeScriptPath };
   }
   if (mounted.root === "extensions") {
-    return { environmentVariable: SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE, path: relativeScriptPath };
+    return { environmentVariable: SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE, hostPath: canonicalScript, path: relativeScriptPath };
   }
 
   // A backend that mounts nothing addresses the script by the path the file
   // really has on the host: Seatbelt and direct execution (`none`, including the
   // Windows desktop Shell) have no `/workspace` to point at (#2071, #2283).
-  if (!sandboxMountsWorkspace(sandbox)) return { path: canonicalScript };
+  if (!sandboxMountsWorkspace(sandbox)) return { hostPath: canonicalScript, path: canonicalScript };
 
   let sandboxRoot = "/workspace";
   if (readOnlyWorkspaceRoot) {
@@ -972,7 +972,85 @@ async function resolveSandboxScriptPath(
     const writablePath = descendantPath(canonicalParent, canonicalRoot);
     if (writablePath) sandboxRoot = `${sandboxRoot}/${writablePath}`;
   }
-  return { path: `${sandboxRoot}/${relativeScriptPath}` };
+  return { hostPath: canonicalScript, path: `${sandboxRoot}/${relativeScriptPath}` };
+}
+
+const NON_BASH_SCRIPT_EXTENSION = /\.(?:py|pyw|r|rscript|jl|js|mjs|cjs|ts|tsx|rb|pl|pm|lua|php|ps1|psm1|bat|cmd|awk|sed|ksh|zsh|fish|csh|tcsh)$/iu;
+const BASH_SHEBANG_INTERPRETER = /^(?:bash|sh)(?:\.exe)?$/iu;
+
+function nonBashExtensionKind(hostPath: string): string | undefined {
+  const extension = extname(hostPath).toLowerCase();
+  if (extension === ".py" || extension === ".pyw") return "Python";
+  if (extension === ".r" || extension === ".rscript") return "R";
+  if (NON_BASH_SCRIPT_EXTENSION.test(extension)) return `a non-Bash script (${extension})`;
+  return undefined;
+}
+
+function shebangInterpreter(firstLine: string): string | undefined {
+  if (!firstLine.startsWith("#!")) return undefined;
+  const tokens = firstLine.slice(2).trim().split(/\s+/u).filter(Boolean);
+  if (!tokens.length) return "";
+  let interpreter = tokens[0]!;
+  if (/(?:^|[\\/])env$/u.test(interpreter)) {
+    interpreter = tokens.slice(1).find((token) => !token.startsWith("-") && !token.includes("=")) ?? "";
+  }
+  return interpreter.split(/[\\/]/u).pop() ?? "";
+}
+
+async function readFirstLine(hostPath: string): Promise<string> {
+  const handle = await open(hostPath, "r");
+  try {
+    const buffer = Buffer.alloc(512);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, bytesRead).toString("utf8").split(/\r?\n/u, 1)[0] ?? "";
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * run_shell runs scriptPath with /usr/bin/bash. Reject obvious non-Bash
+ * scripts after authorization and before dispatch, so a Python or R file is
+ * never handed to Bash as syntax errors (#2752).
+ */
+async function nonBashScriptRejection(hostPath: string, requestedPath: string): Promise<ReturnType<typeof invalidToolArguments> | undefined> {
+  const reject = (reason: string, guidance: string) => invalidToolArguments(
+    `Invalid run_shell arguments: scriptPath only accepts Bash scripts executed with /usr/bin/bash, but ${reason}. `
+    + "No command was dispatched and no file was written. "
+    + `${guidance} Alternatively, pass a Bash script path via scriptPath.`,
+    { constraint: "scriptPath must be a Bash script", field: "scriptPath", received: requestedPath },
+  );
+
+  const extensionKind = nonBashExtensionKind(hostPath);
+  if (extensionKind === "Python") {
+    return reject(
+      `"${requestedPath}" is a Python script`,
+      `Run it through command with an explicit interpreter instead, for example command="python ${requestedPath}" (such as command="python analysis.py").`,
+    );
+  }
+  if (extensionKind === "R") {
+    return reject(
+      `"${requestedPath}" is an R script`,
+      `Run it through command with an explicit interpreter instead, for example command="Rscript ${requestedPath}" (such as command="Rscript analysis.R").`,
+    );
+  }
+  if (extensionKind) {
+    return reject(
+      `"${requestedPath}" has a non-Bash script extension`,
+      `Run it through command with the explicit interpreter instead, for example command="python ${requestedPath}".`,
+    );
+  }
+
+  const interpreter = shebangInterpreter(await readFirstLine(hostPath));
+  if (interpreter !== undefined && !BASH_SHEBANG_INTERPRETER.test(interpreter)) {
+    return reject(
+      interpreter
+        ? `"${requestedPath}" declares non-Bash interpreter "${interpreter}" in its shebang`
+        : `"${requestedPath}" has a shebang without a sh/bash interpreter`,
+      `Run it through command with the explicit interpreter instead, for example command="python ${requestedPath}" (or command="Rscript analysis.R" for R).`,
+    );
+  }
+  return undefined;
 }
 
 const SKILL_PACKAGE_ALIASES = skillRootAliases(SANDBOX_SKILL_PACKAGES_ROOT, SKILL_PACKAGES_ENVIRONMENT_VARIABLE);
@@ -2167,11 +2245,15 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         minLength: 1,
       })),
       cwd: Type.Optional(Type.String({ maxLength: 1_000 })),
-      scriptPath: Type.Optional(Type.String({ maxLength: 1_000, minLength: 1 })),
+      scriptPath: Type.Optional(Type.String({
+        maxLength: 1_000,
+        minLength: 1,
+        description: "Path to an existing Bash script, executed with /usr/bin/bash. Non-Bash scripts are rejected; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\".",
+      })),
       ...machineParameter,
     });
     const runShell: AgentTool<typeof shellParameters> = {
-      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. When passing runner_id or environment_id, copy an exact id from its catalog (omit environment_id unless a specific environment is needed); environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
+      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. scriptPath only accepts Bash scripts and is executed with /usr/bin/bash; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. When passing runner_id or environment_id, copy an exact id from its catalog (omit environment_id unless a specific environment is needed); environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
         + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command; stopping the run cancels this Agent's non-terminal executions, including background ones. Retain executionId and use execution_status(execution_id=...) / execution_logs / execution_cancel; do not resubmit a running or unknown command.` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         // #2468 A8: the wait bound is enforced here, not by the schema. The
@@ -2199,8 +2281,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           // that surfaces as an opaque TOOL_EXECUTION_FAILED card.
           return invalidToolArguments(
             "Invalid run_shell arguments: provide exactly one of command or scriptPath. "
-            + "Python and R run through run_shell (there is no run_python or run_r tool). "
-            + "Example: command=\"python -c 'print(1)'\" or scriptPath=\"analysis.py\".",
+            + "Python and R run through run_shell with command and an explicit interpreter (there is no run_python or run_r tool); "
+            + "scriptPath only accepts Bash scripts executed with /usr/bin/bash. "
+            + "Example: command=\"python -c 'print(1)'\", command=\"python analysis.py\", or scriptPath=\"scripts/run.sh\".",
             { constraint: "exactly one of command or scriptPath", field: "command/scriptPath" },
           );
         }
@@ -2223,6 +2306,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             params.scriptPath,
             sandboxKind,
           );
+          const rejection = await nonBashScriptRejection(script.hostPath, params.scriptPath);
+          if (rejection) return rejection;
           const scriptWord = script.environmentVariable
             ? `"\${${script.environmentVariable}}"/${shellQuote(script.path)}`
             : shellQuote(script.path);

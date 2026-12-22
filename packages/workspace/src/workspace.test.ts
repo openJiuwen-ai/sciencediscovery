@@ -95,6 +95,11 @@ test("run_shell describes the target-specific Windows shell contract", () => {
   assert.match(shell.description, /check_runner capability is authoritative/);
   assert.match(shell.description, /Windows direct-execution Runners use managed Bash/);
   assert.match(shell.description, /cat, grep, head, sed, tail and wc/);
+  assert.match(shell.description, /scriptPath only accepts Bash scripts/);
+  assert.match(shell.description, /command="python analysis\.py"/);
+  const scriptPathSchema = (shell.parameters as { properties: { scriptPath: { description?: string } } }).properties.scriptPath;
+  assert.match(scriptPathSchema.description ?? "", /Bash script/u);
+  assert.match(scriptPathSchema.description ?? "", /command="python analysis\.py"/u);
   assert.match(tools.find((tool) => tool.name === "check_runner")!.description, /platform, Shell, guaranteed utilities/);
 });
 
@@ -341,8 +346,9 @@ test("workspaceRelativeCwd makes a cwd that names the workspace relative and lea
 });
 
 test("run_shell runs in the workspace when the model passes the workspace's host path as cwd", async (context) => {
-  const root = resolve(process.cwd(), ".tmp", `workspace-cwd-${process.pid}-${Date.now()}`);
-  await mkdir(root, { recursive: true });
+  // Keep the fixture outside /workspace: this container checks out the repo under
+  // /workspace/worktrees, which otherwise collides with the sandbox path alias.
+  const root = await mkdtemp(resolve(tmpdir(), `workspace-cwd-${process.pid}-`));
   context.after(() => rm(root, { force: true, recursive: true }));
   const seen: Array<string | undefined> = [];
   const tools = createWorkspaceTools(root, {
@@ -386,6 +392,9 @@ test("run_shell missing or dual command/scriptPath returns retryable INVALID_TOO
     assert.equal(details.error.retryable, true);
     assert.match(details.error.message, /exactly one of command or scriptPath/);
     assert.match(details.error.message, /no run_python or run_r/);
+    assert.match(details.error.message, /scriptPath only accepts Bash scripts/);
+    assert.match(details.error.message, /command="python analysis\.py"/);
+    assert.doesNotMatch(details.error.message, /scriptPath="analysis\.py"/);
   }
   assert.equal(executed, 0, "invalid argument shapes never reach the shell");
 });
@@ -652,14 +661,14 @@ test("run_shell executes an existing workspace script without rewriting or path 
   const tool = tools.find((candidate) => candidate.name === "run_shell");
   assert.ok(tool);
   await tool.execute("shell-root", {
-    arguments: ["value with spaces", "quote'value", "$HOME; touch never"],
+    arguments: ["value with spaces", "quote'value", "", "$HOME; touch never"],
     scriptPath: "root script.sh",
   });
   await tool.execute("shell-child", { scriptPath: "scripts/child script.sh" });
   // Arguments run with a command too: a model that splits `python -c code` is not left running bare `python`.
   await tool.execute("shell-command", { arguments: ["-c", "print('hi')"], command: "python" });
   assert.deepEqual(executedCodes, [
-    "/usr/bin/bash '/workspace/root script.sh' 'value with spaces' 'quote'\"'\"'value' '$HOME; touch never'",
+    "/usr/bin/bash '/workspace/root script.sh' 'value with spaces' 'quote'\"'\"'value' '' '$HOME; touch never'",
     "/usr/bin/bash '/workspace/scripts/child script.sh'",
     "python '-c' 'print('\"'\"'hi'\"'\"')'",
   ]);
@@ -701,6 +710,64 @@ test("run_shell executes an existing workspace script without rewriting or path 
   assert.ok(subagentTool);
   await subagentTool.execute("subagent-script", { scriptPath: "agent script.sh" });
   assert.equal(subagentCode, "/usr/bin/bash '/workspace/subagents/subagent-1/agent script.sh'");
+});
+
+test("run_shell rejects non-Bash scriptPath before dispatch and keeps Bash scripts working (#2752)", async (context) => {
+  const fixtureRoot = resolve(process.cwd(), ".tmp", `workspace-shell-bash-only-${process.pid}-${Date.now()}`);
+  const root = resolve(fixtureRoot, "workspace");
+  await mkdir(root, { recursive: true });
+  await writeFile(resolve(root, "analysis.py"), "s = 'GGCCAT'\nprint(len(s))\n");
+  await writeFile(resolve(root, "analysis.R"), "cat('ok\\n')\n");
+  await writeFile(resolve(root, "python-tool.sh"), "#!/usr/bin/env python3\nprint('py')\n");
+  await writeFile(resolve(root, "plain-bash"), "printf 'plain\\n'\n");
+  await writeFile(resolve(root, "nested.bash"), "#!/usr/bin/env bash\nprintf 'nested\\n'\n");
+  context.after(() => rm(fixtureRoot, { force: true, recursive: true }));
+  const executedCodes: string[] = [];
+  const tools = createWorkspaceTools(root, {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    executeShell: async (code): Promise<ShellExecutionResult> => {
+      executedCodes.push(code);
+      const timestamp = new Date().toISOString();
+      return {
+        cgroupMode: "none", createdFiles: [], environmentRevisionId: SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
+        environmentVariables: { HOME: "/tmp", PATH: "/usr/bin" }, executionId: "shell", exitCode: 0,
+        finishedAt: timestamp, kernelId: "ephemeral:shell", kernelMode: "ephemeral", language: "shell",
+        modifiedFiles: [], networkPolicy: "none", runnerVersion: "test", sandbox: "bubblewrap",
+        startedAt: timestamp, stderr: "", stdout: "ok\n", workingDirectory: "/workspace",
+      };
+    },
+  });
+  const tool = tools.find((candidate) => candidate.name === "run_shell");
+  assert.ok(tool);
+
+  for (const [scriptPath, reason] of [
+    ["analysis.py", /Python script/u],
+    ["analysis.R", /R script/u],
+    ["python-tool.sh", /non-Bash interpreter "python3"/u],
+  ] as const) {
+    const rejected = await tool.execute("shell-rejected", { scriptPath });
+    assert.equal(rejected.isError, true, `${scriptPath} must be rejected before Bash runs it`);
+    const details = rejected.details as { ok: false; error: { code: string; retryable: boolean; phase: string; dispatched: boolean; field?: string; message: string } };
+    assert.equal(details.error.code, "INVALID_TOOL_ARGUMENTS");
+    assert.equal(details.error.retryable, true);
+    assert.equal(details.error.phase, "validation");
+    assert.equal(details.error.dispatched, false);
+    assert.equal(details.error.field, "scriptPath");
+    assert.match(details.error.message, reason);
+    assert.match(details.error.message, new RegExp(scriptPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"));
+    assert.match(details.error.message, /scriptPath only accepts Bash scripts/u);
+    assert.match(details.error.message, /No command was dispatched/u);
+    assert.match(details.error.message, /command="(?:python|Rscript) /u);
+  }
+  assert.deepEqual(executedCodes, [], "non-Bash scripts never reach the shell");
+
+  await tool.execute("shell-plain", { arguments: ["a b", "q'v", ""], scriptPath: "plain-bash" });
+  await tool.execute("shell-bash", { scriptPath: "nested.bash" });
+  assert.deepEqual(executedCodes, [
+    "/usr/bin/bash '/workspace/plain-bash' 'a b' 'q'\"'\"'v' ''",
+    "/usr/bin/bash '/workspace/nested.bash'",
+  ]);
 });
 
 test("run_npu_job submits only allowlisted workloads with workspace-scoped inputs", async (context) => {
@@ -975,8 +1042,8 @@ test("read_file pages a large file instead of returning it whole", async (contex
 
 test("file tools take a path written with the workspace's host path or /workspace", async (context) => {
   // JiuwenSwarm tells the model its project directory by the host path; observed: read_file(<host workspace>/notes.md).
-  const root = resolve(process.cwd(), ".tmp", `workspace-read-absolute-${process.pid}-${Date.now()}`);
-  await mkdir(root, { recursive: true });
+  // Keep the fixture outside /workspace for the same reason as the cwd fixture above.
+  const root = await mkdtemp(resolve(tmpdir(), `workspace-read-absolute-${process.pid}-`));
   context.after(() => rm(root, { force: true, recursive: true }));
   await writeFile(resolve(root, "notes.md"), "hello from the workspace\n");
   const tools = createWorkspaceTools(root, {

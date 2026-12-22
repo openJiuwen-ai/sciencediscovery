@@ -40,14 +40,14 @@ effective Session skills → API frozen revisions
 
 Always address a package through `$SCIENCEDISCOVERY_SKILLS_DIR`, which is the form the prompt advertises as `<package_path>`. The expanded value is platform-specific: under bubblewrap it is the bind path `/skills`, while macOS Seatbelt has no mount namespace and the variable holds the real host snapshot directory. Hardcoding `/skills` therefore works on Linux and breaks on macOS.
 
-Both sides understand the variable form. Shells and Python expand it normally; the Node-side workspace tools (`read_file`, `list_files`, and `run_shell`'s `scriptPath`) accept `$SCIENCEDISCOVERY_SKILLS_DIR/...`, `${SCIENCEDISCOVERY_SKILLS_DIR}/...`, and the bare bind path as aliases for the same file, and `run_shell` re-emits a script path through the variable so the generated command runs unchanged on either sandbox.
+Both sides understand the variable form. Shells and Python expand it normally; the Node-side workspace tools (`read_file`, `list_files`, and `run_shell`'s `scriptPath`) accept `$SCIENCEDISCOVERY_SKILLS_DIR/...`, `${SCIENCEDISCOVERY_SKILLS_DIR}/...`, and the bare bind path as aliases for the same file, and `run_shell` re-emits a script path through the variable so the generated command runs unchanged on either sandbox. `scriptPath` only accepts Bash scripts; run non-Bash package scripts through `command` with an explicit interpreter.
 
 ## Tool responsibilities
 
 | Tool | Location | Responsibility |
 |---|---|---|
 | `read_file` | Node workspace tool | Page through any staged package file under the packages root, exactly as for a workspace file |
-| `run_shell` | Runner sandbox | Execute a bundled script in place from its package path with explicit argv |
+| `run_shell` | Runner sandbox | Execute a bundled Bash script in place from its package path with explicit argv |
 | `read_skill` | Node workspace tool | Compatibility channel returning the same frozen instructions and the package path |
 | `read_skill_resource` | Node workspace tool | Bounded UTF-8 read of one snapshot resource; never executes scripts or installs dependencies |
 

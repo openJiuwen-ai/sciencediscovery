@@ -48,14 +48,14 @@ system prompt 逐个列出 <package_path> 与 <package_hash>
 
 引用技能包时一律走 `$SCIENCEDISCOVERY_SKILLS_DIR`，这也是 Prompt 在 `<package_path>` 中给出的形式。它展开后的值与平台有关：bubblewrap 下是 bind 路径 `/skills`；macOS Seatbelt 没有 mount namespace，变量里是宿主快照目录的真实路径。因此写死 `/skills` 在 Linux 上能跑，在 macOS 上会失败。
 
-两侧都认这种写法。Shell 和 Python 正常展开；Node 侧的工作区工具（`read_file`、`list_files` 以及 `run_shell` 的 `scriptPath`）把 `$SCIENCEDISCOVERY_SKILLS_DIR/...`、`${SCIENCEDISCOVERY_SKILLS_DIR}/...` 和裸 bind 路径当作同一个文件的别名；`run_shell` 还会把脚本路径重新用变量拼回命令，使生成的命令在两种沙箱下都能直接运行。
+两侧都认这种写法。Shell 和 Python 正常展开；Node 侧的工作区工具（`read_file`、`list_files` 以及 `run_shell` 的 `scriptPath`）把 `$SCIENCEDISCOVERY_SKILLS_DIR/...`、`${SCIENCEDISCOVERY_SKILLS_DIR}/...` 和裸 bind 路径当作同一个文件的别名；`run_shell` 还会把脚本路径重新用变量拼回命令，使生成的命令在两种沙箱下都能直接运行。`scriptPath` 仅接受 Bash 脚本；包内非 Bash 脚本须通过 `command` 指定显式解释器执行。
 
 ## 工具职责
 
 | 工具 | 执行位置 | 职责 |
 |------|----------|------|
 | `read_file` | Node 工作区工具 | 像读工作区文件一样，分页读取技能包根目录下任意已放入的包文件 |
-| `run_shell` | Runner 沙箱 | 直接在包路径上用显式 argv 执行捆绑脚本，不复制、不改写 |
+| `run_shell` | Runner 沙箱 | 直接在包路径上用显式 argv 执行捆绑的 Bash 脚本，不复制、不改写 |
 | `read_skill` | Node 工作区工具 | 兼容通道，返回同一份冻结 instructions 以及包路径 |
 | `read_skill_resource` | Node 工作区工具 | 按 path 读取有界 UTF-8 supporting resource；不执行脚本、不安装依赖 |
 

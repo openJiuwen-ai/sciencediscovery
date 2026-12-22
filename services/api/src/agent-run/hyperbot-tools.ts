@@ -117,8 +117,8 @@ export function describeWithRules(description: string, rules: readonly string[])
  */
 function scrubSkillFilesystemInvites(text: string): string {
   return text
-    .replace(/\bUse run_shell with scriptPath to execute an existing workspace or Skill package script without rewriting it\./g,
-      "Use run_shell with scriptPath to execute an existing workspace script without rewriting it.")
+    .replace(/\bUse run_shell with scriptPath to execute an existing workspace or Skill package Bash script without rewriting it; run Python and R scripts through command with an explicit interpreter \(for example command="python analysis\.py"\)\./g,
+      "Use run_shell with scriptPath to execute an existing workspace Bash script without rewriting it; run Python and R scripts through command with an explicit interpreter (for example command=\"python analysis.py\").")
     .replace(/\s*Skill scripts may use \$SCIENCEDISCOVERY_SKILLS_DIR\./g, "")
     .replace(
       /If a skill matches, read its exact <package_path>\/SKILL\.md with read_file\. read_skill\(skillId\) remains a compatibility fallback for the same frozen instructions\./g,

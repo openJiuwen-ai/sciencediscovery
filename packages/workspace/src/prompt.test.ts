@@ -50,6 +50,9 @@ test("system prompt steers Python/R through run_shell, not retired run_python/ru
   const prompt = buildWorkspaceSystemPrompt([], true);
   assert.match(prompt, /There is no run_python or run_r tool/);
   assert.match(prompt, /exactly one of command or scriptPath/);
+  assert.match(prompt, /scriptPath only accepts Bash scripts/);
+  assert.match(prompt, /command="python analysis\.py"/);
+  assert.doesNotMatch(prompt, /scriptPath="analysis\.py"/);
   assert.match(prompt, /Prefer run_shell/);
 });
 
@@ -61,7 +64,7 @@ test("system prompt shows produced images by path and links produced files", () 
   assert.match(prompt, /save it as an image file such as PNG/);
   assert.match(prompt, /Declare the useful ones as artifacts/);
   assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
-assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.10");
+assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.11");
 });
 
 test("the file-reference guidance reaches the main agent, not a subagent", () => {
