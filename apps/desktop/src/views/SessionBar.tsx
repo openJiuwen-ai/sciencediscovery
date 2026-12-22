@@ -17,6 +17,7 @@ import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { sessionReadOnly } from "../app/session-read-only.js";
 
 import type { WorkspaceActions } from "../app/use-workspace.js";
+import type { SessionBackgroundSummary } from "../api/background-tasks.js";
 import type { SessionDetail } from "../api/types.js";
 import { TEXT } from "../text.js";
 import { PromptDialog } from "./PromptDialog.js";
@@ -41,6 +42,10 @@ interface Props {
    *  loaded Session; without one there is nothing to inspect. */
   view?: "conversation" | "trajectory";
   onViewChange?: (view: "conversation" | "trajectory") => void;
+  /** The open session's background task counts; the capsule is drawn only
+   *  when both this and its click handler are supplied. */
+  background?: SessionBackgroundSummary;
+  onOpenBackgroundTasks?: () => void;
 }
 
 function stamp(detail: SessionDetail): string {
@@ -73,6 +78,8 @@ export function SessionBar({
   workspaceToggleAvailable = true,
   view = "conversation",
   onViewChange,
+  background,
+  onOpenBackgroundTasks,
 }: Props) {
   const [renaming, setRenaming] = useState(false);
   // A Session that has been started but not read back yet has no detail; it
@@ -121,6 +128,24 @@ export function SessionBar({
         ) : null}
       </div>
       <div className="task-head-actions">
+        {detail && background !== undefined && onOpenBackgroundTasks !== undefined ? (
+          <button
+            aria-label={TEXT.backgroundTasks.capsule.aria(background.active, background.blocked)}
+            className={`bg-capsule${background.blocked > 0 ? " is-attention" : ""}`}
+            onClick={onOpenBackgroundTasks}
+            title={background.blocked > 0
+              ? `${TEXT.backgroundTasks.capsule.open} · ${TEXT.backgroundTasks.capsule.attention(background.blocked)}`
+              : TEXT.backgroundTasks.capsule.open}
+            type="button"
+          >
+            <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
+              <circle cx="12" cy="12.5" r="8" />
+              <path d="M12 8.5v4.2l2.8 1.7M9.5 2.8h5" />
+            </svg>
+            <span>{TEXT.backgroundTasks.capsule.label}</span>
+            <span className="bg-capsule-count">{background.active}</span>
+          </button>
+        ) : null}
         {detail && onViewChange ? (
           <div className="view-toggle" role="group" aria-label={TEXT.trajectoryView.title}>
             <button

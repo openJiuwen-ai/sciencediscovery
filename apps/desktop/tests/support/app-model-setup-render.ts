@@ -367,6 +367,7 @@ globalThis.fetch = async (input, init = {}) => {
   else if (path === "/api/settings") result = { ...settings(), overrides: globalModel ? { modelId: globalModel } : {} };
   else if (path === "/api/evolve/status") result = { state: "ready", canInitialize: false };
   else if (path === "/api/evolve/runs") result = [];
+  else if (method === "GET" && /^\/api\/sessions\/[^/]+\/background-tasks$/u.test(path)) result = { tasks: [], counts: { active: 0, blocked: 0, paused: 0, completed: 0 } };
   else if (path === "/api/inbox") result = inbox;
   else if (path === "/api/projects" && method === "POST") {
     const project: Project = { ...inbox, id: "new-project", name: "Rendered project", kind: undefined };

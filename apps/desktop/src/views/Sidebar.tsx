@@ -18,6 +18,7 @@ import { commitsOnEnter } from "../app/ime-enter.js";
 import { PANEL_NUDGE_STEP, PANEL_NUDGE_STRIDE, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from "../app/panel-width.js";
 import type { SidebarResize } from "../app/use-sidebar-width.js";
 import type { WorkspaceActions } from "../app/use-workspace.js";
+import { sessionBackgroundStatus } from "../app/background-tasks.js";
 import { byRecency, untitled } from "../app/session-order.js";
 import { formatStars, REPO_URL, useGithubStars } from "../app/use-github-stars.js";
 import { openFeedback } from "../feedback/open.js";
@@ -340,6 +341,7 @@ export function Sidebar({
     const active = session.id === activeSessionId;
     const editing = renaming?.kind === "session" && renaming.session.id === session.id;
     const activeRun = sessionRuns?.[session.id];
+    const backgroundState = sessionBackgroundStatus(session.background);
     // The Session's own state, not the open view's: a background run keeps its
     // indicator, and its 归档 entry is inert for the same reason. One read for
     // the menu's four uses, so the label, hint and note cannot disagree.
@@ -370,6 +372,17 @@ export function Sidebar({
               title={TEXT.sidebar.runStatus[activeRun.status]}
             >
               {activeRun.status === "blocked" ? "!" : null}
+            </span>
+          )}
+          {backgroundState === undefined ? null : (
+            <span
+              aria-label={TEXT.sidebar.backgroundStatus[backgroundState]}
+              className={`side-bg-status is-${backgroundState}`}
+              role="img"
+              title={TEXT.sidebar.backgroundStatus[backgroundState]}
+            >
+              {backgroundState === "running" ? <span aria-hidden="true" className="side-bg-spinner" /> : null}
+              <span>{TEXT.sidebar.backgroundStatus[backgroundState]}</span>
             </span>
           )}
           {editing ? null : <span className="side-session-time">{stamp(session)}</span>}

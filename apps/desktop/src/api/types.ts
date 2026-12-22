@@ -24,6 +24,7 @@
 
 import type {
   EffectiveRuntimeSettings,
+  Session as SchemaSession,
   JiuwenSwarmSkill,
   JiuwenSwarmSkillsResponse,
   JiuwenSwarmSkillSwitchResult,
@@ -33,6 +34,13 @@ import type {
   ModelProviderPreset,
   RuntimeSettingsOverrides,
 } from "@sciencediscovery/schema";
+
+import type { SessionBackgroundSummary } from "./background-tasks.js";
+
+/** The schema's Session plus the per-session background summary the session
+ *  list route augments each row with, so the sidebar can draw every session's
+ *  background state without one request per row. */
+export type Session = SchemaSession & { background?: SessionBackgroundSummary };
 
 export type {
   CreateEnvironmentRequest,
@@ -172,7 +180,6 @@ export type {
   ScientificArtifactKind,
   ScientificArtifactVersion,
   SendMessageRequest,
-  Session,
   SessionActiveRun,
   SessionReviewerSpecialistSettings,
   SessionArtifactOutput,
