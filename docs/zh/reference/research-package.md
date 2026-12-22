@@ -897,6 +897,12 @@ Evolve 桌面运行详情可读取最后一次完整提交的轮次，并对合�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.63.md`。
 
+### 2026-12-22 Evolve-Protea V01（导入副本检索对照复审）
+
+导入副本检索对照分开核对面板预览、面板继续和 API 重放。预览取实际响应，命中引用必须非空且版本与哈希一致。重放核对两路调用增量和来源撤销后零命中。合成适配器补齐第二路单独命中、第一路故障降级和两路同一案例合并。`nativeVerified` 保持 false。原生通道仍未验收。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.64.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究
