@@ -123,3 +123,40 @@ test("schedule HTTP routes create, list, view, pause, resume, update, delete and
   const archivedMutation = await json(base, { title: "Blocked", prompt: "Check", every_seconds: 60 }, "POST");
   assert.equal(archivedMutation.status, 409);
 });
+
+test("a due new_once schedule creates its target session and delivers a queued run", async (context) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { resolve } = await import("node:path");
+  const api = await apiFixture(context);
+  const createProject = await api.request("/api/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Schedule delivery" }) });
+  const project = await createProject.json() as { firstSession: { id: string } };
+  const sessionId = project.firstSession.id;
+  const profile = await api.json("/api/models", {
+    name: "Schedule delivery model", model: "schedule-delivery", apiProtocol: "openai-chat-completions",
+    apiVariant: "openai", apiToken: "schedule-delivery-token", baseUrl: "http://127.0.0.1:1/v1", proxyPolicy: "none",
+  }, "POST");
+  assert.equal(profile.status, 201, await profile.text());
+  const base = `/api/sessions/${sessionId}/schedules`;
+  const created = await api.request(base, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+    title: "Deliver once", prompt: "Report the scheduled check", after_seconds: 60, target: "new_once",
+  }) });
+  assert.equal(created.status, 201);
+  const task = await created.json() as { id: string; targetSessionId: string };
+
+  const db = new DatabaseSync(resolve(api.root, "catalog.sqlite"));
+  context.after(() => db.close());
+  db.prepare("UPDATE schedules SET next_at = ? WHERE id = ?").run(Date.now() - 1, task.id);
+
+  let row: { target_session: string; target_session_created: number } | undefined;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    row = db.prepare("SELECT target_session, target_session_created FROM schedules WHERE id = ?").get(task.id) as typeof row;
+    if (row?.target_session_created === 1) break;
+    await new Promise((tick) => setTimeout(tick, 100));
+  }
+  assert.equal(row?.target_session_created, 1, "the first delivery created and recorded its target session");
+  assert.notEqual(row?.target_session, task.targetSessionId, "the reserved id was replaced by the real Session id");
+  const sessions = await (await api.request(`/api/projects/${project.firstSession.id}/schedules`)).text();
+  assert.ok(sessions.length > 0);
+  const history = await (await api.request(`${base}/${task.id}/history`)).json() as { deliveries?: Array<{ state: string }> };
+  assert.equal(history.deliveries?.some((entry) => entry.state === "delivered"), true);
+});

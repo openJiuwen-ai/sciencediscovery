@@ -6649,7 +6649,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (!project) throw new ScheduleTargetUnavailableError("Target Project was not found");
       if (!store.getSession(targetSessionId)) {
         try {
-          await store.createSession(project.id, request.schedule.title, structuredClone(creator.settingsOverrides), {
+          // `restorationSessionId` is a research-restoration capability and is
+          // rejected outside `withResearchRestoration`; a scheduled target is an
+          // ordinary new Session. Use the id the store assigns and persist it
+          // for `new_once` on the first delivery.
+          const created = await store.createSession(project.id, request.schedule.title, structuredClone(creator.settingsOverrides), {
             approvalMode: creator.approvalMode,
             autoApplyLowRiskConfiguration: creator.autoApplyLowRiskConfiguration,
             runnerRecovery: creator.runnerRecovery,
@@ -6660,9 +6664,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             specialistId: creator.specialistId,
           }, {
             allowUnconfiguredModel: true,
-            restorationSessionId: targetSessionId,
             selectFallbackModel: true,
           });
+          targetSessionId = created.id;
         } catch (error) {
           if (!store.getSession(targetSessionId)) throw error;
         }
