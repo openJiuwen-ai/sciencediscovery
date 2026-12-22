@@ -582,6 +582,61 @@ test("local-path context references travel with a typed send, stay for auto turn
   close();
 });
 
+test("a local_path reference added while the Session is being created survives the send", async () => {
+  const backend = queueBackend({
+    streams: [() => liveSse([{ run: queuedRun("typed", "send while creating", 1), type: "run.queued" }]).response],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  // Leave the open Session for a draft in the same Project so the send has to
+  // create a Session before it can go out.
+  await act(async () => { harness.workspace.actions.startDraft(); });
+  const first = {
+    id: "/tmp/first.csv", kind: "local_path" as const, label: "first.csv",
+    path: "/tmp/first.csv", pathKind: "file" as const,
+  };
+  const second = {
+    id: "/tmp/second", kind: "local_path" as const, label: "second",
+    path: "/tmp/second", pathKind: "directory" as const,
+  };
+  await act(async () => { harness.workspace.actions.addContextReferences([first]); });
+
+  let resolveCreate: (value: unknown) => void = () => {};
+  const createGate = new Promise<unknown>((resolve) => { resolveCreate = resolve; });
+  let creations = 0;
+  steerRequest(backend, (path) => {
+    if (path !== "/api/projects/p/sessions") return undefined;
+    creations += 1;
+    return createGate;
+  });
+
+  void harness.workspace.actions.send("send while creating");
+  await act(async () => { await tick(); });
+  assert.equal(creations, 1, "the send is waiting on the session creation request");
+  assert.deepEqual(harness.workspace.state.contextReferences, [first],
+    "the sent reference stays in the composer until the Session exists");
+
+  await act(async () => { harness.workspace.actions.addContextReferences([second]); });
+  assert.deepEqual(harness.workspace.state.contextReferences, [first, second]);
+
+  await act(async () => {
+    resolveCreate({ ...catalogSession("created"), messages: [], modelId: "m", projectId: "p" });
+    await tick();
+    await tick();
+  });
+
+  assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), {
+    content: "send while creating",
+    references: [first],
+    uiLocale: "zh-CN",
+  }, "the wire carries only the reference snapshot taken at the send");
+  assert.deepEqual(harness.workspace.state.contextReferences, [second],
+    "the reference added during creation stays in the composer instead of being wiped");
+  closeWires();
+  await act(async () => { await tick(); });
+  close();
+});
+
 test("a queued run that starts leaves the queue on its own status event", async () => {
   // A live turn, a message queued behind it, and then the scheduler taking
   // the queued slot: the live wire carries the queue's `run.status` snapshot

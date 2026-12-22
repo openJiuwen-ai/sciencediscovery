@@ -2668,7 +2668,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         commitAttachments((current) => current.filter((card) => !sentIds.has(card.id)));
       }
       const sentContextReferences = outgoingContextReferences;
-      if (sentContextReferences.length) commitContextReferences(() => []);
+      if (sentContextReferences.length) {
+        // Drop only the references this send actually took, like the uploaded
+        // cards above: a reference added while the Session was being created
+        // was not part of the snapshot and belongs to the next message.
+        const sentPaths = new Set(sentContextReferences.map((reference) => reference.path ?? reference.id));
+        commitContextReferences((current) => current.filter((reference) => !sentPaths.has(reference.path ?? reference.id)));
+      }
       const sentReferences = [...sentAttachments.map(({ reference }) => reference), ...sentContextReferences];
       if (!queuedBehindActiveRun) {
         turnTiming?.mark("session", { sessionId: session });
