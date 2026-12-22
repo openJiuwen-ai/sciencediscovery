@@ -291,6 +291,18 @@ async function readPackageResources(skillDir, directory, files) {
   }
 }
 
+/** Format a single startup warning for unexpected native Skill losses;
+ *  intentionally unsplit oversized scripts stay silent. */
+export function formatNativeSkillOmissionWarning({ name, omitted, truncated }) {
+  const unexpected = omitted.filter(({ path, reason }) => !(reason === "oversized" && path.startsWith("scripts/")));
+  if (!truncated && !unexpected.length) return undefined;
+  const parts = [
+    ...(truncated ? ["SKILL.md truncated to fit native resource slots"] : []),
+    ...(unexpected.length ? [`omitted ${unexpected.map(({ path, reason }) => `${path} (${reason})`).join(", ")}`] : []),
+  ];
+  return `[hyperbot-skills] ${name}: ${parts.join("; ")}`;
+}
+
 /**
  * Build Hyperbot SkillDocument entries from ScienceDiscovery's bundled skills.
  * Documents are contributed as skillSources; platform skillCatalogPlugin exposes
@@ -300,7 +312,7 @@ async function readPackageResources(skillDir, directory, files) {
  * resources under references/, assets/ and scripts/ are attached under their
  * package paths for as many slots as the catalog leaves.
  */
-export async function stageNativeSkills({ skillsRoot, cacheDir, grants, omit = NATIVE_SKILL_OMIT, limit = NATIVE_SKILL_LIMIT, readLimits }) {
+export async function stageNativeSkills({ skillsRoot, cacheDir, grants, omit = NATIVE_SKILL_OMIT, limit = NATIVE_SKILL_LIMIT, readLimits, onOmitted }) {
   if (!grants?.length) throw new Error("Native Skills require at least one Bot/user grant");
   // Hyperbot's skill catalog rejects any file URL whose path is not already
   // realpath'd ("Indirect skill path"). On macOS /tmp and /var are symlinks, so
@@ -321,6 +333,9 @@ export async function stageNativeSkills({ skillsRoot, cacheDir, grants, omit = N
     const files = new Map([["SKILL.md", await readFile(join(skillDir, "SKILL.md"))]]);
     for (const root of RESOURCE_ROOTS) await readPackageResources(skillDir, root, files);
     const plan = planNativeSkill(name, files, readLimits);
+    if (onOmitted && (plan.truncated || plan.omitted.length)) {
+      onOmitted({ name, omitted: plan.omitted, truncated: plan.truncated });
+    }
     for (const { path, content } of plan.staged) {
       const file = join(resolvedCacheDir, name, path);
       await mkdir(dirname(file), { recursive: true, mode: 0o700 });

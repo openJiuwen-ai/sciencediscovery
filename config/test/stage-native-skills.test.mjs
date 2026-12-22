@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { realpathSync, statSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { createTest } from "../../test/support/tagged/compat.mjs";
 import {
   NATIVE_SKILL_LIMIT, NATIVE_SKILL_MAX_BYTES, NATIVE_SKILL_OMIT, NATIVE_SKILL_RESOURCE_LIMIT,
   NATIVE_SKILL_RESOURCE_MAX_BYTES, NATIVE_SKILL_RESOURCE_PATH, NATIVE_SKILL_RESOURCE_PATH_MAX,
-  nativeSkillReadLimits, planNativeSkill, stageNativeSkills,
+  formatNativeSkillOmissionWarning, nativeSkillReadLimits, planNativeSkill, stageNativeSkills,
 } from "../hyperbot/stage-native-skills.mjs";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -291,4 +291,48 @@ test("planNativeSkill reports a body that cannot fit the native resource slots",
   assert.equal(plan.attached.length, NATIVE_SKILL_RESOURCE_LIMIT);
   assert.deepEqual(plan.omitted, [{ path: "references/a.md", reason: "budget" }]);
   assert.equal(plan.staged.slice(1).every(({ content }) => Buffer.byteLength(content, "utf8") <= NATIVE_SKILL_RESOURCE_MAX_BYTES), true);
+});
+
+test("stageNativeSkills reports omissions and formats warnings without noise for oversized scripts", async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "sd-native-skills-omitted-"));
+  const skillsRoot = join(tempRoot, "skills");
+  const cacheDir = join(tempRoot, "cache");
+  try {
+    await mkdir(join(skillsRoot, "probe", "scripts"), { recursive: true });
+    await mkdir(join(skillsRoot, "probe", "references"), { recursive: true });
+    await writeFile(join(skillsRoot, "probe", "SKILL.md"), "---\nname: probe\ndescription: Probe.\n---\n\nBody.\n");
+    await writeFile(join(skillsRoot, "probe", "scripts", "big.py"), "x".repeat(NATIVE_SKILL_RESOURCE_MAX_BYTES + 1));
+    await writeFile(join(skillsRoot, "probe", "references", "empty.md"), "");
+    const reports = [];
+    const documents = await stageNativeSkills({
+      skillsRoot, cacheDir, grants: [{ botId: "b", userId: "u" }],
+      onOmitted: (report) => reports.push(report),
+    });
+    assert.equal(documents.length, 1);
+    assert.deepEqual(reports, [{
+      name: "probe",
+      truncated: false,
+      omitted: [
+        { path: "references/empty.md", reason: "empty" },
+        { path: "scripts/big.py", reason: "oversized" },
+      ],
+    }]);
+    assert.equal(
+      formatNativeSkillOmissionWarning({ name: "scripts-only", truncated: false, omitted: [{ path: "scripts/big.py", reason: "oversized" }] }),
+      undefined,
+    );
+    assert.equal(
+      formatNativeSkillOmissionWarning(reports[0]),
+      "[hyperbot-skills] probe: omitted references/empty.md (empty)",
+    );
+    assert.equal(
+      formatNativeSkillOmissionWarning({
+        name: "budgeted", truncated: true,
+        omitted: [{ path: "scripts/helper.py", reason: "budget" }, { path: "scripts/big.py", reason: "oversized" }],
+      }),
+      "[hyperbot-skills] budgeted: SKILL.md truncated to fit native resource slots; omitted scripts/helper.py (budget)",
+    );
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });
