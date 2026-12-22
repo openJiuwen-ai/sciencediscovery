@@ -25,13 +25,19 @@
 // dependency, the system test driving it end to end. The merged figure is what
 // the gate, taken whole, ran of the product.
 
-import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
-import { appendFile, mkdir, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createCoverageAccumulator, isTestSource, parseLcov, sourceTotals, summarizeCoverage, writeCoverageSummaryFromRecords } from "./coverage-summary.mjs";
+import {
+  coverageSummaryDocument,
+  createCoverageRecordMerger,
+  isTestSource,
+  openTextChunkWriter,
+  sourceTotals,
+  streamLcov,
+  summarizeCoverage,
+} from "./coverage-summary.mjs";
 import { aggregatePythonCoverage, isPythonTestSource, pythonSummaryDocument } from "./python-coverage-summary.mjs";
 
 /** The directory a source is reported under: a workspace package, or a top-level tree. */
@@ -108,10 +114,70 @@ export function mergePythonReports(reports) {
   };
 }
 
-/** One layer's upload metadata and file paths, without retaining its LCOV corpus. */
-async function readLayer({ layer, input, producer }) {
+async function closeAll(writers) {
+  let failure;
+  for (const writer of writers) {
+    try {
+      await writer.close();
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (failure) throw failure;
+}
+
+async function disposeAll(writers) {
+  for (const writer of writers) {
+    try {
+      await writer.dispose();
+    } catch {
+      // The original failure is the one worth reporting.
+    }
+  }
+}
+
+/** Stream one layer's Node LCOV records into per-group temporary spools. */
+async function spoolLayer({ nodeDir, names, layerIndex, work, groupIndexes }) {
+  const layerWork = join(work, `layer-${layerIndex}`);
+  const writers = new Map();
+  const spools = new Map();
+  let records = 0;
+  try {
+    for (const name of names) {
+      for await (const record of streamLcov(join(nodeDir, name))) {
+        const group = attribute(record.file);
+        if (!group) continue;
+        let writer = writers.get(group);
+        if (!writer) {
+          let index = groupIndexes.get(group);
+          if (index === undefined) {
+            index = groupIndexes.size;
+            groupIndexes.set(group, index);
+          }
+          await mkdir(layerWork, { recursive: true });
+          const spoolPath = join(layerWork, `group-${index}.lcov`);
+          writer = await openTextChunkWriter(spoolPath, { chunkChars: 64 * 1024 });
+          writers.set(group, writer);
+          spools.set(group, spoolPath);
+        }
+        await writer.write(record.text);
+        records += 1;
+      }
+    }
+    await closeAll(writers.values());
+    writers.clear();
+    return { spools, records };
+  } catch (error) {
+    await disposeAll(writers.values());
+    throw error;
+  }
+}
+
+/** One layer's upload: its manifest, its Node records spooled by group, its Python report. */
+async function readLayer({ layer, input, producer }, layerIndex, work, groupIndexes) {
   const manifest = await readJson(join(input, "manifest.json"));
   const lcov = await listing(join(input, "node"), ".lcov");
+  const spooled = await spoolLayer({ nodeDir: join(input, "node"), names: lcov, layerIndex, work, groupIndexes });
   const python = await readJson(join(input, "python.json"));
 
   const problems = [];
@@ -125,197 +191,135 @@ async function readLayer({ layer, input, producer }) {
       .map((key) => [key, manifest[key] ?? null]))
     : null;
   return {
-    layer, producer, run, processes, problems,
-    complete: producer === "success" && problems.length === 0,
-    lcov: lcov.length, lcovFiles: lcov.map((name) => join(input, "node", name)), python,
+    layer: {
+      layer, producer, run, processes, problems,
+      complete: producer === "success" && problems.length === 0,
+      lcov: lcov.length, python,
+    },
+    spools: spooled.spools,
+    records: spooled.records,
   };
 }
 
-async function* lcovRecords(path) {
-  const input = createReadStream(path, { encoding: "utf8" });
-  const reader = createInterface({ input, crlfDelay: Infinity });
-  let lines = [];
-  try {
-    for await (const line of reader) {
-      if (line.trim() === "end_of_record") {
-        if (lines.length) yield parseLcov(`${lines.join("\n")}\nend_of_record\n`)[0];
-        lines = [];
-      } else if (line.trim() || lines.length) {
-        lines.push(line);
-      }
-    }
-    if (lines.length) yield parseLcov(`${lines.join("\n")}\n`)[0];
-  } finally {
-    reader.close();
-    input.destroy();
-  }
+function percentage(covered, total) {
+  return total === 0 ? null : Number(((covered / total) * 100).toFixed(2));
 }
 
-function emptyTotals() {
-  return Object.fromEntries(["lines", "branches", "functions"].map((metric) => [metric, { covered: 0, total: 0 }]));
-}
-
-function addTotals(target, source) {
-  for (const metric of Object.keys(target)) {
-    target[metric].covered += source[metric].covered;
-    target[metric].total += source[metric].total;
-  }
-}
-
-function percentageTotals(totals) {
-  return Object.fromEntries(Object.entries(totals).map(([metric, value]) => [metric, {
-    ...value,
-    percentage: value.total === 0 ? null : Number(((value.covered / value.total) * 100).toFixed(2)),
-  }]));
-}
-
-async function concatenateFiles(paths, destination, { chunkChars, onWrite } = {}) {
-  const output = await open(destination, "w");
-  try {
-    for (const path of paths) {
-      const input = createReadStream(path, { encoding: "utf8", highWaterMark: Math.min(chunkChars ?? 64 * 1024, 64 * 1024) });
-      for await (const chunk of input) {
-        await output.writeFile(chunk);
-        onWrite?.({ path: destination, chars: chunk.length });
-      }
-    }
-  } finally {
-    await output.close();
-  }
-}
-
-async function spoolLcovByGroup(layers, root) {
-  await rm(root, { recursive: true, force: true });
-  const groupFiles = new Map();
-  for (const layer of layers) {
-    const pending = new Map();
-    let pendingChars = 0;
-    const layerRoot = join(root, safeName(layer.layer));
-    await mkdir(layerRoot, { recursive: true });
-    for (const path of layer.lcovFiles) {
-      for await (const record of lcovRecords(path)) {
-        const group = attribute(record.file);
-        if (!group) continue;
-        let layerGroups = groupFiles.get(group);
-        if (!layerGroups) {
-          layerGroups = new Map();
-          groupFiles.set(group, layerGroups);
-        }
-        const destination = join(layerRoot, `${safeName(group)}.lcov`);
-        layerGroups.set(layer.layer, destination);
-        let buffer = pending.get(group);
-        if (!buffer) {
-          buffer = { chunks: [], chars: 0, destination };
-          pending.set(group, buffer);
-        }
-        buffer.chunks.push(record.text);
-        buffer.chars += record.text.length;
-        pendingChars += record.text.length;
-        if (pendingChars >= 4 * 1024 * 1024) {
-          await appendFile(buffer.destination, buffer.chunks.join(""));
-          pendingChars -= buffer.chars;
-          buffer.chunks = [];
-          buffer.chars = 0;
-        }
-      }
-      for (const buffer of pending.values()) {
-        if (buffer.chunks.length) await appendFile(buffer.destination, buffer.chunks.join(""));
-        pendingChars -= buffer.chars;
-        buffer.chunks = [];
-        buffer.chars = 0;
+/** A layer's own Node totals, merged one group at a time so raw records never accumulate. */
+async function summarizeLayerNode(spools, recordCount) {
+  if (recordCount === 0) return null;
+  const counts = {
+    branches: { covered: 0, total: 0 },
+    functions: { covered: 0, total: 0 },
+    lines: { covered: 0, total: 0 },
+  };
+  let files = 0;
+  for (const spoolPath of spools.values()) {
+    const merger = createCoverageRecordMerger();
+    for await (const record of streamLcov(spoolPath)) merger.add(record);
+    for (const record of merger.records()) {
+      if (isTestSource(record.file)) continue;
+      files += 1;
+      for (const [metric, count] of Object.entries(counts)) {
+        count.covered += record.metrics[metric].covered;
+        count.total += record.metrics[metric].total;
       }
     }
   }
-  return groupFiles;
+  return {
+    files,
+    totals: Object.fromEntries(Object.entries(counts).map(([metric, { covered, total }]) => [
+      metric, { covered, percentage: percentage(covered, total), total },
+    ])),
+  };
 }
 
-async function writeNode({ output, layers, metadata, chunkChars, onWrite }) {
-  const inputGroups = await spoolLcovByGroup(layers, join(output, ".node-input"));
-  const names = [...inputGroups.keys()].sort();
-  if (!names.length) {
-    await rm(join(output, ".node-input"), { recursive: true, force: true });
-    return undefined;
-  }
-
-  const groups = [];
-  const groupDetails = [];
-  const layerStats = new Map(layers.map((layer) => [layer.layer, { files: 0, totals: emptyTotals(), hasCoverage: false }]));
-  const aggregateTotals = emptyTotals();
+async function writeNode({ output, layers, spools, metadata, chunkChars, onWrite }) {
+  const groups = [...new Set(spools.flatMap((entry) => [...entry.spools.keys()]))]
+    .sort((left, right) => left.localeCompare(right));
+  if (groups.length === 0) return undefined;
+  const active = [];
+  const aggregateGroups = [];
   const aggregateSources = [];
+  const aggregateCounts = {
+    branches: { covered: 0, total: 0 },
+    functions: { covered: 0, total: 0 },
+    lines: { covered: 0, total: 0 },
+  };
   let aggregateFiles = 0;
-
-  for (const group of names) {
-    const mergedAccumulator = createCoverageAccumulator();
-    for (const layer of layers) {
-      const layerAccumulator = createCoverageAccumulator();
-      const path = inputGroups.get(group).get(layer.layer);
-      if (path) {
-        for await (const record of lcovRecords(path)) {
-          // Feed the cross-layer merger with raw records. Per-layer summaries
-          // must never hide an opaque totals-only record from another layer.
-          mergedAccumulator.add(record);
-          layerAccumulator.add(record);
+  try {
+    const aggregateRaw = await openTextChunkWriter(join(output, ".node.lcov"), { chunkChars, onWrite });
+    active.push(aggregateRaw);
+    const aggregateLcov = await openTextChunkWriter(join(output, "lcov.info"), { chunkChars, onWrite });
+    active.push(aggregateLcov);
+    // Every `.node.lcov` is written group by group, in the order its groups are
+    // summarised, so the aggregate is exactly the group files concatenated and
+    // no single string ever holds the corpus. Each group is streamed from its
+    // temporary spools and merged file by file, one group live at a time.
+    for (const group of groups) {
+      const directory = join(output, "groups", safeName(group));
+      await mkdir(directory, { recursive: true });
+      const groupRaw = await openTextChunkWriter(join(directory, ".node.lcov"), { chunkChars, onWrite });
+      active.push(groupRaw);
+      const merger = createCoverageRecordMerger();
+      for (let index = 0; index < layers.length; index += 1) {
+        const spoolPath = spools[index].spools.get(group);
+        if (!spoolPath) continue;
+        for await (const record of streamLcov(spoolPath)) {
+          await groupRaw.write(record.text);
+          await aggregateRaw.write(record.text);
+          merger.add(record);
         }
       }
-      const layerRecords = layerAccumulator.finish();
-      if (!layerRecords.length) continue;
-      const layerSummary = summarizeCoverage(layerRecords);
-      const stats = layerStats.get(layer.layer);
-      stats.files += layerSummary.files;
-      addTotals(stats.totals, layerSummary.totals);
-      stats.hasCoverage = true;
+      await groupRaw.close();
+      const finalized = [];
+      for (const record of merger.records()) finalized.push(record);
+      const summary = summarizeCoverage(finalized);
+      const sources = sourceTotals(summary.records);
+      const groupLcov = await openTextChunkWriter(join(directory, "lcov.info"), { chunkChars, onWrite });
+      active.push(groupLcov);
+      for (const record of summary.records) {
+        await groupLcov.write(record.text);
+        await aggregateLcov.write(record.text);
+      }
+      await groupLcov.close();
+      const document = coverageSummaryDocument({
+        files: summary.files,
+        sources,
+        totals: summary.totals,
+        metadata: { ...metadata, group },
+      });
+      await writeFile(join(directory, "summary.json"), `${JSON.stringify(document, null, 2)}\n`);
+      aggregateGroups.push({ files: summary.files, name: group, totals: summary.totals });
+      aggregateFiles += summary.files;
+      for (const source of sources) aggregateSources.push(source);
+      for (const [metric, count] of Object.entries(aggregateCounts)) {
+        count.covered += summary.totals[metric].covered;
+        count.total += summary.totals[metric].total;
+      }
     }
-
-    const summary = summarizeCoverage(mergedAccumulator.finish());
-    if (!summary.files) continue;
-    const directory = join(output, "groups", safeName(group));
-    await mkdir(directory, { recursive: true });
-    const written = await writeCoverageSummaryFromRecords({
-      records: summary.records,
-      jsonOutput: join(directory, "summary.json"),
-      lcovOutput: join(directory, "lcov.info"),
-      metadata: { group },
-      chunkChars,
-      onWrite,
+    await aggregateRaw.close();
+    await aggregateLcov.close();
+    const totals = Object.fromEntries(Object.entries(aggregateCounts).map(([metric, { covered, total }]) => [
+      metric, { covered, percentage: percentage(covered, total), total },
+    ]));
+    aggregateSources.sort((left, right) => left.path.localeCompare(right.path));
+    const document = coverageSummaryDocument({
+      files: aggregateFiles,
+      sources: aggregateSources,
+      totals,
+      metadata: {
+        ...metadata,
+        groups: aggregateGroups,
+        selected_groups: aggregateGroups.map((group) => group.name),
+      },
     });
-    await concatenateFiles([join(directory, "lcov.info")], join(directory, ".node.lcov"), { chunkChars, onWrite });
-    groups.push({ files: written.files, name: group, totals: written.totals });
-    groupDetails.push({ directory });
-    aggregateFiles += written.files;
-    addTotals(aggregateTotals, written.totals);
-    aggregateSources.push(...sourceTotals(summary.records));
+    await writeFile(join(output, "summary.json"), `${JSON.stringify(document, null, 2)}\n`);
+    return { files: aggregateFiles, totals };
+  } catch (error) {
+    await disposeAll(active);
+    throw error;
   }
-
-  const byLayer = Object.fromEntries([...layerStats].map(([name, stats]) => [name, stats.hasCoverage
-    ? { files: stats.files, totals: percentageTotals(stats.totals) }
-    : null]));
-  const layerMetadata = Object.fromEntries(Object.entries(metadata).map(([name, detail]) => [name, {
-    ...detail,
-    node: byLayer[name] && { files: byLayer[name].files, totals: byLayer[name].totals },
-  }]));
-  const groupPaths = groupDetails.map(({ directory }) => join(directory, ".node.lcov"));
-  await concatenateFiles(groupPaths, join(output, ".node.lcov"), { chunkChars, onWrite });
-  await concatenateFiles(groupPaths, join(output, "lcov.info"), { chunkChars, onWrite });
-  const totals = percentageTotals(aggregateTotals);
-  const report = {
-    schema_version: 1,
-    layers: layerMetadata,
-    groups,
-    selected_groups: groups.map(({ name }) => name),
-    files: aggregateFiles,
-    sources: aggregateSources.sort((left, right) => left.path.localeCompare(right.path)),
-    scope: "Node.js sources as written, each credited with what its own directory's tests exercised in the UT run; excludes test files, built output and Playwright journeys.",
-    totals,
-  };
-  await writeFile(join(output, "summary.json"), `${JSON.stringify(report, null, 2)}\n`);
-  for (const { directory } of groupDetails) {
-    const path = join(directory, "summary.json");
-    const groupReport = JSON.parse(await readFile(path, "utf8"));
-    groupReport.layers = layerMetadata;
-    await writeFile(path, `${JSON.stringify(groupReport, null, 2)}\n`);
-  }
-  await rm(join(output, ".node-input"), { recursive: true, force: true });
-  return { files: aggregateFiles, totals, layers: byLayer };
 }
 
 async function writePython({ output, layers, metadata }) {
@@ -362,22 +366,32 @@ function layerTotals(layer, node) {
 export async function buildCoverageReport({ layers: requested, output, chunkChars, onWrite }) {
   await rm(join(output, "groups"), { recursive: true, force: true });
   await rm(join(output, "python"), { recursive: true, force: true });
+  const work = join(output, ".coverage-report-work");
+  await rm(work, { recursive: true, force: true });
   for (const name of ["summary.json", "lcov.info", ".node.lcov", "layers.json"]) await rm(join(output, name), { force: true });
   await mkdir(join(output, "python"), { recursive: true });
-
-  const layers = [];
-  for (const layer of requested) layers.push(await readLayer(layer));
-  const metadata = Object.fromEntries(layers.map((layer) => [layer.layer, layerTotals(layer, null)]));
-  const node = await writeNode({ output, layers, metadata, chunkChars, onWrite });
-  const byLayer = Object.fromEntries(layers.map((layer) => [
-    layer.layer,
-    layerTotals(layer, node?.layers[layer.layer] ?? null),
-  ]));
-  const python = await writePython({ output, layers, metadata: { layers: byLayer } });
-  // Written even when no layer uploaded anything, so the run page can say which
-  // job it was waiting on and how that job ended.
-  await writeFile(join(output, "layers.json"), `${JSON.stringify(byLayer, null, 2)}\n`);
-  return { layers, byLayer, node, python };
+  try {
+    await mkdir(work, { recursive: true });
+    const groupIndexes = new Map();
+    const entries = [];
+    for (let index = 0; index < requested.length; index += 1) {
+      entries.push(await readLayer(requested[index], index, work, groupIndexes));
+    }
+    const layers = entries.map((entry) => entry.layer);
+    const spools = entries.map((entry) => ({ spools: entry.spools }));
+    const nodeSummaries = [];
+    for (const entry of entries) nodeSummaries.push(await summarizeLayerNode(entry.spools, entry.records));
+    const byLayer = Object.fromEntries(layers.map((layer, index) => [layer.layer, layerTotals(layer, nodeSummaries[index])]));
+    const metadata = { layers: byLayer };
+    const node = await writeNode({ output, layers, spools, metadata, chunkChars, onWrite });
+    const python = await writePython({ output, layers, metadata });
+    // Written even when no layer uploaded anything, so the run page can say which
+    // job it was waiting on and how that job ended.
+    await writeFile(join(output, "layers.json"), `${JSON.stringify(byLayer, null, 2)}\n`);
+    return { layers, byLayer, node, python };
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 }
 
 function pairs(name) {
