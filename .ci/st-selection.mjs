@@ -183,6 +183,10 @@ export function filterStIds(entries, selection = process.env.CI_ST_CASE_IDS) {
 }
 
 const desktopDir = 'apps/desktop/e2e/';
+// Shared Desktop orchestration, API, and i18n modules shape requests and
+// rendering across many black-box mocked specs, so edits there require the
+// full mocked suite instead of filename/domain heuristics.
+const desktopCore = /^apps\/desktop\/src\/(?:App\.tsx|app\/use-workspace\.ts|api\/(?:client|sessions|types)\.ts|text\.ts|text\/.+)$/u;
 const systemSlices = ['main', 'git', 'skills'];
 
 export function desktopSystemSlice(name) {
@@ -217,7 +221,7 @@ export function selectDesktopSt(
   const allMocked = paths.some(path => [
     `${desktopDir}fixtures.ts`, `${desktopDir}playwright.config.ts`, 'apps/desktop/e2e-real/support.ts',
     'apps/desktop/e2e-real/playwright.config.ts', '.ci/run-desktop-e2e.mjs', 'test/sync-e2e.mjs',
-  ].includes(path) || toolchain.test(path));
+  ].includes(path) || desktopCore.test(path) || toolchain.test(path));
   const allSystemAffected = paths.some(path => [
     `${desktopDir}system-fixture.ts`, `${desktopDir}system.config.ts`, '.ci/run-desktop-e2e.mjs', 'test/sync-e2e.mjs',
   ].includes(path) || toolchain.test(path) || sharedRuntime.test(path));
