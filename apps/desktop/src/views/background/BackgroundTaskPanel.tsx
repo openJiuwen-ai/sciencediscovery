@@ -246,7 +246,7 @@ export function WatchDetail({
     ? infoRows
     : [
       { label: TEXT.backgroundTasks.inline.target, value: targetText || TEXT.backgroundTasks.inline.noTarget },
-      { label: TEXT.backgroundTasks.inline.targetStatus, value: targetStatusLabel(fallbackLast) },
+      { label: TEXT.backgroundTasks.inline.status, value: targetStatusLabel(fallbackLast) },
     ];
 
   return (

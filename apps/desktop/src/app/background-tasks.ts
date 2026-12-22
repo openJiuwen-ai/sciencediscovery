@@ -344,15 +344,11 @@ export function watchInfoRows(watch: Pick<WatchView, "target" | "lastStatus" | "
   const rows: Array<{ label: string; value: string }> = [];
   const targetStatus = targetStatusLabel(targetStatusOf({ target: watch.target, ...(watch.lastStatus === undefined ? {} : { lastStatus: watch.lastStatus }) }));
   rows.push({ label: TEXT.backgroundTasks.inline.target, value: watch.target?.title?.trim() || watch.target?.id || TEXT.backgroundTasks.inline.noTarget });
-  rows.push({ label: TEXT.backgroundTasks.inline.targetStatus, value: targetStatus });
+  rows.push({ label: TEXT.backgroundTasks.inline.status, value: targetStatus });
   const started = formatTaskTimeHM(watch.createdAt ?? watch.startedAt);
   if (started !== "") rows.push({ label: TEXT.backgroundTasks.inline.startedAt, value: started });
   const deadline = formatTaskTimeHM(watch.deadlineAt);
   if (deadline !== "") rows.push({ label: TEXT.backgroundTasks.inline.deadlineAt, value: deadline });
-  const last = watch.lastStatus ?? watch.target?.status;
-  if (last !== undefined && last !== "" && last !== watch.target?.status) {
-    rows.push({ label: TEXT.backgroundTasks.inline.lastStatus, value: targetStatusLabel(last) });
-  }
   const reason = finishReasonLabel(watch.finishReason);
   if (reason !== "") rows.push({ label: TEXT.backgroundTasks.inline.finishReason, value: reason });
   const finished = formatTaskTimeHM(watch.finishedAt);

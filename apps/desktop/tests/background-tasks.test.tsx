@@ -148,18 +148,18 @@ test("watch summaries use target status and deadline, never check counts", () =>
   assert.equal(formatTaskTimeHM(deadline), "08:30");
   assert.equal(
     watchSummaryText({ status: "running", target: { kind: "evolve_run", id: "r", status: "running" }, deadlineAt: deadline }),
-    "目标运行中 · 最多等到 08:30",
+    "监控对象运行中 · 最多等到 08:30",
   );
   assert.equal(
     watchSummaryText({ status: "paused", target: { kind: "evolve_run", id: "r", status: "running" }, deadlineAt: deadline }),
-    "已暂停监视 · 最多等到 08:30",
+    "已暂停监控 · 最多等到 08:30",
   );
   assert.equal(
     watchSummaryText({ status: "running", summary: "服务端摘要", target: { kind: "evolve_run", id: "r" } }),
     "服务端摘要",
     "the server's own summary wins when present",
   );
-  assert.equal(watchSummaryText({ status: "stopped" }), "已停止监视 · 不会再唤醒 Agent");
+  assert.equal(watchSummaryText({ status: "stopped" }), "已停止监控 · 不会再唤醒 Agent");
 
   const activeRows = watchRecordRows({ status: "running", startedAt: "2026-01-01T00:00:00.000Z" });
   assert.equal(activeRows.length, 1);
@@ -334,11 +334,11 @@ test("watch inline detail reads the watch record and shows only creation/termina
     for (let tick = 0; tick < 6; tick += 1) await Promise.resolve();
   });
   const markup = JSON.stringify(view.toJSON());
-  assert.ok(markup.includes("监视记录"));
+  assert.ok(markup.includes("监控记录"));
   assert.ok(markup.includes("提高亲和力"));
   assert.ok(markup.includes("10:00"));
-  assert.ok(markup.includes("开始监视"));
-  assert.ok(markup.includes("监视结束"));
+  assert.ok(markup.includes("开始监控"));
+  assert.ok(markup.includes("监控结束"));
   assert.ok(markup.includes("目标已结束"));
   assert.doesNotMatch(markup, /已检查|下次检查|每 30 秒/u);
   await act(async () => { view.unmount(); });
@@ -382,7 +382,7 @@ test("watch detail shows status, start, deadline, last status and terminal reaso
   assert.ok(markup.includes("10:00"));
   assert.ok(markup.includes("09:00"));
   assert.ok(markup.includes("超过最长等待时间"));
-  assert.ok(markup.includes("监视记录"));
+  assert.ok(markup.includes("监控记录"));
   assert.ok(markup.includes("第一期事件驱动"));
   assert.doesNotMatch(markup, /已检查|下次检查|每次检查/u);
   const back = view.root.findAll((node) => node.type === "button" && String(node.props.className).includes("bg-back-btn"))[0]!;
@@ -391,16 +391,16 @@ test("watch detail shows status, start, deadline, last status and terminal reaso
   await act(async () => { view.unmount(); });
 
   // A paused watch offers resume and stop, never a second pause.
-  const paused = watch({ id: "w2", title: "暂停的监视", status: "paused", actions: ["pause", "resume", "stop"] });
+  const paused = watch({ id: "w2", title: "暂停的监控", status: "paused", actions: ["pause", "resume", "stop"] });
   const pausedClient = {
     request: async () => ({ ...paused, deadlineAt: deadline, createdAt: new Date(2026, 0, 1, 9, 0, 0).toISOString() }),
   } as unknown as ApiClient;
   const pausedMarkup = renderToStaticMarkup(
     <WatchDetail client={pausedClient} onAction={() => {}} onBack={() => {}} sessionId="s1" task={paused} />,
   );
-  assert.ok(pausedMarkup.includes("继续「暂停的监视」"));
-  assert.ok(pausedMarkup.includes("停止「暂停的监视」"));
-  assert.ok(!pausedMarkup.includes("暂停「暂停的监视」"));
+  assert.ok(pausedMarkup.includes("继续「暂停的监控」"));
+  assert.ok(pausedMarkup.includes("停止「暂停的监控」"));
+  assert.ok(!pausedMarkup.includes("暂停「暂停的监控」"));
   assert.ok(!pausedMarkup.includes("已检查"));
 });
 
