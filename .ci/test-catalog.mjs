@@ -134,6 +134,20 @@ export const layers = {
 // layer, PR/queue gate, nightly or release plan. See manual-desktop-tests.md.
 export const manualTestCases = [
   {
+    id: "manual.desktop-native-windows",
+    command: ["node", ".ci/run-desktop-e2e.mjs", "round2-native"],
+    platform: "windows",
+    config: "apps/desktop/e2e/native.config.ts",
+    requirements: ["graphical desktop", "native Electron", "JiuwenSwarm adapter"],
+  },
+  {
+    id: "manual.desktop-native-macos",
+    command: ["node", ".ci/run-desktop-e2e.mjs", "round2-macos"],
+    platform: "macos",
+    config: "apps/desktop/e2e/macos.config.ts",
+    requirements: ["disposable graphical desktop", "native Electron", "JiuwenSwarm adapter", "Accessibility/Automation permissions"],
+  },
+  {
     id: "manual.desktop-store-ui",
     command: ["node", ".ci/run-desktop-e2e.mjs", "round2-store-ui"],
     platform: "linux",
@@ -250,34 +264,6 @@ export const testCases = [
     tags: [
       "arch:amd64", "container:unsupported", "layer:st", "llm:none",
       "network:none", "npu:required", "sandbox:host",
-    ],
-  },
-  // The native Desktop journeys run on the platform each was written for.
-  // `platform` is what the selector's preflight checks against the host; the
-  // scheduled slices and their runners are listed in manual-desktop-tests.md.
-  {
-    id: "e2e.desktop-native-windows",
-    description: "Native Windows Electron journeys on a graphical desktop: shell lifecycle, storage, file dialogs, sign-in and JiuwenSwarm-backed sessions",
-    command: ["node", ".ci/run-desktop-e2e.mjs", "round2-native"],
-    platform: "windows",
-    config: "apps/desktop/e2e/native.config.ts",
-    resultPath: "e2e-desktop-native-windows",
-    tags: [
-      "arch:amd64", "container:unsupported", "layer:e2e", "llm:stub",
-      "network:local", "npu:none", "sandbox:host",
-    ],
-  },
-  {
-    id: "e2e.desktop-native-macos",
-    description: "Native macOS Electron journeys on a graphical desktop: Seatbelt sandbox, direct execution and the offline uninstall",
-    command: ["node", ".ci/run-desktop-e2e.mjs", "round2-macos"],
-    platform: "macos",
-    config: "apps/desktop/e2e/macos.config.ts",
-    limitation: "A GitHub-hosted macOS runner cannot run the System Events journeys (window menu and cleanup); they need Accessibility permission",
-    resultPath: "e2e-desktop-native-macos",
-    tags: [
-      "arch:amd64", "arch:arm64", "container:unsupported", "layer:e2e", "llm:stub",
-      "network:local", "npu:none", "sandbox:seatbelt",
     ],
   },
 ];
