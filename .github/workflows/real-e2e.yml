@@ -31,6 +31,10 @@ on:
         description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
         default: 8
+      case-filter:
+        description: "Optional comma-separated real case aliases to run (empty = full profile plan)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -52,6 +56,7 @@ jobs:
     env:
       CI_PROFILE: ${{ inputs.profile }}
       CI_E2E_BACKEND: ${{ inputs.backend }}
+      CI_REAL_CASE_FILTER: ${{ inputs.case-filter }}
       E2E_LLM_MODEL: ${{ inputs.e2e-model || vars.E2E_LLM_MODEL }}
       E2E_JUDGE_MODEL: ${{ vars.E2E_JUDGE_MODEL }}
     steps:
