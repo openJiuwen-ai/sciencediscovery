@@ -1514,3 +1514,36 @@ async def test_registered_run_bridge_keeps_ordinary_and_query_deadlines(harness)
         assert results[key][1] is True
         assert "timed out after 1s" in results[key][0]
     assert not runner.registry._sets
+
+
+async def test_missing_mcp_ability_rotates_shared_server_on_next_run(harness):
+    app, runner, rpcs = harness
+    tools = [{"name": "task"}]
+    bridge = {"url": "http://legacy.test/bridge"}
+
+    class MissingAbilityRun(FakeRun):
+        def __aiter__(self):
+            async def frames():
+                yield {
+                    "type": "event", "event": "chat.tool_result",
+                    "payload": {
+                        "tool_call_id": "call-1", "name": "mcp_sci_task",
+                        "result": "Ability not found in resource_mgr: mcp_sci_task",
+                    },
+                }
+                for frame in self.frames:
+                    yield frame
+            return frames()
+
+    runner.chat_run = MissingAbilityRun
+    await post(app, {"sessionId": "s1", "prompt": "delegate", "tools": tools, "bridge": bridge})
+    assert "sci" in runner._tainted_servers
+
+    runner.chat_run = FakeRun
+    FakeRun.instances.clear()
+    await post(app, {"sessionId": "s2", "prompt": "delegate", "tools": tools, "bridge": bridge})
+    assert FakeRun.instances[-1].params["mcp"] == ["sci0000000001"]
+    assert "sci" not in runner._tainted_servers
+    assert ("mcp.disconnect", "sci") in [(m, (p or {}).get("name")) for _, m, p in rpcs]
+    assert ("mcp.delete_custom", "sci") in [(m, (p or {}).get("name")) for _, m, p in rpcs]
+
