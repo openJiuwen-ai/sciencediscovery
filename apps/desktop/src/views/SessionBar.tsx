@@ -19,6 +19,7 @@ import { sessionReadOnly } from "../app/session-read-only.js";
 import type { WorkspaceActions } from "../app/use-workspace.js";
 import type { SessionDetail } from "../api/types.js";
 import { TEXT } from "../text.js";
+import { BackgroundTasksMenu, type BackgroundTasksMenuProps } from "./BackgroundTasksMenu.js";
 import { PromptDialog } from "./PromptDialog.js";
 import { sessionTitle } from "../app/session-title.js";
 import { SidebarToggle } from "./SidebarToggle.js";
@@ -41,6 +42,9 @@ interface Props {
    *  loaded Session; without one there is nothing to inspect. */
   view?: "conversation" | "trajectory";
   onViewChange?: (view: "conversation" | "trajectory") => void;
+  /** The active session's background tasks; the entry draws only while there
+   *  are tasks, and its popover lives beside the header's other controls. */
+  backgroundTasks?: BackgroundTasksMenuProps;
 }
 
 function stamp(detail: SessionDetail): string {
@@ -73,6 +77,7 @@ export function SessionBar({
   workspaceToggleAvailable = true,
   view = "conversation",
   onViewChange,
+  backgroundTasks,
 }: Props) {
   const [renaming, setRenaming] = useState(false);
   // A Session that has been started but not read back yet has no detail; it
@@ -121,6 +126,14 @@ export function SessionBar({
         ) : null}
       </div>
       <div className="task-head-actions">
+        {backgroundTasks === undefined ? null : (
+          <BackgroundTasksMenu
+            pending={backgroundTasks.pending}
+            onStop={backgroundTasks.onStop}
+            sessionId={backgroundTasks.sessionId}
+            tasks={backgroundTasks.tasks}
+          />
+        )}
         {detail && onViewChange ? (
           <div className="view-toggle" role="group" aria-label={TEXT.trajectoryView.title}>
             <button

@@ -234,6 +234,31 @@ function InterruptionNotice({ notice, runId }: { notice: RuntimeNotice; runId: s
   );
 }
 
+/** A wake the platform sent for finished background tasks. The terminal notice
+ *  text is the platform's own record; the row names what finished in the same
+ *  quiet system style as the interruption notice. */
+function BackgroundNotice({ records }: { records: NonNullable<RuntimeNotice["records"]> }) {
+  const backgrounds = records.filter((record) => record.kind === "background");
+  if (backgrounds.length === 0) return null;
+  return (
+    <div className="message assistant is-notice is-background-notice" role="status">
+      <div aria-hidden="true" className="avatar-mini">
+        ⌁
+      </div>
+      <div className="body">
+        <div className="role">
+          <span>{TEXT.backgroundTasks.notice.title}</span>
+        </div>
+        {backgrounds.map((record, index) => (
+          <div className="status-strip" key={`${record.sourceId}-${index}`}>
+            {record.message?.trim() || TEXT.backgroundTasks.notice.fallback}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * One of the reader's turns: the text alone, in the handoff's grey bubble
  * against the right edge. There is no avatar and no role line — the bubble's
@@ -367,9 +392,19 @@ function MessageRow({
   // it would send that run to the end of the conversation instead of to the
   // place it happened.
   if (message.kind === "wake_notice") {
-    return message.runtimeNotice?.wakeAfterRunId
-      ? <InterruptionNotice notice={message.runtimeNotice} runId={message.runtimeNotice.wakeAfterRunId} />
+    const records = message.runtimeNotice?.records ?? [];
+    const backgroundNotice = records.some((record) => record.kind === "background")
+      ? <BackgroundNotice records={records} />
       : null;
+    if (message.runtimeNotice?.wakeAfterRunId) {
+      return (
+        <>
+          <InterruptionNotice notice={message.runtimeNotice} runId={message.runtimeNotice.wakeAfterRunId} />
+          {backgroundNotice}
+        </>
+      );
+    }
+    return backgroundNotice;
   }
   // The review record is the Reviewer Specialist's own audit trail. A
   // checkpoint never reaches here — the transcript draws `ReviewCard` for it
