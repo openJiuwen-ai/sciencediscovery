@@ -225,7 +225,7 @@ Use the selected tool's default ordering unless its live schema explicitly suppo
 
 Add search interfaces one at a time. For an ordinary task, invoke no more than three search interfaces. For a cross-domain or systematic search, expand to at most five when the additional interfaces address distinct coverage needs. If the user specifies named sources or a different interface limit, follow that requirement.
 
-Activate another interface only when the current results remain below the source threshold after allowed query variants, a call fails, or a specific coverage gap remains. Stop before reaching the limit when the threshold and coverage requirements are already met. These limits control interfaces invoked for the task; they do not disable other available MCP tools. Record considered but unused interfaces in `Skipped sources` with a brief reason.
+Activate another interface only when the current results remain below the source threshold after allowed query variants, a call fails, or a specific coverage gap remains. Stop before reaching the limit when the threshold and coverage requirements are already met. These limits control interfaces invoked for the task; they do not disable other available MCP tools. Record considered but unused, skipped or failed interfaces in `Skipped or failed sources` with a brief reason.
 
 #### Step 2.4: Generate Query Variants
 
@@ -239,7 +239,7 @@ Variant strategies:
 - Domain term expansion: `molecules` -> `molecular property prediction`.
 - Time-window adjustment: broaden from last 1 year to last 3-5 years if allowed.
 
-Record every variant used in the final `Search Methodology` section, including the database, filters, and result count when available.
+Record every variant used in the final `Search Methodology` section, including the database, filters, and result count when available. Keep the record complete enough for a downstream report to carry it verbatim.
 
 ### Phase 3: Diversity And Validation
 
@@ -336,6 +336,21 @@ Return one of:
 
 The final output must include the `literature_sources.json` path or an embedded source package so the next workflow step can consume it directly.
 
+#### Step 4.5: Methods/Search Record
+
+Fill the `Search Methodology` fields below from what actually happened in this run. Use these exact labels so downstream report writers can carry the record verbatim without re-deriving it:
+
+- `Sources used`: databases or connectors actually queried that returned records, or `none`.
+- `Fallback sources used`: fallback sources actually used after a primary source failed or was unavailable, or `none`.
+- `Skipped or failed sources`: considered, skipped or failed interfaces with a brief reason, or `none`.
+- `Provider failures and coverage limitations`: provider/connector errors and the resulting evidence gap, or `none`. A failed source must not silently narrow coverage while the verdict or summary claims broader coverage.
+- `Search date`: `YYYY-MM-DD` of the search run.
+- `Queries`: the query text actually submitted, per source.
+- `Filters`: date range, language and other filters actually applied, or `none`.
+- `Counts`: `retrieved`, `screened` and `included` counts only when measured; otherwise write `not computed`. Never invent counts, and do not imply a systematic review for a brief scan.
+- `Preprint, grey-literature and non-English policy`: the inclusion policy actually applied, or `out of scope`.
+- `Screening criteria`: the inclusion/exclusion or screening criteria used, or `not applied`.
+
 ## Output Template
 
 Return a concise Markdown summary plus the JSON artifact path if files were written.
@@ -354,9 +369,17 @@ Return a concise Markdown summary plus the JSON artifact path if files were writ
 
 ### Search Methodology
 - Search strategy: [keyword combinations and filters]
-- Sources queried: [arXiv, PubMed]
+- Sources used: [databases actually queried and returning records, or none]
+- Fallback sources used: [fallback sources actually used, or none]
+- Skipped or failed sources: [source + reason, or none]
+- Provider failures and coverage limitations: [provider, failure and resulting coverage limitation, or none]
+- Search date: [YYYY-MM-DD]
+- Queries: [query text per source]
+- Filters: [date range, language, and other filters applied, or none]
 - Query variants: [variants tried]
-- Skipped sources: [none or database + reason]
+- Counts: retrieved: [count or not computed]; screened: [count or not computed]; included: [count or not computed]
+- Preprint, grey-literature and non-English policy: [inclusion policy, or out of scope]
+- Screening criteria: [inclusion/exclusion or screening criteria, or not applied]
 
 ### Deduplication Check
 - Total sources before dedup: [count]

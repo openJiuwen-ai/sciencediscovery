@@ -50,7 +50,7 @@ The orchestrator integrates sub-agent outputs into these summaries before passin
 [Source-supported claims answering the research objective; each tied to one or more sources via provenance.]
 
 ### Methods Used
-[How evidence was gathered — databases queried, search terms, screening criteria, time window.]
+[The literature-searcher coverage/search record carried verbatim — sources used, fallback, skipped or failed sources, provider failures and coverage limitations, search date, queries, filters, counts (or not computed), preprint/grey-literature/non-English policy (or out of scope), screening criteria (or not applied).]
 
 ### Evidence Landscape
 [Overview of the field's coverage — which sub-topics have strong/weak/conflicting evidence.]
@@ -112,13 +112,20 @@ pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
 - Record which domains are present
 - Determine output format: user's `Format Expectation` if provided; otherwise DEFAULT (7-section template)
 - Record any user `Constraints` (audience, length, language)
+- Determine the output language and its basis, in this order:
+  1. An explicit output/report language request in the user's Constraints or request: use it; basis `explicit request`.
+  2. Otherwise the interface language: `zh-CN` -> Simplified Chinese, `en` -> English; basis `interface language`. When the interface language decides, write the whole report in that language.
+  3. Otherwise English; basis `default English`.
+  Record this choice in the `Methods/Search` section.
 
 #### Phase 2 — Cross-Domain Synthesis
 
 **Extract key findings per domain** — read each Domain Summary's sections:
 
-- Knowledge Summary: Knowledge Findings → Section 2.1; Evidence Landscape → Section 2.2; Identified Gaps → Section 2.3; Methods Used → inform cross-domain connections
-- Analysis Summary: Results → Section 3.1; Caveats & Limitations → Section 3.2; Method → inform cross-domain connections; Objective → context for synthesis
+- Knowledge Summary: Knowledge Findings → Section 2.1; Evidence Landscape → Section 2.2; Identified Gaps → Section 2.3; Methods Used → `Methods/Search` section (carry it verbatim; do not re-derive) and cross-domain connections
+- Analysis Summary: Results → Section 3.1; Caveats & Limitations → Section 3.2; Method → `Methods/Search` context and cross-domain connections; Objective → context for synthesis
+
+**Carry the Methods/Search record verbatim** — copy the literature-searcher record (`Sources used`, `Fallback sources used`, `Skipped or failed sources`, `Provider failures and coverage limitations`, `Search date`, `Queries`, `Filters`, `Counts`, `Preprint, grey-literature and non-English policy`, `Screening criteria`) into the report's `Methods/Search` section without re-deriving queries or counts. If a provider failed, state the failure and its coverage limitation; never silently narrow the evidence while claiming broader coverage. Use `not computed` for unmeasured counts, `out of scope` for categories not searched and `not applied` for screening criteria not used; never invent counts or imply a systematic review for a brief scan. Keep disclosure proportional to the task: a brief scan states these fields concisely and is not required to run a systematic review.
 
 Each finding MUST cite its originating sub-agent (literature-searcher, evidence-extractor, code-engineer, result-evaluator) — traceability is mandatory. If source attribution is missing in the summaries, note the gap and flag traceability as partial.
 
@@ -152,11 +159,11 @@ Never resolve, merge, or silently drop conflicting claims. The user is the sole 
 | User specification | Action |
 |---|---|
 | No format specified | Default 7-section template |
-| User format specified | Follow user's format while maintaining traceability, contradiction preservation, cross-domain identification, and no invention. Always include Verdict. |
+| User format specified | Follow user's format while maintaining traceability, contradiction preservation, cross-domain identification, Methods/Search disclosure, output-language disclosure, and no invention. Always include Verdict. |
 
-If user's format lacks sections for contradictions or cross-domain insights, append them before the Verdict rather than silently dropping them.
+If user's format lacks sections for contradictions, cross-domain insights or `Methods/Search`, append them before the Verdict rather than silently dropping them. Write the report in the selected output language (whole report when the interface language is the basis).
 
-**Write the report body** — populate each section with findings from Phase 2, cite originating sub-agents, insert cross-domain connections and verbatim contradictions. Do not invent a word-count range or reference quota. When the user specifies a length bound, draft with enough margin for citations, run a combined length/format check, and batch known corrections; repeat only for newly discovered failures. Preserve correctness and required sections rather than performing sentence-by-sentence edit-and-recount loops to meet an inferred target.
+**Write the report body** — populate each section with findings from Phase 2, cite originating sub-agents, insert cross-domain connections and verbatim contradictions, and include the concise `Methods/Search` section with the output language and its basis. Do not invent a word-count range or reference quota. When the user specifies a length bound, draft with enough margin for citations, run a combined length/format check, and batch known corrections; repeat only for newly discovered failures. Preserve correctness and required sections rather than performing sentence-by-sentence edit-and-recount loops to meet an inferred target.
 
 Plan required provenance aliases before the final draft and declare the artifact after claims. Use actual source graph types and identities from the source package; a PMID does not by itself create a `DbRecord` alias such as `pubmed:<pmid>`. For registered Papers use their Paper-linked Evidence/Claim route. If a necessary graph source cannot be resolved, state the exact gap and follow the platform's publication contract; do not repeatedly guess identifiers or claim a citation requirement was waived.
 
@@ -164,7 +171,7 @@ Plan required provenance aliases before the final draft and declare the artifact
 
 | Verdict | Criteria |
 |---|---|
-| **COMPLETE** | All sections present, traceability maintained, connections identified (dual-domain), contradictions surfaced, no invention |
+| **COMPLETE** | All sections present (including `Methods/Search` and output-language disclosure), traceability maintained, connections identified (dual-domain), contradictions surfaced, no invention |
 | **PARTIAL** | Sections incomplete, traceability gaps, connections missed |
 | **FAILED** | Significant sections missing, contradictions resolved, or new claims introduced |
 
@@ -178,6 +185,7 @@ Self-check before delivery:
 - **Traceability**: every finding traces to originating sub-agent — no unattributed claims
 - **Contradiction preservation**: all contradictions surfaced verbatim — none resolved, merged, or dropped
 - **No invention**: no claims beyond input Domain Summaries — Recommendations derive from findings only
+- **Methods/Search disclosure**: the `Methods/Search` section carries the search record verbatim (or states the unavailable fields), includes provider failures and coverage limitations, uses `not computed` / `out of scope` / `not applied` instead of invented counts or policies, and states the output language and its basis
 - **Format compliance**: follows user format or default template; single-domain annotations present when applicable; Verdict included
 - **Pre-declare filename & heading check**: before calling `declare_artifact`, verify the output filename/path matches the requested name verbatim and all required ATX headings (e.g., exact `## Methods`, `## Results`, `## References` outside code fences) are present so downstream delivery audit passes on the first try without re-audit.
 
@@ -192,6 +200,19 @@ Used when user does not specify a format:
 ```markdown
 ## 1. Executive Summary
 [2-3 sentence overview of the research question, key findings, and overall verdict]
+
+## Methods/Search
+- Sources used: [carry the literature-searcher record verbatim, or not applicable when no search ran]
+- Fallback sources used: [verbatim, or none]
+- Skipped or failed sources: [verbatim, or none]
+- Provider failures and coverage limitations: [verbatim, or none]
+- Search date: [verbatim]
+- Queries: [verbatim]
+- Filters: [verbatim, or none]
+- Counts: retrieved: [verbatim count or not computed]; screened: [verbatim count or not computed]; included: [verbatim count or not computed]
+- Preprint, grey-literature and non-English policy: [verbatim, or out of scope]
+- Screening criteria: [verbatim, or not applied]
+- Output language and basis: [language] — [explicit request | interface language | default English]
 
 ## 2. Knowledge Research Findings
 ### 2.1 Key Findings
@@ -258,6 +279,9 @@ Used when user does not specify a format:
 - MUST NOT introduce any claims not present in the Domain Summaries
 - MUST note `[SINGLE DOMAIN — no cross-domain analysis]` in Section 4 and `[SINGLE DOMAIN — no inter-domain contradictions]` in Section 5 when only one domain is present
 - MUST map each cross-domain insight and each contradiction to the source Domain Summary — embedded in Executive Summary and Cross-Domain Insights
+- MUST include a `Methods/Search` section in the default template and in any user-specified format, carrying the literature-searcher record verbatim with provider failures and coverage limitations, counts (`not computed` when unmeasured), preprint/grey-literature/non-English policy (`out of scope` when not searched) and screening criteria (`not applied` when unused)
+- MUST state the report's output language and its basis (`explicit request`, `interface language` or `default English`) in `Methods/Search`; when the interface language is the basis, write the whole report in that language
+- MUST NOT invent counts, imply a systematic review for a brief scan, or claim broader coverage after a provider failure
 
 ## Error Handling
 
@@ -270,6 +294,8 @@ Used when user does not specify a format:
 | Format Expectation ambiguous | Default to 7-section template, include note for clarification |
 | Intra-domain contradictions found | Surface in Section 5 labeled `[INTRA-DOMAIN]` |
 | No findings available for a section | Mark `[NO FINDINGS]`, never invent content |
+| Methods/search record missing from input | State `not provided` for the unavailable fields; never invent queries, counts, source failures or policies |
+| Provider failure reported in the search record | Carry the failure and its coverage limitation into `Methods/Search`; do not claim coverage the run did not have |
 
 ## Complete Example
 
@@ -279,4 +305,4 @@ Synthesize a dual-domain result: knowledge findings on AI in healthcare + analys
 2. **Extract findings** — Knowledge Findings: 4 key findings on diagnostic AI accuracy; Results: 3 key results from clinical data regression
 3. **Identify connections** — "AI radiology accuracy ~90%" SUPPORTS "model accuracy 0.89"; "AI should control for dataset bias" INFORMS "bias detected in training data"
 4. **Surface contradictions** — "AI reduces diagnostic time by 50%" CONTRADICTS "time reduction only 15% in real clinical settings" — UNRESOLVED
-5. **Write report** — 7-section template, all findings with source attribution, Verdict COMPLETE
+5. **Write report** — 7-section template with `Methods/Search` (search record and output-language disclosure), all findings with source attribution, Verdict COMPLETE
