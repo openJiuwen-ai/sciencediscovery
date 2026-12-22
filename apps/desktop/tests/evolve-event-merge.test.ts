@@ -58,5 +58,18 @@ test("reset starts a new run from sequence zero", () => {
   merger.ingest([record(1), record(2)]);
   merger.reset();
   assert.equal(merger.folded, 0);
+  assert.equal(merger.hasGap, false);
   assert.deepEqual(merger.ingest([record(1)]).map((item) => item.sequence), [1]);
+});
+
+test("the merger reports a gap until the missing sequence arrives", () => {
+  const merger = createEvolveEventMerger();
+  merger.ingest([record(1)]);
+  assert.equal(merger.hasGap, false);
+  merger.ingest([record(3), record(3)]);
+  assert.equal(merger.hasGap, true);
+  assert.equal(merger.folded, 1);
+  merger.ingest([record(2)]);
+  assert.equal(merger.hasGap, false);
+  assert.equal(merger.folded, 3);
 });
