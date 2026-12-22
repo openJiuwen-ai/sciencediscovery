@@ -24,6 +24,8 @@ import type { EvolveEventRecord } from "@sciencediscovery/schema";
 
 export interface EvolveEventMerger {
   readonly folded: number;
+  /** True when a later sequence is waiting for a missing earlier one. */
+  readonly hasGap: boolean;
   ingest(records: readonly EvolveEventRecord[]): EvolveEventRecord[];
   reset(): void;
 }
@@ -35,6 +37,9 @@ export function createEvolveEventMerger(): EvolveEventMerger {
   return {
     get folded() {
       return folded;
+    },
+    get hasGap() {
+      return pending.size > 0;
     },
     ingest(records) {
       for (const record of records) {

@@ -163,6 +163,9 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
   }, [run.status]);
 
   // Load the opening snapshot, then poll during SSE silence.
+  // A pending gap is different: later SSE frames keep the stream "recent",
+  // so the missing sequence is pulled on the same cadence from the displayed
+  // watermark. A continuous stream with no gap does not add those reads.
   // Read once more on a terminal status to pick up the last persisted events.
   useEffect(() => {
     const controller = new AbortController();
@@ -170,7 +173,8 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
     const active = isEvolveRunActive(run.status);
     const pull = async () => {
       try {
-        if (active && Date.now() - lastStreamEventAt.current < REPLAY_POLL_MS) return;
+        const sseRecent = Date.now() - lastStreamEventAt.current < REPLAY_POLL_MS;
+        if (active && sseRecent && !merger.current.hasGap) return;
         const rows = await client.request<EvolveEventRecord[]>(
           `/api/evolve/runs/${encodeURIComponent(run.id)}/events?after=${merger.current.folded}`,
           { signal: controller.signal },
