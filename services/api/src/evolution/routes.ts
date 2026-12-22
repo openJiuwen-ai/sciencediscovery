@@ -39,7 +39,9 @@ import {
   canInheritCompletedRounds,
   ContinueRoundError,
   historyViewOnlyReason,
+  readContinueReceiptForChild,
   type ContinueAuthorizeItem,
+  type ContinueHistoryLookup,
   type ContinueItemSpec,
   type RoundItemExecutor,
 } from "./round-continue.js";
@@ -321,6 +323,26 @@ export function nextContinueItems(items: ContinueItemSpec[]): ContinueItemSpec[]
  * Unsupported engines, snapshots and unauthorized sessions are refused here
  * rather than started as a full rerun.
  */
+export async function handleGetContinueReceipt(
+  response: ServerResponse,
+  store: EvolutionStore,
+  runId: string,
+  retrieveHistory?: ContinueHistoryLookup,
+): Promise<void> {
+  const run = await readRunOr404(response, store, runId);
+  if (!run) return;
+  try {
+    const receipt = await readContinueReceiptForChild(store, run.id, retrieveHistory);
+    if (!receipt) return sendError(response, 404, "continue receipt not found");
+    sendJson(response, 200, receipt);
+  } catch (error) {
+    if (error instanceof ContinueRoundError) {
+      return sendError(response, error.statusCode, error.message, error.code);
+    }
+    throw error;
+  }
+}
+
 export async function handleContinueRun(
   request: IncomingMessage,
   response: ServerResponse,

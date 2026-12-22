@@ -35,12 +35,18 @@ import {
 import { setLanguage, TEXT } from "../src/text.js";
 import { continueRequestId, EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
 import { StubClient, json } from "./api-stub.js";
-import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
 async function flush(): Promise<void> {
   await act(async () => { await Promise.resolve(); });
+}
+
+function textOf(node: ReactTestInstance | string | null | undefined): string {
+  if (node == null) return "";
+  if (typeof node === "string") return node;
+  return (node.children ?? []).map((child) => textOf(child as ReactTestInstance | string)).join("");
 }
 
 const budget = {
@@ -984,4 +990,118 @@ describe("V01 revalidation while the continue receipt is in flight", () => {
       }
     });
   }
+});
+
+describe("the continue panel on a child run", () => {
+  it("shows the verified receipt for the current child and drops revoked citations", async () => {
+    setLanguage("zh-CN");
+    const child = run({
+      id: "run-2",
+      sessionId: "session-1",
+      resumedFromRunId: "run-1",
+      lastSeq: 6,
+    });
+    const receipt = {
+      parentRunId: "run-1",
+      parentEngineRound: 1,
+      parentCommitId: "c1",
+      childRun: child,
+      reused: ["A", "B"],
+      recomputed: ["n3"],
+      requestId: "desktop-run-1-c1",
+      retrieval: {
+        enabled: true,
+        called: true,
+        elapsedMs: 4,
+        nativeVerified: false,
+        source: "synthetic-adapter" as const,
+        channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 1 }],
+        hits: [{
+          caseId: "case-kept",
+          citations: [{ name: "seq.fa", version: 1, sha256: "hash-kept", versionId: "ver-1" }],
+          channels: [{ channel: "sequence" as const, basis: { metric: "bits", value: 42, unit: "bit" } }],
+        }],
+      },
+    };
+    const childPlan: EvolveContinuePlan = {
+      ...plan(),
+      runId: "run-2",
+      parentRunId: "run-1",
+      canContinue: true,
+      lastRound: { engineRound: 2, commitId: "c2", items: plan().lastRound!.items },
+    };
+    let revoked = false;
+    const client = {
+      request: async (path: string) => {
+        if (path.endsWith("/round")) return childPlan;
+        if (path.endsWith("/continue")) {
+          if (!revoked) return receipt;
+          return {
+            ...receipt,
+            retrieval: {
+              ...receipt.retrieval,
+              channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
+              hits: [],
+            },
+          };
+        }
+        if (path.includes("/research-history/query")) {
+          return revoked
+            ? { nativeVerified: false, channels: [{ channel: "sequence", status: "hits", hits: [], called: true }], hits: [] }
+            : {
+              nativeVerified: false,
+              channels: [{ channel: "sequence", status: "hits", hits: [{}], called: true }],
+              hits: receipt.retrieval.hits,
+            };
+        }
+        if (path.includes("/artifacts/") && path.endsWith("/versions")) return [];
+        if (path.endsWith("/artifacts")) return [];
+        throw new Error(`unexpected ${path}`);
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={client as never}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={child}
+      />);
+    });
+    try {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await flush();
+        if (view.root.findAll((node) => node.props.className === "evolve-continue-result").length) break;
+      }
+      const panel = view.root.findAll((node) => String(node.props.className).includes("evolve-continue"))[0];
+      assert.ok(panel, "continue panel missing");
+      const result = panel!.findAll((node) => node.props.className === "evolve-continue-result")[0];
+      assert.ok(result, "child run is missing the continue receipt");
+      const receiptText = textOf(result);
+      assert.ok(receiptText.includes(TEXT.evolve.continueRound.reused("A, B")));
+      assert.ok(receiptText.includes(TEXT.evolve.continueRound.recomputed("n3")));
+      assert.ok(receiptText.includes("seq.fa"));
+      assert.ok(receiptText.includes("hash-kept"));
+      revoked = true;
+      await act(async () => {
+        view.update(<EvolveContinuePanel
+          client={client as never}
+          onError={() => {}}
+          onRunChanged={() => {}}
+          run={{ ...child, lastSeq: 7 }}
+        />);
+      });
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await flush();
+        const current = textOf(view.root.findAll((node) => node.props.className === "evolve-continue-result")[0]);
+        if (current && !current.includes("hash-kept")) break;
+      }
+      const after = view.root.findAll((node) => node.props.className === "evolve-continue-result")[0];
+      const afterText = textOf(after);
+      assert.equal(afterText.includes("hash-kept"), false, "revoked citation remained on the child receipt");
+      assert.equal(afterText.includes("case-kept"), false);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
 });

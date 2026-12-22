@@ -26,6 +26,7 @@ import type { ApiClient } from "../../api/client.js";
 import {
   continueEvolveRun,
   getEvolveContinuePlan,
+  getEvolveContinueReceipt,
   type EvolveContinuePlan,
   type EvolveContinueResult,
 } from "../../api/evolve.js";
@@ -215,14 +216,14 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     setRefreshing(true);
     setPlanFailed(false);
     let cancelled = false;
-    void getEvolveContinuePlan(client, run.id).then((next) => {
+    void getEvolveContinuePlan(client, run.id).then(async (next) => {
       if (cancelled || epoch !== planEpoch.current) return;
       const nextRound = roundIdentity(next);
       if (shownRound.current !== nextRound) {
         requestId.current = undefined;
-        setResult(undefined);
         setFailed(false);
         if (shownRound.current !== undefined) {
+          setResult(undefined);
           clearPreview();
           invalidateSubmit();
         }
@@ -231,6 +232,15 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       setPlan(next);
       setPlanFailed(false);
       setRefreshing(false);
+      if (!run.resumedFromRunId) return;
+      try {
+        const receipt = await getEvolveContinueReceipt(client, run.id);
+        if (cancelled || epoch !== planEpoch.current) return;
+        if (receipt.childRun.id !== run.id || receipt.childRun.sessionId !== run.sessionId) return;
+        setResult(receipt);
+      } catch {
+        if (cancelled || epoch !== planEpoch.current) return;
+      }
     }).catch((reason: unknown) => {
       if (cancelled || epoch !== planEpoch.current) return;
       setRefreshing(false);
@@ -239,6 +249,64 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     });
     return () => { cancelled = true; };
   }, [blocked, clearPreview, client, reload, run.id, run.lastSeq, run.sessionId, run.status]);
+
+  useEffect(() => {
+    const versionId = result?.retrieval?.hits[0]?.citations[0]?.versionId;
+    if (!result?.retrieval?.enabled || !versionId || typeof client.request !== "function") return;
+    let cancelled = false;
+    const requestedSession = run.sessionId;
+    const requestedRun = run.id;
+    const requestedRequest = result.requestId;
+    void queryResearchHistory(client, run.sessionId, {
+      object: { versionId },
+      channels: ["sequence", "structure"],
+    }).then((found) => {
+      if (cancelled || liveSession.current !== requestedSession || liveRun.current !== requestedRun) return;
+      setResult((current) => {
+        if (!current || current.requestId !== requestedRequest || !current.retrieval) return current;
+        return {
+          ...current,
+          retrieval: {
+            ...current.retrieval,
+            channels: found.channels.map((channel) => ({
+              channel: channel.channel,
+              called: current.retrieval!.channels.find((item) => item.channel === channel.channel)?.called ?? false,
+              status: channel.status,
+              hits: channel.hits.length,
+              ...(channel.reason ? { reason: channel.reason } : {}),
+            })),
+            hits: found.hits.map((hit) => ({
+              caseId: hit.caseId,
+              citations: hit.citations.map((citation) => ({
+                name: citation.name,
+                version: citation.version,
+                sha256: citation.sha256,
+                versionId: citation.versionId,
+              })),
+              channels: hit.channels.map((channel) => ({
+                channel: channel.channel,
+                basis: channel.basis,
+              })),
+            })),
+          },
+        };
+      });
+    }).catch(() => {
+      if (cancelled || liveSession.current !== requestedSession || liveRun.current !== requestedRun) return;
+      setResult((current) => {
+        if (!current || current.requestId !== requestedRequest || !current.retrieval) return current;
+        return {
+          ...current,
+          retrieval: {
+            ...current.retrieval,
+            hits: [],
+            channels: current.retrieval.channels.map((channel) => ({ ...channel, hits: 0 })),
+          },
+        };
+      });
+    });
+    return () => { cancelled = true; };
+  }, [client, result?.requestId, result?.retrieval?.enabled, run.id, run.sessionId]);
 
   const previewEvidence = useCallback(async (): Promise<void> => {
     if (!retrievalEnabled || !versionId || !versions.some((version) => version.id === versionId && version.artifactId === artifactId)) {

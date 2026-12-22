@@ -130,7 +130,7 @@ export interface EvolveContinueResult {
     }>;
     hits: Array<{
       caseId: string;
-      citations: Array<{ name: string; version: number; sha256: string }>;
+      citations: Array<{ name: string; version: number; sha256: string; versionId?: string }>;
       channels: Array<{ channel: "sequence" | "structure"; basis: { metric: string; value: number; unit: string } }>;
     }>;
   };
@@ -138,6 +138,10 @@ export interface EvolveContinueResult {
 
 export function getEvolveContinuePlan(client: ApiClient, runId: string): Promise<EvolveContinuePlan> {
   return client.request<EvolveContinuePlan>(`/api/evolve/runs/${encodeURIComponent(runId)}/round`);
+}
+
+export function getEvolveContinueReceipt(client: ApiClient, runId: string): Promise<EvolveContinueResult> {
+  return client.request<EvolveContinueResult>(`/api/evolve/runs/${encodeURIComponent(runId)}/continue`);
 }
 
 export function continueEvolveRun(

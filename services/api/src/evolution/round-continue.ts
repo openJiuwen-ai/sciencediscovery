@@ -24,7 +24,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { EvolveAlgorithm, EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
@@ -942,6 +942,11 @@ async function markContinueDone(
     status: "done",
     childRunId,
   } satisfies ContinueIntent);
+  await writeAtomic(childLinkPath(dataDir, request.requestId), {
+    format: CONTINUE_RECEIPT_FORMAT,
+    requestId: request.requestId,
+    childRunId,
+  } satisfies ContinueChildLink);
 }
 
 async function settleFailedContinue(
@@ -1111,17 +1116,17 @@ async function recoverStartedContinue(
     if (inspected.status === "corrupt") {
       throw new ContinueRoundError("continue receipt is damaged", 409);
     }
+    const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
+    await assertContinueAccess(store, parentRunId, request, options.sessions);
     if (inspected.status === "missing") {
       await writeReceipt(store.dataDir, request.requestId, {
         format: CONTINUE_RECEIPT_FORMAT,
         requestId: request.requestId,
         identity: intent.identity,
-        result: { ...intent.commit, childRun: child },
+        result: { ...intent.commit, childRun: child, retrieval },
       });
     }
     await markContinueDone(store.dataDir, request, intent.identity, child.id);
-    const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
-    await assertContinueAccess(store, parentRunId, request, options.sessions);
     return { ...intent.commit, childRun: child, retrievalEnabled: request.retrievalEnabled !== false, retrieval };
   }
   const reason = intent.reason ?? "continue request failed";
@@ -1292,6 +1297,52 @@ export async function planRoundContinue(
   }
 
   return items.map((item) => planned.get(item.itemId)!);
+}
+
+export async function readContinueReceiptForChild(
+  store: EvolutionStore,
+  childRunId: string,
+  retrieveHistory?: ContinueHistoryLookup,
+): Promise<ContinueRoundResult | undefined> {
+  const child = await store.readRun(childRunId);
+  if (!child?.resumedFromRunId) return undefined;
+  const directory = resolve(store.dataDir, "evolution", "continue-requests");
+  let names: string[] = [];
+  try {
+    names = await readdir(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const requestIds = new Set<string>();
+  for (const name of names) {
+    if (name.endsWith(".child.json")) requestIds.add(name.slice(0, -".child.json".length));
+    if (name.endsWith(".intent.json")) requestIds.add(name.slice(0, -".intent.json".length));
+  }
+  for (const requestId of requestIds) {
+    const linked = await readChildLink(store.dataDir, requestId)
+      ?? (await readIntent(store.dataDir, requestId))?.childRunId;
+    if (linked !== childRunId) continue;
+    const inspected = await inspectReceipt(store.dataDir, requestId);
+    if (inspected.status === "corrupt") {
+      throw new ContinueRoundError("continue receipt is damaged", 409);
+    }
+    if (inspected.status !== "ok") continue;
+    if (inspected.receipt.result.childRun.id !== childRunId
+      || inspected.receipt.result.parentRunId !== child.resumedFromRunId) {
+      throw new ContinueRoundError("continue receipt does not match the child run", 409);
+    }
+    let retrieval = inspected.receipt.result.retrieval;
+    const versionId = retrieval?.hits[0]?.citations[0]?.versionId;
+    if (retrieval?.enabled && versionId && retrieveHistory) {
+      const found = await retrieveHistory({ sessionId: child.sessionId, object: { versionId } });
+      retrieval = { ...found, enabled: true, elapsedMs: found.elapsedMs };
+    } else if (retrieval?.enabled && retrieveHistory && retrieval.hits.length > 0) {
+      retrieval = { ...retrieval, hits: [], channels: retrieval.channels.map((channel) => ({ ...channel, hits: 0 })) };
+    }
+    return { ...inspected.receipt.result, childRun: child, retrieval };
+  }
+  return undefined;
 }
 
 export async function continueFromCommittedRound(
@@ -1587,7 +1638,11 @@ export async function continueFromCommittedRound(
           commit: provisional,
         } satisfies ContinueIntent);
         const finished = await store.finishRun(child.id, "succeeded");
-        const result: ContinueRoundResult = { ...provisional, childRun: finished };
+        // A finished child stays recorded. If the session lost write permission
+        // while the round ran, do not return that result and do not rerun.
+        const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
+        await assertContinueAccess(store, parentRunId, request, options.sessions);
+        const result: ContinueRoundResult = { ...provisional, childRun: finished, retrieval };
         await writeReceipt(dataDir, request.requestId, {
           format: CONTINUE_RECEIPT_FORMAT,
           requestId: request.requestId,
@@ -1595,11 +1650,7 @@ export async function continueFromCommittedRound(
           result,
         });
         await markContinueDone(dataDir, request, identity, finished.id);
-        // A finished child stays recorded. If the session lost write permission
-        // while the round ran, do not return that result and do not rerun.
-        const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
-        await assertContinueAccess(store, parentRunId, request, options.sessions);
-        return { ...result, retrieval };
+        return result;
       } catch (error) {
         const reason = error instanceof Error ? error.message : "continue request failed";
         const current = child ? await store.readRun(child.id) : undefined;

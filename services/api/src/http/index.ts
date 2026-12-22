@@ -175,6 +175,7 @@ import {
   handleContinueRun as handleEvolveContinueRun,
   handleCreateRun as handleEvolveCreateRun,
   handleGetContinuePlan as handleEvolveGetContinuePlan,
+  handleGetContinueReceipt as handleEvolveGetContinueReceipt,
   handleGetCandidate as handleEvolveGetCandidate,
   handleListRuns as handleEvolveListRuns,
   handleRetryRun as handleEvolveRetryRun,
@@ -1849,7 +1850,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return sendJson(response, 200, await evolveStatusPayload(true));
       }
       if ((url.pathname.startsWith("/api/evolve/") || /^\/api\/sessions\/[^/]+\/idea-tree(?:\/|$)/.test(url.pathname))
-          && !(request.method === "GET" && /^\/api\/evolve\/runs(?:\/[^/]+\/(?:events|candidates\/[^/]+|round))?$/.test(url.pathname))
+          && !(request.method === "GET" && /^\/api\/evolve\/runs(?:\/[^/]+\/(?:events|candidates\/[^/]+|round|continue))?$/.test(url.pathname))
           && !(request.method === "POST" && /^\/api\/evolve\/runs\/[^/]+\/continue$/.test(url.pathname))
           && (await evolveAvailability.refresh()).state !== "ready") {
         return sendError(response, 503, "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
@@ -5212,6 +5213,68 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
 
       const evolveRunContinueMatch = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/continue$/);
+      if (evolveRunContinueMatch && request.method === "GET") {
+        await handleEvolveGetContinueReceipt(
+          response, evolutionStore, decodePathParam(evolveRunContinueMatch[1]!, "runId"),
+          async ({ sessionId, object }) => {
+            const started = Date.now();
+            const calls = { sequence: 0, structure: 0 };
+            const wrap = (channel: "sequence" | "structure") => {
+              const adapter = historyAdapters?.[channel];
+              if (!adapter) return undefined;
+              return {
+                search: async (query: Parameters<typeof adapter.search>[0]) => {
+                  calls[channel] += 1;
+                  return adapter.search(query);
+                },
+              };
+            };
+            const scopeId = researchScopeId(store, sessionId);
+            if (!scopeId) throw new Error("Session has no research scope");
+            await historyMappings.load();
+            const sequence = wrap("sequence");
+            const structure = wrap("structure");
+            const found = await queryResearchHistory(store, provenanceRecorder.cas, sessionId, {
+              object,
+              channels: ["sequence", "structure"],
+            }, {
+              mappings: historyMappings,
+              generation: historyMappings.generation(scopeId),
+              adapters: {
+                ...(sequence ? { sequence } : {}),
+                ...(structure ? { structure } : {}),
+              },
+            });
+            return {
+              called: true,
+              elapsedMs: Date.now() - started,
+              nativeVerified: false as const,
+              source: historyAdapters?.sequence || historyAdapters?.structure ? "synthetic-adapter" as const : "none" as const,
+              channels: found.channels.map((channel) => ({
+                channel: channel.channel,
+                called: calls[channel.channel] > 0,
+                status: channel.status,
+                ...(channel.reason ? { reason: channel.reason } : {}),
+                hits: channel.hits.length,
+              })),
+              hits: found.hits.map((hit) => ({
+                caseId: hit.caseId,
+                citations: hit.citations.map((citation) => ({
+                  name: citation.name,
+                  version: citation.version,
+                  sha256: citation.sha256,
+                  versionId: citation.versionId,
+                })),
+                channels: hit.channels.map((channel) => ({
+                  channel: channel.channel,
+                  basis: channel.basis,
+                })),
+              })),
+            };
+          },
+        );
+        return;
+      }
       if (evolveRunContinueMatch && request.method === "POST") {
         await handleEvolveContinueRun(
           request, response, evolutionStore, evolveOrchestrator,

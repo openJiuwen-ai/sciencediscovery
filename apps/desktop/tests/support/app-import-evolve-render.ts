@@ -268,11 +268,52 @@ await waitFor(
 
 await click(buttonByText(app!, TEXT.evolve.continueRound.continue)!);
 await waitFor(
-  () => textOf(app!.root).includes(TEXT.evolve.continueRound.reused("A, B"))
-    || textOf(app!.root).includes("沿用"),
-  "continue receipt",
+  () => fetchLog.some((line) => line.includes("/continue") && line.includes(" 201")),
+  "continue POST 201",
+  () => fetchLog.filter((line) => line.includes("continue")).join(" | "),
+);
+await waitFor(
+  () => app!.root.findAll((node) =>
+    node.type === "button" && String(node.props.className).includes("evolve-run-open")).length >= 2,
+  "child run card",
   () => textOf(app!.root).slice(0, 800),
 );
+const childCard = app!.root.findAll((node) =>
+  node.type === "button" && String(node.props.className).includes("evolve-run-open"))[0];
+assert.ok(childCard, "copy conversation is missing the child run card");
+await click(childCard!);
+await waitFor(
+  () => fetchLog.some((line) => line.startsWith("GET ") && line.includes("/continue") && line.includes(" 200")),
+  "child continue receipt GET",
+  () => fetchLog.filter((line) => line.includes("continue")).join(" | "),
+);
+await waitFor(
+  () => {
+    const panel = app!.root.findAll((node) => String(node.props.className ?? "").includes("evolve-continue"))[0];
+    const receipt = panel?.findAll((node) => node.props.className === "evolve-continue-result")[0];
+    if (!receipt) return false;
+    const text = textOf(receipt);
+    return text.includes(TEXT.evolve.continueRound.reused("A, B"))
+      && text.includes(TEXT.evolve.continueRound.recomputed("n3"));
+  },
+  "panel continue receipt",
+  () => {
+    const panel = app!.root.findAll((node) => String(node.props.className ?? "").includes("evolve-continue"))[0];
+    return panel ? textOf(panel).slice(0, 800) : textOf(app!.root).slice(0, 800);
+  },
+);
+const continuePanel = app!.root.findAll((node) => String(node.props.className ?? "").includes("evolve-continue"))[0];
+assert.ok(continuePanel, "Evolve continue panel is missing after continue");
+const receipt = continuePanel!.findAll((node) => node.props.className === "evolve-continue-result")[0];
+assert.ok(receipt, "continue panel is missing the verified receipt");
+const receiptText = textOf(receipt);
+assert.equal(receiptText.includes(TEXT.evolve.continueRound.reused("A, B")), true, receiptText);
+assert.equal(receiptText.includes(TEXT.evolve.continueRound.recomputed("n3")), true, receiptText);
+const citations = receipt!.findAll((node) => node.props.className === "evolve-continue-retrieval")[0];
+assert.ok(citations, "continue receipt is missing verified history citations");
+const citationText = textOf(citations);
+assert.equal(citationText.includes("seq.fa"), true, citationText);
+assert.equal(/[a-f0-9]{64}/.test(citationText), true, citationText);
 
 process.stdout.write(`${JSON.stringify({
   ok: true,
