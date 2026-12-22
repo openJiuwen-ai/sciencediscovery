@@ -269,9 +269,18 @@ test("continue retrieval compares off, on and one failed channel", async (contex
     return { runId, plan, result, wallMs: Date.now() - wallStarted };
   };
 
+  const preview = await request(`/api/sessions/${sessionId}/research-history/query`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ object: { versionId: versions[0]!.id }, channels: ["sequence", "structure"] }),
+  }) as { hits: Array<{ caseId: string }>; nativeVerified: boolean };
+  assert.equal(preview.hits[0]?.caseId, saved.caseId);
+  assert.equal(preview.nativeVerified, false);
+  assert.equal(calls.sequence, 1);
+  assert.equal(calls.structure, 1);
+
   const off = await continueOnce("retrieval-off-0001", false);
-  assert.equal(calls.sequence, 0);
-  assert.equal(calls.structure, 0);
+  assert.equal(calls.sequence, 1);
+  assert.equal(calls.structure, 1);
   assert.equal(off.result.retrieval.called, false);
   assert.equal(off.result.retrieval.nativeVerified, false);
   assert.equal(off.result.retrieval.source, "none");
@@ -280,8 +289,9 @@ test("continue retrieval compares off, on and one failed channel", async (contex
   assert.equal(off.result.executionCounts.n3, 1);
 
   const on = await continueOnce("retrieval-on-00001", true);
-  assert.equal(calls.sequence, 1);
-  assert.equal(calls.structure, 1);
+  // Continue re-verifies before execution and again for the returned display.
+  assert.equal(calls.sequence, 3);
+  assert.equal(calls.structure, 3);
   assert.equal(on.result.retrieval.called, true);
   assert.equal(on.result.retrieval.source, "synthetic-adapter");
   assert.equal(on.result.retrieval.nativeVerified, false);
@@ -295,8 +305,8 @@ test("continue retrieval compares off, on and one failed channel", async (contex
 
   generation.failStructure = true;
   const degraded = await continueOnce("retrieval-degrade-01", true);
-  assert.equal(calls.sequence, 2);
-  assert.equal(calls.structure, 2);
+  assert.equal(calls.sequence, 5);
+  assert.equal(calls.structure, 5);
   assert.equal(degraded.result.retrieval.channels.find((channel) => channel.channel === "structure")?.status, "unavailable");
   assert.equal(degraded.result.retrieval.hits[0]?.caseId, saved.caseId);
   assert.equal(degraded.result.executionCounts.A, 0);
@@ -318,14 +328,16 @@ test("continue retrieval compares off, on and one failed channel", async (contex
   }) as ContinueBody;
   assert.equal(replay.childRun.id, on.result.childRun.id);
   assert.equal(replay.retrieval.hits.length, 0);
-  assert.equal(calls.sequence, 3);
+  assert.equal(replay.executionCounts.n3, 1);
+  assert.equal(calls.sequence, 6);
   console.log(JSON.stringify({
     adapter: "synthetic-test",
     nativeVerified: false,
+    preview: { sequence: 1, structure: 1, hits: preview.hits.length },
     off: { sequence: 0, structure: 0, hits: off.result.retrieval.hits.length, elapsedMs: off.result.retrieval.elapsedMs, counts: off.result.executionCounts, wallMs: off.wallMs },
-    on: { sequence: 1, structure: 1, hits: on.result.retrieval.hits.length, elapsedMs: on.result.retrieval.elapsedMs, counts: on.result.executionCounts, wallMs: on.wallMs },
+    on: { sequence: 2, structure: 2, hits: on.result.retrieval.hits.length, elapsedMs: on.result.retrieval.elapsedMs, counts: on.result.executionCounts, wallMs: on.wallMs },
     degrade: {
-      sequence: 2, structure: 2,
+      sequence: 4, structure: 4,
       structureStatus: degraded.result.retrieval.channels.find((channel) => channel.channel === "structure")?.status,
       hits: degraded.result.retrieval.hits.length,
       elapsedMs: degraded.result.retrieval.elapsedMs,

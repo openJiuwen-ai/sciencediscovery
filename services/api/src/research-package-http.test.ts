@@ -99,7 +99,24 @@ async function fixture(context: TestContext, graphAvailable = false, sampleSessi
     ...dependencies,
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  context.after(async () => { await closeApiServer(server); await new Promise<void>((done) => graph.close(() => done())); await rm(root, { force: true, recursive: true }); });
+  context.after(async () => {
+    await closeApiServer(server);
+    await new Promise<void>((done) => graph.close(() => done()));
+    // Preview and versioning writes can finish one tick after close. Retry the
+    // directory removal instead of treating a leftover index.json as a leak.
+    let last: unknown;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        await rm(root, { force: true, recursive: true });
+        return;
+      } catch (error) {
+        last = error;
+        if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY" && (error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
+        await new Promise((done) => setTimeout(done, 50));
+      }
+    }
+    throw last;
+  });
   let origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const restart = async () => {
     await closeApiServer(server);

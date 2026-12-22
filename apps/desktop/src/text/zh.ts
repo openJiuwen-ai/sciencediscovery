@@ -3355,6 +3355,8 @@ export const ZH = {
         `下一轮条目由服务端根据已提交清单生成：沿用 ${reused}，新增 ${added}。`,
       readFailed: "最新轮次读取失败。恢复前不能提交上一份计划。",
       reload: "重新读取",
+      preview: "预览授权证据",
+      previewFailed: "授权证据预览失败。继续仍可单独提交。",
       retrieval: "继续时查询历史",
       retrievalObject: "查询对象",
       retrievalOff: "历史查询已关闭，两路都没有调用。",

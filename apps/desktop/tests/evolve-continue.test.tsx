@@ -523,6 +523,63 @@ describe("the evolve continue panel refreshes the committed round", () => {
     }
   });
 
+  it("previews authorised evidence before continue is submitted", async () => {
+    setLanguage("zh-CN");
+    const posts: unknown[] = [];
+    const queries: unknown[] = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return plan();
+        if (path.endsWith("/artifacts")) return [{ id: "artifact-1", logicalName: "seq.fa" }];
+        if (path.includes("/versions")) return [{ id: "version-1", artifactId: "artifact-1" }];
+        if (path.endsWith("/research-history/query")) {
+          queries.push(JSON.parse(init!.body!));
+          return {
+            scopeId: "project:p1",
+            object: { versionId: "version-1" },
+            nativeVerified: false,
+            channels: [
+              { channel: "sequence", status: "hits", hits: [], rejected: 0 },
+              { channel: "structure", status: "closed", reason: "structure channel is closed", hits: [], rejected: 0 },
+            ],
+            hits: [{
+              caseId: "case-1",
+              citations: [{ name: "seq.fa", version: 1, sha256: "abc" }],
+              channels: [{ channel: "sequence", basis: { metric: "bits", value: 42, unit: "bit" } }],
+            }],
+          };
+        }
+        posts.push(JSON.parse(init!.body!));
+        return { parentRunId: "run-1", childRun: { id: "child-X" }, reused: ["A"], recomputed: ["n3"] };
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel client={client as never} run={run()} onRunChanged={() => {}} onError={() => {}} />);
+    });
+    try {
+      await flush();
+      const toggle = view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0];
+      await act(async () => { toggle!.props.onChange({ target: { checked: true } }); });
+      await flush();
+      await flush();
+      await flush();
+      await flush();
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.preview)[0]!.props.onClick();
+      });
+      await flush();
+      assert.equal(queries.length, 1);
+      assert.equal(posts.length, 0);
+      const html = JSON.stringify(view.toJSON());
+      assert.equal(html.includes("case-1"), true);
+      assert.equal(html.includes("bits 42 bit"), true);
+      assert.equal(html.includes("structure channel is closed"), true);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
   it("does not submit the previous plan after a refresh read fails", async () => {
     setLanguage("zh-CN");
     let current = run({ status: "running", lastSeq: 3 });

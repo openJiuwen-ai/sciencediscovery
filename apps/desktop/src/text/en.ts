@@ -3305,6 +3305,8 @@ export const EN: Text = {
         `The next round is built by the server from the committed list: reuse ${reused}, add ${added}.`,
       readFailed: "The latest round could not be read. The previous plan cannot be submitted until it is read again.",
       reload: "Read again",
+      preview: "Preview authorised evidence",
+      previewFailed: "Authorised evidence could not be previewed. Continue can still be submitted separately.",
       retrieval: "Query history while continuing",
       retrievalObject: "Query object",
       retrievalOff: "History query is closed. Neither channel was called.",

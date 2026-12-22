@@ -29,6 +29,7 @@ import {
   type EvolveContinuePlan,
   type EvolveContinueResult,
 } from "../../api/evolve.js";
+import { queryResearchHistory, type ResearchHistoryQuery } from "../../api/research-history.js";
 import { listArtifacts, listArtifactVersions } from "../../api/sessions.js";
 import type { ScientificArtifact, ScientificArtifactVersion } from "../../api/types.js";
 import { TEXT } from "../../text.js";
@@ -80,6 +81,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const [versions, setVersions] = useState<ScientificArtifactVersion[]>([]);
   const [artifactId, setArtifactId] = useState("");
   const [versionId, setVersionId] = useState("");
+  const [preview, setPreview] = useState<ResearchHistoryQuery | undefined>();
+  const [previewFailed, setPreviewFailed] = useState(false);
   const requestId = useRef<string | undefined>(undefined);
   const planEpoch = useRef(0);
   const shownRun = useRef(run.id);
@@ -166,6 +169,21 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     return () => { cancelled = true; };
   }, [blocked, client, reload, run.id, run.lastSeq, run.status]);
 
+  const previewEvidence = useCallback(async (): Promise<void> => {
+    if (!retrievalEnabled || !versionId) return;
+    setPreview(undefined);
+    setPreviewFailed(false);
+    try {
+      setPreview(await queryResearchHistory(client, run.sessionId, {
+        object: { versionId },
+        channels: ["sequence", "structure"],
+      }));
+    } catch (reason: unknown) {
+      setPreviewFailed(true);
+      onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
+    }
+  }, [client, retrievalEnabled, run.sessionId, versionId]);
+
   const submit = useCallback(async (): Promise<void> => {
     if (busy || refreshing || planFailed || !plan?.canContinue || !plan.lastRound) return;
     const epoch = planEpoch.current;
@@ -247,6 +265,35 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
             ))}
           </select>
         </label>
+      ) : null}
+      {retrievalEnabled && versionId ? (
+        <button className="evolve-continue-button" onClick={() => void previewEvidence()} type="button">
+          {TEXT.evolve.continueRound.preview}
+        </button>
+      ) : null}
+      {previewFailed ? <p className="evolve-continue-reason">{TEXT.evolve.continueRound.previewFailed}</p> : null}
+      {preview ? (
+        <div className="evolve-continue-preview">
+          <p>{TEXT.evolve.continueRound.retrievalNative}</p>
+          {preview.channels.map((channel) => (
+            <p key={channel.channel}>
+              {TEXT.evolve.continueRound.channelCalled(
+                channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure,
+                TEXT.evolve.continueRound.calledYes,
+                channel.status,
+                channel.hits.length,
+              )}
+              {channel.reason ? ` ${channel.reason}` : ""}
+            </p>
+          ))}
+          {preview.hits.map((hit) => (
+            <p key={hit.caseId}>
+              {hit.caseId}
+              {hit.channels.map((channel) => ` ${channel.basis.metric} ${channel.basis.value} ${channel.basis.unit}`).join("")}
+              {hit.citations.map((citation) => ` ${citation.name} ${citation.version} ${citation.sha256}`).join("")}
+            </p>
+          ))}
+        </div>
       ) : null}
       {!refreshing && !planFailed && !reason && plan?.canContinue ? (
         <button

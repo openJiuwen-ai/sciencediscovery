@@ -43,6 +43,24 @@ interface Props {
   sessionId: string;
 }
 
+/** Retry while the API is still starting after a process restart. */
+async function readUntilReady<T>(load: () => Promise<T>): Promise<T> {
+  let last: unknown;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try {
+      return await load();
+    } catch (error) {
+      last = error;
+      const status = typeof error === "object" && error && "status" in error
+        ? Number((error as { status: unknown }).status)
+        : 0;
+      if (status !== 503) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  throw last instanceof Error ? last : new Error("history channel did not become ready");
+}
+
 export function historyChannelLabel(channel: HistoryChannelState): string {
   const text = TEXT.researchHistory;
   const name = channel.channel === "sequence" ? text.sequence : text.structure;
@@ -84,7 +102,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
   const read = useCallback(async (): Promise<void> => {
     const seq = ++statusSeq.current;
     try {
-      const next = await readResearchHistoryStatus(client, sessionId);
+      const next = await readUntilReady(() => readResearchHistoryStatus(client, sessionId));
       if (seq !== statusSeq.current || liveSession.current !== sessionId) return;
       setStatus(next);
       setFailed(false);
@@ -97,7 +115,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
   const loadArtifacts = useCallback(async (): Promise<void> => {
     const seq = ++artifactSeq.current;
     try {
-      const next = await listArtifacts(client, sessionId);
+      const next = await readUntilReady(() => listArtifacts(client, sessionId));
       if (seq !== artifactSeq.current || liveSession.current !== sessionId) return;
       setArtifacts(next);
       const first = next[0];
@@ -214,7 +232,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
           ))}
         </ul>
       ) : null}
-      <button className="history-channel-retry" onClick={() => void read()} type="button">
+      <button className="history-channel-retry" onClick={() => { void read(); void loadArtifacts(); }} type="button">
         {TEXT.researchHistory.retry}
       </button>
 

@@ -1369,6 +1369,10 @@ export async function continueFromCommittedRound(
       // Version lookup and item authorization are asynchronous. Recheck
       // writability and scope before any intent, child run or execution.
       await assertContinueAccess(store, parentRunId, request, options.sessions);
+      // History is display evidence. Re-verify it before any item executes.
+      // A failed lookup degrades and does not decide inheritance.
+      await resolveContinueRetrieval(request, options.retrieveHistory);
+      await assertContinueAccess(store, parentRunId, request, options.sessions);
 
       const isolated = Boolean(versionScope && await scopeCatalogIsolated(dataDir, versionScope));
       const executorKind: ContinueExecutorKind = diagnosticRetry

@@ -454,4 +454,41 @@ describe("the history channel status line", () => {
       }
     }
   });
+
+  it("retries a starting 503 until the query button can appear", async () => {
+    setLanguage("zh-CN");
+    let statusReads = 0;
+    let artifactReads = 0;
+    const starting = Object.assign(new Error("Service is starting or unavailable"), { status: 503 });
+    const client = {
+      request: async (path: string) => {
+        if (path.endsWith("/research-history")) {
+          statusReads += 1;
+          if (statusReads === 1) throw starting;
+          return status();
+        }
+        if (path.endsWith("/artifacts")) {
+          artifactReads += 1;
+          if (artifactReads === 1) throw starting;
+          return [artifact];
+        }
+        if (path.endsWith("/versions")) return [version];
+        throw new Error(path);
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<HistoryChannelStatus client={client as never} sessionId="s-1" />);
+    });
+    try {
+      await act(async () => { await new Promise((resolveWait) => setTimeout(resolveWait, 80)); });
+      await flush();
+      await flush();
+      assert.equal(statusReads >= 2, true);
+      assert.equal(artifactReads >= 2, true);
+      assert.ok(queryButton(view));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
 });

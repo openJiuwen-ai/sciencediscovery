@@ -509,3 +509,184 @@ test("V01 explicit Python diagnostic survives copy, restart and partial retry", 
     else process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = previousPython;
   }
 });
+
+test("V01 diagnostic continue previews authorised evidence before execution", async (context) => {
+  const previousDiagnostic = process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
+  const previousLog = process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG;
+  const previousPython = process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+  const generation = { value: 1, objectId: "" };
+  const { request, rawRequest, restart, root } = await fixture(context, generation);
+  const logPath = resolve(root, "diagnostic-items.log");
+  process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
+  process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = logPath;
+  delete process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+  const readLog = async () => {
+    try {
+      const text = (await readFile(logPath, "utf8")).trim();
+      return text ? text.split("\n") : [];
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  };
+  try {
+    const source = await request("/api/projects", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "v01-diagnostic-preview" }),
+    }) as { id: string; firstSession: { id: string } };
+    await runFile(process.execPath, [
+      "--import", "tsx", desktopHelper, "seed-history", root, source.firstSession.id,
+    ]);
+    await restart();
+    const seeded = await runFile(process.execPath, [
+      "--import", "tsx", desktopHelper, "seed-diagnostic", root, source.firstSession.id, source.id,
+    ]);
+    const sourceRunId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+    const sourcePlan = await request(`/api/evolve/runs/${sourceRunId}/round`) as {
+      lastRound: { engineRound: number; commitId: string };
+      nextItems: Array<{ itemId: string }>;
+    };
+    await request(`/api/evolve/runs/${sourceRunId}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-diag-preview-n3",
+        sessionId: source.firstSession.id,
+        engineRound: sourcePlan.lastRound.engineRound,
+        commitId: sourcePlan.lastRound.commitId,
+        retrievalEnabled: false,
+        items: sourcePlan.nextItems,
+      }),
+    });
+    const exported = Buffer.from(await (await rawRequest(
+      `/api/projects/${source.id}/research-package?sessionId=${source.firstSession.id}&level=complete`,
+    )).arrayBuffer());
+    const target = await request("/api/projects", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "v01-diagnostic-preview-target" }),
+    }) as { id: string; firstSession: { id: string } };
+    const imported = await rawRequest(
+      `/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`,
+      { method: "POST", body: exported },
+    );
+    assert.equal(imported.ok, true, await imported.text());
+    const started = await request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "v01-diagnostic-preview-copy" }),
+    }) as ResearchContinuationOperation;
+    const copied = await waitUntil(async () =>
+      await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
+    (operation) => operation.state !== "copying", { intervalMs: 50, description: "diagnostic preview copy" });
+    assert.equal(copied.state, "ready", copied.error);
+    const copySessionId = copied.entrySessionId!;
+    const artifacts = await request(`/api/sessions/${copySessionId}/artifacts`) as { id: string }[];
+    assert.ok(artifacts[0], "writable copy did not keep the exported history artifact");
+    const versions = await request(`/api/sessions/${copySessionId}/artifacts/${artifacts[0]!.id}/versions`) as {
+      id: string; content: { hash: string };
+    }[];
+    const versionId = versions[0]!.id;
+    const sha256 = versions[0]!.content.hash;
+    generation.objectId = versionId;
+    const saved = await request(`/api/sessions/${copySessionId}/research-cases`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        goal: "align", action: "search", outcome: "hit", conditions: "batch A",
+        limitations: "one sequence", evidenceVersionIds: [versionId],
+      }),
+    }) as { caseId: string };
+    await request(`/api/sessions/${copySessionId}/research-history/import`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        mappings: [{
+          channel: "sequence", externalId: "mmseqs-1", versionId, sourceId: "source-a",
+          caseId: saved.caseId, evidenceVersionId: versionId, sha256,
+        }],
+      }),
+    });
+    const preview = await request(`/api/sessions/${copySessionId}/research-history/query`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ object: { versionId }, channels: ["sequence", "structure"] }),
+    }) as { hits: Array<{ caseId: string }>; nativeVerified: boolean; channels: Array<{ channel: string; status: string }> };
+    assert.equal(preview.hits[0]?.caseId, saved.caseId);
+    assert.equal(preview.nativeVerified, false);
+    assert.equal(preview.channels.find((item) => item.channel === "structure")?.status, "closed");
+    assert.deepEqual(await readLog(), ["n3"]);
+
+    const snapshotRuns = await request(`/api/evolve/runs?sessionId=${target.firstSession.id}`) as EvolveRun[];
+    const snapshotRun = snapshotRuns.find((item) => item.origin === "snapshot") ?? snapshotRuns[0];
+    assert.ok(snapshotRun);
+    const snapshotPlan = await request(`/api/evolve/runs/${snapshotRun.id}/round`) as { canContinue: boolean; reason?: string };
+    assert.equal(snapshotPlan.canContinue, false);
+    const snapshotContinue = await rawRequest(`/api/evolve/runs/${snapshotRun.id}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-diag-preview-snapshot",
+        sessionId: target.firstSession.id,
+        engineRound: 1,
+        commitId: "c1",
+        retrievalEnabled: true,
+        retrievalObject: { versionId },
+        items: sourcePlan.nextItems,
+      }),
+    });
+    assert.equal(snapshotContinue.ok, false);
+
+    const copyRuns = await request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
+    let copyParent: { id: string; plan: { lastRound: { engineRound: number; commitId: string }; nextItems: Array<{ itemId: string }> } } | undefined;
+    for (const run of copyRuns) {
+      const plan = await request(`/api/evolve/runs/${run.id}/round`) as {
+        canContinue: boolean;
+        lastRound: { engineRound: number; commitId: string; items: Array<{ itemId: string }> } | null;
+        nextItems: Array<{ itemId: string }> | null;
+      };
+      if (plan.canContinue && plan.lastRound?.items.some((item) => item.itemId === "n3") && plan.nextItems?.some((item) => item.itemId === "n4")) {
+        copyParent = { id: run.id, plan: { lastRound: plan.lastRound, nextItems: plan.nextItems } };
+      }
+    }
+    assert.ok(copyParent, "writable copy did not keep the n3 round");
+    const continued = await request(`/api/evolve/runs/${copyParent.id}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-diag-preview-n4",
+        sessionId: copySessionId,
+        engineRound: copyParent.plan.lastRound.engineRound,
+        commitId: copyParent.plan.lastRound.commitId,
+        retrievalEnabled: true,
+        retrievalObject: { versionId },
+        items: copyParent.plan.nextItems,
+      }),
+    }) as {
+      childRun: { id: string };
+      executionCounts: Record<string, number>;
+      retrieval: { hits: Array<{ caseId: string }>; nativeVerified: boolean; channels: Array<{ channel: string; status: string }> };
+    };
+    assert.equal(continued.executionCounts.n3, 0);
+    assert.equal(continued.executionCounts.n4, 1);
+    assert.equal(continued.retrieval.hits[0]?.caseId, saved.caseId);
+    assert.equal(continued.retrieval.nativeVerified, false);
+    assert.equal(continued.retrieval.channels.find((item) => item.channel === "structure")?.status, "closed");
+    const replay = await request(`/api/evolve/runs/${copyParent.id}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-diag-preview-n4",
+        sessionId: copySessionId,
+        engineRound: copyParent.plan.lastRound.engineRound,
+        commitId: copyParent.plan.lastRound.commitId,
+        retrievalEnabled: true,
+        retrievalObject: { versionId },
+        items: copyParent.plan.nextItems,
+      }),
+    }) as { childRun: { id: string }; retrieval: { hits: Array<{ caseId: string }> } };
+    assert.equal(replay.childRun.id, continued.childRun.id);
+    assert.equal(replay.retrieval.hits[0]?.caseId, saved.caseId);
+    assert.deepEqual(await readLog(), ["n3", "n4"]);
+  } finally {
+    if (previousDiagnostic === undefined) delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
+    else process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = previousDiagnostic;
+    if (previousLog === undefined) delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG;
+    else process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = previousLog;
+    if (previousPython === undefined) delete process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+    else process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = previousPython;
+  }
+});

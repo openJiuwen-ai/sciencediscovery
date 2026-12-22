@@ -44,12 +44,27 @@ Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: tr
 const runFile = promisify(execFile);
 const helper = fileURLToPath(new URL("../../../services/api/src/evolution/v01-desktop-http.fixture.ts", import.meta.url));
 
-async function waitFor(check: () => boolean, label: string): Promise<void> {
+async function waitFor(check: () => boolean, label: string, detail?: () => string): Promise<void> {
   for (let attempt = 0; attempt < 80; attempt += 1) {
     if (check()) return;
     await act(async () => { await new Promise((resolveWait) => setTimeout(resolveWait, 25)); });
   }
-  throw new Error(`timed out waiting for ${label}`);
+  throw new Error(`timed out waiting for ${label}${detail ? `: ${detail()}` : ""}`);
+}
+
+async function waitForHealth(origin: string): Promise<void> {
+  let last = "no health response";
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    try {
+      const response = await fetch(`${origin}/health`);
+      last = `${response.status} ${await response.text()}`;
+      if (response.ok) return;
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+    }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+  }
+  throw new Error(`helper health did not become ready: ${last}`);
 }
 
 async function startHelper(root: string, mode = "none"): Promise<{ origin: string; stop: () => Promise<void> }> {
@@ -71,12 +86,14 @@ async function startHelper(root: string, mode = "none"): Promise<{ origin: strin
       reject(new Error(`helper exited ${code}: ${stderr}`));
     });
   });
+  await waitForHealth(origin);
   return {
     origin,
     stop: async () => {
+      if (child.exitCode !== null) return;
       child.kill("SIGTERM");
-      await new Promise<void>((resolveStop) => {
-        const timer = setTimeout(resolveStop, 2_000);
+      await new Promise<void>((resolveStop, rejectStop) => {
+        const timer = setTimeout(() => rejectStop(new Error(`helper did not exit: ${stderr}`)), 15_000);
         child.on("exit", () => { clearTimeout(timer); resolveStop(); });
       });
     },
@@ -93,6 +110,7 @@ test("the same session shows desktop channel degradation and reuses counts after
     executionCounts: Record<string, number>;
     childRun: { id: string };
   }> = [];
+  let lastRequest = "no request yet";
   const client = {
     request: async (path: string, init: RequestInit = {}) => {
       const response = await fetch(`${server.origin}${path}`, {
@@ -105,7 +123,12 @@ test("the same session shows desktop channel degradation and reuses counts after
         },
       });
       const text = await response.text();
-      assert.equal(response.ok, true, `${path}: ${response.status} ${text}`);
+      lastRequest = `${path}: ${response.status} ${text.slice(0, 240)}`;
+      if (!response.ok) {
+        const error = new Error(lastRequest) as Error & { status: number };
+        error.status = response.status;
+        throw error;
+      }
       const body = text ? JSON.parse(text) : undefined;
       if (path.endsWith("/continue") && init.body) receipts.push(body);
       return body;
@@ -209,6 +232,7 @@ test("the same session shows desktop channel degradation and reuses counts after
       () => Boolean(history?.root.findAll((node) =>
         node.type === "button" && String(node.props.children) === TEXT.researchHistory.query)[0]),
       "history query button after channel switch",
+      () => `${lastRequest}; html=${JSON.stringify(history?.toJSON())}`,
     );
     await selectSeq();
     const probed = await client.request(`/api/sessions/${sessionId}/research-history/query`, {

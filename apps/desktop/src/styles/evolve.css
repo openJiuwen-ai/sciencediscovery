@@ -1431,7 +1431,9 @@
   opacity: 0.6;
 }
 
-.evolve-continue-result {
+.evolve-continue-result,
+.evolve-continue-preview,
+.evolve-continue-retrieval {
   display: flex;
   flex-direction: column;
   gap: 4px;

@@ -224,6 +224,18 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  // Listen is not ready. /health stays 503 starting until the API can serve.
+  const readyDeadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      const health = await fetch(`${origin}/health`);
+      if (health.ok) break;
+    } catch {
+      // The socket can accept before the handler is installed.
+    }
+    if (Date.now() >= readyDeadline) throw new Error("helper health did not become ready");
+    await new Promise((done) => setTimeout(done, 50));
+  }
   process.stdout.write(`${JSON.stringify({ origin })}\n`);
   const stop = async () => {
     await closeApiServer(server);

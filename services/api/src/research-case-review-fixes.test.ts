@@ -91,6 +91,10 @@ class SlowEmbedder implements EmbeddingBackend {
     this.#release?.();
     this.#release = undefined;
   }
+
+  get hanging(): boolean {
+    return this.#release !== undefined;
+  }
 }
 
 test("a restored scope can be searched without being re-saved (R01)", async () => {
@@ -151,12 +155,20 @@ test("a save returns without waiting for the embedding service (R02)", async () 
     const semantic = new SemanticRecall(embedder, new SemanticCaseIndex(context.root, embedder.model));
     const tools = researchCaseTools(store, cas, session.id, "run-1", () => {}, undefined, undefined, undefined, semantic);
 
-    const started = Date.now();
-    await tools.find((tool) => tool.name === "save_research_case")!.execute("save", caseInput(evidence.versionId, "清洗"));
-    const elapsed = Date.now() - started;
-    // The embedding call is pending and the save has already returned.
-    assert.ok(elapsed < 500, `save waited ${elapsed}ms on a hung embedder`);
+    let saveReturned = false;
+    const saving = tools.find((tool) => tool.name === "save_research_case")!
+      .execute("save", caseInput(evidence.versionId, "清洗"))
+      .then((result) => {
+        saveReturned = true;
+        return result;
+      });
+    await saving;
+    // The embedding call is still pending: save returned before release().
+    assert.equal(saveReturned, true);
+    assert.equal(embedder.hanging, true, "save returned while the embedder was still hanging");
+    for (let attempt = 0; attempt < 20 && embedder.calls === 0; attempt += 1) await Promise.resolve();
     assert.equal(embedder.calls, 1, "the embedding was queued, not skipped");
+    assert.equal(embedder.hanging, true);
     // And the case is already findable by keyword.
     assert.equal((await recallCases(store, cas, session.id, { query: "清洗" })).total, 1);
 
