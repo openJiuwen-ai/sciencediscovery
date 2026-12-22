@@ -721,6 +721,9 @@ test("run_shell rejects non-Bash scriptPath before dispatch and keeps Bash scrip
   await writeFile(resolve(root, "python-tool.sh"), "#!/usr/bin/env python3\nprint('py')\n");
   await writeFile(resolve(root, "analysis.js"), "console.log('js')\n");
   await writeFile(resolve(root, "node-tool.sh"), "#!/usr/bin/env node\nconsole.log('node')\n");
+  await writeFile(resolve(root, "analysis script.py"), "s = 'spaces'\n");
+  await writeFile(resolve(root, "analysis'script.py"), "s = 'quote'\n");
+  await writeFile(resolve(root, "analysis.awk"), "BEGIN {}\n");
   await writeFile(resolve(root, "plain-bash"), "printf 'plain\\n'\n");
   await writeFile(resolve(root, "nested.bash"), "#!/usr/bin/env bash\nprintf 'nested\\n'\n");
   context.after(() => rm(fixtureRoot, { force: true, recursive: true }));
@@ -744,11 +747,14 @@ test("run_shell rejects non-Bash scriptPath before dispatch and keeps Bash scrip
   assert.ok(tool);
 
   for (const [scriptPath, reason, example] of [
-    ["analysis.py", /Python script/u, /command="python analysis\.py"/u],
-    ["analysis.R", /R script/u, /command="Rscript analysis\.R"/u],
-    ["python-tool.sh", /non-Bash interpreter "python3"/u, /command="python python-tool\.sh"/u],
-    ["analysis.js", /JavaScript script/u, /command="node analysis\.js"/u],
-    ["node-tool.sh", /non-Bash interpreter "node"/u, /command="node node-tool\.sh"/u],
+    ["analysis.py", /Python script/u, /command="python 'analysis\.py'"/u],
+    ["analysis.R", /R script/u, /command="Rscript 'analysis\.R'"/u],
+    ["python-tool.sh", /non-Bash interpreter "python3"/u, /command="python 'python-tool\.sh'"/u],
+    ["analysis.js", /JavaScript script/u, /command="node 'analysis\.js'"/u],
+    ["node-tool.sh", /non-Bash interpreter "node"/u, /command="node 'node-tool\.sh'"/u],
+    ["analysis script.py", /Python script/u, /command="python 'analysis script\.py'"/u],
+    ["analysis'script.py", /Python script/u, /command="python 'analysis'\\"'\\"'script\.py'"/u],
+    ["analysis.awk", /awk script/u, /command="awk -f 'analysis\.awk'"/u],
   ] as const) {
     const rejected = await tool.execute("shell-rejected", { scriptPath });
     assert.equal(rejected.isError, true, `${scriptPath} must be rejected before Bash runs it`);
@@ -775,6 +781,46 @@ test("run_shell rejects non-Bash scriptPath before dispatch and keeps Bash scrip
     "/usr/bin/bash '/workspace/plain-bash' 'a b' 'q'\"'\"'v' ''",
     "/usr/bin/bash '/workspace/nested.bash'",
   ]);
+});
+
+test("run_shell rejection guidance preserves Skill aliases and quotes non-Bash paths (#2752)", async (context) => {
+  const fixtureRoot = resolve(process.cwd(), ".tmp", `workspace-skill-reject-${process.pid}-${Date.now()}`);
+  const root = resolve(fixtureRoot, "workspace");
+  const skillRoot = resolve(fixtureRoot, "skill-snapshot");
+  await mkdir(resolve(root, "scripts"), { recursive: true });
+  await mkdir(resolve(skillRoot, "selected-skill", "scripts"), { recursive: true });
+  await writeFile(resolve(root, "scripts", "analysis.py"), "print('workspace')\n");
+  await writeFile(resolve(skillRoot, "selected-skill", "scripts", "analysis script.py"), "print('skill')\n");
+  context.after(() => rm(fixtureRoot, { force: true, recursive: true }));
+  let executed = 0;
+  const tools = createWorkspaceTools(root, {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    executeShell: async () => {
+      executed += 1;
+      throw new Error("non-Bash script must not reach the shell");
+    },
+    skillPackagesRoot: skillRoot,
+  });
+  const tool = tools.find((candidate) => candidate.name === "run_shell");
+  assert.ok(tool);
+
+  const workspaceRejected = await tool.execute("skill-reject-workspace", { scriptPath: "scripts/analysis.py" });
+  const workspaceMessage = (workspaceRejected.details as { error: { message: string } }).error.message;
+  assert.match(workspaceMessage, /command="python 'scripts\/analysis\.py'"/u);
+
+  for (const scriptPath of [
+    "$SCIENCEDISCOVERY_SKILLS_DIR/selected-skill/scripts/analysis script.py",
+    "${SCIENCEDISCOVERY_SKILLS_DIR}/selected-skill/scripts/analysis script.py",
+    "/skills/selected-skill/scripts/analysis script.py",
+  ]) {
+    const rejected = await tool.execute("skill-reject", { scriptPath });
+    assert.equal(rejected.isError, true);
+    const message = (rejected.details as { error: { message: string } }).error.message;
+    assert.match(message, /command="python \\"\$\{SCIENCEDISCOVERY_SKILLS_DIR\}\\"\/'selected-skill\/scripts\/analysis script\.py'"/u,
+      `${scriptPath} guidance must quote the path and keep the Skills variable expandable`);
+  }
+  assert.equal(executed, 0);
 });
 
 test("run_npu_job submits only allowlisted workloads with workspace-scoped inputs", async (context) => {
