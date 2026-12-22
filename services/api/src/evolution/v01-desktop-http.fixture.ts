@@ -114,10 +114,9 @@ async function seedPublishedRun(dataDir: string, sessionId: string, projectId: s
 }
 
 /** File-backed A/B round for the explicit Python diagnostic continue path. */
-async function seedDiagnosticRound(dataDir: string, sessionId: string, projectId: string): Promise<string> {
-  const store = new EvolutionStore(dataDir);
-  await store.initialize();
-  const run = await store.createRun({ goal: goal(), sessionId, projectId });
+async function publishDiagnosticRound(store: EvolutionStore, runId: string): Promise<void> {
+  const run = await store.readRun(runId);
+  if (!run) throw new Error("diagnostic run is missing");
   const items = ["A", "B"].map((itemId) => {
     const content = `${itemId}:first`;
     return { ...stubRoundItem(run.id, itemId), content, sha256: hashRoundArtifact(content) };
@@ -128,9 +127,33 @@ async function seedDiagnosticRound(dataDir: string, sessionId: string, projectId
     event: { type: "round_completed" as const, items, engineRound: 1, commitId: "c1" },
   };
   await store.appendEvents(run.id, [record]);
-  await publishComputeRound(store, run, record);
+  const current = await store.readRun(run.id);
+  if (!current) throw new Error("diagnostic run is missing");
+  await publishComputeRound(store, current, record);
   await store.finishRun(run.id, "succeeded");
+}
+
+async function seedDiagnosticRound(dataDir: string, sessionId: string, projectId: string): Promise<string> {
+  const store = new EvolutionStore(dataDir);
+  await store.initialize();
+  const run = await store.createRun({ goal: goal(), sessionId, projectId });
+  await publishDiagnosticRound(store, run.id);
   return run.id;
+}
+
+/** A stub run that is still running and has no committed round. */
+async function seedPendingRun(dataDir: string, sessionId: string, projectId: string): Promise<string> {
+  const store = new EvolutionStore(dataDir);
+  await store.initialize();
+  const run = await store.createRun({ goal: goal(), sessionId, projectId });
+  await store.patchRun(run.id, { status: "running" });
+  return run.id;
+}
+
+async function completeDiagnosticRun(dataDir: string, runId: string): Promise<void> {
+  const store = new EvolutionStore(dataDir);
+  await store.initialize();
+  await publishDiagnosticRound(store, runId);
 }
 
 async function historyObjectId(dataDir: string): Promise<string> {
@@ -226,7 +249,14 @@ if (invoked) {
     process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
     const runId = await seedDiagnosticRound(dataDir, sessionId, projectId);
     process.stdout.write(`${JSON.stringify({ runId })}\n`);
+  } else if (command === "seed-pending" && dataDir && sessionId && projectId) {
+    const runId = await seedPendingRun(dataDir, sessionId, projectId);
+    process.stdout.write(`${JSON.stringify({ runId })}\n`);
+  } else if (command === "complete-diagnostic" && dataDir && sessionId) {
+    process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
+    await completeDiagnosticRun(dataDir, sessionId);
+    process.stdout.write(`${JSON.stringify({ runId: sessionId })}\n`);
   } else {
-    throw new Error("usage: start <dataDir> [none|sequence|diagnostic] | seed <dataDir> <sessionId> <projectId> [commitId] | seed-diagnostic <dataDir> <sessionId> <projectId> | seed-history <dataDir> <sessionId>");
+    throw new Error("usage: start <dataDir> [none|sequence|diagnostic] | seed <dataDir> <sessionId> <projectId> [commitId] | seed-diagnostic <dataDir> <sessionId> <projectId> | seed-pending <dataDir> <sessionId> <projectId> | complete-diagnostic <dataDir> <runId> | seed-history <dataDir> <sessionId>");
   }
 }

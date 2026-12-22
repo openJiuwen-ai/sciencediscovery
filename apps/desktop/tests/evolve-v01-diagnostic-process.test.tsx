@@ -105,6 +105,13 @@ test("desktop continue drives an independent diagnostic process across copy and 
   const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-diagnostic-"));
   let server = await startHelper(root, undefined);
   const receipts: Array<{ executionCounts: Record<string, number>; childRun: { id: string } }> = [];
+  const attempts: Array<{
+    request: { requestId: string; commitId: string };
+    code: number;
+    child?: string;
+    status?: string;
+    reason?: string;
+  }> = [];
   const client = {
     request: async (path: string, init: RequestInit = {}) => {
       const response = await fetch(`${server.origin}${path}`, {
@@ -117,6 +124,16 @@ test("desktop continue drives an independent diagnostic process across copy and 
         },
       });
       const text = await response.text();
+      if (path.endsWith("/continue") && init.body) {
+        const requestBody = JSON.parse(String(init.body)) as { requestId: string; commitId: string };
+        let intent: { childRunId?: string; status?: string; reason?: string } = {};
+        try {
+          intent = JSON.parse(await readFile(resolve(root, "evolution", "continue-requests", `${requestBody.requestId}.intent.json`), "utf8")) as typeof intent;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        attempts.push({ request: requestBody, code: response.status, child: intent.childRunId, status: intent.status, reason: intent.reason });
+      }
       assert.equal(response.ok, true, `${path}: ${response.status} ${text}`);
       const body = text ? JSON.parse(text) : undefined;
       if (path.endsWith("/continue") && init.body) receipts.push(body);
@@ -259,6 +276,12 @@ test("desktop continue drives an independent diagnostic process across copy and 
         node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
     });
     await waitFor(() => receipts.length === 2, "n4 receipt");
+    assert.equal(attempts.length, 3);
+    assert.equal(attempts[1]!.code, 409);
+    assert.equal(attempts[1]!.status, "failed");
+    assert.match(attempts[1]!.reason ?? "", /not ordinary text/);
+    assert.deepEqual(attempts[1]!.request, attempts[2]!.request);
+    assert.equal(attempts[1]!.child, receipts[1]!.childRun.id);
     assert.equal(receipts[1]!.executionCounts.A, 0);
     assert.equal(receipts[1]!.executionCounts.B, 0);
     assert.equal(receipts[1]!.executionCounts.n3, 0);
@@ -266,6 +289,112 @@ test("desktop continue drives an independent diagnostic process across copy and 
     assert.deepEqual(await readLog(root), ["n3", "n4"]);
     const history = await client.request(`/api/sessions/${copySessionId}/research-history`) as { nativeVerified: boolean };
     assert.equal(history.nativeVerified, false);
+  } finally {
+    if (panel) await act(async () => panel!.unmount());
+    await server.stop();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("a panel mounted before the first round can continue after that round completes", async () => {
+  setLanguage("zh-CN");
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-early-panel-"));
+  const server = await startHelper(root, undefined);
+  const posts: Array<{ commitId: string; requestId: string }> = [];
+  let continued: { executionCounts: Record<string, number> } | undefined;
+  const client = {
+    request: async (path: string, init: RequestInit = {}) => {
+      const response = await fetch(`${server.origin}${path}`, {
+        ...init,
+        signal: AbortSignal.timeout(20_000),
+        headers: {
+          authorization: "Bearer test-token",
+          ...(init.body ? { "content-type": "application/json" } : {}),
+          ...(init.headers ?? {}),
+        },
+      });
+      const text = await response.text();
+      assert.equal(response.ok, true, `${path}: ${response.status} ${text}`);
+      const body = text ? JSON.parse(text) : undefined;
+      if (path.endsWith("/continue") && init.body) {
+        posts.push(JSON.parse(String(init.body)) as { commitId: string; requestId: string });
+        continued = body as { executionCounts: Record<string, number> };
+      }
+      return body;
+    },
+  };
+  let panel: ReactTestRenderer | undefined;
+  try {
+    const source = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-early-panel" }),
+    }) as { id: string; firstSession: { id: string } };
+    const seeded = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed-pending", root, source.firstSession.id, source.id,
+    ], { env: childEnv(undefined) });
+    const runId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+    const pending = (await client.request(`/api/evolve/runs?sessionId=${source.firstSession.id}`) as EvolveRun[])
+      .find((run) => run.id === runId);
+    assert.ok(pending);
+    const before = await client.request(`/api/evolve/runs/${runId}/round`) as {
+      canContinue: boolean;
+      lastRound: { commitId: string } | null;
+    };
+    assert.equal(before.canContinue, false);
+    assert.equal(before.lastRound, null);
+    await act(async () => {
+      panel = create(<EvolveContinuePanel
+        client={client as never}
+        onError={(message) => { throw new Error(message); }}
+        onRunChanged={() => {}}
+        run={pending}
+      />);
+    });
+    await waitFor(
+      () => JSON.stringify(panel!.toJSON()).includes(TEXT.evolve.continueRound.noRound)
+        || panel!.root.findAll((node) => node.props.className === "evolve-continue-reason").length > 0,
+      "panel before the first round",
+    );
+    assert.equal(panel.root.findAll((node) =>
+      node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue).length, 0);
+
+    await runFile(process.execPath, ["--import", "tsx", helper, "complete-diagnostic", root, runId], { env: childEnv(undefined) });
+    const finished = (await client.request(`/api/evolve/runs?sessionId=${source.firstSession.id}`) as EvolveRun[])
+      .find((run) => run.id === runId);
+    assert.ok(finished);
+    assert.notEqual(finished.lastSeq, pending.lastSeq);
+    const after = await client.request(`/api/evolve/runs/${runId}/round`) as {
+      canContinue: boolean;
+      lastRound: { commitId: string; engineRound: number } | null;
+      nextItems: Array<{ itemId: string }>;
+    };
+    assert.equal(after.canContinue, true);
+    assert.equal(after.lastRound?.commitId, "c1");
+    assert.equal(after.nextItems.some((item) => item.itemId === "n3"), true);
+    await act(async () => {
+      panel!.update(<EvolveContinuePanel
+        client={client as never}
+        onError={(message) => { throw new Error(message); }}
+        onRunChanged={() => {}}
+        run={finished}
+      />);
+    });
+    await waitFor(
+      () => Boolean(panel?.root.findAll((node) =>
+        node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]),
+      "continue button after the first round",
+    );
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => posts.length === 1, "continue after the first round");
+    assert.equal(posts[0]!.commitId, "c1");
+    assert.deepEqual(continued?.executionCounts, { A: 0, B: 0, n3: 1 });
+    assert.deepEqual(await readLog(root), ["n3"]);
+    const child = (await client.request(`/api/evolve/runs?sessionId=${source.firstSession.id}`) as EvolveRun[])
+      .find((run) => run.resumedFromRunId === runId);
+    assert.ok(child);
   } finally {
     if (panel) await act(async () => panel!.unmount());
     await server.stop();
