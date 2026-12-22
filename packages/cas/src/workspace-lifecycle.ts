@@ -140,8 +140,9 @@ export async function withWorkspaceRetirement<T>(versions: VersionStore, scopes:
   try {
     return await locked(directory, `retirement:${owner}`, async () => {
       // A crashed deletion can leave its pending fence behind after its journal
-      // (.trash/<owner>) disappeared or became unreadable. Only that proven-dead
-      // owner is cleared; a live journal keeps its fence and blocks overlap.
+      // (.trash/<owner>) disappeared or is an invalid manifest. Only that
+      // proven-dead owner is cleared; a live or unreadable journal keeps its
+      // fence and blocks overlap.
       const pendingOwners = new Set<string>();
       for (const row of db.prepare("SELECT scope, owner, state FROM fences").all()) {
         if (row.owner !== owner && row.state === "pending" && overlaps(row)) pendingOwners.add(String(row.owner));
