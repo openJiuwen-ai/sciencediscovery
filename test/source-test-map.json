@@ -2,6 +2,30 @@
   "version": 1,
   "entries": [
     {
+      "source": "services/api/src/http/background-tasks.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/background-tasks-http.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/background-tasks.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/background-tasks.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/agent-watches.ts",
       "risk": "P2",
       "owner": "api",
