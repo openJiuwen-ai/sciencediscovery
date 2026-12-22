@@ -367,44 +367,63 @@ test("CI_SWARM_AUTO_PORTS updates both instances.yaml and bootstrap .env when st
   try {
     const home = join(temporary, "home");
     const bin = join(temporary, "src/.venv/bin");
+    const stubPkg = join(temporary, "pylib");
     const instance = "sd-port-test";
     const workspace = join(home, ".jiuwenswarm-instances", instance);
     mkdirSync(join(workspace, "config"), { recursive: true });
     mkdirSync(join(home, ".jiuwenswarm"), { recursive: true });
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(home, ".sciencediscovery-owned"), "sciencediscovery\n");
+    mkdirSync(stubPkg, { recursive: true });
+    writeFileSync(join(stubPkg, "yaml.py"), `import json
+def safe_load(text):
+    return json.loads(text)
+def safe_dump(data):
+    return json.dumps(data)
+`);
     writeFileSync(join(workspace, "config/config.yaml"), "progressive_tool_enabled: true\n");
     writeFileSync(join(workspace, ".env"), "AGENT_SERVER_PORT=19092\nWEB_PORT=20000\nGATEWAY_PORT=20001\nFRONTEND_PORT=6173\n");
-    writeFileSync(join(home, ".jiuwenswarm/instances.yaml"),
-      `instances:\n  ${instance}:\n    ports:\n      agent_server: 19092\n      web: 20000\n      gateway: 20001\n      frontend: 6173\n`);
-    writeFileSync(join(bin, "python"), `#!/usr/bin/env bash\nexec python3 "$@"\n`, { mode: 0o755 });
-    writeFileSync(join(bin, "jiuwenswarm-start"), `#!/usr/bin/env bash\nprintf 'Status: stopped\\n'\n`, { mode: 0o755 });
-    const env = {
-      ...process.env,
-      SCIENCE_AGENT_JIUWENSWARM_OVERRIDES: "1",
-      JIUWENSWARM_SRC: join(temporary, "src"),
-      JIUWENSWARM_HOME: home,
-      JIUWENSWARM_INSTANCE: instance,
-      CI_SWARM_AUTO_PORTS: "1",
+    const registryPath = join(home, ".jiuwenswarm/instances.yaml");
+    writeFileSync(registryPath, JSON.stringify({
+      instances: { [instance]: { ports: { agent_server: 19092, web: 20000, gateway: 20001, frontend: 6173 } } },
+    }));
+    writeFileSync(join(bin, "python"), `#!/usr/bin/env bash\nPYTHONPATH="${stubPkg}" exec python3 "$@"\n`, { mode: 0o755 });
+    const runApply = (extraEnv, running = false) => {
+      const script = [
+        "set -euo pipefail",
+        `JIUWENSWARM_HOME=${JSON.stringify(home)}`,
+        `jw_instance=${JSON.stringify(instance)}`,
+        `jw_bin=${JSON.stringify(bin)}`,
+        "instance_workspace() { echo \"$JIUWENSWARM_HOME/.jiuwenswarm-instances/$jw_instance\"; }",
+        `is_up() { return ${running ? 0 : 1}; }`,
+        shellFunction("apply_config"),
+        "apply_config",
+      ].join("\n");
+      execFileSync("bash", ["-c", script], {
+        cwd: repo,
+        env: { ...process.env, ...extraEnv },
+        encoding: "utf8",
+      });
     };
-    execFileSync("bash", ["scripts/jiuwenswarm.sh", "setup"], { cwd: repo, env, encoding: "utf8" });
+    runApply({ CI_SWARM_AUTO_PORTS: "1" });
     const envText = readFileSync(join(workspace, ".env"), "utf8");
-    const yamlText = readFileSync(join(home, ".jiuwenswarm/instances.yaml"), "utf8");
+    const registry = JSON.parse(readFileSync(registryPath, "utf8"));
     const ports = ["AGENT_SERVER_PORT", "WEB_PORT", "GATEWAY_PORT", "FRONTEND_PORT"].map(key => {
       const match = envText.match(new RegExp(`^${key}=(\\d+)$`, "m"));
       assert.ok(match, `${key} missing from .env`);
       return Number(match[1]);
     });
     assert.equal(new Set(ports).size, 4, `ports must be distinct: ${ports.join(",")}`);
-    for (const [yamlKey, port] of [["agent_server", ports[0]], ["web", ports[1]], ["gateway", ports[2]], ["frontend", ports[3]]]) {
-      assert.match(yamlText, new RegExp(`\\b${yamlKey}:\\s*${port}\\b`));
-    }
-    execFileSync("bash", ["scripts/jiuwenswarm.sh", "setup"], {
-      cwd: repo,
-      env: { ...env, CI_SWARM_AUTO_PORTS: "0", CI_SWARM_GATEWAY_PORT: "29123" },
-      encoding: "utf8",
+    assert.deepEqual(registry.instances[instance].ports, {
+      agent_server: ports[0], web: ports[1], gateway: ports[2], frontend: ports[3],
     });
+    // Running instances keep their live ports untouched even when CI_SWARM_AUTO_PORTS=1.
+    runApply({ CI_SWARM_AUTO_PORTS: "1" }, true);
+    assert.deepEqual(JSON.parse(readFileSync(registryPath, "utf8")).instances[instance].ports, {
+      agent_server: ports[0], web: ports[1], gateway: ports[2], frontend: ports[3],
+    });
+    // Explicit override updates both files when stopped.
+    runApply({ CI_SWARM_AUTO_PORTS: "0", CI_SWARM_GATEWAY_PORT: "29123" });
     assert.match(readFileSync(join(workspace, ".env"), "utf8"), /^GATEWAY_PORT=29123$/m);
-    assert.match(readFileSync(join(home, ".jiuwenswarm/instances.yaml"), "utf8"), /\bgateway:\s*29123\b/);
+    assert.equal(JSON.parse(readFileSync(registryPath, "utf8")).instances[instance].ports.gateway, 29123);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
