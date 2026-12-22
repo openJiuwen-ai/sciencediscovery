@@ -655,19 +655,20 @@ export async function configureModelThinkingThroughSettingsUi(
   expect(matched, `Configured model profile ${modelId} must be present in model settings`).toBeTruthy();
   await targetRow.locator(".model-row-main").click();
 
-  const mode = targetRow.getByRole("combobox", { name: "思考模式", exact: true });
-  await expect(mode).toBeVisible();
-  if (await mode.inputValue() !== "enabled") await mode.selectOption("enabled");
-  await expect(mode).toHaveValue("enabled");
-  await expect(mode).toBeEnabled({ timeout: 20_000 });
-
-  const strength = targetRow.getByRole("combobox", { name: "思考强度", exact: true });
-  await expect(strength).toBeVisible({ timeout: 10_000 });
-  const lowOption = strength.locator("option[value='low']");
-  await expect(lowOption, `Model profile ${modelId} must support thinking effort low`).toHaveCount(1);
-  if (await strength.inputValue() !== effort) await strength.selectOption(effort);
-  await expect(strength).toHaveValue(effort);
-  await expect(strength).toBeEnabled({ timeout: 20_000 });
+  // #2691 replaced the mode and effort selects with one slider whose effort
+  // stops write thinkingMode "enabled" together with the provider's own effort
+  // string. The stop buttons carry the untranslated effort as their name.
+  const slider = targetRow.getByRole("slider", { name: "思考强度", exact: true });
+  await expect(slider).toBeVisible({ timeout: 10_000 });
+  const stop = targetRow.getByRole("button", { name: effort, exact: true });
+  await expect(stop, `Model profile ${modelId} must support thinking effort ${effort}`).toBeVisible();
+  if (await stop.getAttribute("aria-pressed") !== "true") await stop.click();
+  // The row disables its controls while the PUT is in flight and clears the
+  // draft on failure, so the settled state must still show the chosen stop.
+  await expect(stop).toBeEnabled({ timeout: 20_000 });
+  await expect(stop).toHaveAttribute("aria-pressed", "true", { timeout: 20_000 });
+  await expect(slider).toHaveAttribute("aria-valuetext", effort);
+  await expect(slider).toBeEnabled({ timeout: 20_000 });
 
   await win.keyboard.press("Escape");
   await expect(settings).toBeHidden({ timeout: 10_000 });
