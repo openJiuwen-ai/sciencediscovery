@@ -158,6 +158,8 @@ import type {
   SkillSelectionMode,
   SandboxNetworkAccess,
   SandboxNetworkSettings,
+  GithubAccessSettings,
+  UpdateGithubAccessSettingsResult,
   Specialist,
   SystemQuotaSettings,
   SystemTimeoutSettings,
@@ -254,6 +256,7 @@ import {
   resolveSandboxNetworkSettings,
   sandboxNetworkAccess,
 } from "./store/sandbox-network.js";
+import { normalizeGithubAccessUpdate } from "./store/github-access.js";
 import {
   decryptModelApiToken,
   decryptSecretValue,
@@ -1176,6 +1179,11 @@ export class SessionStore {
       CREATE TABLE IF NOT EXISTS web_proxy_secret (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         encrypted_url TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS github_sandbox_secret (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        encrypted_token TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS proxy_server_secrets (
         server_id TEXT PRIMARY KEY,
@@ -3559,6 +3567,75 @@ export class SessionStore {
     this.applyWebSettingsSync(input);
     await this.saveCatalog();
     return this.getWebSettings();
+  }
+
+  // --- GitHub access for sandboxed shell commands (Issue #2460) ---
+
+  private static readonly GITHUB_SANDBOX_SECRET_CONTEXT = "github:sandbox-readonly";
+
+  getGithubAccessSettings(): GithubAccessSettings {
+    if (!this.database) throw new Error("Catalog database is not initialized");
+    const row = this.database.prepare("SELECT updated_at FROM github_sandbox_secret WHERE id = 1")
+      .get() as { updated_at: string } | undefined;
+    return row ? { tokenConfigured: true, updatedAt: row.updated_at } : { tokenConfigured: false };
+  }
+
+  /**
+   * Store, replace or remove the repository-scoped read-only GitHub token.
+   *
+   * Only `token` is accepted. The value is encrypted with the same master key
+   * and AES-256-GCM helper as the other stored credentials, under a dedicated
+   * authenticated context so a ciphertext copied from another table cannot
+   * decrypt here. `changed` is false when the submitted token equals the one
+   * already stored, so a repeated save does not tear down persistent shells.
+   */
+  async updateGithubAccessSettings(value: unknown): Promise<UpdateGithubAccessSettingsResult> {
+    if (!this.database) throw new Error("Catalog database is not initialized");
+    const next = normalizeGithubAccessUpdate(value);
+    // Decide removal by whether a row exists, not by the decrypted value: an
+    // unreadable stored ciphertext (for example a data directory copied from
+    // another machine) must not block replacing or removing it.
+    const hasStoredRow = this.getGithubAccessSettings().tokenConfigured;
+    const current = await this.getGithubSandboxToken().catch(() => undefined);
+    if (next === null && !hasStoredRow) {
+      return { ...this.getGithubAccessSettings(), changed: false };
+    }
+    if (next !== null && current === next) {
+      return { ...this.getGithubAccessSettings(), changed: false };
+    }
+    if (next === null) {
+      this.database.prepare("DELETE FROM github_sandbox_secret WHERE id = 1").run();
+    } else {
+      await this.ensureSecretKey();
+      const encrypted = encryptSecretValue(this.secretKey!, SessionStore.GITHUB_SANDBOX_SECRET_CONTEXT, next);
+      this.database.prepare(
+        "INSERT INTO github_sandbox_secret (id, encrypted_token, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET encrypted_token = excluded.encrypted_token, updated_at = excluded.updated_at",
+      ).run(encrypted, new Date().toISOString());
+    }
+    return { ...this.getGithubAccessSettings(), changed: true };
+  }
+
+  /**
+   * The decrypted read-only GitHub token for local Runner shell execution
+   * assembly. Never expose this through an HTTP route. Returns undefined when
+   * no token is stored or the stored ciphertext cannot be decrypted (for
+   * example a data directory copied from another machine): a broken credential
+   * must not fail every shell execution, it only means `gh` has no token.
+   */
+  async getGithubSandboxToken(): Promise<string | undefined> {
+    if (!this.database) return undefined;
+    const row = this.database.prepare("SELECT encrypted_token FROM github_sandbox_secret WHERE id = 1")
+      .get() as { encrypted_token: string } | undefined;
+    if (!row) return undefined;
+    // Resolve the master key only when a stored token actually exists, so a
+    // data dir with no GitHub token keeps the [W34-①] lazy key behaviour.
+    await this.ensureSecretKey();
+    try {
+      return decryptSecretValue(this.secretKey!, SessionStore.GITHUB_SANDBOX_SECRET_CONTEXT, row.encrypted_token);
+    } catch (error) {
+      apiLog.warn("github_sandbox_token_unreadable", { errorMessage: error instanceof Error ? error.message : String(error) });
+      return undefined;
+    }
   }
 
   // --- Global proxy registry (the configuration side of the network base) ---

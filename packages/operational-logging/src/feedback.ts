@@ -199,6 +199,7 @@ export function parseFeedbackStatus(value: unknown): FeedbackStatusResponse | un
 const HARD_KEY_PATTERNS = [
   /\b(?:sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/g,
   /\bgh[pousr]_[A-Za-z0-9_]{8,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{8,}\b/g,
 ];
 const WINDOWS_PROFILE = /\b[A-Za-z]:[\\/]Users[\\/][^\\/\r\n]+/g;
 

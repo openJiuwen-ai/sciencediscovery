@@ -23,6 +23,7 @@ import { StringDecoder } from "node:string_decoder";
 import { access, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, delimiter, isAbsolute, parse, relative, resolve, sep } from "node:path";
 
+import { createSecretValueRedactor, redactSecretEnvironment } from "@sciencediscovery/operational-logging";
 import {
   detectSandboxCapability,
   procMountArguments,
@@ -1023,6 +1024,7 @@ async function runSandboxed(
   seccompVariant: SeccompVariant = "baseline",
   onOutput?: (stream: "stdout" | "stderr", chunk: Buffer) => void,
   spawnProcess = () => spawnSandboxProcess(config, launch, commandArguments, seccompVariant, config.closeSeccompFilter),
+  secrets: readonly string[] = [],
 ): Promise<{ exitCode: number; stderr: string; stdout: string }> {
   try {
     return await new Promise<{ exitCode: number; stderr: string; stdout: string }>((resolveRun, reject) => {
@@ -1033,6 +1035,14 @@ async function runSandboxed(
       // the next chunk completes it (#2215).
       const stdoutDecoder = new StringDecoder("utf8");
       const stderrDecoder = new StringDecoder("utf8");
+      // One value-level redactor per stream: a secret split across pipe chunks
+      // must still be replaced before it reaches the result or the live log.
+      const stdoutRedactor = createSecretValueRedactor(secrets);
+      const stderrRedactor = createSecretValueRedactor(secrets);
+      const emit = (stream: "stdout" | "stderr", text: string) => {
+        if (!text) return;
+        try { onOutput?.(stream, Buffer.from(text)); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
+      };
       let settled = false;
       let checkingQuota = false;
       let stopError: Error | undefined;
@@ -1046,12 +1056,16 @@ async function runSandboxed(
         // A stream that ends inside a code point leaves one replacement character
         // behind, which is what the process wrote. An empty tail changes nothing,
         // so it cannot re-truncate text that already fits.
-        const tail = (decoder: StringDecoder, text: string, other: string): string => {
+        const tail = (decoder: StringDecoder, redactor: ReturnType<typeof createSecretValueRedactor>,
+          text: string, other: string, stream: "stdout" | "stderr"): string => {
           const rest = decoder.end();
-          return rest ? appendBounded(text, rest, maxOutputBytes, Buffer.byteLength(other)).text : text;
+          const flushed = (rest ? redactor.write(rest) : "") + redactor.end();
+          if (!flushed) return text;
+          emit(stream, flushed);
+          return appendBounded(text, flushed, maxOutputBytes, Buffer.byteLength(other)).text;
         };
-        stdout = tail(stdoutDecoder, stdout, stderr);
-        stderr = tail(stderrDecoder, stderr, stdout);
+        stdout = tail(stdoutDecoder, stdoutRedactor, stdout, stderr, "stdout");
+        stderr = tail(stderrDecoder, stderrRedactor, stderr, stdout, "stderr");
         clearTimeout(timeout);
         clearTimeout(exitTimer);
         clearTimeout(killTimer);
@@ -1074,8 +1088,12 @@ async function runSandboxed(
           : undefined;
       const settleExited = () => {
         if (settled || !child) return;
-        stdout += stdoutDecoder.write(drainPaused(child.stdout));
-        stderr += stderrDecoder.write(drainPaused(child.stderr));
+        const drainedOut = stdoutRedactor.write(stdoutDecoder.write(drainPaused(child.stdout)));
+        const drainedErr = stderrRedactor.write(stderrDecoder.write(drainPaused(child.stderr)));
+        emit("stdout", drainedOut);
+        emit("stderr", drainedErr);
+        stdout += drainedOut;
+        stderr += drainedErr;
         // A normal exit is the outcome, including exit 0. A signal leaves
         // exitCode null, so the abort, quota, or timeout reason still wins.
         finish(termination() ?? (child.exitCode !== null ? undefined : stopError), child.exitCode ?? 1);
@@ -1145,19 +1163,25 @@ async function runSandboxed(
           // bubblewrap can fail before this listener exists: a missing device
           // node makes it exit while the seccomp fd is still being closed.
           // Leave the streams paused so the buffered bytes are still readable.
-          stdout += stdoutDecoder.write(drainPaused(child.stdout));
-          stderr += stderrDecoder.write(drainPaused(child.stderr));
+          const earlyOut = stdoutRedactor.write(stdoutDecoder.write(drainPaused(child.stdout)));
+          const earlyErr = stderrRedactor.write(stderrDecoder.write(drainPaused(child.stderr)));
+          emit("stdout", earlyOut);
+          emit("stderr", earlyErr);
+          stdout += earlyOut;
+          stderr += earlyErr;
           finish(termination() ?? stopError, child.exitCode ?? 1);
           return;
         }
         child.stdout.on("data", (chunk: Buffer) => {
-          try { onOutput?.("stdout", chunk); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
-          const next = appendBounded(stdout, stdoutDecoder.write(chunk), maxOutputBytes, Buffer.byteLength(stderr));
+          const text = stdoutRedactor.write(stdoutDecoder.write(chunk));
+          emit("stdout", text);
+          const next = appendBounded(stdout, text, maxOutputBytes, Buffer.byteLength(stderr));
           stdout = next.text;
         });
         child.stderr.on("data", (chunk: Buffer) => {
-          try { onOutput?.("stderr", chunk); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
-          const next = appendBounded(stderr, stderrDecoder.write(chunk), maxOutputBytes, Buffer.byteLength(stdout));
+          const text = stderrRedactor.write(stderrDecoder.write(chunk));
+          emit("stderr", text);
+          const next = appendBounded(stderr, text, maxOutputBytes, Buffer.byteLength(stdout));
           stderr = next.text;
         });
         child.once("exit", () => {
@@ -1331,6 +1355,8 @@ export function buildSandboxLaunch(options: {
   egress?: SandboxEgress;
   environmentBinds: string[];
   envProfile?: SessionEnvProfile;
+  /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
+  githubReadToken?: string;
   hostInterpreterMasks: string[];
   hostRuntimeSupport: HostRuntimeSupport;
   language: "python" | "r" | "shell";
@@ -1374,6 +1400,9 @@ export function buildSandboxLaunch(options: {
   for (const [name, value] of Object.entries(options.envProfile?.variables ?? {})) {
     if (profileKeyAllowed(name)) env[name] = value;
   }
+  // Runner-owned after the profile: a session profile cannot overwrite or
+  // clear the token, and `GH_TOKEN` is also a reserved profile key.
+  if (options.githubReadToken) env.GH_TOKEN = options.githubReadToken;
   return {
     args: [
       "--die-with-parent",
@@ -1419,6 +1448,7 @@ interface NativeSandboxLaunchOptions {
   chdir: string;
   egress?: SandboxEgress;
   envProfile?: SessionEnvProfile;
+  githubReadToken?: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
   pythonPathEnv?: string;
@@ -1433,6 +1463,8 @@ interface NativeSandboxLaunchOptions {
 export function launchEnvironment(options: {
   egress?: SandboxEgress;
   envProfile?: SessionEnvProfile;
+  /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
+  githubReadToken?: string;
   home: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
@@ -1472,6 +1504,9 @@ export function launchEnvironment(options: {
   for (const [name, value] of Object.entries(options.envProfile?.variables ?? {})) {
     if (profileKeyAllowed(name)) env[name] = value;
   }
+  // Runner-owned after the profile: a session profile cannot overwrite or
+  // clear the token, and `GH_TOKEN` is also a reserved profile key.
+  if (options.githubReadToken) env.GH_TOKEN = options.githubReadToken;
   return env;
 }
 
@@ -1600,6 +1635,8 @@ export interface PreparedSandboxOptions {
   /** Host paths corresponding to environmentBinds for native Seatbelt. */
   environmentPaths: string[];
   envProfile?: SessionEnvProfile;
+  /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
+  githubReadToken?: string;
   hostInterpreterMasks: string[];
   hostRuntimeSupport: HostRuntimeSupport;
   language: "python" | "r" | "shell";
@@ -1622,10 +1659,12 @@ export interface PreparedSandboxOptions {
  * the Conda activation paths. Runner credentials and other host variables
  * stay out of both the child and its persisted environment snapshot.
  */
-function buildDirectLaunch(options: {
+export function buildDirectLaunch(options: {
   chdir: string;
   egress?: SandboxEgress;
   envProfile?: SessionEnvProfile;
+  /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
+  githubReadToken?: string;
   executable: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
@@ -1653,6 +1692,9 @@ function buildDirectLaunch(options: {
   for (const [name, value] of Object.entries(options.envProfile?.variables ?? {})) {
     if (profileKeyAllowed(name)) env[name] = value;
   }
+  // Runner-owned after the profile: a session profile cannot overwrite or
+  // clear the token, and `GH_TOKEN` is also a reserved profile key.
+  if (options.githubReadToken) env.GH_TOKEN = options.githubReadToken;
   return {
     args: [],
     chdir: options.chdir,
@@ -2283,6 +2325,7 @@ export async function executeShell(
       ],
       writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
       envProfile,
+      githubReadToken: request.githubReadToken,
       hostInterpreterMasks: [],
       hostRuntimeSupport,
       language: "shell",
@@ -2327,6 +2370,7 @@ export async function executeShell(
     "-s",
   ];
 
+  const shellSecrets = request.githubReadToken ? [request.githubReadToken] : [];
   const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
@@ -2340,6 +2384,8 @@ export async function executeShell(
     maxOutputBytes,
     seccompVariantFor(networkAccess, Boolean(npu)),
     onOutput,
+    undefined,
+    shellSecrets,
   ));
   // Every shim invocation prints the same Xcode cache warnings (#1799). They
   // never change the exit code, so they are removed before the model reads
@@ -2366,7 +2412,7 @@ export async function executeShell(
     environmentRevisionId: runtime?.revision.id ?? (sandbox === "seatbelt"
       ? SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID
       : SYSTEM_SHELL_ENVIRONMENT_REVISION_ID),
-    environmentVariables: launch.env,
+    environmentVariables: redactSecretEnvironment(launch.env, shellSecrets),
     executionId: request.executionId,
     finishedAt: new Date().toISOString(),
     kernelId: `ephemeral:${request.executionId}`,
@@ -2626,12 +2672,14 @@ async function runDirectShell(
     chdir,
     egress,
     envProfile,
+    githubReadToken: request.githubReadToken,
     executable: source.executable,
     language: "shell",
     pathEnv: source.pathEnv,
     skillRoots,
     workspaceRoot,
   });
+  const shellSecrets = request.githubReadToken ? [request.githubReadToken] : [];
   const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
@@ -2645,6 +2693,8 @@ async function runDirectShell(
     maxOutputBytes,
     "baseline",
     onOutput,
+    undefined,
+    shellSecrets,
   ));
   const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none", {
     ...directShellFailureContext(request.code, chdir, process.platform, source.pathEnv),
@@ -2666,7 +2716,7 @@ async function runDirectShell(
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles,
     environmentRevisionId: source.environmentRevisionId,
-    environmentVariables: launch.env,
+    environmentVariables: redactSecretEnvironment(launch.env, shellSecrets),
     executionId: request.executionId,
     finishedAt: new Date().toISOString(),
     kernelId: `ephemeral:${request.executionId}`,

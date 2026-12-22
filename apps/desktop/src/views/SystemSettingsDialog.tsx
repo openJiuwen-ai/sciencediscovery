@@ -29,6 +29,7 @@ import { GeneralSettings } from "./settings/GeneralSettings.js";
 import { filterSettingsGroups, filteredSettingsGroups } from "./settings/nav-filter.js";
 import { ModelSettings } from "./settings/ModelSettings.js";
 import { ModelUsageSettings } from "./settings/ModelUsageSettings.js";
+import { GithubAccessSettings } from "./settings/GithubAccessSettings.js";
 import { NetworkSettings } from "./settings/NetworkSettings.js";
 import { RuntimeSettings } from "./settings/RuntimeSettings.js";
 import { QuotaSettings } from "./settings/QuotaSettings.js";
@@ -56,6 +57,7 @@ export type SettingsGroup =
   | "specialists"
   | "idea-tree"
   | "sandbox-network"
+  | "github-access"
   | "remote"
   | "quotas"
   | "web"
@@ -70,7 +72,7 @@ type CategoryId = "system" | "intelligence" | "connection" | "workspace" | "abou
 const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
   { groups: ["general"], id: "system" },
   { groups: ["models", "usage", "idea-tree", "memory", "web"], id: "intelligence" },
-  { groups: ["sandbox-network", "hyperbot", "proxies", "remote"], id: "connection" },
+  { groups: ["sandbox-network", "github-access", "hyperbot", "proxies", "remote"], id: "connection" },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" },
   // 关于 is a page the reader opens once, not one they work in, so it stands
   // alone at the bottom of the menu. Its category has no name of its own: the
@@ -312,6 +314,15 @@ export function SystemSettingsDialog({
           <NetworkSettings
             client={client}
             onConfirm={actions.confirmAction}
+            toast={(message, tone) => actions.toast(message, tone)}
+          />
+        );
+      case "github-access":
+        return (
+          <GithubAccessSettings
+            client={client}
+            onConfirm={actions.confirmAction}
+            onOpenSandboxNetwork={() => onGroupChange("sandbox-network")}
             toast={(message, tone) => actions.toast(message, tone)}
           />
         );

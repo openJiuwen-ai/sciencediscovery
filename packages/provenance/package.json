@@ -15,6 +15,7 @@
     "@sciencediscovery/cas": "workspace:*",
     "@sciencediscovery/executor": "workspace:*",
     "@sciencediscovery/memory": "workspace:*",
+    "@sciencediscovery/operational-logging": "workspace:*",
     "@sciencediscovery/schema": "workspace:*",
     "@sciencediscovery/workspace": "workspace:*"
   },

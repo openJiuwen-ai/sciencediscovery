@@ -25,6 +25,7 @@ export type AutoApprovalRule =
   | "command-truncated"
   | "directory-search"
   | "follow-symlink"
+  | "github-read-only"
   | "glob-path"
   | "high-risk-command"
   | "not-proven-read-only"
@@ -248,6 +249,9 @@ function decideShell(command: string, input: AutoApprovalInput): AutoApprovalDec
   if (isHighRisk(program, argv)) {
     return ask("high-risk-command", "The command matches a high-risk rule and always needs approval.");
   }
+  // `gh` has its own subcommand table: only commands and flags that read from
+  // GitHub are allowed, everything else asks as for any unknown program.
+  if (program === "gh") return decideGithubCli(argv);
   if (WRITE_PROGRAMS.has(program)) {
     // The grant may answer this class of write, but not a write whose target
     // is outside the workspace or sensitive: check the operands first.
@@ -275,6 +279,229 @@ function decideShell(command: string, input: AutoApprovalInput): AutoApprovalDec
   const path = checkPaths(program, argv, input);
   if (path) return path;
   return allow("read-only-command", "The command only reads files in the session workspace.");
+}
+
+/**
+ * `gh` is a network client; its "read-only" commands only read from GitHub.
+ * The tables are closed: a command, subcommand or flag that is not listed
+ * asks. `gh api` is decided separately because its method and body flags
+ * decide whether the request writes.
+ */
+function decideGithubCli(argv: string[]): AutoApprovalDecision {
+  let index = 1;
+  // Leading global flags only select the target; any other global flag asks.
+  while (index < argv.length) {
+    const arg = argv[index]!;
+    if (arg === "-R" || arg === "--repo" || arg === "--hostname") {
+      if (index + 1 >= argv.length) return githubAsk();
+      index += 2;
+      continue;
+    }
+    if (arg.startsWith("--repo=") || arg.startsWith("--hostname=")) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) return githubAsk();
+    break;
+  }
+  if (index >= argv.length) return githubAsk();
+  const command = argv[index]!;
+  let rest = argv.slice(index + 1);
+  if (command === "api") return decideGithubApi(rest);
+  if (GH_SINGLE_WORD_COMMANDS.has(command)) return githubArguments(command, rest);
+  if (!GH_COMMAND_GROUPS.has(command)) return githubAsk();
+  const subIndex = rest.findIndex((arg, position) => !arg.startsWith("-") && !isGithubGlobalValue(rest, position));
+  if (subIndex < 0) return githubAsk();
+  const table = `${command} ${rest[subIndex]!}`;
+  if (!Object.hasOwn(GH_READ_ONLY_COMMANDS, table)) return githubAsk();
+  rest = [...rest.slice(0, subIndex), ...rest.slice(subIndex + 1)];
+  return githubArguments(table, rest);
+}
+
+function githubAsk(): AutoApprovalDecision {
+  return ask("not-proven-read-only", "Only a read-only gh command is approved automatically.");
+}
+
+function isGithubGlobalValue(args: string[], position: number): boolean {
+  const previous = args[position - 1];
+  return previous === "-R" || previous === "--repo" || previous === "--hostname";
+}
+
+/** Commands that are a single word, without a subcommand. */
+const GH_SINGLE_WORD_COMMANDS = new Set(["status"]);
+
+/** First words that must be followed by a known subcommand. */
+const GH_COMMAND_GROUPS = new Set([
+  "auth", "cache", "gist", "issue", "label", "org", "pr", "project", "release", "repo", "run", "search", "secret", "variable", "workflow",
+]);
+
+interface GithubCommandFlags {
+  /** Flags that take a value; `--flag=value` and `-L5` attach it, otherwise the next token is the value. */
+  values: readonly string[];
+  /** Boolean flags; `--flag[=true|false]` switches never consume the next token. */
+  switches: readonly string[];
+}
+
+/**
+ * Value and switch flags for every read-only `gh` subcommand, transcribed from
+ * `gh <command> --help` (v2.104). Anything not listed here asks, including
+ * `--web`/`-w` (opens a browser) and `--show-token` (prints the credential).
+ */
+const GH_READ_ONLY_COMMANDS: Readonly<Record<string, GithubCommandFlags>> = {
+  "auth status": { values: ["-h", "--hostname", "--jq", "--json", "--template"], switches: ["-a", "--active", "--no-refresh"] },
+  "pr list": {
+    values: ["-a", "--assignee", "-A", "--author", "--app", "-B", "--base", "-H", "--head", "-l", "--label", "-S", "--search", "-s", "--state"],
+    switches: ["-d", "--draft"],
+  },
+  "pr view": { values: [], switches: ["-c", "--comments"] },
+  "pr status": { values: [], switches: ["-c", "--conflict-status"] },
+  "pr diff": { values: ["--color", "-e", "--exclude"], switches: ["--allow-escape-sequences", "--name-only", "--patch"] },
+  "pr checks": { values: ["-i", "--interval"], switches: ["--fail-fast", "--required", "--watch"] },
+  "issue list": {
+    values: ["--app", "-a", "--assignee", "-A", "--author", "-l", "--label", "--mention", "-m", "--milestone", "-S", "--search",
+      "-s", "--state", "--type"],
+    switches: [],
+  },
+  "issue view": { values: [], switches: ["-c", "--comments"] },
+  "issue status": { values: [], switches: [] },
+  "repo view": { values: ["-b", "--branch"], switches: [] },
+  "label list": { values: ["--order", "-S", "--search", "--sort"], switches: [] },
+  "release list": { values: ["-O", "--order"], switches: ["--exclude-drafts", "--exclude-pre-releases"] },
+  "release view": { values: [], switches: [] },
+  "run list": {
+    values: ["-b", "--branch", "-c", "--commit", "--created", "-e", "--event", "-s", "--status", "-u", "--user", "-w", "--workflow"],
+    switches: ["-a", "--all"],
+  },
+  "run view": { values: ["-a", "--attempt", "-j", "--job"], switches: ["--exit-status", "--log", "--log-failed", "-v", "--verbose"] },
+  "workflow list": { values: [], switches: ["-a", "--all"] },
+  "workflow view": { values: ["-r", "--ref"], switches: ["-y", "--yaml"] },
+  "search repos": {
+    values: ["--created", "--followers", "--forks", "--good-first-issues", "--help-wanted-issues", "--include-forks", "--language",
+      "--license", "--match", "--number-topics", "--order", "--owner", "--size", "--sort", "--stars", "--topic", "--updated", "--visibility"],
+    switches: ["--archived"],
+  },
+  "search issues": {
+    values: ["--app", "--assignee", "--author", "--closed", "--commenter", "--comments", "--created", "--interactions", "--involves",
+      "--label", "--language", "--match", "--mentions", "--milestone", "--order", "--owner", "--project", "--reactions",
+      "--search-type", "--sort", "--state", "--team-mentions", "--updated", "--visibility"],
+    switches: ["--archived", "--include-prs", "--locked", "--no-assignee", "--no-label", "--no-milestone", "--no-project"],
+  },
+  "search prs": {
+    values: ["--app", "--assignee", "--author", "-B", "--base", "--checks", "--closed", "--commenter", "--comments", "--created",
+      "-H", "--head", "--interactions", "--involves", "--label", "--language", "--match", "--mentions", "--merged-at", "--milestone",
+      "--order", "--owner", "--project", "--reactions", "--review", "--review-requested", "--reviewed-by", "--sort", "--state",
+      "--team-mentions", "--updated", "--visibility"],
+    switches: ["--archived", "--draft", "--locked", "--merged", "--no-assignee", "--no-label", "--no-milestone", "--no-project"],
+  },
+  "search code": { values: ["--extension", "--filename", "--language", "--match", "--owner", "--size"], switches: [] },
+  "search commits": {
+    values: ["--author", "--author-date", "--author-email", "--author-name", "--committer", "--committer-date", "--committer-email",
+      "--committer-name", "--hash", "--order", "--owner", "--parent", "--sort", "--tree", "--visibility"],
+    switches: ["--merge"],
+  },
+  "cache list": { values: ["-k", "--key", "-O", "--order", "-r", "--ref", "-S", "--sort"], switches: [] },
+  "variable list": { values: ["-e", "--env", "-o", "--org"], switches: [] },
+  "secret list": { values: ["-a", "--app", "-e", "--env", "-o", "--org"], switches: ["-u", "--user"] },
+  "project list": { values: ["--format", "--owner"], switches: ["--closed"] },
+  "project view": { values: ["--format", "--owner"], switches: [] },
+  "gist list": { values: ["--filter"], switches: ["--include-content", "--public", "--secret"] },
+  "gist view": { values: ["-f", "--filename"], switches: ["--allow-escape-sequences", "--files", "-r", "--raw"] },
+  "org list": { values: [], switches: [] },
+  "status": { values: ["-e", "--exclude", "-o", "--org"], switches: [] },
+};
+
+/** Value-taking flags every read-only command inherits. */
+const GH_COMMON_VALUE_FLAGS = ["-L", "--limit", "-R", "--repo", "-q", "--jq", "-t", "--template", "--json", "--hostname"];
+
+function githubArguments(table: string, args: string[]): AutoApprovalDecision {
+  const reason = "The gh command only reads data from GitHub.";
+  const spec = GH_READ_ONLY_COMMANDS[table]!;
+  // On `auth status`, `-t/--show-token` prints the credential instead of
+  // reading status; it is not the template flag there, so `-t` is not a value
+  // flag for that command and `--show-token` is rejected outright.
+  const commonValueFlags = table === "auth status"
+    ? GH_COMMON_VALUE_FLAGS.filter((flag) => flag !== "-t")
+    : GH_COMMON_VALUE_FLAGS;
+  const valueFlags = new Set([...commonValueFlags, ...spec.values]);
+  const switchFlags = new Set(spec.switches);
+  if (table === "auth status"
+    && args.some((arg) => arg === "-t" || /^-t/.test(arg) || arg === "--show-token" || arg.startsWith("--show-token="))) {
+    return githubAsk();
+  }
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--") break;
+    if (!arg.startsWith("-") || arg === "-") continue;
+    if (arg.startsWith("--")) {
+      const equal = arg.indexOf("=");
+      const name = equal < 0 ? arg : arg.slice(0, equal);
+      if (!valueFlags.has(name) && !switchFlags.has(name)) return githubAsk();
+      if (valueFlags.has(name) && equal < 0) {
+        if (index + 1 >= args.length) return githubAsk();
+        index += 1;
+      }
+      continue;
+    }
+    // Short cluster: a value-taking flag consumes the rest of the cluster or
+    // the next token; every other letter must be a declared switch.
+    let consumesNext = false;
+    for (let position = 1; position < arg.length; position += 1) {
+      const flag = `-${arg[position]!}`;
+      if (valueFlags.has(flag)) {
+        consumesNext = position === arg.length - 1;
+        break;
+      }
+      if (!switchFlags.has(flag)) return githubAsk();
+    }
+    if (consumesNext) {
+      if (index + 1 >= args.length) return githubAsk();
+      index += 1;
+    }
+  }
+  return allow("github-read-only", reason);
+}
+
+/**
+ * `gh api` is read-only only when it sends GET or HEAD with no body. Field,
+ * input and header flags (`-f`, `-F`, `--raw-field`, `--field`, `--input`,
+ * `-H`/`--header`) can change the method or add parameters, and a GraphQL
+ * endpoint can mutate through a query string, so all of them ask.
+ */
+function decideGithubApi(args: string[]): AutoApprovalDecision {
+  let method = "GET";
+  let hasEndpoint = false;
+  const valueFlags = new Set(["-q", "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache", "-X", "--method"]);
+  const switchFlags = new Set(["--paginate", "--slurp", "-i", "--include", "--silent", "--verbose", "--allow-escape-sequences"]);
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--") break;
+    if (!arg.startsWith("-") || arg === "-") {
+      hasEndpoint = true;
+      continue;
+    }
+    const isLong = arg.startsWith("--");
+    const equal = arg.indexOf("=");
+    const name = isLong ? (equal < 0 ? arg : arg.slice(0, equal)) : `-${arg[1]!}`;
+    const inline = isLong ? (equal < 0 ? undefined : arg.slice(equal + 1)) : arg.length > 2 ? arg.slice(2) : undefined;
+    if (!valueFlags.has(name) && !switchFlags.has(name)) return githubAsk();
+    // A short cluster whose first letter is a switch cannot be proven to end
+    // there; only a single short flag or an attached value flag is accepted.
+    if (!isLong && inline !== undefined && !valueFlags.has(name)) return githubAsk();
+    if (valueFlags.has(name)) {
+      const value = inline ?? args[++index];
+      if (value === undefined) return githubAsk();
+      if (name === "-X" || name === "--method") method = value.toUpperCase();
+    }
+  }
+  if (!hasEndpoint) return githubAsk();
+  if (method !== "GET" && method !== "HEAD") return githubAsk();
+  const positional = args.filter((arg, index) => !arg.startsWith("-") && !isGithubApiValue(args, index));
+  if (positional.some((arg) => /graphql/i.test(arg))) return githubAsk();
+  return allow("github-read-only", "The gh command only reads data from GitHub.");
+}
+
+function isGithubApiValue(args: string[], position: number): boolean {
+  return ["-q", "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache", "-X", "--method"].includes(args[position - 1] ?? "");
 }
 
 function isHighRisk(program: string, argv: string[]): boolean {

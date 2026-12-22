@@ -15,7 +15,7 @@ const GROUPS = TEXT.settings.system.groups;
 const CATEGORIES = [
   { groups: ["general"], id: "system" as const },
   { groups: ["models", "usage", "idea-tree", "memory", "web"], id: "intelligence" as const },
-  { groups: ["sandbox-network", "hyperbot", "proxies", "remote"], id: "connection" as const },
+  { groups: ["sandbox-network", "github-access", "hyperbot", "proxies", "remote"], id: "connection" as const },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" as const },
   // 关于 is the page a reader opens once, so it stands last, on its own.
   { groups: ["about"], id: "about" as const },

@@ -43,7 +43,15 @@ export interface OperationalLoggerOptions {
 }
 
 import { redactLogText, redactLogValue } from "./redaction.js";
-export { redactLogText, redactLogValue, shortErrorMessage } from "./redaction.js";
+export {
+  createSecretValueRedactor,
+  redactLogText,
+  redactLogValue,
+  redactSecretEnvironment,
+  redactSecretValues,
+  shortErrorMessage,
+  type SecretValueRedactor,
+} from "./redaction.js";
 
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;

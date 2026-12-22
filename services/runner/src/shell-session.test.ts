@@ -352,6 +352,44 @@ test("user exit ends the session gracefully and the next call starts fresh", asy
   assert.match(second.memoryStateLost ?? "", /exited/);
 });
 
+test("a persistent shell is restarted when the GitHub read token changes and never echoes the old token", async (context) => {
+  const { manager, workspaceRoot } = await fixture(context);
+  const firstToken = "github_pat_11AAAAAA0firstLaunchToken0123456789abcdef";
+  const secondToken = "github_pat_11AAAAAA0secondLaunchToken0123456789abcd";
+  const first = await manager.execute({
+    agentId: "main",
+    code: "echo \"GH=$GH_TOKEN\"",
+    executionId: "token-one", githubReadToken: firstToken, kernelMode: "persistent",
+    permissionEpoch: epoch(), workspaceRoot,
+  });
+  assert.match(first.stdout, /^GH=\[REDACTED\]$/m, "the launch token is redacted in the output");
+  assert.equal(first.environmentVariables.GH_TOKEN, "[REDACTED]");
+
+  // A changed token must never be evaluated by the shell that was launched with
+  // the old one (for example when the API's teardown did not reach the Runner).
+  const rotated = await manager.execute({
+    agentId: "main",
+    code: "echo \"GH=$GH_TOKEN\"",
+    executionId: "token-two", githubReadToken: secondToken, kernelMode: "persistent",
+    permissionEpoch: epoch(), workspaceRoot,
+  });
+  assert.notEqual(rotated.kernelId, first.kernelId, "the stale shell is replaced");
+  assert.match(rotated.memoryStateLost ?? "", /GitHub access credential changed/);
+  assert.match(rotated.stdout, /^GH=\[REDACTED\]$/m);
+  assert.ok(!JSON.stringify(rotated).includes(firstToken) && !JSON.stringify(rotated).includes(secondToken));
+
+  // Removing the token also drops the shell that held it.
+  const removed = await manager.execute({
+    agentId: "main",
+    code: "echo \"GH=${GH_TOKEN-unset}$GH_TOKEN\"",
+    executionId: "token-three", kernelMode: "persistent",
+    permissionEpoch: epoch(), workspaceRoot,
+  });
+  assert.notEqual(removed.kernelId, rotated.kernelId);
+  assert.match(removed.memoryStateLost ?? "", /GitHub access credential changed/);
+  assert.match(removed.stdout, /^GH=unset$/m);
+});
+
 test("sedimentable variable policy filters reserved, blocked, and malformed keys", () => {
   const variables = sedimentableVariables({
     BASH_ENV: "/tmp/x",

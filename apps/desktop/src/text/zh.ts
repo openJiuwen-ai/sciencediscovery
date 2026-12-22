@@ -2157,6 +2157,35 @@ export const ZH = {
         },
       },
     },
+    /** 设置 › 连接 › GitHub 访问 (#2460). The token is write-only from the
+     *  page's point of view: the server only answers whether one is stored
+     *  and when it last changed, never the value. */
+    githubAccess: {
+      heading: "GitHub 只读令牌",
+      eyebrow: "GitHub 访问",
+      description:
+        "沙箱内命令（run_shell）用这个令牌以只读身份访问 GitHub。令牌加密保存，不显示在页面与日志中；写操作仍需授权并在宿主执行。",
+      rowTitle: "沙箱内 GitHub 只读访问",
+      statusConfigured: "已配置",
+      statusUnconfigured: "未配置",
+      updatedPrefix: "更新时间：",
+      configure: "配置",
+      replace: "更换",
+      remove: "移除",
+      removed: "已移除 GitHub 只读令牌",
+      saved: "GitHub 只读令牌已保存",
+      dialogTitle: "配置只读令牌",
+      dialogHint: "在 GitHub 创建 Fine-grained token：仅选本仓库，权限选 Pull requests / Issues / Contents 的 Read-only。",
+      tokenLabel: "令牌",
+      tokenPlaceholder: "github_pat_…",
+      cancel: "取消",
+      save: "保存",
+      emptyToken: "令牌不能为空。",
+      networkHint: "当前「沙箱网络」为「无网络」或未放行 api.github.com，配置后 gh 仍无法联网。",
+      openNetwork: "前往沙箱网络",
+      removeTitle: "移除 GitHub 只读令牌？",
+      removeBody: "移除后沙箱内命令将无法再以只读身份访问 GitHub。各会话的持久终端与持久内核会重启（它们在启动时拿到了旧令牌），旧的持久化状态会丢失。",
+    },
     runtime: {
       heading: "远程",
       allowlist: {
@@ -2372,6 +2401,7 @@ export const ZH = {
         mcp: { label: "MCP 服务器", description: "管理内置与自定义 MCP 服务，选择会话默认使用的工具来源" },
         specialists: { label: "专家", description: "可复用的指令与工具组合" },
         "sandbox-network": { label: "沙箱网络", description: "设置命令（run_shell）的网络访问权限" },
+        "github-access": { label: "GitHub 访问", description: "沙箱内命令只读访问 GitHub 的令牌" },
         remote: { label: "运行环境", description: "Runner 连接、资源、科学环境与全局软件包源" },
         quotas: { label: "运行配额", description: "并发、输出、工作区与上传上限" },
         web: { label: "联网搜索", description: "搜索、网页抓取与缓存（按当前后端）" },
