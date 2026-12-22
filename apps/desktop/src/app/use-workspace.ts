@@ -129,7 +129,7 @@ import { readRememberedProject, resolveRememberedProject, writeRememberedProject
 import type { ReadableStorage } from "../state/storage.js";
 import { pendingPermissions, reconcilePermissions } from "../run-stream/permission.js";
 import { foldRunRecords, replayRun, type RunReplay } from "../run-stream/replay.js";
-import { TEXT } from "../text.js";
+import { getLanguage, TEXT } from "../text.js";
 import {
   MAX_WORKSPACE_IMAGE_BYTES,
   settleWorkspaceRead,
@@ -2618,6 +2618,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           content: text,
           ...(clientOrigin === undefined ? {} : { clientOrigin }),
           ...(sentAttachments.length ? { references: sentAttachments.map(({ reference }) => reference) } : {}),
+          uiLocale: getLanguage(),
         }, applyEvent(session, queuedBehindActiveRun, turnTiming), controller.signal, {
           // One low-key notice for the whole stream, and only when something
           // was actually missing: the run went on, so this is not an error.

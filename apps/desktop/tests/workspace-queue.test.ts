@@ -505,8 +505,8 @@ test("the client's own channel marks the wire and its echo; a typed send does ne
   });
   assert.deepEqual(harness.workspace.state.pendingMessage, { content: "继续步骤 1/4。", kind: "auto_continue_notice" },
     "the client's own turn is echoed as a notice, not as the reader's bubble");
-  assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), { clientOrigin: "auto_continue", content: "继续步骤 1/4。" },
-    "the wire carries the origin the server stores the turn with");
+  assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), { clientOrigin: "auto_continue", content: "继续步骤 1/4。", uiLocale: "zh-CN" },
+    "the wire carries the origin the server stores the turn with and the interface locale");
 
   closeWires();
   await act(async () => {
@@ -523,6 +523,7 @@ test("the client's own channel marks the wire and its echo; a typed send does ne
   assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), {
     content: "typed question",
     references: [{ id: "notes-1.txt", kind: "workspace_file", label: "notes.txt" }],
+    uiLocale: "zh-CN",
   }, "only the typed send takes the uploaded file, using the path assigned by the server");
   assert.equal(harness.workspace.state.attachments.length, 0);
   closeWires();

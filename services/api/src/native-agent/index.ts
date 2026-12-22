@@ -440,6 +440,7 @@ export function composeSystemPrompt(
     ...(options.remoteRunners?.length ? { remoteRunners: options.remoteRunners.map((runner) => `${runner.runnerId}: ${runner.description || runner.hostAlias}`) } : {}),
     ...(options.specialist ? { specialist: options.specialist } : {}),
     ...(options.workflowInstructions ? { workflowInstructions: options.workflowInstructions } : {}),
+    ...(options.outputLanguage ? { outputLanguage: options.outputLanguage } : {}),
     ...(options.specialists?.filter((specialist) => specialist.builtIn).length
       ? { builtinSpecialists: options.specialists!.filter((specialist) => specialist.builtIn).map((specialist) => ({ description: specialist.description, name: specialist.name })) }
       : {}),

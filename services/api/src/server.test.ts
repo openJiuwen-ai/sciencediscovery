@@ -12186,10 +12186,16 @@ test("subagent workspace forwards disabled selected custom MCP sources", async (
     }
     throw new Error(`unexpected agent scope ${String(options.contextScope)}`);
   });
+  const invalidLocale = await fetch(`${origin}/api/sessions/${session.body.id}/messages`, {
+    method: "POST",
+    headers: { ...authorization, "content-type": "application/json" },
+    body: JSON.stringify({ content: "Delegate a small inspection.", uiLocale: "fr" }),
+  });
+  assert.equal(invalidLocale.status, 400);
   const response = await fetch(`${origin}/api/sessions/${session.body.id}/messages`, {
     method: "POST",
     headers: { ...authorization, "content-type": "application/json" },
-    body: JSON.stringify({ content: "Delegate a small inspection." }),
+    body: JSON.stringify({ content: "Delegate a small inspection.", uiLocale: "zh-CN" }),
   });
   assert.equal(response.status, 200);
   const stream = await response.text();
@@ -12197,11 +12203,13 @@ test("subagent workspace forwards disabled selected custom MCP sources", async (
   assert.deepEqual(mainOptions[0]?.disabledMcpSources, [
     { sourceId: saved.body.id, name: "Disabled subagent MCP" },
   ]);
+  assert.equal(mainOptions[0]?.outputLanguage, "zh-CN");
   assert.ok(subagentOptions.length > 0, "the parent task call must construct the subagent workspace");
   for (const options of subagentOptions) {
     assert.deepEqual(options.disabledMcpSources, [
       { sourceId: saved.body.id, name: "Disabled subagent MCP" },
     ]);
+    assert.equal(options.outputLanguage, "zh-CN", "the report-writing subagent receives the run locale");
   }
 });
 

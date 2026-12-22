@@ -35,6 +35,7 @@ import {
   computeSettingsSnapshot,
   firstUserAuthoredMessage,
   productWebSearchReady,
+  reportUiLocale,
   resolveSpecialistCapabilities,
   hasConversation,
   resolveArtifactCitations,
@@ -43,6 +44,13 @@ import {
   splitArtifactVersionSuffix,
   webSearchReadyForRun,
 } from "./index.js";
+
+test("uiLocale accepts the two interface locales and rejects anything else", () => {
+  assert.equal(reportUiLocale(undefined), undefined);
+  assert.equal(reportUiLocale("zh-CN"), "zh-CN");
+  assert.equal(reportUiLocale("en"), "en");
+  assert.throws(() => reportUiLocale("fr"), /uiLocale must be "zh-CN" or "en"/);
+});
 
 test("a later run backfills the first real user goal, not a wake notice", () => {
   const first = { id: "first", role: "user", kind: "message", content: "Research the initial question", createdAt: "2026-07-01T00:00:00Z" } as const;

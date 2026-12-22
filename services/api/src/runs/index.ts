@@ -708,6 +708,16 @@ export function clientTurnOrigin(body: SendMessageRequest): ClientTurnOrigin | u
     : undefined;
 }
 
+/** The interface locale a message may declare for its report language.
+ *
+ *  Absent means no interface language was supplied (the default English rule
+ *  applies). Anything else is a malformed request, not an ignored hint. */
+export function reportUiLocale(value: unknown): "zh-CN" | "en" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "zh-CN" || value === "en") return value;
+  throw new ApiStatusError(400, 'uiLocale must be "zh-CN" or "en"');
+}
+
 function writeSse(response: ServerResponse, event: RunStreamEvent, sequence?: number): void {
   if (!response.destroyed && !response.writableEnded) {
     if (sequence !== undefined) response.write(`id: ${sequence}\n`);
@@ -1142,6 +1152,7 @@ async function executeAgentRun(
   // unknown value must not be able to hide a typed message from the transcript,
   // so anything else stays recorded as the person's own turn.
   const clientOrigin = clientTurnOrigin(body);
+  const uiLocale = reportUiLocale(body.uiLocale);
   const session = store.getSession(sessionId);
   if (!session) {
     throw new ApiStatusError(404, "Session not found");
@@ -1453,6 +1464,7 @@ async function executeAgentRun(
         : {}),
       subagentOrchestration: { maxConcurrent: maxConcurrentSubagents },
       workflowInstructions,
+      ...(uiLocale ? { outputLanguage: uiLocale } : {}),
     },
   );
   const skillLibraryRefs = body.skillLibraryRefs?.length ? structuredClone(body.skillLibraryRefs) : undefined;
@@ -2172,6 +2184,7 @@ async function executeAgentRun(
   const agentOptions: CreditBackedWorkspaceOptions = {
     managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
     workflowInstructions,
+    ...(uiLocale ? { outputLanguage: uiLocale } : {}),
     pluginSettings: settingsSnapshot.plugins,
     config: agentConfig,
     // The credits model authenticates with the account access token, which the
@@ -2765,6 +2778,7 @@ async function executeAgentRun(
           const subagentWorkspace: CreditBackedWorkspaceOptions = {
             pluginSettings: settingsSnapshot.plugins,
             ...(unsandboxedExecution !== undefined ? { unsandboxedExecution } : {}),
+            ...(uiLocale ? { outputLanguage: uiLocale } : {}),
             config: agentConfig,
             // Subagents talk to the same endpoint and must follow the same token
             // rotation as the run that started them.
@@ -4840,6 +4854,7 @@ async function createQueuedRunInner(
     settingsSnapshot.enabledSkillIds = [...new Set([...settingsSnapshot.enabledSkillIds, "skill-creator"])];
   }
   const queuedOrigin = clientTurnOrigin(body);
+  const uiLocale = reportUiLocale(body.uiLocale);
   // While the queue is held (Stop closed the wake gate and waiting rows
   // remain, #2622) a new message is sent directly: it runs on its own, the old
   // waiting rows stay held, and the gate is left closed. With no waiting row
@@ -4856,6 +4871,7 @@ async function createQueuedRunInner(
     sessionId,
     settingsSnapshot,
     ...(skillLibraryRefs.length ? { skillLibraryRefs } : {}),
+    ...(uiLocale ? { uiLocale } : {}),
     webForceRefresh: body.webForceRefresh === true || slashRefresh,
   });
   // A Stop received while validating/enqueuing this request wins over the earlier request.
@@ -5276,6 +5292,7 @@ export function scheduleSessionRuns(
               content: next.automaticWake || next.configurationContinuation || next.configurationResume ? "" : next.prompt,
               references: next.references,
               skillLibraryRefs: next.skillLibraryRefs,
+              ...(next.uiLocale ? { uiLocale: next.uiLocale } : {}),
               webForceRefresh: next.webForceRefresh,
             },
             requestAbortController,

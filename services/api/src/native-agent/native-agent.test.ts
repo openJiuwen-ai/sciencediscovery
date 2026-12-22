@@ -250,6 +250,24 @@ test("main, child and reviewer use the same disabled runtime contributions", asy
   } finally { restore(); }
 });
 
+test("native agent gives the model the report language policy from the output locale", async () => {
+  const { calls, streamer } = scriptStreamer([() => textTurn("done")]);
+  const restore = setModelTurnStreamerForTest(streamer);
+  try {
+    await createNativeAgent({
+      ...workspace(),
+      outputLanguage: "zh-CN",
+    } as NativeAgentOptions).execute("Write a brief.");
+    assert.equal(calls.length, 1);
+    const prompt = calls[0]!.systemPrompt;
+    assert.match(prompt, /Output language policy:/);
+    assert.match(prompt, /Simplified Chinese \(zh-CN\), the interface language for this run/);
+    assert.match(prompt, /state the output language and its basis/);
+  } finally {
+    restore();
+  }
+});
+
 test("a native Specialist sends the platform base and its role to the model", async () => {
   const { calls, streamer } = scriptStreamer([() => textTurn("Checked.")]);
   const restore = setModelTurnStreamerForTest(streamer);
