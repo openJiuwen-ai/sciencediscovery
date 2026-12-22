@@ -2341,6 +2341,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         }
       }
       if (request.method === "GET" && url.pathname === "/api/mcp/sources") {
+        // A source waiting for its local service is re-probed on this read:
+        // starting that service changes no configuration, so the cached status
+        // would otherwise stay `waiting` (LLM Wiki).
+        if (mcpCatalog.listStatuses().some((status) => status.status === "waiting")) {
+          await mcpCatalog.reprobeReadiness();
+        }
         sendJson(response, 200, mcpRegistry.listManifests().map((manifest) => ({
           manifest,
           status: mcpCatalog.getStatus(manifest.id),

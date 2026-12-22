@@ -22,7 +22,8 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 
-import type { McpSourceManifest, McpSourceStatus } from "@sciencediscovery/schema";
+import type { McpInvokeResponse, McpSourceManifest, McpSourceStatus } from "@sciencediscovery/schema";
+import { createLlmWikiSource } from "@sciencediscovery/mcp-sources";
 
 import { closeApiServer, createApiServer, type ServerConfig } from "../server.js";
 import { cleanupTempDir } from "../testing/temp-dir.js";
@@ -43,10 +44,12 @@ test("Docker forwards both documented LLM Wiki settings", () => {
  * Minimal MCP transport stub. Tests drive the real catalog/broker path and only
  * replace the server connection, which is what production varies.
  */
-function stubTransport(catalog: McpCatalog): McpTransportClient {
+function stubTransport(catalog: McpCatalog, invoke: McpTransportClient["invoke"] = async () => {
+  throw new Error("not invoked in this test");
+}): McpTransportClient {
   return {
     catalog: async () => catalog,
-    invoke: async () => { throw new Error("not invoked in this test"); },
+    invoke,
     reload: async () => catalog,
   };
 }
@@ -91,6 +94,14 @@ test("MCP source API exposes only native MCP sources", async (context) => {
     memoryGraph: { url: "http://127.0.0.1:17674", internalToken: "test" },
     evolve: { url: "http://127.0.0.1:4313", internalToken: "test" },
   };
+  const wiki = createLlmWikiSource("http://127.0.0.1:8100");
+  let wikiReachable = false;
+  const wikiProbe: McpTransportClient["invoke"] = async (request) => {
+    if (request.serverId !== "llm-wiki" || request.toolName !== "search") throw new Error("not invoked in this test");
+    const healthy: McpInvokeResponse = { attempts: [], content: [], durationMs: 1, isError: false, requestId: request.requestId, serverId: "llm-wiki", structuredContent: { sources: [] }, toolName: "search" };
+    const unreachable: McpInvokeResponse = { attempts: [], content: [{ text: "ConnectError from 127.0.0.1:8100", type: "text" }], durationMs: 1, isError: true, requestId: request.requestId, serverId: "llm-wiki", structuredContent: { ok: false, kind: "transport", failureKind: "unreachable" }, toolName: "search" };
+    return wikiReachable ? healthy : unreachable;
+  };
   const server = createApiServer(config, {
     mcpTransport: stubTransport({
       loadedAt: new Date().toISOString(),
@@ -123,8 +134,19 @@ test("MCP source API exposes only native MCP sources", async (context) => {
           }, name: "prepare_sequence", schemaHash: "sequence" },
         ],
         transport: "stdio",
+      }, {
+        description: "LLM Wiki",
+        enabled: true,
+        id: "llm-wiki",
+        tools: Object.values(wiki.manifest.tools).map((tool) => ({
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+          name: tool.mcpToolName ?? tool.id,
+          schemaHash: `wiki-${tool.id}`,
+        })),
+        transport: "stdio",
       }],
-    }),
+    }, wikiProbe),
   });
   context.after(async () => {
     await closeApiServer(server);
@@ -165,6 +187,14 @@ test("MCP source API exposes only native MCP sources", async (context) => {
   ]);
   assert.equal(sources.find((source) => source.manifest.id === "uniprot")?.status.status, "ready");
   assert.equal(sources.find((source) => source.manifest.id === "llm-wiki")?.status.status, "waiting");
+  // Starting the local service is picked up by the next read of the catalog,
+  // without any configuration change: the list endpoint re-probes waiting sources.
+  wikiReachable = true;
+  const reprobed = await fetch(`${origin}/api/mcp/sources`, { headers: { authorization: "Bearer test-token" } });
+  assert.equal(reprobed.status, 200);
+  const reprobedSources = await reprobed.json() as Array<{ manifest: { id: string }; status: McpSourceStatus }>;
+  assert.equal(reprobedSources.find((source) => source.manifest.id === "llm-wiki")?.status.status, "ready");
+  assert.deepEqual(reprobedSources.find((source) => source.manifest.id === "llm-wiki")?.status.availableTools.sort(), ["get_page", "get_pages", "search"]);
   const wikiSettings = await fetch(`${origin}/api/mcp/llm-wiki/settings`, { headers: { authorization: "Bearer test-token" } });
   assert.equal(wikiSettings.status, 200);
   assert.deepEqual(await wikiSettings.json(), { url: "", hasToken: false });

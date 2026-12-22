@@ -129,7 +129,7 @@ test("source catalog marks missing MCP tools as degraded", async () => {
   assert.deepEqual(catalog.getStatus("demo").missingTools, ["search"]);
 });
 
-test("Wiki readiness waits for the local service when unconfigured and reports configured failures", async () => {
+test("Wiki readiness waits for an unreachable local service and re-probes to ready", async () => {
   const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
   const previousToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
   const source = createLlmWikiSource("http://127.0.0.1:8100");
@@ -140,7 +140,8 @@ test("Wiki readiness waits for the local service when unconfigured and reports c
       tools: Object.values(source.manifest.tools).map((tool) => ({ name: tool.mcpToolName ?? tool.id,
         description: tool.description, inputSchema: tool.inputSchema, schemaHash: "test" })) }],
   };
-  let upstream: McpTransportClient["invoke"] = async () => { throw new Error("connection refused"); };
+  const unreachable = { attempts: [], content: [{ text: "ConnectError from 127.0.0.1:8100", type: "text" }], durationMs: 1, isError: true, requestId: "test", serverId: "llm-wiki", structuredContent: { ok: false, kind: "transport", failureKind: "unreachable" }, toolName: "search" } as McpInvokeResponse;
+  let upstream: McpTransportClient["invoke"] = async () => unreachable;
   const gateway = { async catalog() { return remoteCatalog; }, async reload() { return remoteCatalog; }, invoke: (request, signal) => upstream(request, signal) } as McpTransportClient;
   const wikiReadiness = createLlmWikiReadiness({
     source: () => registry.get("llm-wiki"),
@@ -160,31 +161,33 @@ test("Wiki readiness waits for the local service when unconfigured and reports c
     assert.equal(catalog.getStatus("llm-wiki").status, "waiting");
     assert.deepEqual(catalog.getStatus("llm-wiki").availableTools, []);
 
-    // The local service answers at the default origin: the source is connected.
+    // Starting the service needs no configuration change: a re-probe sees it.
     upstream = healthy;
-    await catalog.reload();
+    await catalog.reprobeReadiness();
     assert.equal(catalog.getStatus("llm-wiki").status, "ready");
     assert.deepEqual(catalog.getStatus("llm-wiki").availableTools.sort(), ["get_page", "get_pages", "search"]);
 
-    // A typed "unreachable" envelope from the bridge is the same waiting state.
-    upstream = async () => ({ attempts: [], content: [{ text: "ConnectError from 127.0.0.1:8100", type: "text" }], durationMs: 1, isError: true, requestId: "test", serverId: "llm-wiki", structuredContent: { ok: false, kind: "transport", failureKind: "unreachable" }, toolName: "search" } as McpInvokeResponse);
+    // An answering service that replies with an error is not "waiting".
+    upstream = async () => ({ ...unreachable, structuredContent: { ok: false, kind: "http", failureKind: "server-error", statusCode: 500 } });
     await catalog.refresh();
-    assert.equal(catalog.getStatus("llm-wiki").status, "waiting");
+    assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
+    assert.match(catalog.getStatus("llm-wiki").error ?? "", /HTTP 500/);
 
-    // With an explicit origin, silence is an upstream failure again.
+    // With an explicit origin, an unreachable one is an upstream failure too.
     process.env.SCIENCE_AGENT_LLM_WIKI_URL = "http://127.0.0.1:8100";
-    upstream = async () => { throw new Error("connection refused"); };
+    upstream = async () => unreachable;
     await catalog.refresh();
     assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
     assert.deepEqual(catalog.getStatus("llm-wiki").availableTools, []);
 
-    upstream = async () => { throw new Error("HTTP 401"); };
+    upstream = async () => ({ ...unreachable, structuredContent: { ok: false, kind: "http", failureKind: "semantic-error", statusCode: 401 } });
     await catalog.refresh();
     assert.match(catalog.getStatus("llm-wiki").error ?? "", /authentication failed/);
 
     upstream = async () => ({ attempts: [], content: [], durationMs: 1, isError: false, requestId: "test", serverId: "llm-wiki", structuredContent: {}, toolName: "search" } as McpInvokeResponse);
     await catalog.refresh();
     assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
+    assert.match(catalog.getStatus("llm-wiki").error ?? "", /invalid search response/);
 
     process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = "secret";
     upstream = healthy;
