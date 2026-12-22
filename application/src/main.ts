@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
-import { dirname, isAbsolute, join, basename, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, basename, relative, resolve, sep } from "node:path";
 import { parseEnv } from "node:util";
 import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, readBuildManifest, type PackagedPaths } from "./bootstrap.ts";
 import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl, usesJiuwenAdapter } from "./config.ts";
@@ -2602,7 +2602,8 @@ function saveRegisteredExternalRoots(): void {
 }
 function pathIsInside(path: string, parent: string): boolean {
   const candidate = relative(parent, path);
-  return candidate === "" || (!candidate.startsWith("..") && !isAbsolute(candidate));
+  return candidate === ""
+    || (candidate !== ".." && !candidate.startsWith(`..${sep}`) && !isAbsolute(candidate));
 }
 function registerExternalRoot(real: string): void {
   if (registeredExternalRoots.has(real)) return;

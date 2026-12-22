@@ -431,7 +431,10 @@ export function messagePromptContent(
     }
     if (reference.kind === "local_path") {
       const kind = reference.pathKind === "directory" ? "folder" : "file";
-      return `- Local read-only context: ${JSON.stringify(reference.path ?? reference.id)} (${reference.label}, ${kind}); referenced in place, not copied into the workspace; do not modify it`;
+      // The label is a user-controlled file name: JSON-encode it so a newline,
+      // quote or structured-context marker cannot inject another prompt line.
+      const label = JSON.stringify(String(reference.label ?? ""));
+      return `- Local path context: ${JSON.stringify(reference.path ?? reference.id)} (${label}, ${kind}); referenced in place, not copied into the workspace; read-only mount enforcement is pending (#1767); do not modify it`;
     }
     if (reference.kind === "artifact") {
       return `- Artifact: ${reference.label} (artifact_id=${reference.id}, origin=${reference.origin ?? "unknown"}, created in session ${reference.createdInSessionTitle ?? reference.sessionId ?? "unknown"}); use the Project artifact reader to read its content`;

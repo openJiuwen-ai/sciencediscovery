@@ -245,9 +245,74 @@ function InterruptionNotice({ notice, runId }: { notice: RuntimeNotice; runId: s
  * reflows the prompt it copies. Every turn owns the same column whether or not
  * it carries files, so the bare prompt is wrapped too.
  */
-export function UserRow({ content, files, workspaceMedia }: {
+/** One local reference chip in the sent turn: the path stays visible after
+ *  send/reload, and its only action is reveal in the system file manager. */
+function LocalPathReferenceChips({
+  onOpen,
+  references,
+}: {
+  onOpen?: (reference: ComposerReference) => void;
+  references?: readonly ComposerReference[];
+}) {
+  const shown = (references ?? []).filter((reference) => {
+    if (reference.kind !== "local_path") return false;
+    const path = reference.path ?? reference.id;
+    return typeof path === "string" && path.trim() !== "";
+  });
+  if (shown.length === 0) return null;
+  return (
+    <div aria-label={TEXT.localContext.tray} className="context-tray user-context-tray" role="list">
+      {shown.map((reference) => {
+        const path = reference.path ?? reference.id;
+        const directory = reference.pathKind === "directory";
+        const label = reference.label.trim() || path;
+        return (
+          <div className="context-chip" key={path} role="listitem" title={path}>
+            <span aria-hidden="true" className="context-chip-icon" data-kind={directory ? "directory" : "file"}>
+              {directory ? (
+                <svg fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
+                  <path d="M3.5 7.5a2 2 0 0 1 2-2h3.2l1.7 2h8.1a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+                </svg>
+              ) : (
+                <svg fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
+                  <path d="M6.5 3.8h7.2L18 8.1v12.1H6.5z" />
+                  <path d="M13.6 3.9v4.3h4.3M9.3 12h6M9.3 15.4h4.2" />
+                </svg>
+              )}
+            </span>
+            <span className="context-chip-text">
+              <span className="context-chip-name">{label}</span>
+              <span className="context-chip-meta">
+                {directory ? TEXT.localContext.kindFolder : TEXT.localContext.kindFile}
+              </span>
+            </span>
+            <button
+              aria-label={TEXT.localContext.openInFileManager(label)}
+              className="context-chip-open"
+              disabled={onOpen === undefined}
+              onClick={() => onOpen?.(reference)}
+              title={TEXT.localContext.openInFileManager(label)}
+              type="button"
+            >
+              <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="14">
+                <path d="M4 8a2 2 0 0 1 2-2h3l1.6 2H18a2 2 0 0 1 2 2v1" />
+                <path d="M4 8v9a2 2 0 0 0 2 2h10l3.2-8H7.4z" />
+              </svg>
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function UserRow({ content, files, onReferenceClick, references, workspaceMedia }: {
   content: string;
   files?: readonly UploadedFile[];
+  /** Reveal a persisted local_path reference in the system file manager. */
+  onReferenceClick?: (reference: ComposerReference) => void;
+  /** Persisted structured references carried by this turn. */
+  references?: readonly ComposerReference[];
   /** Lets image upload cards draw a thumbnail and open the file in the panel. */
   workspaceMedia?: WorkspaceMedia;
 }) {
@@ -260,6 +325,7 @@ export function UserRow({ content, files, workspaceMedia }: {
     <div className="message user">
       <div className="user-turn">
         {files === undefined || files.length === 0 ? null : <UploadCards files={files} media={workspaceMedia} />}
+        <LocalPathReferenceChips onOpen={onReferenceClick} references={references} />
         <div className="body">
           <div className="text">{shown}</div>
         </div>
@@ -310,7 +376,17 @@ function MessageRow({
   // above — so the second kind in the set is a guard for any other entry point.
   if (message.kind !== undefined && HIDDEN_NOTICE_KINDS.has(message.kind)) return null;
   if (message.kind && message.kind !== "message") return <NoticeRow message={message} onOpenSettings={onOpenSettings} />;
-  if (message.role === "user") return <UserRow content={message.content} files={uploads} workspaceMedia={workspaceMedia} />;
+  if (message.role === "user") {
+    return (
+      <UserRow
+        content={message.content}
+        files={uploads}
+        onReferenceClick={onReferenceClick}
+        references={message.references}
+        workspaceMedia={workspaceMedia}
+      />
+    );
+  }
   return (
     <>
       <div className="message assistant">
@@ -1210,6 +1286,8 @@ export function Conversation({
             content={message.content}
             files={uploads.byMessage.get(message.id)}
             key={message.id}
+            onReferenceClick={referenceClick}
+            references={message.references}
             workspaceMedia={workspaceMedia}
           />
         ))}

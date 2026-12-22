@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -186,4 +186,58 @@ test("main registers the narrowed local-context channels and preload exposes the
   }
   assert.match(preload, /localContext,\n/);
   assert.doesNotMatch(preload, /node:fs|from "fs"/);
+});
+
+test("a folder with more than 500 files lists the first 500 and marks the result truncated", async (t) => {
+  const root = makeRoot(t);
+  const folder = join(root, "large");
+  mkdirSync(folder);
+  for (let index = 0; index < MAX_LOCAL_CONTEXT_FOLDER_ENTRIES + 2; index += 1) {
+    writeFileSync(join(folder, `file-${String(index).padStart(4, "0")}.txt`), "x", "utf8");
+  }
+  const { dialog } = fakeDialog([{ canceled: false, filePaths: [folder] }]);
+  const service = serviceFor(join(root, "userdata"), dialog, []);
+  await service.pickFolder();
+  const listed = await service.listFolder(realpathSync(folder));
+  assert.equal(listed.ok, true);
+  assert.equal(listed.truncated, true);
+  assert.equal(listed.entries?.length, MAX_LOCAL_CONTEXT_FOLDER_ENTRIES);
+  assert.equal(listed.entries?.[0]?.name, "file-0000.txt");
+  assert.equal(listed.entries?.at(-1)?.name, "file-0499.txt");
+});
+
+test("a selected folder keeps ..data.csv inside, while a symlink escaping the folder is refused", async (t) => {
+  const root = makeRoot(t);
+  const folder = join(root, "chosen");
+  const outside = join(root, "outside");
+  mkdirSync(folder);
+  mkdirSync(outside);
+  const siblingish = join(folder, "..data.csv");
+  const secret = join(outside, "secret.txt");
+  writeFileSync(siblingish, "inside", "utf8");
+  writeFileSync(secret, "outside", "utf8");
+  let symlinkCreated = true;
+  try {
+    symlinkSync(secret, join(folder, "escape.txt"), "file");
+  } catch (error) {
+    if (process.platform !== "win32") throw error;
+    symlinkCreated = false;
+  }
+  const { dialog } = fakeDialog([{ canceled: false, filePaths: [folder] }]);
+  const revealed: string[] = [];
+  const service = serviceFor(join(root, "userdata"), dialog, revealed);
+  await service.pickFolder();
+
+  const listed = await service.listFolder(realpathSync(folder));
+  assert.equal(listed.ok, true);
+  const names = listed.entries?.map((entry) => entry.name) ?? [];
+  assert.ok(names.includes("..data.csv"), "a file whose name starts with .. is still inside the selected folder");
+  assert.equal(names.includes("escape.txt"), false, "a symlink is not listed or followed out of the folder");
+  assert.deepEqual(await service.reveal(siblingish), { missing: false, ok: true });
+  assert.deepEqual(revealed, [realpathSync(siblingish)]);
+  if (symlinkCreated) {
+    assert.deepEqual(await service.reveal(join(folder, "escape.txt")),
+      { missing: false, ok: false, reason: "not-authorized" });
+    assert.equal(revealed.length, 1, "the escaping symlink never reaches the file manager");
+  }
 });

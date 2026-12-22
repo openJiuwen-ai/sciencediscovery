@@ -1245,9 +1245,18 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       if (messages && method === "POST") {
         const session = state.sessions.find((entry) => entry.id === messages[1]);
         if (!session) return json(route, 404, { error: "session not found" });
-        const prompt = (JSON.parse(body ?? "{}") as { content?: string }).content ?? "";
+        const parsedBody = JSON.parse(body ?? "{}") as { content?: string; references?: unknown[] };
+        const prompt = parsedBody.content ?? "";
         const answer = options.assistantAnswer ?? "晶格常数是 5.43 Å。";
-        const userMessage = { content: prompt, createdAt: CREATED_AT, id: "message-user", role: "user" };
+        const userMessage = {
+          content: prompt,
+          createdAt: CREATED_AT,
+          id: "message-user",
+          role: "user",
+          ...(Array.isArray(parsedBody.references) && parsedBody.references.length > 0
+            ? { references: parsedBody.references }
+            : {}),
+        };
         const assistantMessage = {
           content: answer,
           createdAt: CREATED_AT,
