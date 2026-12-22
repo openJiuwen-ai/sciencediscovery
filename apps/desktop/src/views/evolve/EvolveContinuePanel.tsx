@@ -404,6 +404,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       if (!requestId.current) requestId.current = generated;
     }
     if (!submitIsCurrent(seq, requestedSession, requestedRun, round) || !requestId.current) return;
+    const startedReceiptEpoch = receiptEpoch.current;
     setBusy(true);
     try {
       const next = await continueEvolveRun(client, requestedRun, {
@@ -429,17 +430,39 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       }
       postedChildId.current = next.childRun.id;
       postedRequestId.current = requestId.current;
+      const recheckedDuringSubmit = receiptEpoch.current !== startedReceiptEpoch;
       receiptEpoch.current += 1;
-      setResult(
+      const accepted =
         receiptIdentityComplete(next, expected) || (!receiptHasCitations(next) && receiptRequestMatches(next, expected.requestId))
           ? next
-          : withoutCitations(next),
-      );
+          : withoutCitations(next);
+      // A recheck that started before the child id existed cannot trust the
+      // POST body. Keep the legal child and execution facts, hide citations,
+      // then re-read the child receipt.
+      setResult(recheckedDuringSubmit ? withoutCitations(accepted) : accepted);
       // A continue receipt re-verifies evidence. Drop the earlier preview and
       // any in-flight preview so only the receipt rows remain on screen.
       clearPreview();
       setFailed(false);
       onRunChangedRef.current();
+      if (!recheckedDuringSubmit) return;
+      const readEpoch = receiptEpoch.current;
+      try {
+        const receipt = await getEvolveContinueReceipt(client, next.childRun.id);
+        if (!submitIsCurrent(seq, requestedSession, requestedRun, round) || readEpoch !== receiptEpoch.current) return;
+        if (!receiptIdentityComplete(receipt, expected)) {
+          if (receiptIdentityMatches(receipt, expected) && !receiptHasCitations(receipt) && receiptRequestMatches(receipt, expected.requestId)) {
+            setResult(receipt);
+            return;
+          }
+          clearStaleCitations();
+          return;
+        }
+        setResult(receipt);
+      } catch {
+        if (!submitIsCurrent(seq, requestedSession, requestedRun, round) || readEpoch !== receiptEpoch.current) return;
+        clearStaleCitations();
+      }
     } catch (reason: unknown) {
       if (!submitIsCurrent(seq, requestedSession, requestedRun, round)) return;
       setFailed(true);
