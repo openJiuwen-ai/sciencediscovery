@@ -856,10 +856,6 @@ class AgentRunner:
                         trace = event.get("trace") or {}
                         trace_boundary("swarm.event", **trace_context, event_type=event["type"],
                                        tool=trace.get("name"), tool_call_id=trace.get("id"), status=trace.get("status"))
-                    if event["type"] == "tool.output":
-                        chunk = str(event.get("chunk", ""))
-                        if "Ability not found in resource_mgr:" in chunk:
-                            logger.warning("Swarm reported missing ability on server=%s: %s", live.server, chunk[:300])
                     if event["type"] == "run.failed":
                         live.terminal_status = "failed"
                     elif event["type"] == "run.cancelled":
