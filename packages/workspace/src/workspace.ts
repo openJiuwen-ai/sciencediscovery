@@ -2160,11 +2160,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         minLength: 1,
       })),
       cwd: Type.Optional(Type.String({ maxLength: 1_000 })),
-      scriptPath: Type.Optional(Type.String({ maxLength: 1_000, minLength: 1 })),
+      scriptPath: Type.Optional(Type.String({ maxLength: 1_000, minLength: 1, description: "Existing Bash script, executed with /usr/bin/bash. For Python, R, or other languages, use command with an explicit interpreter and pass the script path in arguments." })),
       ...machineParameter,
     });
     const runShell: AgentTool<typeof shellParameters> = {
-      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. When passing runner_id or environment_id, copy an exact id from its catalog (omit environment_id unless a specific environment is needed); environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
+      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. scriptPath is for Bash scripts only; use command with an explicit interpreter for Python or R. Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. When passing runner_id or environment_id, copy an exact id from its catalog (omit environment_id unless a specific environment is needed); environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
         + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command; stopping the run cancels this Agent's non-terminal executions, including background ones. Retain executionId and use execution_status(execution_id=...) / execution_logs / execution_cancel; do not resubmit a running or unknown command.` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         // #2468 A8: the wait bound is enforced here, not by the schema. The
@@ -2193,7 +2193,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           return invalidToolArguments(
             "Invalid run_shell arguments: provide exactly one of command or scriptPath. "
             + "Python and R run through run_shell (there is no run_python or run_r tool). "
-            + "Example: command=\"python -c 'print(1)'\" or scriptPath=\"analysis.py\".",
+            + "Example: command=\"python -c 'print(1)'\" or scriptPath=\"analysis.sh\" (Bash only).",
             { constraint: "exactly one of command or scriptPath", field: "command/scriptPath" },
           );
         }
@@ -2216,6 +2216,14 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             params.scriptPath,
             sandboxKind,
           );
+          if (/\.pyw?$/iu.test(script.path)) {
+            return invalidToolArguments(
+              "Invalid run_shell arguments: scriptPath invokes Bash and cannot execute a Python script. "
+              + "No command was dispatched. Use command with an explicit Python interpreter from the selected environment, "
+              + "for example command=\"python\", arguments=[\"analysis.py\"].",
+              { constraint: "Bash script; use command for Python", field: "scriptPath" },
+            );
+          }
           const scriptWord = script.environmentVariable
             ? `"\${${script.environmentVariable}}"/${shellQuote(script.path)}`
             : shellQuote(script.path);
