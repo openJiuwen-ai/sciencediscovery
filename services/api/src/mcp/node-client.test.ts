@@ -446,6 +446,25 @@ test("typed failures control classification, retries and attribution before conf
   } finally { await client.close(); }
 });
 
+test("a transport envelope the server itself reported does not close the stdio session", async () => {
+  const recorded = recordingLogger();
+  const { client } = fixtureClient(recorded.logger);
+  try {
+    const response = await client.invoke(invokeRequest({ text: "typed-precedence" }));
+    assert.equal(response.attempts.at(-1)?.status, "transport-error");
+    assert.equal(response.attempts.at(-1)?.failure?.failureKind, "unreachable");
+    // The stdio server answered with its own transport envelope (its upstream
+    // is unreachable); the session is healthy and must stay open, or every
+    // poll of a waiting source would respawn the bridge.
+    assert.equal(recorded.events.some((entry) => entry.event === "mcp_connection_closed"
+      && entry.fields.reason === "transport_error"), false);
+    const again = await client.invoke(invokeRequest({ text: "hello" }));
+    assert.equal(again.isError, false);
+    assert.equal(recorded.events.filter((entry) => entry.event === "mcp_connection_started").length, 1,
+      "the session is reused, not reconnected");
+  } finally { await client.close(); }
+});
+
 test("a failure with no typed payload stays text-only", async () => {
   const { client } = fixtureClient();
   try {
