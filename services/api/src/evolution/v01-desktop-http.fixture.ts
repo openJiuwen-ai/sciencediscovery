@@ -17,6 +17,7 @@
  *
  * `start <dataDir> [none|sequence|diagnostic|history]` prints the origin and keeps the server alive.
  * `history` keeps the diagnostic executor and counts synthetic sequence/structure adapter calls.
+ * Optional flags: v01-fail-structure, v01-fail-sequence, v01-sequence-empty, v01-structure-hit.
  * `seed <dataDir> <sessionId> <projectId>` writes a stub run whose last
  * committed round is A and B. Counts still come from the real continue entry.
  * `seed-history <dataDir> <sessionId>` writes one artifact version for history queries.
@@ -177,9 +178,9 @@ async function readAdapterCalls(dataDir: string): Promise<{ sequence: number; st
   }
 }
 
-async function structureShouldFail(dataDir: string): Promise<boolean> {
+async function flagEnabled(dataDir: string, name: string): Promise<boolean> {
   try {
-    return (await readFile(resolve(dataDir, "v01-fail-structure"), "utf8")).trim() === "1";
+    return (await readFile(resolve(dataDir, name), "utf8")).trim() === "1";
   } catch {
     return false;
   }
@@ -301,6 +302,8 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
         sequence: {
           async search(query: { versionId: string; generation: number }) {
             await bumpAdapter("sequence");
+            if (await flagEnabled(dataDir, "v01-fail-sequence")) throw new Error("synthetic sequence adapter failed");
+            if (await flagEnabled(dataDir, "v01-sequence-empty")) return [];
             return [{
               channel: "sequence" as const,
               externalId: "mmseqs-1",
@@ -311,10 +314,17 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
           },
         },
         structure: {
-          async search() {
+          async search(query: { versionId: string; generation: number }) {
             await bumpAdapter("structure");
-            if (await structureShouldFail(dataDir)) throw new Error("synthetic structure adapter failed");
-            return [];
+            if (await flagEnabled(dataDir, "v01-fail-structure")) throw new Error("synthetic structure adapter failed");
+            if (!(await flagEnabled(dataDir, "v01-structure-hit"))) return [];
+            return [{
+              channel: "structure" as const,
+              externalId: "foldseek-1",
+              objectId: query.versionId,
+              generation: query.generation,
+              basis: { metric: "tm", value: 0.8, unit: "tm-score" },
+            }];
           },
         },
       },
