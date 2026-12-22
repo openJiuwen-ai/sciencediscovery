@@ -184,10 +184,44 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
     process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
     process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = resolve(dataDir, "diagnostic-items.log");
   }
-  const graph = createServer((request, response) => {
+  const graphPath = resolve(dataDir, "v01-graph.json");
+  const loadGraph = async () => {
+    try {
+      return JSON.parse(await readFile(graphPath, "utf8")) as Array<{
+        nodes: Array<{ id: string; properties: { session_id: string } }>;
+        edges: Array<{ source: string; target: string }>;
+      }>;
+    } catch {
+      return [];
+    }
+  };
+  const graph = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) as {
+      session_ids?: string[];
+      nodes?: Array<{ id: string; properties: { session_id: string } }>;
+      edges?: Array<{ source: string; target: string }>;
+    } : {};
     response.setHeader("content-type", "application/json");
+    if (request.url === "/internal/research-package/import") {
+      const snapshots = await loadGraph();
+      snapshots.push({ nodes: body.nodes ?? [], edges: body.edges ?? [] });
+      await writeFile(graphPath, JSON.stringify(snapshots));
+      response.end(JSON.stringify({ ok: true }));
+      return;
+    }
     if (request.url === "/internal/research-package/export") {
-      response.end(JSON.stringify({ nodes: [], edges: [] }));
+      const snapshots = await loadGraph();
+      const selected = snapshots.map((snapshot) => {
+        const nodes = snapshot.nodes.filter((node) => (body.session_ids ?? []).includes(node.properties.session_id));
+        const keys = new Set(nodes.map((node) => node.id));
+        return { nodes, edges: snapshot.edges.filter((edge) => keys.has(edge.source) && keys.has(edge.target)) };
+      });
+      response.end(JSON.stringify({
+        nodes: selected.flatMap((snapshot) => snapshot.nodes),
+        edges: selected.flatMap((snapshot) => snapshot.edges),
+      }));
       return;
     }
     response.end(JSON.stringify({ ok: true, status: "healthy", reason: "not_available" }));
@@ -206,6 +240,10 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
   };
   const server = createApiServer(config, {
     mcpTransport: offlineMcpTransport,
+    measureResearchPackageCapacity: async () => ({
+      freeDiskBytes: Number.POSITIVE_INFINITY,
+      freeMemoryBytes: Number.POSITIVE_INFINITY,
+    }),
     ...(mode === "sequence" ? {
       historyAdapters: {
         sequence: {
