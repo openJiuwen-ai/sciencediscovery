@@ -210,12 +210,19 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
       historyAdapters: {
         sequence: {
           async search() {
+            const objectId = await historyObjectId(dataDir);
             return [{
               channel: "sequence" as const,
               externalId: "mmseqs-1",
-              objectId: await historyObjectId(dataDir),
+              objectId,
               generation: 1,
               basis: { metric: "bits", value: 42, unit: "bit" },
+            }, {
+              channel: "sequence" as const,
+              externalId: "mmseqs-2",
+              objectId,
+              generation: 1,
+              basis: { metric: "bits", value: 17, unit: "bit" },
             }];
           },
         },

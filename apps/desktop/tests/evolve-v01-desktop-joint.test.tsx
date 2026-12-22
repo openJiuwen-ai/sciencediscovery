@@ -317,3 +317,177 @@ test("the same session shows desktop channel degradation and reuses counts after
     await rm(root, { force: true, recursive: true });
   }
 });
+
+test("desktop preview then continue drops one revoked source and replays the same child", async () => {
+  setLanguage("zh-CN");
+  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-preview-joint-"));
+  let server = await startHelper(root, "none");
+  const continueBodies: unknown[] = [];
+  const receipts: Array<{
+    childRun: { id: string };
+    reused: string[];
+    recomputed: string[];
+    executionCounts: Record<string, number>;
+    retrieval?: {
+      nativeVerified: boolean;
+      hits: Array<{ caseId: string }>;
+      channels: Array<{ channel: string; status: string }>;
+    };
+  }> = [];
+  const client = {
+    request: async (path: string, init: RequestInit = {}) => {
+      const response = await fetch(`${server.origin}${path}`, {
+        ...init,
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          authorization: "Bearer test-token",
+          ...(init.body ? { "content-type": "application/json" } : {}),
+          ...(init.headers ?? {}),
+        },
+      });
+      const text = await response.text();
+      if (!response.ok) throw new Error(`${path}: ${response.status} ${text.slice(0, 240)}`);
+      const body = text ? JSON.parse(text) : undefined;
+      if (path.endsWith("/continue") && init.body) {
+        continueBodies.push(JSON.parse(String(init.body)));
+        receipts.push(body);
+      }
+      return body;
+    },
+  };
+  let panel: ReactTestRenderer | undefined;
+  try {
+    const created = await client.request("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "v01-desktop-preview-joint" }),
+    }) as { id: string; firstSession: { id: string } };
+    const sessionId = created.firstSession.id;
+    const seeded = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed", root, sessionId, created.id,
+    ]);
+    const runId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+    await server.stop();
+    const historySeed = await runFile(process.execPath, [
+      "--import", "tsx", helper, "seed-history", root, sessionId,
+    ]);
+    server = await startHelper(root, "sequence");
+    const versionId = (JSON.parse(historySeed.stdout) as { versionId: string; sha256: string }).versionId;
+    const sha256 = (JSON.parse(historySeed.stdout) as { versionId: string; sha256: string }).sha256;
+    const kept = await client.request(`/api/sessions/${sessionId}/research-cases`, {
+      method: "POST",
+      body: JSON.stringify({
+        goal: "align", action: "search", outcome: "hit", conditions: "batch A",
+        limitations: "one sequence", evidenceVersionIds: [versionId],
+      }),
+    }) as { caseId: string };
+    assert.ok(kept.caseId, `kept case missing: ${JSON.stringify(kept)}`);
+    const revoked = await client.request(`/api/sessions/${sessionId}/research-cases`, {
+      method: "POST",
+      body: JSON.stringify({
+        goal: "align", action: "search", outcome: "hit", conditions: "batch B",
+        limitations: "one sequence", evidenceVersionIds: [versionId],
+      }),
+    }) as { caseId: string };
+    assert.ok(revoked.caseId, `revoked case missing: ${JSON.stringify(revoked)}`);
+    await client.request(`/api/sessions/${sessionId}/research-history/import`, {
+      method: "POST",
+      body: JSON.stringify({
+        mappings: [{
+          channel: "sequence", externalId: "mmseqs-1", versionId, sourceId: "source-a",
+          caseId: kept.caseId, evidenceVersionId: versionId, sha256,
+        }, {
+          channel: "sequence", externalId: "mmseqs-2", versionId, sourceId: "source-b",
+          caseId: revoked.caseId, evidenceVersionId: versionId, sha256,
+        }],
+      }),
+    });
+    const previewProbe = await client.request(`/api/sessions/${sessionId}/research-history/query`, {
+      method: "POST",
+      body: JSON.stringify({ object: { versionId }, channels: ["sequence", "structure"] }),
+    }) as { hits: Array<{ caseId: string }> };
+    assert.deepEqual(previewProbe.hits.map((hit) => hit.caseId).sort(), [kept.caseId, revoked.caseId].sort());
+
+    const snapshotRuns = await client.request(`/api/evolve/runs?sessionId=${sessionId}`) as EvolveRun[];
+    const parent = snapshotRuns.find((item) => item.id === runId);
+    assert.ok(parent);
+    await act(async () => {
+      panel = create(<EvolveContinuePanel
+        client={client as never}
+        onError={(message) => { throw new Error(message); }}
+        onRunChanged={() => {}}
+        run={parent}
+      />);
+    });
+    await waitFor(
+      () => Boolean(panel?.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]),
+      "continue button",
+    );
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "input" && node.props.type === "checkbox")[0]!.props.onChange({ target: { checked: true } });
+    });
+    await waitFor(
+      () => panel!.root.findAll((node) => node.type === "option")
+        .some((node) => String(node.props.children) === "seq.fa"),
+      "seq.fa option",
+    );
+    const artifactSelect = panel!.root.findAll((node) => node.type === "select")[0]!;
+    const seq = artifactSelect.findAll((node) => node.type === "option")
+      .find((node) => String(node.props.children) === "seq.fa");
+    assert.ok(seq);
+    await act(async () => { artifactSelect.props.onChange({ target: { value: seq.props.value } }); });
+    await waitFor(
+      () => Boolean(panel?.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.preview)[0]),
+      "preview button",
+    );
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.preview)[0]!.props.onClick();
+    });
+    const textOf = (node: { children: Array<unknown> } | string): string =>
+      typeof node === "string" ? node : node.children.map((child) => textOf(child as { children: Array<unknown> } | string)).join("");
+    const sectionText = (className: string) => panel!.root.findAll((node) => node.props.className === className)
+      .map((node) => textOf(node)).join("");
+    const previewHtml = () => sectionText("evolve-continue-preview");
+    const receiptHtml = () => sectionText("evolve-continue-retrieval");
+    await waitFor(
+      () => previewHtml().includes(kept.caseId) && previewHtml().includes(revoked.caseId),
+      "preview of both authorised sources",
+    );
+    let html = JSON.stringify(panel!.toJSON());
+    assert.ok(previewHtml().includes(TEXT.evolve.continueRound.retrievalNative));
+    assert.equal(html.includes("已通过"), false);
+
+    await client.request(`/api/sessions/${sessionId}/research-history/sources/source-b`, { method: "DELETE" });
+    await act(async () => {
+      panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+    });
+    await waitFor(() => receipts.length === 1, "continue receipt after one source revoke");
+    html = JSON.stringify(panel!.toJSON());
+    assert.equal(receipts[0]!.retrieval?.nativeVerified, false);
+    assert.equal(receipts[0]!.retrieval?.channels.find((item) => item.channel === "structure")?.status, "closed");
+    assert.deepEqual(receipts[0]!.retrieval?.hits.map((hit) => hit.caseId), [kept.caseId]);
+    assert.equal(previewHtml(), "");
+    assert.ok(receiptHtml().includes(kept.caseId));
+    assert.equal(receiptHtml().includes(revoked.caseId), false);
+    for (const itemId of receipts[0]!.reused) assert.equal(receipts[0]!.executionCounts[itemId], 0);
+    assert.equal(receipts[0]!.recomputed.length, 1);
+    assert.equal(receipts[0]!.executionCounts[receipts[0]!.recomputed[0]!], 1);
+    const childId = receipts[0]!.childRun.id;
+
+    const replay = await client.request(`/api/evolve/runs/${runId}/continue`, {
+      method: "POST",
+      body: JSON.stringify(continueBodies[0]),
+    }) as { childRun: { id: string }; executionCounts: Record<string, number>; retrieval?: { hits: Array<{ caseId: string }> } };
+    assert.equal(replay.childRun.id, childId);
+    for (const itemId of receipts[0]!.reused) assert.equal(replay.executionCounts[itemId], 0);
+    assert.equal(replay.executionCounts[receipts[0]!.recomputed[0]!], 1);
+  } finally {
+    if (panel) await act(async () => panel!.unmount());
+    await server.stop();
+    await rm(root, { force: true, recursive: true });
+  }
+});
