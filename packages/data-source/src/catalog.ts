@@ -233,6 +233,33 @@ export class McpSourceCatalog {
     return this.reload(signal);
   }
 
+  /** Re-run the app-layer readiness probe against the CURRENT catalog snapshot.
+   *
+   * `refresh` and `reload` probe right after re-reading the catalog, and
+   * `reloadIfChanged` returns the snapshot without either when the
+   * configuration revision is unchanged. A source whose readiness depends on
+   * something outside the configuration — LLM Wiki waits for a local service
+   * the reader starts later — changes without a revision bump, so a settings
+   * page poll can ask again here without rebuilding connections. The snapshot's
+   * own statuses are derived again first, so a source that now answers returns
+   * to ready. */
+  async reprobeReadiness(): Promise<void> {
+    if (this.inFlight) await this.inFlight.catch(() => undefined);
+    if (this.readinessRun) return this.readinessRun;
+    const catalog = this.catalog;
+    if (!catalog || !this.readinessProbe) return;
+    this.readinessRun = (async () => {
+      for (const source of this.registry.list()) {
+        this.statuses.set(source.manifest.id, statusFor(source.manifest, catalog));
+      }
+      await this.probeReadiness();
+    })().finally(() => { this.readinessRun = undefined; });
+    return this.readinessRun;
+  }
+
+  /** The in-flight `reprobeReadiness` call, so concurrent polls share one probe. */
+  private readinessRun?: Promise<void>;
+
   /** Revision of the configuration that produced the CURRENT catalog snapshot
    * (undefined until the first refresh/reload lands). [W31-④] */
   private catalogRevision?: string;

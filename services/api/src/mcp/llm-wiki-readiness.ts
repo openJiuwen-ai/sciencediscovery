@@ -17,10 +17,12 @@
  *
  * The connector talks to an LLM Wiki HTTP service — by default one the reader
  * runs on this machine at http://127.0.0.1:8100. When no origin is configured
- * (SCIENCE_AGENT_LLM_WIKI_URL unset), a service that is not answering is
- * reported as `waiting` ("start the local service") rather than `misconfigured`:
- * there is nothing for the reader to fix in a setting, only a service to start.
- * Once it answers, the probe returns no override and the source is `ready`.
+ * (SCIENCE_AGENT_LLM_WIKI_URL unset), a service that does not answer at all
+ * (the bridge's typed `unreachable` failure) is reported as `waiting` ("start
+ * the local service") rather than `misconfigured`: there is nothing for the
+ * reader to fix in a setting, only a service to start. An answering service
+ * that rejects the probe stays `unavailable` with its reason, as does any
+ * failure when an origin is configured.
  */
 
 import type { McpTransportClient, SourceReadinessOverride } from "@sciencediscovery/data-source";
@@ -37,11 +39,20 @@ export interface LlmWikiReadinessOptions {
   proxy: () => ResolvedProxy | undefined;
 }
 
-/** The failure kind of the structured envelope a bridge attaches to an error. */
-function failureKind(value: unknown): string | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as { failureKind?: unknown; ok?: unknown };
-  return record.ok === false && typeof record.failureKind === "string" ? record.failureKind : undefined;
+/** The facts of the structured failure envelope a bridge attaches to an error. */
+interface FailureFacts {
+  failureKind?: string;
+  statusCode?: number;
+}
+
+function failureFacts(value: unknown): FailureFacts {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  const record = value as { failureKind?: unknown; ok?: unknown; statusCode?: unknown };
+  if (record.ok !== false) return {};
+  return {
+    ...(typeof record.failureKind === "string" ? { failureKind: record.failureKind } : {}),
+    ...(typeof record.statusCode === "number" && Number.isInteger(record.statusCode) ? { statusCode: record.statusCode } : {}),
+  };
 }
 
 export function createLlmWikiReadiness(
@@ -67,7 +78,7 @@ export function createLlmWikiReadiness(
           .filter(Boolean)
           .join("\n");
         throw Object.assign(new Error(text || "upstream request failed"), {
-          upstreamKind: failureKind(response.structuredContent),
+          failure: failureFacts(response.structuredContent),
         });
       }
       await source.normalizeResult({ source: source.manifest, tool, retrievedAt: new Date().toISOString() }, {
@@ -77,15 +88,19 @@ export function createLlmWikiReadiness(
       return undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const kind = (error as { upstreamKind?: string }).upstreamKind;
-      const reason = /\b(401|403)\b/.test(message) ? "authentication failed"
-        : /timeout|timed out|deadline/i.test(message) || kind === "timeout" ? "timed out"
-          : /Invalid LLM Wiki|must contain pages|JSON/i.test(message) ? "invalid search response" : "request failed";
-      // Nothing is configured, so the probe targets the bundled local default.
-      // A service that is not answering there waits to be started; only an
-      // answering service that rejects the probe (authentication, malformed
-      // reply) is an upstream failure.
-      if (!configured && reason !== "authentication failed" && reason !== "invalid search response") {
+      const failure = (error as { failure?: FailureFacts }).failure ?? {};
+      const statusCode = failure.statusCode;
+      const reason = /\b(401|403)\b/.test(message) || statusCode === 401 || statusCode === 403
+        ? "authentication failed"
+        : /timeout|timed out|deadline/i.test(message) || failure.failureKind === "timeout"
+          ? "timed out"
+          : /Invalid LLM Wiki|must contain pages|JSON/i.test(message) ? "invalid search response"
+            : statusCode !== undefined ? `HTTP ${statusCode}` : "request failed";
+      // With no origin configured the probe targets the local default. Only a
+      // service that does not answer there at all waits to be started; an
+      // answering service that rejects the probe (a bad reply, an HTTP error)
+      // is an upstream failure with its reason, not "start the service".
+      if (!configured && failure.failureKind === "unreachable") {
         return { status: "waiting" };
       }
       return { error: `LLM Wiki upstream check failed: ${reason}`, status: "unavailable" };

@@ -55,6 +55,11 @@ interface Props {
   onToast: (message: string, tone?: Toast["tone"]) => void;
 }
 
+/** How often a waiting source is re-read while this page is open. The API
+ *  re-probes waiting sources on each read, so a local service started later
+ *  turns the card connected without leaving the page. */
+const WAITING_SOURCE_POLL_MS = 5_000;
+
 interface Page {
   /** Built-in data sources from the server catalog. */
   builtins: McpSource[];
@@ -219,6 +224,16 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
       return row !== undefined && row.enabled !== value;
     })));
   }, [servers]);
+
+  // A source waiting for its local service is re-probed whenever the list is
+  // read; poll while one is waiting so starting that service turns the card
+  // connected on its own, and stop as soon as none is waiting.
+  const waitingSource = (loaded.value?.builtins ?? []).some((source) => source.status.status === "waiting");
+  useEffect(() => {
+    if (!waitingSource) return;
+    const timer = setInterval(() => loaded.reload(), WAITING_SOURCE_POLL_MS);
+    return () => clearInterval(timer);
+  }, [waitingSource, loaded.reload]);
 
   useMcpDiscoveryRefresh(client, servers, async (isCurrent) => {
     const base = loaded.value;
