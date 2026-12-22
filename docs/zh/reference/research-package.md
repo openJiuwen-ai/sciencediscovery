@@ -921,6 +921,12 @@ Evolve 桌面运行详情可读取最后一次完整提交的轮次，并对合�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.67.md`。
 
+### 2026-12-22 Evolve-Protea V01（持续缺口补取与合成包复核）
+
+任务面板在发现待补缺口时，即使 SSE 仍在推送后到帧，也按已显示序号受控补取。正常连续流不增加请求，补齐后停止额外请求。合成 A/B 对外样例只含 `.sdresearch` 与 `expected.json`，临时源数据单独隔离。核对读取真实诊断日志增量，并在重启后重放。生产引擎目前既不支持完整轮次继承，也不支持轮内恢复。`nativeVerified` 保持 false。原生通道仍未验收。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.68.md`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究
