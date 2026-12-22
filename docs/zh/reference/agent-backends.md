@@ -139,11 +139,11 @@ Hyperbot 后端没有上表的环境变量开关；归属由 Bot 授权决定。
 
 | 能力组 | Hyperbot 默认归属 | 原因及另一侧的适用条件 |
 | --- | --- | --- |
-| 网页 | Hyperbot 原生 `web_search`、`fetch_webpage`（Bot 已授权时） | 复用执行器的联网工具与网页读取。会话启用 Web 时，Bot 授权的原生工具各自替换对应的产品工具：原生 `web_search` 替换产品 `web_search`，原生 `fetch_webpage` 替换产品 `web_fetch`；没有对应授权的产品工具照常提交。在 gateway 模式下关闭 `web` 时，SD 不探测原生授权、不提交产品 `web_search`/`web_fetch`，并在模型网关隐藏且拒绝原生 `web_search`/`fetch_webpage` 调用。fixed 路由未作改动，仍由 Bot 授权决定。 |
+| 网页 | Hyperbot 原生 `web_search`、`fetch_webpage`（Bot 已授权时） | 复用执行器的联网工具与网页读取。会话启用 Web 时，Bot 授权的原生工具各自替换对应的产品工具：原生 `web_search` 替换产品 `web_search`，原生 `fetch_webpage` 替换产品 `web_fetch`；没有对应授权的产品工具照常提交。 |
 | 计划 | 产品 `update_plan` | 保留 run 范围内的计划快照与 `plan.updated` 事件。Hyperbot 侧没有 todo 工具，没有另一侧。 |
 | 委派 | 产品 `task` | 保留工作区、审批、交接和审计。Hyperbot 私有 run 内另有原生 `spawn_agent`、`fork_agent`、`wait_agent` 等 specialist 工具；profile 保持开启，产品侧没有关闭它们的开关。 |
 | 工具可见性 | Hyperbot 自己的 `tool_search` | SD 提交完整允许目录并标记延迟工具，由 Hyperbot 决定首屏可见工具；SD 的 `tool_search` 不提交。gateway 模式核对模型是否见过该工具。 |
-| 主机目录去掉或改名的产品工具 | Web 关闭或 Bot 有对应原生授权时不提交 `web_search`、`web_fetch`；`read_skill`、`read_skill_resource`、`tool_search` 不提交；`read_artifact` 改名为 `read_project_artifact` | 与原生工具重名会冲突（Skill 读取、网页搜索），或由原生工具接管（工具发现）；`read_artifact` 留给 Hyperbot 原生的任务附件读取。网页两个工具在 `web` 关闭时（即使调用方仍传入了 web 选项）或 `web` 启用且 Bot 有对应原生授权时不提交。其余产品工具按原名提交。 |
+| 主机目录去掉或改名的产品工具 | `web_search`、`web_fetch` 只在 Bot 有对应原生授权时不提交；`read_skill`、`read_skill_resource`、`tool_search` 不提交；`read_artifact` 改名为 `read_project_artifact` | 与原生工具重名会冲突（Skill 读取、网页搜索），或由原生工具接管（工具发现）；`read_artifact` 留给 Hyperbot 原生的任务附件读取。网页两个工具只在会话启用 Web 且 Bot 有对应原生授权时不提交。其余产品工具按原名提交。 |
 
 Hyperbot 路径使用执行器自己的 `tool_search`：ScienceDiscovery 提交完整允许目录，由 Hyperbot 决定首屏可见工具，发现的工具按原名调用。gateway 模式下 ScienceDiscovery 只执行本次运行中曾提供给模型的工具；拒绝一个尚未提供的延迟工具时，会把该工具的 schema 随拒绝结果一并返回，因此这次披露即视为已提供，重试直接执行，不必再发一次 tool_search。每次披露都记成独立的 `tool.schema_disclosed` run-stream 事件，`model.input` 除 `visibleToolCount`、`deferredToolCount` 外还报告 `disclosedToolCount`，三个计数互斥地划分目录，同一个工具不会被算两次。披露记录按 agent 身份保存在会话内，同一会话的后续运行直接继承，不会为同一个工具再付一次拒绝；reviewer 与主 agent 的目录不同，两者的披露互不继承。该记录只存在于内存：进程重启后丢失，代价是多一次拒绝，不影响正确性。fixed 模式不经产品模型网关，无法核对模型输入，按信任处理。系统提示词在提交时固定，因此延迟工具的规则随该工具的 description 提供；提示词只保留常驻规则和首屏可见工具的规则。提示词按名字点到的工具必须保持常驻首屏：提示词让模型"用 task 工具"、让它在拿到 tool-output ref 时用 `read_tool_output`，却把这两个工具藏起来，只会换来一次拒绝加一次重试，代价高于省下的 schema 字节。延迟工具目录由 Hyperbot 提供。模型可用 `list:all` 浏览工具名，用 `select:<名字>` 加载指定 schema。用户已挂载的连接器首屏可见，因为挂载本身就是一次选择；已启用但未授权的连接器以延迟占位条目提交其声明的工具，模型可发现它、得知需要授权并据此申请，调用占位条目只返回该指引，不会执行。
 

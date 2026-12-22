@@ -1075,15 +1075,13 @@ export function productWebSearchReady(webSearch: WorkspaceAgentOptions["webSearc
 }
 
 /** The configuration record must describe the search this run can actually
- *  execute: the Web connector must be enabled, and then either the Bot's native
- *  grant or the product tool supplies search. */
+ *  execute: the Bot's native grant, the product tool, or both. */
 export async function webSearchReadyForRun(input: {
   hyperbotConfig?: HyperbotAgentConfig;
   webSearch: WorkspaceAgentOptions["webSearch"];
   settings: () => WebSearchSettings;
   nativeWebSearchAvailable?: typeof hyperbotWebSearchAvailable;
 }): Promise<boolean> {
-  if (typeof input.webSearch !== "function") return false;
   const product = productWebSearchReady(input.webSearch, input.settings);
   if (!input.hyperbotConfig) return product;
   return (await (input.nativeWebSearchAvailable ?? hyperbotWebSearchAvailable)(input.hyperbotConfig)) || product;

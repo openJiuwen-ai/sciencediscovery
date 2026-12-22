@@ -241,117 +241,6 @@ test("gateway keeps native Skill continuations visible and reopens normal tools 
   assert.deepEqual([...loaded], ["literature-searcher"]);
 });
 
-test("Hyperbot hides and rejects native web tools when the Web connector is disabled", async (context) => {
-  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-web-gate-"));
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const workspaceRoot = join(root, "workspace");
-  const dataDir = join(root, "data");
-  await mkdir(workspaceRoot);
-  await mkdir(dataDir);
-  const token = `tok-${randomUUID()}`;
-  const gatewayToken = `gw-${randomUUID()}`;
-  const nativeTools = ["read_tool_result", "web_search", "fetch_webpage"].map(name => ({
-    type: "function", function: { name, description: name, parameters: { type: "object", properties: {} } },
-  }));
-  const runCase = async (caseId: string, enabledConnectorIds: string[], hallucinateWebCall: boolean) => {
-    const visibleSnapshots: string[][] = [];
-    let gatewayStatus = 0;
-    let gatewayError = "";
-    let botToolsProbed = false;
-    let submittedToolNames: string[] = [];
-    let externalId = "";
-    let base!: URL;
-    const execution = () => ({ externalId, run: { id: `host-${caseId}`, state: "succeeded", output: "Done." } });
-    const server = createServer((request, response) => {
-      void (async () => {
-        const url = new URL(request.url ?? "/", base);
-        if (await handleHyperbotModelGateway(request, response, url)) return;
-        if (url.pathname.endsWith("/tools")) {
-          botToolsProbed = true;
-          response.setHeader("content-type", "application/json");
-          response.end(JSON.stringify([
-            { name: "web_search", enabled: true },
-            { name: "fetch_webpage", enabled: true },
-          ]));
-        } else if (url.pathname === "/provider/chat/completions") {
-          const chunks: Buffer[] = [];
-          for await (const chunk of request) chunks.push(chunk);
-          const body = JSON.parse(Buffer.concat(chunks).toString()) as { tools: Array<{ function: { name: string } }> };
-          visibleSnapshots.push(body.tools.map(tool => tool.function.name));
-          response.writeHead(200, { "content-type": "text/event-stream" });
-          const delta = hallucinateWebCall
-            ? { tool_calls: [{ index: 0, id: "tc-web", type: "function", function: { name: "web_search", arguments: "{}" } }] }
-            : { content: "Done." };
-          response.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
-          response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: hallucinateWebCall ? "tool_calls" : "stop" }] })}\n\n`);
-          response.end("data: [DONE]\n\n");
-        } else if (url.pathname === "/v1/host-executions") {
-          const chunks: Buffer[] = [];
-          for await (const chunk of request) chunks.push(chunk);
-          const payload = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string; tools?: Array<{ name: string }> };
-          externalId = payload.externalId;
-          submittedToolNames = (payload.tools ?? []).map(tool => tool.name);
-          response.writeHead(202).end(JSON.stringify(execution()));
-        } else if (url.pathname.endsWith("/events")) {
-          const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
-            method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
-            body: JSON.stringify({ model: "fixture", messages: [{ role: "system", content: "Fixture" }, { role: "user", content: "Check web access." }], tools: nativeTools, stream: true }),
-            signal: AbortSignal.timeout(6000),
-          });
-          gatewayStatus = result.status;
-          gatewayError = await result.text();
-          response.writeHead(200, { "content-type": "text/event-stream" });
-          response.end(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: `host-${caseId}`, attempt: 0, type: "run.state_changed", state: "succeeded" })}\n\n`);
-        } else response.end(JSON.stringify(execution()));
-      })().catch(error => { if (!response.headersSent) response.writeHead(500); response.end(String(error)); });
-    });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
-    try {
-      const unused = async () => { throw new Error("unexpected host execution"); };
-      const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
-        botId: "bot-web", toolCatalog: { id: "science-tools", version: "1" } })({
-        config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir },
-        enabledConnectorIds, sessionId: `web-gate-${caseId}`, workspaceRoot, runTimeoutMs: 8000,
-        versioning: { agentId: "main", trajectoryId: `web-gate-${caseId}`, requestExecutionId: `req-${caseId}` },
-        executePython: unused, executeShell: unused,
-        webSearch: unused, webFetch: unused,
-      });
-      let executionError: unknown;
-      try {
-        await handle.execute("Check web access.");
-      } catch (error) {
-        executionError = error;
-      }
-      return { visibleSnapshots, submittedToolNames, gatewayStatus, gatewayError, botToolsProbed, executionError };
-    } finally {
-      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    }
-  };
-
-  const disabled = await runCase("disabled", [], false);
-  assert.equal(disabled.executionError, undefined);
-  assert.deepEqual(disabled.visibleSnapshots, [["read_tool_result"]]);
-  assert.equal(disabled.submittedToolNames.includes("web_fetch"), false, "disabled Web connector must not submit product web_fetch");
-  assert.equal(disabled.submittedToolNames.includes("web_search"), false, "disabled Web connector must not submit product web_search");
-  assert.equal(disabled.gatewayStatus, 200);
-  assert.equal(disabled.botToolsProbed, false, "disabled Web connector must not probe native web grants");
-
-  const hallucinated = await runCase("hallucinated", [], true);
-  assert.deepEqual(hallucinated.visibleSnapshots, [["read_tool_result"]]);
-  assert.ok(hallucinated.executionError instanceof Error);
-  assert.match(hallucinated.executionError.message, /Tools are outside the execution policy: web_search/);
-  assert.doesNotMatch(hallucinated.gatewayError, /"name":"web_search"/,
-    "the rejected tool call must never be emitted to the Worker");
-
-  const enabled = await runCase("enabled", ["web"], false);
-  assert.equal(enabled.executionError, undefined);
-  assert.deepEqual(enabled.visibleSnapshots, [["read_tool_result", "web_search", "fetch_webpage"]]);
-  assert.equal(enabled.gatewayStatus, 200);
-  assert.equal(enabled.botToolsProbed, true);
-});
-
 test("Hyperbot records the final input checkpoint without scanning a discarded before-state", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-input-state-"));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -1549,7 +1438,7 @@ test("mirrors a native fetch reply into the memory graph once", async () => {
     const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
       botId: "bot-1", toolCatalog: { id: "science-tools", version: "1" } })({
       config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir, contextWindow: 32_768 },
-      enabledConnectorIds: ["web"], gatewayHistory: priorHistory, sessionId: "session", workspaceRoot, runTimeoutMs: 8000,
+      enabledConnectorIds: [], gatewayHistory: priorHistory, sessionId: "session", workspaceRoot, runTimeoutMs: 8000,
       versioning: { agentId: "main", trajectoryId: "trajectory", requestExecutionId: "execution" },
       executePython: unused, executeShell: unused, webFetch: unused as never,
       recordWebResult: async (toolCallId, result) => { recorded.push({ toolCallId, result }); },
