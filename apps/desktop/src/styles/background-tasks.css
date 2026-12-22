@@ -165,13 +165,22 @@
 }
 
 .bg-section-head {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 9px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   font-size: 12.5px;
   color: var(--muted);
+  text-align: left;
+  cursor: pointer;
 }
+
+.bg-section-head:hover { background: var(--surface-hover, rgba(0, 0, 0, .03)); }
+.bg-section-head:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 
 .bg-section-title {
   color: var(--text);

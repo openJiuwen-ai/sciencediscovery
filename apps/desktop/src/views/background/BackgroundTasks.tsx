@@ -401,10 +401,12 @@ export function BackgroundTasksSection({
 }: BackgroundTasksSectionProps) {
   const [expandedKey, setExpandedKey] = useState<string>();
   const [completedOpen, setCompletedOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
 
   useEffect(() => {
     setExpandedKey(undefined);
     setCompletedOpen(false);
+    setCollapsed(false);
   }, [sessionId]);
 
   if (tasks.length === 0) return null;
@@ -430,18 +432,24 @@ export function BackgroundTasksSection({
 
   return (
     <section aria-label={TEXT.backgroundTasks.sectionAria} className="bg-section">
-      <div className="bg-section-head">
+      <button
+        aria-expanded={!collapsed}
+        className="bg-section-head"
+        onClick={() => setCollapsed((value) => !value)}
+        title={collapsed ? TEXT.backgroundTasks.expandAll : TEXT.backgroundTasks.collapseAll}
+        type="button"
+      >
         <span className="bg-section-title">{TEXT.backgroundTasks.title}</span>
         <span className="bg-section-summary">{TEXT.backgroundTasks.activeSummary(active.length)}</span>
         <span className="bg-section-hint">
           {active.some((task) => task.status === "running") ? (
             <span aria-hidden="true" className="bg-spinner bg-spinner-small" />
           ) : null}
-          {TEXT.backgroundTasks.panelHint}
+          <span aria-hidden="true">{collapsed ? "▸" : "▾"}</span>
         </span>
-      </div>
-      {active.length > 0 ? <div className="bg-cards">{active.map(renderCard)}</div> : null}
-      {completed.length > 0 ? (
+      </button>
+      {!collapsed && active.length > 0 ? <div className="bg-cards">{active.map(renderCard)}</div> : null}
+      {!collapsed && completed.length > 0 ? (
         <div className="bg-completed">
           <button
             aria-expanded={completedOpen}

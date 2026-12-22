@@ -500,3 +500,32 @@ test("English labels render through the same TEXT proxy", () => {
     setLanguage(previous);
   }
 });
+
+test("the footer header folds and unfolds every background task card", async () => {
+  const tasks = [
+    task({ id: "e", kind: "evolve", title: "evolve 搜索", status: "running", actions: ["stop"] }),
+    task({ id: "d", kind: "execution", title: "已结束的命令", status: "completed" }),
+  ];
+  const markup = renderToStaticMarkup(
+    <BackgroundTasksSection client={staticClient()} onAction={() => {}} onOpenTask={() => {}} sessionId="s1" tasks={tasks} />,
+  );
+  assert.doesNotMatch(markup, /统一收入|右栏「任务」/u, "the old panel hint is gone");
+
+  let view!: ReactTestRenderer;
+  await act(async () => {
+    view = create(
+      <BackgroundTasksSection client={staticClient()} onAction={() => {}} onOpenTask={() => {}} sessionId="s1" tasks={tasks} />,
+    );
+  });
+  const cards = () => view.root.findAll((node) => node.type === "div" && String(node.props.className).includes("bg-cards"));
+  const head = () => view.root.findAll((node) => node.type === "button" && String(node.props.className).includes("bg-section-head"))[0]!;
+  assert.equal(cards().length, 1, "active cards start visible");
+  assert.equal(head().props["aria-expanded"], true);
+  await act(async () => { head().props.onClick(); });
+  assert.equal(cards().length, 0, "collapsing hides the cards");
+  assert.equal(head().props["aria-expanded"], false);
+  await act(async () => { head().props.onClick(); });
+  assert.equal(cards().length, 1, "unfolding restores the cards");
+  assert.equal(head().props["aria-expanded"], true);
+  await act(async () => { view.unmount(); });
+});
