@@ -2,6 +2,18 @@
   "version": 1,
   "entries": [
     {
+      "source": "services/api/src/agent-watches.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-watches.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/runner-review.fixture.ts",
       "risk": "P2",
       "owner": "api",
