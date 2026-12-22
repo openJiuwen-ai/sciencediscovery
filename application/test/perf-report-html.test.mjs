@@ -1128,6 +1128,55 @@ test("F2: a run with no prompt-size doc renders a ⑦ not-run placeholder card i
   }
 });
 
+test("F3 (zhaozhaozz / bot): a history-only ⑦ (earlier chain point, no ⑦ doc this run) still renders the ⑦ card with its history curve", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // The current dir has no perf-7-prompt-size-*.json, but an earlier chain
+    // entry carries a numeric ⑦ point (10000 chars). The card must NOT be
+    // skipped by the empty guard: it renders the card-top metric curve with a
+    // gap for the current run, plus the "本次未测量" note explaining the gap.
+    const earlierPs = PROMPT_SIZE_CHAIN_ROWS.map((r) => (r.component === "prompt-size" ? { ...r, durationMs: 10000 } : r));
+    writeFileSync(join(dir, "perf-history-win.json"), JSON.stringify({
+      history: [
+        {
+          runId: 111, generatedAt: "2026-12-01T10:00:00Z",
+          gates: [
+            { gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 40000, verdict: "ok" }] },
+            { gate: "7-prompt-size", machine: "ci", rows: earlierPs },
+          ],
+        },
+        {
+          runId: 222, generatedAt: "2026-12-01T12:00:00Z",
+          gates: [
+            { gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 52000, verdict: "ok" }] },
+          ],
+        },
+      ],
+    }));
+    writeFileSync(join(dir, "install.json"), JSON.stringify({
+      ...INSTALL_OK, machine: "ci", generatedAt: "2026-12-01T12:00:00Z",
+      rows: [{ component: "install-dit", durationMs: 52000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+    }));
+    // no writePromptSize(dir): the current run has no ⑦ doc
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    const psCard = trend.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("⑦ 提示词数量"));
+    assert.ok(psCard, "F3: ⑦ keeps its trend card when only an earlier run has a ⑦ point");
+    assert.ok(psCard.includes("10000 chars"), "F3: the history curve keeps the earlier ⑦ point");
+    assert.ok(psCard.includes("not-run-strip"), "F3: the gap for the current run is explained by a strip");
+    assert.ok(psCard.includes("本次未测量"), "F3: the strip says this run was not measured (not a zero)");
+    assert.ok(!psCard.includes("未运行（1 个 run 均无 ⑦ 采样）"), "F3: it is not the all-runs-not-run placeholder");
+    // the card-top metric curve draws the one history point (gap at the current run)
+    const psCircles = (psCard.match(/<svg class="bigchart"[^>]*>[\s\S]*?<\/svg>/g) || [])
+      .map((s) => (s.match(/<circle /g) || []).length);
+    assert.ok(psCircles.length >= 1 && psCircles.every((n) => n === 1), `F3: the ⑦ curve holds the single history point, got ${JSON.stringify(psCircles)}`);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 test("F37: the size card's delta wears MB, never ms", () => {
   const { parent, dir } = trendFixture();
   try {
