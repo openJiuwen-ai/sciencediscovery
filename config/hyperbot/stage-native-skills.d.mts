@@ -38,6 +38,14 @@ export interface StagedSkillDocument {
   resources: Array<{ path: string; file: URL }>;
 }
 
+export interface NativeSkillOmissionReport {
+  name: string;
+  omitted: Array<{ path: string; reason: string }>;
+  truncated: boolean;
+}
+
+export function formatNativeSkillOmissionWarning(report: NativeSkillOmissionReport): string | undefined;
+
 export function stageNativeSkills(options: {
   skillsRoot: string;
   cacheDir: string;
@@ -45,4 +53,5 @@ export function stageNativeSkills(options: {
   omit?: readonly string[];
   limit?: number;
   readLimits?: NativeSkillReadLimits;
+  onOmitted?: (report: NativeSkillOmissionReport) => void;
 }): Promise<StagedSkillDocument[]>;

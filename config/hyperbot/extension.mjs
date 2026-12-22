@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { singlePageReader } from "./single-page-reader.mjs";
 import { noteRelayFailure, searchFeedback } from "./search-feedback.mjs";
-import { nativeSkillReadLimits, stageNativeSkills } from "./stage-native-skills.mjs";
+import { formatNativeSkillOmissionWarning, nativeSkillReadLimits, stageNativeSkills } from "./stage-native-skills.mjs";
 import { skillSwitchSource } from "./skill-switch-state.mjs";
 import { managedSkillSource } from "./managed-skills.mjs";
 
@@ -103,7 +103,13 @@ const managedSkillsRoot = process.env.SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT
   || join(dataDir, "skills");
 const grants = [{ botId, userId, applicationId: appId }];
 const readLimits = nativeSkillReadLimits(skillReadCapabilities);
-const stagedSkills = await stageNativeSkills({ skillsRoot, cacheDir, grants, readLimits });
+const stagedSkills = await stageNativeSkills({
+  skillsRoot, cacheDir, grants, readLimits,
+  onOmitted: (report) => {
+    const warning = formatNativeSkillOmissionWarning(report);
+    if (warning) console.warn(warning);
+  },
+});
 const managedSkills = managedSkillSource({ grants, cacheDir, managedSkillsRoot, readLimits });
 // Service-principal runs carry applicationId on the tool scope; omitting it
 // makes nativeSkillsPlugin treat every grant as non-matching.
