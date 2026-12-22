@@ -173,6 +173,14 @@ test("Wiki readiness waits for an unreachable local service and re-probes to rea
     assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
     assert.match(catalog.getStatus("llm-wiki").error ?? "", /HTTP 500/);
 
+    // An endpoint-scoped HTTP 406 from an answering service or proxy is an
+    // upstream failure with its HTTP reason, not "waiting" — even with no
+    // origin configured (the configured branch would mask the waiting check).
+    upstream = async () => ({ ...unreachable, structuredContent: { ok: false, kind: "http", failureKind: "unreachable", statusCode: 406, failureScope: "endpoint" } });
+    await catalog.refresh();
+    assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
+    assert.match(catalog.getStatus("llm-wiki").error ?? "", /HTTP 406/);
+
     // With an explicit origin, an unreachable one is an upstream failure too.
     process.env.SCIENCE_AGENT_LLM_WIKI_URL = "http://127.0.0.1:8100";
     upstream = async () => unreachable;
@@ -183,13 +191,6 @@ test("Wiki readiness waits for an unreachable local service and re-probes to rea
     upstream = async () => ({ ...unreachable, structuredContent: { ok: false, kind: "http", failureKind: "semantic-error", statusCode: 401 } });
     await catalog.refresh();
     assert.match(catalog.getStatus("llm-wiki").error ?? "", /authentication failed/);
-
-    // An endpoint-scoped HTTP 406 answers (the service is up and rejecting the
-    // probe): it is an upstream failure with its HTTP reason, not "waiting".
-    upstream = async () => ({ ...unreachable, structuredContent: { ok: false, kind: "http", failureKind: "unreachable", statusCode: 406, failureScope: "endpoint" } });
-    await catalog.refresh();
-    assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
-    assert.match(catalog.getStatus("llm-wiki").error ?? "", /HTTP 406/);
 
     upstream = async () => ({ attempts: [], content: [], durationMs: 1, isError: false, requestId: "test", serverId: "llm-wiki", structuredContent: {}, toolName: "search" } as McpInvokeResponse);
     await catalog.refresh();
