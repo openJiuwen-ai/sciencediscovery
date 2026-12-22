@@ -20,10 +20,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import type { ServerResponse } from "node:http";
+import type { RunnerClient } from "@sciencediscovery/executor";
+import type { ShellExecutionRequest } from "@sciencediscovery/schema";
 
 import { SessionStore } from "../store.js";
 import { SkillLibraryCatalog } from "../skill-library-catalog.js";
-import { createNotificationRun, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns } from "./index.js";
+import { cancelSessionRun, createNotificationRun, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns } from "./index.js";
 import { notificationPrompt } from "../notification-dispatch.js";
 import { configurationFramework } from "../configuration/framework.js";
 
@@ -206,4 +209,40 @@ test("a run interrupted by a storage failure is not a restart resume", async (co
   assert.equal(wake.wakeAttempt, undefined);
   assert.equal(wake.prompt, notificationPrompt(batch));
   assert.doesNotMatch(wake.prompt, /Interruption notice|service restart|has no reported outcome/);
+});
+
+
+test("Stop cancels a subagent notification-continuation run's background execution", async (context) => {
+  const { store, session, libraries } = await fixture(context);
+  const child = await store.createSubagent(session.id, "original-run", { description: "continued work", prompt: "Do the work." }, {});
+  const childOwner = { sessionId: session.id, agentId: `subagent:${child.id}` };
+  store.notifications.complete(childOwner, "exec-earlier", "Execution exec-earlier on Runner local: completed; provenance committed. Do not replay the command.");
+  const batch = store.notifications.prepareDelivery(childOwner);
+  assert.ok(batch);
+  const wake = await createNotificationRun(store, libraries, batch);
+  assert.ok(wake);
+  assert.equal(wake.notificationDelivery?.agentId, childOwner.agentId);
+  assert.equal(store.notifications.acknowledge(wake.notificationDelivery!), true);
+  await store.updateSessionRunStatus(session.id, wake.id, "running", { startedAt: new Date().toISOString() });
+
+  let cancels = 0;
+  const runner = {
+    startShellExecution: async (input: ShellExecutionRequest) => ({ ...childOwner, id: input.executionId, state: "running", queuedAt: new Date().toISOString() }),
+    cancelShellExecution: async (id: string) => { cancels += 1; return { ...childOwner, id, state: "running", queuedAt: "now" }; },
+    getShellExecution: async (id: string) => ({ ...childOwner, id, state: cancels > 0 ? "cancelled" : "running", queuedAt: "now" }),
+  } as unknown as RunnerClient;
+  const job = await store.shellExecutions.start(childOwner, { runnerId: "local", workspaceId: "ws", turnId: child.id, background: true },
+    () => runner, (id, dispatch) => dispatch({ executionId: id } as ShellExecutionRequest));
+
+  let status = 0;
+  let body = "";
+  const response = {
+    writeHead(code: number) { status = code; return response; },
+    end(chunk?: string) { if (chunk) body += chunk; return response; },
+  } as unknown as ServerResponse;
+  await cancelSessionRun(response, store, session.id, wake.id, () => runner);
+  assert.equal(status, 202, body);
+  assert.equal(cancels, 1, "the continued subagent's execution reaches the Runner cancel route");
+  assert.equal((await store.shellExecutions.wait(job.id, childOwner, 2_000)).state, "cancelled");
+  assert.deepEqual(store.notifications.unread(childOwner), [], "the Stop-cancelled execution leaves no unread notice");
 });

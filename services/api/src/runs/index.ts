@@ -519,8 +519,8 @@ type StopExecutionRunner = (runnerId: string) => RunnerClient;
 const STOP_EXECUTION_CANCEL_WAIT_MS = 3_000;
 
 /** The stopped turn itself and every child Agent (recursively) created under it. */
-function stoppedTurnIds(store: SessionStore, sessionId: string, rootTurnId: string): Set<string> {
-  const ids = new Set([rootTurnId]);
+function stoppedTurnIds(store: SessionStore, sessionId: string, rootTurnId: string, additionalRoots: readonly string[] = []): Set<string> {
+  const ids = new Set([rootTurnId, ...additionalRoots.filter((id) => id.length > 0)]);
   let added = true;
   while (added) {
     added = false;
@@ -534,6 +534,14 @@ function stoppedTurnIds(store: SessionStore, sessionId: string, rootTurnId: stri
   return ids;
 }
 
+/** A notification-continuation run executes inside the continued subagent, whose
+ *  executions carry turnId = subagent.id while the SessionRun has a fresh id. */
+function continuationTurnRoots(run: Pick<SessionRun, "notificationDelivery">): string[] {
+  const agentId = run.notificationDelivery?.agentId;
+  const prefix = "subagent:";
+  return agentId?.startsWith(prefix) && agentId.length > prefix.length ? [agentId.slice(prefix.length)] : [];
+}
+
 /** Mark the turns stopped synchronously (so no new execution can land), then
  *  cancel their non-terminal executions and suppress their completion notices. */
 function beginStopRunExecutions(
@@ -541,8 +549,9 @@ function beginStopRunExecutions(
   sessionId: string,
   rootTurnId: string,
   runner?: StopExecutionRunner,
+  additionalRoots: readonly string[] = [],
 ): Promise<void> {
-  const turnIds = stoppedTurnIds(store, sessionId, rootTurnId);
+  const turnIds = stoppedTurnIds(store, sessionId, rootTurnId, additionalRoots);
   store.shellExecutions.markTurnsStopped(sessionId, [...turnIds]);
   return store.shellExecutions.cancelForStoppedTurns(sessionId, turnIds, runner)
     .then(() => undefined)
@@ -4118,7 +4127,7 @@ export async function cancelCurrentSessionRun(
   }
   cancelledRuns.add(active.id);
   runLog.info("run_cancel_requested", { reason: "user_cancelled", runId: active.id, sessionId });
-  const stopExecutions = active.status === "queued" ? Promise.resolve() : beginStopRunExecutions(store, sessionId, active.id, runner);
+  const stopExecutions = active.status === "queued" ? Promise.resolve() : beginStopRunExecutions(store, sessionId, active.id, runner, continuationTurnRoots(active));
   const controller = activeRunAbortControllers.get(active.id);
   if (controller) controller.abort();
   else if (active.status === "blocked" && active.configurationWait) {
@@ -5737,7 +5746,7 @@ export async function cancelSessionRun(
   }
   cancelledRuns.add(runId);
   runLog.info("run_cancel_requested", { reason: "user_cancelled", runId, sessionId });
-  const stopExecutions = run.status === "queued" ? Promise.resolve() : beginStopRunExecutions(store, sessionId, runId, runner);
+  const stopExecutions = run.status === "queued" ? Promise.resolve() : beginStopRunExecutions(store, sessionId, runId, runner, continuationTurnRoots(run));
   const controller = activeRunAbortControllers.get(runId);
   if (controller) {
     controller.abort();
