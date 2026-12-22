@@ -52,6 +52,11 @@ _NAME_LINE = re.compile(r"^name:.*$", re.MULTILINE)
 # ever younger than the last write and the TTL bounds external edits (a direct
 # JW-web change) before a read sees them. 0 disables the cache entirely.
 DEFAULT_LIST_CACHE_TTL_S = 30.0
+# A non-atomic rewrite of skills_state.json by another process can briefly leave
+# invalid JSON. Import/toggle/state reads serialize through _defaults_lock; keep
+# bounded retries for that external window before failing the listing.
+_STATE_READ_ATTEMPTS = 5
+_STATE_READ_RETRY_DELAY_S = 0.02
 
 # ScienceDiscovery's default research profile. Explicit SDK toggles always win.
 DEFAULT_DISABLED_BUILTINS = frozenset({
@@ -181,12 +186,19 @@ class SkillSync:
                 if not retired and not native:
                     continue
                 state_file = directory.parent / "skills_state.json"
-                try:
-                    state = json.loads(state_file.read_text(encoding="utf-8"))
-                except FileNotFoundError:
-                    state = {}
-                except (OSError, ValueError) as error:
-                    raise RuntimeError("Cannot read SDK skill choices; research defaults were not applied") from error
+                for attempt in range(_STATE_READ_ATTEMPTS):
+                    try:
+                        state = json.loads(state_file.read_text(encoding="utf-8"))
+                        break
+                    except FileNotFoundError:
+                        state = {}
+                        break
+                    except ValueError as error:
+                        if attempt + 1 >= _STATE_READ_ATTEMPTS:
+                            raise RuntimeError("Cannot read SDK skill choices; research defaults were not applied") from error
+                        await asyncio.sleep(_STATE_READ_RETRY_DELAY_S)
+                    except OSError as error:
+                        raise RuntimeError("Cannot read SDK skill choices; research defaults were not applied") from error
                 if not isinstance(state, dict) or not isinstance(state.get("skill_configs", {}), dict):
                     raise RuntimeError("Invalid SDK skill choices; research defaults were not applied")
                 if name in state.get("skill_configs", {}):
@@ -299,7 +311,11 @@ class SkillSync:
                 skill_md = package / "SKILL.md"
                 skill_md.write_text(_renamed(skill_md.read_text(encoding="utf-8"), name), encoding="utf-8")
             (package / MARKER).write_text(json.dumps({"id": skill_id, "hash": digest}), encoding="utf-8")
-            answer = await self._rpc(self._url, "skills.import_local", {"path": str(package), "force": True}, timeout=120)
+            # JiuwenSwarm rewrites skills_state.json during import. Take the
+            # state-file read lock here (inside sync's _lock, never the reverse)
+            # so a concurrent listed() cannot observe a partial write.
+            async with self._defaults_lock:
+                answer = await self._rpc(self._url, "skills.import_local", {"path": str(package), "force": True}, timeout=120)
         if not answer.get("success", False):
             raise RuntimeError(str(answer.get("detail") or answer)[:300])
         # Write-through: the cached list predates this import.
