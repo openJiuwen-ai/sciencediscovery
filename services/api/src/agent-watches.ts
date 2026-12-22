@@ -164,6 +164,21 @@ export class AgentWatches {
       .all(sessionId) as unknown as WatchRow[]).map(rowToWatch);
   }
 
+  /** All watches for several Sessions in one read (sidebar summaries). */
+  listSessions(sessionIds: readonly string[]): Map<string, AgentWatch[]> {
+    const result = new Map<string, AgentWatch[]>();
+    if (!sessionIds.length) return result;
+    const rows = this.db.prepare("SELECT * FROM agent_watches WHERE session IN (SELECT value FROM json_each(?)) ORDER BY created, id")
+      .all(JSON.stringify([...new Set(sessionIds)])) as unknown as WatchRow[];
+    for (const row of rows) {
+      const watch = rowToWatch(row);
+      const list = result.get(watch.sessionId) ?? [];
+      list.push(watch);
+      result.set(watch.sessionId, list);
+    }
+    return result;
+  }
+
   get(owner: ExecutionOwner, id: string): AgentWatch | undefined {
     const row = this.db.prepare("SELECT * FROM agent_watches WHERE id = ? AND session = ? AND agent = ?")
       .get(id, owner.sessionId, owner.agentId) as unknown as WatchRow | undefined;

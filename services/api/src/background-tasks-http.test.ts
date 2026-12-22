@@ -204,6 +204,18 @@ async function startFixture(context: TestContext): Promise<Fixture> {
   };
 }
 
+test("project session listing never waits on the Idea Tree engine", async (context) => {
+  const f = await startFixture(context);
+  f.ideaCommands.length = 0;
+  const started = Date.now();
+  const listed = await fetch(`${f.origin}/api/projects/${f.projectId}/sessions?state=all`, { headers });
+  const elapsed = Date.now() - started;
+  assert.equal(listed.status, 200);
+  assert.equal(f.ideaCommands.some((command) => command.operation === "list"), false,
+    "the sidebar summary must use batched local reads, not the remote research engine");
+  assert.ok(elapsed < 1_000, `session listing took ${elapsed}ms`);
+});
+
 test("background task list aggregates the four background kinds and the session list carries background counts", async (context) => {
   const f = await startFixture(context);
   const response = await fetch(`${f.origin}/api/sessions/${f.sessionId}/background-tasks`, { headers });
@@ -233,7 +245,8 @@ test("background task list aggregates the four background kinds and the session 
   const listed = await fetch(`${f.origin}/api/projects/${f.projectId}/sessions?state=all`, { headers });
   assert.equal(listed.status, 200);
   const sessions = await listed.json() as Array<{ id: string; background?: { active: number; blocked: number; paused: number } }>;
-  assert.deepEqual(sessions.find((session) => session.id === f.sessionId)?.background, { active: 4, blocked: 0, paused: 0 });
+  assert.deepEqual(sessions.find((session) => session.id === f.sessionId)?.background, { active: 3, blocked: 0, paused: 0 },
+    "sidebar counts cover local durable sources; Idea Tree is not queried on this path");
 
   const watchDetail = await fetch(`${f.origin}/api/sessions/${f.sessionId}/watches/${f.watchId}`, { headers });
   assert.equal(watchDetail.status, 200);

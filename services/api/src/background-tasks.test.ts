@@ -102,7 +102,7 @@ test("actions follow backend capability: everything active can stop, only idea a
   assert.deepEqual(ideaTaskView(idea({ status: "pausing" }), { now: NOW }).actions, ["stop"]);
   assert.deepEqual(ideaTaskView(idea({ status: "paused" }), { now: NOW }).actions, ["resume", "stop"]);
   assert.deepEqual(ideaTaskView(idea({ status: "completed" }), { now: NOW }).actions, []);
-  assert.deepEqual(ideaTaskView(idea({ status: "interrupted" }), { now: NOW }).actions, []);
+  assert.deepEqual(ideaTaskView(idea({ status: "interrupted" }), { now: NOW }).actions, ["resume", "stop"]);
 
   assert.deepEqual(watchTaskView(watch(), { now: NOW }).actions, ["pause", "stop"]);
   assert.deepEqual(watchTaskView(watch({ state: "paused" }), { now: NOW }).actions, ["resume", "stop"]);

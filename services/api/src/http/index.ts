@@ -4208,15 +4208,24 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           runs.push(run);
           evolveRunsBySession.set(run.sessionId, runs);
         }
-        const withBackground = await Promise.all(sessions.map(async (session) => {
+        // The sidebar summary is built from batched local reads only. It must
+        // not query the Idea Tree engine (15 s timeout) or read executions per
+        // owner: that made every project session listing an N+1.
+        const sessionIds = sessions.map((session) => session.id);
+        const executionsBySession = store.shellExecutions.backgroundBySessions(sessionIds);
+        const watchesBySession = store.watches.listSessions(sessionIds);
+        const withBackground = sessions.map((session) => {
           const activeRun = activeRuns.get(session.id);
-          const sources = await loadSessionBackgroundSources(backgroundRouteDeps, session.id, evolveRunsBySession.get(session.id) ?? []);
-          const { counts } = buildBackgroundTasks(sources);
+          const { counts } = buildBackgroundTasks({
+            evolveRuns: evolveRunsBySession.get(session.id) ?? [],
+            executions: executionsBySession.get(session.id) ?? [],
+            watches: watchesBySession.get(session.id) ?? [],
+          });
           return {
             ...(activeRun === undefined ? session : { ...session, activeRun }),
             background: { active: counts.active, blocked: counts.blocked, paused: counts.paused },
           };
-        }));
+        });
         sendJson(response, 200, withBackground);
         return;
       }

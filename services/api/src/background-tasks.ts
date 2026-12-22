@@ -151,7 +151,7 @@ function evolveActions(status: BackgroundTaskStatus): BackgroundTaskAction[] {
 
 function ideaActions(rawStatus: string): BackgroundTaskAction[] {
   if (rawStatus === "running") return ["pause", "stop"];
-  if (rawStatus === "paused") return ["resume", "stop"];
+  if (rawStatus === "paused" || rawStatus === "interrupted") return ["resume", "stop"];
   if (rawStatus === "pausing") return ["stop"];
   return [];
 }
