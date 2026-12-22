@@ -85,12 +85,17 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const [previewFailed, setPreviewFailed] = useState(false);
   const requestId = useRef<string | undefined>(undefined);
   const previewSeq = useRef(0);
+  const liveSession = useRef(run.sessionId);
+  const liveRun = useRef(run.id);
   const liveArtifact = useRef(artifactId);
   const liveVersion = useRef(versionId);
+  liveSession.current = run.sessionId;
+  liveRun.current = run.id;
   liveArtifact.current = artifactId;
   liveVersion.current = versionId;
   const planEpoch = useRef(0);
   const shownRun = useRef(run.id);
+  const shownSession = useRef(run.sessionId);
   const shownRound = useRef<string | undefined>(undefined);
   const onErrorRef = useRef(onError);
   const onRunChangedRef = useRef(onRunChanged);
@@ -103,6 +108,22 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     setPreview(undefined);
     setPreviewFailed(false);
   }, []);
+
+  const previewIsCurrent = (
+    seq: number,
+    sessionId: string,
+    runId: string,
+    round: string | undefined,
+    artifact: string,
+    version: string,
+  ): boolean => seq === previewSeq.current
+    && liveSession.current === sessionId
+    && liveRun.current === runId
+    && shownRound.current === round
+    && liveArtifact.current === artifact
+    && liveVersion.current === version;
+
+  useEffect(() => () => { previewSeq.current += 1; }, []);
 
   useEffect(() => {
     if (!retrievalEnabled || blocked || typeof client.request !== "function") {
@@ -146,14 +167,16 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
 
   useEffect(() => {
     const epoch = ++planEpoch.current;
-    if (shownRun.current !== run.id) {
+    if (shownRun.current !== run.id || shownSession.current !== run.sessionId) {
       shownRun.current = run.id;
+      shownSession.current = run.sessionId;
       shownRound.current = undefined;
       requestId.current = undefined;
       setPlan(undefined);
       setResult(undefined);
       setFailed(false);
       setPlanFailed(false);
+      clearPreview();
     }
     if (blocked || typeof client.request !== "function") {
       setRefreshing(false);
@@ -170,6 +193,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         requestId.current = undefined;
         setResult(undefined);
         setFailed(false);
+        if (shownRound.current !== undefined) clearPreview();
       }
       shownRound.current = nextRound;
       setPlan(next);
@@ -182,7 +206,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     });
     return () => { cancelled = true; };
-  }, [blocked, client, reload, run.id, run.lastSeq, run.status]);
+  }, [blocked, clearPreview, client, reload, run.id, run.lastSeq, run.sessionId, run.status]);
 
   const previewEvidence = useCallback(async (): Promise<void> => {
     if (!retrievalEnabled || !versionId || !versions.some((version) => version.id === versionId && version.artifactId === artifactId)) {
@@ -201,19 +225,12 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         object: { versionId },
         channels: ["sequence", "structure"],
       });
-      if (seq !== previewSeq.current
-        || requestedSession !== run.sessionId
-        || requestedRun !== run.id
-        || requestedRound !== shownRound.current
-        || liveArtifact.current !== requestedArtifact
-        || liveVersion.current !== requestedVersion) {
+      if (!previewIsCurrent(seq, requestedSession, requestedRun, requestedRound, requestedArtifact, requestedVersion)) {
         return;
       }
       setPreview(next);
     } catch (reason: unknown) {
-      if (seq !== previewSeq.current
-        || liveArtifact.current !== requestedArtifact
-        || liveVersion.current !== requestedVersion) {
+      if (!previewIsCurrent(seq, requestedSession, requestedRun, requestedRound, requestedArtifact, requestedVersion)) {
         return;
       }
       setPreviewFailed(true);
@@ -244,7 +261,9 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       });
       if (epoch !== planEpoch.current || round !== shownRound.current) return;
       setResult(next);
-      if (!next.retrieval?.hits.length) clearPreview();
+      // A continue receipt re-verifies evidence. Drop the earlier preview and
+      // any in-flight preview so only the receipt rows remain on screen.
+      clearPreview();
       setFailed(false);
       onRunChangedRef.current();
     } catch (reason: unknown) {
