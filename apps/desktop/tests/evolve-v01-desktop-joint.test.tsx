@@ -492,24 +492,28 @@ test("desktop preview then continue drops one revoked source and replays the sam
   }
 });
 
-test("desktop continue retries the same request after a lost receipt and same-round refresh", async () => {
+type ContinueReceipt = {
+  childRun: { id: string };
+  reused: string[];
+  recomputed: string[];
+  executionCounts: Record<string, number>;
+  retrieval?: {
+    nativeVerified: boolean;
+    hits: Array<{ caseId: string }>;
+    channels: Array<{ channel: string; status: string }>;
+  };
+};
+
+async function retryAfterLostReceipt(restartHelper: boolean): Promise<void> {
   setLanguage("zh-CN");
-  const root = await mkdtemp(resolve(tmpdir(), "v01-desktop-retry-joint-"));
+  const root = await mkdtemp(resolve(tmpdir(), restartHelper ? "v01-desktop-retry-restart-" : "v01-desktop-retry-joint-"));
   let server = await startHelper(root, "none");
   let dropFirstContinue = true;
-  const continueBodies: Array<{ requestId: string }> = [];
-  const receipts: Array<{
-    childRun: { id: string };
-    reused: string[];
-    recomputed: string[];
-    executionCounts: Record<string, number>;
-    retrieval?: {
-      nativeVerified: boolean;
-      hits: Array<{ caseId: string }>;
-      channels: Array<{ channel: string; status: string }>;
-    };
-  }> = [];
+  const continueBodies: unknown[] = [];
+  const receipts: ContinueReceipt[] = [];
+  const plans: string[] = [];
   const errors: string[] = [];
+  let dropped: ContinueReceipt | undefined;
   const client = {
     request: async (path: string, init: RequestInit = {}) => {
       const response = await fetch(`${server.origin}${path}`, {
@@ -524,10 +528,12 @@ test("desktop continue retries the same request after a lost receipt and same-ro
       const text = await response.text();
       if (!response.ok) throw new Error(`${path}: ${response.status} ${text.slice(0, 240)}`);
       const body = text ? JSON.parse(text) : undefined;
+      if (path.endsWith("/round") && body?.lastRound?.commitId) plans.push(body.lastRound.commitId);
       if (path.endsWith("/continue") && init.body) {
-        continueBodies.push(JSON.parse(String(init.body)) as { requestId: string });
+        continueBodies.push(JSON.parse(String(init.body)));
         if (dropFirstContinue) {
           dropFirstContinue = false;
+          dropped = body as ContinueReceipt;
           throw new Error("continue receipt lost");
         }
         receipts.push(body);
@@ -539,7 +545,7 @@ test("desktop continue retries the same request after a lost receipt and same-ro
   try {
     const created = await client.request("/api/projects", {
       method: "POST",
-      body: JSON.stringify({ name: "v01-desktop-retry-joint" }),
+      body: JSON.stringify({ name: restartHelper ? "v01-desktop-retry-restart" : "v01-desktop-retry-joint" }),
     }) as { id: string; firstSession: { id: string } };
     const sessionId = created.firstSession.id;
     const seeded = await runFile(process.execPath, [
@@ -579,11 +585,11 @@ test("desktop continue retries the same request after a lost receipt and same-ro
         }],
       }),
     });
-    await client.request(`/api/sessions/${sessionId}/research-history/sources/source-b`, { method: "DELETE" });
 
     let parent = (await client.request(`/api/evolve/runs?sessionId=${sessionId}`) as EvolveRun[])
       .find((item) => item.id === runId);
     assert.ok(parent);
+    const originalSeq = parent.lastSeq;
     const render = (run: EvolveRun) => (
       <EvolveContinuePanel
         client={client as never}
@@ -623,11 +629,13 @@ test("desktop continue retries the same request after a lost receipt and same-ro
     });
     const textOf = (node: { children: Array<unknown> } | string): string =>
       typeof node === "string" ? node : node.children.map((child) => textOf(child as { children: Array<unknown> } | string)).join("");
+    const previewHtml = () => panel!.root.findAll((node) => node.props.className === "evolve-continue-preview")
+      .map((node) => textOf(node)).join("");
     const receiptHtml = () => panel!.root.findAll((node) => node.props.className === "evolve-continue-retrieval")
       .map((node) => textOf(node)).join("");
     await waitFor(
-      () => JSON.stringify(panel!.toJSON()).includes(TEXT.evolve.continueRound.retrievalNative),
-      "preview before lost receipt",
+      () => previewHtml().includes(kept.caseId) && previewHtml().includes(revoked.caseId),
+      "preview of both sources before lost receipt",
     );
     await act(async () => {
       panel!.root.findAll((node) =>
@@ -640,11 +648,19 @@ test("desktop continue retries the same request after a lost receipt and same-ro
     );
     assert.equal(continueBodies.length, 1);
     assert.equal(errors.length, 1);
+    assert.ok(dropped);
+    assert.deepEqual(dropped.retrieval?.hits.map((hit) => hit.caseId).sort(), [kept.caseId, revoked.caseId].sort());
 
-    parent = (await client.request(`/api/evolve/runs?sessionId=${sessionId}`) as EvolveRun[])
-      .find((item) => item.id === runId);
-    assert.ok(parent);
+    await client.request(`/api/sessions/${sessionId}/research-history/sources/source-b`, { method: "DELETE" });
+    if (restartHelper) {
+      await server.stop();
+      server = await startHelper(root, "sequence");
+    }
+    parent = { ...parent, lastSeq: originalSeq + 1 };
     await act(async () => { panel!.update(render(parent!)); });
+    await waitFor(() => plans.length >= 2, "second same-round plan read");
+    assert.equal(plans.every((commitId) => commitId === plans[0]), true);
+    assert.equal(parent.lastSeq, originalSeq + 1);
     await waitFor(
       () => Boolean(panel?.root.findAll((node) =>
         node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.retry)[0]),
@@ -656,7 +672,7 @@ test("desktop continue retries the same request after a lost receipt and same-ro
     });
     await waitFor(() => receipts.length === 1, "retry receipt");
     assert.equal(continueBodies.length, 2);
-    assert.equal(continueBodies[0]!.requestId, continueBodies[1]!.requestId);
+    assert.deepEqual(continueBodies[0], continueBodies[1]);
     assert.equal(receipts[0]!.retrieval?.nativeVerified, false);
     assert.equal(receipts[0]!.retrieval?.channels.find((item) => item.channel === "structure")?.status, "closed");
     assert.deepEqual(receipts[0]!.retrieval?.hits.map((hit) => hit.caseId), [kept.caseId]);
@@ -666,6 +682,7 @@ test("desktop continue retries the same request after a lost receipt and same-ro
     assert.equal(receipts[0]!.recomputed.length, 1);
     assert.equal(receipts[0]!.executionCounts[receipts[0]!.recomputed[0]!], 1);
     const childId = receipts[0]!.childRun.id;
+    assert.equal(dropped.childRun.id, childId);
     const children = (await client.request(`/api/evolve/runs?sessionId=${sessionId}`) as EvolveRun[])
       .filter((item) => item.resumedFromRunId === runId);
     assert.equal(children.length, 1);
@@ -674,11 +691,7 @@ test("desktop continue retries the same request after a lost receipt and same-ro
     const replay = await client.request(`/api/evolve/runs/${runId}/continue`, {
       method: "POST",
       body: JSON.stringify(continueBodies[1]),
-    }) as {
-      childRun: { id: string };
-      executionCounts: Record<string, number>;
-      retrieval?: { hits: Array<{ caseId: string }> };
-    };
+    }) as ContinueReceipt;
     assert.equal(replay.childRun.id, childId);
     for (const itemId of ["A", "B"]) assert.equal(replay.executionCounts[itemId], 0);
     assert.equal(replay.executionCounts[receipts[0]!.recomputed[0]!], 1);
@@ -688,4 +701,13 @@ test("desktop continue retries the same request after a lost receipt and same-ro
     await server.stop();
     await rm(root, { force: true, recursive: true });
   }
+}
+
+test("desktop continue retries the same request after a lost receipt and same-round refresh", async () => {
+  await retryAfterLostReceipt(false);
 });
+
+test("desktop continue retries after a lost receipt, source revoke and helper restart", async () => {
+  await retryAfterLostReceipt(true);
+});
+
