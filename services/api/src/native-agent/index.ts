@@ -1337,6 +1337,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     ...(options.paperExtractPdf ? { paperExtractPdf: options.paperExtractPdf } : {}),
     ...(options.readOnlyWorkspaceRoot ? { readOnlyWorkspaceRoot: options.readOnlyWorkspaceRoot } : {}),
     ...(options.skillPackagesRoot ? { skillPackagesRoot: options.skillPackagesRoot } : {}),
+    ...(options.restrictSkillPackageReads ? { restrictSkillPackageReads: true } : {}),
     ...(options.loadedSkillIds ? { loadedSkillIds: options.loadedSkillIds } : {}),
     ...(options.webFetch ? { webFetch: options.webFetch } : {}),
     ...(options.webSearch ? { webSearch: options.webSearch } : {}),

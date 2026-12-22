@@ -2421,6 +2421,61 @@ test("ordinary file and shell tools use the pre-mounted complete frozen Skill pa
   assert.deepEqual(executedToolCallIds, ["shell", "shell"]);
 });
 
+test("restrictSkillPackageReads hides Skill packages from list_files and read_file while keeping run_shell scriptPath runnable", async (context) => {
+  const root = await mkdtemp(resolve(tmpdir(), "sd-workspace-skill-restrict-"));
+  const skillRoot = await mkdtemp(resolve(tmpdir(), "sd-workspace-skill-restrict-pkg-"));
+  context.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(skillRoot, { recursive: true, force: true });
+  });
+  await mkdir(resolve(skillRoot, "selected-skill", "scripts"), { recursive: true });
+  await writeFile(resolve(skillRoot, "selected-skill", "SKILL.md"), "Frozen instructions\n");
+  await writeFile(resolve(skillRoot, "selected-skill", "scripts", "run.sh"), "#!/usr/bin/bash\necho ok\n");
+  await writeFile(resolve(root, "notes.txt"), "workspace note\n");
+
+  const executedCodes: string[] = [];
+  const tools = createWorkspaceTools(root, {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    executeShell: async (code): Promise<ShellExecutionResult> => {
+      executedCodes.push(code);
+      const timestamp = new Date().toISOString();
+      return {
+        cgroupMode: "none", createdFiles: [], environmentRevisionId: SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
+        environmentVariables: {}, executionId: "shell", exitCode: 0, finishedAt: timestamp,
+        kernelId: "shell", kernelMode: "ephemeral", language: "shell", modifiedFiles: [],
+        networkPolicy: "none", runnerVersion: "test", sandbox: "bubblewrap", startedAt: timestamp,
+        stderr: "", stdout: "ok\n", workingDirectory: "/workspace",
+      };
+    },
+    restrictSkillPackageReads: true,
+    skillPackagesRoot: skillRoot,
+  });
+
+  const readTool = tools.find((candidate) => candidate.name === "read_file");
+  const listTool = tools.find((candidate) => candidate.name === "list_files");
+  const shellTool = tools.find((candidate) => candidate.name === "run_shell");
+  assert.ok(readTool && listTool && shellTool);
+
+  const listed = await listTool.execute("list", {});
+  const listedText = listed.content[0]?.type === "text" ? listed.content[0].text : "";
+  assert.match(listedText, /notes\.txt/);
+  assert.doesNotMatch(listedText, /selected-skill|\$SCIENCEDISCOVERY_SKILLS_DIR/);
+  assert.deepEqual((listed.details as { skillFiles?: unknown[] }).skillFiles, undefined);
+
+  for (const packageRoot of ["$SCIENCEDISCOVERY_SKILLS_DIR", "${SCIENCEDISCOVERY_SKILLS_DIR}", "/skills"]) {
+    await assert.rejects(
+      () => readTool.execute("read", { path: `${packageRoot}/selected-skill/SKILL.md` }),
+      /read_skill, not read_file/,
+    );
+  }
+
+  await shellTool.execute("shell", { kernelMode: "ephemeral", scriptPath: "$SCIENCEDISCOVERY_SKILLS_DIR/selected-skill/scripts/run.sh" });
+  assert.deepEqual(executedCodes, [
+    "/usr/bin/bash \"${SCIENCEDISCOVERY_SKILLS_DIR}\"/'selected-skill/scripts/run.sh'",
+  ]);
+});
+
 test("create_skill requires the selected skill-creator instructions before mutating the catalog", async () => {
   let request: CreateSkillPackageRequest | undefined;
   const tools = createWorkspaceTools(process.cwd(), {

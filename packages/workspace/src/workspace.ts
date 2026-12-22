@@ -639,6 +639,9 @@ export interface WorkspaceToolOptions {
   readOnlyWorkspaceRoot?: string;
   /** Host root of this Agent run's complete frozen Skill packages. */
   skillPackagesRoot?: string;
+  /** Hide mounted Skill packages from list_files and refuse them in read_file
+   *  while keeping them runnable through run_shell scriptPath. */
+  restrictSkillPackageReads?: boolean;
   npuBroker?: {
     cancel: (jobId: string, signal?: AbortSignal) => Promise<NpuJob>;
     get: (jobId: string, signal?: AbortSignal) => Promise<NpuJob>;
@@ -1158,14 +1161,15 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     execute: async () => {
       const files = await scanWorkspace(workspaceRoot);
       const readOnlyFiles = readOnlyWorkspaceRoot ? await scanWorkspace(readOnlyWorkspaceRoot) : [];
-      const skillFiles = skillPackagesRoot ? await scanWorkspace(skillPackagesRoot) : [];
-      if (readOnlyWorkspaceRoot || skillPackagesRoot) {
+      const listedSkillPackagesRoot = options.restrictSkillPackageReads ? undefined : skillPackagesRoot;
+      const skillFiles = listedSkillPackagesRoot ? await scanWorkspace(listedSkillPackagesRoot) : [];
+      if (readOnlyWorkspaceRoot || listedSkillPackagesRoot) {
         const text = [
           files.length ? `Writable workspace:\n${files.map((file) => file.path).join("\n")}` : "Writable workspace is empty",
           ...(readOnlyWorkspaceRoot
             ? [readOnlyFiles.length ? `Read-only parent workspace:\n${readOnlyFiles.map((file) => file.path).join("\n")}` : "Read-only parent workspace is empty"]
             : []),
-          ...(skillPackagesRoot
+          ...(listedSkillPackagesRoot
             ? [skillFiles.length ? `Read-only Skill packages (${SKILL_PACKAGES_PORTABLE_ROOT}):\n${skillFiles.map((file) => `${SKILL_PACKAGES_PORTABLE_ROOT}/${file.path}`).join("\n")}` : "Read-only Skill packages are empty"]
             : []),
         ].join("\n\n");
@@ -1189,6 +1193,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     description: "Read a page of a text file from the current workspace. Reads start at the first line and return at most 2000 lines or 40 KB; pass offset (1-based line) and limit to page through a larger file. PDF and Office documents (DOCX, XLSX, PPTX) are read with Hyperbot's native attachment reader (the same parser as Hyperbot read_artifact) and returned as extracted text; a PDF may also attach its first-page preview for vision. PNG, JPEG, GIF, and WebP images are attached to the next model request so a vision model can inspect them. Other binary files are not read as text: the result reports the media type and size.",
     execute: async (_toolCallId, params, signal) => {
       const requested = normalizeMountedReadPath(params.path);
+      if (requested.root === "skills" && options.restrictSkillPackageReads) {
+        throw new Error("Load Skill instructions and resources with read_skill, not read_file. Skill scripts remain runnable with run_shell and scriptPath.");
+      }
       const roots = requested.root === "parent"
         ? readOnlyWorkspaceRoot ? [readOnlyWorkspaceRoot] : []
         : requested.root === "skills"
