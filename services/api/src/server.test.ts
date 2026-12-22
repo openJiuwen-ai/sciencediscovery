@@ -1320,7 +1320,6 @@ for (const kind of ["codex", "claude-code", "acp"] as const) {
       kind,
       model: "test-model",
       execution: "sandbox",
-      fallback: false,
       timeoutSeconds: 120,
       reasoningEffort: "high",
     };
