@@ -16,11 +16,16 @@ import assert from "node:assert/strict";
 import { createTest } from "../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { attribute, buildCoverageReport, groupOf, mergePythonReports, safeName } from "./coverage-report.mjs";
+import { parseLcov, summarizeCoverage, writeCoverageSummaryFromRecords, writeTextChunks } from "./coverage-summary.mjs";
+
+const execFileAsync = promisify(execFile);
 
 // What one Node worker leaves behind after `relocateLcov`: every record names
 // the test file that produced it and a repository-relative source.
@@ -66,6 +71,101 @@ async function withOutput(body) {
   } finally {
     await rm(output, { recursive: true, force: true });
   }
+}
+
+async function filesUnder(directory, prefix = "") {
+  const files = [];
+  for (const entry of (await readdir(directory, { withFileTypes: true })).sort((left, right) => left.name.localeCompare(right.name))) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) files.push(...await filesUnder(join(directory, entry.name), relative));
+    else files.push(relative);
+  }
+  return files;
+}
+
+// The pre-streaming implementation, kept as a reference for byte compatibility.
+async function legacyNodeReport({ layers: requested, output }) {
+  const readJson = async (path) => {
+    try { return JSON.parse(await readFile(path, "utf8")); } catch (error) { if (error?.code === "ENOENT") return undefined; throw error; }
+  };
+  const listing = async (directory, suffix) => {
+    try { return (await readdir(directory)).filter((name) => name.endsWith(suffix)).sort(); } catch (error) {
+      if (error?.code === "ENOENT") return [];
+      throw error;
+    }
+  };
+  const layers = [];
+  for (const { layer, input, producer } of requested) {
+    const manifest = await readJson(join(input, "manifest.json"));
+    const lcov = await listing(join(input, "node"), ".lcov");
+    const node = [];
+    for (const name of lcov) {
+      for (const record of parseLcov(await readFile(join(input, "node", name), "utf8"))) {
+        const group = attribute(record.file);
+        if (group) node.push({ group, record });
+      }
+    }
+    const python = await readJson(join(input, "python.json"));
+    const problems = [];
+    if (!manifest) problems.push("no manifest.json: the run did not finish writing its coverage");
+    if (manifest && lcov.length < manifest.node.expected) problems.push(`Node: ${lcov.length} of ${manifest.node.expected} test files left coverage`);
+    const processes = manifest?.python?.processes ?? null;
+    if (processes?.measured > 0 && !python) problems.push(`Python: ${processes.measured} measured process(es) but no report`);
+    if (manifest && manifest.status !== "PASS") problems.push(`the run ended ${manifest.status}`);
+    const run = manifest
+      ? Object.fromEntries(["profile", "slice", "revision", "plan_digest", "status", "planned", "executed", "passed", "failed", "skipped"]
+        .map((key) => [key, manifest[key] ?? null]))
+      : null;
+    layers.push({
+      layer, producer, run, processes, problems,
+      complete: producer === "success" && problems.length === 0,
+      lcov: lcov.length, node, python,
+    });
+  }
+  const byLayer = Object.fromEntries(layers.map((layer) => {
+    const node = layer.node.length ? summarizeCoverage(layer.node.map(({ record }) => record)) : null;
+    return [layer.layer, {
+      complete: layer.complete,
+      node: node && { files: node.files, totals: node.totals },
+      problems: layer.problems,
+      processes: layer.processes,
+      producer: layer.producer,
+      python: null,
+      run: layer.run,
+    }];
+  }));
+  const metadata = { layers: byLayer };
+  const byGroup = new Map();
+  for (const { group, record } of layers.flatMap((layer) => layer.node)) {
+    const records = byGroup.get(group) ?? [];
+    records.push(record);
+    byGroup.set(group, records);
+  }
+  if (byGroup.size > 0) {
+    const groups = [];
+    const aggregate = [];
+    for (const [group, records] of [...byGroup].sort(([left], [right]) => left.localeCompare(right))) {
+      const directory = join(output, "groups", safeName(group));
+      await mkdir(directory, { recursive: true });
+      await writeTextChunks(join(directory, ".node.lcov"), records.map((record) => record.text));
+      const summary = await writeCoverageSummaryFromRecords({
+        records,
+        jsonOutput: join(directory, "summary.json"),
+        lcovOutput: join(directory, "lcov.info"),
+        metadata: { ...metadata, group },
+      });
+      groups.push({ files: summary.files, name: group, totals: summary.totals });
+      for (const record of records) aggregate.push(record);
+    }
+    await writeTextChunks(join(output, ".node.lcov"), aggregate.map((record) => record.text));
+    await writeCoverageSummaryFromRecords({
+      records: aggregate,
+      jsonOutput: join(output, "summary.json"),
+      lcovOutput: join(output, "lcov.info"),
+      metadata: { ...metadata, groups, selected_groups: groups.map((entry) => entry.name) },
+    });
+  }
+  await writeFile(join(output, "layers.json"), `${JSON.stringify(byLayer, null, 2)}\n`);
 }
 
 test("a report is attributed to the directory it measures", () => {
@@ -246,6 +346,171 @@ test("nothing uploaded produces no summary rather than a zero, and still names t
       assert.equal(report.python, undefined);
       await assert.rejects(readFile(join(output, "summary.json"), "utf8"), { code: "ENOENT" });
       assert.equal(JSON.parse(await readFile(join(output, "layers.json"), "utf8")).st.producer, "cancelled");
+    });
+  } finally {
+    await rm(input, { recursive: true, force: true });
+  }
+});
+
+test("a multi-layer, multi-group corpus stays byte-compatible with the retained-record merge", async () => {
+  const recordWithDetail = ({ file, lines = [], fn = [], fnda = [], fnf, fnh = 0, brda = [], brf, brh = 0, lf, lh }) => [
+    "TN:t",
+    `SF:${file}`,
+    ...fn.map(([at, name]) => `FN:${at},${name}`),
+    ...fnda.map(([hits, name]) => `FNDA:${hits},${name}`),
+    `FNF:${fnf ?? fn.length}`,
+    `FNH:${fnh}`,
+    ...brda.map((args) => `BRDA:${args.join(",")}`),
+    `BRF:${brf ?? brda.length}`,
+    `BRH:${brh}`,
+    ...lines.map(([at, hits]) => `DA:${at},${hits}`),
+    `LF:${lf ?? lines.length}`,
+    `LH:${lh ?? lines.filter(([, hits]) => hits > 0).length}`,
+    "end_of_record",
+    "",
+  ].join("\n");
+  const totalsOnly = (file, { lf, lh }) => `TN:t\nSF:${file}\nFNF:1\nFNH:1\nBRF:2\nBRH:1\nLF:${lf}\nLH:${lh}\nend_of_record\n`;
+  const manifestFor = (slice) => manifest({
+    profile: "nightly",
+    slice,
+    planned: 2,
+    executed: 2,
+    passed: 2,
+    node: { lcov: 2, expected: 2 },
+    python: { report: false, processes: { started: 0, measured: 0, unmeasured: [] } },
+  });
+  const ut = await uploaded({
+    "manifest.json": manifestFor("ut"),
+    "node/a.lcov": [
+      recordWithDetail({ file: "services/api/src/other.ts", lines: [[1, 1], [2, 0]], fn: [[1, "f"]], fnda: [[1, "f"]], brda: [["1", "0", "0", "1"]], fnh: 1, brh: 1 }),
+      recordWithDetail({
+        file: "packages/cas/src/merged.ts", lines: [[3, 1], [4, 1], [9, 0]],
+        fn: [[3, "alpha"], [9, "beta"]], fnda: [[1, "alpha"], [0, "beta"]],
+        brda: [["4", "0", "0", "1"], ["4", "0", "1", "-"]], fnh: 1, brh: 1,
+      }),
+      totalsOnly("packages/cas/src/fallback.ts", { lf: 8, lh: 6 }),
+      recordWithDetail({ file: "packages/cas/src/x.test.ts", lines: [[1, 1]] }),
+    ].join(""),
+    "node/b.lcov": [
+      recordWithDetail({
+        file: "packages/cas/src/merged.ts", lines: [[3, 0], [4, 1], [10, 1]],
+        fn: [[4, "beta"], [10, "gamma"]], fnda: [[0, "beta"], [2, "gamma"]],
+        brda: [["4", "0", "0", "-"], ["4", "0", "1", "3"]], fnh: 1, brh: 1,
+      }),
+      recordWithDetail({ file: "packages/cas/src/mixed.ts", lines: [[1, 1], [2, 1], [3, 0]], lf: 3, lh: 2 }),
+      totalsOnly("packages/cas/src/fallback.ts", { lf: 6, lh: 6 }),
+    ].join(""),
+  });
+  const st = await uploaded({
+    "manifest.json": manifestFor("st"),
+    "node/a.lcov": [
+      recordWithDetail({ file: "packages/cas/src/single.ts", lines: [[1, 1], [2, 0]], lf: 2, lh: 1 }),
+      recordWithDetail({
+        file: "services/api/src/other.ts", lines: [[2, 1], [3, 1]],
+        fn: [[2, "g"]], fnda: [[1, "g"]],
+        brda: [["1", "0", "0", "-"], ["1", "0", "1", "2"]], fnh: 1, brh: 1,
+      }),
+      recordWithDetail({
+        file: "packages/cas/src/merged.ts", lines: [[4, 1], [10, 0]],
+        fn: [[11, "gamma"]], fnda: [[1, "gamma"]],
+        brda: [["4", "0", "1", "-"], ["4", "0", "0", "0"]], fnh: 1, brh: 0,
+      }),
+      totalsOnly("packages/cas/src/mixed.ts", { lf: 5, lh: 2 }),
+    ].join(""),
+    "node/b.lcov": [
+      totalsOnly("packages/cas/src/fallback.ts", { lf: 10, lh: 7 }),
+      totalsOnly("packages/cas/src/fallback.ts", { lf: 12, lh: 7 }),
+    ].join(""),
+  });
+  try {
+    const layerInputs = [
+      { layer: "ut", input: ut, producer: "success" },
+      { layer: "st", input: st, producer: "success" },
+    ];
+    await withOutput(async (newOutput) => {
+      const referenceOutput = await mkdtemp(join(tmpdir(), "science-coverage-reference-"));
+      try {
+        await buildCoverageReport({ layers: layerInputs, output: newOutput });
+        await mkdir(join(referenceOutput, "python"), { recursive: true });
+        await legacyNodeReport({ layers: layerInputs, output: referenceOutput });
+        const actualFiles = await filesUnder(newOutput);
+        const referenceFiles = await filesUnder(referenceOutput);
+        assert.deepEqual(actualFiles, referenceFiles);
+        for (const relative of referenceFiles) {
+          assert.equal(
+            await readFile(join(newOutput, relative), "utf8"),
+            await readFile(join(referenceOutput, relative), "utf8"),
+            relative,
+          );
+        }
+      } finally {
+        await rm(referenceOutput, { recursive: true, force: true });
+      }
+    });
+  } finally {
+    await rm(ut, { recursive: true, force: true });
+    await rm(st, { recursive: true, force: true });
+  }
+});
+
+test("a whole-corpus merge succeeds in a constrained heap by streaming one group at a time", async () => {
+  const root = await mkdtemp(join(tmpdir(), "science-coverage-heap-"));
+  try {
+    const files = ["packages/cas/src/a.ts", "packages/cas/src/b.ts", "services/api/src/c.ts", "services/api/src/d.ts"];
+    const tinyRecord = (file, index) => `TN:test-${index}\nSF:${file}\nFNF:0\nFNH:0\nBRF:0\nBRH:0\nLF:8\nLH:6\nend_of_record\n`;
+    const block = files.map((file, index) => tinyRecord(file, index)).join("");
+    const layerManifest = (slice) => manifest({
+      profile: "nightly",
+      slice,
+      planned: 1,
+      executed: 1,
+      passed: 1,
+      node: { lcov: 1, expected: 1 },
+      python: { report: false, processes: { started: 0, measured: 0, unmeasured: [] } },
+    });
+    const layerInputs = [];
+    for (const slice of ["ut", "st"]) {
+      const directory = join(root, slice);
+      await mkdir(join(directory, "node"), { recursive: true });
+      await writeFile(join(directory, "manifest.json"), layerManifest(slice));
+      // 100,000 records per layer: tiny on disk, but retaining every parsed
+      // record for both layers exceeds a 64 MiB heap.
+      await writeFile(join(directory, "node", "a.lcov"), block.repeat(25000));
+      layerInputs.push({ layer: slice, input: directory, producer: "success" });
+    }
+    const output = join(root, "out");
+    const moduleUrl = new URL("./coverage-report.mjs", import.meta.url).href;
+    const script = `const { buildCoverageReport } = await import(${JSON.stringify(moduleUrl)});
+await buildCoverageReport({ layers: ${JSON.stringify(layerInputs)}, output: ${JSON.stringify(output)} });`;
+    const { stderr } = await execFileAsync(process.execPath, [
+      "--max-old-space-size=64",
+      "--input-type=module",
+      "--eval",
+      script,
+    ], { maxBuffer: 4 * 1024 * 1024 });
+    assert.equal(stderr, "");
+    const summary = JSON.parse(await readFile(join(output, "summary.json"), "utf8"));
+    assert.equal(summary.files, files.length);
+    assert.deepEqual(summary.totals.lines, { covered: 24, percentage: 75, total: 32 });
+    assert.deepEqual(summary.selected_groups, ["packages/cas", "services/api"]);
+    assert.equal((await readdir(output)).includes(".coverage-report-work"), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed merge removes its temporary spool", async () => {
+  const input = await uploaded({
+    "manifest.json": manifest(),
+    "node/a.lcov": "DA:1,1\nend_of_record\n",
+  });
+  try {
+    await withOutput(async (output) => {
+      await assert.rejects(
+        buildCoverageReport({ layers: [{ layer: "ut", input, producer: "success" }], output }),
+        /missing an SF field/,
+      );
+      assert.equal((await readdir(output)).includes(".coverage-report-work"), false);
     });
   } finally {
     await rm(input, { recursive: true, force: true });

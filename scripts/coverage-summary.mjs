@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { createReadStream } from "node:fs";
 import { open, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,19 +28,78 @@ function numericField(lines, key) {
   return field ? Number(field.slice(key.length + 1)) : 0;
 }
 
+function recordFromText(raw) {
+  const text = raw.trim();
+  if (!text) return undefined;
+  const lines = text.split("\n");
+  const file = lines.find((line) => line.startsWith("SF:"))?.slice(3);
+  if (!file) throw new Error("LCOV record is missing an SF field");
+  const metrics = Object.fromEntries(Object.entries(metricKeys).map(([name, [covered, total]]) => [name, {
+    covered: numericField(lines, covered),
+    total: numericField(lines, total),
+  }]));
+  return { file, metrics, text: `${text}\nend_of_record\n` };
+}
+
 export function parseLcov(source) {
-  return source.split(/end_of_record(?:\r?\n|$)/).map((record) => {
-    const text = record.trim();
-    if (!text) return undefined;
-    const lines = text.split("\n");
-    const file = lines.find((line) => line.startsWith("SF:"))?.slice(3);
-    if (!file) throw new Error("LCOV record is missing an SF field");
-    const metrics = Object.fromEntries(Object.entries(metricKeys).map(([name, [covered, total]]) => [name, {
-      covered: numericField(lines, covered),
-      total: numericField(lines, total),
-    }]));
-    return { file, metrics, text: `${text}\nend_of_record\n` };
-  }).filter(Boolean);
+  return source.split(/end_of_record(?:\r?\n|$)/).map(recordFromText).filter(Boolean);
+}
+
+/** Locate the next `end_of_record` delimiter `parseLcov` would split on. */
+function findLcovDelimiter(source, eof) {
+  const token = "end_of_record";
+  let search = 0;
+  while (true) {
+    const at = source.indexOf(token, search);
+    if (at === -1) return undefined;
+    const after = at + token.length;
+    if (after < source.length) {
+      const next = source[after];
+      if (next === "\n") return { at, end: after + 1 };
+      if (next === "\r") {
+        if (after + 1 < source.length) {
+          if (source[after + 1] === "\n") return { at, end: after + 2 };
+          search = at + 1;
+          continue;
+        }
+        if (!eof) return { pending: true };
+        search = at + 1;
+        continue;
+      }
+      search = at + 1;
+      continue;
+    }
+    if (!eof) return { pending: true };
+    return { at, end: after };
+  }
+}
+
+/**
+ * Yield the same records `parseLcov` would return for `path`, reading the file
+ * in bounded chunks instead of holding a whole layer's LCOV in memory.
+ */
+export async function* streamLcov(path) {
+  const stream = createReadStream(path, { encoding: "utf8", highWaterMark: 64 * 1024 });
+  let buffer = "";
+  for await (const chunk of stream) {
+    buffer += chunk;
+    while (true) {
+      const delimiter = findLcovDelimiter(buffer, false);
+      if (!delimiter || delimiter.pending) break;
+      const record = recordFromText(buffer.slice(0, delimiter.at));
+      buffer = buffer.slice(delimiter.end);
+      if (record) yield record;
+    }
+  }
+  while (true) {
+    const delimiter = findLcovDelimiter(buffer, true);
+    if (!delimiter) break;
+    const record = recordFromText(buffer.slice(0, delimiter.at));
+    buffer = buffer.slice(delimiter.end);
+    if (record) yield record;
+  }
+  const record = recordFromText(buffer);
+  if (record) yield record;
 }
 
 /**
@@ -76,19 +136,27 @@ function readRecord(text) {
   return record;
 }
 
-function combineRecords(left, right) {
-  const merged = readRecord(`SF:${left.file}`);
-  merged.functionLines = new Map([...left.functionLines, ...right.functionLines]);
-  for (const source of [left, right]) {
-    for (const [name, hits] of source.functionHits) merged.functionHits.set(name, (merged.functionHits.get(name) ?? 0) + hits);
-    for (const [at, hits] of source.lines) merged.lines.set(at, (merged.lines.get(at) ?? 0) + hits);
-    for (const [key, taken] of source.branches) {
-      const previous = merged.branches.get(key);
-      merged.branches.set(key, taken === "-" ? previous ?? "-"
-        : String(Number(previous === "-" || previous === undefined ? 0 : previous) + Number(taken)));
-    }
+function combineInto(merged, source) {
+  for (const [name, at] of source.functionLines) merged.functionLines.set(name, at);
+  for (const [name, hits] of source.functionHits) merged.functionHits.set(name, (merged.functionHits.get(name) ?? 0) + hits);
+  for (const [at, hits] of source.lines) merged.lines.set(at, (merged.lines.get(at) ?? 0) + hits);
+  for (const [key, taken] of source.branches) {
+    const previous = merged.branches.get(key);
+    merged.branches.set(key, taken === "-" ? previous ?? "-"
+      : String(Number(previous === "-" || previous === undefined ? 0 : previous) + Number(taken)));
   }
   return merged;
+}
+
+function combineRecords(left, right) {
+  const merged = {
+    file: left.file,
+    functionLines: new Map(left.functionLines),
+    functionHits: new Map(left.functionHits),
+    lines: new Map(left.lines),
+    branches: new Map(left.branches),
+  };
+  return combineInto(merged, right);
 }
 
 function writeRecord(record) {
@@ -123,6 +191,57 @@ export function mergeLcovRecords(records) {
     }
     return writeRecord(group.map((record) => readRecord(record.text)).reduce(combineRecords));
   });
+}
+
+/**
+ * Merge records incrementally by file, keeping only one accumulator per file.
+ * `records()` yields the same records `mergeLcovRecords` would return, in the
+ * same first-occurrence order.
+ */
+export function createCoverageRecordMerger() {
+  const byFile = new Map();
+  const add = (record) => {
+    let accumulator = byFile.get(record.file);
+    if (!accumulator) {
+      const hasDa = /^DA:/m.test(record.text);
+      accumulator = {
+        count: 0,
+        single: record,
+        best: record,
+        allHaveDa: hasDa,
+        merged: hasDa ? readRecord(record.text) : undefined,
+      };
+      byFile.set(record.file, accumulator);
+    }
+    accumulator.count += 1;
+    if (accumulator.count === 1) return;
+    if (record.metrics.lines.covered > accumulator.best.metrics.lines.covered) accumulator.best = record;
+    if (!accumulator.allHaveDa) return;
+    if (/^DA:/m.test(record.text)) combineInto(accumulator.merged, readRecord(record.text));
+    else {
+      accumulator.allHaveDa = false;
+      accumulator.merged = undefined;
+    }
+  };
+  const finalize = (accumulator) => {
+    const result = accumulator.count === 1 ? accumulator.single
+      : !accumulator.allHaveDa ? accumulator.best
+        : writeRecord(accumulator.merged);
+    accumulator.single = undefined;
+    accumulator.best = undefined;
+    accumulator.merged = undefined;
+    return result;
+  };
+  return {
+    add,
+    *records() {
+      for (const [file, accumulator] of byFile) {
+        const record = finalize(accumulator);
+        byFile.delete(file);
+        yield record;
+      }
+    },
+  };
 }
 
 export function isTestSource(file) {
@@ -164,6 +283,63 @@ export function sourceTotals(records) {
  */
 export const WRITE_CHUNK_CHARS = 4 * 1024 * 1024;
 
+class TextChunkWriter {
+  constructor(path, { chunkChars = WRITE_CHUNK_CHARS, onWrite } = {}) {
+    this.path = path;
+    this.chunkChars = chunkChars;
+    this.onWrite = onWrite;
+    this.handle = undefined;
+    this.pending = [];
+    this.pendingChars = 0;
+  }
+
+  async open() {
+    this.handle = await open(this.path, "w");
+    return this;
+  }
+
+  async flush() {
+    if (this.pending.length === 0) return;
+    if (!this.handle) throw new Error(`text writer is closed: ${this.path}`);
+    const text = this.pending.join("");
+    await this.handle.writeFile(text);
+    this.onWrite?.({ path: this.path, chars: text.length });
+    this.pending = [];
+    this.pendingChars = 0;
+  }
+
+  async write(chunk) {
+    if (this.pendingChars > 0 && this.pendingChars + chunk.length > this.chunkChars) await this.flush();
+    this.pending.push(chunk);
+    this.pendingChars += chunk.length;
+    if (this.pendingChars >= this.chunkChars) await this.flush();
+  }
+
+  async close() {
+    if (!this.handle) return;
+    try {
+      await this.flush();
+    } finally {
+      const handle = this.handle;
+      this.handle = undefined;
+      await handle.close();
+    }
+  }
+
+  async dispose() {
+    if (!this.handle) return;
+    const handle = this.handle;
+    this.handle = undefined;
+    this.pending = [];
+    this.pendingChars = 0;
+    await handle.close();
+  }
+}
+
+export async function openTextChunkWriter(path, options) {
+  return new TextChunkWriter(path, options).open();
+}
+
 /**
  * Write `chunks` to `path` in order, holding at most one chunk plus
  * `chunkChars` characters before flushing. `onWrite` reports each write's size;
@@ -171,27 +347,12 @@ export const WRITE_CHUNK_CHARS = 4 * 1024 * 1024;
  * large enough to need it, and production passes nothing.
  */
 export async function writeTextChunks(path, chunks, { chunkChars = WRITE_CHUNK_CHARS, onWrite } = {}) {
-  const handle = await open(path, "w");
-  let pending = [];
-  let pendingChars = 0;
-  const flush = async () => {
-    if (pending.length === 0) return;
-    const text = pending.join("");
-    await handle.writeFile(text);
-    onWrite?.({ path, chars: text.length });
-    pending = [];
-    pendingChars = 0;
-  };
+  const writer = await openTextChunkWriter(path, { chunkChars, onWrite });
   try {
-    for (const chunk of chunks) {
-      if (pendingChars > 0 && pendingChars + chunk.length > chunkChars) await flush();
-      pending.push(chunk);
-      pendingChars += chunk.length;
-      if (pendingChars >= chunkChars) await flush();
-    }
-    await flush();
+    for (const chunk of chunks) await writer.write(chunk);
+    await writer.close();
   } finally {
-    await handle.close();
+    await writer.dispose();
   }
 }
 
@@ -201,18 +362,29 @@ export async function writeTextChunks(path, chunks, { chunkChars = WRITE_CHUNK_C
  * aggregate is hundreds of megabytes, and `readFile` would hit the same string
  * limit that made the write fail.
  */
+const summaryScope = "Node.js sources as written, each credited with what its own directory's tests exercised in the UT run; excludes test files, built output and Playwright journeys.";
+
+export function coverageSummaryDocument({ files, sources, totals, metadata = {} }) {
+  return {
+    schema_version: 1,
+    ...metadata,
+    files,
+    sources,
+    scope: summaryScope,
+    totals,
+  };
+}
+
 export async function writeCoverageSummaryFromRecords({ records, lcovOutput, jsonOutput, metadata = {}, chunkChars, onWrite }) {
   const summary = summarizeCoverage(records);
   await Promise.all([
     writeTextChunks(lcovOutput, summary.records.map((record) => record.text), { chunkChars, onWrite }),
-    writeFile(jsonOutput, `${JSON.stringify({
-      schema_version: 1,
-      ...metadata,
+    writeFile(jsonOutput, `${JSON.stringify(coverageSummaryDocument({
       files: summary.files,
       sources: sourceTotals(summary.records),
-      scope: "Node.js sources as written, each credited with what its own directory's tests exercised in the UT run; excludes test files, built output and Playwright journeys.",
       totals: summary.totals,
-    }, null, 2)}\n`),
+      metadata,
+    }), null, 2)}\n`),
   ]);
   return summary;
 }
