@@ -177,6 +177,7 @@ Keep the summary concise and pointer-based: stitch sub-agent findings into `know
 Stitch sub-agent outputs into a single Knowledge Summary(see summary format below) according to the following rules:
    1. **Schema rule** — all required sections present, no placeholder text
    2. **Content rule** — addresses the scoped objective, no off-topic content, no new claims outside the knowledge domain, provenance for every finding
+   3. **Methods rule** — copy the literature-searcher Methods/Search record verbatim into `Methods Used`; do not summarize, drop or re-derive its fields (`Sources used:`, `Fallback sources used:`, `Skipped or failed sources:`, `Provider failures and coverage limitations:`, `Search date:`, `Queries:`, `Filters:`, `Counts:`, `Preprint, grey-literature and non-English policy:`, `Screening criteria:`). Write `not computed`, `out of scope` or `not applied` as recorded; if the searcher record omitted a field, write `not provided` for that field instead of inventing it.
 
 **Knowledge Summary Format**
 
@@ -185,7 +186,7 @@ Stitch sub-agent outputs into a single Knowledge Summary(see summary format belo
 [Source-supported claims that answer the research objective; each tied to one or more sources via provenance.]
 
 ### Methods Used
-[How the evidence was gathered — databases queried, search terms, screening criteria, time window.]
+[Carry the literature-searcher Methods/Search record verbatim — sources used, fallback sources used, skipped or failed sources, provider failures and coverage limitations, search date, queries, filters, counts (or not computed), preprint/grey-literature/non-English policy (or out of scope), screening criteria (or not applied).]
 
 ### Evidence Landscape
 [Overview of the field's coverage — which sub-topics have strong evidence, which have weak or conflicting evidence.]

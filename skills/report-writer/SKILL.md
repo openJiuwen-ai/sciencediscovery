@@ -114,7 +114,7 @@ pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
 - Record any user `Constraints` (audience, length, language)
 - Determine the output language and its basis, in this order:
   1. An explicit output/report language request in the user's Constraints or request: use it; basis `explicit request`.
-  2. Otherwise the interface language: `zh-CN` -> Simplified Chinese, `en` -> English; basis `interface language`. When the interface language decides, write the whole report in that language.
+  2. Otherwise, when the run supplies an interface-language directive, use it: `zh-CN` -> Simplified Chinese, `en` -> English; basis `interface language`. When the interface language decides, write the whole report in that language. If the run supplies no interface language, continue to step 3.
   3. Otherwise English; basis `default English`.
   Record this choice in the `Methods/Search` section.
 
