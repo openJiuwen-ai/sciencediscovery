@@ -226,7 +226,7 @@ test("list keeps every active task, bounds terminal tasks to the newest 20 acros
   assert.equal(result.tasks.length, 23, "three active tasks plus 20 terminal items");
   assert.deepEqual(result.tasks.slice(0, 3).map((task) => task.id), ["active-evolve", "paused-watch", "blocked-subagent"],
     "active tasks sort newest first; their order ignores kind");
-  assert.deepEqual(result.counts, { active: 1, blocked: 1, paused: 1, completed: 20 });
+  assert.deepEqual(result.counts, { active: 3, blocked: 1, paused: 1, completed: 20 });
   assert.deepEqual(backgroundTaskCounts(result.tasks), result.counts);
 });
 

@@ -353,10 +353,13 @@ export function ideaResearchStates(payload: unknown): IdeaResearchState[] {
 export function backgroundTaskCounts(tasks: readonly BackgroundTaskView[]): BackgroundTaskCounts {
   const counts: BackgroundTaskCounts = { active: 0, blocked: 0, paused: 0, completed: 0 };
   for (const task of tasks) {
-    if (task.status === "running") counts.active += 1;
-    else if (task.status === "blocked") counts.blocked += 1;
-    else if (task.status === "paused") counts.paused += 1;
-    else counts.completed += 1;
+    if (task.status === "running" || task.status === "blocked" || task.status === "paused") {
+      counts.active += 1;
+      if (task.status === "blocked") counts.blocked += 1;
+      if (task.status === "paused") counts.paused += 1;
+    } else {
+      counts.completed += 1;
+    }
   }
   return counts;
 }
