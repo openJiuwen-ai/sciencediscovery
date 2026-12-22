@@ -262,3 +262,25 @@ test("execution watches are scoped to the Agent that owns the execution", async 
   await store.deleteSession(session.id, session.id);
   assert.equal(store.watches.listSession(session.id).length, 0);
 });
+
+test("archiving a session stops waiting and paused watches and emits no notice", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "watch-archive-"));
+  context.after(async () => { await store.whenDeletionsSettle(); await rm(root, { recursive: true, force: true }); });
+  const store = new SessionStore(root);
+  await store.load();
+  const project = await store.createProject("Watch archive");
+  const session = await store.createSession(project.id, "Watch archive", {}, {}, { allowUnconfiguredModel: true });
+  const owner = { sessionId: session.id, agentId: "main" };
+  store.watches.setTargetResolver("evolve_run", async () => ({ status: "running", terminal: false }));
+  store.watches.setTargetResolver("idea_research", async () => ({ status: "running", terminal: false }));
+  const waiting = await store.watches.create(owner, { targetKind: "evolve_run", targetId: "run-1" });
+  const paused = await store.watches.create(owner, { targetKind: "idea_research", targetId: "research-1" });
+  store.watches.pause(owner, paused.id);
+  await store.archiveSession(session.id);
+  assert.equal(store.watches.get(owner, waiting.id)!.state, "stopped");
+  assert.equal(store.watches.get(owner, paused.id)!.state, "stopped");
+  assert.equal(store.watches.settleTarget("evolve_run", "run-1", "succeeded"), 0);
+  assert.equal(store.notifications.unread(owner).length, 0);
+  await store.restoreSession(session.id);
+  assert.equal(store.watches.get(owner, waiting.id)!.state, "stopped", "restore does not revive a stopped watch");
+});
