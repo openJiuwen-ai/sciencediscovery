@@ -169,3 +169,16 @@ test("an interruption resume narrows the wake prompt and rides in the transcript
   assert.equal(ordinary.wakeAttempt, undefined);
   assert.equal(ordinary.prompt, plain);
 });
+
+test("a background completion rides the same inbox as executions and timers", (t) => {
+  const db = new DatabaseSync(":memory:"); t.after(() => db.close());
+  const notifications = new AgentNotifications(db, () => false);
+  const owner = { sessionId: "session", agentId: "main" };
+  notifications.background(owner, "evolve-run-1", "evolve run finished");
+  const notice = runtimeNotice(notifications.prepareDelivery(owner)!);
+  assert.deepEqual(notice.records, [
+    { agentId: "main", kind: "background", message: "evolve run finished", sourceId: "evolve-run-1" },
+  ]);
+  assert.equal(notice.backgrounds, 1);
+  assert.equal(notice.timers, 0);
+});

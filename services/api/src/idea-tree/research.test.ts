@@ -941,3 +941,31 @@ test("a read-back that itself answers 5xx keeps the grant", async () => {
     globalThis.fetch = original;
   }
 });
+
+test("a terminal research writes one background completion notice", async () => {
+  const calls: Array<{ owner: unknown; id: string; message: string }> = [];
+  const store = {
+    ...storeWith({}),
+    notifications: { background: (owner: unknown, id: string, message: string) => calls.push({ owner, id, message }) },
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => ({
+    ok: true,
+    json: async () => ({
+      research: { id: "research-1", status: "completed", objective: "Compare treatments" },
+      graph: { edges: [], nodes: [], objective: "Compare treatments", revision: 0, treeId: "research-1" },
+    }),
+  })) as never;
+  try {
+    const client = createIdeaResearchClient({
+      url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens,
+    });
+    await client.command("s1", "get", { researchId: "research-1" });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0]!.owner, { sessionId: "s1", agentId: "main" });
+    assert.equal(calls[0]!.id, "research-1");
+    assert.match(calls[0]!.message, /finished with status completed/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

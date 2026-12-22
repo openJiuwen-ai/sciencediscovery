@@ -27,7 +27,7 @@ import { appendEvolveDirection, type EvolveGoal, type EvolveRunProposal } from "
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { loadServerConfig, repositoryRoot } from "./config.js";
 
-import { createPlatformServices, evolveArtifactName } from "./platform.js";
+import { createPlatformServices, evolveArtifactName, notifyEvolveSettled } from "./platform.js";
 
 /** A sidecar that answers one run, but only after `release()`.
  *
@@ -488,4 +488,17 @@ test("platform MCP catalog exposes genuinely disabled custom servers by source i
     { sourceId: saved.id, name: "Disabled platform MCP" },
   ]);
   assert.deepEqual(platform.mcpCatalog.disabledSources([]), []);
+});
+
+test("a settled evolve run writes one background completion notice for its session", async () => {
+  const calls: Array<{ owner: unknown; id: string; message: string }> = [];
+  const evolutionStore = { readRun: async (id: string) => id === "run-1" ? { id, sessionId: "session-1" } : undefined };
+  const store = { notifications: { background: (owner: unknown, id: string, message: string) => calls.push({ owner, id, message }) } };
+  notifyEvolveSettled(evolutionStore as never, store as never, "run-1", "succeeded");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [{
+    owner: { sessionId: "session-1", agentId: "main" },
+    id: "run-1",
+    message: "Background task evolve run run-1 finished with status succeeded. Read it with get_evolve_run and report to the user.",
+  }]);
 });

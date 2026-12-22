@@ -361,7 +361,7 @@ export function createPlatformServices(
     // the sidecar is loopback-only anyway.
     {
       apiOrigin: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`,
-      onRunSettled: (runId, status) => { store.watches.settleTarget("evolve_run", runId, status); },
+      onRunSettled: (runId, status) => { notifyEvolveSettled(evolutionStore, store, runId, status); },
       cas: evolveCas,
       workspacePath: (sessionId: string) => store.workspacePath(sessionId),
       workspaceVersions: new VersionStore(store.dataDir),
@@ -673,20 +673,17 @@ export function createPlatformServices(
   };
 }
 
-export type PlatformServices = ReturnType<typeof createPlatformServices>;
-
-/** Register the target-status readers used by watches. Must run after
- *  `store.load()` has created the watch store. */
-export function registerWatchTargetResolvers(services: Pick<PlatformServices, "store" | "evolutionStore" | "ideaResearch">): void {
-  const { store, evolutionStore, ideaResearch } = services;
-  store.watches.setTargetResolver("evolve_run", async (owner, targetId) => {
-    const run = await evolutionStore.readRun(targetId);
-    if (!run || run.sessionId !== owner.sessionId) return { status: "missing", terminal: true, missing: true };
-    return { status: run.status, terminal: !isEvolveRunActive(run.status), title: run.goal.statement };
+export function notifyEvolveSettled(evolutionStore: EvolutionStore, store: SessionStore, runId: string, status: string): void {
+  void evolutionStore.readRun(runId).then((run) => {
+    if (!run) return;
+    store.notifications.background({ sessionId: run.sessionId, agentId: "main" }, runId,
+      `Background task evolve run ${runId} finished with status ${status}. Read it with get_evolve_run and report to the user.`);
+  }).catch((error: unknown) => {
+    apiLog.warn("evolve_settle_notification_failed", { reason: error instanceof Error ? error.message : String(error), runId });
   });
-  store.watches.setTargetResolver("idea_research", async (owner, targetId) =>
-    ideaResearch.targetStatus(owner.sessionId, targetId));
 }
+
+export type PlatformServices = ReturnType<typeof createPlatformServices>;
 
 /** Restore durable work and make the composed platform ready for requests. */
 export async function initializePlatformServices(
@@ -733,7 +730,6 @@ export async function initializePlatformServices(
   }
   store.setAvailableSkillIds(skillCatalog.ids());
   await initializeComponent("session_store", () => store.load());
-  registerWatchTargetResolvers({ store, evolutionStore, ideaResearch });
   // A first install opens on one real Session rather than an empty sidebar.
   // Its own runs are finished, so run recovery leaves them alone. A sample
   // that cannot be written costs the user a convenience, not the service,
@@ -845,9 +841,6 @@ export async function initializePlatformServices(
     .catch((error: unknown) => {
       apiLog.warn("evolve_boot_failed", { reason: error instanceof Error ? error.message : String(error) });
     });
-  await store.watches.reconcile().catch((error: unknown) => {
-    apiLog.warn("watch_reconcile_failed", { reason: error instanceof Error ? error.message : String(error) });
-  });
 
   const startupSettings = store.getMemoryGraphSettings();
   // The sidecar starts on `local`, so only a Neo4j choice needs pushing.

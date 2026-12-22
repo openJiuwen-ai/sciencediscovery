@@ -89,8 +89,8 @@ export function runtimeNotice(batch: NotificationBatch,
     if (notification.kind === "timer") {
       return { agentId: batch.agentId, kind: "timer", message: notification.message, sourceId: notification.sourceId };
     }
-    if (notification.kind === "watch") {
-      return { agentId: batch.agentId, kind: "watch", message: notification.message, sourceId: notification.sourceId };
+    if (notification.kind === "background") {
+      return { agentId: batch.agentId, kind: "background", message: notification.message, sourceId: notification.sourceId };
     }
     const execution = executions.find((candidate) => candidate.id === notification.sourceId);
     return {
@@ -103,14 +103,14 @@ export function runtimeNotice(batch: NotificationBatch,
   });
   const executionCount = records.filter((record) => record.kind === "execution").length;
   const timerCount = records.filter((record) => record.kind === "timer").length;
-  const watchCount = records.filter((record) => record.kind === "watch").length;
+  const backgroundCount = records.filter((record) => record.kind === "background").length;
   return {
     executions: executionCount,
     prompt: notificationPrompt(batch, resume),
     records,
     ...(resume ? { wakeAfterRunId: resume.runId, wakeAttempt: resume.attempt } : {}),
     timers: timerCount,
-    ...(watchCount ? { watches: watchCount } : {}),
+    ...(backgroundCount ? { backgrounds: backgroundCount } : {}),
   };
 }
 
@@ -128,7 +128,6 @@ export class NotificationDispatcher {
     if (this.closed || this.polling) return;
     this.polling = true;
     try {
-      if (this.store.watches) await this.store.watches.pollDeadlines();
       if (this.store.schedules) await this.store.schedules.tick();
       this.store.notifications.poll();
       for (const owner of this.store.notifications.pendingOwners()) {
