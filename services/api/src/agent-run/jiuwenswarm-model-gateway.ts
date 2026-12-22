@@ -293,8 +293,11 @@ const INVALID_ARGUMENTS_MARKER = "[invalid_tool_arguments:tool_calls_withheld]";
 const NOT_EXECUTED = "No tools from this response were executed.";
 const WITHHELD_TOOLS = `${OUTPUT_LIMIT_MARKER} ${NOT_EXECUTED}`;
 const INVALID_TOOLS = `${INVALID_ARGUMENTS_MARKER} ${NOT_EXECUTED}`;
+// A finished response that called a tool this request never offered is withheld under its own
+// marker, so the model is told the call will not run instead of the run ending on that one turn.
+const POLICY_TOOLS = "[tool_outside_policy:tool_calls_withheld] No tools from this response were executed.";
 // The boundary's feedback is "[<kind> recovery N/MAX; ...]"; MAX_RECOVERIES in patch 0007 is 2.
-const RECOVERY_PROMPT = /^\[(?:Output limit|Tool argument) recovery ([12])\/2;/;
+const RECOVERY_PROMPT = /^\[(?:Output limit|Tool argument|Tool policy) recovery ([12])\/2;/;
 /** How many times the boundary asks the model to re-issue a withheld response. */
 const MAX_RECOVERY_ATTEMPTS = 2;
 /**
@@ -429,10 +432,15 @@ export interface ModelGatewayLifecycle {
    */
   recoversWithheldCalls?: boolean;
   /**
-   * When true, a truncated or malformed tool-argument turn is retried inside
+   * When true, a truncated, malformed or policy-rejected turn is retried inside
    * this gateway request (up to MAX_RECOVERY_ATTEMPTS) before the client sees
    * a withheld finish or failure. Hyperbot has no Swarm output-recovery
    * boundary, so it uses this path instead of recoversWithheldCalls.
+   *
+   * A policy-rejected turn is one that called a tool the execution policy
+   * forbids. The Worker never receives that call; the model is told the tool is
+   * unavailable and re-issues the turn with the tools it was offered. A model
+   * that keeps calling a forbidden tool still fails the request.
    */
   recoverTruncatedTurns?: boolean;
   /**
@@ -896,7 +904,7 @@ export function prepareModelGateway(
         }
       }
     };
-    const bodyWithRecovery = (attempts: number, kind?: "output_limit" | "invalid_tool_arguments"): ChatRequest =>
+    const bodyWithRecovery = (attempts: number, kind?: "output_limit" | "invalid_tool_arguments" | "tool_policy"): ChatRequest =>
       attempts
         ? {
           ...body,
@@ -904,9 +912,11 @@ export function prepareModelGateway(
             ...(body.messages ?? []),
             {
               role: "user",
-              content: kind === "invalid_tool_arguments"
-                ? `[Tool argument recovery ${attempts}/${MAX_RECOVERY_ATTEMPTS}; invalid_tool_arguments] Re-issue.`
-                : `[Output limit recovery ${attempts}/${MAX_RECOVERY_ATTEMPTS}; tool_arguments] Re-issue.`,
+              content: kind === "tool_policy"
+                ? `[Tool policy recovery ${attempts}/${MAX_RECOVERY_ATTEMPTS}; tool_outside_policy] Re-issue.`
+                : kind === "invalid_tool_arguments"
+                  ? `[Tool argument recovery ${attempts}/${MAX_RECOVERY_ATTEMPTS}; invalid_tool_arguments] Re-issue.`
+                  : `[Output limit recovery ${attempts}/${MAX_RECOVERY_ATTEMPTS}; tool_arguments] Re-issue.`,
             },
           ],
         }
@@ -914,11 +924,11 @@ export function prepareModelGateway(
     const streamTurnWithRecovery = async (
       callbacks: ModelStreamRetryCallbacks,
       visible: { text: boolean },
-    ): Promise<{ turn: ModelTurn; gatewayRecoveryAttempts: number; recoveryKind?: "output_limit" | "invalid_tool_arguments" }> => {
+    ): Promise<{ turn: ModelTurn; gatewayRecoveryAttempts: number; recoveryKind?: "output_limit" | "invalid_tool_arguments" | "tool_policy" }> => {
       let turn = await streamTurn(callbacks, visible);
       let turnHistory = history;
       let gatewayRecoveryAttempts = 0;
-      let recoveryKind: "output_limit" | "invalid_tool_arguments" | undefined;
+      let recoveryKind: "output_limit" | "invalid_tool_arguments" | "tool_policy" | undefined;
       while (
         lifecycle?.recoverTruncatedTurns
         && !auxiliary
@@ -929,17 +939,27 @@ export function prepareModelGateway(
         const unparseable = turn.toolCalls.filter((item) => item.argsParseError);
         const truncatedTools = turn.truncated === true && turn.toolCalls.length > 0;
         const invalidArgs = !turn.truncated && unparseable.length > 0;
-        if (!truncatedTools && !invalidArgs) break;
-        await recordInvalidArguments(turn, id);
+        // A call to a tool the execution policy forbids can never run, and it was
+        // never exposed to the Worker. Withhold the whole turn and let the model
+        // re-issue it with the tools it was offered, as a malformed call is
+        // re-issued. The request still fails below if the model keeps calling it.
+        const outsidePolicy = !turn.truncated && !invalidArgs
+          ? [...new Set(turn.toolCalls.filter((item) => !permitted(item.name)).map((item) => item.name))]
+          : [];
+        if (!truncatedTools && !invalidArgs && !outsidePolicy.length) break;
+        if (!outsidePolicy.length) await recordInvalidArguments(turn, id);
         gatewayRecoveryAttempts += 1;
-        recoveryKind = truncatedTools ? "output_limit" : "invalid_tool_arguments";
-        const marker = truncatedTools ? WITHHELD_TOOLS : INVALID_TOOLS;
+        recoveryKind = truncatedTools ? "output_limit" : invalidArgs ? "invalid_tool_arguments" : "tool_policy";
+        const marker = truncatedTools ? WITHHELD_TOOLS : invalidArgs ? INVALID_TOOLS : POLICY_TOOLS;
+        const unavailable = outsidePolicy.slice(0, 20).join(", ");
         const prompt = truncatedTools
           ? `[Output limit recovery ${gatewayRecoveryAttempts}/${MAX_RECOVERY_ATTEMPTS}; tool_arguments] Re-issue the complete tool call with shorter arguments. Do not repeat the truncated call.`
-          : `[Tool argument recovery ${gatewayRecoveryAttempts}/${MAX_RECOVERY_ATTEMPTS}; invalid_tool_arguments] Re-issue the tool call with valid JSON arguments (${unparseable.map((item) => `${item.name}: ${parserMessage(item.argsParseError)}`).join("; ")}). Do not repeat the malformed call.`;
+          : invalidArgs
+            ? `[Tool argument recovery ${gatewayRecoveryAttempts}/${MAX_RECOVERY_ATTEMPTS}; invalid_tool_arguments] Re-issue the tool call with valid JSON arguments (${unparseable.map((item) => `${item.name}: ${parserMessage(item.argsParseError)}`).join("; ")}). Do not repeat the malformed call.`
+            : `[Tool policy recovery ${gatewayRecoveryAttempts}/${MAX_RECOVERY_ATTEMPTS}; tool_outside_policy] ${unavailable} ${outsidePolicy.length > 1 ? "are" : "is"} not available in this session, so that call was not executed. Re-issue this turn using only the tools this request offers. Do not call ${unavailable} again. If the task cannot be completed with the available tools, say what is missing instead of calling a tool that is not offered.`;
         console.warn(`[output-recovery] ${JSON.stringify({
-          event: truncatedTools ? "model.output_limit" : "model.invalid_tool_arguments",
-          kind: "tool_arguments",
+          event: truncatedTools ? "model.output_limit" : invalidArgs ? "model.invalid_tool_arguments" : "model.tool_outside_policy",
+          kind: truncatedTools || invalidArgs ? "tool_arguments" : "tool_policy",
           maxTokens: requestPolicy.maxTokens,
           recoveryAttempts: gatewayRecoveryAttempts,
           withheldToolCount: turn.toolCalls.length,

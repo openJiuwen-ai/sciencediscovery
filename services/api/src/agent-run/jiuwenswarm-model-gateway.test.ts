@@ -972,6 +972,89 @@ test("recoverTruncatedTurns stops after MAX_RECOVERY_ATTEMPTS when malformed too
   }
 });
 
+test("recoverTruncatedTurns re-issues a turn that called a tool outside the execution policy", async () => {
+  for (const stream of [false, true]) {
+    let calls = 0;
+    const offered: string[][] = [];
+    const batches: string[][] = [];
+    const g = await gatewayWithLifecycle(async (_endpoint, _system, history, tools, _policy, _signal, callbacks) => {
+      calls += 1;
+      offered.push((tools as Array<{ name: string }>).map((tool) => tool.name));
+      const recovering = history.some((message) => typeof message.content === "string"
+        && message.content.includes("Tool policy recovery"));
+      if (!recovering) {
+        callbacks?.onToolCallDelta?.({ index: 0, id: "call_web", name: "fetch_webpage", arguments: '{"url":"https://example.test"}' });
+        return answer({
+          truncated: false,
+          toolCalls: [{ id: "call_web", name: "fetch_webpage", args: { url: "https://example.test" } }],
+          assistantMessage: { role: "assistant", content: "", tool_calls: [
+            { id: "call_web", type: "function", function: { name: "fetch_webpage", arguments: '{"url":"https://example.test"}' } },
+          ] },
+        });
+      }
+      callbacks?.onToolCallDelta?.({ index: 0, id: "call_ok", name: "read_tool_result", arguments: '{"id":"r1"}' });
+      return answer({
+        truncated: false,
+        toolCalls: [{ id: "call_ok", name: "read_tool_result", args: { id: "r1" } }],
+        assistantMessage: { role: "assistant", content: "", tool_calls: [
+          { id: "call_ok", type: "function", function: { name: "read_tool_result", arguments: '{"id":"r1"}' } },
+        ] },
+      });
+    }, { progress() {}, recoverTruncatedTurns: true, recoversWithheldCalls: false,
+      toolPolicy: { disallowed: ["fetch_webpage"] },
+      onToolBatch(batch) { batches.push(batch.map((call) => call.name)); } });
+    try {
+      const response = await post(g, {
+        stream,
+        messages: [{ role: "user", content: "read the page" }],
+        tools: ["read_tool_result", "fetch_webpage"].map((name) => ({ type: "function", function: { name, parameters: { type: "object" } } })),
+      });
+      assert.equal(response.status, 200);
+      const wire = await response.text();
+      assert.equal(calls, 2);
+      assert.deepEqual(offered, [["read_tool_result"], ["read_tool_result"]], "a forbidden tool is never offered to the model");
+      assert.match(wire, /call_ok/);
+      assert.doesNotMatch(wire, /fetch_webpage/, "the rejected tool call must never be emitted to the Worker");
+      assert.deepEqual(batches, [["read_tool_result"]]);
+      assert.equal(g.lastTurn()?.recoveryAttempts, 1);
+    } finally {
+      await g.close();
+    }
+  }
+});
+
+test("recoverTruncatedTurns stops after MAX_RECOVERY_ATTEMPTS when a turn keeps calling a tool outside the execution policy", async () => {
+  let calls = 0;
+  let published = false;
+  const g = await gatewayWithLifecycle(async (_endpoint, _system, _history, _tools, _policy, _signal, callbacks) => {
+    calls += 1;
+    callbacks?.onToolCallDelta?.({ index: 0, id: "call_web", name: "fetch_webpage", arguments: "{}" });
+    return answer({
+      truncated: false,
+      toolCalls: [{ id: "call_web", name: "fetch_webpage", args: {} }],
+      assistantMessage: { role: "assistant", content: "", tool_calls: [
+        { id: "call_web", type: "function", function: { name: "fetch_webpage", arguments: "{}" } },
+      ] },
+    });
+  }, { progress() {}, recoverTruncatedTurns: true, recoversWithheldCalls: false,
+    toolPolicy: { disallowed: ["fetch_webpage"] },
+    onToolBatch() { published = true; } });
+  try {
+    const response = await post(g, {
+      stream: true,
+      messages: [{ role: "user", content: "read the page" }],
+      tools: [{ type: "function", function: { name: "fetch_webpage", parameters: { type: "object" } } }],
+    });
+    const wire = await response.text();
+    assert.equal(calls, 3);
+    assert.match(wire, /Tools are outside the execution policy: fetch_webpage/);
+    assert.doesNotMatch(wire, /"tool_calls"/, "the Worker must never receive an executable forbidden call");
+    assert.equal(published, false);
+  } finally {
+    await g.close();
+  }
+});
+
 test("a finished response with unparseable arguments withholds ALL its calls for recovery, in streaming and unary modes", async () => {
   for (const stream of [false, true]) {
     let calls = 0;
