@@ -533,6 +533,53 @@ test("the client's own channel marks the wire and its echo; a typed send does ne
   close();
 });
 
+test("local-path context references travel with a typed send, stay for auto turns and clear after sending", async () => {
+  const backend = queueBackend({
+    streams: [
+      () => liveSse([{ run: queuedRun("auto", "继续步骤 1/4。", 1), type: "run.queued" }]).response,
+      () => liveSse([{ run: queuedRun("typed", "inspect the folder", 2), type: "run.queued" }]).response,
+    ],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  const references = [
+    { id: "/tmp/project/data.csv", kind: "local_path" as const, label: "data.csv", path: "/tmp/project/data.csv", pathKind: "file" as const },
+    { id: "/tmp/project", kind: "local_path" as const, label: "project", path: "/tmp/project", pathKind: "directory" as const },
+  ];
+  await act(async () => { harness.workspace.actions.addContextReferences(references); });
+  assert.deepEqual(harness.workspace.state.contextReferences, references);
+
+  // The client's own automatic turn leaves the reader's context for their next message.
+  void harness.workspace.actions.send("继续步骤 1/4。", "auto_continue");
+  await act(async () => {
+    await tick();
+  });
+  assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), { clientOrigin: "auto_continue", content: "继续步骤 1/4。", uiLocale: "zh-CN" });
+  assert.deepEqual(harness.workspace.state.contextReferences, references);
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+
+  void harness.workspace.actions.send("inspect the folder");
+  await act(async () => {
+    await tick();
+  });
+  assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), {
+    content: "inspect the folder",
+    references,
+    uiLocale: "zh-CN",
+  }, "the typed wire carries the read-only path references, not workspace uploads");
+  assert.deepEqual(harness.workspace.state.contextReferences, [], "sent references clear with the message");
+  assert.equal(backend.seen.some((entry) => entry.includes("/workspace/upload")), false,
+    "referencing a local path never uploads or copies it into the workspace");
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+  close();
+});
+
 test("a queued run that starts leaves the queue on its own status event", async () => {
   // A live turn, a message queued behind it, and then the scheduler taking
   // the queued slot: the live wire carries the queue's `run.status` snapshot

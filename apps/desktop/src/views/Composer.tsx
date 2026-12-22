@@ -18,6 +18,7 @@ import type { ApiClient } from "../api/client.js";
 import { listSkills, listSpecialists } from "../api/settings.js";
 import type {
   ApprovalMode,
+  ComposerReference,
   ModelProfile,
   ModelProvider,
   Project,
@@ -28,7 +29,13 @@ import type {
 } from "../api/types.js";
 import { getSessionSettings, listExternalEnvironments, updateSessionEnvironment } from "../api/sessions.js";
 import { REVIEWER_LEVELS } from "../api/reviewer.js";
-import { clipboardImageFiles, type Attachment } from "../app/attachments.js";
+import { clipboardImageFiles, formatFileSize, type Attachment } from "../app/attachments.js";
+import {
+  localContextBridge,
+  localContextPlatform,
+  toLocalPathReference,
+  type LocalContextEntry,
+} from "../app/local-context.js";
 import type { ComposerDraft } from "../app/draft-store.js";
 import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
@@ -147,6 +154,9 @@ interface Props {
   attachLimit?: string;
   /** The files this turn already holds, shown above the input. */
   attachments: readonly Attachment[];
+  /** Local read-only path references held for this turn (not copied into the
+   *  workspace). Absent in static renders, where no selection can be made. */
+  contextReferences?: readonly ComposerReference[];
   /** Why chat is gated, or `undefined` when it is not — the shell reports the
    *  JiuwenSwarm cluster is still starting. A reason rather than a flag so
    *  the placeholder can say what is being waited on. */
@@ -183,6 +193,12 @@ interface Props {
   onSelectSpecialist?: (specialistId?: string) => void;
   /** Empty the attachment tray. */
   onClearAttachments: () => void;
+  /** Add local read-only path references selected from the File/Folder menu. */
+  onAddContextReferences?: (references: ComposerReference[]) => void;
+  /** Remove one local read-only reference (by its path id). */
+  onRemoveContextReference?: (id: string) => void;
+  /** Reveal one local read-only reference in the system file manager. */
+  onRevealContextReference?: (reference: ComposerReference) => void;
   /** Take one attachment out of the tray. */
   onRemoveAttachment: (id: string) => void;
   /** Upload a failed attachment again. */
@@ -257,12 +273,38 @@ interface Props {
   uploading: boolean;
 }
 
-type Menu = "model" | "permission" | "settings";
+type Menu = "context" | "model" | "permission" | "settings";
 
 function PlusGlyph() {
   return (
     <svg aria-hidden="true" fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="17">
       <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+/** The paperclip/folder mark for 添加上下文, beside the upload plus. */
+function ContextGlyph() {
+  return (
+    <svg aria-hidden="true" fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="17">
+      <path d="M4.5 7.5a2 2 0 0 1 2-2h3l1.6 2h6.4a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z" />
+      <path d="M12 10.8v4.7M9.65 13.15h4.7" />
+    </svg>
+  );
+}
+
+function FolderMarkGlyph({ directory = false }: { directory?: boolean }) {
+  if (directory) {
+    return (
+      <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
+        <path d="M3.5 7.5a2 2 0 0 1 2-2h3.2l1.7 2h8.1a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+      </svg>
+    );
+  }
+  return (
+    <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
+      <path d="M6.5 3.8h7.2L18 8.1v12.1H6.5z" />
+      <path d="M13.6 3.9v4.3h4.3M9.3 12h6M9.3 15.4h4.2" />
     </svg>
   );
 }
@@ -1077,6 +1119,281 @@ export function ModelMenu({
   );
 }
 
+/** The folder-open mark beside a local-path chip: reveal in the OS manager. */
+function OpenFolderGlyph() {
+  return (
+    <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="14">
+      <path d="M4 8a2 2 0 0 1 2-2h3l1.6 2H18a2 2 0 0 1 2 2v1" />
+      <path d="M4 8v9a2 2 0 0 0 2 2h10l3.2-8H7.4z" />
+    </svg>
+  );
+}
+
+/**
+ * 「添加上下文」's menu and, after choosing a folder, its file checklist.
+ *
+ * Files comes straight from the native multi-select dialog. Folder lists the
+ * directory's direct files through the main process with sizes and checkboxes;
+ * confirming adds only the ticked entries (the folder itself is an explicit
+ * row). Cancelling, or confirming with nothing ticked (the button is disabled),
+ * adds no empty chip. A plain browser has no shell bridge and says so instead
+ * of enabling controls that cannot work.
+ */
+export function AddContextMenu({
+  onAdd,
+  onClose,
+}: {
+  onAdd?: (references: ComposerReference[]) => void;
+  onClose: () => void;
+}) {
+  const bridge = localContextBridge();
+  const platform = localContextPlatform();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  const [folder, setFolder] = useState<{
+    folder: { name: string; path: string };
+    entries: LocalContextEntry[];
+    selected: Set<string>;
+    truncated: boolean;
+  }>();
+
+  const chooseFiles = async () => {
+    if (!bridge) {
+      setNotice(TEXT.localContext.noShell);
+      return;
+    }
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const result = await bridge.pickFiles();
+      if (result.canceled) return;
+      const references = (result.files ?? [])
+        .map((entry) => toLocalPathReference({ ...entry, kind: "file" }))
+        .filter((entry): entry is ComposerReference => entry !== undefined);
+      if (references.length === 0) {
+        setNotice(TEXT.localContext.pickFailed);
+        return;
+      }
+      onAdd?.(references);
+      onClose();
+    } catch {
+      setNotice(TEXT.localContext.pickFailed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const chooseFolder = async () => {
+    if (!bridge) {
+      setNotice(TEXT.localContext.noShell);
+      return;
+    }
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const picked = await bridge.pickFolder();
+      if (picked.canceled) return;
+      if (!picked.folder) {
+        setNotice(picked.reason === "not-a-directory" ? TEXT.localContext.folderListFailed : TEXT.localContext.pickFailed);
+        return;
+      }
+      const listed = await bridge.listFolder(picked.folder.path);
+      if (!listed.ok || listed.entries === undefined) {
+        setNotice(listed.reason === "missing"
+          ? TEXT.localContext.missing(picked.folder.name)
+          : TEXT.localContext.folderListFailed);
+        return;
+      }
+      // The listed files start ticked so a folder can be added in one press;
+      // the folder itself is an explicit row the reader may tick instead.
+      setFolder({
+        entries: listed.entries,
+        folder: {
+          name: listed.name ?? picked.folder.name,
+          path: listed.path ?? picked.folder.path,
+        },
+        selected: new Set(listed.entries.map((entry) => entry.path)),
+        truncated: listed.truncated === true,
+      });
+    } catch {
+      setNotice(TEXT.localContext.folderListFailed);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggle = (path: string) => {
+    setFolder((current) => {
+      if (!current) return current;
+      const selected = new Set(current.selected);
+      if (selected.has(path)) selected.delete(path);
+      else selected.add(path);
+      return { ...current, selected };
+    });
+  };
+
+  const confirmFolder = () => {
+    if (!folder || folder.selected.size === 0) return;
+    const references: ComposerReference[] = [];
+    if (folder.selected.has(folder.folder.path)) {
+      const whole = toLocalPathReference({ kind: "directory", name: folder.folder.name, path: folder.folder.path });
+      if (whole) references.push(whole);
+    }
+    for (const entry of folder.entries) {
+      if (!folder.selected.has(entry.path)) continue;
+      const reference = toLocalPathReference({ kind: entry.kind, name: entry.name, path: entry.path });
+      if (reference) references.push(reference);
+    }
+    if (references.length === 0) return;
+    onAdd?.(references);
+    onClose();
+  };
+
+  if (folder !== undefined) {
+    return (
+      <div className="context-menu is-folder" role="dialog" aria-label={TEXT.localContext.folderTitle(folder.folder.name)}>
+        <div className="context-menu-head" title={folder.folder.path}>{TEXT.localContext.folderTitle(folder.folder.name)}</div>
+        <div className="context-folder-list">
+          <label className="context-check-row">
+            <input
+              checked={folder.selected.has(folder.folder.path)}
+              onChange={() => toggle(folder.folder.path)}
+              type="checkbox"
+            />
+            <span className="context-check-name">{TEXT.localContext.wholeFolder}</span>
+            <span className="context-check-meta">{folder.folder.name}</span>
+          </label>
+          <div className="context-folder-section">{TEXT.localContext.filesSection}</div>
+          {folder.entries.length === 0 ? (
+            <p className="context-note">{TEXT.localContext.folderEmpty}</p>
+          ) : folder.entries.map((entry) => (
+            <label className="context-check-row" key={entry.path} title={entry.path}>
+              <input
+                checked={folder.selected.has(entry.path)}
+                onChange={() => toggle(entry.path)}
+                type="checkbox"
+              />
+              <span className="context-check-name">{entry.name}</span>
+              <span className="context-check-meta">{formatFileSize(entry.size ?? 0)}</span>
+            </label>
+          ))}
+          {folder.truncated ? (
+            <p className="context-note">{TEXT.localContext.folderTruncated(folder.entries.length)}</p>
+          ) : null}
+        </div>
+        <div className="context-menu-actions">
+          <button className="context-action" onClick={onClose} type="button">{TEXT.localContext.cancel}</button>
+          <button
+            className="context-action is-primary"
+            disabled={folder.selected.size === 0}
+            onClick={confirmFolder}
+            type="button"
+          >
+            {TEXT.localContext.confirm(folder.selected.size)}
+          </button>
+        </div>
+        <p className="context-note">{TEXT.localContext.readOnlyNote}</p>
+        {platform === "win32" ? <p className="context-note is-warning">{TEXT.localContext.windowsReadOnly}</p> : null}
+      </div>
+    );
+  }
+
+  return (
+    <div aria-label={TEXT.localContext.menuLabel} className="context-menu" role="menu">
+      <div className="context-menu-head">{TEXT.localContext.menuLabel}</div>
+      <button
+        className="context-menu-row"
+        disabled={bridge === undefined || busy}
+        onClick={() => void chooseFiles()}
+        role="menuitem"
+        type="button"
+      >
+        <span className="context-menu-icon"><FolderMarkGlyph /></span>
+        <span className="context-menu-text">
+          <span className="context-menu-label">{TEXT.localContext.files}</span>
+          <span className="context-menu-desc">{TEXT.localContext.filesHint}</span>
+        </span>
+      </button>
+      <button
+        className="context-menu-row"
+        disabled={bridge === undefined || busy}
+        onClick={() => void chooseFolder()}
+        role="menuitem"
+        type="button"
+      >
+        <span className="context-menu-icon"><FolderMarkGlyph directory /></span>
+        <span className="context-menu-text">
+          <span className="context-menu-label">{TEXT.localContext.folder}</span>
+          <span className="context-menu-desc">{TEXT.localContext.folderHint}</span>
+        </span>
+      </button>
+      <p className="context-note">{TEXT.localContext.readOnlyNote}</p>
+      {platform === "win32" ? <p className="context-note is-warning">{TEXT.localContext.windowsReadOnly}</p> : null}
+      {bridge === undefined ? <p className="context-note is-warning" role="status">{TEXT.localContext.noShell}</p> : null}
+      {notice === undefined ? null : <p className="context-note is-error" role="status">{notice}</p>}
+    </div>
+  );
+}
+
+/** The local read-only references held for this turn, above the input. An
+ *  empty list renders nothing, so removing the last/refusing a picker leaves
+ *  no empty chip behind. */
+export function ContextReferenceTray({
+  onOpen,
+  onRemove,
+  references,
+}: {
+  onOpen?: (reference: ComposerReference) => void;
+  onRemove?: (id: string) => void;
+  references: readonly ComposerReference[];
+}) {
+  const shown = references.filter((reference) => {
+    const path = reference.path ?? reference.id;
+    return reference.kind === "local_path" && typeof path === "string" && path.trim() !== "";
+  });
+  if (shown.length === 0) return null;
+  return (
+    <div aria-label={TEXT.localContext.tray} className="context-tray" role="list">
+      {shown.map((reference) => {
+        const path = reference.path ?? reference.id;
+        const directory = reference.pathKind === "directory";
+        const label = reference.label.trim() || path;
+        return (
+          <div className="context-chip" key={path} role="listitem" title={path}>
+            <span className="context-chip-icon" data-kind={directory ? "directory" : "file"}>
+              <FolderMarkGlyph directory={directory} />
+            </span>
+            <span className="context-chip-text">
+              <span className="context-chip-name">{label}</span>
+              <span className="context-chip-meta">
+                {directory ? TEXT.localContext.kindFolder : TEXT.localContext.kindFile}
+              </span>
+            </span>
+            <button
+              aria-label={TEXT.localContext.openInFileManager(label)}
+              className="context-chip-open"
+              onClick={() => onOpen?.(reference)}
+              title={TEXT.localContext.openInFileManager(label)}
+              type="button"
+            >
+              <OpenFolderGlyph />
+            </button>
+            <button
+              aria-label={TEXT.localContext.remove(label)}
+              className="context-chip-remove"
+              onClick={() => onRemove?.(path)}
+              title={TEXT.localContext.remove(label)}
+              type="button"
+            >
+              <CloseGlyph />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * The composer, as the handoff draws it: one rounded card, the input over a
  * footer of 上传, 会话设置, the model and 发送.
@@ -1098,6 +1415,7 @@ export function Composer({
   attachBlocked,
   attachLimit,
   attachments,
+  contextReferences = [],
   jwBlocked,
   readOnlyReason,
   client,
@@ -1109,6 +1427,7 @@ export function Composer({
   onAutomaticReview,
   onReviewLevel,
   onClearAttachments,
+  onAddContextReferences,
   onClearCommand,
   onCreateProject,
   onEvolve,
@@ -1116,6 +1435,8 @@ export function Composer({
   onOpenSettings,
   onPickSkill,
   onRemoveAttachment,
+  onRevealContextReference,
+  onRemoveContextReference,
   onRetryAttachment,
   onSelectModel,
   onSelectProject,
@@ -1533,6 +1854,11 @@ export function Composer({
           onRetry={onRetryAttachment}
         />
       ) : null}
+      <ContextReferenceTray
+        onOpen={onRevealContextReference}
+        onRemove={onRemoveContextReference}
+        references={contextReferences}
+      />
       <div className="composer-input" ref={row}>
         {tag ? (
           <span className="composer-tag">
@@ -1657,6 +1983,31 @@ export function Composer({
         >
           {uploading ? <span className="spinner" /> : <PlusGlyph />}
         </button>
+
+        <span className="composer-menu-anchor is-context">
+          <button
+            aria-expanded={menu === "context"}
+            aria-label={TEXT.localContext.addContext}
+            className="composer-plus composer-context"
+            disabled={attachBlocked !== undefined}
+            onClick={(event) => {
+              event.stopPropagation();
+              setMenu(menu === "context" ? undefined : "context");
+            }}
+            title={attachBlocked ?? TEXT.localContext.addContext}
+            type="button"
+          >
+            <ContextGlyph />
+          </button>
+          {menu === "context" ? (
+            <div className="composer-dropdown is-context" onPointerDown={stop}>
+              <AddContextMenu
+                onAdd={(references) => onAddContextReferences?.(references)}
+                onClose={() => setMenu(undefined)}
+              />
+            </div>
+          ) : null}
+        </span>
 
         <span className="composer-menu-anchor is-settings">
           <button

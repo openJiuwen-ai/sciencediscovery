@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { INBOX_PROJECT_KIND, MAX_MESSAGE_ATTACHMENTS, type ChatMessage, type ComposerReference, type Project, type Session, type WorkbenchSearchResponse, type WorkbenchSearchResult } from "@sciencediscovery/schema";
+import { INBOX_PROJECT_KIND, MAX_CONTEXT_REFERENCES, MAX_MESSAGE_ATTACHMENTS, type ChatMessage, type ComposerReference, type Project, type Session, type WorkbenchSearchResponse, type WorkbenchSearchResult } from "@sciencediscovery/schema";
+import { isAbsolute, win32 } from "node:path";
 
 import { SkillCatalog } from "@sciencediscovery/specialist";
 import { MAX_SCAN_ARTIFACTS, scanArtifacts, type ArtifactScanCandidate } from "../search/artifact-scan.js";
@@ -293,6 +294,44 @@ export async function searchWorkbench(
   };
 }
 
+/** Whether a path names an absolute host path on any supported desktop
+ *  platform. The API may validate a reference submitted by Windows while tests
+ *  or a remote runner read the same stored record on another OS, so both path
+ *  grammars are recognised here; the OS itself still enforces what it can open. */
+function isAbsoluteLocalPath(path: string): boolean {
+  return isAbsolute(path) || win32.isAbsolute(path);
+}
+
+/** The display label for a local path when the caller supplied none. */
+function localPathBaseName(path: string): string {
+  const parts = path.split(/[\\/]+/u).filter((part) => part !== "");
+  return parts.at(-1) ?? path;
+}
+
+/** Validate the shape of a local-path reference. Mount authorization (realpath,
+ *  sensitive roots, the <=16 session mount list and dedup) lives with the
+ *  session-level mount chain; this admission only refuses malformed transport
+ *  values and keeps the read-only path reference exact. */
+function resolveLocalPathReference(reference: ComposerReference): { label: string; path: string; pathKind?: "file" | "directory" } {
+  const requested = reference.path ?? reference.id;
+  if (typeof requested !== "string" || requested.trim() === "") {
+    throw new Error("Local context path is missing or malformed");
+  }
+  if (requested.includes("\0")) throw new Error("Local context path contains a NUL byte");
+  if (!isAbsoluteLocalPath(requested)) throw new Error("Local context path must be absolute");
+  if (reference.pathKind !== undefined && reference.pathKind !== "file" && reference.pathKind !== "directory") {
+    throw new Error("Local context path kind must be file or directory");
+  }
+  const label = typeof reference.label === "string" && reference.label.trim() !== ""
+    ? reference.label.trim()
+    : localPathBaseName(requested);
+  return {
+    label,
+    path: requested,
+    ...(reference.pathKind === undefined ? {} : { pathKind: reference.pathKind }),
+  };
+}
+
 export async function resolveComposerReferences(
   references: ComposerReference[] | undefined,
   sessionId: string,
@@ -301,7 +340,9 @@ export async function resolveComposerReferences(
 ): Promise<ComposerReference[]> {
   if (!references?.length) return [];
   const attachmentCount = references.filter((reference) => reference?.kind === "workspace_file").length;
-  if (references.length - attachmentCount > 16) throw new Error("A message can contain at most 16 context references");
+  if (references.length - attachmentCount > MAX_CONTEXT_REFERENCES) {
+    throw new Error(`A message can contain at most ${MAX_CONTEXT_REFERENCES} context references`);
+  }
   if (attachmentCount > MAX_MESSAGE_ATTACHMENTS) throw new Error(`A message can contain at most ${MAX_MESSAGE_ATTACHMENTS} workspace attachments`);
   const resolved: ComposerReference[] = [];
   const currentSession = store.getSession(sessionId);
@@ -317,6 +358,17 @@ export async function resolveComposerReferences(
       if (!provenance) throw new Error(`Attached file is unavailable in this Session: ${requestedPath}`);
       const { id, path } = provenance.file;
       resolved.push({ id, kind: "workspace_file", label: path, path, sessionId });
+      continue;
+    }
+    if (reference.kind === "local_path") {
+      const local = resolveLocalPathReference(reference);
+      resolved.push({
+        id: local.path,
+        kind: "local_path",
+        label: local.label,
+        path: local.path,
+        ...(local.pathKind === undefined ? {} : { pathKind: local.pathKind }),
+      });
       continue;
     }
     if (reference.kind === "artifact") {
@@ -376,6 +428,10 @@ export function messagePromptContent(
   const lines = (message.references ?? []).map((reference) => {
     if (reference.kind === "workspace_file") {
       return `- Uploaded workspace file: ${JSON.stringify(reference.path ?? reference.label)} (pass this exact path to read_file to inspect it)`;
+    }
+    if (reference.kind === "local_path") {
+      const kind = reference.pathKind === "directory" ? "folder" : "file";
+      return `- Local read-only context: ${JSON.stringify(reference.path ?? reference.id)} (${reference.label}, ${kind}); referenced in place, not copied into the workspace; do not modify it`;
     }
     if (reference.kind === "artifact") {
       return `- Artifact: ${reference.label} (artifact_id=${reference.id}, origin=${reference.origin ?? "unknown"}, created in session ${reference.createdInSessionTitle ?? reference.sessionId ?? "unknown"}); use the Project artifact reader to read its content`;

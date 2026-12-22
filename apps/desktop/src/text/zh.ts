@@ -448,6 +448,39 @@ export const ZH = {
     export: "导出",
   },
 
+  localContext: {
+    addContext: "添加上下文",
+    menuLabel: "添加上下文",
+    files: "文件",
+    filesHint: "选择本地文件作为只读上下文（不复制到会话工作区）。",
+    folder: "文件夹",
+    folderHint: "选择一个本地文件夹，列出其中的文件并勾选要加入的条目。",
+    noShell: "当前界面无法访问本地文件管理器；请在桌面应用中操作。",
+    readOnlyNote: "本地路径只作为只读上下文引用，不会复制到会话工作区；只读限制由执行沙箱约束。",
+    /** Windows（provider=none）无法强制只读，必须如实说明。 */
+    windowsReadOnly: "Windows 上运行的命令没有操作系统级沙箱隔离，无法强制只读；请只引用你信任的文件和文件夹。",
+    pickFailed: "无法读取所选路径，请重试。",
+    folderListFailed: "无法列出文件夹内容。",
+    folderEmpty: "这个文件夹里没有可直接列出的文件。",
+    folderTruncated: (count: number) => `文件夹内容较多，仅列出前 ${count} 个文件。`,
+    folderTitle: (name: string) => `选择「${name}」中的文件`,
+    wholeFolder: "整个文件夹",
+    filesSection: "文件夹中的文件",
+    confirm: (count: number) => `添加上下文（${count}）`,
+    cancel: "取消",
+    noneSelected: "请至少勾选一项。",
+    tooMany: (max: number) => `单条消息最多添加 ${max} 个上下文引用，超出的部分未加入。`,
+    remove: (label: string) => `移除 ${label}`,
+    openInFileManager: (label: string) => `在系统文件管理器中打开 ${label}`,
+    tray: "已添加的上下文",
+    missing: (label: string) => `「${label}」已不存在或无法访问，请移除后重新选择。`,
+    notAuthorized: "应用尚未获得该路径的访问授权；请重新选择它确认访问。",
+    invalid: "该路径无效，无法在文件管理器中打开。",
+    kindFile: "文件",
+    kindFolder: "文件夹",
+    unopenable: "无法在文件管理器中打开该路径。",
+  },
+
   projectFolders: {
     /** 新建项目对话框里的文件夹选择。 */
     localFolder: "本地文件夹（可选）",
@@ -1323,6 +1356,7 @@ export const ZH = {
       dbrecord: "数据记录",
       session: "会话",
       skill: "技能",
+      local_path: "本地路径",
     },
     status: {
       healthy: "运行正常",

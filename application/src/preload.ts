@@ -534,6 +534,39 @@ const projectFolders = {
     ipcRenderer.invoke("sd-shell:storage-open", path),
 };
 
+/** Local read-only context (issue #2054): the user chooses files or a folder
+ *  through the native dialog; the main process lists a chosen folder's direct
+ *  files with sizes and reveals a chosen path in the file manager. Only paths
+ *  this shell handed out (or remembered from an earlier selection) are acted
+ *  on, and a missing path answers explicitly instead of failing silently. */
+const localContext = {
+  pickFiles: (): Promise<{
+    canceled: boolean;
+    files: Array<{ kind: "file"; name: string; path: string; size: number }>;
+  }> => ipcRenderer.invoke("sd-shell:local-context-pick-files"),
+  pickFolder: (): Promise<{
+    canceled: boolean;
+    folder?: { name: string; path: string };
+    message?: string;
+    reason?: "invalid" | "missing" | "not-a-directory";
+  }> => ipcRenderer.invoke("sd-shell:local-context-pick-folder"),
+  listFolder: (path: string): Promise<{
+    entries?: Array<{ kind: "file"; name: string; path: string; size: number }>;
+    message?: string;
+    name?: string;
+    ok: boolean;
+    path?: string;
+    reason?: "invalid" | "missing" | "not-authorized" | "not-a-directory" | "unreadable";
+    truncated?: boolean;
+  }> => ipcRenderer.invoke("sd-shell:local-context-list-folder", path),
+  reveal: (path: string): Promise<{
+    message?: string;
+    missing?: boolean;
+    ok: boolean;
+    reason?: "invalid" | "missing" | "not-authorized" | "unopenable";
+  }> => ipcRenderer.invoke("sd-shell:local-context-reveal", path),
+};
+
 /** Study-package export helpers: native save dialog, destination-bound write,
  *  "open file location" and the OS downloads directory. The main process keeps
  *  the chosen path and hands the renderer an opaque token, so the renderer can
@@ -653,6 +686,7 @@ const exportHistory = {
 contextBridge.exposeInMainWorld("sdShell", {
   tokenInjected: injected,
   projectFolders,
+  localContext,
   /** Platform tag for the shell's own pages ("win32" | "darwin" | "linux"),
    *  so Windows-specific copy (antivirus hints, MAX_PATH advice) can be
    *  swapped without UA sniffing. Truth comes from the main process's world,

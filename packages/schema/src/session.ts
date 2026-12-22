@@ -200,10 +200,16 @@ export interface Session {
  * cited as a SourceFile; a database record this session retrieved via db_search
  * is cited as a DbRecord). The alias → node-id map is persisted on the report
  * Artifact version's `references` so the chips survive reloads.
+ * `local_path` is a local file or folder the user picked as read-only context;
+ * it names an absolute host path and is never copied into the Session workspace.
  */
-export type ComposerReferenceKind = "artifact" | "session" | "skill" | "workspace_file" | "evidence" | "sourcefile" | "dbrecord";
+export type ComposerReferenceKind = "artifact" | "session" | "skill" | "workspace_file" | "local_path" | "evidence" | "sourcefile" | "dbrecord";
 
 export const MAX_MESSAGE_ATTACHMENTS = 20;
+/** The admission ceiling for context references on one message (attachments
+ *  are counted separately). Local-path context shares this bound with the
+ *  composer's other non-attachment references. */
+export const MAX_CONTEXT_REFERENCES = 16;
 
 export interface ComposerReference {
   createdInSessionTitle?: string;
@@ -212,6 +218,9 @@ export interface ComposerReference {
   label: string;
   origin?: ArtifactOrigin;
   path?: string;
+  /** For `local_path` references: whether the selected path is a single file
+   *  or a directory. Absent on references written before the field existed. */
+  pathKind?: "file" | "directory";
   projectId?: string;
   /** For evidence/sourcefile/dbrecord memory chips, the Session that owns the
    *  cited node. A report may cite a node created in another Session of the

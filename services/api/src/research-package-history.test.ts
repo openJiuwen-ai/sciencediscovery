@@ -22,3 +22,18 @@ test("a tool record's citation list under `references` is left as it is, while a
   assert.notEqual(remapped.references[0]!.id, "version-one");
   assert.equal(remapped.references[0]!.sessionId, ids.id("session-one"));
 });
+
+test("a local_path reference keeps its host path through a research-package remap", () => {
+  const ids = new ResearchPackageIds();
+  const event = {
+    references: [{
+      id: "/tmp/project/data.csv",
+      kind: "local_path",
+      label: "data.csv",
+      path: "/tmp/project/data.csv",
+      pathKind: "file",
+    }],
+  };
+  const remapped = remapRunEvent(event, ids);
+  assert.deepEqual(remapped.references[0], event.references[0]);
+});

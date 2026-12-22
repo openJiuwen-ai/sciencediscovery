@@ -165,6 +165,41 @@ test("the composer offers the model pill, upload and session settings", () => {
   }
 });
 
+test("the composer keeps the upload plus and adds its own 添加上下文 trigger beside it", () => {
+  const markup = render();
+  assert.match(markup, /aria-label="上传文件"/u);
+  assert.match(markup, /class="composer-plus composer-context"/u);
+  assert.match(markup, /aria-label="添加上下文"/u);
+  assert.match(markup, /aria-expanded="false"/u);
+  setLanguage("en");
+  try {
+    const english = renderToStaticMarkup(composerElement());
+    assert.match(english, /aria-label="Upload files"/u);
+    assert.match(english, /aria-label="Add context"/u);
+    assert.doesNotMatch(english, /添加上下文/u);
+  } finally {
+    setLanguage("zh-CN");
+  }
+});
+
+test("local context references draw chips above the input and leave no tray when empty", () => {
+  const reference = {
+    id: "/tmp/project/data.csv",
+    kind: "local_path" as const,
+    label: "data.csv",
+    path: "/tmp/project/data.csv",
+    pathKind: "file" as const,
+  };
+  const markup = renderToStaticMarkup(composerElement({ contextReferences: [reference] }));
+  assert.ok(markup.indexOf("context-tray") < markup.indexOf("composer-input"));
+  assert.match(markup, /context-chip-name">data\.csv</u);
+  assert.match(markup, /aria-label="移除 data\.csv"/u);
+  assert.match(markup, /aria-label="在系统文件管理器中打开 data\.csv"/u);
+  const empty = renderToStaticMarkup(composerElement({ contextReferences: [] }));
+  assert.doesNotMatch(empty, /context-tray/u);
+  assert.doesNotMatch(empty, /context-chip/u);
+});
+
 test("the plus uploads and states the per-file ceiling in its tooltip", () => {
   const markup = render(false, { limit: "1 GiB" });
   assert.match(markup, /单个文件最大 1 GiB/);

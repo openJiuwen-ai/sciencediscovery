@@ -2023,6 +2023,7 @@ export function App({ initialToken }: Props) {
     attachBlocked,
     attachLimit,
     attachments: state.attachments,
+    contextReferences: state.contextReferences,
     client,
     sessionId: state.sessionId,
     // A mount starts from the sentence this page was left holding. An empty
@@ -2048,6 +2049,9 @@ export function App({ initialToken }: Props) {
     void actions.setApprovalMode(mode);
   },
     onClearAttachments: actions.clearAttachments,
+    onAddContextReferences: actions.addContextReferences,
+    onRemoveContextReference: actions.removeContextReference,
+    onRevealContextReference: (reference) => void actions.revealContextReference(reference),
     onClearCommand: () => setSeededCommand(undefined),
     onCreateProject: (name, externalRoot) => void actions.createProject(name, externalRoot),
     onEvolve: openEvolve,
