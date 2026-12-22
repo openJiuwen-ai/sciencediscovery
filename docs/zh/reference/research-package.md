@@ -981,6 +981,12 @@ V01 联合回归在同一可写副本中同时挂载历史面板和继续面板�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.77.md`。
 
+### 2026-12-22 Evolve-Protea P07/V01（继续回执检索统计与可控时钟回归）
+
+首次继续 POST 汇总本请求两次查询的实际 search 调用和检索耗时。命中、状态和引用仍以最后一次授权核验为准。GET 与同请求重放只报告各自本次查询。统计回归改用可控时钟，不再用墙上时间阈值判断是否带入旧耗时。合成路径已通过。生产引擎目前既不支持完整轮次继承，也不支持轮内恢复。`nativeVerified` 保持 false。原生通道仍未验收。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.78.md`。配套任务表见 `docs/zh/design/evolve-protea.v2.78.csv`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究
