@@ -109,7 +109,6 @@ serve options:
   --sandbox-provider <p>   auto, bubblewrap, or seatbelt (default: auto)
   --skip-sandbox-check     Start when the platform sandbox probe fails
   --no-scientific-envs     Do not provision the managed scientific environments
-  --no-jiuwenswarm         Run agent turns on the ScienceDiscovery native loop
   --jiuwenswarm            Use the embedded JiuwenSwarm runtime
   --hyperbot               Use Hyperbot (bundled runtime when the package embeds it)
 
@@ -217,8 +216,11 @@ export function defaultSettings(
 function parseExecutor(value: string | undefined): ServeSettings["executor"] {
   const name = value?.trim();
   if (!name) return undefined;
-  if (name === "jiuwenswarm" || name === "native" || name === "hyperbot") return name;
-  throw new Error("SCIENCE_AGENT_EXECUTOR must be jiuwenswarm, native, or hyperbot");
+  if (name === "native") {
+    throw new Error("SCIENCE_AGENT_EXECUTOR=native has been removed; SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot");
+  }
+  if (name === "jiuwenswarm" || name === "hyperbot") return name;
+  throw new Error("SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot");
 }
 
 const OPTIONS_WITH_VALUE = new Set([
@@ -306,7 +308,7 @@ export function parseInvocation(
       case "--runner-port": invocation.settings.runnerPort = parsePort(argument, next()); break;
       case "--skip-sandbox-check": invocation.settings.skipSandboxCheck = true; break;
       case "--jiuwenswarm": invocation.settings.executor = "jiuwenswarm"; break;
-      case "--no-jiuwenswarm": invocation.settings.executor = "native"; break;
+      case "--no-jiuwenswarm": throw new Error("--no-jiuwenswarm has been removed with the native executor; use --jiuwenswarm or --hyperbot");
       case "--hyperbot": invocation.settings.executor = "hyperbot"; break;
       case "--to": invocation.extractTo = resolve(cwd, next()); break;
       case "-h": case "--help": invocation.command = "help"; break;

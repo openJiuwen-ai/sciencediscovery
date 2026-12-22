@@ -26,7 +26,7 @@ async function harness(context: Context) {
   const project = await store.createProject("Configuration adapter integration");
   const session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
   const other = await store.createSession(project.id, "Other", {}, {}, { allowUnconfiguredModel: true });
-  const framework = new ConversationalConfigurationFramework(store, { nativeExecutor: true,
+  const framework = new ConversationalConfigurationFramework(store, { checkpointContinuation: true,
     connector: (_sessionId, id) => ["pubmed", "uniprot"].includes(id) ? { name: id, ready: true } : undefined });
   // [W34-①] Reopen plays the http dispatcher's role: the fully-lazy key is
   // not resolved during load(), but the reopened store is immediately read
@@ -334,7 +334,7 @@ test("CFG-T03/10: expiry and Stop are durable terminal facts and release indepen
   assert.equal(h.framework.service.get(h.session.id, fresh.id).state, "cancelled");
   assert.equal(h.framework.service.getRecord(h.session.id, afterStop.id).stopGeneration, h.store.notifications.generation(h.session.id));
   await assert.rejects(approve(h.framework, fresh), { code: "CONTINUATION_STOPPED" });
-  const reopened = await h.reopen(); const restored = new ConversationalConfigurationFramework(reopened, { nativeExecutor: true, connector: () => ({ name: "PubMed", ready: true }) });
+  const reopened = await h.reopen(); const restored = new ConversationalConfigurationFramework(reopened, { checkpointContinuation: true, connector: () => ({ name: "PubMed", ready: true }) });
   assert.equal(restored.service.get(h.session.id, old.id).state, "expired");
   assert.equal(restored.service.get(h.session.id, fresh.id).state, "cancelled");
 });

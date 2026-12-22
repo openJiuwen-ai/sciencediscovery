@@ -37,7 +37,7 @@ async function fixture(context: TestContext) {
   await mkdir(tmp, { recursive: true });
   const root = await mkdtemp(resolve(tmp, "configuration-http-"));
   const previousExecutor = process.env.SCIENCE_AGENT_EXECUTOR;
-  process.env.SCIENCE_AGENT_EXECUTOR = "native";
+  process.env.SCIENCE_AGENT_EXECUTOR = "hyperbot";
   const probes: Array<{ authorization?: string; model?: unknown; path?: string }> = [];
   const provider = createServer(async (request, response) => {
     const body = await readBody(request);
@@ -161,7 +161,7 @@ test("CFG HTTP: first connection is preview-only until confirmation, applies onc
   const deferred = await f.call(f.path(), { protocolVersion: 3, capabilityId: "memory.credential", values: { operation: "replace" } });
   assert.equal(deferred.status, 409);
   assert.equal(deferred.body.code, "CONFIGURATION_CAPABILITY_UNAVAILABLE");
-  assert.equal(capabilities.executor, "native");
+  assert.equal(capabilities.executor, "hyperbot");
   const initial = await f.proposal("model.connect");
   assert.equal(initial.state, "collecting_input");
   assert.equal(initial.scope.kind, "global");

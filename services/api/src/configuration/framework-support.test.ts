@@ -22,7 +22,7 @@ test("CFG-T26 Native generic Web same-run proposal fails before creating either 
   const session = await store.createSession(project.id, "Unsupported Web activation", {}, {}, { allowUnconfiguredModel: true });
   const run = await store.createSessionRun({ sessionId: session.id, prompt: "Use the built-in Web tool",
     settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
-  const framework = new ConversationalConfigurationFramework(store, { nativeExecutor: true,
+  const framework = new ConversationalConfigurationFramework(store, { checkpointContinuation: true,
     connector: () => ({ name: "Web", ready: true }) });
   const before = structuredClone(store.getSessionSettings(session.id));
   await assert.rejects(framework.propose(session.id, { capabilityId: "connector.enable", values: { connectorId: "web" }, runId: run.id }),
@@ -41,7 +41,7 @@ test("CFG-R16-F concurrent capabilities share one pending decision boundary", as
   const project = await store.createProject("One configuration decision");
   const session = await store.createSession(project.id, "Single wait", {}, {}, { allowUnconfiguredModel: true });
   const run = await store.createSessionRun({ sessionId: session.id, prompt: "Configure two settings", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
-  const framework = new ConversationalConfigurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = new ConversationalConfigurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const results = await Promise.allSettled([
     framework.propose(session.id, { protocolVersion: 3, capabilityId: "idea_tree.configure", values: { maxNodes: 20 }, runId: run.id }),
     framework.propose(session.id, { protocolVersion: 3, capabilityId: "quotas.configure", values: { maxConcurrentSubagents: 2 }, runId: run.id }),

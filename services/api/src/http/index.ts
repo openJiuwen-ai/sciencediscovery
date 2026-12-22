@@ -915,7 +915,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     const swarmConfig = agentExecutor === "jiuwenswarm" ? jiuwenSwarmConfigFromEnv() : undefined;
     return configurationFramework(store, {
     executor: agentExecutor,
-    nativeExecutor: agentExecutor === "native",
     webBackend: jiuwenSwarmWebBackend(swarmConfig),
     mcpMetadata: platform.customMcpServers,
     mcpTimeout: platform.customMcpServers,
@@ -940,16 +939,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           && filterEnabledMcpSources([connectorId], settings.plugins).includes(connectorId) };
     },
     activate: (record, receipt) => prepareNativeConnectorActivation({ store, record, receipt, registry: mcpRegistry, catalog: mcpCatalog }),
-    resume: async (sessionId, requestId) => {
-      if (agentExecutor !== "native") throw new Error("This executor resumes configuration through its live tool call");
-      const continuation = await ensureConfigurationContinuation(store, sessionId, requestId);
-      if (continuation?.status === "queued") scheduleSessionRuns(
-        store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
-        artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
-        ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
-        config, memoryGraphClient, evolveRuntimeFactory,
-      );
-      return continuation;
+    resume: async () => {
+      throw new Error("This executor resumes configuration through its live tool call");
     },
     });
   };
@@ -2770,7 +2761,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const language = body.language === "zh-CN" || body.language === "zh" ? "zh" : body.language === "en" ? "en" : undefined;
         if (!language) throw new ApiStatusError(400, "language must be en or zh-CN");
         if (!jiuwenSwarm) {
-          sendJson(response, 200, { applied: false, backend: "native", language });
+          sendJson(response, 200, { applied: false, backend: agentExecutor, language });
           return;
         }
         if (language !== jiuwenSwarmLanguage) {
@@ -2793,7 +2784,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             sendJson(response, 200, { backend: "hyperbot", skills: await listHyperbotSkills(hyperbotSkillsOptions()) });
             return;
           }
-          sendJson(response, 200, { backend: "native", skills: [] });
+          sendJson(response, 200, { backend: "unconfigured", skills: [] });
           return;
         }
         try {

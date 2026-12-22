@@ -69,8 +69,8 @@ test("the pane and the store share one enable run per job", async () => {
   );
 });
 
-test("a native backend has no switches to turn on", async () => {
-  const stub = new StubClient().reply({ backend: "native", skills: [] });
+test("an unconfigured backend has no switches to turn on", async () => {
+  const stub = new StubClient().reply({ backend: "unconfigured", skills: [] });
   await enableCreatedSkills(stub.asClient(), job([{ created: true, id: "new-skill" }], "job-2"));
   assert.deepEqual(stub.calls.map((call) => call.path), ["/api/jiuwenswarm/skills"]);
 });

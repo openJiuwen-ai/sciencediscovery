@@ -32,7 +32,7 @@ async function fixture(context: { after(work: () => Promise<void>): void }) {
   for (const item of [session, sibling, other]) {
     store.plugins.subscribe({ projectId: item.projectId, sessionId: item.id }, () => updates.set(item.id, (updates.get(item.id) ?? 0) + 1));
   }
-  const framework = new ConversationalConfigurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = new ConversationalConfigurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   return { store, stores, root, project, session, sibling, other, updates, framework };
 }
 

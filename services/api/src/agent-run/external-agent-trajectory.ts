@@ -22,8 +22,8 @@ import type { ModelTurn } from "@sciencediscovery/model";
 import type { AgentEventEvidence } from "@sciencediscovery/schema";
 
 import { runLog } from "../logging.js";
-import type { NativeAgentOptions } from "../native-agent/index.js";
-import { AgentVersionRecorder, jsonValue } from "../native-agent/versioning.js";
+import type { NativeAgentOptions } from "./agent-runtime.js";
+import { AgentVersionRecorder, jsonValue } from "./versioning.js";
 import type { ModelCallIdentity } from "./jiuwenswarm-model-gateway.js";
 
 /** What the model was given for one call: the system prompt, the conversation and the tools, as sent. */

@@ -7,7 +7,7 @@ import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestr
 import { toolDeferral, type ToolSpec } from "@sciencediscovery/tools";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
-import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
+import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "./agent-runtime.js";
 import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RejectedCreationHints } from "./rejected-creation-hints.js";

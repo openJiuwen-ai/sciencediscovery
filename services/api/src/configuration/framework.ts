@@ -57,16 +57,16 @@ export interface ConfigurationFrameworkOptions {
   mcpAvailability?: McpAvailabilityPort;
   connectors?(sessionId: string): readonly ConfigurationConnectorRegistration[];
   connector(sessionId: string, connectorId: string): { name: string; ready: boolean } | undefined;
-  nativeExecutor: boolean;
-  executor?: "native" | "jiuwenswarm" | "hyperbot";
+  executor?: "jiuwenswarm" | "hyperbot" | "unconfigured";
   /**
-   * Which implementation answers Web search and fetch. Unset follows the executor: `native` when ScienceDiscovery
-   * runs the agent loop, `jiuwenswarm` otherwise. A JiuwenSwarm run whose Web tools are ScienceDiscovery's own
-   * reports `native`, because the Web settings then take effect exactly as they do for the native executor.
+   * Which implementation answers Web search and fetch (`native` for product-owned Web tools,
+   * `jiuwenswarm` for JiuwenSwarm's built-in Web tools).
    */
   webBackend?: WebBackend;
   /** App-owned, live tool wait; not a durable core interrupt capability. */
   liveToolWait?: boolean;
+  /** Checkpoint-based continuation seam used by unit tests and continuation adapters. */
+  checkpointContinuation?: boolean;
   activate?(record: ConfigurationRecord, receipt: ConfigurationApplyReceipt): Promise<ConfigurationActivationEvidence>;
   resume?(sessionId: string, requestId: string): Promise<SessionRun | undefined>;
 }
@@ -74,7 +74,7 @@ const frameworks = new WeakMap<SessionStore, ConversationalConfigurationFramewor
 export function configurationFramework(store: SessionStore, options?: ConfigurationFrameworkOptions): ConversationalConfigurationFramework {
   let current = frameworks.get(store);
   if (!current) {
-    current = new ConversationalConfigurationFramework(store, options ?? { connector: () => undefined, nativeExecutor: false });
+    current = new ConversationalConfigurationFramework(store, options ?? { connector: () => undefined });
     frameworks.set(store, current);
   } else if (options) current.configure(options);
   return current;
@@ -86,12 +86,18 @@ export class ConversationalConfigurationFramework {
   readonly service: ConfigurationRequestService;
   readonly credentials: ConfigurationCredentialBridge;
   readonly destinations: ModelDestinationAuthorizer;
-  get executor() { return this.options.executor ?? (this.options.nativeExecutor ? "native" : "jiuwenswarm"); }
+  get executor(): "jiuwenswarm" | "hyperbot" | "unconfigured" { return this.options.executor ?? "jiuwenswarm"; }
   get webBackend(): WebBackend {
-    return this.options.webBackend ?? (this.executor === "jiuwenswarm" ? "jiuwenswarm" : "native");
+    return this.options.webBackend ?? "native";
+  }
+  get usesCheckpointContinuation(): boolean {
+    return this.options.checkpointContinuation === true;
+  }
+  get supportsSameRunConfiguration(): boolean {
+    return this.usesCheckpointContinuation || this.options.liveToolWait === true;
   }
   private get connectorChoiceBinding(): RunOverlayBinding | undefined {
-    if (this.options.nativeExecutor) return "checkpoint";
+    if (this.usesCheckpointContinuation) return "checkpoint";
     if (this.executor === "hyperbot" && this.options.liveToolWait) return "live_tool_wait";
   }
   private waitOwner(record: ConfigurationRecord): ConfigurationWaitOwner {
@@ -157,7 +163,7 @@ export class ConversationalConfigurationFramework {
     this.destinations = new ModelDestinationAuthorizer(database);
     const registry = new ConfigurationRegistry();
     for (const adapter of [...createConfigurationDomainAdapters({ store, credentials: this.credentials, destinations: this.destinations,
-      connector: (sessionId, id) => this.options.connector(sessionId, id) }), ...createSystemConfigurationAdapters(store), createRunnerConfigurationAdapter(store), createInheritanceAdapter(store), createReviewerEnableAdapter(store), createJsonViewerAdapter(store), createProxyResourceAdapter(store), createProviderProxyAdapter(store), createMcpProxyAdapter(store), createMemoryEnableAdapter(store), createProviderConnectionAdapter(store, this.destinations), createProviderCredentialAdapter(store, this.credentials, this.destinations), createProviderKeyRemovalAdapter(store), createModelApiIdentityAdapter(store, this.destinations), createWebCredentialAdapter(store, this.credentials, () => this.webBackend === "native"), createWebConfigurationAdapter(store, () => this.webBackend), ...createP1ConfigurationAdapters(store, () => this.options.nativeExecutor || this.options.liveToolWait === true)]) {
+      connector: (sessionId, id) => this.options.connector(sessionId, id) }), ...createSystemConfigurationAdapters(store), createRunnerConfigurationAdapter(store), createInheritanceAdapter(store), createReviewerEnableAdapter(store), createJsonViewerAdapter(store), createProxyResourceAdapter(store), createProviderProxyAdapter(store), createMcpProxyAdapter(store), createMemoryEnableAdapter(store), createProviderConnectionAdapter(store, this.destinations), createProviderCredentialAdapter(store, this.credentials, this.destinations), createProviderKeyRemovalAdapter(store), createModelApiIdentityAdapter(store, this.destinations), createWebCredentialAdapter(store, this.credentials, () => this.webBackend === "native"), createWebConfigurationAdapter(store, () => this.webBackend), ...createP1ConfigurationAdapters(store, () => this.supportsSameRunConfiguration)]) {
       if (adapter.id === "connector.enable") {
         const apply = adapter.apply;
         if (!apply) throw new Error("Connector configuration adapters require a synchronous domain apply");
@@ -298,7 +304,7 @@ export class ConversationalConfigurationFramework {
   private async proposeSerial(sessionId: string, input: ConfigurationProposalInput, key?: string): Promise<ConfigurationRequestView> {
     const session = this.store.assertSessionWritable(sessionId);
     if (["skill.select", "thinking.configure", "review.configure"].includes(input.capabilityId)
-      && !this.options.nativeExecutor && !this.options.liveToolWait)
+      && !this.supportsSameRunConfiguration)
       throw new ConfigurationError("CONFIGURATION_BACKEND_UNSUPPORTED", "No configuration interaction adapter is installed", 409);
     await this.reconcileLifecycle(sessionId);
     if (Object.keys(input.values).some(name => name.startsWith("restore"))) throw new ConfigurationError("INVALID_CONFIGURATION_INPUT", "Restoration fields are reserved for receipt-based reversal", 400);
@@ -324,7 +330,7 @@ export class ConversationalConfigurationFramework {
       }
       if (bound?.configurationWait && bound.configurationCheckpoint && this.repository.get(bound.configurationCheckpoint.requestId, sessionId)?.view.state === "expired")
         throw new ConfigurationError("CONFIGURATION_REPLAN_UNAVAILABLE", "The original task remains paused after its proposal expired. Stop it before retrying; rebinding this checkpoint is not available yet.", 409);
-      if (!this.options.nativeExecutor && !this.options.liveToolWait) {
+      if (!this.supportsSameRunConfiguration) {
         throw new ConfigurationError("CONFIGURATION_ACTIVATION_UNAVAILABLE", "This executor cannot change this setting and resume the same task. Use the conversation configuration entry for a future run.", 409);
       }
       // One committed decision boundary per run, regardless of capability type.
@@ -423,7 +429,7 @@ export class ConversationalConfigurationFramework {
     const task = prior.catch(() => undefined).then(async () => {
       await this.reconcileLifecycle(sessionId, id);
       const record = this.service.getRecord(sessionId, id);
-      if (!this.options.nativeExecutor && record.view.runId && !record.view.settingsConfirmation && !this.liveWaitRunId(sessionId, id))
+      if (!this.usesCheckpointContinuation && record.view.runId && !record.view.settingsConfirmation && !this.liveWaitRunId(sessionId, id))
         throw new ConfigurationError("CONFIGURATION_WAIT_NOT_READY", "The original live task is no longer waiting", 409);
       await this.service.confirmSettings(sessionId, id, input, key);
       this.credentials.clearRequest(id);
@@ -453,7 +459,7 @@ export class ConversationalConfigurationFramework {
     if (input.decision === "apply" && ["provider.connection", "provider.credential"].includes(deciding.view.capabilityId)) this.destinations.assert(deciding, true);
     if (input.decision === "apply" && deciding.view.capabilityId === "model.api_identity")
       this.destinations.assert(deciding, this.store.getModel(deciding.target)?.hasApiToken !== false);
-    if (!this.options.nativeExecutor && deciding.view.runId && !["applied", "dismissed"].includes(deciding.view.state)
+    if (!this.usesCheckpointContinuation && deciding.view.runId && !["applied", "dismissed"].includes(deciding.view.state)
       && !this.liveWaitRunId(sessionId, id))
       throw new ConfigurationError("CONFIGURATION_WAIT_NOT_READY", "The original live task is no longer waiting; do not replay this proposal", 409);
     if (deciding.view.protocolVersion === 3) {
@@ -485,7 +491,7 @@ export class ConversationalConfigurationFramework {
     const records = id ? [this.service.getRecord(sessionId, id)] : this.repository.list(sessionId);
     for (const record of records) {
       if (!["expired", "cancelled"].includes(record.view.state)) continue;
-      if (record.view.state === "expired" && !this.options.nativeExecutor && this.liveWaitRunId(sessionId, record.view.id)
+      if (record.view.state === "expired" && !this.usesCheckpointContinuation && this.liveWaitRunId(sessionId, record.view.id)
         && record.view.resumption.state === "needs_user_action") await this.update(record.view.id, row => {
           row.view.resumption.state = "started";
           row.view.error = { code: "CONFIGURATION_EXPIRED", message: "This proposal expired without authorizing a change. The original task receives the expiry result.", retryable: false };
@@ -602,7 +608,7 @@ export class ConversationalConfigurationFramework {
     const coordinator = new ConfigurationActivationCoordinator({
       isCurrent: async (source, saved) => {
         if (source.view.runId && !this.store.notifications.canWake(sessionId)) return false;
-        if (!this.options.nativeExecutor && source.view.runId
+        if (!this.usesCheckpointContinuation && source.view.runId
           && !this.store.executionBlocks.configurationWait(this.waitOwner(source))) return false;
         const latest = this.repository.get(id, sessionId);
         if (!latest || latest.view.state !== "applied" || latest.approvedRevision !== saved.revision || latest.approvedDigest !== saved.previewDigest) return false;
@@ -612,7 +618,7 @@ export class ConversationalConfigurationFramework {
           : nativeExecutionDependenciesCurrent(this.store, source, saved));
       },
       activate: async (source, saved) => {
-        if (!this.options.nativeExecutor && source.view.runId) {
+        if (!this.usesCheckpointContinuation && source.view.runId) {
           const wait = this.store.executionBlocks.configurationWait(this.waitOwner(source));
           if (!wait?.activate || wait.signal?.aborted) throw new Error("Original live configuration wait is unavailable");
           return wait.activate(source, saved);
@@ -623,7 +629,7 @@ export class ConversationalConfigurationFramework {
       saveActivation: async (_requestId, result) => {
         // A live tool cannot be durably retried after it returns. Report the saved
         // but inactive result and fence background retries instead of waiting forever.
-        const liveFailure = !this.options.nativeExecutor && Boolean(record.view.runId) && result.state === "failed";
+        const liveFailure = !this.usesCheckpointContinuation && Boolean(record.view.runId) && result.state === "failed";
         await this.update(id, row => {
           row.view.activation.state = result.state;
           if (result.evidence) row.view.activation.effectiveRevision = result.evidence.effectiveRevision;
@@ -667,7 +673,7 @@ export class ConversationalConfigurationFramework {
         this.store.executionBlocks.settleConfiguration(this.waitOwner(record));
         return;
       }
-      if (!this.options.nativeExecutor) {
+      if (!this.usesCheckpointContinuation) {
         const wait = this.store.executionBlocks.configurationWait(this.waitOwner(record));
         if (!wait || wait.signal?.aborted || wait.sessionId !== sessionId || wait.runId !== existing?.id
           || !["running", "blocked"].includes(existing.status)) throw new Error("Original live task is no longer waiting");
@@ -727,7 +733,7 @@ export class ConversationalConfigurationFramework {
             // poll cannot suppress a completion another worker already recorded.
             if (row.view.revision !== record.view.revision || row.view.runId !== record.view.runId
               || !["queued", "started"].includes(row.view.resumption.state)) return false;
-            if (run?.status === "completed" && (run.configurationResume?.requestId === row.view.id || !this.options.nativeExecutor)) {
+            if (run?.status === "completed" && (run.configurationResume?.requestId === row.view.id || !this.usesCheckpointContinuation)) {
               row.view.resumption.state = "completed";
               return;
             }

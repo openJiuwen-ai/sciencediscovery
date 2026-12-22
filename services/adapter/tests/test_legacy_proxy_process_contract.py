@@ -86,7 +86,7 @@ def proxy(tmp_path, answer, **overrides):
                    if name.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}}
             env.update(PYTHONPATH=str(SOURCE), SCIENCE_AGENT_HOST="127.0.0.1", SCIENCE_AGENT_PORT=str(endpoint),
                        SCIENCE_AGENT_LEGACY_URL=f"http://127.0.0.1:{upstream.server_port}",
-                       SCIENCE_AGENT_ADAPTER_TOKEN=CONTROL, SCIENCE_AGENT_EXECUTOR="native",
+                       SCIENCE_AGENT_ADAPTER_TOKEN=CONTROL, SCIENCE_AGENT_EXECUTOR="jiuwenswarm",
                        SCIENCE_AGENT_JIUWENSWARM_OVERRIDES="1",
                        JIUWENSWARM_GATEWAY_URL="ws://127.0.0.1:1/tui", JIUWENSWARM_MGMT_URL="ws://127.0.0.1:1/ws",
                        **overrides)

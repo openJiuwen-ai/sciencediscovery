@@ -36,9 +36,9 @@ export async function handleConfigurationHttp(input: {
     }
     if (request.method === "GET" && match[2] === "configuration/capabilities") {
       sendJson(response, 200, { items: framework.service.registry.list(), executor: framework.executor,
-        sameRunCapabilities: framework.options.nativeExecutor || framework.options.liveToolWait ? ["connector.enable"] : [],
-        interaction: framework.options.liveToolWait ? "live_tool_wait" : "checkpoint",
-        unavailableReasons: framework.options.nativeExecutor || framework.options.liveToolWait ? [] : ["No live configuration wait adapter is installed."] });
+        sameRunCapabilities: framework.supportsSameRunConfiguration ? ["connector.enable"] : [],
+        interaction: framework.options.liveToolWait ? "live_tool_wait" : framework.usesCheckpointContinuation ? "checkpoint" : "unavailable",
+        unavailableReasons: framework.supportsSameRunConfiguration ? [] : ["No live configuration wait adapter is installed."] });
       return true;
     }
     if (request.method === "GET" && !requestId) {

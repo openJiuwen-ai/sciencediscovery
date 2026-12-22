@@ -28,7 +28,7 @@ import { capabilityObservationEvent } from "./capability-observations.js";
 import { createHyperbotAgentFactory } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
-import { createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
+import { createToolRegistry, startPluginScope, type NativeAgentOptions } from "./agent-runtime.js";
 import { SessionStore } from "../store.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });

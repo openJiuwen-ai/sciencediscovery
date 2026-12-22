@@ -19,7 +19,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   const child = await store.materializeProviderModel(provider.id, "owned-child", { setGlobalDefault: false }), sibling = await store.materializeProviderModel(provider.id, "owned-sibling", { setGlobalDefault: false });
   await store.updateModel(child.id, { ...child, apiVariant: "qwen", apiToken: "synthetic-override" }); await store.replaceGlobalSettings({});
   const project = await store.createProject("Provider key removal"), session = await store.createSession(project.id, "Owned", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: ConfigurationValues = {}) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "provider.remove_credential", values: { providerId: provider.id, ...values } });
 
   return { store, root, provider, other, child, sibling, project, session, framework, propose };

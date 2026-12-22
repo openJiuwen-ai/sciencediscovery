@@ -20,7 +20,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }) {
   let services = [{ id: "shared-server", name: "Literature, Papers", connectorIds: ["literature", "papers"] }, { id: "other-server", name: "Other", connectorIds: ["other"] }];
   let revision = "transport-v1"; store.setConfigurationMcpProxySource(() => services); store.setConfigurationConnectorRevisionSource(() => revision);
   await store.updateMcpProxyPolicies({ policies: { "other-server": "none", "historical-server": "none" } });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: ConfigurationValues) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "proxy.mcp", values });
   const approval = (card: ConfigurationRequestView) => ({ revision: card.revision, previewDigest: card.previewDigest!, selectedOptionId: "persist", decision: "apply" as const });
   return { store, session, project, framework, proxy, propose, approval, setServices: (value: typeof services) => { services = value; }, setRevision: (value: string) => { revision = value; } };

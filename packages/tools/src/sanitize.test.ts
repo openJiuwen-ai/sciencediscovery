@@ -111,7 +111,7 @@ test("denylist covers every framework authority block", () => {
     "packages/context/src/compaction.ts",
     "packages/tools/src/deferred-tools.ts",
     "packages/plan/src/index.ts",
-    "services/api/src/native-agent/index.ts",
+    "services/api/src/agent-run/agent-runtime.ts",
   ];
   const emitted = new Set<string>();
   for (const relative of sources) {

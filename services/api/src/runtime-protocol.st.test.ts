@@ -94,8 +94,7 @@ test("R2-RT-001 real sandboxed Claude and ACP malformed protocols and distinct b
   const invoke = async (kind: "claude-code" | "acp", mode: string) => {
     const binary = resolve(root, `${kind}-${mode}.cjs`); await writeFile(binary, fixtureSource(mode, owner)); await chmod(binary, 0o755);
     const observed: SpecialistRuntimeEvent[] = [], adapter = kind === "acp" ? new AcpSpecialistAdapter({ binary }) : new ClaudeCodeSpecialistAdapter({ binary });
-    const agent = codexAgentFactory({ runtime: { kind, fallback: true }, adapter, maxTurns: 4, credential: async () => "owned-runtime-secret", onRuntimeEvent: async event => { observed.push(event); },
-      fallbackFactory: () => { fallback++; throw new Error("Unexpected native fallback would replay the task"); } })({ config: { baseUrl: "http://unused.invalid", model: "owned-model", dataDir: root },
+    const agent = codexAgentFactory({ runtime: { kind, fallback: true }, adapter, maxTurns: 4, credential: async () => "owned-runtime-secret", onRuntimeEvent: async event => { observed.push(event); } })({ config: { baseUrl: "http://unused.invalid", model: "owned-model", dataDir: root },
         workspaceRoot: workspace, sessionId: "owned-protocol-session", enabledConnectorIds: [], executePython: async () => { throw new Error("Python not requested"); }, executeShell });
     const started = Date.now(), deadline = setTimeout(() => agent.abort(), 10_000);
     try { return { value: await agent.execute("Owned transport fixture task"), observed, elapsed: Date.now() - started }; }

@@ -35,7 +35,7 @@ for (const kind of ["restoreExplicit", "restoreInheritance"]) test(`connector re
   await store.replaceProjectSettings(project.id, { enabledConnectorIds: ["uniprot"] });
   const session = await store.createSession(project.id, "Owned", {}, {}, { allowUnconfiguredModel: true });
   if (fixture.kind === "restoreExplicit") await store.replaceSessionSettings(session.id, { enabledConnectorIds: ["uniprot"] });
-  const framework = new ConversationalConfigurationFramework(store, { nativeExecutor: true, connector: (_session, id) => ({ name: id, ready: true }) });
+  const framework = new ConversationalConfigurationFramework(store, { checkpointContinuation: true, connector: (_session, id) => ({ name: id, ready: true }) });
   const adapter = framework.service.registry.get("connector.enable"), previewReversal = adapter.previewReversal, preview = adapter.preview;
   assert.ok(previewReversal);
   let reversalInput: ConfigurationValues | undefined, plan: ConfigurationPlan | undefined;

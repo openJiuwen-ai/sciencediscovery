@@ -60,7 +60,7 @@ function contextFor(overrides: Partial<ServicePlanContext> = {}): ServicePlanCon
     // The release binary now defaults to JiuwenSwarm; most tests below are
     // about the native-mode topology, so this fixture opts back out and the
     // "jiuwenswarm mode" tests turn it on explicitly where they mean to.
-    settings: { ...defaultSettings({}, "/opt/sciencediscovery"), executor: "native" },
+    settings: { ...defaultSettings({}, "/opt/sciencediscovery"), executor: "hyperbot" },
     ...overrides,
   };
 }
@@ -69,7 +69,7 @@ describe("serve topology", () => {
   test("bundles a loopback memory service with shared credentials in both executors", () => {
     for (const jiuwenswarm of [false, true]) {
       const context = contextFor({ manifest: { ...manifest, memoryGraph: { sitePackages: "memory-graph/site-packages" } } });
-      context.settings.executor = jiuwenswarm ? "jiuwenswarm" : "native";
+      context.settings.executor = jiuwenswarm ? "jiuwenswarm" : "hyperbot";
       const [, api, memory] = planServices(context);
       assert.equal(memory?.command, "/cache/payload/abc/python/bin/python3");
       assert.deepEqual(memory?.args, ["-m", "sciencediscovery_memory_graph.server"]);
@@ -285,10 +285,10 @@ describe("serve topology", () => {
 });
 
 describe("jiuwenswarm mode", () => {
-  test("native mode sets the native executor and the API keeps the public port", () => {
+  test("hyperbot mode sets the hyperbot executor and the API keeps the public port", () => {
     const [, api] = planServices(contextFor());
     assert.equal(api?.env.SCIENCE_AGENT_PORT, "4310");
-    assert.equal(api?.env.SCIENCE_AGENT_EXECUTOR, "native");
+    assert.equal(api?.env.SCIENCE_AGENT_EXECUTOR, "hyperbot");
     assert.equal(api?.env.SCIENCE_AGENT_ADAPTER_URL, undefined);
     assert.equal(api?.env.SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE, "0");
     assert.equal(api?.healthUrl, "http://127.0.0.1:4310/health");
@@ -407,7 +407,7 @@ http.createServer((req,res)=>{res.setHeader('content-type','application/json');r
     }
     const context = contextFor({ payloadRoot: root,
       baseEnv: { SCIENCE_AGENT_AUTH_TOKEN: "synthetic-launcher-access", ...(mode === "operator" ? { SCIENCE_AGENT_EVOLVE_URL: "http://explicit-operator.invalid", SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: "synthetic-operator" } : {}) },
-      settings: { ...defaultSettings({}, root), dataDir: join(root, "data"), scientificEnvironments: false, executor: "native",
+      settings: { ...defaultSettings({}, root), dataDir: join(root, "data"), scientificEnvironments: false, executor: "hyperbot",
         bwrapPath: mode === "runner-unavailable" ? "/bin/true" : "/nonexistent/bwrap-fixture", port: ports[0]!, runnerPort: ports[1]! } });
     let ready: () => void; const becameReady = new Promise<void>(done => { ready = done; });
     const logs: string[] = [];

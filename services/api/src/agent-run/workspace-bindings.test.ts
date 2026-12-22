@@ -36,7 +36,6 @@ import { RunnerUnavailableError } from "@sciencediscovery/workspace";
 import type { AgentPermissionRuntime, PrivilegeRequest } from "@sciencediscovery/governance";
 import { ExecutionBlocks } from "@sciencediscovery/governance";
 import { createWorkspaceExecutionBindings } from "./workspace-bindings.js";
-import { createNativeAgent, setModelTurnStreamerForTest } from "../native-agent/index.js";
 
 async function pendingRunnerBlock(queue: ExecutionBlocks, sessionId: string) {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -379,41 +378,6 @@ test("an explicitly unavailable managed Shell automatically waits before any exe
   f.queue.decide("session", second.id, { action: "cancel" });
   await failed;
   assert.equal(f.shellDispatches.length, 0);
-});
-
-test("the model cannot finish an unavailable execution before the framework receives a user decision", async t => {
-  const f = await shellPrecheckBindings(t, () => ({ ready: false, reason: "dependency-unavailable" }));
-  let modelCalls = 0;
-  const restore = setModelTurnStreamerForTest(async (_endpoint, _prompt, history) => {
-    modelCalls++;
-    if (modelCalls === 1) {
-      const toolCall = { id: "blocked-shell", name: "run_shell", args: { command: "echo science" } };
-      return { assistantMessage: { role: "assistant", content: "", tool_calls: [{
-        id: toolCall.id, type: "function", function: { name: toolCall.name, arguments: JSON.stringify(toolCall.args) },
-      }] }, toolCalls: [toolCall] };
-    }
-    assert.equal(modelCalls, 2);
-    assert.match(JSON.stringify(history), /RUNNER_UNAVAILABLE/);
-    assert.match(JSON.stringify(history), /cancel/);
-    return { assistantMessage: { role: "assistant", content: "The operation was cancelled." }, toolCalls: [] };
-  });
-  t.after(restore);
-  const agent = createNativeAgent({
-    ...f.bindings, sessionId: "session", workspaceRoot: f.root, enabledConnectorIds: [],
-    config: { baseUrl: "http://model.test", dataDir: f.root, model: "stub" },
-  });
-  let completed = false;
-  const run = agent.execute("Run the calculation and explain any failure.").then(result => { completed = true; return result; });
-  const block = await pendingRunnerBlock(f.queue, "session");
-  assert.equal(modelCalls, 1, "the model is not asked to decide whether to wait");
-  assert.equal(completed, false);
-  assert.equal(f.shellDispatches.length, 0);
-  f.queue.decide("session", block.id, { action: "cancel" });
-  const result = await run;
-  assert.equal(modelCalls, 2);
-  assert.ok(result.finalMessages.some(message => message.role === "assistant"));
-  assert.equal(f.shellDispatches.length, 0);
-  assert.deepEqual(f.queue.list("session"), []);
 });
 
 test("a Shell gap never blocks Python execution on the same Runner", async t => {

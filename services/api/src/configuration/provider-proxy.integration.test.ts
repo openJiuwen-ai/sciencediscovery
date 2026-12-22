@@ -8,7 +8,7 @@ async function fixture(context:{after(action:()=>Promise<void>):void}){
  const provider=await store.createProvider({name:'Owned primary',baseUrl:'https://owned-primary.invalid/v1',apiProtocol:'openai-chat-completions',apiVariant:'openai',apiToken:'synthetic-primary'}),other=await store.createProvider({name:'Owned other',baseUrl:'https://owned-other.invalid/v1',apiProtocol:'openai-chat-completions',apiVariant:'openai',apiToken:'synthetic-other'});
  const first=await store.materializeProviderModel(provider.id,'owned-first'),second=await store.materializeProviderModel(provider.id,'owned-second'),otherModel=await store.materializeProviderModel(other.id,'owned-other');
  const proxy=await store.createProxyServer({name:'Owned proxy',kind:'custom_url',url:'http://owned-user:synthetic-proxy@127.0.0.1:1'}),project=await store.createProject('Provider proxy'),session=await store.createSession(project.id,'Target',{}, {},{allowUnconfiguredModel:true});
- const framework=configurationFramework(store,{nativeExecutor:true,connector:()=>undefined}),policy=`proxy:${proxy.id}`;
+ const framework=configurationFramework(store,{checkpointContinuation:true,connector:()=>undefined}),policy=`proxy:${proxy.id}`;
  const propose=(values:ConfigurationValues)=>framework.propose(session.id,{protocolVersion:3,capabilityId:'proxy.provider',values});
  const approval=(card:ConfigurationRequestView)=>({revision:card.revision,previewDigest:card.previewDigest!,selectedOptionId:'persist',decision:'apply' as const});
  return {store,root,provider,other,first,second,otherModel,proxy,project,session,framework,policy,propose,approval};

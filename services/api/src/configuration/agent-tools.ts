@@ -45,7 +45,7 @@ export function createConfigurationAgentTools(input: { store: SessionStore; sess
     const session = store.assertSessionWritable(sessionId);
     const settings = store.getSessionSettings(sessionId).effective;
     const run = await store.getSessionRun(sessionId, runId);
-    const runtimeEnabledConnectorIds = run ? framework.options.nativeExecutor ? nativeApprovedRunConnectorIds(store, run)
+    const runtimeEnabledConnectorIds = run ? framework.usesCheckpointContinuation ? nativeApprovedRunConnectorIds(store, run)
       : nativeRuntimeConnectorIds(store, sessionId, runId) ?? run.settingsSnapshot.enabledConnectorIds : settings.enabledConnectorIds;
     if (id === "skill.select" && Array.isArray(values.enabledSkillIds)) {
       const installed = store.configurationSkillResources().ids;
@@ -59,7 +59,7 @@ export function createConfigurationAgentTools(input: { store: SessionStore; sess
       runId,
       ...(args.scope ? { scope: args.scope === "project" ? { kind: "project" as const, id: session.projectId } : { kind: "session" as const, id: sessionId } } : {}),
       reason: typeof args.reason === "string" ? args.reason : "Requested configuration for the user's task" });
-    if (!framework.options.nativeExecutor && framework.options.liveToolWait) {
+    if (!framework.usesCheckpointContinuation && framework.options.liveToolWait) {
       const release = input.beginExternalWait?.();
       try {
         const waiting = framework.waitForDecision(sessionId, request.id, signal, input.activateConnector);

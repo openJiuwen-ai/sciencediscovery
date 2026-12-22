@@ -111,7 +111,7 @@ async function launch(t: TestContext, modes: Partial<Record<Service, Mode>> = {}
     const baseEnv = process.env;
     const root = ${JSON.stringify(root)};
     const settings = { ...defaultSettings(baseEnv, root), dataDir: ${JSON.stringify(data)},
-      host: '127.0.0.1', port: ${ports.api}, runnerPort: ${ports.runner}, executor: 'native', scientificEnvironments: false };
+      host: '127.0.0.1', port: ${ports.api}, runnerPort: ${ports.runner}, executor: 'hyperbot', scientificEnvironments: false };
     try {
       const result = await serve({ baseEnv, manifest: ${JSON.stringify(manifest)}, payloadRoot: root, settings }, console.log);
       process.stdout.write('', () => process.exit(result.exitCode));

@@ -23,7 +23,7 @@ import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestr
 import { isFatalToolError, lookupModelCatalog } from "@sciencediscovery/schema";
 import type { ExternalPermissionWait } from "@sciencediscovery/schema";
 
-import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type NativeAgentOptions } from "../native-agent/index.js";
+import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type NativeAgentOptions } from "./agent-runtime.js";
 import { measureModelInput } from "./capability-observations.js";
 import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { registerHyperbotModelGateway } from "./hyperbot-model-gateway.js";
