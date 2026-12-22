@@ -184,6 +184,13 @@ test("Wiki readiness waits for an unreachable local service and re-probes to rea
     await catalog.refresh();
     assert.match(catalog.getStatus("llm-wiki").error ?? "", /authentication failed/);
 
+    // An endpoint-scoped HTTP 406 answers (the service is up and rejecting the
+    // probe): it is an upstream failure with its HTTP reason, not "waiting".
+    upstream = async () => ({ ...unreachable, structuredContent: { ok: false, kind: "http", failureKind: "unreachable", statusCode: 406, failureScope: "endpoint" } });
+    await catalog.refresh();
+    assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
+    assert.match(catalog.getStatus("llm-wiki").error ?? "", /HTTP 406/);
+
     upstream = async () => ({ attempts: [], content: [], durationMs: 1, isError: false, requestId: "test", serverId: "llm-wiki", structuredContent: {}, toolName: "search" } as McpInvokeResponse);
     await catalog.refresh();
     assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");

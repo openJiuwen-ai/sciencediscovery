@@ -68,9 +68,16 @@ async def _request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
                 if response.is_redirect:
                     raise ValueError(f"Invalid LLM Wiki response: unexpected redirect HTTP {response.status_code}")
                 if response.status_code >= 400:
-                    # The shared helper reads the body to classify a 406; a
-                    # streamed response has not loaded it yet.
-                    await response.aread()
+                    if response.status_code == 406:
+                        # The shared helper classifies a 406 from a bounded body
+                        # prefix (edge rejection vs request error). Read only
+                        # that prefix: never buffer the whole error body.
+                        prefix = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            prefix.extend(chunk)
+                            if len(prefix) >= 8192:
+                                break
+                        raise_for_status(response, body_text=bytes(prefix[:8192]).decode("utf-8", "replace"))
                     raise_for_status(response)
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
