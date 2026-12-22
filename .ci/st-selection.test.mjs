@@ -107,9 +107,43 @@ test('PR and merge gates include reviewer when shared capability navigation chan
     'apps/desktop/src/views/SystemSettingsDialog.tsx', 'apps/desktop/e2e/capability-navigation.ts']) {
     for (const [event, profile] of [['pull_request', 'pr'], ['merge_group', 'merge']]) {
       const policy = route(event, profile, 'jiuwenswarm', [source], undefined, desktop);
-      assert.ok(JSON.parse(policy.desktop_specs).includes('apps/desktop/e2e/reviewer.spec.ts'), `${event}: ${source}`);
+      if (source === 'apps/desktop/src/App.tsx') {
+        assert.equal(policy.desktop_specs, 'all', `${event}: ${source}`);
+      } else {
+        assert.ok(JSON.parse(policy.desktop_specs).includes('apps/desktop/e2e/reviewer.spec.ts'), `${event}: ${source}`);
+      }
     }
   }
+});
+
+test('PR and merge gates select the full mocked suite for shared Desktop core modules', () => {
+  const desktop = { desktopSpecFiles: ['attachments.spec.ts', 'reviewer.spec.ts', 'workspace.spec.ts', 'ui-st-smoke.spec.ts'] };
+  const emptyGraph = { dependencyGraph: { directImports: new Map() } };
+  for (const source of [
+    'apps/desktop/src/app/use-workspace.ts',
+    'apps/desktop/src/App.tsx',
+    'apps/desktop/src/api/client.ts',
+    'apps/desktop/src/api/sessions.ts',
+    'apps/desktop/src/api/types.ts',
+    'apps/desktop/src/text.ts',
+    'apps/desktop/src/text/columns.ts',
+  ]) {
+    assert.equal(selectDesktopSt([source], desktop.desktopSpecFiles, emptyGraph).mocked, 'all', `selectDesktopSt: ${source}`);
+    for (const [event, profile] of [['pull_request', 'pr'], ['merge_group', 'merge']]) {
+      const policy = route(event, profile, 'jiuwenswarm', [source], undefined, desktop);
+      assert.equal(policy.desktop_specs, 'all', `${event}: ${source}`);
+    }
+  }
+});
+
+test('shared Desktop core full-suite rule leaves ordinary view selection targeted', () => {
+  const selected = selectDesktopSt(
+    ['apps/desktop/src/views/WorkspacePanel.tsx'],
+    ['attachments.spec.ts', 'workspace.spec.ts'],
+    { dependencyGraph: { directImports: new Map() } },
+  );
+  assert.notEqual(selected.mocked, 'all');
+  assert.deepEqual(JSON.parse(selected.mocked), ['apps/desktop/e2e/workspace.spec.ts']);
 });
 
 test('Desktop gate selects system suites only when the suite files are installed', () => {
