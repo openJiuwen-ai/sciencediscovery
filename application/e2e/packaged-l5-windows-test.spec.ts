@@ -21,7 +21,7 @@
  * and the client's embedded HyperBot backend:
  *
  *   1. J5-statistical-analysis-and-report (from test/journey-real-request.spec.ts / J5):
- *      Natural-language statistical analysis -> Python execution -> Markdown deliverable in Workspace panel.
+ *      Natural-language statistical analysis -> Python execution -> declared Markdown deliverable in Workspace panel.
  *   2. idea-tree-water-treatment-catalyst-research (from test/journey-idea-tree-l5.spec.ts):
  *      Autonomous Idea Tree research (water-treatment Fe-Mn catalysts) -> Task panel tree & reload persistence.
  */
@@ -30,6 +30,7 @@ import { rmSync } from "node:fs";
 import { expect, test, type Page, type Response } from "@playwright/test";
 
 import type { IdeaResearchSummary, SessionRun } from "../../packages/schema/src/index.ts";
+import { readDeclaredArtifact } from "./declared-artifact.ts";
 import { openNewDraftAndSubmit, openWorkspacePanel, prepareElectronRealSession } from "./packaged-windows-real.ts";
 import {
   ensureFullAccessPermission,
@@ -86,11 +87,11 @@ async function waitForSubmittedRunCompleted(
 test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] }, () => {
   /**
    * E2E-META
-   * Purpose: Adapted from J5 (test/journey-real-request.spec.ts) — drive the real Windows Electron window with a live LLM to compute statistics in Python and deliver a Markdown report in the workspace panel.
+   * Purpose: Adapted from J5 (test/journey-real-request.spec.ts) — drive the real Windows Electron window with a live LLM to compute statistics in Python and deliver a declared stat-report.md Markdown artifact in the workspace panel.
    * Steps:
    *   1. Launch the packaged Windows Electron client with isolated userData and register the live LLM and set thinking mode/effort to enabled/low in Settings UI.
    *   2. Click 新建会话 in the real Electron window, type a statistical analysis prompt into #composer-textarea, and press Enter.
-   *   3. Wait for the live Run to finish, open the Workspace panel in the Electron window, and assert a .md deliverable is present and survives reload.
+   *   3. Wait for the live Run to finish, open the Workspace panel in the Electron window, assert the declared stat-report.md artifact exists with readable non-empty Markdown content via the packaged client API, and verify the Settings UI survives reload.
    * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot stack and live LLM.
    * Type: real
    * LLM: Live OpenAI-compatible model configured by E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
@@ -119,14 +120,18 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
       expect(terminal.status).toBe("completed");
       await win.screenshot({ path: info.outputPath("j5-statistical-analysis-02-replied.png") });
 
-      // Open Workspace panel in the real Electron window and verify .md deliverable
+      // Open Workspace panel in the real Electron window and verify the declared stat-report.md artifact.
       await openWorkspacePanel(win);
       await win.screenshot({ path: info.outputPath("j5-statistical-analysis-03-workspace.png") });
 
-      const filesRes = await fetch(`${client.apiOrigin}/api/sessions/${terminal.sessionId}/files`, { headers });
-      expect(filesRes.ok).toBe(true);
-      const filesText = await filesRes.text();
-      expect(filesText).toMatch(/\.md/iu);
+      const declaredReport = await readDeclaredArtifact({
+        apiOrigin: client.apiOrigin,
+        artifactName: "stat-report.md",
+        headers,
+        sessionId: terminal.sessionId,
+      });
+      expect(declaredReport.artifactName).toMatch(/(?:^|\/)stat-report\.md$/u);
+      expect(declaredReport.content.trim().length).toBeGreaterThan(0);
 
       await win.reload({ waitUntil: "domcontentloaded" });
       await expect(win.getByRole("button", { name: "设置", exact: true })).toBeVisible({ timeout: 20_000 });
