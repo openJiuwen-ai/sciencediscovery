@@ -193,6 +193,25 @@ jobs:
           assert.ok(result.planned > 0, 'external ST selection must collect at least one identity');
           assert.equal(result.passed, result.planned);
           NODE
+      - name: Collect Swarm tool contract diagnostics
+        if: ${{ failure() && matrix.fixture == 'standard' }}
+        run: |
+          # Keep only the tool catalog records; the adapter log also carries
+          # unrelated runtime output that does not belong in this artifact.
+          shopt -s nullglob
+          for log in "$RUNNER_TEMP"/st-external-runtime/swarm/*/with-jiuwenswarm/jiuwenswarm-test.log; do
+            instance="${log%/with-jiuwenswarm/jiuwenswarm-test.log}"
+            mkdir -p .ci-results/st-external/tool-contract
+            node --input-type=module - "$log" > ".ci-results/st-external/tool-contract/${instance##*/}.jsonl" <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const prefix = '[tool-contract] ';
+          for (const line of readFileSync(process.argv[2], 'utf8').split('\n')) {
+            if (!line.startsWith(prefix)) continue;
+            const { expected, swarm, llm, missing } = JSON.parse(line.slice(prefix.length));
+            console.log(JSON.stringify({ expected, swarm, llm, missing }));
+          }
+          NODE
+          done
       - name: Upload Linux external ST evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -201,6 +220,5 @@ jobs:
           path: |
             .ci-results/st-external
             ${{ runner.temp }}/st-external-runtime/with-jiuwenswarm/jiuwenswarm-test.log
-            ${{ runner.temp }}/st-external-runtime/swarm/*/with-jiuwenswarm/jiuwenswarm-test.log
           include-hidden-files: true
           if-no-files-found: warn
