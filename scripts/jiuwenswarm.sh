@@ -169,22 +169,44 @@ if missing:
 PY
   local bootstrap_env
   bootstrap_env="$(instance_workspace)/.env"
-  if [[ -n "${CI_SWARM_AGENT_SERVER_PORT:-}${CI_SWARM_WEB_PORT:-}${CI_SWARM_GATEWAY_PORT:-}${CI_SWARM_FRONTEND_PORT:-}" && -f "$bootstrap_env" ]]; then
+  if [[ ( "${CI_SWARM_AUTO_PORTS:-0}" == "1" || -n "${CI_SWARM_AGENT_SERVER_PORT:-}${CI_SWARM_WEB_PORT:-}${CI_SWARM_GATEWAY_PORT:-}${CI_SWARM_FRONTEND_PORT:-}" ) && -f "$bootstrap_env" ]]; then
     python3 - "$bootstrap_env" \
+      "${CI_SWARM_AUTO_PORTS:-0}" \
       "AGENT_SERVER_PORT=${CI_SWARM_AGENT_SERVER_PORT:-}" \
       "WEB_PORT=${CI_SWARM_WEB_PORT:-}" \
       "GATEWAY_PORT=${CI_SWARM_GATEWAY_PORT:-}" \
       "FRONTEND_PORT=${CI_SWARM_FRONTEND_PORT:-}" <<'PY'
-import re, sys
+import re, socket, sys
 path = sys.argv[1]
+auto = sys.argv[2] == "1"
 text = open(path, encoding="utf-8").read()
-updates = []
-for pair in sys.argv[2:]:
+requested = {}
+for pair in sys.argv[3:]:
     key, value = pair.split("=", 1)
+    if value:
+        if not value.isdigit() or int(value) <= 0:
+            sys.exit(f"Invalid port for {key}: {value}")
+        requested[key] = value
+if auto:
+    # Probe free ephemeral ports while the caller holds CI_SWARM_START_LOCK,
+    # right before starting the instance, to avoid colliding with sibling
+    # instances or concurrent jobs on the same host.
+    keys = [k for k in ("AGENT_SERVER_PORT", "WEB_PORT", "GATEWAY_PORT", "FRONTEND_PORT") if k not in requested]
+    held = []
+    try:
+        for key in keys:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            held.append(sock)
+            requested[key] = str(sock.getsockname()[1])
+    finally:
+        for sock in held:
+            sock.close()
+updates = []
+for key in ("AGENT_SERVER_PORT", "WEB_PORT", "GATEWAY_PORT", "FRONTEND_PORT"):
+    value = requested.get(key)
     if not value:
         continue
-    if not value.isdigit() or int(value) <= 0:
-        sys.exit(f"Invalid port for {key}: {value}")
     text, count = re.subn(rf"^{key}=.*$", f"{key}={value}", text, flags=re.M)
     if count == 0:
         text = (text if not text or text.endswith("\n") else text + "\n") + f"{key}={value}\n"
