@@ -77,8 +77,8 @@ test("normalized status maps every supported source state", () => {
   assert.equal(ideaTaskStatus("paused"), "paused");
   assert.equal(ideaTaskStatus("blocked"), "blocked");
   assert.equal(ideaTaskStatus("completed"), "completed");
-  assert.equal(ideaTaskStatus("ended"), "completed");
-  assert.equal(ideaTaskStatus("budget_exhausted"), "completed");
+  assert.equal(ideaTaskStatus("ended"), "stopped");
+  assert.equal(ideaTaskStatus("budget_exhausted"), "failed");
   assert.equal(ideaTaskStatus("failed"), "failed");
   assert.equal(ideaTaskStatus("error"), "failed");
   assert.equal(ideaTaskStatus("stopped"), "stopped");
@@ -135,7 +135,7 @@ test("views carry normalized fields, titles, summaries, progress and elapsed tim
   assert.deepEqual(ideaView.progress, { current: 1, total: 2, percent: 50 });
   assert.deepEqual(ideaView.detailRef, { kind: "idea", id: "research-1" });
   const finishedIdea = ideaTaskView(idea({ status: "ended" }), { now: NOW });
-  assert.equal(finishedIdea.status, "completed");
+  assert.equal(finishedIdea.status, "stopped");
   assert.equal(finishedIdea.finishedAt, "2026-01-01T00:50:00.000Z");
   assert.equal(finishedIdea.elapsedMs, 30 * 60_000);
 

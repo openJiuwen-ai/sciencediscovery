@@ -289,7 +289,7 @@ test("stop actions work for all three kinds, pause and resume are refused with 4
   const ideaStopped = await action("idea", "research-1", "stop");
   assert.equal(ideaStopped.status, 200);
   const ideaTask = (await ideaStopped.json() as { task: { status: string; actions: string[] } }).task;
-  assert.equal(ideaTask.status, "completed");
+  assert.equal(ideaTask.status, "stopped");
   assert.deepEqual(ideaTask.actions, []);
   assert.deepEqual(
     f.ideaCommands.filter((command) => command.operation === "end").map((command) => command.researchId),

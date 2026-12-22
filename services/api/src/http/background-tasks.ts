@@ -9,7 +9,7 @@ import type { RunnerClient } from "@sciencediscovery/executor";
 import { CommandRefused } from "../idea-tree/research.js";
 import { EvolutionStoreError, type EvolutionStore } from "../evolution/store.js";
 import type { EvolveOrchestrator } from "../evolution/orchestrator.js";
-import type { SessionStore } from "../store.js";
+import { SessionStoreHttpError, type SessionStore } from "../store.js";
 import {
   BACKGROUND_TASK_KINDS,
   buildBackgroundTasks,
@@ -106,6 +106,9 @@ async function handleIdeaStop(
     const updated = ideaResearchStates(result).find((entry) => entry.id === id) ?? research;
     sendJson(response, 200, { task: ideaTaskView(updated) });
   } catch (error) {
+    if (error instanceof SessionStoreHttpError) {
+      return sendError(response, error.statusCode, error.message);
+    }
     if (error instanceof CommandRefused) {
       if (error.status === 401 || error.status === 403) {
         return sendError(response, 502, "The Evolve service rejected the API's internal credentials; check the Evolve internal token configuration.");
