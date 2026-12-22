@@ -113,9 +113,13 @@ export function ideaTaskStatus(status: string): BackgroundTaskStatus {
     case "blocked": return "blocked";
     case "interrupted": return "interrupted";
     case "failed":
-    case "error": return "failed";
+    case "error":
+    case "budget_exhausted": return "failed";
+    case "ended":
     case "stopped":
     case "cancelled": return "stopped";
+    case "completed":
+    case "succeeded": return "completed";
     default: return "completed";
   }
 }

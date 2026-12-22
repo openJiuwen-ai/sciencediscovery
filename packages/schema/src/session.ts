@@ -135,6 +135,8 @@ export interface Session {
   researchSnapshot?: ResearchSnapshot;
   /** The highest-priority unfinished run, for the sidebar's own row. */
   activeRun?: SessionActiveRun;
+  /** Background-task counts for the sidebar row; absent when zero. */
+  background?: { active: number; blocked: number; paused: number };
   /** Server-owned branch boundary; points to the immediate source, never a live link. */
   conversationBranch?: {
     sourceSessionId: string;

@@ -4200,10 +4200,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // One join for the whole page: a per-row run read here would turn every
         // sidebar refresh into an N+1 against session-runs.
         const activeRuns = await store.listActiveSessionRuns(sessions.map((session) => session.id));
-        // One evolve read for the whole page, grouped by Session the same way.
+        // One targeted evolve read for the page. Listing the whole runs/
+        // directory would parse every historical run on each sidebar refresh,
+        // and one corrupt record would fail unrelated projects.
+        const sessionIds = sessions.map((session) => session.id);
         const evolveRunsBySession = new Map<string, EvolveRun[]>();
-        for (const run of await evolutionStore.listRuns()) {
-          if (run.sourceRunId || run.origin === "snapshot") continue;
+        for (const run of await evolutionStore.listActiveRunsForSessions(sessionIds)) {
           const runs = evolveRunsBySession.get(run.sessionId) ?? [];
           runs.push(run);
           evolveRunsBySession.set(run.sessionId, runs);
@@ -4211,7 +4213,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // The summary uses batched local reads only: it must not query the Idea
         // Tree engine or read executions per owner, which would make every
         // project session listing wait on the engine or turn into an N+1.
-        const sessionIds = sessions.map((session) => session.id);
         const executionsBySession = store.shellExecutions.backgroundBySessions(sessionIds);
         const withBackground = sessions.map((session) => {
           const activeRun = activeRuns.get(session.id);

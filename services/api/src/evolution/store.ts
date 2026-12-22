@@ -49,6 +49,7 @@ import type {
   EvolveRunStatus,
 } from "@sciencediscovery/schema";
 import { evolveAlgorithm, isEvolveRunActive } from "@sciencediscovery/schema";
+import { apiLog } from "../logging.js";
 
 import { replaceFile } from "../atomic-file.js";
 
@@ -221,6 +222,38 @@ export class EvolutionStore {
   }
 
   /** Newest first. `sessionId` narrows to one session's runs. */
+  /** Active, non-snapshot runs for the given Sessions, from one directory
+   *  listing. Corrupt or unreadable run files are skipped individually so one
+   *  bad record cannot fail an unrelated sidebar listing. */
+  async listActiveRunsForSessions(sessionIds: readonly string[]): Promise<EvolveRun[]> {
+    const wanted = new Set(sessionIds);
+    if (!wanted.size) return [];
+    let entries: string[];
+    try {
+      entries = await readdir(resolve(this.root, "runs"));
+    } catch {
+      return [];
+    }
+    const runs: EvolveRun[] = [];
+    for (const entry of entries) {
+      if (!RUN_ID_PATTERN.test(entry)) continue;
+      let run: EvolveRun | undefined;
+      try {
+        run = await this.readRun(entry);
+      } catch (error) {
+        apiLog.warn("evolve_run_unreadable", {
+          runId: entry,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
+      if (!run || !wanted.has(run.sessionId) || run.sourceRunId || run.origin === "snapshot") continue;
+      if (!isEvolveRunActive(run.status)) continue;
+      runs.push(run);
+    }
+    return runs.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  }
+
   async listRuns(sessionId?: string): Promise<EvolveRun[]> {
     let entries: string[];
     try {
