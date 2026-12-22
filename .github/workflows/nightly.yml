@@ -210,30 +210,22 @@ jobs:
     name: Gate
     needs: [guard, stamp]
     if: needs.guard.outputs.run == 'true'
-    uses: ./.github/workflows/ci.yml
-    # ci.yml's windows-desktop/macos-desktop jobs declare job-level
-    # `actions: read` (T3.2 two-strike perf trend chain). A reusable
-    # workflow's job permissions cannot exceed what the caller grants;
-    # the workflow-level `contents: read` above lacks it, which failed
-    # every workflow_call into ci.yml at startup. Job-scoped grant.
+    uses: ./.github/workflows/real-e2e.yml
+    # Test-branch-only CI: run just the two new documented L4 cases in isolated
+    # Real E2E workers, with no L1/L2/L3/L4/L5 or packaging jobs.
     permissions:
-      actions: read
       contents: read
     secrets: inherit
     with:
-      # Includes real-model and judge cases; PR remains credential-free.
       profile: daily
-      release-version: ${{ needs.stamp.outputs.version }}
-      # Only the desktop installer job reads this; ci.yml's policy clamps it to
-      # the daily/release profiles, so a nightly cannot sign by asking twice.
-      # A workflow_call boolean rejects a raw `needs.*.outputs.*` string, so
-      # compare it: the expression, not the output, is the boolean.
-      macos-signed: ${{ needs.stamp.outputs.sign_macos == 'true' }}
+      backend: ${{ vars.CI_E2E_BACKEND || 'hyperbot' }}
+      case-filter: "quick-start-walkthrough.real,agent-team-immune-analysis.real"
+      max-parallel: 8
 
   st-external:
     name: External ST
     needs: [guard, stamp]
-    if: needs.guard.outputs.run == 'true'
+    if: false
     uses: ./.github/workflows/external-st.yml
 
   # Every scheduled night mirrors its build; a dispatch does when it asked to.
@@ -250,7 +242,7 @@ jobs:
   publish-gitcode:
     name: Upload packages to GitCode
     needs: [guard, stamp, gate, st-external]
-    if: ${{ needs.stamp.outputs.publish == 'true' && needs.guard.outputs.run == 'true' && needs.gate.result == 'success' && needs.st-external.result == 'success' }}
+    if: false
     uses: ./.github/workflows/publish-gitcode.yml
     permissions:
       contents: read
