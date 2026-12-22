@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { ApiClient } from "../../api/client.js";
 import { CREDITS_PROVIDER_NAME } from "../../auth/credits-model.js";
@@ -25,7 +25,15 @@ import {
 } from "../../api/models.js";
 import type { ModelProfile, ModelProvider, ProviderModelList } from "../../api/types.js";
 import type { ModelThinkingEffort, ModelThinkingMode } from "@sciencediscovery/schema";
-import { modelThinkingView, THINKING_INHERIT_MODE } from "../../app/model-thinking.js";
+import {
+  modelThinkingView,
+  THINKING_INHERIT_MODE,
+  thinkingSliderChange,
+  thinkingSliderIndex,
+  thinkingSliderStops,
+  thinkingSliderStopCurrent,
+  type ThinkingSliderStop,
+} from "../../app/model-thinking.js";
 import { useLoaded } from "../../app/use-loaded.js";
 import type { WorkspaceActions, WorkspaceState } from "../../app/use-workspace.js";
 import { formatRelativeTime, formatStamp, TEXT } from "../../text.js";
@@ -95,6 +103,17 @@ function credentialState(provider: ModelProvider): { className: string; text: st
     : { className: "is-missing", text: TEXT.settings.model.tokenMissing };
 }
 
+/** The short label under a slider stop; the longer provider-default wording
+ *  stays in `aria-valuetext` so the thumb never hides what "默认" means. */
+function thinkingStopLabel(stop: ThinkingSliderStop, long = false): string {
+  switch (stop.kind) {
+    case "auto": return long ? TEXT.settings.model.thinking.modes.auto : TEXT.settings.model.thinking.defaultStop;
+    case "off": return TEXT.settings.model.thinking.modes.disabled;
+    case "on": return TEXT.settings.model.thinking.modes.enabled;
+    case "effort": return stop.effort;
+  }
+}
+
 /**
  * 设置 › 模型: one card per provider, its profiles as rows inside it, the add
  * button in the page's top corner, and the form in a modal. A profile with no
@@ -160,6 +179,15 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
    *  back (#2139). One at a time: the control that wrote it is what reports. */
   const [thinkingSaving, setThinkingSaving] = useState<string>();
   const [thinkingFailure, setThinkingFailure] = useState<{ id: string; message: string }>();
+  /** The stop the slider is showing while a drag or save is in flight. Kept
+   *  outside the catalog so the thumb follows the pointer without a PUT per
+   *  stop and survives the round trip that stores it (#2691). */
+  const [thinkingDraft, setThinkingDraft] = useState<{ id: string; index: number }>();
+  const thinkingDraftRef = useRef<{ id: string; index: number } | undefined>(undefined);
+  /** The row's slider gesture in progress: a pointer drag or a held key. The
+   *  value is written once when it settles (pointerup / keyup / stop click). */
+  const thinkingGestureRef = useRef<{ id: string } | undefined>(undefined);
+  const thinkingSaveInFlight = useRef<string | undefined>(undefined);
 
   const isDefault = (profile: ModelProfile) => profile.id === state.defaultModelId;
 
@@ -193,6 +221,9 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     // field should start from the words on screen.
     setDraft(next ? providerName(profile.name) : "");
     setRenameFailure(undefined);
+    setThinkingDraft(undefined);
+    thinkingDraftRef.current = undefined;
+    thinkingGestureRef.current = undefined;
     // The box shows the limit a test of this model waits for now, which may be
     // the model's own value or one inherited from the deployment.
     const displayedTimeout = next ? modelTimeoutSeconds(effectiveModelTimeoutMs(profile)) : "";
@@ -278,6 +309,10 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     profile: ModelProfile,
     change: { thinkingEffort?: ModelThinkingEffort; thinkingMode?: ModelThinkingMode },
   ) => {
+    // One write at a time: a second pointerup or reset while the first PUT is
+    // still on its way would race the answer the row renders.
+    if (thinkingSaveInFlight.current !== undefined) return;
+    thinkingSaveInFlight.current = profile.id;
     setThinkingSaving(profile.id);
     setThinkingFailure(undefined);
     try {
@@ -289,7 +324,10 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
         message: reason instanceof Error ? reason.message : TEXT.settings.model.thinking.saveFailed,
       });
     } finally {
+      thinkingSaveInFlight.current = undefined;
       setThinkingSaving(undefined);
+      setThinkingDraft(undefined);
+      thinkingDraftRef.current = undefined;
     }
   };
 
@@ -425,7 +463,30 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     // What this variant accepts (#2139): the same contract the run path gated
     // on, so a choice the row offers is one a run can send.
     const thinking = modelThinkingView(profile, state.providers);
-    const storedThinkingMode = profile.thinkingMode ?? THINKING_INHERIT_MODE;
+    const thinkingStops = thinking.controls.supported ? thinkingSliderStops(thinking) : [];
+    const savedStopIndex = thinkingSliderIndex(thinking, thinkingStops);
+    const shownStopIndex = Math.min(
+      Math.max(thinkingDraft?.id === profile.id ? thinkingDraft.index : savedStopIndex, 0),
+      Math.max(thinkingStops.length - 1, 0),
+    );
+    const shownStop = thinkingStops[shownStopIndex];
+    const thinkingSavingRow = thinkingSaving === profile.id;
+    const thinkingPercent = thinkingStops.length > 1
+      ? `${(shownStopIndex / (thinkingStops.length - 1)) * 100}%`
+      : "0%";
+    const commitThinkingStop = (stopIndex: number) => {
+      const stop = thinkingStops[stopIndex];
+      if (stop === undefined || thinkingSaveInFlight.current !== undefined) return;
+      if (thinkingSliderStopCurrent(thinking, stop)) {
+        setThinkingDraft(undefined);
+        thinkingDraftRef.current = undefined;
+        return;
+      }
+      const draft = { id: profile.id, index: stopIndex };
+      setThinkingDraft(draft);
+      thinkingDraftRef.current = draft;
+      void saveThinking(profile, thinkingSliderChange(stop));
+    };
     const savedThinking = [
       thinking.mismatch?.mode === undefined ? undefined : `${TEXT.settings.model.thinking.mode} ${thinking.mismatch.mode}`,
       thinking.mismatch?.effort === undefined ? undefined : `${TEXT.settings.model.thinking.effort} ${thinking.mismatch.effort}`,
@@ -609,43 +670,80 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
             {timeoutFailure ? <small className="row-note is-error">{timeoutFailure}</small> : null}
             <div className="model-thinking">
               <strong className="model-thinking-title">{TEXT.settings.model.thinking.title}</strong>
-              <small className="field-help">{TEXT.settings.model.thinking.modeHint}</small>
               {thinking.controls.supported ? (
-                <>
-                  <label className="model-field">
-                    <span>{TEXT.settings.model.thinking.mode}</span>
-                    <select
-                      className="field-input"
-                      disabled={thinkingSaving === profile.id}
-                      onChange={(event) => void saveThinking(profile, {
-                        thinkingMode: event.target.value as ModelThinkingMode,
-                      })}
-                      value={storedThinkingMode}
-                    >
-                      {thinking.modeChoices.map((choice) => (
-                        <option key={choice} value={choice}>{TEXT.settings.model.thinking.modes[choice]}</option>
-                      ))}
-                    </select>
-                  </label>
-                  {storedThinkingMode === "enabled" && thinking.effortChoices.length ? (
-                    <label className="model-field">
-                      <span>{TEXT.settings.model.thinking.effort}</span>
-                      <select
-                        className="field-input"
-                        disabled={thinkingSaving === profile.id}
-                        onChange={(event) => void saveThinking(profile, {
-                          thinkingEffort: event.target.value as ModelThinkingEffort,
-                        })}
-                        value={profile.thinkingEffort ?? thinking.effortChoices[0]}
+                <div className="idea-intensity-slider model-thinking-slider">
+                  <div className="idea-intensity-track-wrap">
+                    <div aria-hidden="true" className="idea-intensity-track">
+                      <div className="idea-intensity-fill" style={{ width: thinkingPercent }} />
+                    </div>
+                    <input
+                      aria-label={TEXT.settings.model.thinking.effort}
+                      aria-valuetext={shownStop === undefined ? undefined : thinkingStopLabel(shownStop, true)}
+                      className="idea-intensity-range"
+                      disabled={thinkingSavingRow}
+                      max={Math.max(thinkingStops.length - 1, 0)}
+                      min={0}
+                      onBlur={() => {
+                        if (thinkingGestureRef.current?.id !== profile.id) return;
+                        thinkingGestureRef.current = undefined;
+                        const draft = thinkingDraftRef.current;
+                        if (draft?.id === profile.id) commitThinkingStop(draft.index);
+                      }}
+                      onChange={(event) => {
+                        const next = Number(event.target.value);
+                        if (!Number.isInteger(next) || next < 0 || next >= thinkingStops.length) return;
+                        const draft = { id: profile.id, index: next };
+                        setThinkingDraft(draft);
+                        thinkingDraftRef.current = draft;
+                        // A pointer drag or held arrow key is still moving:
+                        // wait for its settled event so passing over stops
+                        // does not send a PUT per stop.
+                        if (thinkingGestureRef.current?.id !== profile.id) commitThinkingStop(next);
+                      }}
+                      onKeyDown={(event) => {
+                        if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
+                          thinkingGestureRef.current = { id: profile.id };
+                        }
+                      }}
+                      onKeyUp={() => {
+                        if (thinkingGestureRef.current?.id !== profile.id) return;
+                        thinkingGestureRef.current = undefined;
+                        const draft = thinkingDraftRef.current;
+                        if (draft?.id === profile.id) commitThinkingStop(draft.index);
+                      }}
+                      onPointerCancel={() => {
+                        if (thinkingGestureRef.current?.id !== profile.id) return;
+                        thinkingGestureRef.current = undefined;
+                        setThinkingDraft(undefined);
+                        thinkingDraftRef.current = undefined;
+                      }}
+                      onPointerDown={() => { thinkingGestureRef.current = { id: profile.id }; }}
+                      onPointerUp={() => {
+                        if (thinkingGestureRef.current?.id !== profile.id) return;
+                        thinkingGestureRef.current = undefined;
+                        const draft = thinkingDraftRef.current;
+                        if (draft?.id === profile.id) commitThinkingStop(draft.index);
+                      }}
+                      step={1}
+                      type="range"
+                      value={shownStopIndex}
+                    />
+                  </div>
+                  <div className="idea-intensity-stops">
+                    {thinkingStops.map((stop, stopIndex) => (
+                      <button
+                        aria-pressed={shownStopIndex === stopIndex}
+                        className={`idea-intensity-stop${shownStopIndex === stopIndex ? " is-active" : ""}`}
+                        disabled={thinkingSavingRow}
+                        key={stop.id}
+                        onClick={() => commitThinkingStop(stopIndex)}
+                        type="button"
                       >
-                        {thinking.effortChoices.map((effort) => (
-                          <option key={effort} value={effort}>{effort}</option>
-                        ))}
-                      </select>
-                    </label>
-                  ) : null}
-                  <small className="field-help">{TEXT.settings.model.thinking.effortHint}</small>
-                </>
+                        {thinkingStopLabel(stop)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ) : (
                 <small className="field-help">{TEXT.settings.model.thinking.unsupported}</small>
               )}
@@ -654,7 +752,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                   <span>{TEXT.settings.model.thinking.mismatch(savedThinking)}</span>
                   <button
                     className="link-button"
-                    disabled={thinkingSaving === profile.id}
+                    disabled={thinkingSavingRow}
                     onClick={() => void saveThinking(profile, {
                       thinkingMode: THINKING_INHERIT_MODE,
                       // A stop this variant no longer accepts survives a

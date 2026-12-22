@@ -51,6 +51,10 @@ export interface ModelThinkingView {
   savedEffort?: ModelThinkingEffort;
   /** Stored values this variant no longer accepts: shown, never sent silently. */
   mismatch?: { effort?: string; mode?: string };
+  /** For a stored effort outside `effortChoices`, the declared stop the run
+   *  path narrows it to (same `constrainCatalogThinking` gate as
+   *  `effectiveThinking`), so the slider thumb matches what a run would use. */
+  narrowedEffort?: ModelThinkingEffort;
 }
 
 /** Inherit/provider default is `auto` on the wire; it is always offered, because
@@ -98,6 +102,13 @@ export function modelThinkingView(
     && !controls.efforts.includes(savedEffort)) {
     mismatch.effort = savedEffort;
   }
+  let narrowedEffort: ModelThinkingEffort | undefined;
+  if (mismatch.effort !== undefined && profile !== undefined) {
+    const constrained = constrainCatalogThinking(profile.model, savedMode, savedEffort, profile.facts).effort;
+    narrowedEffort = controls.efforts.includes(constrained)
+      ? constrained
+      : controls.efforts.includes("high") ? "high" : controls.efforts[0]!;
+  }
   return {
     controls,
     effortChoices: [...controls.efforts],
@@ -105,7 +116,99 @@ export function modelThinkingView(
     ...(savedMode === undefined ? {} : { savedMode }),
     ...(savedEffort === undefined ? {} : { savedEffort }),
     ...(Object.keys(mismatch).length === 0 ? {} : { mismatch }),
+    ...(narrowedEffort === undefined ? {} : { narrowedEffort }),
   };
+}
+
+/** One stop on the settings row's single thinking slider (#2691).
+ *
+ *  The order is fixed by the product decision (方案 A): provider default first,
+ *  then off only where the variant accepts `disabled`, then the variant's own
+ *  effort stops. A supported variant that declares no effort stops (qwen,
+ *  minimax) keeps an explicit `On` stop instead of disappearing. */
+export type ThinkingSliderStop =
+  | { id: "auto"; kind: "auto"; mode: "auto" }
+  | { id: "disabled"; kind: "off"; mode: "disabled" }
+  | { id: "on"; kind: "on"; mode: "enabled" }
+  | { id: ModelThinkingEffort; kind: "effort"; mode: "enabled"; effort: ModelThinkingEffort };
+
+/** The stops the supported row's one slider offers, in display order. */
+export function thinkingSliderStops(view: ModelThinkingView): ThinkingSliderStop[] {
+  if (!view.controls.supported) return [];
+  const stops: ThinkingSliderStop[] = [{ id: "auto", kind: "auto", mode: "auto" }];
+  if (view.modeChoices.includes("disabled")) {
+    stops.push({ id: "disabled", kind: "off", mode: "disabled" });
+  }
+  if (view.modeChoices.includes("enabled")) {
+    if (view.effortChoices.length === 0) {
+      stops.push({ id: "on", kind: "on", mode: "enabled" });
+    } else {
+      for (const effort of view.effortChoices) {
+        stops.push({ id: effort, kind: "effort", mode: "enabled", effort });
+      }
+    }
+  }
+  return stops;
+}
+
+/** The stop the slider shows for the stored pair.
+ *
+ *  A stored mode the variant no longer offers (gemini's `disabled`) falls back
+ *  to the first stop, which is the provider default; the mismatch note still
+ *  names the stored value. A stored effort outside the declared list falls back
+ *  to the stop `effectiveThinking` narrows it to (`narrowedEffort`), else
+ *  `high` when declared, else the first stop — so the thumb never sits on a
+ *  stop the model cannot be written with. Nothing is saved by reading this. */
+export function thinkingSliderIndex(view: ModelThinkingView, stops: readonly ThinkingSliderStop[]): number {
+  if (stops.length === 0) return 0;
+  const savedMode = view.savedMode ?? THINKING_INHERIT_MODE;
+  if (savedMode === "disabled") {
+    const off = stops.findIndex((stop) => stop.kind === "off");
+    return off === -1 ? 0 : off;
+  }
+  if (savedMode === "enabled") {
+    const effortStops = stops.filter((stop): stop is Extract<ThinkingSliderStop, { kind: "effort" }> => stop.kind === "effort");
+    if (effortStops.length > 0) {
+      if (view.savedEffort !== undefined) {
+        const exact = effortStops.findIndex((stop) => stop.effort === view.savedEffort);
+        if (exact !== -1) return stops.indexOf(effortStops[exact]!);
+        const fallbackEffort = view.narrowedEffort
+          ?? (effortStops.find((stop) => stop.effort === "high")?.effort ?? effortStops[0]!.effort);
+        const fallback = effortStops.findIndex((stop) => stop.effort === fallbackEffort);
+        return stops.indexOf(effortStops[fallback === -1 ? 0 : fallback]!);
+      }
+      return stops.indexOf(effortStops[0]!);
+    }
+    const on = stops.findIndex((stop) => stop.kind === "on");
+    return on === -1 ? 0 : on;
+  }
+  return 0;
+}
+
+/** The PUT change a stop writes. Auto and off leave the stored effort alone;
+ *  an effort stop writes the variant's own untranslated string. */
+export function thinkingSliderChange(
+  stop: ThinkingSliderStop,
+): { thinkingEffort?: ModelThinkingEffort; thinkingMode: ModelThinkingMode } {
+  switch (stop.kind) {
+    case "auto": return { thinkingMode: "auto" };
+    case "off": return { thinkingMode: "disabled" };
+    case "on": return { thinkingMode: "enabled" };
+    case "effort": return { thinkingEffort: stop.effort, thinkingMode: "enabled" };
+  }
+}
+
+/** Whether the stored pair already equals what choosing this stop would write.
+ *  Comparing the stored fields (not the displayed thumb) keeps a mismatch
+ *  resolvable: a fallback thumb on `high` still writes when `max` is stored. */
+export function thinkingSliderStopCurrent(view: ModelThinkingView, stop: ThinkingSliderStop): boolean {
+  const savedMode = view.savedMode ?? THINKING_INHERIT_MODE;
+  switch (stop.kind) {
+    case "auto": return savedMode === "auto";
+    case "off": return savedMode === "disabled";
+    case "on": return savedMode === "enabled";
+    case "effort": return savedMode === "enabled" && view.savedEffort === stop.effort;
+  }
 }
 
 /** Where the value a run will use came from.
