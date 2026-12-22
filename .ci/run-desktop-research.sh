@@ -105,9 +105,6 @@ case "${CI_E2E_BACKEND:-jiuwenswarm}" in
     export E2E_TASK_DELEGATION=1
     stack+=(--hyperbot)
     ;;
-  legacy)
-    stack+=(--no-jiuwenswarm)
-    ;;
   *)
     echo 'BLOCKED: unsupported CI_E2E_BACKEND.' >&2
     exit 2

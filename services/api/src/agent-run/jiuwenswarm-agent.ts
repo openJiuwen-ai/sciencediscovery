@@ -50,7 +50,7 @@ import {
   startPluginScope,
   type NativeAgentHandle,
   type NativeAgentOptions,
-} from "../native-agent/index.js";
+} from "./agent-runtime.js";
 
 /**
  * An agent whose loop runs on JiuwenSwarm, behind the adapter.
@@ -265,7 +265,7 @@ const JIUWENSWARM_SUBAGENT_LIFECYCLE_TOOLS = [
   ...JIUWENSWARM_SUBAGENT_TOOLS, "subagent_list", "subagent_send_input", "subagent_close", "subagent_resume",
 ] as const;
 
-/** Selected by SCIENCE_AGENT_EXECUTOR=jiuwenswarm; direct API startup without that setting uses native. */
+/** Selected by SCIENCE_AGENT_EXECUTOR=jiuwenswarm; omitting SCIENCE_AGENT_EXECUTOR leaves no executor configured. */
 export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): JiuwenSwarmAgentConfig | undefined {
   if (env.SCIENCE_AGENT_EXECUTOR?.trim() !== "jiuwenswarm") return undefined;
   const adapterUrl = env.SCIENCE_AGENT_ADAPTER_URL?.trim();
@@ -302,8 +302,8 @@ export function jiuwenSwarmWebBackend(config: JiuwenSwarmAgentConfig | undefined
  * The `backend` and `webBackend` fields of a Web settings response: the executor, and the implementation that
  * answers Web calls. They differ exactly when a JiuwenSwarm run uses the product Web tools.
  */
-export function webSettingsBackends(config: JiuwenSwarmAgentConfig | undefined): { backend: WebBackend; webBackend: WebBackend } {
-  return { backend: config ? "jiuwenswarm" : "native", webBackend: jiuwenSwarmWebBackend(config) };
+export function webSettingsBackends(config: JiuwenSwarmAgentConfig | undefined): { backend?: "jiuwenswarm"; webBackend: WebBackend } {
+  return { ...(config ? { backend: "jiuwenswarm" as const } : {}), webBackend: jiuwenSwarmWebBackend(config) };
 }
 
 type Listener = (event: AgentEvent) => void;

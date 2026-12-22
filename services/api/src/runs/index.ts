@@ -19,7 +19,6 @@ import { setTimeout as runtimeDelay } from "node:timers/promises";
 import { ApiStatusError } from "../http/api-status-error.js";
 export { ApiStatusError };
 import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js";
-import { createNativeAgent } from "../native-agent/index.js";
 import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
 import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry, type SteerRefusal } from "./steer.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
@@ -54,7 +53,7 @@ import { performance } from "node:perf_hooks";
 
 import type { EvolveToolRuntime } from "@sciencediscovery/evolve";
 import { RefStore, VersionStore, type TrajectoryStep } from "@sciencediscovery/cas";
-import { agentHeadName } from "../native-agent/versioning.js";
+import { agentHeadName } from "../agent-run/versioning.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 
 import {
@@ -3309,13 +3308,6 @@ async function executeAgentRun(
                   if (runtime.timeoutSeconds) { subagentConfig.timeoutSeconds = runtime.timeoutSeconds; setDeadline(runtime.timeoutSeconds); }
                   await store.updateSubagent({ ...subagent, steps });
                   await emit({ subagent: { ...subagent, steps }, type: "subagent.updated" });
-                },
-                fallbackFactory: options => {
-                  const builtin = store.getSpecialist("builtin-code-engineer")!;
-                  const skills = scopeRuntimeSkills(skillCatalog.resolve(builtin.enabledSkillIds), "subagent");
-                  return createNativeAgent({ ...options, specialist: builtin,
-                    skills: [...(options.skills ?? []), ...skills],
-                  });
                 },
                 maxTurns: subagentConfig.maxTurns,
                 credential: async (runtimeSignal, needInput) => {

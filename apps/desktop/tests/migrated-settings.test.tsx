@@ -383,7 +383,7 @@ test("#2401 科学记忆 keeps its switch row in the shared panel", async () => 
 test("the effective Web backend selects the matrix, and no mode renders the unsupported notice", async () => {
   const text = TEXT.settings.system.migrated.web;
   for (const [label, settings, switches, visible, hidden] of [
-    ["executor native", nativeWeb({ backend: "native", webBackend: undefined }), 9, "Keenable", "Bocha"],
+    ["product web tools without backend", nativeWeb({ backend: undefined, webBackend: "native" }), 9, "Keenable", "Bocha"],
     ["swarm with product tools", nativeWeb(), 9, "Keenable", "Bocha"],
     ["swarm with its own tools", nativeWeb({ webBackend: "jiuwenswarm" }), 2, "Bocha", "Keenable"],
   ] as const) {
@@ -661,8 +661,8 @@ test("Swarm credentials support keep, replace and explicit removal without expos
   } finally { await close(view); }
 });
 
-test("a native backend renders the native matrix instead of Swarm-only controls", async () => {
-  const client = new Client(() => ({ ...web(), backend: "native" }));
+test("the product Web backend renders the native matrix instead of Swarm-only controls", async () => {
+  const client = new Client(() => ({ ...web(), backend: undefined, webBackend: "native" }));
   const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
   try {
     assert.equal(view.root.findAllByProps({ role: "switch" }).length, 9);

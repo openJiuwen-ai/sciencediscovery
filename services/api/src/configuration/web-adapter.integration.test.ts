@@ -5,18 +5,18 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
-import type { ConfigurationRequestView } from "@sciencediscovery/schema";
+import type { ConfigurationRequestView, WebBackend } from "@sciencediscovery/schema";
 import { SessionStore } from "../store.js";
 import { configurationFramework, type ConversationalConfigurationFramework } from "./framework.js";
 import { discoverConfiguration } from "./discovery.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "arch:amd64", "arch:arm64"] });
-async function harness(context: { after(action: () => Promise<void>): void }, nativeExecutor = true) {
+async function harness(context: { after(action: () => Promise<void>): void }, webBackend: WebBackend = "native") {
   const parent = resolve(process.cwd(), ".tmp"); const root = resolve(parent, `configuration-web-${randomUUID()}`);
   const store = new SessionStore(root); await store.load();
   context.after(async () => { store.close(); assert.ok(root.startsWith(`${parent}${sep}`)); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); });
   const project = await store.createProject("Web settings");
   const session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor, connector: () => undefined });
+  const framework = configurationFramework(store, { executor: "jiuwenswarm", webBackend, liveToolWait: true, connector: () => undefined });
   const propose = (values: Record<string, string | number | boolean | string[]>) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "web.configure", values });
   return { store, root, session, framework, propose };
 }
@@ -76,7 +76,7 @@ test("CFG-X02: invalid fields, scope, credentials, duplicate engines and TTLs re
 });
 
 test("CFG-X02: Swarm supports only its matrix, preserves Native selections, and reports restart instead of activation", async context => {
-  const h = await harness(context, false);
+  const h = await harness(context, "jiuwenswarm");
   await h.store.updateWebSettings({ fetchProvider: "exa" });
   const before = h.store.getWebSettings();
   const found = await discoverConfiguration(h.store, h.session.id, "", "search", { query: "网页搜索" });
@@ -103,7 +103,7 @@ test("CFG-X02: Swarm supports only its matrix, preserves Native selections, and 
 });
 
 test("CFG-X02: a product-owned Web backend lifts the Swarm matrix and applies the native settings", async context => {
-  const h = await harness(context, false);
+  const h = await harness(context, "jiuwenswarm");
   h.framework.options = { ...h.framework.options, webBackend: "native" };
   const detail = await discoverConfiguration(h.store, h.session.id, "", "describe", { capabilityId: "web.configure" });
   assert.equal(detail.activation, "next_run");
@@ -122,7 +122,7 @@ test("CFG-X02: a product-owned Web backend lifts the Swarm matrix and applies th
 });
 
 test("CFG-X68-737: Swarm previews the actual stored fetch source before saving Jina", async context => {
-  const h = await harness(context, false);
+  const h = await harness(context, "jiuwenswarm");
   await h.store.updateWebSettings({ fetchProvider: "exa" });
   const card = await h.propose({ fetchProvider: "jina" });
   assert.deepEqual(card.changes.find(change => change.field === "fetchProvider"), {
@@ -147,7 +147,7 @@ test("CFG-X02: formal settings, ciphertext generations, proxy state and backend 
     if (kind === "settings") await h.store.updateWebSettings({ fetchCacheTtlSeconds: 3 });
     if (kind === "credential") await h.store.updateWebSettings({ providerApiKeys: { exa: "synthetic-rotated-key" } });
     if (kind === "proxy") await h.store.createProxyServer({ name: "new", kind: "environment" });
-    if (kind === "backend") h.framework.options = { ...h.framework.options, nativeExecutor: false };
+    if (kind === "backend") h.framework.options = { ...h.framework.options, webBackend: "jiuwenswarm" };
     const afterConcurrent = h.store.getWebSettings();
     await assert.rejects(h.framework.decide(h.session.id, card.id, { revision: card.revision, previewDigest: card.previewDigest!, decision: "apply", selectedOptionId: "persist" }), { code: "RESOURCE_VERSION_CONFLICT" });
     assert.deepEqual(h.store.getWebSettings(), afterConcurrent);

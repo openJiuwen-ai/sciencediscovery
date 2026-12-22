@@ -71,7 +71,7 @@ async function start(proxyUrl) {
   const port = await freePort(); origin = `http://127.0.0.1:${port}`;
   const env = { ...process.env, SCIENCE_AGENT_HOST: "127.0.0.1", SCIENCE_AGENT_PORT: String(port),
     SCIENCE_AGENT_AUTH_TOKEN: token, SCIENCE_DISCOVERY_DATA_DIR: resolve(directory, "data"), SCIENCE_AGENT_DATA_DIR: resolve(directory, "data"),
-    SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH: extensionPath, SCIENCE_AGENT_SAMPLE_SESSION: "0", SCIENCE_AGENT_EXECUTOR: "native",
+    SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH: extensionPath, SCIENCE_AGENT_SAMPLE_SESSION: "0", SCIENCE_AGENT_EXECUTOR: "hyperbot",
     SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: "0", SCIENCE_AGENT_MEMORY_GRAPH_URL: "http://127.0.0.1:1", SCIENCE_AGENT_RUNNER_URL: "http://127.0.0.1:1" };
   for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"]) env[key] = "";
   env.http_proxy = proxyUrl;

@@ -22,7 +22,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   const server = await manager.save({ name: "Owned 自定义 MCP", description: "Retained", transport: "stdio", enabled: false, command: "owned-must-not-execute", env: { OWNED_SECRET: "synthetic-owned-env" }, timeoutSeconds: 37 });
   const project = await store.createProject("MCP timeout"), session = await store.createSession(project.id, "Owned", {}, {}, { allowUnconfiguredModel: true });
   const submit = manager.submitConfigurationTimeout.bind(manager); manager.submitConfigurationTimeout = (...args) => { state.submits++; return submit(...args); };
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined, mcpTimeout: manager });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined, mcpTimeout: manager });
   const propose = (values: ConfigurationValues = { timeoutSeconds: 81 }) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "mcp.timeout", values: { serverId: server.id, ...values } });
   return { root, store, manager, state, server, session, framework, propose };
 }
@@ -85,6 +85,6 @@ test("CFG-X03b: finite authority rejects null and executable fields, with a dura
 });
 
 test("CFG-X03b: unavailable authority keeps historical timeout cards query-only", async context => {
-  const h = await harness(context), card = await h.propose(); await h.framework.decide(h.session.id, card.id, approval(card)); const reader = new ConversationalConfigurationFramework(h.store, { nativeExecutor: true, connector: () => undefined });
+  const h = await harness(context), card = await h.propose(); await h.framework.decide(h.session.id, card.id, approval(card)); const reader = new ConversationalConfigurationFramework(h.store, { checkpointContinuation: true, connector: () => undefined });
   const historical = reader.service.get(h.session.id, card.id); assert.equal(historical.state, "applied"); assert.deepEqual(historical.allowedActions, ["query"]); assert.equal(historical.error?.code, "CONFIGURATION_BACKEND_UNAVAILABLE");
 });

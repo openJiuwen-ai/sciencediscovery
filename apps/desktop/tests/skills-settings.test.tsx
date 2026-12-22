@@ -89,16 +89,16 @@ async function openAuthoringForm(view: ReactTestRenderer): Promise<void> {
   assert.ok(view.root.findByType(SkillForm), "从零开始写 did not open the authoring form");
 }
 
-for (const backend of ["native", "unavailable"] as const) {
+for (const backend of ["unconfigured", "unavailable"] as const) {
   test(`Skills catalog remains readable and creatable with ${backend} switches`, async () => {
     const stub = new StubClient().reply([skill]);
-    if (backend === "native") stub.reply({ backend: "native", skills: [] });
+    if (backend === "unconfigured") stub.reply({ backend: "unconfigured", skills: [] });
     else stub.fail(new Error("skill adapter unavailable"));
     const client = stub.asClient();
     const view = await mount(client);
     try {
       assert.match(text(view), /Review a draft/);
-      assert.ok(text(view).includes(backend === "native" ? TEXT.settings.skills.jiuwenSwarmOnly : "skill adapter unavailable"));
+      assert.ok(text(view).includes(backend === "unconfigured" ? TEXT.settings.skills.jiuwenSwarmOnly : "skill adapter unavailable"));
       const switches = view.root.findAllByProps({ role: "switch" });
       assert.equal(switches.length, 1);
       assert.equal(switches[0]?.props.disabled, true);
@@ -113,7 +113,7 @@ for (const backend of ["native", "unavailable"] as const) {
       assert.match(text(view), /Review carefully/);
       await backToList(view);
       stub.reply([skill]);
-      if (backend === "native") stub.reply({ backend: "native", skills: [] });
+      if (backend === "unconfigured") stub.reply({ backend: "unconfigured", skills: [] });
       else stub.fail(new Error("skill adapter unavailable"));
       await openAuthoringForm(view);
       await act(async () => {

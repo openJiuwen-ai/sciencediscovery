@@ -26,7 +26,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   const project = await store.createProject("MCP deletion"), session = await store.createSession(project.id, "Owned", {}, {}, { allowUnconfiguredModel: true });
   await store.updateSession(session.id, { enabledConnectorIds: [server.id, other.id] });
   const submit = manager.submitConfigurationDeletion.bind(manager); manager.submitConfigurationDeletion = (...args) => { state.submits++; return submit(...args); };
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined, mcpDeletion: manager });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined, mcpDeletion: manager });
   const propose = (values: ConfigurationValues = { confirmDelete: true }) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "mcp.delete", values: { serverId: server.id, ...values } });
   return { root, store, manager, registry, state, server, other, session, framework, propose, cleanup };
 }
@@ -89,7 +89,7 @@ test("CFG-X03f: selected configuration/OAuth changes fence stale deletion while 
 
 test("CFG-X03f: refusal/Stop and missing authority cannot issue deletion", async context => {
   const h = await harness(context), file = resolve(h.root, "custom-mcp-servers.enc"), before = await readFile(file, "utf8"); let card = await h.propose(); card = await h.framework.preview(h.session.id, card.id, { expectedRevision: card.revision, values: {}, selectedOptionId: "dismiss" }); await h.framework.decide(h.session.id, card.id, { ...approval(card), decision: "dismiss", selectedOptionId: "dismiss" });
-  card = await h.propose(); const reader = new ConversationalConfigurationFramework(h.store, { nativeExecutor: true, connector: () => undefined }); assert.deepEqual(reader.service.get(h.session.id, card.id).allowedActions, ["query"]);
+  card = await h.propose(); const reader = new ConversationalConfigurationFramework(h.store, { checkpointContinuation: true, connector: () => undefined }); assert.deepEqual(reader.service.get(h.session.id, card.id).allowedActions, ["query"]);
   h.store.notifications.stop(h.session.id); await h.framework.tick(); assert.equal(h.framework.service.get(h.session.id, card.id).state, "cancelled"); assert.equal(await readFile(file, "utf8"), before); assert.equal(h.state.submits, 0);
 });
 

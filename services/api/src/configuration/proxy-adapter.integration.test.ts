@@ -17,7 +17,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   const project = await store.createProject("Proxy default");
   const session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
   const server = await store.createProxyServer({ name: "Owned route", kind: "custom_url", url: "http://owned:synthetic-proxy-password@127.0.0.1:9" });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: ConfigurationValues) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "proxy.default" as ConfigurationCapabilityId, values });
   return { store, root, session, server, framework, propose, policy: `proxy:${server.id}` };
 }

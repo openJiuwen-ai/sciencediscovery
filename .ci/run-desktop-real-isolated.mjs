@@ -52,12 +52,12 @@ async function runIsolated() {
     const remoteToken = token();
     const localPort = await startRunner("api", localToken);
     const remotePort = await startRunner("remote", remoteToken);
-    const usesHyperbot = env.CI_E2E_BACKEND === "hyperbot";
-    const hyperbot = usesHyperbot
-      ? await (await import("../test/helpers/hyperbot-runtime.mjs")).prepareHyperbotRuntime(join(dataDir, "hyperbot"), { tools: true, dataDir: join(dataDir, "api") })
-      : undefined;
-    process.env.SCIENCE_AGENT_EXECUTOR = "native";
-    Object.assign(process.env, hyperbot?.env);
+    const usesHyperbot = (env.CI_E2E_BACKEND || "hyperbot") === "hyperbot";
+    if (!usesHyperbot) {
+      throw new Error(`run-desktop-real-isolated.mjs supports CI_E2E_BACKEND=hyperbot; got ${env.CI_E2E_BACKEND}`);
+    }
+    const hyperbot = await (await import("../test/helpers/hyperbot-runtime.mjs")).prepareHyperbotRuntime(join(dataDir, "hyperbot"), { tools: true, dataDir: join(dataDir, "api") });
+    Object.assign(process.env, hyperbot.env);
     const api = createApiServer(loadServerConfig({
       SCIENCE_AGENT_DATA_DIR: join(dataDir, "api"),
       SCIENCE_AGENT_AUTH_TOKEN: apiToken,

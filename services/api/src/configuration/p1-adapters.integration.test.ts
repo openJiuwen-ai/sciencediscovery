@@ -26,7 +26,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   await store.replaceProjectSettings(project.id, { skillSelectionMode: "all" });
   const session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
   const other = await store.createSession(project.id, "Other", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => ({ name: "Installed", ready: true }) });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => ({ name: "Installed", ready: true }) });
   return { root, store, project, session, other, framework, libraries, cleanup };
 }
 async function approve(framework: ConversationalConfigurationFramework, view: ConfigurationRequestView) {
@@ -210,7 +210,7 @@ test("CFG-T29/33: Agent proposals use protocol v3 and skip redundant all-mode Sk
 });
 test("CFG-T33: unverified backend cannot propose or apply P1 changes", async context => {
   const h = await harness(context); const view = await h.framework.propose(h.session.id, { protocolVersion: 3, capabilityId: "review.configure", values: { level: "deep" } });
-  h.framework.options.nativeExecutor = false;
+  h.framework.options.checkpointContinuation = false; h.framework.options.liveToolWait = false;
   await assert.rejects(h.framework.propose(h.session.id, { protocolVersion: 3, capabilityId: "review.configure", values: { level: "quick" } }), { code: "CONFIGURATION_BACKEND_UNSUPPORTED" });
   await assert.rejects(approve(h.framework, view), { code: "CONFIGURATION_BACKEND_UNSUPPORTED" });
   assert.equal(h.store.getSessionReviewerSpecialistSettings(h.session.id).level, "quick");
@@ -287,7 +287,7 @@ test("review explicit global Reviewer opt-out survives main default-on migration
   h.cleanup.push(async () => reopened.close());
   assert.equal(reopened.getReviewerSpecialistSettings().enabled, false);
   assert.equal(reopened.configurationSnapshot(h.session.id, "review.configure", "review.configure").data.reviewerGloballyEnabled, false);
-  const framework = configurationFramework(reopened, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(reopened, { checkpointContinuation: true, connector: () => undefined });
   const reviewer = reopened.getSessionReviewerSpecialistSettings(h.session.id);
   await assert.rejects(framework.propose(h.session.id, { protocolVersion: 3, capabilityId: "review.configure", values: {
     automaticReviewEnabled: reviewer.automaticReviewEnabled, level: reviewer.level,

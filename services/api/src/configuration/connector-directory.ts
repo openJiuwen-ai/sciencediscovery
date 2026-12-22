@@ -41,7 +41,7 @@ export function configurationConnectorDirectory(input: {
   sessionEnabledConnectorIds: readonly string[];
   runtimePlugins?: RuntimeSettingsOverrides["plugins"];
   sessionPlugins?: RuntimeSettingsOverrides["plugins"];
-  nativeExecutor: boolean;
+  sameRunActivationSupported: boolean;
   runBound: boolean;
 }): ConfigurationConnectorResource[] {
   return input.registrations.map(registration => {
@@ -49,7 +49,7 @@ export function configurationConnectorDirectory(input: {
     const runtimePolicyAllowed = filterEnabledMcpSources([registration.id], input.runtimePlugins).includes(registration.id);
     const sessionPolicyAllowed = filterEnabledMcpSources([registration.id], input.sessionPlugins).includes(registration.id);
     const policyAllowed = runtimePolicyAllowed && sessionPolicyAllowed;
-    const sameRunSupported = input.nativeExecutor && registration.sameRunSupported;
+    const sameRunSupported = input.sameRunActivationSupported && registration.sameRunSupported;
     const unavailableReason = runtimeEnabled ? "ALREADY_AVAILABLE_IN_THIS_RUN" : !registration.ready ? "CONNECTOR_NOT_READY"
       : input.runBound && input.runtimeEnabledConnectorIds === undefined ? "RUNTIME_SOURCE_SET_UNVERIFIED"
       : !policyAllowed ? "CONNECTOR_POLICY_BLOCKED" : input.runBound && !sameRunSupported ? "SAME_RUN_ACTIVATION_UNSUPPORTED" : undefined;

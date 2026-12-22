@@ -17,7 +17,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }) {
   const project = await store.createProject("Inheritance", { thinkingEffort: "medium", skillSelectionMode: "all" });
   const session = await store.createSession(project.id, "Target", { thinkingEffort: "low", semanticReviewEnabled: false, enabledConnectorIds: [] }, {}, { allowUnconfiguredModel: true });
   const other = await store.createSession(project.id, "Other", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (selectedFields: string[], scope?: ConfigurationScope) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "settings.inherit", values: { selectedFields }, ...(scope ? { scope } : {}) });
   const approval = (card: ConfigurationRequestView) => ({ revision: card.revision, previewDigest: card.previewDigest!, selectedOptionId: "persist", decision: "apply" as const });
   return { store, project, session, other, framework, propose, approval };

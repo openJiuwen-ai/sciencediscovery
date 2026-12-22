@@ -4,19 +4,19 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
-import type { ConfigurationRequestView, ConfigurationValues } from "@sciencediscovery/schema";
+import type { ConfigurationRequestView, ConfigurationValues, WebBackend } from "@sciencediscovery/schema";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { SessionStore } from "../store.js";
 import { configurationFramework, type ConversationalConfigurationFramework } from "./framework.js";
 import { discoverConfiguration } from "./discovery.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "arch:amd64", "arch:arm64"] });
-async function harness(context: { after(action: () => Promise<void>): void }, nativeExecutor = true) {
+async function harness(context: { after(action: () => Promise<void>): void }, webBackend: WebBackend = "native") {
   const parent = resolve(process.cwd(), ".tmp"), root = resolve(parent, `configuration-web-key-${randomUUID()}`);
   const store = new SessionStore(root); await store.load();
   context.after(async () => { store.close(); assert.ok(root.startsWith(parent + sep)); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); });
   const project = await store.createProject("Web credential fixture");
   const session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor, connector: () => undefined });
+  const framework = configurationFramework(store, { executor: "jiuwenswarm", webBackend, liveToolWait: true, connector: () => undefined });
   const propose = (values: ConfigurationValues) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "web.credential", values });
   return { store, framework, session, propose };
 }
@@ -48,7 +48,7 @@ test("CFG-X02b: Native keys are write-only, manual, encrypted and independent fr
 });
 
 test("CFG-X02b: all eight registered providers are covered by the formal backend matrices without claiming remote activation", async context => {
-  const native = await harness(context), jiuwen = await harness(context, false);
+  const native = await harness(context), jiuwen = await harness(context, "jiuwenswarm");
   const seen = new Set<string>();
   for (const [h, providers] of [[native, ["jina", "tavily", "exa", "brave", "deepseek"]], [jiuwen, ["bocha", "perplexity", "serper", "jina", "deepseek"]]] as const) {
     const detail = await discoverConfiguration(h.store, h.session.id, "", "describe", { capabilityId: "web.credential" });
@@ -86,7 +86,7 @@ test("CFG-X02b: a credential cannot transfer to another provider, operation or b
   assert.equal(view.state, "collecting_input"); assert.notEqual(view.credentialTargetDigest, identity);
   await assert.rejects(h.framework.preview(h.session.id, view.id, { expectedRevision: view.revision, values: { webProvider: "exa" }, selectedOptionId: "persist", credentialHandle: draft.handle }));
   view = await secure(h.framework, view, "new-exa-fixture");
-  h.framework.options.nativeExecutor = false;
+  h.framework.options.webBackend = "jiuwenswarm";
   const result = await approve(h.framework, view); assert.equal(result.state, "needs_fix");
   assert.equal(result.error?.code, "CONFIGURATION_BACKEND_CHANGED");
   assert.equal(h.store.getWebProviderApiKey("exa"), undefined);

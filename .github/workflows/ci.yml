@@ -90,7 +90,7 @@ on:
         type: string
         default: ""
       backend:
-        description: "E2E backend: jiuwenswarm, legacy (native), or hyperbot (requires prepared deployment)"
+        description: "E2E backend: jiuwenswarm or hyperbot (requires prepared deployment)"
         type: string
         default: ""
       e2e-model:
@@ -604,10 +604,8 @@ jobs:
             binary-cache-${{ runner.os }}-${{ steps.runtime.outputs.pin }}-
             binary-cache-${{ runner.os }}-
 
-      # The hermetic agent loop drives a scripted local endpoint and performs a
-      # real workspace tool round trip; no sandbox and no model credential. It
-      # runs the API's native agent in process, so `--coverage` records what
-      # the loop executes, exactly as it does for UT.
+      # The hermetic ST suite exercises the API, Runner, Launcher and
+      # supported Agent backends with `--coverage` recording executed lines.
       - name: Run ST
         env:
           CI_ST_WORKERS: ${{ needs.policy.outputs.self_hosted == 'true' && '6' || '2' }}

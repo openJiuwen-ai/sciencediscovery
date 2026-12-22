@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 
-process.env.SCIENCE_AGENT_EXECUTOR = 'native';
+process.env.SCIENCE_AGENT_EXECUTOR = 'hyperbot';
 const realSetTimeout = globalThis.setTimeout;
 const realDelay = (ms) => new Promise(resolve => realSetTimeout(resolve,ms));
 const liveSteps=[];
@@ -40,7 +40,7 @@ function trackClockTimers() {
   globalThis.clearTimeout=timer=>{pendingTimers.delete(timer);nativeClearTimeout(timer);};
 }
 mock.module(new URL('../../src/agent-run/create-agent-run.ts',import.meta.url).href, {namedExports:{
-  configuredAgentExecutor(){ return {name:'native'}; },
+  configuredAgentExecutor(){ return {name:'hyperbot'}; },
   createAgentRun(profile,bindings,input) {
     return {abort(){},beginExternalWait(){return ()=>{};},async execute(){
       if (profile.kind === 'main') {

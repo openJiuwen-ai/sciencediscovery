@@ -18,8 +18,8 @@ const { test } = createTest(import.meta.url, {
 });
 import assert from "node:assert/strict";
 
-import { composeSystemPrompt } from "../native-agent/index.js";
-import type { NativeAgentOptions } from "../native-agent/index.js";
+import { composeSystemPrompt } from "../agent-run/agent-runtime.js";
+import type { NativeAgentOptions } from "../agent-run/agent-runtime.js";
 import { environmentToolsAvailable } from "./index.js";
 
 test("an external-only Runner still gives the Agent its environment tools", () => {

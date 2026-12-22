@@ -28,7 +28,7 @@ import { DurableContextStore } from "@sciencediscovery/context";
 import { subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
 import { PermissionWaitExpiredError } from "@sciencediscovery/schema";
 
-import { createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
+import { createToolRegistry, startPluginScope, type NativeAgentOptions } from "./agent-runtime.js";
 import {
   createJiuwenSwarmAgentFactory,
   jiuwenSwarmSessionKey,
@@ -1114,7 +1114,7 @@ test("approval HTTP delivery remains an external wait after the human has answer
 
 test("the executor is chosen by SCIENCE_AGENT_EXECUTOR and needs the adapter URL", () => {
   assert.equal(jiuwenSwarmConfigFromEnv({}), undefined);
-  assert.equal(jiuwenSwarmConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "native" }), undefined);
+  assert.equal(jiuwenSwarmConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }), undefined);
   assert.throws(() => jiuwenSwarmConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }), /SCIENCE_AGENT_ADAPTER_URL/);
   assert.deepEqual(
     jiuwenSwarmConfigFromEnv({
@@ -2357,7 +2357,7 @@ test("the Web backend answers from the product tools unless the run opts into Ji
 });
 
 test("the Web settings response keeps the executor backend and reports the Web implementation separately", () => {
-  assert.deepEqual(webSettingsBackends(undefined), { backend: "native", webBackend: "native" });
+  assert.deepEqual(webSettingsBackends(undefined), { webBackend: "native" });
   assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a" }), { backend: "jiuwenswarm", webBackend: "native" });
   assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a", webTools: "jiuwenswarm" }), { backend: "jiuwenswarm", webBackend: "jiuwenswarm" });
   assert.deepEqual(webSettingsBackends({ adapterUrl: "http://a", tools: "ours" }), { backend: "jiuwenswarm", webBackend: "native" });

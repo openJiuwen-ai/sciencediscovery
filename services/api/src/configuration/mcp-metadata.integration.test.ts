@@ -19,13 +19,13 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   const server = await manager.save({ name: "Owned custom MCP", description: "Initial metadata", transport: "http", enabled: false, url: "http://127.0.0.1:1/mcp", headers: { Authorization: "synthetic-owned-auth" }, timeoutSeconds: 37 });
   const project = await store.createProject("MCP metadata"), session = await store.createSession(project.id, "Owned", {}, {}, { allowUnconfiguredModel: true });
   const submit = manager.submitConfigurationMetadata.bind(manager); manager.submitConfigurationMetadata = (...args) => { state.submits++; return submit(...args); };
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined, mcpMetadata: manager });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined, mcpMetadata: manager });
   const propose = (values: ConfigurationValues = { name: "Owned renamed MCP" }) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "mcp.metadata", values: { serverId: server.id, ...values } });
   return { root, store, manager, state, server, project, session, framework, propose };
 }
 
 test("CFG-X03a: only an attached metadata authority registers the finite manual capability; secure/executable fields remain unavailable", async context => {
-  const h = await harness(context); configurationFramework(h.store, { nativeExecutor: true, connector: () => undefined });
+  const h = await harness(context); configurationFramework(h.store, { checkpointContinuation: true, connector: () => undefined });
   const card = await h.propose(); assert.equal(card.scope.kind, "global"); assert.equal(card.verificationPlan.maxRequests, 0); assert.equal(card.fields.some(field => field.kind === "credential"), false); assert.match(card.impact.message, /No catalog refresh/u);
   const invalid: ConfigurationValues[] = [{ command: "forbidden" }, { enabled: true }, { url: "https://other.invalid" }, { timeoutSeconds: 1 }, { apiToken: "synthetic" }, { oauth: "forbidden" }]; for (const values of invalid) await assert.rejects(h.propose(values), { code: "INVALID_CONFIGURATION_INPUT" });
   await assert.rejects(h.framework.propose(h.session.id, { capabilityId: "mcp.metadata", values: { serverId: h.server.id, name: "Legacy" } }), { code: "CONFIGURATION_PROTOCOL_REQUIRED" }); await assert.rejects(h.framework.decide(h.session.id, card.id, approve(card), undefined, "auto"), { code: "CONFIGURATION_AUTO_NOT_AUTHORIZED" }); assert.equal(h.state.submits, 0);
@@ -66,7 +66,7 @@ test("CFG-X03a: refusal and Stop before submit do not touch the encrypted config
 
 test("CFG-X03a: a backend without the metadata authority can still read historical cards without enabling a writer", async context => {
   const h = await harness(context), card = await h.propose(); await h.framework.decide(h.session.id, card.id, approve(card));
-  const reader = new ConversationalConfigurationFramework(h.store, { nativeExecutor: true, connector: () => undefined });
+  const reader = new ConversationalConfigurationFramework(h.store, { checkpointContinuation: true, connector: () => undefined });
   assert.equal(reader.service.registry.list().some(item => item.id === "mcp.metadata"), false);
   const historical = reader.service.get(h.session.id, card.id); assert.equal(historical.state, "applied"); assert.deepEqual(historical.allowedActions, ["query"]); assert.equal(historical.error?.code, "CONFIGURATION_BACKEND_UNAVAILABLE"); assert.equal(h.state.submits, 1);
 });

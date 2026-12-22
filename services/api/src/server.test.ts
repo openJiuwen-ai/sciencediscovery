@@ -136,7 +136,7 @@ import { waitUntil } from "../../../test/helpers/wait-until.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "./agent-run/jiuwenswarm-agent.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
-import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type NativeAgentOptions } from "./native-agent/index.js";
+import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type NativeAgentOptions } from "./agent-run/agent-runtime.js";
 import { createPublicBiomedSources } from "@sciencediscovery/mcp-sources";
 import { SAMPLE_SESSION_MARKER } from "./sample-session/index.js";
 import { PermissionRequestExpiredError, SessionStore } from "./store.js";
@@ -4348,7 +4348,7 @@ test("running sessions accept queued runs and start them after the active run co
   assert.equal(namedFrame?.run?.userMessageId, queuedMessage.id, "the frame names the persisted question");
 });
 
-test("a pressed queued run whose answer has no tool call ends where it was read, and writes its question once", async (context) => {
+test("a pressed queued run whose answer has no tool call ends where it was read, and writes its question once", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-message-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -4435,7 +4435,7 @@ test("a pressed queued run whose answer has no tool call ends where it was read,
   assert.deepEqual(handedToModel, [1], "the pressed question reaches the model once, in the answer that read it");
 });
 
-test("a pressed run is answered by the turn that read it, ends there, and closes its own wire", async (context) => {
+test("a pressed run is answered by the turn that read it, ends there, and closes its own wire", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-boundary-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -4581,7 +4581,7 @@ test("a pressed run is answered by the turn that read it, ends there, and closes
   );
 });
 
-test("a pressed run that carries a composer reference reaches the turn that reads it with that reference, once", async (context) => {
+test("a pressed run that carries a composer reference reaches the turn that reads it with that reference, once", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-reference-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -6290,7 +6290,7 @@ test("API runs a configured OpenAI-compatible model through the gateway and Pyth
         const toolEvents = streamEvents.filter(event => ["tool.started", "tool.output", "tool.completed", "run.failed", "run.completed"].includes(event.type));
         const destination = resolve(process.env.CI_RESULTS_DIR || resolve(process.cwd(), ".tmp"), "gateway-python-tool-failure.json");
         await mkdir(resolve(destination, ".."), { recursive: true });
-        const evidence = JSON.stringify({ backend: onJiuwenSwarm ? "jiuwenswarm" : "native", toolEvents, executionResponseStatus: executions.response.status, executions: output }, null, 2)
+        const evidence = JSON.stringify({ backend: onJiuwenSwarm ? "jiuwenswarm" : (process.env.SCIENCE_AGENT_EXECUTOR?.trim() || "unconfigured"), toolEvents, executionResponseStatus: executions.response.status, executions: output }, null, 2)
           .replaceAll("ephemeral-test-token", "[redacted]")
           .replaceAll("runner-test-token", "[redacted]")
           .replaceAll("test-token", "[redacted]");
@@ -7606,7 +7606,7 @@ test("switching an active run to always-allow resolves its pending subagent acti
   assert.equal(authorizations.body[0]?.source, "always_allow");
 });
 
-test("a decision recorded outside a run's wait reaches the replay it is reloaded from", async (context) => {
+test("a decision recorded outside a run's wait reaches the replay it is reloaded from", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `api-permission-replay-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -7985,7 +7985,7 @@ test("switching to always-allow during a run stops asking for the tool calls tha
   );
 });
 
-test("a run whose authorization wait expires fails with the question named instead of finishing", async (context) => {
+test("a run whose authorization wait expires fails with the question named instead of finishing", { tags: ["swarm:required"] }, async (context) => {
   // The acceptance criterion for #1765, end to end: nobody answers, so the run
   // must stop and say what it stopped on.
   //
@@ -8884,7 +8884,7 @@ test("API rolls surplus task calls through the bounded per-run concurrency pool"
   assert.equal(parentResultRequest, undefined);
 });
 
-test("Web access follows the inherited or overridden connector selection into the model's tools", async (context) => {
+test("Web access follows the inherited or overridden connector selection into the model's tools", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `web-access-selection-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -10742,7 +10742,7 @@ test("WSP-005 a reserved device name on the file-write route answers 400 and wri
   assert.deepEqual(listed.body.map((file) => file.path), ["conifer.csv"]);
 });
 
-test("same-named uploads remain physically isolated and append one Project artifact version chain", { id: "session-isolation-artifact-version-chain" }, async (context) => {
+test("same-named uploads remain physically isolated and append one Project artifact version chain", { id: "session-isolation-artifact-version-chain", tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `wsp-iso-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -12840,7 +12840,7 @@ test("Git Skill HTTP routes preserve inspect, review, import and publish contrac
   assert.deepEqual(confirmed.body, published);
 });
 
-test("route contracts reject invalid language and preserve native backend semantics", async (context) => {
+test("route contracts reject invalid language and report unconfigured backend semantics", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `route-language-${randomUUID()}`);
   await mkdir(root, { recursive: true });
   context.after(() => removeTestRoot(root));
@@ -12849,7 +12849,7 @@ test("route contracts reject invalid language and preserve native backend semant
   assert.equal((await fetch(`${origin}/api/jiuwenswarm/language`, { method: "PUT", headers, body: JSON.stringify({ language: "fr" }) })).status, 400);
   assert.equal((await fetch(`${origin}/api/jiuwenswarm/language`, { method: "PUT", headers, body: JSON.stringify({ language: "zh-CN" }) })).status, 200);
   const native = await jsonRequest<{ applied: boolean; backend: string; language: string }>(`${origin}/api/jiuwenswarm/language`, { method: "PUT", headers, body: JSON.stringify({ language: "en" }) });
-  assert.deepEqual(native.body, { applied: false, backend: "native", language: "en" });
+  assert.deepEqual(native.body, { applied: false, backend: "unconfigured", language: "en" });
   assert.equal((await fetch(`${origin}/api/jiuwenswarm/language`, { method: "PUT", body: JSON.stringify({ language: "en" }) })).status, 401);
 });
 

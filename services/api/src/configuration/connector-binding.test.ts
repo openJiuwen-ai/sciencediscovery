@@ -39,7 +39,7 @@ test("CFG-T23/31 connector approvals bind URL and header changes independently f
 test("CFG-T23/31 OAuth vault revocation invalidates a pending connector grant without exposing token material", async context => {
   const f = await fixture(context);
   const saved = await f.manager.save({ name: "OAuth fixture", transport: "http", enabled: false, url: "https://mcp.example.test/oauth", authMode: "oauth" });
-  const framework = new ConversationalConfigurationFramework(f.store, { nativeExecutor: true, connector: () => ({ name: "Offline OAuth fixture", ready: true }) });
+  const framework = new ConversationalConfigurationFramework(f.store, { checkpointContinuation: true, connector: () => ({ name: "Offline OAuth fixture", ready: true }) });
   const proposal = await framework.propose(f.session.id, { protocolVersion: 3, capabilityId: "connector.enable", values: { connectorId: saved.id } });
   const before = f.manager.configurationRevision();
   await f.manager.oauth.clear(saved.id);

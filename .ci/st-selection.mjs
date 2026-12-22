@@ -13,7 +13,6 @@ function maxSelectedGroups(envValue = process.env.CI_ST_MAX_GROUPS) {
   if (!/^[1-9][0-9]*$/u.test(envValue.trim())) throw new Error(`Invalid CI_ST_MAX_GROUPS: ${envValue}`);
   return Number(envValue.trim());
 }
-const mainSmoke = 'test/api/agent_loop_smoke.ts';
 const sharedRuntime = /^(?:jiuwen_swarm\/|services\/adapter\/|scripts\/(?:jiuwenswarm\.mjs|swarm-patches\.py|with-jiuwenswarm\.sh)$|scripts\/lib\/|packages\/tools\/src\/(?:tool-visibility|deferred-tools)\.ts$)/u;
 const domainRoutes = [
   {
@@ -27,7 +26,7 @@ const domainRoutes = [
   {
     source: /^vendor\/hyperbot\//u,
     matches: entry => !entry.tags.includes('swarm:required')
-      && /(?:hyperbot|agent_loop|launcher|serve|bootstrap)/u.test(entry.source),
+      && /(?:hyperbot|launcher|serve|bootstrap)/u.test(entry.source),
   },
 ];
 const toolchain = /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|uv\.lock|tsconfig\.base\.json)$/u;
@@ -92,8 +91,7 @@ export function selectMainSt(entries, paths, sourceMap, { repositoryRoot, depend
         : 0;
       similarity = Math.max(similarity, score, depScore);
       const mappedRank = Math.min(mappings.get(entry.id) ?? Infinity, mappings.get(entry.source) ?? Infinity);
-      if (entry.source === mainSmoke) consider(0, 'smoke');
-      else if (changed.has(entry.source)) consider(1, 'changed-test');
+      if (changed.has(entry.source)) consider(1, 'changed-test');
       else if (mappedRank === 2) consider(2, 'p0-map');
       else if (directImportImpacted.has(entry.source)) consider(3, 'direct-import');
       else if (mappedRank === 3) consider(3, 'mapped-test');

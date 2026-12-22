@@ -27,7 +27,7 @@ import {
   SUBAGENT_PARENT_TIMEOUT_MARGIN_MS,
   subagentCapableParentRunTimeoutMs,
 } from "@sciencediscovery/specialist";
-import { DEFAULT_AGENT_IDLE_TIMEOUT_MS as DEFAULT_GATEWAY_IDLE_TIMEOUT_MS } from "./native-agent/index.js";
+import { DEFAULT_AGENT_IDLE_TIMEOUT_MS as DEFAULT_GATEWAY_IDLE_TIMEOUT_MS } from "./agent-run/agent-runtime.js";
 
 test("parent gateway deadline exceeds the largest allowed subagent timeout", () => {
   assert.equal(SUBAGENT_PARENT_TIMEOUT_MARGIN_MS, 60_000);

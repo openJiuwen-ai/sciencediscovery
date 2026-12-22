@@ -14,7 +14,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }) {
   const parent = resolve(process.cwd(), ".tmp"), root = resolve(parent, "json-viewer-" + randomUUID()), store = new SessionStore(root); await store.load();
   context.after(async () => { store.close(); assert.ok(root.startsWith(parent + sep)); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); });
   const project = await store.createProject("JSON viewer"), session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: ConfigurationValues, scope?: ConfigurationScope) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "plugin.json_viewer", values, ...(scope ? { scope } : {}) });
   const approval = (card: ConfigurationRequestView) => ({ revision: card.revision, previewDigest: card.previewDigest!, selectedOptionId: "persist", decision: "apply" as const });
   return { store, session, project, framework, propose, approval };

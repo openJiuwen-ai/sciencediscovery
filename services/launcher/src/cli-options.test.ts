@@ -99,11 +99,11 @@ describe("launcher option parsing", () => {
   test("uses the packaged executor unless an environment variable or CLI flag overrides it", () => {
     assert.equal(defaultSettings({}, cwd).executor, undefined);
     assert.equal(defaultSettings({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }, cwd).executor, "jiuwenswarm");
-    assert.equal(defaultSettings({ SCIENCE_AGENT_EXECUTOR: "native" }, cwd).executor, "native");
     assert.equal(defaultSettings({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }, cwd).executor, "hyperbot");
+    assert.throws(() => defaultSettings({ SCIENCE_AGENT_EXECUTOR: "native" }, cwd), /native.*removed|jiuwenswarm or hyperbot/i);
     assert.equal(parseInvocation(["serve"], {}, cwd).settings.executor, undefined);
-    assert.equal(parseInvocation(["serve", "--no-jiuwenswarm"], {}, cwd).settings.executor, "native");
-    assert.equal(parseInvocation(["serve", "--no-jiuwenswarm", "--jiuwenswarm"], {}, cwd).settings.executor, "jiuwenswarm");
+    assert.throws(() => parseInvocation(["serve", "--no-jiuwenswarm"], {}, cwd), /--no-jiuwenswarm.*removed/i);
+    assert.equal(parseInvocation(["serve", "--jiuwenswarm"], { SCIENCE_AGENT_EXECUTOR: "hyperbot" }, cwd).settings.executor, "jiuwenswarm");
     assert.equal(parseInvocation(["serve", "--hyperbot"], { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }, cwd).settings.executor, "hyperbot");
   });
 

@@ -24,7 +24,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   manager.applyCatalog({ loadedAt: new Date().toISOString(), revision: "owned-tools", servers: [{ id: server.id, transport: "http", enabled: true, tools: [{ name: "owned_echo", description: "Owned", inputSchema: { type: "object", properties: {} }, schemaHash: "owned" }] }] });
   const project = await store.createProject("Header removal"), session = await store.createSession(project.id, "Owned", {}, {}, { allowUnconfiguredModel: true });
   const submit = manager.submitConfigurationHeaderRemoval.bind(manager); manager.submitConfigurationHeaderRemoval = (...args) => { state.submits++; return submit(...args); };
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined, mcpHeaderRemoval: manager });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined, mcpHeaderRemoval: manager });
   const propose = (values: ConfigurationValues = { headerName: "Authorization" }) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "mcp.remove_header", values: { serverId: server.id, ...values } });
   return { root, store, manager, registry, state, server, session, framework, propose };
 }
@@ -83,5 +83,5 @@ test("CFG-X03d: refusal and Stop before submit retain exact authority bytes", as
 
 test("CFG-X03d: Agent discovery projects header names only and the authority-less reader remains query-only", async context => {
   const h = await harness(context), view = await discoverConfiguration(h.store, h.session.id, "owned-unused", "describe", { capabilityId: "mcp.remove_header", targetId: h.server.id }); assert.match(JSON.stringify(view), /authorization/u); assert.doesNotMatch(JSON.stringify(view), /synthetic-owned|owned-never-called/u);
-  const card = await h.propose(); await h.framework.decide(h.session.id, card.id, approval(card)); const reader = new ConversationalConfigurationFramework(h.store, { nativeExecutor: true, connector: () => undefined }); assert.deepEqual(reader.service.get(h.session.id, card.id).allowedActions, ["query"]); assert.equal(reader.service.get(h.session.id, card.id).error?.code, "CONFIGURATION_BACKEND_UNAVAILABLE");
+  const card = await h.propose(); await h.framework.decide(h.session.id, card.id, approval(card)); const reader = new ConversationalConfigurationFramework(h.store, { checkpointContinuation: true, connector: () => undefined }); assert.deepEqual(reader.service.get(h.session.id, card.id).allowedActions, ["query"]); assert.equal(reader.service.get(h.session.id, card.id).error?.code, "CONFIGURATION_BACKEND_UNAVAILABLE");
 });

@@ -26,7 +26,7 @@ import {
   type AgentHistoryMessage,
 } from "@sciencediscovery/orchestration";
 
-import type { NativeAgentHandle, NativeAgentOptions } from "../native-agent/index.js";
+import type { NativeAgentHandle, NativeAgentOptions } from "./agent-runtime.js";
 import { createAgentRun, type AgentRunHandle } from "./create-agent-run.js";
 import { runMainRequestExecution, runSubagentTask } from "./orchestrators.js";
 

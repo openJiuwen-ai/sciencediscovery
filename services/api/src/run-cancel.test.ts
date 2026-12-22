@@ -27,7 +27,7 @@ import type { CancelRunResult, ModelProfile, Project, RunnerHealth, Session, Ses
 
 import { DEFAULT_WAIT_TIMEOUT_MS, waitUntil } from "../../../test/helpers/wait-until.js";
 import { watchDataDirQuiet } from "./testing/data-dir-quiet.js";
-import { AgentVersionRecorder } from "./native-agent/versioning.js";
+import { AgentVersionRecorder } from "./agent-run/versioning.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import { closeApiServer, createApiServer, type ServerConfig } from "./server.js";
 
@@ -1310,7 +1310,7 @@ test("an idle Stop on an empty queue still lets the next message run", { tags: [
   assert.equal(api.gatewayRunCount(), 1);
 });
 
-test("sending a message while the queue is paused runs it directly and leaves the queue held", async (context) => {
+test("sending a message while the queue is paused runs it directly and leaves the queue held", { tags: ["swarm:required"] }, async (context) => {
   // #2622: a message sent while the queue is held is sent directly — it runs
   // on its own, it does not wait behind the old rows, and it does not reopen
   // the gate. The old waiting rows stay exactly where they are.
@@ -1377,7 +1377,7 @@ test("sending a message while the queue is paused runs it directly and leaves th
   assert.equal((await getSession(api, sessionId)).queuePaused, false);
 });
 
-test("sending a waiting row now runs it alone while the rest of the queue stays held", async (context) => {
+test("sending a waiting row now runs it alone while the rest of the queue stays held", { tags: ["swarm:required"] }, async (context) => {
   const gateway = await startHoldFirstTurnGateway(context);
   const api = await startApi(context, "paused-queue-send-now", startHangingGateway, { gateway });
   const sessionId = await createSession(api, "Send one row now");
@@ -1449,7 +1449,7 @@ test("sending a waiting row now runs it alone while the rest of the queue stays 
   await waitForRunStatus(api, sessionId, head.id, "cancelled", true);
 });
 
-test("Stop keeps sent deliveries and answers them once", async (context) => {
+test("Stop keeps sent deliveries and answers them once", { tags: ["swarm:required"] }, async (context) => {
   // #2622: Stop never withdraws a message that was already sent. A delivered
   // row stays queued with its message in the transcript, and the scheduler
   // still answers it — exactly once and without writing the message again.
@@ -1525,7 +1525,7 @@ test("Stop keeps sent deliveries and answers them once", async (context) => {
   }
 });
 
-test("a held queue stays held across a restart", async (context) => {
+test("a held queue stays held across a restart", { tags: ["swarm:required"] }, async (context) => {
   const gateway = await startHoldFirstTurnGateway(context);
   const api = await startApi(context, "paused-queue-restart", startHangingGateway, { gateway });
   const sessionId = await createSession(api, "Held across restart");
@@ -1634,7 +1634,7 @@ test("a run cancelled before it writes anything reports an empty file list", { t
   assert.ok((await activeStream).includes("run.cancelled"));
 });
 
-test("a failed run reports the workspace files it left behind", async (context) => {
+test("a failed run reports the workspace files it left behind", { tags: ["swarm:required"] }, async (context) => {
   // The issue's driver-cap case ends as a failure in this build, not as a
   // cancellation, so the same notice has to reach the reader from `run.failed`.
   const api = await startApi(context, "failed-files", startRejectingGateway);

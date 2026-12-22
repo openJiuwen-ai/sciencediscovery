@@ -21,7 +21,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   const project = await store.createProject("Runner selection", undefined, [host.id]);
   const session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
   const sibling = await store.createSession(project.id, "Sibling", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: ConfigurationValues, scope?: ConfigurationScope) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "runner.assign", values, ...(scope ? { scope } : {}) });
   return { store, root, project, session, sibling, host, framework, propose };
 }

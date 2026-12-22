@@ -16,16 +16,14 @@ test("shared Node collection includes the category slices and ignores standalone
   const desktop = "apps/desktop/tests";
   mkdirSync(join(root, desktop), { recursive: true });
   mkdirSync(join(root, "application/test"), { recursive: true });
-  mkdirSync(join(root, "test/api"), { recursive: true });
   writeFileSync(join(root, "application/test/build.st.test.ts"), '// "category:st"');
-  writeFileSync(join(root, "test/api/agent_loop_smoke.ts"), '// "category:st"');
   writeFileSync(join(root, desktop, "standalone.test.ts"), 'import { test } from "node:test";');
   for (const category of ["ut", "st", "e2e"]) {
     writeFileSync(join(root, desktop, `${category}.test.ts`), `// "category:${category}"`);
   }
   const sources = categories => nodeSourcesForCategories(categories, root).map(file => file.replaceAll("\\", "/"));
   assert.deepEqual(sources(["ut", "st", "e2e"]), [
-    "application/test/build.st.test.ts", `${desktop}/e2e.test.ts`, `${desktop}/st.test.ts`, `${desktop}/ut.test.ts`, "test/api/agent_loop_smoke.ts",
+    "application/test/build.st.test.ts", `${desktop}/e2e.test.ts`, `${desktop}/st.test.ts`, `${desktop}/ut.test.ts`,
   ]);
   assert.deepEqual(sources(["ut"]), [`${desktop}/ut.test.ts`]);
 });

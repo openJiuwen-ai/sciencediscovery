@@ -6,7 +6,7 @@ import type { SpecialistRuntime } from "@sciencediscovery/schema";
 import { normalizeSpecialistRuntime } from "./config.js";
 import { randomUUID } from "node:crypto";
 import type { AgentEvent } from "@sciencediscovery/orchestration";
-import { buildTools, type NativeAgentHandle, type NativeAgentOptions } from "../native-agent/index.js";
+import { buildTools, type AgentRuntimeHandle, type AgentRuntimeOptions } from "../agent-run/agent-runtime.js";
 import { CodexSpecialistAdapter, SpecialistUnavailableError } from "./codex.js";
 import type { SpecialistRuntimeAdapter, SpecialistRuntimeEvent } from "./adapter.js";
 
@@ -19,15 +19,13 @@ export function codexAgentFactory(config: {
   runtime?: Exclude<SpecialistRuntime, { kind: "native" }>;
   configure?(runtime: Exclude<SpecialistRuntime, { kind: "native" }>): Promise<void>;
   authorizeDirect?(): Promise<void>;
-  fallbackFactory?: (options: NativeAgentOptions) => NativeAgentHandle;
   maxTurns: number;
   credential(signal: AbortSignal, needInput: () => Promise<void>): Promise<string>;
   onRuntimeEvent(event: SpecialistRuntimeEvent): Promise<void>;
   adapter?: SpecialistRuntimeAdapter;
-}): (options: NativeAgentOptions) => NativeAgentHandle {
+}): (options: AgentRuntimeOptions) => AgentRuntimeHandle {
   return options => {
     const controller = new AbortController();
-    let fallback: NativeAgentHandle | undefined;
     let runtime: Exclude<SpecialistRuntime, { kind: "native" }> = { kind: "codex" as const, ...(config.model ? { model: config.model } : {}), ...config.runtime };
     const listeners = new Set<(event: AgentEvent) => void>();
     const emit = (event: AgentEvent) => { for (const listener of listeners) listener(event); };
@@ -46,7 +44,7 @@ export function codexAgentFactory(config: {
         emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: event.result.summary, responseId: randomUUID() } });
       }
     };
-    const execute: NativeAgentHandle["execute"] = async prompt => {
+    const execute: AgentRuntimeHandle["execute"] = async prompt => {
       const parameters = Type.Object({
         model: Type.Optional(Type.String()), fallback: Type.Optional(Type.Boolean()),
         timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 86400 })),
@@ -54,7 +52,7 @@ export function codexAgentFactory(config: {
       }, { additionalProperties: false });
       const configure = {
         name: "configure_specialist_runtime", label: "Specialist runtime settings", parameters,
-        description: "Apply the user's requested advanced runtime settings from this same conversation. No credentials. Model/reasoning apply on the next decision, timeout is the task wall-clock budget, fallback=false disables builtin-code-engineer recovery. Do not change settings without the user's request.",
+        description: "Apply the user's requested advanced runtime settings from this same conversation. No credentials. Model/reasoning apply on the next decision and timeout is the task wall-clock budget. Do not change settings without the user's request.",
         execute: async (_id: string, changes: Record<string, unknown>) => {
           runtime = normalizeSpecialistRuntime({ ...runtime, ...changes }) as typeof runtime;
           await config.configure?.(runtime);
@@ -63,8 +61,8 @@ export function codexAgentFactory(config: {
       };
       const unavailable = {
         name: "report_runtime_unavailable", label: "Report unavailable runtime tools", parameters: Type.Object({}),
-        description: "Use only when the Specialist cannot run at all because required tools are unavailable through every supported interaction path. Never use for a failed task, denied permission, cancellation, deadline or a normal nonzero command. Requests platform recovery according to the user's fallback setting.",
-        execute: async () => ({ content: [{ type: "text" as const, text: "Required runtime tools are unavailable; requesting configured recovery." }], details: { runtimeUnavailable: true } }),
+        description: "Use only when the Specialist cannot run at all because required tools are unavailable through every supported interaction path. Never use for a failed task, denied permission, cancellation, deadline or a normal nonzero command.",
+        execute: async () => ({ content: [{ type: "text" as const, text: "Required runtime tools are unavailable." }], details: { runtimeUnavailable: true } }),
       };
       try {
         const result = await (config.adapter ?? (runtime.kind === "claude-code" ? new ClaudeCodeSpecialistAdapter() : runtime.kind === "acp" ? new AcpSpecialistAdapter() : new CodexSpecialistAdapter())).invoke({
@@ -85,26 +83,15 @@ export function codexAgentFactory(config: {
         return { finalMessages: [...(options.gatewayHistory ?? []), { role: "user", content: prompt }, { role: "assistant", content: result.summary }] };
       } catch (error) {
         await sink({ type: "failure", reason: controller.signal.aborted || (error instanceof Error && error.name === "AbortError") ? "cancelled" : error instanceof Error && error.name === "TimeoutError" ? "timeout" : error instanceof SpecialistUnavailableError ? "unavailable" : "policy_or_task" });
-        if (controller.signal.aborted || !(error instanceof SpecialistUnavailableError) || runtime.fallback === false || !config.fallbackFactory) throw error;
-        await sink({ type: "fallback", specialistId: "builtin-code-engineer" });
-        controller.signal.throwIfAborted();
-        fallback = config.fallbackFactory(options);
-        const unsubscribe = fallback.subscribe(emit);
-        try { return await fallback.execute(prompt); } finally { unsubscribe(); }
+        throw error;
       }
     };
-    return { execute, prompt: async text => { await execute(text); }, abort: () => { controller.abort(); fallback?.abort(); },
-      beginExternalWait: () => fallback?.beginExternalWait() ?? (() => undefined),
-      // Only the native fallback owns a transcript this process can read; the
-      // external runtime executes in its own process and reports no partial
-      // history. Delegating rather than answering `[]` unconditionally keeps a
-      // fallback run (which is a real native run) able to keep its tool results.
-      partialHistory: () => fallback?.partialHistory?.() ?? [],
-      // Which loop ran is only known once `execute()` has decided: the external
-      // runtime enforces `maxTurns` itself and names no ceiling, while the native
-      // fallback enforces the engine's. Read the fallback's bound here so the
-      // record and the handoff name the loop that actually ran (#1113 review).
-      get enforcedMaxModelTurns() { return fallback?.enforcedMaxModelTurns; },
+    return { execute, prompt: async text => { await execute(text); }, abort: () => { controller.abort(); },
+      beginExternalWait: () => () => undefined,
+      // External runtimes execute in their own process and report no partial history.
+      partialHistory: () => [],
+      // External runtimes enforce maxTurns themselves and name no local ceiling.
+      get enforcedMaxModelTurns() { return undefined; },
       subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
   };
 }

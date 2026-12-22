@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64", "swarm:required"] });
 import assert from "node:assert/strict";
 import { importResearchPackage } from "@sciencediscovery/research-package";
 import type { ChatMessage, SessionDetail, SessionRun } from "@sciencediscovery/schema";
