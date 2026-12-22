@@ -23,7 +23,7 @@ const { test } = createTest(import.meta.url, {
 });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,7 +40,7 @@ test("the synthetic A/B package imports as a read-only snapshot, writable copy a
   try {
     const prepared = await runFile(process.execPath, [
       "--import", "tsx", tool, "run", "--prepare", prepareDir, "--verify", verifyDir,
-    ], { timeout: 120_000 });
+    ], { timeout: 180_000 });
     const lines = prepared.stdout.trim().split("\n").filter(Boolean);
     assert.equal(lines.length >= 2, true, prepared.stdout);
     const exported = JSON.parse(lines[0]!) as { packageFile: string; expectedFile: string; bytes: number };
@@ -49,6 +49,7 @@ test("the synthetic A/B package imports as a read-only snapshot, writable copy a
       copyRunId: string;
       childRunId: string;
       nativeVerified: boolean;
+      diagnosticLog: string[];
       productionEngines: { fullRoundInheritance: boolean; inRoundRecovery: boolean };
     };
     assert.equal(exported.bytes > 32, true);
@@ -76,6 +77,8 @@ test("the synthetic A/B package imports as a read-only snapshot, writable copy a
     assert.equal(verified.nativeVerified, false);
     assert.equal(verified.productionEngines.fullRoundInheritance, false);
     assert.equal(verified.productionEngines.inRoundRecovery, false);
+    assert.deepEqual(verified.diagnosticLog, ["n3"]);
+    assert.deepEqual((await readdir(prepareDir)).sort(), ["expected.json", "synthetic-ab.sdresearch"]);
     assert.notEqual(verified.snapshotRunId, verified.copyRunId);
     assert.notEqual(verified.copyRunId, verified.childRunId);
   } finally {

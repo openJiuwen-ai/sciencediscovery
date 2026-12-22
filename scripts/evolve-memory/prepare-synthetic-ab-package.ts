@@ -22,8 +22,9 @@
  */
 
 import { spawn, execFile } from "node:child_process";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -67,9 +68,9 @@ interface ExpectedChecklist {
 function usage(): never {
   throw new Error([
     "usage:",
-    "  prepare --out <emptyDir>",
+    "  prepare --out <emptyDir> [--source <emptyDir>]",
     "  verify --package <file.sdresearch> --expected <expected.json> --data <emptyDir>",
-    "  run --prepare <emptyDir> --verify <emptyDir>",
+    "  run --prepare <emptyDir> --verify <emptyDir> [--source <emptyDir>]",
   ].join("\n"));
 }
 
@@ -219,7 +220,11 @@ function expectedChecklist(): Record<string, unknown> {
     replay: {
       sameRequestReturnsSameChild: true,
       executionCountsUnchanged: true,
+      diagnosticLogAfterContinue: ["n3"],
+      diagnosticLogAfterReplay: ["n3"],
+      diagnosticLogAfterRestartReplay: ["n3"],
     },
+    publicSampleFiles: [EXPECTED_NAME, PACKAGE_NAME],
     limits: [
       "仅用于独立空目录。",
       "不含真实数据、凭据、可执行代码或模型。",
@@ -229,11 +234,34 @@ function expectedChecklist(): Record<string, unknown> {
   };
 }
 
-async function prepare(outDir: string): Promise<void> {
+async function assertPublicSample(outDir: string, expectedFile: string, packageFile: string): Promise<void> {
+  const names = (await readdir(outDir)).sort();
+  if (JSON.stringify(names) !== JSON.stringify([EXPECTED_NAME, PACKAGE_NAME].sort())) {
+    throw new Error(`public sample must contain only ${EXPECTED_NAME} and ${PACKAGE_NAME}: ${names.join(",")}`);
+  }
+  const expected = JSON.parse(await readFile(expectedFile, "utf8")) as { packageFile?: string };
+  if (expected.packageFile !== basename(packageFile) || expected.packageFile !== PACKAGE_NAME) {
+    throw new Error(`expected packageFile does not match ${basename(packageFile)}`);
+  }
+}
+
+async function readDiagnosticLog(dataDir: string): Promise<string[]> {
+  try {
+    const text = (await readFile(resolve(dataDir, "diagnostic-items.log"), "utf8")).trim();
+    return text ? text.split("\n") : [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+async function prepare(outDir: string, sourceDir?: string): Promise<void> {
   assertProductionLimitsClosed();
   await assertEmptyDirectory(outDir);
-  const dataDir = resolve(outDir, "source-data");
-  await mkdir(dataDir, { recursive: true });
+  const ownedSource = !sourceDir;
+  const dataDir = sourceDir ? resolve(sourceDir) : await mkdtemp(resolve(tmpdir(), "synthetic-ab-source-"));
+  if (sourceDir) await assertEmptyDirectory(dataDir);
+  else await mkdir(dataDir, { recursive: true });
   const server = await startHelper(dataDir);
   try {
     const source = await requestJson<{ id: string; firstSession: { id: string } }>(
@@ -260,6 +288,7 @@ async function prepare(outDir: string): Promise<void> {
     if (packageBytes.byteLength < 32) throw new Error("exported package is empty");
     await writeFile(resolve(outDir, PACKAGE_NAME), packageBytes);
     await writeFile(resolve(outDir, EXPECTED_NAME), `${JSON.stringify(expectedChecklist(), null, 2)}\n`);
+    await assertPublicSample(outDir, resolve(outDir, EXPECTED_NAME), resolve(outDir, PACKAGE_NAME));
     process.stdout.write(`${JSON.stringify({
       packageFile: resolve(outDir, PACKAGE_NAME),
       expectedFile: resolve(outDir, EXPECTED_NAME),
@@ -267,6 +296,7 @@ async function prepare(outDir: string): Promise<void> {
     })}\n`);
   } finally {
     await server.stop();
+    if (ownedSource) await rm(dataDir, { force: true, recursive: true });
   }
 }
 
@@ -285,13 +315,19 @@ async function waitUntilReady(
 async function verify(packageFile: string, expectedFile: string, dataDir: string): Promise<void> {
   assertProductionLimitsClosed();
   await assertEmptyDirectory(dataDir);
-  const expected = JSON.parse(await readFile(expectedFile, "utf8")) as ExpectedChecklist;
+  const expected = JSON.parse(await readFile(expectedFile, "utf8")) as ExpectedChecklist & {
+    packageFile?: string;
+    publicSampleFiles?: string[];
+  };
   if (expected.nativeVerified !== false) throw new Error("expected checklist must keep nativeVerified false");
   if (expected.productionEngines.fullRoundInheritance !== false || expected.productionEngines.inRoundRecovery !== false) {
     throw new Error("expected checklist must keep production inheritance and in-round recovery closed");
   }
+  if (dirname(resolve(packageFile)) === dirname(resolve(expectedFile))) {
+    await assertPublicSample(dirname(resolve(packageFile)), expectedFile, packageFile);
+  }
   const packageBytes = await readFile(packageFile);
-  const server = await startHelper(dataDir);
+  let server = await startHelper(dataDir);
   try {
     const target = await requestJson<{ id: string; firstSession: { id: string } }>(
       server.origin,
@@ -396,6 +432,8 @@ async function verify(packageFile: string, expectedFile: string, dataDir: string
       throw new Error("writable copy did not keep the A/B round");
     }
     if (copyParent.origin !== undefined) throw new Error("writable copy must omit origin");
+    const logBefore = await readDiagnosticLog(dataDir);
+    if (logBefore.length !== 0) throw new Error(`diagnostic log must start empty: ${logBefore.join(",")}`);
     const continueBody = {
       requestId: "synthetic-ab-copy-continue",
       sessionId: copied.entrySessionId,
@@ -412,6 +450,10 @@ async function verify(packageFile: string, expectedFile: string, dataDir: string
     if (receipt.executionCounts.A !== 0 || receipt.executionCounts.B !== 0 || receipt.executionCounts.n3 !== 1) {
       throw new Error(`copy continue counts drifted: ${JSON.stringify(receipt.executionCounts)}`);
     }
+    const logAfterContinue = await readDiagnosticLog(dataDir);
+    if (JSON.stringify(logAfterContinue) !== JSON.stringify(["n3"])) {
+      throw new Error(`continue must append one diagnostic line: ${logAfterContinue.join(",")}`);
+    }
     const replay = await requestJson<ContinueReceipt>(
       server.origin,
       `/api/evolve/runs/${copyParent.id}/continue`,
@@ -421,10 +463,27 @@ async function verify(packageFile: string, expectedFile: string, dataDir: string
     if (replay.executionCounts.A !== 0 || replay.executionCounts.B !== 0 || replay.executionCounts.n3 !== 1) {
       throw new Error(`replay counts drifted: ${JSON.stringify(replay.executionCounts)}`);
     }
+    const logAfterReplay = await readDiagnosticLog(dataDir);
+    if (JSON.stringify(logAfterReplay) !== JSON.stringify(logAfterContinue)) {
+      throw new Error(`replay must not append diagnostic lines: ${logAfterReplay.join(",")}`);
+    }
+    await server.stop();
+    server = await startHelper(dataDir);
+    const restarted = await requestJson<ContinueReceipt>(
+      server.origin,
+      `/api/evolve/runs/${copyParent.id}/continue`,
+      { method: "POST", body: JSON.stringify(continueBody) },
+    );
+    if (restarted.childRun.id !== receipt.childRun.id) throw new Error("restart replay created a different child run");
+    const logAfterRestart = await readDiagnosticLog(dataDir);
+    if (JSON.stringify(logAfterRestart) !== JSON.stringify(["n3"])) {
+      throw new Error(`restart replay must keep one diagnostic line: ${logAfterRestart.join(",")}`);
+    }
     process.stdout.write(`${JSON.stringify({
       snapshotRunId: snapshotRun.id,
       copyRunId: copyParent.id,
       childRunId: receipt.childRun.id,
+      diagnosticLog: logAfterRestart,
       nativeVerified: false,
       productionEngines: expected.productionEngines,
     })}\n`);
@@ -438,7 +497,7 @@ const command = args[0];
 if (command === "prepare") {
   const outDir = argValue(args, "--out");
   if (!outDir) usage();
-  await prepare(resolve(outDir));
+  await prepare(resolve(outDir), argValue(args, "--source") ? resolve(argValue(args, "--source")!) : undefined);
 } else if (command === "verify") {
   const packageFile = argValue(args, "--package");
   const expectedFile = argValue(args, "--expected");
@@ -449,7 +508,7 @@ if (command === "prepare") {
   const prepareDir = argValue(args, "--prepare");
   const verifyDir = argValue(args, "--verify");
   if (!prepareDir || !verifyDir) usage();
-  await prepare(resolve(prepareDir));
+  await prepare(resolve(prepareDir), argValue(args, "--source") ? resolve(argValue(args, "--source")!) : undefined);
   await verify(
     resolve(prepareDir, PACKAGE_NAME),
     resolve(prepareDir, EXPECTED_NAME),
