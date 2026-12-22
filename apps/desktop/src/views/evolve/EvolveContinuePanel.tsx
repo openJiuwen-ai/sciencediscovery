@@ -60,12 +60,21 @@ export async function continueRequestId(runId: string, engineRound: number, comm
   return `desktop-${hex}`;
 }
 
+function roundIdentity(plan: EvolveContinuePlan | undefined): string | undefined {
+  if (!plan?.lastRound) return undefined;
+  return `${plan.lastRound.engineRound}\n${plan.lastRound.commitId}`;
+}
+
 export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Props) {
   const [plan, setPlan] = useState<EvolveContinuePlan | undefined>();
   const [result, setResult] = useState<EvolveContinueResult | undefined>();
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const requestId = useRef<string | undefined>(undefined);
+  const planEpoch = useRef(0);
+  const shownRun = useRef(run.id);
+  const shownRound = useRef<string | undefined>(undefined);
   const onErrorRef = useRef(onError);
   const onRunChangedRef = useRef(onRunChanged);
   onErrorRef.current = onError;
@@ -73,25 +82,49 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const blocked = localReason(run);
 
   useEffect(() => {
-    setPlan(undefined);
-    setResult(undefined);
-    setFailed(false);
-    requestId.current = undefined;
-    if (blocked || typeof client.request !== "function") return;
+    const epoch = ++planEpoch.current;
+    if (shownRun.current !== run.id) {
+      shownRun.current = run.id;
+      shownRound.current = undefined;
+      requestId.current = undefined;
+      setPlan(undefined);
+      setResult(undefined);
+      setFailed(false);
+    }
+    if (blocked || typeof client.request !== "function") {
+      setRefreshing(false);
+      return;
+    }
+    // A progress update must not submit the plan from the previous read.
+    setRefreshing(true);
     let cancelled = false;
     void getEvolveContinuePlan(client, run.id).then((next) => {
-      if (!cancelled) setPlan(next);
+      if (cancelled || epoch !== planEpoch.current) return;
+      const nextRound = roundIdentity(next);
+      if (shownRound.current !== nextRound) {
+        requestId.current = undefined;
+        setResult(undefined);
+        setFailed(false);
+      }
+      shownRound.current = nextRound;
+      setPlan(next);
+      setRefreshing(false);
     }).catch((reason: unknown) => {
-      if (!cancelled) onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
+      if (cancelled || epoch !== planEpoch.current) return;
+      setRefreshing(false);
+      onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     });
     return () => { cancelled = true; };
-  }, [blocked, client, run.id]);
+  }, [blocked, client, run.id, run.lastSeq, run.status]);
 
   const submit = useCallback(async (): Promise<void> => {
-    if (busy || !plan?.canContinue || !plan.lastRound) return;
+    if (busy || refreshing || !plan?.canContinue || !plan.lastRound) return;
+    const epoch = planEpoch.current;
+    const round = roundIdentity(plan);
     if (!requestId.current) {
       requestId.current = await continueRequestId(run.id, plan.lastRound.engineRound, plan.lastRound.commitId);
     }
+    if (epoch !== planEpoch.current || round !== shownRound.current) return;
     setBusy(true);
     try {
       const next = await continueEvolveRun(client, run.id, {
@@ -101,16 +134,18 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         commitId: plan.lastRound.commitId,
         items: plan.nextItems ?? plan.lastRound.items,
       });
+      if (epoch !== planEpoch.current || round !== shownRound.current) return;
       setResult(next);
       setFailed(false);
       onRunChangedRef.current();
     } catch (reason: unknown) {
+      if (epoch !== planEpoch.current || round !== shownRound.current) return;
       setFailed(true);
       onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
     }
-  }, [busy, client, plan, run.id, run.sessionId]);
+  }, [busy, client, plan, refreshing, run.id, run.sessionId]);
 
   const reason = blocked
     ?? (plan && !plan.canContinue ? (plan.reason ?? TEXT.evolve.continueRound.noRound) : undefined);
@@ -129,7 +164,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           ).map((item) => item.itemId).join(", ") || TEXT.evolve.continueRound.none,
         )}</p>
       ) : null}
-      {!reason && plan?.canContinue ? (
+      {!refreshing && !reason && plan?.canContinue ? (
         <button
           className="evolve-continue-button"
           disabled={busy}
@@ -139,7 +174,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           {busy ? TEXT.evolve.continueRound.continuing : TEXT.evolve.continueRound.continue}
         </button>
       ) : null}
-      {failed ? (
+      {!refreshing && failed ? (
         <>
           <p className="evolve-continue-reason">{TEXT.evolve.continueRound.failed}</p>
           <button className="evolve-continue-button" disabled={busy} onClick={() => void submit()} type="button">
