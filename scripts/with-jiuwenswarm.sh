@@ -103,7 +103,7 @@ if ! "$repository_root/scripts/jiuwenswarm.sh" status 8>&- >/dev/null 2>&1; then
   if ! "$repository_root/scripts/jiuwenswarm.sh" start 8>&- >> "$log" 2>&1; then
     instance_log="$JIUWENSWARM_HOME/jiuwenswarm-$JIUWENSWARM_INSTANCE.log"
     if [[ -f "$instance_log" ]]; then
-      { printf '--- tail of %s ---\n' "$instance_log"; tail -18 "$instance_log"; } >> "$log" 2>&1
+      { printf -- '--- tail of %s ---\n' "$instance_log"; tail -18 "$instance_log"; } >> "$log" 2>&1
     fi
     blocked "JiuwenSwarm did not start"
   fi
