@@ -80,7 +80,7 @@ on:
       backend:
         description: "Agent test backend for manual validation. Release packages use Hyperbot."
         type: choice
-        options: [hyperbot, jiuwenswarm, legacy]
+        options: [hyperbot, jiuwenswarm]
         default: hyperbot
       e2e-model:
         description: "Optional generator model for this Real E2E run"
