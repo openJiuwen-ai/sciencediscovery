@@ -224,7 +224,7 @@ test("CFG connector confirmation creates one durable continuation of the source 
   const store = new SessionStore(root); await store.load();
   const project = await store.createProject("Configuration continuation");
   const session = await store.createSession(project.id, "Task", {}, {}, { allowUnconfiguredModel: true });
-  const source = await store.createSessionRun({ sessionId: session.id, prompt: "Search PubMed and summarize", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
+  const source = await store.createSessionRun({ sessionId: session.id, prompt: "Search PubMed and summarize", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective, uiLocale: "zh-CN" });
   await store.updateSessionRunStatus(session.id, source.id, "interrupted");
   const request = store.proposeConnectorConfiguration({ sessionId: session.id, runId: source.id,
     connectorId: "pubmed", connectorName: "PubMed", reason: "CONNECTOR_REQUIRED_FOR_TASK" });
@@ -235,6 +235,7 @@ test("CFG connector confirmation creates one durable continuation of the source 
   ]);
   assert.equal(first?.id, repeated?.id);
   assert.equal(first?.configurationContinuation?.sourceRunId, source.id);
+  assert.equal(first?.uiLocale, "zh-CN", "the continuation keeps the source run's interface locale");
   assert.deepEqual(first?.settingsSnapshot.enabledConnectorIds,
     [...new Set([...source.settingsSnapshot.enabledConnectorIds, "pubmed"])],
     "the continuation retains the frozen source connectors and adds only the approved one");

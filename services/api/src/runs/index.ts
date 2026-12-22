@@ -4957,6 +4957,7 @@ export async function createNotificationRun(store: SessionStore, skillLibraryCat
   const resume = interruptionResume(store, batch.sessionId, latest);
   return store.createSessionRun({ sessionId: batch.sessionId, prompt: notificationPrompt(batch, resume),
     settingsSnapshot, skillLibraryRefs, notificationDelivery: batch, automaticWake: true,
+    ...(latest?.uiLocale ? { uiLocale: latest.uiLocale } : {}),
     ...(resume ? { wakeAttempt: resume.attempt, wakeAfterRunId: resume.runId } : {}) });
 }
 
@@ -4994,6 +4995,23 @@ export async function rejectUndeliveredSteers(
       });
     }
   }
+}
+
+/** Rebuild the request body of a queued run without losing its origin or locale. */
+export function queuedRunMessage(next: SessionRun): SendMessageRequest {
+  return {
+    annotationIds: next.annotationIds,
+    // The origin has to survive queueing: the write that marks the
+    // message happens here, after this rebuild, not at enqueue time.
+    ...(next.clientOrigin ? { clientOrigin: next.clientOrigin } : {}),
+    // An automatic wake contributes no user-authored text; a delivery
+    // riding along with a real request must not be glued onto it.
+    content: next.automaticWake || next.configurationContinuation || next.configurationResume ? "" : next.prompt,
+    references: next.references,
+    skillLibraryRefs: next.skillLibraryRefs,
+    ...(next.uiLocale ? { uiLocale: next.uiLocale } : {}),
+    webForceRefresh: next.webForceRefresh,
+  };
 }
 
 export function scheduleSessionRuns(
@@ -5209,19 +5227,7 @@ export function scheduleSessionRuns(
             memoryGraphSink,
             sessionId,
             next.id,
-            {
-              annotationIds: next.annotationIds,
-              // The origin has to survive queueing: the write that marks the
-              // message happens here, after this rebuild, not at enqueue time.
-              ...(next.clientOrigin ? { clientOrigin: next.clientOrigin } : {}),
-              // An automatic wake contributes no user-authored text; a delivery
-              // riding along with a real request must not be glued onto it.
-              content: next.automaticWake || next.configurationContinuation || next.configurationResume ? "" : next.prompt,
-              references: next.references,
-              skillLibraryRefs: next.skillLibraryRefs,
-              ...(next.uiLocale ? { uiLocale: next.uiLocale } : {}),
-              webForceRefresh: next.webForceRefresh,
-            },
+            queuedRunMessage(next),
             requestAbortController,
             next.settingsSnapshot,
             emit,

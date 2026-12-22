@@ -103,7 +103,7 @@ A minimal Run requires only `content`:
 }
 ```
 
-`SendMessageRequest` may also contain `annotationIds`, `references`, and `webForceRefresh`. `SessionRun.status` can be `queued`, `running`, `blocked`, `completed`, `failed`, `cancelled`, or `interrupted`.
+`SendMessageRequest` may also contain `annotationIds`, `references`, `webForceRefresh`, and `uiLocale` (`"zh-CN"` or `"en"`; any other value is rejected with `400`). `uiLocale` is the desktop interface locale used for report language when the request does not explicitly ask for one. `SessionRun.status` can be `queued`, `running`, `blocked`, `completed`, `failed`, `cancelled`, or `interrupted`.
 
 Stop (`POST /api/sessions/:sessionId/runs/current/cancel`) cancels only the current `running`/`blocked` run: the `queued` messages behind it stay in the queue as `queued` and do not start on their own; on an idle queue, Stop only holds the queue (returning `{ "cancelled": false, "sessionId": "..." }`) without touching any waiting row. While the queue is held (`SessionDetail.queuePaused === true`), sending a message delivers and runs it directly (marked `directSend: true`), not behind the old queue; the old waiting rows stay held. `POST /api/sessions/:sessionId/runs/:runId/send-now` backs the desktop queue row's **Send now** when the queue is held and idle: it marks only that waiting row `directSend: true` and schedules it, leaving the other waiting rows held; on a non-waiting row it is idempotent and returns the row. Neither Stop nor `send-now` withdraws a message already written to the conversation, and a directly sent message is answered once. The queue is persisted with the Session, so the held state survives a restart.
 
