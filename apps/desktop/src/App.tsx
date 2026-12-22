@@ -62,6 +62,7 @@ import { openTrajectoryExport } from "./api/trajectory.js";
 import { retryBlockedReason } from "./app/send-gate.js";
 import { sessionReadOnly, writableAction } from "./app/session-read-only.js";
 import { useIdeaResearches } from "./app/use-idea-researches.js";
+import { useBackgroundTasks } from "./app/use-background-tasks.js";
 import { useJiuwenReadiness, jwReadyFromBridge, reportUiPainted, wizardIntroHandled } from "./app/shell-bridge.js";
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
@@ -407,6 +408,24 @@ export function App({ initialToken }: Props) {
   /** Sessions written before the research API still carry a legacy tree; it is
    *  only asked for when the session has no research to describe it. */
   const legacy = useLegacyIdeaTree(client, state.sessionId, idea.views.length === 0 && !idea.unavailable, evolveReady);
+  /** The active session's background tasks, polled while the window is
+   *  visible for the header entry and its popover. */
+  const background = useBackgroundTasks(client, state.sessionId);
+  /** The sidebar's per-session background summary comes from the session list.
+   *  A change in the open session's counts is the moment to re-read it, so the
+   *  active row does not lag behind the poll. */
+  const backgroundSignature = `${background.counts.active}:${background.counts.blocked}:${background.counts.paused}`;
+  const lastBackgroundSignature = useRef<{ sessionId?: string; signature: string } | undefined>(undefined);
+  useEffect(() => {
+    const last = lastBackgroundSignature.current;
+    if (last === undefined || last.sessionId !== state.sessionId) {
+      lastBackgroundSignature.current = { sessionId: state.sessionId, signature: backgroundSignature };
+      return;
+    }
+    if (last.signature === backgroundSignature) return;
+    lastBackgroundSignature.current = { sessionId: state.sessionId, signature: backgroundSignature };
+    void actions.refreshSessions();
+  }, [actions, backgroundSignature, state.sessionId]);
   /** Which research the task panel shows, by id. */
   const [ideaResearchId, setIdeaResearchId] = useState<string>();
   /** True from the moment `/idea-tree <task>` is sent until the research it
@@ -2263,6 +2282,12 @@ export function App({ initialToken }: Props) {
               workspaceToggleAvailable={panelCanShow(resize.viewport)}
               view={sessionView}
               onViewChange={state.sessionId ? setSessionView : undefined}
+              backgroundTasks={{
+                onStop: background.stop,
+                pending: background.pending,
+                sessionId: state.sessionId,
+                tasks: background.tasks,
+              }}
             />
           ) : showExpand ? (
             // The welcome page has no conversation to name, but a folded sidebar

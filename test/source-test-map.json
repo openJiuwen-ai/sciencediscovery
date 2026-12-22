@@ -85,6 +85,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/api/background-tasks.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/background-tasks-api.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/api/hyperbot.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -233,6 +245,18 @@
           "source": "apps/desktop/tests/session-search.test.tsx",
           "layer": "ut",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/background-tasks.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/background-tasks-helpers.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -577,6 +601,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/use-background-tasks.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/background-tasks-hook.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/app/use-build-identity.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -906,6 +942,18 @@
           "source": "apps/desktop/tests/back-action.test.tsx",
           "layer": "ut",
           "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/BackgroundTasksMenu.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/background-tasks-ui.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },

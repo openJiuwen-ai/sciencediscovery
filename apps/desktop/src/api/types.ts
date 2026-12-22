@@ -32,7 +32,15 @@ import type {
   ModelProvider,
   ModelProviderPreset,
   RuntimeSettingsOverrides,
+  Session as SchemaSession,
 } from "@sciencediscovery/schema";
+
+import type { SessionBackgroundSummary } from "./background-tasks.js";
+
+/** The schema's Session plus the per-session background summary the session
+ *  list route adds to each row, so the sidebar can draw every session's
+ *  background state without one request per row. */
+export type Session = SchemaSession & { background?: SessionBackgroundSummary };
 
 export type {
   CreateEnvironmentRequest,
@@ -176,7 +184,6 @@ export type {
   ScientificArtifactKind,
   ScientificArtifactVersion,
   SendMessageRequest,
-  Session,
   SessionActiveRun,
   SessionReviewerSpecialistSettings,
   SessionArtifactOutput,

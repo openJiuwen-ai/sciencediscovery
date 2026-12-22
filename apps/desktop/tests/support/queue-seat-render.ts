@@ -90,6 +90,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
   else if (path === "/api/settings") result = { ...settings, overrides: {} };
   else if (path === "/api/evolve/status") result = { state: "ready", canInitialize: false };
   else if (path === "/api/evolve/runs") result = [];
+  else if (method === "GET" && /^\/api\/sessions\/[^/]+\/background-tasks$/u.test(path)) result = { tasks: [], counts: { active: 0, blocked: 0, paused: 0, completed: 0 } };
   else if (path === "/api/inbox" && method === "POST") result = inbox;
   else if (path === "/api/inbox") result = inbox;
   else if (path === "/api/projects") result = [inbox];

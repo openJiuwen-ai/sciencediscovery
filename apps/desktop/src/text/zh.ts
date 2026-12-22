@@ -431,6 +431,12 @@ export const ZH = {
       queued: "排队中",
       running: "运行中",
     },
+    /** The background tasks summary the session list carries per row. */
+    backgroundStatus: {
+      blocked: "需要确认",
+      running: "运行中",
+      paused: "已暂停",
+    },
   },
 
   sessionBar: {
@@ -3931,6 +3937,73 @@ export const ZH = {
       phone: "手机号",
       idCard: "身份证号",
       email: "邮箱",
+    },
+  },
+
+  /** The session header's background-task entry and its compact popover. */
+  backgroundTasks: {
+    title: "后台任务",
+    entry: (count: number) => `${count} 个后台任务`,
+    entryAria: (count: number) => `后台任务 ${count} 个`,
+    open: "查看后台任务",
+    activeGroup: (count: number) => `进行中 · ${count}`,
+    endedGroup: (count: number) => `已结束 · ${count}`,
+    clear: "清空",
+    empty: "暂无后台任务",
+    kind: {
+      evolve: "evolve 搜索",
+      idea: "Idea Tree 研究",
+      execution: "后台命令",
+    },
+    status: {
+      running: "运行中",
+      paused: "已暂停",
+      blocked: "需要确认",
+      completed: "已完成",
+      failed: "失败",
+      stopped: "已停止",
+      interrupted: "已中断",
+    },
+    duration: (hours: number, minutes: number, seconds: number) => {
+      const pad = (value: number) => String(value).padStart(2, "0");
+      if (hours > 0) return `${hours} 小时 ${pad(minutes)} 分 ${pad(seconds)} 秒`;
+      if (minutes > 0) return `${minutes} 分 ${pad(seconds)} 秒`;
+      return `${seconds} 秒`;
+    },
+    actions: {
+      stop: "停止",
+      stopAria: (title: string) => `停止「${title}」`,
+      confirmStop: "确认停止",
+      stopping: "正在停止…",
+      cancel: "取消",
+      confirmTitle: (title: string) => `确认停止「${title}」？`,
+      confirmBody: "停止后，这个后台任务会立即结束，已产生的进度不会再继续。",
+      confirmAria: (title: string) => `确认停止「${title}」`,
+      expand: "展开详情",
+      collapse: "收起详情",
+      failed: "操作未成功，请稍后重试。",
+    },
+    detail: {
+      title: "标题",
+      status: "状态",
+      kind: "类型",
+      startedAt: "开始时间",
+      finishedAt: "结束时间",
+      elapsed: "已用时间",
+      target: "关联目标",
+      id: "任务 ID",
+      summary: "摘要",
+      progress: "进度",
+      copy: "复制详情",
+      valueMissing: "—",
+    },
+    progress: {
+      currentOf: (current: number, total: number) => `${current} / ${total}`,
+      percent: (percent: number) => `${percent}%`,
+    },
+    notice: {
+      title: "后台任务通知",
+      fallback: "后台任务已结束",
     },
   },
 };
