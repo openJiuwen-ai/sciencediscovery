@@ -85,6 +85,7 @@ export const METRIC_IDS = [
   "5-first-chat",
   "6-uninstall-residue",
   "6-residue-scan-targets",
+  "7-prompt-size",
   "history",
 ];
 
@@ -102,6 +103,9 @@ const METRICS = {
   "5-first-chat": { kind: "first-chat", legacy: "sessions.json" },
   "6-uninstall-residue": { kind: "uninstall", legacy: "uninstall.json" },
   "6-residue-scan-targets": { kind: "residue-scan-targets", legacy: "smoke-paths.json" },
+  // [SD-PERF] 7th metric: prompt characters sent to the model before the first
+  // chat's first request. No legacy name — it did not exist before this rename.
+  "7-prompt-size": { kind: "prompt-size", legacy: null },
   history: { kind: "history", legacy: "trend.json" },
 };
 
@@ -196,6 +200,52 @@ export function readAllMetricDocs(dir) {
     if (hit) out[id] = hit;
   }
   return out;
+}
+
+// --- [SD-PERF] 7th metric: prompt characters ---------------------------------
+
+/** The component name of the ⑦ headline row and its three breakdown rows.
+ *
+ * The rows reuse the D3 row shape: `durationMs` carries the CHARACTER COUNT
+ * (exactly as ① carries MB in it), so every reader that keys off `durationMs`
+ * — trend chains, sparklines, the two-strike rows list — sees the number
+ * without a new field, while the report layer prints it with unit `chars`.
+ * `verdict` is always `observed`: phase 1 is observation only (no numeric
+ * line, no hang, no exit-code effect). */
+export const PROMPT_SIZE_COMPONENT = "prompt-size";
+export const PROMPT_SIZE_PARTS = [
+  { component: "prompt-size-system", field: "systemChars", note: "system prompt 字符数（最终 systemPrompt.length）" },
+  { component: "prompt-size-history", field: "historyChars", note: "history 字符数（消息列表 JSON.stringify 后的长度）" },
+  { component: "prompt-size-tools", field: "toolsChars", note: "tools 字符数（工具定义 JSON.stringify 后的长度）" },
+];
+
+/** Build the ⑦ rows from one prompt-size measurement
+ * (`{ chars, systemChars, historyChars, toolsChars, messages }`).
+ * The breakdown rows sum to the headline by construction. */
+export function promptSizeRows(size) {
+  const note = `首对话首轮任务请求发出前提示词字符数 = system + history + tools（messages ${size.messages} 条）；仅 hyperbot 后端；一期仅观测，无数值线`;
+  return [
+    {
+      component: PROMPT_SIZE_COMPONENT,
+      durationMs: size.chars,
+      chars: size.chars,
+      systemChars: size.systemChars,
+      historyChars: size.historyChars,
+      toolsChars: size.toolsChars,
+      messages: size.messages,
+      verdict: "observed",
+      budget: null,
+      note,
+    },
+    ...PROMPT_SIZE_PARTS.map(({ component, field, note: partNote }) => ({
+      component,
+      durationMs: size[field],
+      chars: size[field],
+      verdict: "observed",
+      budget: null,
+      note: partNote,
+    })),
+  ];
 }
 
 // --- ③④⑤: split / reassemble ------------------------------------------------

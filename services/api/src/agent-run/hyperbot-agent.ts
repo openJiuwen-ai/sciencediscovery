@@ -689,6 +689,9 @@ class HyperbotAgent implements NativeAgentHandle {
           signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
             toolPolicy: this.options.toolPolicy,
             recoverTruncatedTurns: true,
+            // [SD-PERF] 7th metric — the shared gateway emits the prompt-size
+            // sample only for this (hyperbot) backend.
+            promptSizeInstrumentation: true,
             takeResearchGuidance: this.options.takeResearchGuidance,
             ...(this.options.disabledMcpSources?.length
               ? { toolResultFeedback: disabledMcpToolResultFeedback(this.options.disabledMcpSources) }

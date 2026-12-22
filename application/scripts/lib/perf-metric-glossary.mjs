@@ -1,5 +1,5 @@
 // perf-metric-glossary.mjs — the ONE place that states, in prose, what each of
-// the six watched metrics IS and how its card-level number is derived.
+// the seven watched metrics IS and how its card-level number is derived.
 //
 // WHY THIS MODULE EXISTS
 // ----------------------
@@ -21,6 +21,10 @@
 // and no way to tell which were sums, which were single rows, and which were
 // not durations at all. The two reports also each had their own wording, so the
 // same metric could be described differently in the two files.
+//
+// [SD-PERF] The 7th metric (prompt-size) joined later and keeps the same
+// contract: its `how` starts with 取单值 and its `trap` states that it is
+// observation-only (no numeric line, never affects an exit code).
 //
 // THE CONTRACT
 // ------------
@@ -118,6 +122,14 @@ export const METRIC_GLOSSARY = [
     how: "没有数值：残留扫描回答「有/没有」，是按通过或不通过判的。",
     trap: "这一项没有时长可画，所以曲线区里它是按通过/不通过摆的，不是少画了一条线。",
   },
+  {
+    id: "prompt-size",
+    title: "⑦ 提示词数量",
+    aggregation: "single",
+    means: "首对话发出第一条任务请求之前，发送给模型的提示词一共有多少字符（system + history + tools）。",
+    how: "取单值：首对话（第一个已应答的对话窗口）首条任务请求发出前，最终请求的提示词字符数——system prompt 字符串长度 + 消息列表 JSON 序列化长度 + 工具定义 JSON 序列化长度。大数字是合计（chars = systemChars + historyChars + toolsChars），下方 system / history / tools 三行是它的构成分项。仅统计 hyperbot 后端（共享网关默认关闭，只有 hyperbot 生命周期打开），且只对任务请求打点、辅助调用不计。",
+    trap: "这不是 token 数（不做任何折算，是精确字符数），也不是消息条数（messages 只作附注）；抓的是发出前的请求内容，不是模型返回里的事后统计。一期只观测：没有任何数值线（无超时线、无基线），判定永远是观测中，不影响门禁退出码；字符是大小量，也不进毫秒两连击链。",
+  },
 ];
 
 /** Look a metric up by the id a renderer uses. A sub-metric id (⑤b) resolves
@@ -150,8 +162,8 @@ export function glossaryHtml(esc) {
   }).join("\n");
 
   return `<details class="card glossary">
-  <summary><span class="title">这六个指标各是什么意思 · 大数字是怎么来的</span><span class="chev" aria-hidden="true">▸</span></summary>
-  <p class="glossary-lead">六个指标的大数字<strong>不是同一种算法</strong>：有的是相加，有的是取某一行，有的根本没有数值。下面逐条写明，别按同一个方式读。</p>
+  <summary><span class="title">这七个指标各是什么意思 · 大数字是怎么来的</span><span class="chev" aria-hidden="true">▸</span></summary>
+  <p class="glossary-lead">七个指标的大数字<strong>不是同一种算法</strong>：有的是相加，有的是取某一行，有的根本没有数值。下面逐条写明，别按同一个方式读。</p>
   <table class="glossary-table">
     <thead><tr><th>指标</th><th>量的是什么</th><th>大数字怎么来的</th><th>容易读错的地方</th></tr></thead>
     <tbody>

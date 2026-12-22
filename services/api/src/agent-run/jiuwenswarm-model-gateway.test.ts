@@ -2214,3 +2214,112 @@ test("a gateway with no pressed messages sends exactly what Swarm sent", async (
     );
   } finally { await g.close(); }
 });
+
+// [SD-PERF] 7th metric: the gateway writes ONE prompt-size mark per task
+// request, after every payload rewrite and before any stream attempt, only
+// when the lifecycle opts in. It rides the shared gateway so jiuwenswarm
+// (flag absent) stays byte-for-byte unchanged, and auxiliary calls
+// (housekeeping / compaction) are never counted.
+const promptSizeLines = async (dir: string) => {
+  const apiLogPath = join(dir, "data", "logs", "api.log");
+  return (await readFile(apiLogPath, "utf8")).split("\n")
+    .filter((l) => l.includes("event=sd-perf") && l.includes("component=prompt-size "));
+};
+const promptSizeField = (line: string, key: string) => Number(new RegExp(`${key}=(\\d+)`).exec(line)![1]);
+
+test("sd-perf ⑦: promptSizeInstrumentation writes exactly one prompt-size mark for a task request", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gateway-promptsize-"));
+  try {
+    configureApiLogging(join(dir, "data"));
+    const { streamer } = fakeStreamer(answer());
+    const g = await gatewayWithLifecycle(streamer, { progress() {}, promptSizeInstrumentation: true });
+    try {
+      const response = await post(g, {
+        messages: [{ role: "user", content: "hello" }, { role: "assistant", content: "hi" }, { role: "user", content: "again" }],
+        tools: [{ type: "function", function: { name: "task", parameters: { type: "object" } } }],
+      });
+      assert.equal(response.status, 200);
+      await response.text();
+    } finally { await g.close(); }
+    const lines = await promptSizeLines(dir);
+    assert.equal(lines.length, 1, `one task request writes one mark, got: ${lines.join(" | ")}`);
+    const line = lines[0]!;
+    assert.match(line, /component=prompt-size phase=mark elapsed=0ms chars=\d+ systemChars=\d+ historyChars=\d+ toolsChars=\d+ messageCount=3\b/);
+    assert.doesNotMatch(line, /\[OMITTED\]/, "operational-logging must not redact any prompt-size field");
+    assert.equal(promptSizeField(line, "chars"),
+      promptSizeField(line, "systemChars") + promptSizeField(line, "historyChars") + promptSizeField(line, "toolsChars"));
+    assert.ok(promptSizeField(line, "chars") > 0);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("sd-perf ⑦: auxiliary calls (housekeeping / compaction) never write a prompt-size mark", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gateway-promptsize-aux-"));
+  try {
+    configureApiLogging(join(dir, "data"));
+    const { streamer } = fakeStreamer(answer());
+    const g = await gatewayWithLifecycle(streamer, { progress() {}, promptSizeInstrumentation: true });
+    try {
+      const title = await fetch(`${g.url}/chat/completions`, { method: "POST", headers: {
+        authorization: `Bearer ${g.token}`, "content-type": "application/json",
+        "x-sciencediscovery-model-purpose": "housekeeping",
+      }, body: JSON.stringify({ messages: [{ role: "user", content: "Name this conversation." }] }) });
+      assert.equal(title.status, 200);
+      await title.text();
+      const compaction = await post(g, { messages: [{ role: "user", content:
+        "## NON-NEGOTIABLE OUTPUT RULES\nDo NOT call any tools.\nYou are an Execution State Compression Assistant.\n<coverage_check>\n<state_snapshot>" }],
+        tools: [{ type: "function", function: { name: "task" } }] });
+      assert.equal(compaction.status, 200);
+      await compaction.text();
+      assert.equal((await promptSizeLines(dir)).length, 0, "auxiliary calls are not task requests");
+      const task = await post(g, { messages: [{ role: "user", content: "hello" }] });
+      assert.equal(task.status, 200);
+      await task.text();
+    } finally { await g.close(); }
+    const lines = await promptSizeLines(dir);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /messageCount=1\b/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("sd-perf ⑦: without the lifecycle flag (jiuwenswarm default) no prompt-size mark is written", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gateway-promptsize-off-"));
+  try {
+    configureApiLogging(join(dir, "data"));
+    const { streamer } = fakeStreamer(answer());
+    const g = await gateway(streamer);
+    try {
+      const response = await post(g, { messages: [{ role: "user", content: "hello" }] });
+      assert.equal(response.status, 200);
+      await response.text();
+    } finally { await g.close(); }
+    assert.equal((await promptSizeLines(dir)).length, 0);
+    // The gateway is still logging its ordinary sd-perf segments: the absence
+    // of prompt-size is the flag, not a dead log.
+    const all = (await readFile(join(dir, "data", "logs", "api.log"), "utf8")).split("\n").filter((l) => l.includes("event=sd-perf"));
+    assert.ok(all.some((l) => l.includes("component=model-dispatch ")));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("sd-perf ⑦: a retried stream writes one prompt-size mark, not one per attempt", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gateway-promptsize-retry-"));
+  try {
+    configureApiLogging(join(dir, "data"));
+    let calls = 0;
+    const streamer = (async (_endpoint, _systemPrompt, _history, _tools, _policy, _signal, callbacks) => {
+      calls += 1;
+      callbacks?.onThinkingDelta?.("partial reasoning");
+      if (calls === 1) throw new Error("terminated");
+      callbacks?.onWireDiagnostics?.({ ...EMPTY_WIRE, hasReasoning: true, retryErrors: [], retries: 0 });
+      callbacks?.onTextDelta?.("recovered answer");
+      return answer();
+    }) as typeof streamModelTurn;
+    const g = await gatewayWithLifecycle(streamer, { progress() {}, promptSizeInstrumentation: true });
+    try {
+      const response = await post(g, { stream: true, messages: [{ role: "user", content: "hi" }] });
+      assert.equal(response.status, 200);
+      await response.text();
+    } finally { await g.close(); }
+    assert.equal(calls, 2, "the first attempt failed and the stream was retried once");
+    assert.equal((await promptSizeLines(dir)).length, 1, "the sample belongs to the request, not to each attempt");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

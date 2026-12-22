@@ -111,6 +111,8 @@ function chatLog({
   tailMs = 2000,
   includeEnd = true,
   includeRecording = false,
+  includePromptSize = false,
+  promptSize = { chars: 4321, systemChars: 1234, historyChars: 2100, toolsChars: 987, messages: 1 },
   startAt = "2026-12-07T12:00:00Z",
 } = {}) {
   const lines = [];
@@ -130,6 +132,13 @@ function chatLog({
   mark("run-schedule", "done", 10);
   mark("agent-build", "enter", 0);
   mark("skills-import", "enter", 0); t += skillsImportMs;
+  // [SD-PERF] 7th metric: one prompt-size sample per task request, written by
+  // the hyperbot gateway BEFORE the request leaves. Off by default so every
+  // existing fixture keeps its exact shape; on, it lands inside the first
+  // chat window (agent-build → first-byte), before the model call.
+  if (includePromptSize) {
+    lines.push(`${at()} INFO [api] event=sd-perf component=prompt-size phase=mark elapsed=0ms chars=${promptSize.chars} systemChars=${promptSize.systemChars} historyChars=${promptSize.historyChars} toolsChars=${promptSize.toolsChars} messageCount=${promptSize.messages}`);
+  }
   mark("skills-import", "done", skillsImportMs);
   mark("agent-build", "done", skillsImportMs + 10);
   t += 10;
@@ -678,10 +687,10 @@ test("--out writes the HTML where asked, and it names the scenario", (t) => {
 });
 
 
-// --- 9. the report's shape: trend + six cards -----------------------------
+// --- 9. the report's shape: trend + seven cards ---------------------------
 //
 // The deliverable is report 1's SHAPE filled with this machine's numbers:
-// a 历史趋势曲线 section with six cards, an 六指标卡片 section with six cards,
+// a 历史趋势曲线 section with seven cards, a 七指标卡片 section with seven cards,
 // and — the part that is easy to lose — the same number of cards in both. A
 // reader counts them, and one short means they cannot tell whether a metric
 // is missing from the product or from the picture.
@@ -699,17 +708,17 @@ function renderHtmlFor(t, { api = chatLog(), shell = launchLog(), historyRoot } 
   return { html, dataDir: f.dataDir, hist, out };
 }
 
-test("six trend cards and six metric cards, in report 1's two sections", (t) => {
+test("seven trend cards and seven metric cards, in report 1's two sections", (t) => {
   const { html } = renderHtmlFor(t);
   assert.match(html, /历史趋势曲线/, "the trend section must exist by that name");
-  assert.match(html, /六指标卡片/, "and the metric section by its name");
+  assert.match(html, /七指标卡片/, "and the metric section by its name");
 
   const trend = html.match(/<details class="card trend"/g) ?? [];
   const cards = html.match(/<section class="card">/g) ?? [];
-  assert.equal(trend.length, 6, "one trend card per metric");
-  assert.equal(cards.length, 6, "one metric card per metric — counting them must not come up short");
+  assert.equal(trend.length, 7, "one trend card per metric");
+  assert.equal(cards.length, 7, "one metric card per metric — counting them must not come up short");
 
-  for (const n of ["①", "②", "③", "④", "⑤", "⑥"]) {
+  for (const n of ["①", "②", "③", "④", "⑤", "⑥", "⑦"]) {
     assert.ok(html.includes(`${n} `), `metric ${n} must be present`);
   }
 });
@@ -717,7 +726,7 @@ test("six trend cards and six metric cards, in report 1's two sections", (t) => 
 test("every metric card carries a 预算 column next to 实测值", (t) => {
   const { html } = renderHtmlFor(t);
   const heads = html.match(/<thead><tr><th>组件<\/th><th class="num">实测值<\/th><th class="num">预算<\/th>/g) ?? [];
-  assert.equal(heads.length, 6, "all six tables need 组件 / 实测值 / 预算");
+  assert.equal(heads.length, 7, "all seven tables need 组件 / 实测值 / 预算");
 });
 
 test("the trend plots the real and the automation series on ONE time axis", (t) => {
@@ -767,11 +776,15 @@ test("the run writes its own snapshot, and the next run reads it back", (t) => {
   const dirs = readdirSync(join(hist, "real-install"));
   assert.equal(dirs.length, 1);
   const snap = JSON.parse(readFileSync(join(hist, "real-install", dirs[0], "real.json"), "utf8"));
-  assert.ok(snap.metrics, "the snapshot carries the six metrics");
-  for (const id of ["size", "install", "session-first", "session-warm", "first-chat", "uninstall"]) {
+  assert.ok(snap.metrics, "the snapshot carries the seven metrics");
+  for (const id of ["size", "install", "session-first", "session-warm", "first-chat", "uninstall", "prompt-size"]) {
     assert.ok(id in snap.metrics, `metric ${id} must be in the snapshot`);
   }
   assert.equal(snap.metrics.install.verdict, "missing", "② stays missing in the snapshot too");
+  // [SD-PERF] 7th metric: this fixture's api.log carries no prompt-size mark,
+  // so ⑦ is `missing` (never fabricated) and its value is null.
+  assert.equal(snap.metrics["prompt-size"].verdict, "missing", "⑦ without a prompt-size mark stays missing");
+  assert.equal(snap.metrics["prompt-size"].v, null, "⑦ has no number without a mark");
 
   // second run: the first snapshot is now history, so the trend has a real past
   const r2 = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", join(f.root, "b.html")], hist);
@@ -3062,4 +3075,60 @@ test("G10: an observed hyperbot piece carries 观测中 and is not a failure", (
   }, { historyRoot: mkdtempSync(join(tmpdir(), "sd-real-hist-")) });
   assert.match(html, /观测中/, "the rendered row carries the 观测中 label");
   assert.match(html, /hyperbot/, "and the component name");
+});
+
+
+// --- [SD-PERF] 7th metric: prompt-size (observation only) -------------------
+//
+// ⑦ is the prompt characters of the first ANSWERED chat's first task request.
+// Phase 1 has NO numeric line: the verdict is always `observed`, never a
+// failure, never affects the exit code. A log with no prompt-size mark stays
+// `missing` (never fabricated), and a mark with no detail fields is dropped.
+
+test("⑦ prompt-size: a mark in the first answered chat becomes an observed 字符数 row", (t) => {
+  const { html } = renderHtmlFor(t, {
+    api: chatLog({ includeRecording: true, includePromptSize: true }),
+  });
+  const card = /<section class="card">\s*<header><span class="title">⑦ 提示词数量<\/span>[\s\S]*?<\/section>/.exec(html);
+  assert.ok(card, "the ⑦ card must be rendered");
+  assert.match(card[0], /观测中/, "a measured ⑦ is 观测中 — never 通过/超时");
+  assert.match(card[0], /4321 chars/, "headline chars formatted as `N chars`");
+  assert.match(card[0], /prompt-size-system/, "the three breakdown rows are listed");
+  assert.match(card[0], /1234 chars/);
+  assert.match(card[0], /prompt-size-history/);
+  assert.match(card[0], /2100 chars/);
+  assert.match(card[0], /prompt-size-tools/);
+  assert.match(card[0], /987 chars/);
+  assert.doesNotMatch(card[0], /缺失/, "a measured ⑦ is not missing");
+});
+
+test("⑦ prompt-size: --json carries the metric and realMetrics reports observed", (t) => {
+  const f = fixture({ api: chatLog({ includeRecording: true, includePromptSize: true }), shell: launchLog() });
+  t.after(() => cleanup(f));
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+
+  const r = spawnSync(process.execPath, [
+    SCRIPT, "--history-root", hist, "--install-dir", mkdtempSync(join(tmpdir(), "sd-real-noinstall-")),
+    "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json",
+  ], { encoding: "utf8" });
+  const data = JSON.parse(r.stdout);
+  const chat = pickFirstChat(data.chats);
+  assert.ok(chat && chat.promptSize, "chatRuns records the mark's detail fields");
+  assert.deepEqual(chat.promptSize, { chars: 4321, systemChars: 1234, historyChars: 2100, toolsChars: 987, messages: 1 });
+
+  const metrics = realMetrics(data, []);
+  assert.equal(metrics["prompt-size"].v, 4321);
+  assert.equal(metrics["prompt-size"].unit, "chars");
+  assert.equal(metrics["prompt-size"].budget, null);
+  assert.equal(metrics["prompt-size"].verdict, "observed");
+});
+
+test("⑦ prompt-size: a mark with no detail fields is dropped, not guessed", (t) => {
+  const api = chatLog({ includeRecording: true }) + "2026-12-07T12:00:08.000Z INFO [api] event=sd-perf component=prompt-size phase=mark elapsed=0ms\n";
+  const { html } = renderHtmlFor(t, { api });
+  const card = /<section class="card">\s*<header><span class="title">⑦ 提示词数量<\/span>[\s\S]*?<\/section>/.exec(html);
+  assert.ok(card, "the ⑦ card must still be rendered");
+  assert.match(card[0], /缺失/, "a partial mark is dropped → ⑦ is missing, not 0");
+  assert.doesNotMatch(card[0], /0 chars/, "never fabricated as 0");
 });

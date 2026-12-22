@@ -253,5 +253,20 @@
       "later-chat-e2e": "[⑤b] The whole window of a LATER chat -- the 2nd message onward on the same session, after the first chat finished. Measured with DeepSeek-V4-Pro on 2026-12-15: 6689ms on the second chat. hangMs only, for the same reason as first-chat-e2e: the window contains the provider's round trip.",
       "later-chat-app": "[⑤b] The later chat's window minus its model segments -- how long the SOFTWARE took on a chat that no longer pays the one-time costs (skills import, cold caches). Measured with DeepSeek-V4-Pro on 2026-12-15: 2638ms and 2355ms on later chats in the same data dir, against 10755ms on the cold first chat. This is the row that shows what the first chat's one-off costs actually bought; the report must label it 已去除模型. No baselineMs: n=2 is below the n>=5 threshold this README freezes."
     }
+  },
+  "promptSize": {
+    "note": "[SD-PERF] 7th metric - prompt characters sent to the model before the first chat's FIRST task request (hyperbot backend only; unit = characters). OBSERVATION ONLY in phase 1 (owner decision 1B): there is NO numeric line - no hangChars, no baselineChars, no tolerance - so every row stays verdict=observed and never affects a gate exit code. This section exists so a reader of the budget file sees WHY there is no line, and so a future calibrated line can be added here (n>=5 real samples).",
+    "unit": "chars",
+    "measure": "chars = systemChars + historyChars + toolsChars on the final request the gateway passes to the streamer (after exposeTools / tool-policy / feedback / steer / pending messages)",
+    "source": "[api] event=sd-perf component=prompt-size phase=mark elapsed=0ms chars=<N> systemChars=<N> historyChars=<N> toolsChars=<N> messageCount=<N> (services/api/src/agent-run/sd-perf.ts sdPerfApiPromptSize; emitted only when ModelGatewayLifecycle.promptSizeInstrumentation is on - hyperbot-agent.ts)",
+    "observed": {
+      "component": "prompt-size",
+      "parts": [
+        "prompt-size-system",
+        "prompt-size-history",
+        "prompt-size-tools"
+      ],
+      "selected": "the FIRST prompt-size-mark of the first ANSWERED first-chat window (perf-gate.mjs / perf-api-gate.mjs)"
+    }
   }
 }

@@ -2789,3 +2789,13 @@ test("the disposition ledger keys the model call ID while the events keep the ho
     await tools.dispose();
   }
 });
+
+// [SD-PERF] 7th metric wiring: the shared gateway only emits prompt-size when
+// the lifecycle opts in. Hyperbot is the only backend that turns it on;
+// jiuwenswarm must stay untouched (zero behaviour/log change for it).
+test("Hyperbot's model gateway lifecycle enables prompt-size instrumentation; jiuwenswarm does not", async () => {
+  const hyperbot = await readFile(new URL("./hyperbot-agent.ts", import.meta.url), "utf8");
+  const jiuwen = await readFile(new URL("./jiuwenswarm-agent.ts", import.meta.url), "utf8");
+  assert.match(hyperbot, /promptSizeInstrumentation:\s*true/, "hyperbot-agent.ts must turn the flag on");
+  assert.doesNotMatch(jiuwen, /promptSizeInstrumentation/, "the jiuwenswarm shared-gateway path must not opt in");
+});

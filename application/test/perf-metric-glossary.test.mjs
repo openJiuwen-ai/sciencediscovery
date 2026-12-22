@@ -45,6 +45,10 @@ const {
 const { API_DOMAIN_COMPONENTS, COMPONENT_NAMES, pairOf } = await import(glossaryUrl("parse-perf-timeline.mjs"));
 // [SD-PERF-小指标] the small-metric table is checked against the pair table
 const { SUBMETRIC_OF, SUBMETRIC_WINDOW, submetricsOf, isSubmetricOf } = await import(glossaryUrl("perf-submetrics.mjs"));
+// [SD-PERF] 7th metric: its three breakdown rows are emitted by the metric
+// file module (not paired), so the ⑦ branch checks against that list.
+const { PROMPT_SIZE_PARTS } = await import(glossaryUrl("perf-metrics-files.mjs"));
+const PROMPT_SIZE_PART_COMPONENTS = PROMPT_SIZE_PARTS.map((p) => p.component);
 
 const htmlOf = (file) => readFileSync(join(here, "scripts", file), "utf8");
 // The size gate's piece list is not exported (it is a script), so it is read
@@ -58,20 +62,20 @@ const RESIDUE_SWEEPS = ["processes", "ports", "data-footprint"];
 // its own helper would pass while the real document emitted raw prose.
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-test("the glossary covers exactly the six metrics, with the ids both reports use", () => {
-  assert.equal(METRIC_GLOSSARY.length, 6, "six watched metrics means six entries");
+test("the glossary covers exactly the seven metrics, with the ids both reports use", () => {
+  assert.equal(METRIC_GLOSSARY.length, 7, "seven watched metrics means seven entries");
   // Ids are the contract: a renderer looks a metric up by id, so a renamed id
   // silently drops a card's derivation line instead of failing loudly.
   assert.deepEqual(
     METRIC_GLOSSARY.map((m) => m.id),
-    ["size", "install", "session-first", "session-warm", "first-chat", "uninstall"],
+    ["size", "install", "session-first", "session-warm", "first-chat", "uninstall", "prompt-size"],
     "the ids are the ones METRICS / docWithRows already push",
   );
   // Titles are printed verbatim as the card title, so a drift here shows up as
   // a glossary row that names a metric no card carries.
   assert.deepEqual(
     METRIC_GLOSSARY.map((m) => m.title),
-    ["① 安装包大小", "② 安装时长", "③ 首次初始化", "④ 热启动", "⑤ 首对话", "⑥ 卸载残留"],
+    ["① 安装包大小", "② 安装时长", "③ 首次初始化", "④ 热启动", "⑤ 首对话", "⑥ 卸载残留", "⑦ 提示词数量"],
     "titles match the card titles both renderers print",
   );
   for (const m of METRIC_GLOSSARY) {
@@ -97,6 +101,7 @@ test("each metric's aggregation is stated, and no metric is a sum any more", () 
     "session-warm": "single",
     "first-chat": "single",
     uninstall: "none",
+    "prompt-size": "single",
   });
 });
 
@@ -147,10 +152,10 @@ test("the two derivations that contradict the obvious guess both say so", () => 
 test("the explainer fragment states the framing, escapes its prose, and carries no dead link", () => {
   const html = glossaryHtml(esc);
   assert.match(html, /<details class="card glossary">/, "it is a collapsible card, like the report's other details cards");
-  assert.match(html, /不是同一种算法/, "the lead must warn that the six are not derived the same way");
+  assert.match(html, /不是同一种算法/, "the lead must warn that the seven are not derived the same way");
   // one row per metric, plus the header row
   const rows = html.match(/<tr>/g) ?? [];
-  assert.equal(rows.length, 7, "six metric rows under one header row");
+  assert.equal(rows.length, 8, "seven metric rows under one header row");
   for (const m of METRIC_GLOSSARY) {
     assert.ok(html.includes(esc(m.title)), `${m.id} title appears`);
     assert.ok(html.includes(esc(m.how)), `${m.id} derivation appears`);
@@ -191,12 +196,12 @@ test("a card's derivation line is the how, never the trap", () => {
   assert.equal(glossaryOf("no-such-metric"), null, "an unknown id looks up to null");
 });
 
-test("[SD-PERF-⑤b] ⑤b is a sub-metric of ⑤: the glossary keeps six entries and the later-chat card gets its own derivation", () => {
+test("[SD-PERF-⑤b] ⑤b is a sub-metric of ⑤: the glossary keeps seven entries and the later-chat card gets its own derivation", () => {
   // The owner asked for a 后续对话 duration case NEXT TO 首对话. It is the
-  // same smoke, same session, 2nd message onward — a seventh top-level entry
-  // would make the glossary contradict 「六个指标」 on every report, so the
+  // same smoke, same session, 2nd message onward — a separate top-level entry
+  // would make the glossary contradict 「七个指标」 on every report, so the
   // sub-metric hangs under ⑤ and is looked up by its own id.
-  assert.equal(METRIC_GLOSSARY.length, 6, "⑤b must not become a seventh watched metric");
+  assert.equal(METRIC_GLOSSARY.length, 7, "⑤b must not become an eighth watched metric");
   const parent = glossaryOf("first-chat");
   assert.ok(Array.isArray(parent.subMetrics) && parent.subMetrics.some((s) => s.id === "later-chat"),
     "⑤ carries ⑤b as a sub-metric");
@@ -262,10 +267,10 @@ test("every rendered card carries its derivation line, in all three card shapes"
     {
       name: "empty dir (no-rows branch)",
       files: () => ({}),
-      expectLines: 6,
+      expectLines: 7,
     },
     {
-      name: "full six metrics (judged branch)",
+      name: "full seven metrics (judged branch)",
       files: () => ({
         "size.json": JSON.stringify(SIZE_OK),
         "install.json": JSON.stringify(INSTALL_OK),
@@ -288,8 +293,8 @@ test("every rendered card carries its derivation line, in all three card shapes"
           ],
         }),
       }),
-      // 6 metrics + the ⑤b sub-metric card (its own derivation, never ⑤'s).
-      expectLines: 7,
+      // 7 metrics + the ⑤b sub-metric card (its own derivation, never ⑤'s).
+      expectLines: 8,
     },
     {
       name: "⑤ exemption (rows-but-not-judged branch)",
@@ -315,7 +320,7 @@ test("every rendered card carries its derivation line, in all three card shapes"
           ],
         }),
       }),
-      expectLines: 7,
+      expectLines: 8,
     },
   ];
 
@@ -334,7 +339,7 @@ test("every rendered card carries its derivation line, in all three card shapes"
       }
       // [SD-PERF-⑤b] the ⑤b card prints its own derivation whenever it renders
       // (every shape with a sessions.json), and never ⑤'s.
-      if (shape.expectLines === 7) {
+      if (shape.expectLines === 8) {
         assert.ok(lines.includes(esc(glossaryOf("later-chat").how)), `${shape.name}: the ⑤b card carries its own derivation`);
       }
       // and the explainer is rendered once, not per card
@@ -359,7 +364,7 @@ test("every rendered card carries its derivation line, in all three card shapes"
 test("小指标: every listed small metric is a real paired component, and every card id is one the report renders", () => {
   // A component the pair table does not know cannot be placed inside any
   // window, so a typo in the table would silently list nothing.
-  const CARD_IDS = ["size", "install", "session-first", "session-warm", "first-chat", "later-chat", "uninstall"];
+  const CARD_IDS = ["size", "install", "session-first", "session-warm", "first-chat", "later-chat", "uninstall", "prompt-size"];
   assert.deepEqual(Object.keys(SUBMETRIC_OF).sort(), [...CARD_IDS].sort(), "the table has an entry per card and nothing else");
   for (const [card, comps] of Object.entries(SUBMETRIC_OF)) {
     for (const c of comps) {
@@ -376,6 +381,10 @@ test("小指标: every listed small metric is a real paired component, and every
           assert.ok(emitted(script), `uninstall: ${c} is a sweep ${script} emits`);
         }
         assert.ok(RESIDUE_SWEEPS.includes(c), `uninstall: ${c} is one of the three residue sweeps`);
+      } else if (card === "prompt-size") {
+        // [SD-PERF] 7th metric: the parts are the three breakdown rows the
+        // prompt-size mark emits (system / history / tools), not event pairs.
+        assert.ok(PROMPT_SIZE_PART_COMPONENTS.includes(c), `prompt-size: ${c} is one of the three breakdown fields`);
       } else {
         assert.ok(pairOf(c), `${card}: ${c} is paired by the pair table`);
       }

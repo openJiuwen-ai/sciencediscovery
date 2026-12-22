@@ -8,8 +8,8 @@
 ## 一分钟上手
 
 ```bash
-# 本地一键六指标（macOS，对现成 DMG 跑全链：安装时长→包大小→
-# 三轮冒烟（无数据冷启/有数据冷启/热启）→卸载残留→HTML 报告，约 5 分钟）
+# 本地一键七指标（macOS，对现成 DMG 跑全链：安装时长→包大小→
+# 三轮冒烟（无数据冷启/有数据冷启/热启）→卸载残留→提示词数量→HTML 报告，约 5 分钟）
 bash scripts/perf-local-metrics.sh --dmg <path-to-DMG>
 #   DMG 缺省依次找 application/release/*-mac*.dmg、$SD_PERF_DMG_DIR
 #   --skip-smoke        只跑安装时长+包大小+报告（快速模式）
@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（92 项，fixture 钉死 2026-11-24 真机实数；含 ⑤b 后续对话切窗 10 项、G1/G3/G4 Hyperbot 行 6 项、sidecar 结算 1 项、PR #2603 评审回归 3 项）
+# 单测（95 项，fixture 钉死 2026-11-24 真机实数；含 ⑤b 后续对话切窗 10 项、G1/G3/G4 Hyperbot 行 6 项、sidecar 结算 1 项、PR #2603 评审回归 3 项、⑦ prompt-size 3 项）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -261,13 +261,13 @@ node scripts/real-install-report.mjs
 #   退出码 0=全部在判定线内 / 1=有项越线 / 2=找不到日志
 ```
 
-**报告形态与自动化报告同构**：`历史趋势曲线` + `六指标卡片` 两段，各六张卡。
+**报告形态与自动化报告同构**：`历史趋势曲线` + `七指标卡片` 两段，各七张卡（第⑦项「提示词数量」仅 hyperbot 后端有采样，一期仅观测、无数值线）。
 趋势卡里画**两条线**——灰的是自动化历史（读 `release/perf-local/*/` 的四个
 JSON），蓝的是本机实测（读 `release/real-install/*/real.json`）；横轴是**时间**，
 不是 run 序号。两条链长度不同、没有共同序号，按序号画会把唯一一个实测点放到
 最老那个自动化点旁边，凭空造出一段两天的环比。
 
-**实测历史靠自己累积**：每跑一次就把六个值写进 `release/real-install/<时间戳>/real.json`，
+**实测历史靠自己累积**：每跑一次就把七个值写进 `release/real-install/<时间戳>/real.json`，
 下一次跑读回来。所以第一次只有点，第二次才连成线。
 
 **测不出来的就记缺失，不拿别人的数顶上**：

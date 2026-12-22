@@ -40,6 +40,10 @@
 //          <dir>/perf-4-warm-start-<win|mac>.json  warm session, launch rows
 //          <dir>/perf-5-first-chat-<win|mac>.json  api rows of BOTH rounds
 //                                                  + the first-chat ledger
+//          <dir>/perf-7-prompt-size-<win|mac>.json  [SD-PERF] 7th metric: the
+//                                                  first prompt-size mark of the
+//                                                  first answered chat window
+//                                                  (observation only, no verdict)
 //        A metric with no rows writes no file, so "file absent" keeps meaning
 //        "not measured". CI concatenates every gate's file into the
 //        perf-metrics artifact without scraping mixed stdout. Best-effort:
@@ -62,7 +66,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parsePerfTimeline, splitSessions, firstChatAccounting } from "./lib/parse-perf-timeline.mjs";
+import { parsePerfTimeline, splitSessions, firstChatAccounting, chatWindows, windowAnswered } from "./lib/parse-perf-timeline.mjs";
 import { judgeSession, exitCode, accountingVerdict, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
 import {
   splitSessionRows,
@@ -70,6 +74,7 @@ import {
   metricDoc,
   writeMetricDoc,
   writerPlatform,
+  promptSizeRows,
 } from "./lib/perf-metrics-files.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -263,6 +268,28 @@ if (jsonOut) {
 // "not measured" for every reader (the renderer's 未运行 branch depends on it).
 // Best-effort — a failure to write is logged, never fatal: an unwritable dir
 // is a collection problem, not a gate verdict.
+//
+// [SD-PERF] 7th metric: also append perf-7-prompt-size-<platform>.json when the
+// log carries a prompt-size mark inside the first ANSWERED chat window (the
+// first chat's first task request). Absent (stub / fixed route / old binary) →
+// no file, so the report treats ⑦ as unmeasured. Observation only: this write
+// never touches the exit code.
+function firstPromptSize(sessions) {
+  let fallback = null;
+  for (const s of sessions) {
+    const wins = chatWindows(s);
+    for (let i = 0; i < wins.length; i++) {
+      const w = wins[i];
+      const next = i + 1 < wins.length ? wins[i + 1].startIdx : s.length;
+      const slice = s.slice(w.startIdx, next);
+      const mark = slice.find((e) => e.domain === "api" && e.event === "prompt-size-mark" && e.promptSize);
+      if (!mark) continue;
+      if (windowAnswered(slice)) return mark.promptSize;
+      if (!fallback) fallback = mark.promptSize;
+    }
+  }
+  return fallback;
+}
 if (process.env.SD_PERF_JSON_DIR) {
   const dir = process.env.SD_PERF_JSON_DIR;
   try {
@@ -333,6 +360,17 @@ if (process.env.SD_PERF_JSON_DIR) {
         dir,
         id,
         metricDoc(id, { ...common, rows, exitCode: doc.exitCode, ...(note ? { note } : {}), ...ledger }),
+        platform,
+      );
+    }
+    // [SD-PERF] 7th metric — written after the three timed metrics; no sample
+    // → no file (file absent keeps meaning "not measured").
+    const promptSize = firstPromptSize(sessions);
+    if (promptSize) {
+      writeMetricDoc(
+        dir,
+        "7-prompt-size",
+        metricDoc("7-prompt-size", { ...common, rows: promptSizeRows(promptSize), exitCode: doc.exitCode }),
         platform,
       );
     }

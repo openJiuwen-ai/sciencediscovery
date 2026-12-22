@@ -157,6 +157,8 @@ const metricDocOf = (id) => readMetricDoc(jsonDir, id)?.doc ?? null;
 const sizeDoc = metricDocOf("1-installer-size");
 const installDoc = metricDocOf("2-install-duration");
 const uninstallDoc = metricDocOf("6-uninstall-residue");
+// [SD-PERF] 7th metric — prompt characters (observation only, hyperbot backend).
+const promptSizeDoc = metricDocOf("7-prompt-size");
 const smokePaths = metricDocOf("6-residue-scan-targets");
 const sessionsView = readSessionsView(jsonDir);
 const sessionsDoc = sessionsView.doc;
@@ -180,7 +182,7 @@ const platformTag = (() => {
     const m = /-(win|mac|linux)\.json$/.exec(readMetricDoc(jsonDir, id)?.file ?? "");
     if (m) return m[1];
   }
-  for (const doc of [sizeDoc, installDoc, uninstallDoc, sessionsDoc]) {
+  for (const doc of [sizeDoc, installDoc, uninstallDoc, sessionsDoc, promptSizeDoc]) {
     const tag = String(doc?.machine ?? "").toLowerCase();
     if (tag.includes("win")) return "win";
     if (tag.includes("mac") || tag.includes("darwin") || tag.includes("osx")) return "mac";
@@ -279,6 +281,12 @@ function fmtMB(mb) {
   // move printed 54.200000000000045MB; round to one decimal, the same
   // precision the gate rows themselves report.
   return (Math.round(mb * 10) / 10) + "MB";
+}
+// [SD-PERF] 7th metric: prompt characters are counts, never a duration/size —
+// printed as an integer with the unit suffix so a reader cannot take them for ms.
+function fmtChars(n) {
+  if (n === null || n === undefined) return "—";
+  return Math.round(n) + " chars";
 }
 
 function verdictBadge(v) {
@@ -399,6 +407,14 @@ const COMPONENT_GLOSS = {
   "processes": "残留进程数（卸载后仍指向安装位置或数据目录的进程）",
   "ports": "监听端口占用（仍由本应用进程持有的监听套接字数）",
   "data-footprint": "数据残留（安装位置或数据目录里还剩多少东西）",
+  // [SD-PERF] 7th metric (prompt-size): unit is CHARACTERS, not ms/MB. The
+  // big row is the sum chars = system + history + tools; the three part rows
+  // are its composition, each a length, not a duration. Phase 1 is
+  // observation only (no line).
+  "prompt-size": "首对话首轮任务请求发出前提示词字符数合计（system + history + tools；仅 hyperbot 后端；一期仅观测）",
+  "prompt-size-system": "system prompt 字符数（最终 systemPrompt.length）",
+  "prompt-size-history": "history 字符数（消息列表 JSON.stringify 后的长度）",
+  "prompt-size-tools": "tools 字符数（工具定义 JSON.stringify 后的长度）",
 };
 
 // The first-chat window is NOT the sum of the eight segments, and a report
@@ -470,6 +486,11 @@ const ROW_SPAN_OVERRIDES = {
   "first-chat-app": "run-enqueue-enter → first-chat-run-end-mark（整窗）− [model-sse-summary] 模型段",
   "later-chat-e2e": "第 2 条消息 run-enqueue-enter → first-chat-run-end-mark",
   "later-chat-app": "第 2 条消息 run-enqueue-enter → first-chat-run-end-mark（整窗）− [model-sse-summary] 模型段",
+  // ⑦ prompt-size: one point-in-time marker (not a two-event span).
+  "prompt-size": "[api] sd-perf component=prompt-size phase=mark chars=…（单点打点，非两事件对）",
+  "prompt-size-system": "[api] sd-perf component=prompt-size phase=mark systemChars=…（单点打点）",
+  "prompt-size-history": "[api] sd-perf component=prompt-size phase=mark historyChars=…（单点打点）",
+  "prompt-size-tools": "[api] sd-perf component=prompt-size phase=mark toolsChars=…（单点打点）",
 };
 const ROW_HOW_OVERRIDES = {
   "installer": "大指标 = setup.exe 文件字节直接读取，不是小指标相加；小指标是 version.json 体积分项（压缩后 vs 解压后口径不同），用于定位体积来源。",
@@ -489,6 +510,10 @@ const ROW_HOW_OVERRIDES = {
   "first-chat-app": "软件自身耗时 = 整窗 first-chat-e2e − 落在窗内的模型段（[model-sse-summary]）的差值。",
   "later-chat-e2e": "整窗 = 第 2 条消息 run-enqueue-enter → first-chat-run-end-mark 的墙钟跨度（含模型往返；多条取最差）。",
   "later-chat-app": "软件自身耗时 = 整窗 later-chat-e2e − 模型段（[model-sse-summary]）的差值（多条取最差）。",
+  "prompt-size": "大指标 = 合计字符数 chars = systemChars + historyChars + toolsChars；下方三行是它的构成分项（不是时长；不是 token 数）。仅 hyperbot 后端首轮任务请求；一期仅观测，无数值线，不影响退出码。",
+  "prompt-size-system": "分项直接取 systemChars（最终 systemPrompt.length），不相加。",
+  "prompt-size-history": "分项直接取 historyChars（消息列表 JSON.stringify().length），不相加。",
+  "prompt-size-tools": "分项直接取 toolsChars（工具定义 JSON.stringify().length），不相加。",
 };
 function rowSpanHow(r) {
   const comp = r.component;
@@ -501,7 +526,7 @@ function rowSpanHow(r) {
 }
 
 function rowHtml(r, unit = "ms") {
-  const val = unit === "MB" ? fmtMB(r.durationMs) : fmtMs(r.durationMs);
+  const val = unit === "MB" ? fmtMB(r.durationMs) : unit === "chars" ? fmtChars(r.durationMs) : fmtMs(r.durationMs);
   // The gloss travels with the row. A reader looking at "agent-build 2.6s"
   // should not have to scroll to a separate table to learn what it brackets,
   // and a collapsed card at the bottom of the page is not a place anyone
@@ -554,7 +579,7 @@ function gateRowsFromDir(dir) {
   // three times and file every row three times — the curve would show a run
   // three times over. The view is what guarantees "each row exactly once".
   const docs = [];
-  for (const id of ["1-installer-size", "2-install-duration", "6-uninstall-residue"]) {
+  for (const id of ["1-installer-size", "2-install-duration", "6-uninstall-residue", "7-prompt-size"]) {
     const hit = readMetricDoc(dir, id);
     if (hit && hit.doc && !hit.doc.parseError) docs.push(hit.doc);
   }
@@ -720,7 +745,7 @@ function bigChartSvg(series, opts = {}) {
   const ih = H - P.t - P.b;
   const x = (i) => (series.length === 1 ? P.l + iw / 2 : P.l + (i * iw) / (series.length - 1));
   const y = (v) => P.t + ih - (v / yMax) * ih;
-  const fmt = (v) => (unit === "MB" ? fmtMB(v) : fmtMs(v));
+  const fmt = (v) => (unit === "MB" ? fmtMB(v) : unit === "chars" ? fmtChars(v) : fmtMs(v));
   const parts = [];
   // gridlines + y ticks (4 bands)
   for (let k = 0; k <= 4; k++) {
@@ -1440,6 +1465,7 @@ let laterRows = [];
 }
 
 docWithRows(uninstallDoc, "uninstall", "⑥ 卸载残留", "ms", () => "进程 / 端口 / 数据目录足迹扫描", "6-uninstall-residue");
+docWithRows(promptSizeDoc, "prompt-size", "⑦ 提示词数量", "chars", () => "首对话首轮任务请求发出前字符数（system + history + tools）· 仅 hyperbot 后端 · 一期仅观测无数值线", "7-prompt-size");
 
 // cards = groups with per-card worst verdict for the badge
 const cards = groups.map((g) => ({
@@ -1452,7 +1478,7 @@ const cards = groups.map((g) => ({
 
 // --- HTML build --------------------------------------------------------------------
 const generatedAt = new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
-const machine = sizeDoc?.machine || installDoc?.machine || sessionsDoc?.machine || uninstallDoc?.machine || "unknown";
+const machine = sizeDoc?.machine || installDoc?.machine || sessionsDoc?.machine || uninstallDoc?.machine || promptSizeDoc?.machine || "unknown";
 
 // [SD-PERF] G7: which backend this run measured, and which Hyperbot fixture
 // answered it. Both are facts the report must state so a reader can tell a
@@ -1522,8 +1548,8 @@ const overallLabel = overallHangAny
       ? (unmeasured.length > 0 ? "存在回归预警 + 未测完" : "存在回归预警（两连击规则监控中）")
       : unmeasured.length > 0
         ? `未测完（${unmeasured.map((g) => g.title.split("（")[0]).join("、")}）`
-        : "六指标全部通过";
-const overallMeta = `hang ${overallHang} · 口径错误 ${overallMisordered} · regression ${overallRegression} · 未测量 ${unmeasured.length}/6`;
+        : "七指标全部通过";
+const overallMeta = `hang ${overallHang} · 口径错误 ${overallMisordered} · regression ${overallRegression} · 未测量 ${unmeasured.length}/7`;
 // [SD-PERF-⑤] One sentence in the banner: WHICH model answered ⑤ this run.
 // The owner's rule: 「需要写清楚是真实模型还是 mock，不然谁知道」. The card says
 // it next to its number; the banner says it too, because the banner is what a
@@ -1666,7 +1692,7 @@ function componentGlossaryHtml() {
   // hunting one row's meaning met ten they had never seen — including rows
   // for another platform (install-dit on Windows) or another backend.
   const entry = ([name, text]) => `<tr><td><code>${esc(name)}</code></td><td>${esc(text)}</td></tr>`;
-  const CARD_TITLE = { size: "① 安装包大小", install: "② 安装时长", "session-first": "③ 首次初始化", "session-warm": "④ 热启动", "first-chat": "⑤ 首对话", "later-chat": "⑤b 后续对话", uninstall: "⑥ 卸载残留" };
+  const CARD_TITLE = { size: "① 安装包大小", install: "② 安装时长", "session-first": "③ 首次初始化", "session-warm": "④ 热启动", "first-chat": "⑤ 首对话", "later-chat": "⑤b 后续对话", uninstall: "⑥ 卸载残留", "prompt-size": "⑦ 提示词数量" };
   const rowsOf = (id) => cards.find((g) => g.id === id)?.rows ?? [];
   const section = (id, names) => {
     const listed = names.filter((n) => rowsOf(id).some((r) => r.component === n) && COMPONENT_GLOSS[n]);
@@ -1684,6 +1710,7 @@ function componentGlossaryHtml() {
     section("first-chat", ["first-chat-e2e", ...submetricsOf("first-chat")]),
     section("later-chat", ["later-chat-e2e"]),
     section("uninstall", submetricsOf("uninstall")),
+    section("prompt-size", ["prompt-size", ...submetricsOf("prompt-size")]),
   ].join("");
   return `<details class="card wide gloss" open>
   <summary><span class="title">指标释义：报告里每一行测的是什么</span><span class="chev">▾</span></summary>
@@ -2104,7 +2131,7 @@ function trendSectionHtml() {
         runTitles: historyRuns.map((h) => h.title || h.label),
         label: `${c.title} · ${r.component} ${historyRuns.length === 1 ? "本次测量（1 个数据点，虚线为预算）" : `跨 ${historyRuns.length} 个 run 的趋势（虚线为预算）`}`,
       });
-      const val = c.unit === "MB" ? fmtMB(latest?.row.durationMs) : fmtMs(latest?.row.durationMs);
+      const val = c.unit === "MB" ? fmtMB(latest?.row.durationMs) : c.unit === "chars" ? fmtChars(latest?.row.durationMs) : fmtMs(latest?.row.durationMs);
       const prev = latest ? prevMeasured(series, latest.idx) : null;
       let delta = "";
       if (latest && prev) {
@@ -2122,7 +2149,7 @@ function trendSectionHtml() {
           const cls = d > 0 ? "delta-up" : "delta-down";
           // F37: the size rows carry MB in durationMs — the delta must wear
           // the row's own unit, never a time unit.
-          const deltaText = c.unit === "MB" ? fmtMB(Math.abs(d)) : fmtMs(Math.abs(d));
+          const deltaText = c.unit === "MB" ? fmtMB(Math.abs(d)) : c.unit === "chars" ? fmtChars(Math.abs(d)) : fmtMs(Math.abs(d));
           // F60: the percent used to ride Math.round's own sign, so a shrink
           // printed （-25%）but a growth printed （25%）— asymmetric, and an
           // unsigned number reads as neutral exactly where the reader needs
@@ -2295,6 +2322,11 @@ function trendSectionHtml() {
           return null;
         });
       }
+      // [SD-PERF] 7th metric (prompt-size): the big row is its own single
+      // point (chars = system + history + tools) — not a sum of the three
+      // part rows (they add up to it, but a run with only the big row is still
+      // a point). Unit is chars; no budget line (phase 1 observation only).
+      if (c.id === "prompt-size") return trendRowFor(historyRuns, "prompt-size", "");
       return null;
     })();
     let metricCurveHtml = "";
@@ -2327,13 +2359,16 @@ function trendSectionHtml() {
         const metricLabel = c.id === "size"
           ? "installer（包总大小）"
           : c.id === "install" ? `${c.rows[0]?.component ?? "install"}（总时长）`
+            : c.id === "prompt-size" ? "prompt-size（首对话首轮请求发出前字符数 = system + history + tools）"
             : isWindow ? `首对话整窗（含模型往返${chatModelKind}）`
               : isLater ? `后续对话整窗（含模型往返${chatModelKind}）`
                 : c.id === "session-first" ? "用户感知耗时（「正在准备工作环境」→「选择一个模型提供方」）"
                   : "用户感知耗时（「正在准备工作环境」→ 对话界面）";
         const semHint = isWindow
           ? "点 = 首对话整窗实测（run-enqueue-enter → first-chat-run-end-mark，含模型往返；非各段求和——各段互相重叠，不可相加）· 点色 = 该轮最差判定 · 虚线 = 窗口预算 · 小指标曲线折叠在下方"
-          : isLater
+          : c.id === "prompt-size"
+            ? "点 = 首对话首轮任务请求发出前提示词字符数（system + history + tools）· 仅 hyperbot 后端 · 一期仅观测、无数值线与基线 · 分项曲线折叠在下方"
+            : isLater
             ? "点 = 后续对话整窗实测（run-enqueue-enter → first-chat-run-end-mark，含模型往返；同一会话第 2 条起）· 点色 = 该轮最差判定 · 多条后续对话取最差"
             : isLaunch
               ? "点 = 人工掐秒表量的那一段（单行实测，非各组件求和——组件互相重叠，相加会重复计算）· 点色 = 该行判定 · 虚线 = 该行预算 · 窗口内组件折叠在下方"
@@ -2397,7 +2432,7 @@ const smokeInfo = smokePaths && !smokePaths.parseError
 // CI system overview (static text — the design, not this run's data)
 const ciOverview = `
 <section class="card wide">
-  <header><span class="title">CI 体系总览（六指标 × 两层判定 × 两连击）</span></header>
+  <header><span class="title">CI 体系总览（七指标 × 两层判定 × 两连击）</span></header>
   <table>
     <thead><tr><th>指标</th><th>门禁</th><th>数据源</th><th>hang 线（绝对）</th><th>regression 线（基线×1.4）</th></tr></thead>
     <tbody>
@@ -2407,9 +2442,10 @@ const ciOverview = `
       <tr><td>④ 热启动</td><td>perf-gate.mjs（smoke 末轮 warm 会话）</td><td>同一日志的 warm 会话（窗口内 5 个组件 + 大数字行 ui-ready）</td><td>per-component</td><td>per-component</td></tr>
       <tr><td>⑤ 首对话</td><td>perf-gate.mjs（api 域 10 项）</td><td>api.log [api] sd-perf 打点</td><td>per-component</td><td>per-component</td></tr>
       <tr><td>⑥ 卸载残留</td><td>perf-6-uninstall-residue-mac.sh / -win.ps1</td><td>进程/端口/数据足迹三扫描</td><td>存在即 fail</td><td>—</td></tr>
+      <tr><td>⑦ 提示词数量</td><td>perf-gate.mjs / perf-api-gate.mjs（追加落盘 perf-7-prompt-size-&lt;plat&gt;.json）</td><td>api.log [api] sd-perf component=prompt-size phase=mark chars=…（仅 hyperbot 后端首轮任务请求）</td><td>—（一期仅观测，无数值线，不影响退出码）</td><td>—（不进两连击链）</td></tr>
     </tbody>
   </table>
-  <p class="hint">两层判定：hang = 绝对线，单次超即红；regression = 基线×1.4，首跑 warn、两连击才 fail（CI 查上一 run 的 perf-metrics artifact 判连击）。判定日志随 run 落盘，perf-history-*.json 链随 artifact 传递。</p>
+  <p class="hint">两层判定：hang = 绝对线，单次超即红；regression = 基线×1.4，首跑 warn、两连击才 fail（CI 查上一 run 的 perf-metrics artifact 判连击）。判定日志随 run 落盘，perf-history-*.json 链随 artifact 传递。⑦ 提示词数量一期只观测：判定恒为观测中，无 hang 线、无基线、不影响门禁退出码。</p>
 </section>`;
 
 const html = `<!DOCTYPE html>
@@ -2417,7 +2453,7 @@ const html = `<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ScienceDiscovery 性能六指标报告</title>
+<title>ScienceDiscovery 性能七指标报告</title>
 <style>
   :root {
     color-scheme: light;
@@ -2654,7 +2690,7 @@ const html = `<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1>ScienceDiscovery 桌面端性能六指标报告 <span class="be-badge">后端 ${esc(backendLabel)}${backendInfo.fixture ? ` · fixture ${esc(backendInfo.fixture)}` : ""}</span></h1>
+  <h1>ScienceDiscovery 桌面端性能七指标报告 <span class="be-badge">后端 ${esc(backendLabel)}${backendInfo.fixture ? ` · fixture ${esc(backendInfo.fixture)}` : ""}</span></h1>
   <p class="sub">机器 ${esc(machine)} · 生成于 ${esc(generatedAt)} · 报告目录 ${esc(jsonDir)}${backendInfo.backend ? ` · 后端 ${esc(backendLabel)}（${esc(backendSource)}）` : ""}${backendInfo.fixture ? ` · fixture ${esc(backendInfo.fixture)}` : ""}</p>
 
   <div class="overall">
@@ -2672,7 +2708,7 @@ ${firstChatModelNote ? `  <p class="model-note">⑤ 首对话本次使用 <b>${e
   ${trendSectionHtml()}
 
   <div class="section-title">二、当前测试表格 <span class="section-sub">（先大指标，再小指标；大指标行在前，小指标缩进跟随；“起止打点”为真实日志事件口径，“备注”说明怎么算出来）</span></div>
-  <div class="section-kicker">当前测试 · 六指标卡片</div>
+  <div class="section-kicker">当前测试 · 七指标卡片</div>
   <div class="grid">
 ${cardsHtml}
   </div>

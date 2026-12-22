@@ -33,6 +33,7 @@ import {
   LEDGER_OUT_OF_ORDER_JITTER_MS,
 } from "../scripts/lib/parse-perf-timeline.mjs";
 import { accountingVerdict, OUT_OF_ORDER_JITTER_MS } from "../scripts/lib/perf-verdict.mjs";
+import { writerPlatform } from "../scripts/lib/perf-metrics-files.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 const SCRIPT = join(here, "scripts", "perf-api-gate.mjs");
@@ -1372,6 +1373,66 @@ test("fixed route: a HALF recording-done pair is still judged, even with the rou
     assert.equal(doc.sessions[0].outcome, "half-pair", "a half pair keeps its own outcome");
     assert.ok(doc.sessions[0].summary.hang > 0,
       `the missing half is a hang (rows: ${JSON.stringify(doc.sessions[0].rows.filter((r) => /recording|hyperbot/.test(r.component)))})`);
+  } finally {
+    log.cleanup();
+  }
+});
+
+// --- [SD-PERF] 7th metric: prompt-size -------------------------------------
+//
+// ⑦ is observation only: the gate files perf-7-prompt-size-<platform>.json
+// when the log carries a prompt-size mark in the first ANSWERED chat window,
+// and never touches the exit code. No mark → no file (file absent = unmeasured).
+
+const PROMPT_SIZE_LINE =
+  "2026-11-24T12:07:58.350Z INFO [api] event=sd-perf component=prompt-size phase=mark elapsed=0ms chars=4321 systemChars=1234 historyChars=2100 toolsChars=987 messageCount=1";
+
+const COMPLETE_WITH_PROMPT_SIZE =
+  COMPLETE.replace(
+    "2026-11-24T12:07:58.400Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+    PROMPT_SIZE_LINE + "\n2026-11-24T12:07:58.400Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+  );
+
+test("⑦ prompt-size: a mark in the answered window files perf-7-prompt-size-<platform>.json", () => {
+  const log = tmpLog(COMPLETE_WITH_PROMPT_SIZE);
+  try {
+    const jsonDir = join(log.dir, "perf-metrics");
+    // Same rule as perf-gate.test.mjs: the suffix comes from the process the
+    // gate runs in (writerPlatform), NOT from SD_PERF_MACHINE — the suite runs
+    // on win/mac/linux and must mean the same thing on each.
+    const suffix = writerPlatform();
+    const res = run(withModel(log), { SD_PERF_JSON_DIR: jsonDir, SD_PERF_MACHINE: "linux-x64" });
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const out = join(jsonDir, `perf-7-prompt-size-${suffix}.json`);
+    assert.ok(existsSync(out), "the ⑦ artifact must be written when a mark exists");
+    const doc = JSON.parse(readFileSync(out, "utf8"));
+    assert.equal(doc.kind, "prompt-size");
+    const big = doc.rows.find((r) => r.component === "prompt-size");
+    assert.ok(big, "the headline prompt-size row is present");
+    assert.equal(big.durationMs, 4321, "durationMs carries the character count");
+    assert.equal(big.verdict, "observed", "phase 1 is observation only");
+    assert.equal(big.budget, null, "no numeric line");
+    const parts = doc.rows.filter((r) => r.component.startsWith("prompt-size-"));
+    assert.deepEqual(parts.map((r) => [r.component, r.durationMs]), [
+      ["prompt-size-system", 1234],
+      ["prompt-size-history", 2100],
+      ["prompt-size-tools", 987],
+    ]);
+    assert.equal(big.durationMs, parts.reduce((n, r) => n + r.durationMs, 0), "chars = system + history + tools");
+  } finally {
+    log.cleanup();
+  }
+});
+
+test("⑦ prompt-size: no mark files no perf-7 artifact and never changes the verdict", () => {
+  const log = tmpLog(COMPLETE);
+  try {
+    const jsonDir = join(log.dir, "perf-metrics");
+    const suffix = writerPlatform();
+    const res = run(withModel(log), { SD_PERF_JSON_DIR: jsonDir, SD_PERF_MACHINE: "linux-x64" });
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    assert.equal(existsSync(join(jsonDir, `perf-7-prompt-size-${suffix}.json`)), false,
+      "no mark → no file (file absent = unmeasured)");
   } finally {
     log.cleanup();
   }
