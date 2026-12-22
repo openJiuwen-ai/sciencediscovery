@@ -37,7 +37,6 @@ function results(profile, event = 'workflow_dispatch') {
   if (!policy.windows_desktop) needs['windows-desktop'].result = 'skipped';
   if (!policy.macos_desktop) needs['macos-desktop'].result = 'skipped';
   if (!['daily', 'release'].includes(policy.profile)) {
-    needs['st-real'].result = 'skipped';
     needs['windows-installed-e2e'].result = 'skipped';
   }
   if (!policy.mocked) needs['desktop-mocked'].result = 'skipped';
@@ -49,12 +48,12 @@ function results(profile, event = 'workflow_dispatch') {
 // Evaluate actual workflow expressions, including GitHub's implicit success().
 // This suite uses the JS-compatible boolean/string subset; bracket access
 // preserves GitHub job IDs containing hyphens.
-function eligible(expression, needs, { event = 'workflow_dispatch', refType = 'branch', profile = 'daily', draft = false, cancelled = false, success = true } = {}) {
+function eligible(expression, needs, { event = 'workflow_dispatch', refType = 'branch', profile = 'daily', backend = 'hyperbot', draft = false, cancelled = false, success = true } = {}) {
   if (!expression) return success;
   if (!/\b(?:always|cancelled|success|failure)\(/.test(expression) && !success) return false;
   const source = expression.replace(/needs\.([\w-]+)/g, (_, name) => `needs[${JSON.stringify(name)}]`);
   return runInNewContext(source, {
-    needs, inputs: { profile }, github: { event_name: event, ref_type: refType, event: { pull_request: { draft } } }, always: () => true,
+    needs, inputs: { profile, backend }, github: { event_name: event, ref_type: refType, event: { pull_request: { draft } } }, always: () => true,
     cancelled: () => cancelled, success: () => success, failure: () => !success,
   }, { timeout: 100 });
 }
@@ -178,6 +177,7 @@ test('Desktop real smoke runs and reconciles only for L3 after the frozen plan',
     assert.equal(runnable('desktop-real', needs, { profile }), profile === 'merge');
   }
   assert.equal(runnable('desktop-real', needs, { profile: 'merge', event: 'pull_request' }), false);
+  assert.equal(runnable('desktop-real', needs, { profile: 'merge', backend: 'jiuwenswarm' }), false, 'a JiuwenSwarm selection skips the Hyperbot-only Desktop smoke');
   assert.equal(runnable('desktop-real', { 'real-plan': { result: 'failure' } }, { profile: 'merge' }), false);
   assert.match(jobs['desktop-real'], /run: node \.ci\/run-desktop-real-isolated\.mjs/);
   assert.match(jobs['desktop-real'], /run: node \.ci\/desktop-report\.mjs \.ci-desktop-real real/);
@@ -279,7 +279,7 @@ test('Desktop real planning and Desktop mocked reconciliation use independent ev
 });
 
 test('PR events never enable real entry points or credentialed workers', () => {
-  for (const name of ['real-merge', 'real-scheduled', 'real-plan', 'real-e2e', 'st-real']) {
+  for (const name of ['real-merge', 'real-scheduled', 'real-plan', 'real-e2e']) {
     for (const profile of ['pr', 'merge', 'daily', 'release']) {
       const needs = { ...results(profile), 'real-plan': { result: 'success' } };
       // Exclude PRs even with a malformed paid routing output or direct child call.
@@ -299,19 +299,13 @@ test('the affected plan controls service and Desktop ST and scheduled profiles r
       assert.equal(runnable(name, needs, { event }), true, `${profile}: ${name}`);
       assert.equal(runnable(name, { ...needs, l1: { result: 'failure' } }, { event }), false);
     }
-    assert.equal(runnable('st-real', needs, { event }), profile === 'daily' || profile === 'release');
-    assert.equal(runnable('st-real', { ...needs, l1: { result: 'failure' } }, { event }), false);
   }
   for (const name of jobsOnEveryProfile) {
     assert.ok(required.includes(name));
     assert.equal(runnable(name, results('pr', 'pull_request'), { event: 'pull_request', draft: true }), false);
     assert.equal(runnable(name, results('package')), false);
   }
-  assert.ok(required.includes('st-real'));
   assert.match(jobs['desktop-system'], /run: node \.ci\/run-desktop-e2e\.mjs round2-system/);
-  assert.match(jobs['st-real'], /^    environment: nightly-research$/m);
-  assert.match(jobs['st-real'], /SCIENCE_AGENT_LLM_API_TOKEN: \$\{\{ secrets\.E2E_LLM_TOKEN \}\}/);
-  assert.match(jobs['st-real'], /run: pnpm ci:st:real/);
 });
 
 test('Nightly and Release call all external ST groups outside the PR and merge queue workflow', () => {

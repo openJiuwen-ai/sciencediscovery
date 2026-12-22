@@ -77,17 +77,6 @@ on self-hosted runners, which grant no `sudo` and keep `/srv` root-owned. The
 step exports the chosen path as `SD_TEST_MOUNT_ROOT` and fails if neither is
 writable, so the suite never runs without a valid root.
 
-## Agent-loop smoke tests
-
-Targeted adapter/integration smokes, not wired into `pnpm smoke`; run from the
-repository root. These do not test the product startup and public client path,
-so they are not E2E:
-
-```bash
-./test/api/run_m1_smoke.sh       # Node adapter (hermetic)
-./test/api/run_real_smoke.sh     # live model → tool callbacks
-```
-
 Against a running JiuwenSwarm stack, `test/contract/jw-only/live.mjs` checks
 what only that backend does — conversation continuity, todo planning, context
 compression, history-restart:
@@ -223,7 +212,7 @@ into `coverage/` without running anything. CI's Coverage job does exactly that
 with the UT and ST jobs' uploads; see
 [.ci/README.md](.ci/README.md#coverage-reporting).
 
-Live and hardware layers (`ci:st:real`, `ci:st:npu) fail
+The hardware layer (`ci:st:npu`) fails
 
 closed behind their `CI_ALLOW_*` variables and are never part of a default
 command. See [.ci/README.md](.ci/README.md) for the toolchain
