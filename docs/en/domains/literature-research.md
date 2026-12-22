@@ -61,7 +61,7 @@ In ecology, how do birds achieve precise location and direction navigation durin
 </task>
 ```
 
-The original English question supports comparison with existing experiments. By default the report follows the interface language, unless the request explicitly names another language; the report states the language and its basis. Record a prompt-level language change as an experiment change. Markdown and tables are suitable; extra figures or a prescribed literature count are not required.
+The original English question supports comparison with existing experiments. For everyday use, report language follows a fixed order: an explicit language request in the message wins; otherwise the desktop interface language decides (Chinese interface → Simplified Chinese, English interface → English); if neither is available, English is the default. When the interface language decides, the whole report uses that language rather than only adding a short summary. The saved report states its output language and the basis (explicit request, interface language, or default English). This policy applies to the desktop client and every agent executor (native, JiuwenSwarm, and Hyperbot). Markdown and tables are suitable; extra figures or a prescribed literature count are not required.
 
 ## Confirm requirements
 
@@ -87,6 +87,18 @@ If child tasks appear, inspect their assignments and execution records. Delegati
 Look for usable intermediate artifacts. During everyday collaboration, you can request that existing findings be saved and the same artifact revised later. A chat update saying “retrieval complete” does not establish task completion. If the run repeatedly encounters the same error or repeats queries, inspect recent tool errors and artifacts before narrowing or stopping the task.
 
 Finally, open `deepresearchbench-59.md` in the artifacts area. Confirm it can be previewed and downloaded. The Agent's final reply normally points to it, though delivery is established by the declared Artifact, not by a link in chat. Writing a workspace file and registering an Artifact are separate steps; “the report is written” alone does not confirm delivery.
+
+## Methods and coverage disclosure
+
+Literature reports, including brief scans, should include a concise Methods/Search section so readers can see what was searched and how evidence was selected. Check that it states:
+
+- sources actually used, fallback sources, and any skipped or failed sources; disclose provider failures and the resulting coverage limitations instead of implying broader coverage;
+- search date, queries, and applicable date and language filters;
+- retrieved, screened, and included counts when measured, or `not computed` when they are not; counts must not be invented, and a brief scan must not be presented as a systematic review;
+- the preprint, grey-literature, and non-English inclusion policy, or that those categories are out of scope;
+- inclusion/exclusion or screening criteria, or explicitly `not applied`.
+
+Keep the disclosure proportional to the task. A brief scan does not need to search every category or become a systematic review, and missing fields may be marked `not computed`, `not applied`, or out of scope rather than left unexplained.
 
 ## Analyze results
 
