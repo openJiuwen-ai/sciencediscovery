@@ -136,6 +136,8 @@ The Desktop real entry also owns the benchmark-specific browser journeys. They u
 | `deepresearchbench.real.spec.ts` | L4 | DeepResearchBench samples, final report delivery, and optional RACE/FACT evaluation |
 | `research-team.real.spec.ts` | L4 | Research-team extension, Specialist, MCP signoff, delivery, and independent quality scoring |
 | `literature-review-immune-liver.real.spec.ts` | L4 | Live literature-only Desktop journey with report, counts, chart, and contradiction checks |
+| `quick-start-walkthrough.real.spec.ts` | L4 | Published quick-start walkthrough: plant statistics, literature MCP, DeepWiki, reviewer revision, provenance, and a reusable group-comparison Skill |
+| `agent-team-immune-analysis.real.spec.ts` | L4 | Published Agent Team immune-feature case: delegated analysis, evaluation, report, matrix, clusters, heatmap, and dendrogram |
 | `evolve-compression.real.spec.ts` | L4 | PUCT text-compression tutorial execution and independent search score recording |
 | `evolve-srbench.real.spec.ts` | L4 | LLM-SRBench seeded problem, Desktop evolve design flow, and PUCT result delivery |
 
