@@ -245,19 +245,25 @@ test("a run's snapshots carry the question its turn leads with (W4)", () => {
   // before the agent has said a word. `prompt` is the sentence itself;
   // `userMessageId` is what retires the leading row once the server has
   // persisted the real one.
+  const pathReference = {
+    id: "/tmp/project/data.csv", kind: "local_path" as const, label: "data.csv",
+    path: "/tmp/project/data.csv", pathKind: "file" as const,
+  };
   const queued = fold([
-    { run: { id: "run-9", prompt: "第二问", queueOrder: 2, status: "queued" },
+    { run: { id: "run-9", prompt: "第二问", queueOrder: 2, references: [pathReference], status: "queued" },
       type: "run.queued" } as RunStreamEvent,
   ]);
   assert.equal(queued.prompt, "第二问");
+  assert.deepEqual(queued.promptReferences, [pathReference]);
   assert.equal(queued.userMessageId, undefined);
 
   const taken = fold([
     queued,
-    { run: { id: "run-9", prompt: "第二问", queueOrder: 2, status: "running" },
+    { run: { id: "run-9", prompt: "第二问", queueOrder: 2, references: [pathReference], status: "running" },
       status: "running", type: "run.status" } as RunStreamEvent,
   ]);
   assert.equal(taken.prompt, "第二问", "the takeover kept the question");
+  assert.deepEqual(taken.promptReferences, [pathReference], "the takeover kept the leading row's context chips");
   assert.equal(taken.status, "running");
 
   // The server persists the message only once the run is executing, so the

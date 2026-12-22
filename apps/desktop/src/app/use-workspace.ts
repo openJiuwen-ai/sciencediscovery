@@ -201,6 +201,9 @@ export interface ConfirmRequest {
 export interface PendingMessage {
   content: string;
   kind?: ChatMessage["kind"];
+  /** Local path references sent with this message, kept on the optimistic echo
+   *  so its chips remain visible until the server's persisted copy arrives. */
+  references?: ComposerReference[];
 }
 
 /** A queued row the reader pressed "send now" on, echoed until the running
@@ -227,6 +230,9 @@ export interface PendingDelivery {
   runId: string;
   /** The reader's words, as the queued row showed them. */
   content: string;
+  /** Context references carried by the queued run's snapshot, so the pressed
+   *  row keeps its local_path chips while it waits. */
+  references?: ComposerReference[];
 }
 
 export type { PreviewSlot, TabState } from "./preview-tabs.js";
@@ -2266,7 +2272,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // delete the question its answer is still working on.
       commitPendingDeliveries((current) => current.some((entry) => entry.runId === runId)
         ? current
-        : [...current, { content: run.prompt, runId }]);
+        : [...current, {
+          content: run.prompt,
+          ...(run.references?.length ? { references: run.references } : {}),
+          runId,
+        }]);
       commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
       // #2622: choose the request from whether a turn is actually streaming,
       // not from cached detail — after a Stop `runningRef` clears when the
@@ -2603,6 +2613,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // queued run executes and the server persists it), no running flag, no
       // stream abort ownership.
       const queuedBehindActiveRun = runningRef.current;
+      // Snapshot the context references at the press so the optimistic echo
+      // and the wire carry the same set. A client-origin turn never consumes
+      // the reader's composer context.
+      const outgoingContextReferences = clientOrigin === undefined ? [...contextReferencesRef.current] : [];
       // The clock starts at the press, and only for the message that starts
       // the live run: a queued one executes later, on a wire that renders
       // nothing here, so it is not a turn this module can time.
@@ -2622,7 +2636,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // carries the note the server will store it with, so the live echo is
         // already drawn as the client's own rather than as the reader's.
         setPendingMessage(clientOrigin === undefined
-          ? { content: text }
+          ? {
+            content: text,
+            ...(outgoingContextReferences.length ? { references: outgoingContextReferences } : {}),
+          }
           : { content: text, kind: "auto_continue_notice" });
       }
       // A Session created for this message starts empty: the sentence is on its
@@ -2650,7 +2667,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         const sentIds = new Set(sentAttachments.map(({ cardId }) => cardId));
         commitAttachments((current) => current.filter((card) => !sentIds.has(card.id)));
       }
-      const sentContextReferences = clientOrigin !== undefined ? [] : contextReferencesRef.current;
+      const sentContextReferences = outgoingContextReferences;
       if (sentContextReferences.length) commitContextReferences(() => []);
       const sentReferences = [...sentAttachments.map(({ reference }) => reference), ...sentContextReferences];
       if (!queuedBehindActiveRun) {

@@ -1238,7 +1238,15 @@ export function Conversation({
             so the pending echo carries its kind. */}
         {pending !== undefined ? (pending.kind !== undefined && pending.kind !== "message"
           ? <NoticeRow message={{ content: pending.content, kind: pending.kind }} onOpenSettings={onOpenConfigurationSettings} />
-          : <UserRow content={pending.content} files={uploads.trailing} workspaceMedia={workspaceMedia} />) : null}
+          : (
+            <UserRow
+              content={pending.content}
+              files={uploads.trailing}
+              onReferenceClick={referenceClick}
+              references={pending.references}
+              workspaceMedia={workspaceMedia}
+            />
+          )) : null}
         {/* A queued turn begins before its question is a message: the hand-off
             replays the run's own `run.queued` snapshot, which carries the
             sentence as it was sent, and the answer that follows starts
@@ -1248,7 +1256,13 @@ export function Conversation({
             moment it exists (`userMessageId` names it): the leading row is
             dropped rather than doubled, and a run whose message was already
             written never draws one at all. */}
-        {liveRun && leadingQuestion !== undefined ? <UserRow content={leadingQuestion} /> : null}
+        {liveRun && leadingQuestion !== undefined ? (
+          <UserRow
+            content={leadingQuestion}
+            onReferenceClick={referenceClick}
+            references={visibleRun.promptReferences}
+          />
+        ) : null}
         {liveRun ? (
           <AssistantTurns
             permissionHost={permissionHost}
@@ -1308,6 +1322,8 @@ export function Conversation({
             content={entry.content}
             files={uploads.trailing}
             key={entry.runId}
+            onReferenceClick={referenceClick}
+            references={entry.references}
           />
         ))}
         {presentation.visibleRequests.map(renderConfiguration)}

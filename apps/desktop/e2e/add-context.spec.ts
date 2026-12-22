@@ -93,8 +93,8 @@ test("add context Files and Folder become local_path chips, send without upload,
       .toEqual(["/Users/me/measurements.csv"]);
 
     await page.getByRole("button", { name: "移除 measurements.csv" }).click();
-    await expect(page.locator(".context-chip")).toHaveCount(0);
-    await expect(page.locator(".context-tray")).toHaveCount(0);
+    await expect(page.locator(".composer .context-chip")).toHaveCount(0);
+    await expect(page.locator(".composer .context-tray")).toHaveCount(0);
   });
 
   await test.step("Folder lists files with sizes, supports unchecking and cancel leaves no chip", async () => {
@@ -109,7 +109,7 @@ test("add context Files and Folder become local_path chips, send without upload,
     const checks = panel.locator('input[type="checkbox"]');
     await expect(checks).toHaveCount(3);
     await panel.getByRole("button", { name: "取消" }).click();
-    await expect(page.locator(".context-chip")).toHaveCount(0);
+    await expect(page.locator(".composer .context-chip")).toHaveCount(0);
 
     await addContext.click();
     await page.locator(".context-menu").getByRole("menuitem", { name: /^文件夹 /u }).click();
@@ -137,7 +137,8 @@ test("add context Files and Folder become local_path chips, send without upload,
       }],
       uiLocale: "zh-CN",
     });
-    await expect(page.locator(".context-chip")).toHaveCount(0);
+    await expect(page.locator(".composer .context-tray .context-chip")).toHaveCount(0);
+    await expect(page.locator(".message.user .user-context-tray .context-chip")).toHaveCount(1);
     await expect(page.locator(".message.user .user-context-tray .context-chip-name")).toHaveText("protocol.md");
     expect(mock.calls.some((call) => call.path.includes("/workspace/upload"))).toBe(false);
   });
