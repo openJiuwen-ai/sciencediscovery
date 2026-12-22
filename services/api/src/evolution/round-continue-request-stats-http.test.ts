@@ -122,7 +122,9 @@ type ContinueBody = {
 
 test("first continue POST sums this request retrieval stats without merging old hits", async (context: TestContext) => {
   const root = await mkdtemp(resolve(tmpdir(), "continue-request-stats-"));
-  let slowCall = 0;
+  const realNow = Date.now.bind(Date);
+  let clockMs = realNow();
+  let pendingDelayMs = 0;
   const calls = { sequence: 0, structure: 0 };
   const generation = { objectId: "" };
   const snapshots: Array<{ nodes: Array<{ id: string; properties: { session_id: string } }>; edges: Array<{ source: string; target: string }> }> = [];
@@ -171,7 +173,10 @@ test("first continue POST sums this request retrieval stats without merging old 
       sequence: {
         async search() {
           calls.sequence += 1;
-          if (slowCall === calls.sequence) await new Promise((done) => setTimeout(done, 120));
+          if (pendingDelayMs > 0) {
+            clockMs += pendingDelayMs;
+            pendingDelayMs = 0;
+          }
           return [{
             channel: "sequence" as const, externalId: "mmseqs-1", objectId: generation.objectId, generation: 1,
             basis: { metric: "bits", value: 42, unit: "bit" },
@@ -188,6 +193,7 @@ test("first continue POST sums this request retrieval stats without merging old 
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   context.after(async () => {
+    Date.now = realNow;
     await closeApiServer(server);
     await new Promise<void>((done) => graph.close(() => done()));
     await new Promise<void>((done) => evolve.close(() => done()));
@@ -256,11 +262,12 @@ test("first continue POST sums this request retrieval stats without merging old 
 
   const originalGet = SessionStore.prototype.getArtifactVersion;
   const originalFinish = EvolutionStore.prototype.finishRun;
+  Date.now = () => clockMs;
 
   for (const revoke of [false, true]) {
     const previous = counted();
     let finished = false;
-    slowCall = previous.sequence + 1;
+    pendingDelayMs = 120;
     EvolutionStore.prototype.finishRun = async function (...args) {
       const result = await originalFinish.apply(this, args);
       if (calls.sequence > previous.sequence && calls.structure > previous.structure) finished = true;
@@ -286,6 +293,7 @@ test("first continue POST sums this request retrieval stats without merging old 
         retrievalEnabled: true,
         retrievalObject: { versionId: versions[0]!.id },
       };
+      const firstClock = clockMs;
       const first = await request(`/api/evolve/runs/${runId}/continue`, {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -296,7 +304,8 @@ test("first continue POST sums this request retrieval stats without merging old 
       assert.equal(first.retrieval.nativeVerified, false);
       assert.equal(first.retrieval.called, true);
       assert.equal(first.retrieval.source, "synthetic-adapter");
-      assert.equal(first.retrieval.elapsedMs >= 110, true);
+      assert.equal(clockMs - firstClock, 120);
+      assert.equal(first.retrieval.elapsedMs, 120);
       assert.equal(channelOf(first, "sequence")?.called, true);
       assert.equal(channelOf(first, "structure")?.called, true);
       assert.equal(first.retrieval.hits.length, revoke ? 0 : 1);
@@ -309,6 +318,8 @@ test("first continue POST sums this request retrieval stats without merging old 
       }
 
       const afterFirst = counted();
+      pendingDelayMs = revoke ? 0 : 40;
+      const replayClock = clockMs;
       const replay = await request(`/api/evolve/runs/${runId}/continue`, {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -320,9 +331,12 @@ test("first continue POST sums this request retrieval stats without merging old 
       assert.equal(channelOf(replay, "sequence")?.called, !revoke);
       assert.equal(channelOf(replay, "structure")?.called, !revoke);
       assert.equal(replay.retrieval.nativeVerified, false);
-      if (!revoke) assert.equal(replay.retrieval.elapsedMs < 110, true);
+      assert.equal(clockMs - replayClock, revoke ? 0 : 40);
+      assert.equal(replay.retrieval.elapsedMs, revoke ? 0 : 40);
 
       const afterReplay = counted();
+      pendingDelayMs = revoke ? 0 : 25;
+      const rereadClock = clockMs;
       const reread = await request(`/api/evolve/runs/${first.childRun.id}/continue`) as ContinueBody;
       assert.equal(reread.childRun.id, first.childRun.id);
       assert.deepEqual(delta(afterReplay, counted()), revoke ? { sequence: 0, structure: 0 } : { sequence: 1, structure: 1 });
@@ -330,11 +344,12 @@ test("first continue POST sums this request retrieval stats without merging old 
       assert.equal(channelOf(reread, "sequence")?.called, !revoke);
       assert.equal(channelOf(reread, "structure")?.called, !revoke);
       assert.equal(reread.retrieval.nativeVerified, false);
-      if (!revoke) assert.equal(reread.retrieval.elapsedMs < 110, true);
+      assert.equal(clockMs - rereadClock, revoke ? 0 : 25);
+      assert.equal(reread.retrieval.elapsedMs, revoke ? 0 : 25);
     } finally {
       SessionStore.prototype.getArtifactVersion = originalGet;
       EvolutionStore.prototype.finishRun = originalFinish;
-      slowCall = 0;
+      pendingDelayMs = 0;
     }
   }
 });
