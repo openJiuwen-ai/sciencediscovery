@@ -462,6 +462,113 @@ describe("the evolve continue panel refreshes the committed round", () => {
     }
   });
 
+  it("shows authorised history channels after a continue with retrieval on", async () => {
+    setLanguage("zh-CN");
+    const posts: Array<{ retrievalEnabled?: boolean; retrievalObject?: { versionId: string } }> = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return plan();
+        if (path.endsWith("/artifacts")) return [{ id: "artifact-1", logicalName: "seq.fa" }];
+        if (path.includes("/versions")) return [{ id: "version-1", artifactId: "artifact-1" }];
+        posts.push(JSON.parse(init!.body!) as { retrievalEnabled?: boolean; retrievalObject?: { versionId: string } });
+        return {
+          parentRunId: "run-1",
+          childRun: { id: "child-X" },
+          reused: ["A"],
+          recomputed: ["n3"],
+          retrieval: {
+            enabled: true,
+            called: true,
+            elapsedMs: 4,
+            nativeVerified: false,
+            source: "synthetic-adapter",
+            channels: [
+              { channel: "sequence", called: true, status: "hits", hits: 1 },
+              { channel: "structure", called: true, status: "unavailable", reason: "synthetic structure adapter failed", hits: 0 },
+            ],
+            hits: [{
+              caseId: "case-1",
+              citations: [{ name: "seq.fa", version: 1, sha256: "abc" }],
+              channels: [{ channel: "sequence", basis: { metric: "bits", value: 42, unit: "bit" } }],
+            }],
+          },
+        };
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel client={client as never} run={run()} onRunChanged={() => {}} onError={() => {}} />);
+    });
+    try {
+      await flush();
+      const toggle = view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0];
+      await act(async () => { toggle!.props.onChange({ target: { checked: true } }); });
+      await flush();
+      await flush();
+      await flush();
+      await flush();
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      await flush();
+      assert.equal(posts[0]?.retrievalEnabled, true);
+      assert.equal(posts[0]?.retrievalObject?.versionId, "version-1");
+      const html = JSON.stringify(view.toJSON());
+      assert.equal(html.includes(TEXT.evolve.continueRound.retrievalNative), true);
+      assert.equal(html.includes("bits 42 bit"), true);
+      assert.equal(html.includes("seq.fa"), true);
+      assert.equal(html.includes("synthetic structure adapter failed"), true);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not submit the previous plan after a refresh read fails", async () => {
+    setLanguage("zh-CN");
+    let current = run({ status: "running", lastSeq: 3 });
+    let gets = 0;
+    let failNext = false;
+    const posts: Array<{ commitId: string }> = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) {
+          gets += 1;
+          if (failNext) throw new Error("temporary read failure");
+          return planFor(current.lastSeq === 7 ? "c2" : "c1", current.lastSeq === 7 ? 2 : 1);
+        }
+        posts.push(JSON.parse(init!.body!) as { commitId: string });
+        return { parentRunId: current.id, childRun: { id: "child-X" }, reused: ["A"], recomputed: [] };
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel client={client as never} run={current} onRunChanged={() => {}} onError={() => {}} />
+    );
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(render()); });
+    try {
+      await flush();
+      failNext = true;
+      current = { ...current, status: "succeeded", lastSeq: 7 };
+      await act(async () => { view.update(render()); });
+      await flush();
+      assert.equal(view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue).length, 0);
+      assert.equal(posts.length, 0);
+      failNext = false;
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.reload)[0]!.props.onClick();
+      });
+      await flush();
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      await flush();
+      assert.equal(posts[0]?.commitId, "c2");
+      assert.equal(gets >= 3, true);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
   it("does not show a late continue result after the round changes", async () => {
     setLanguage("zh-CN");
     let current = run({ lastSeq: 3 });

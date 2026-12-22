@@ -2650,6 +2650,16 @@ export const EN: Text = {
       none: "none",
       nextSource: (reused: string, added: string) =>
         `The next round is built by the server from the committed list: reuse ${reused}, add ${added}.`,
+      readFailed: "The latest round could not be read. The previous plan cannot be submitted until it is read again.",
+      reload: "Read again",
+      retrieval: "Query history while continuing",
+      retrievalObject: "Query object",
+      retrievalOff: "History query is closed. Neither channel was called.",
+      retrievalNative: "Native MMseqs2 and Foldseek are unverified. These results come from a test adapter or an explicit degradation.",
+      channelCalled: (name: string, called: string, status: string, hits: number) =>
+        `${name} ${called}, status ${status}, verified hits ${hits}`,
+      calledYes: "called",
+      calledNo: "not called",
     },
 
     status: {

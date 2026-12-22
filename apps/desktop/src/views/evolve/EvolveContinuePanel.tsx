@@ -29,6 +29,8 @@ import {
   type EvolveContinuePlan,
   type EvolveContinueResult,
 } from "../../api/evolve.js";
+import { listArtifacts, listArtifactVersions } from "../../api/sessions.js";
+import type { ScientificArtifact, ScientificArtifactVersion } from "../../api/types.js";
 import { TEXT } from "../../text.js";
 
 interface Props {
@@ -71,6 +73,13 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [planFailed, setPlanFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [retrievalEnabled, setRetrievalEnabled] = useState(false);
+  const [artifacts, setArtifacts] = useState<ScientificArtifact[]>([]);
+  const [versions, setVersions] = useState<ScientificArtifactVersion[]>([]);
+  const [artifactId, setArtifactId] = useState("");
+  const [versionId, setVersionId] = useState("");
   const requestId = useRef<string | undefined>(undefined);
   const planEpoch = useRef(0);
   const shownRun = useRef(run.id);
@@ -82,6 +91,42 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const blocked = localReason(run);
 
   useEffect(() => {
+    if (!retrievalEnabled || blocked || typeof client.request !== "function") {
+      setArtifacts([]);
+      setVersions([]);
+      setArtifactId("");
+      setVersionId("");
+      return;
+    }
+    let cancelled = false;
+    void listArtifacts(client, run.sessionId).then((next) => {
+      if (cancelled) return;
+      setArtifacts(next);
+      setArtifactId(next[0]?.id ?? "");
+    }).catch(() => {
+      if (!cancelled) setArtifacts([]);
+    });
+    return () => { cancelled = true; };
+  }, [blocked, client, retrievalEnabled, run.sessionId]);
+
+  useEffect(() => {
+    if (!retrievalEnabled || !artifactId) {
+      setVersions([]);
+      setVersionId("");
+      return;
+    }
+    let cancelled = false;
+    void listArtifactVersions(client, run.sessionId, artifactId).then((next) => {
+      if (cancelled) return;
+      setVersions(next);
+      setVersionId(next[next.length - 1]?.id ?? "");
+    }).catch(() => {
+      if (!cancelled) setVersions([]);
+    });
+    return () => { cancelled = true; };
+  }, [artifactId, client, retrievalEnabled, run.sessionId]);
+
+  useEffect(() => {
     const epoch = ++planEpoch.current;
     if (shownRun.current !== run.id) {
       shownRun.current = run.id;
@@ -90,6 +135,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       setPlan(undefined);
       setResult(undefined);
       setFailed(false);
+      setPlanFailed(false);
     }
     if (blocked || typeof client.request !== "function") {
       setRefreshing(false);
@@ -97,6 +143,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     }
     // A progress update must not submit the plan from the previous read.
     setRefreshing(true);
+    setPlanFailed(false);
     let cancelled = false;
     void getEvolveContinuePlan(client, run.id).then((next) => {
       if (cancelled || epoch !== planEpoch.current) return;
@@ -108,17 +155,19 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       }
       shownRound.current = nextRound;
       setPlan(next);
+      setPlanFailed(false);
       setRefreshing(false);
     }).catch((reason: unknown) => {
       if (cancelled || epoch !== planEpoch.current) return;
       setRefreshing(false);
+      setPlanFailed(true);
       onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     });
     return () => { cancelled = true; };
-  }, [blocked, client, run.id, run.lastSeq, run.status]);
+  }, [blocked, client, reload, run.id, run.lastSeq, run.status]);
 
   const submit = useCallback(async (): Promise<void> => {
-    if (busy || refreshing || !plan?.canContinue || !plan.lastRound) return;
+    if (busy || refreshing || planFailed || !plan?.canContinue || !plan.lastRound) return;
     const epoch = planEpoch.current;
     const round = roundIdentity(plan);
     if (!requestId.current) {
@@ -133,6 +182,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         engineRound: plan.lastRound.engineRound,
         commitId: plan.lastRound.commitId,
         items: plan.nextItems ?? plan.lastRound.items,
+        retrievalEnabled,
+        ...(retrievalEnabled && versionId ? { retrievalObject: { versionId } } : {}),
       });
       if (epoch !== planEpoch.current || round !== shownRound.current) return;
       setResult(next);
@@ -145,7 +196,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     } finally {
       setBusy(false);
     }
-  }, [busy, client, plan, refreshing, run.id, run.sessionId]);
+  }, [busy, client, plan, planFailed, refreshing, retrievalEnabled, run.id, run.sessionId, versionId]);
 
   const reason = blocked
     ?? (plan && !plan.canContinue ? (plan.reason ?? TEXT.evolve.continueRound.noRound) : undefined);
@@ -164,7 +215,40 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           ).map((item) => item.itemId).join(", ") || TEXT.evolve.continueRound.none,
         )}</p>
       ) : null}
-      {!refreshing && !reason && plan?.canContinue ? (
+      {planFailed ? (
+        <>
+          <p className="evolve-continue-reason">{TEXT.evolve.continueRound.readFailed}</p>
+          <button className="evolve-continue-button" onClick={() => setReload((value) => value + 1)} type="button">
+            {TEXT.evolve.continueRound.reload}
+          </button>
+        </>
+      ) : null}
+      {!reason && plan?.canContinue ? (
+        <label className="evolve-continue-hint">
+          <input
+            checked={retrievalEnabled}
+            onChange={(event) => setRetrievalEnabled(event.target.checked)}
+            type="checkbox"
+          />
+          {TEXT.evolve.continueRound.retrieval}
+        </label>
+      ) : null}
+      {retrievalEnabled && artifacts.length ? (
+        <label className="evolve-continue-hint">
+          {TEXT.evolve.continueRound.retrievalObject}
+          <select value={artifactId} onChange={(event) => setArtifactId(event.target.value)}>
+            {artifacts.map((artifact) => (
+              <option key={artifact.id} value={artifact.id}>{artifact.logicalName ?? artifact.id}</option>
+            ))}
+          </select>
+          <select value={versionId} onChange={(event) => setVersionId(event.target.value)}>
+            {versions.map((version) => (
+              <option key={version.id} value={version.id}>{version.id}</option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {!refreshing && !planFailed && !reason && plan?.canContinue ? (
         <button
           className="evolve-continue-button"
           disabled={busy}
@@ -174,7 +258,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           {busy ? TEXT.evolve.continueRound.continuing : TEXT.evolve.continueRound.continue}
         </button>
       ) : null}
-      {!refreshing && failed ? (
+      {!refreshing && !planFailed && failed ? (
         <>
           <p className="evolve-continue-reason">{TEXT.evolve.continueRound.failed}</p>
           <button className="evolve-continue-button" disabled={busy} onClick={() => void submit()} type="button">
@@ -188,6 +272,31 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           <p>{TEXT.evolve.continueRound.child(result.childRun.id)}</p>
           <p>{TEXT.evolve.continueRound.reused(result.reused.join(", ") || TEXT.evolve.continueRound.none)}</p>
           <p>{TEXT.evolve.continueRound.recomputed(result.recomputed.join(", ") || TEXT.evolve.continueRound.none)}</p>
+          {result.retrieval ? (
+            <div className="evolve-continue-retrieval">
+              <p>{TEXT.evolve.continueRound.retrievalNative}</p>
+              {result.retrieval.enabled ? null : <p>{TEXT.evolve.continueRound.retrievalOff}</p>}
+              {result.retrieval.reason ? <p>{result.retrieval.reason}</p> : null}
+              {result.retrieval.channels.map((channel) => (
+                <p key={channel.channel}>
+                  {TEXT.evolve.continueRound.channelCalled(
+                    channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure,
+                    channel.called ? TEXT.evolve.continueRound.calledYes : TEXT.evolve.continueRound.calledNo,
+                    channel.status,
+                    channel.hits,
+                  )}
+                  {channel.reason ? ` ${channel.reason}` : ""}
+                </p>
+              ))}
+              {result.retrieval.hits.map((hit) => (
+                <p key={hit.caseId}>
+                  {hit.caseId}
+                  {hit.channels.map((channel) => ` ${channel.basis.metric} ${channel.basis.value} ${channel.basis.unit}`).join("")}
+                  {hit.citations.map((citation) => ` ${citation.name} ${citation.version} ${citation.sha256}`).join("")}
+                </p>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </section>

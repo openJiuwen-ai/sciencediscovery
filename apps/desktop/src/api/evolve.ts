@@ -113,6 +113,27 @@ export interface EvolveContinueResult {
   reused: string[];
   recomputed: string[];
   requestId: string;
+  retrievalEnabled?: boolean;
+  retrieval?: {
+    enabled: boolean;
+    called: boolean;
+    elapsedMs: number;
+    nativeVerified: boolean;
+    source: "none" | "synthetic-adapter";
+    reason?: string;
+    channels: Array<{
+      channel: "sequence" | "structure";
+      called: boolean;
+      status: string;
+      reason?: string;
+      hits: number;
+    }>;
+    hits: Array<{
+      caseId: string;
+      citations: Array<{ name: string; version: number; sha256: string }>;
+      channels: Array<{ channel: "sequence" | "structure"; basis: { metric: string; value: number; unit: string } }>;
+    }>;
+  };
 }
 
 export function getEvolveContinuePlan(client: ApiClient, runId: string): Promise<EvolveContinuePlan> {
@@ -128,6 +149,8 @@ export function continueEvolveRun(
     engineRound: number;
     commitId: string;
     items: EvolveContinueItem[];
+    retrievalEnabled?: boolean;
+    retrievalObject?: { versionId: string };
   },
 ): Promise<EvolveContinueResult> {
   return client.request<EvolveContinueResult>(`/api/evolve/runs/${encodeURIComponent(runId)}/continue`, {

@@ -2703,6 +2703,16 @@ export const ZH = {
       none: "无",
       nextSource: (reused: string, added: string) =>
         `下一轮条目由服务端根据已提交清单生成：沿用 ${reused}，新增 ${added}。`,
+      readFailed: "最新轮次读取失败。恢复前不能提交上一份计划。",
+      reload: "重新读取",
+      retrieval: "继续时查询历史",
+      retrievalObject: "查询对象",
+      retrievalOff: "历史查询已关闭，两路都没有调用。",
+      retrievalNative: "原生 MMseqs2 与 Foldseek 尚未验证。当前结果来自测试适配器或明确降级。",
+      channelCalled: (name: string, called: string, status: string, hits: number) =>
+        `${name}${called}，状态 ${status}，已核验命中 ${hits}`,
+      calledYes: "已调用",
+      calledNo: "未调用",
     },
 
     status: {
