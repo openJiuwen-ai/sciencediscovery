@@ -839,6 +839,25 @@ export class ShellExecutions {
     return this.snapshot(owner.sessionId).filter((item) => item.agentId === owner.agentId).map(({ resultRef: _, ...item }) => ({ ...item, recovery: item.recovery ?? unknownRecovery() }));
   }
 
+  /** Background executions for several Sessions from one durable read. The
+   *  session list summary must not issue a query per Session or per owner. */
+  backgroundBySessions(sessionIds: readonly string[]): Map<string, AgentShellExecution[]> {
+    const result = new Map<string, AgentShellExecution[]>();
+    if (!sessionIds.length) return result;
+    const rows = this.db.prepare("SELECT session, record FROM shell_executions WHERE session IN (SELECT value FROM json_each(?)) ORDER BY rowid")
+      .all(JSON.stringify([...new Set(sessionIds)])) as Array<{ session: string; record: string }>;
+    for (const row of rows) {
+      const record = readRecord(row.record);
+      if (record.background !== true) continue;
+      const session = String(row.session);
+      const list = result.get(session) ?? [];
+      const { resultRef: _, ...execution } = publicRecord(record);
+      list.push({ ...execution, recovery: execution.recovery ?? unknownRecovery() } as AgentShellExecution);
+      result.set(session, list);
+    }
+    return result;
+  }
+
   /** The catalog entry alone: state and timestamps without reading the result payload. */
   find(id: string, owner: ExecutionOwner): AgentShellExecution {
     const { resultRef: _, ...execution } = publicRecord(this.record(id, owner));

@@ -300,6 +300,9 @@ import {
 import { ideaTreeSkillDeletionReferences } from "../idea-tree/deletion-impact.js";
 import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 import { CommandRefused } from "../idea-tree/research.js";
+import { buildBackgroundTasks } from "../background-tasks.js";
+import { handleBackgroundTaskAction, handleBackgroundTasksList } from "./background-tasks.js";
+import type { EvolveRun } from "@sciencediscovery/schema";
 import { resolveEnvironmentInstallRequest } from "../environment-sources.js";
 import {
   inferMediaType,
@@ -1596,6 +1599,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     store.assertSessionAllowsRemoteRunner(sessionId, runnerId);
     return remoteCompute.runnerClient(runnerId);
   };
+  const backgroundRouteDeps = { store, evolutionStore, evolveOrchestrator, ideaResearch, shellExecutionRunnerFor };
 
   const server = createServer(async (request, response) => {
     const requestId = randomUUID();
@@ -4196,10 +4200,31 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // One join for the whole page: a per-row run read here would turn every
         // sidebar refresh into an N+1 against session-runs.
         const activeRuns = await store.listActiveSessionRuns(sessions.map((session) => session.id));
-        sendJson(response, 200, sessions.map((session) => {
+        // One evolve read for the whole page, grouped by Session the same way.
+        const evolveRunsBySession = new Map<string, EvolveRun[]>();
+        for (const run of await evolutionStore.listRuns()) {
+          if (run.sourceRunId || run.origin === "snapshot") continue;
+          const runs = evolveRunsBySession.get(run.sessionId) ?? [];
+          runs.push(run);
+          evolveRunsBySession.set(run.sessionId, runs);
+        }
+        // The summary uses batched local reads only: it must not query the Idea
+        // Tree engine or read executions per owner, which would make every
+        // project session listing wait on the engine or turn into an N+1.
+        const sessionIds = sessions.map((session) => session.id);
+        const executionsBySession = store.shellExecutions.backgroundBySessions(sessionIds);
+        const withBackground = sessions.map((session) => {
           const activeRun = activeRuns.get(session.id);
-          return activeRun === undefined ? session : { ...session, activeRun };
-        }));
+          const { counts } = buildBackgroundTasks({
+            evolveRuns: evolveRunsBySession.get(session.id) ?? [],
+            executions: executionsBySession.get(session.id) ?? [],
+          });
+          return {
+            ...(activeRun === undefined ? session : { ...session, activeRun }),
+            background: { active: counts.active, blocked: counts.blocked, paused: counts.paused },
+          };
+        });
+        sendJson(response, 200, withBackground);
         return;
       }
       if (projectSessions && request.method === "POST") {
@@ -5814,6 +5839,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
+      const backgroundActionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/background-tasks\/([^/]+)\/([^/]+)\/actions\/([^/]+)$/);
+      if (backgroundActionMatch && request.method === "POST") {
+        await handleBackgroundTaskAction(response, backgroundRouteDeps,
+          decodePathParam(backgroundActionMatch[1]!, "sessionId"),
+          decodePathParam(backgroundActionMatch[2]!, "kind"),
+          decodePathParam(backgroundActionMatch[3]!, "id"),
+          decodePathParam(backgroundActionMatch[4]!, "action"));
+        return;
+      }
+      const backgroundTasksMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/background-tasks$/);
+      if (backgroundTasksMatch && request.method === "GET") {
+        await handleBackgroundTasksList(response, backgroundRouteDeps, decodePathParam(backgroundTasksMatch[1]!, "sessionId"));
+        return;
+      }
       const activityMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/agent-activity(?:\/(executions|transfers|timers)\/([^/]+)\/(logs|cancel|reconcile))?$/);
       if (activityMatch) {
         const sessionId = decodePathParam(activityMatch[1]!, "sessionId");
