@@ -482,6 +482,27 @@ function safeFailureValue(value: JsonValue, depth = 0): JsonValue {
   ]));
 }
 
+/** The per-attempt timeout budget and the budget a timeout envelope records (#2334).
+ * `timeoutMs` is what the call is actually held to: the configured per-call
+ * ceiling when one exists, otherwise the remaining invocation deadline. The
+ * envelope's `budgetS` records the limit that actually bounded the call — the
+ * ceiling unless the invocation deadline was tighter, a retry already narrowed
+ * it, or no ceiling is configured — so pre-attempt bookkeeping drift can never
+ * turn a 1 s ceiling into 0.999 s. */
+export function mcpTimeoutBudgetMs(input: {
+  remainingMs: number;
+  executionTimeoutMs: number;
+  toolCallTimeoutSeconds?: number;
+  attemptNumber?: number;
+}): { timeoutMs: number; budgetMs: number } {
+  const ceiling = input.toolCallTimeoutSeconds !== undefined ? input.toolCallTimeoutSeconds * 1_000 : undefined;
+  const timeoutMs = ceiling !== undefined ? Math.min(input.remainingMs, ceiling) : input.remainingMs;
+  if (ceiling === undefined || (input.attemptNumber ?? 1) > 1 || input.executionTimeoutMs < ceiling) {
+    return { timeoutMs, budgetMs: timeoutMs };
+  }
+  return { timeoutMs, budgetMs: ceiling };
+}
+
 /** The status an envelope stands for. Reads typed fields only, so a JSON key or
  * a class name cannot move a transport fault into the timeout bucket. */
 export function statusForEnvelope(failure: McpFailureEnvelope): McpAttemptStatus {
@@ -934,9 +955,9 @@ export class McpNodeClient {
       const remaining = deadline - attemptStarted;
       let retryAfterMs: number | undefined;
       let upstream: McpAttempt["upstream"];
-      // Kept in attempt scope: the catch needs the deadline it actually gave
-      // the call to put `budgetS` on a timeout envelope (#2114).
-      let attemptTimeoutMs: number | undefined;
+      // Kept in attempt scope: the catch needs the budget the call was held
+      // to put `budgetS` on a timeout envelope (#2114, #2334).
+      let attemptBudgetS: number | undefined;
       failure = undefined;
       finalBlocks = undefined;
       finalStructured = undefined;
@@ -946,10 +967,14 @@ export class McpNodeClient {
       } else {
         try {
           const client = await this.session(request.serverId, server);
-          const timeout = server.toolCallTimeoutSeconds !== undefined
-            ? Math.min(remaining, server.toolCallTimeoutSeconds * 1_000)
-            : remaining;
-          attemptTimeoutMs = timeout;
+          const budget = mcpTimeoutBudgetMs({
+            attemptNumber,
+            executionTimeoutMs: request.execution.timeoutMs,
+            remainingMs: remaining,
+            ...(server.toolCallTimeoutSeconds !== undefined ? { toolCallTimeoutSeconds: server.toolCallTimeoutSeconds } : {}),
+          });
+          const timeout = budget.timeoutMs;
+          attemptBudgetS = budget.budgetMs / 1_000;
           const result = await client.callTool(
             { arguments: request.arguments as Record<string, unknown>, name: request.toolName },
             undefined,
@@ -1027,8 +1052,8 @@ export class McpNodeClient {
               ...(classified.exception ? { exception: classified.exception } : {}),
               ...(targetOrigin ? { endpoint: targetOrigin, method: "POST" } : {}),
               failureScope: "unknown",
-              ...(classified.status === "timeout" && attemptTimeoutMs !== undefined
-                ? { budgetS: attemptTimeoutMs / 1_000 }
+              ...(classified.status === "timeout" && attemptBudgetS !== undefined
+                ? { budgetS: attemptBudgetS }
                 : {}),
             });
           }
