@@ -6,7 +6,7 @@
 
 ScienceDiscovery 默认由平台的 `task` 工具分发子任务，每个子任务创建独立的 AgentRun。
 执行器与分发方式是两个不同的选择：使用 JiuwenSwarm 执行器时，主 Agent 和平台分发的子 Agent
-都由 Swarm 执行；使用内置执行器时，则运行 Node 原生 loop。
+都由 Swarm 执行；使用 Hyperbot 执行器时，两者都由 Hyperbot 执行。
 
 ```text
 主 Agent（Swarm 执行）
@@ -178,7 +178,7 @@ subagents/<subagentId>/
 
 ## 9. 相关入口
 
-- [agent-backend.md](agent-backend.md) — Node 原生 loop 的模块结构、历史压缩与工具调度
+- [agent-backend.md](agent-backend.md) — executor 接缝、共享 helper 与模型传输
 - [builtin-tools.md](../reference/builtin-tools.md) — `task`、`read_skill` 等模型可见工具
 - [skill-progressive-disclosure.md](skill-progressive-disclosure.md) — skill 渐进式披露与 frozen snapshot
 - `packages/workspace/src/prompt.ts` — `<subagent_system>` 与 prompt 版本

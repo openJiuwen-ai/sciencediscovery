@@ -80,6 +80,6 @@ system prompt 逐个列出 <package_path> 与 <package_hash>
 
 ## 相关入口
 
-- [agent-backend.md](agent-backend.md) — Node 原生 loop 的模块结构与工具调度
+- [agent-backend.md](agent-backend.md) — executor 接缝、共享 helper 与工具调度
 - [builtin-tools.md](../reference/builtin-tools.md) — 模型可见工具清单
 - [运行时行为参考](../reference/runtime-behavior.md) — 用户侧技能管理说明
