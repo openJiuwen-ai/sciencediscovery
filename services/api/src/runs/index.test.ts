@@ -35,6 +35,7 @@ import {
   computeSettingsSnapshot,
   firstUserAuthoredMessage,
   productWebSearchReady,
+  queuedRunMessage,
   reportUiLocale,
   resolveSpecialistCapabilities,
   hasConversation,
@@ -50,6 +51,16 @@ test("uiLocale accepts the two interface locales and rejects anything else", () 
   assert.equal(reportUiLocale("zh-CN"), "zh-CN");
   assert.equal(reportUiLocale("en"), "en");
   assert.throws(() => reportUiLocale("fr"), /uiLocale must be "zh-CN" or "en"/);
+});
+
+test("a queued run keeps its interface locale when scheduled", () => {
+  const next = {
+    id: "run-locale", sessionId: "session-locale", prompt: "Write the report",
+    annotationIds: [], references: [], status: "queued", uiLocale: "zh-CN",
+  } as unknown as SessionRun;
+  assert.equal(queuedRunMessage(next).uiLocale, "zh-CN");
+  const withoutLocale = { ...next, uiLocale: undefined } as unknown as SessionRun;
+  assert.equal(queuedRunMessage(withoutLocale).uiLocale, undefined);
 });
 
 test("a later run backfills the first real user goal, not a wake notice", () => {

@@ -4260,6 +4260,7 @@ export class SessionStore {
           enabledConnectorIds: [...new Set([...source.settingsSnapshot.enabledConnectorIds, proposal.connectorId])],
         },
         ...(source.skillLibraryRefs?.length ? { skillLibraryRefs: structuredClone(source.skillLibraryRefs) } : {}),
+        ...(source.uiLocale ? { uiLocale: source.uiLocale } : {}),
         status: "queued",
       };
       runs.push(next);

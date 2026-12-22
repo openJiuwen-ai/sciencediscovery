@@ -100,6 +100,20 @@ test("a wake after an API restart is linked to the interrupted run and narrows t
     "creating the wake does not rewrite the interrupted run");
 });
 
+test("a notification wake inherits the last run's interface locale", async (context) => {
+  const { store, session, libraries } = await fixture(context);
+  const run = await store.createSessionRun({
+    prompt: "Keep the report in Chinese", sessionId: session.id,
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective, uiLocale: "zh-CN",
+  });
+  await store.updateSessionRunStatus(session.id, run.id, "completed");
+  notice(store, session.id, "exec-locale");
+  const batch = store.notifications.prepareDelivery({ agentId: "main", sessionId: session.id });
+  assert.ok(batch);
+  const wake = await createNotificationRun(store, libraries, batch);
+  assert.equal(wake?.uiLocale, "zh-CN");
+});
+
 test("a second interruption continues the attempt chain, and a completed last run keeps the generic wake", async (context) => {
   const { store, session, libraries } = await fixture(context);
   const run = await interruptedRun(store, session.id);

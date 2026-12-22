@@ -107,7 +107,7 @@ curl -X POST http://127.0.0.1:4310/api/projects \
 }
 ```
 
-`SendMessageRequest` 还可包含 `annotationIds`、`references` 和 `webForceRefresh`。`SessionRun.status` 当前可能为 `queued`、`running`、`blocked`、`completed`、`failed`、`cancelled` 或 `interrupted`。
+`SendMessageRequest` 还可包含 `annotationIds`、`references`、`webForceRefresh` 和 `uiLocale`（`"zh-CN"` 或 `"en"`，其他值返回 `400`）。`uiLocale` 是桌面端界面语言，在请求未显式指定报告语言时决定报告语言。`SessionRun.status` 当前可能为 `queued`、`running`、`blocked`、`completed`、`failed`、`cancelled` 或 `interrupted`。
 
 停止（`POST /api/sessions/:sessionId/runs/current/cancel`）只取消当前 `running`/`blocked` 的运行：后面的 `queued` 消息留在队列中保持 `queued`，不会自动开始执行；队列空闲时停止只停住队列（返回 `{ "cancelled": false, "sessionId": "..." }`），不改动任何等待行。停住期间（`SessionDetail.queuePaused === true`）再发一条消息会直接发送并立即执行（该运行标为 `directSend: true`），不排到旧队列后面，旧等待行继续停住。`POST /api/sessions/:sessionId/runs/:runId/send-now` 是桌面端队列行「立即发送」在停住空闲时使用的接口：只把目标等待行标为 `directSend: true` 并立即调度，其余等待行保持停住；对非等待行幂等返回该行。停止与 `send-now` 都不撤回已写进对话的消息，被直接发送的消息只回答一次。队列随会话持久化，重启后停住状态仍生效。
 
