@@ -12,8 +12,8 @@ permissions:
 jobs:
   policy:
     name: Select CI policy
-    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
-    timeout-minutes: 5
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && (github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login || (github.event.pull_request.head.repo.full_name == github.event.pull_request.base.repo.full_name && github.event.pull_request.head.repo.owner.login == github.event.pull_request.base.repo.owner.login)) && github.actor == github.event.pull_request.user.login && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'pr' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'merge' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || ((github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch') && (inputs.profile == 'daily' || inputs.profile == 'release') && '["self-hosted","Linux","sciencediscovery-light"]') || '"ubuntu-latest"') }}
+    timeout-minutes: 15
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
       backend: ${{ steps.policy.outputs.backend }}
@@ -54,6 +54,8 @@ jobs:
           CI_REQUESTED_MACOS_SIGN: "false"
           CI_REQUESTED_BACKEND: jiuwenswarm
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
+          CI_SELF_HOSTED_MANUAL: ${{ vars.CI_SELF_HOSTED_MANUAL }}
+          CI_RUNNER_ARCH: ${{ runner.arch }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
           CI_DIFF_ENABLED: "false"
@@ -62,7 +64,7 @@ jobs:
   l1:
     name: Client static preflight
     needs: policy
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -74,7 +76,7 @@ jobs:
     name: Desktop Stack Mock L2
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner || '"ubuntu-latest"') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -83,11 +85,19 @@ jobs:
         with:
           node-version: 22.19.0
       - uses: astral-sh/setup-uv@v6
+      - name: Use local JiuwenSwarm cache
+        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
       - name: Install desktop stack system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap
-          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          bwrap --ro-bind / / --dev /dev true
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Build workspace
@@ -103,7 +113,16 @@ jobs:
           CI_DESKTOP_STACK_SCOPE: client
         run: node .ci/check-playwright-collection.mjs apps/desktop/e2e-stack/playwright.config.ts
       - name: Install Playwright Chromium
-        run: .e2e/node_modules/.bin/playwright install --with-deps chromium
+        env:
+          SELF_HOSTED: ${{ needs.policy.outputs.self_hosted }}
+        run: |
+          # Self-hosted runner images already carry Chromium's system libraries
+          # and grant no sudo; they only need the pinned browser.
+          if [ "$SELF_HOSTED" = "true" ]; then
+            .e2e/node_modules/.bin/playwright install chromium
+          else
+            .e2e/node_modules/.bin/playwright install --with-deps chromium
+          fi
       - name: Run isolated JiuwenSwarm Desktop Stack
         env:
           CI_E2E_BACKEND: jiuwenswarm
@@ -121,7 +140,7 @@ jobs:
     name: Client E2E result
     needs: [policy, l1, desktop-stack]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     steps:
       - name: Require every client suite
         env:
