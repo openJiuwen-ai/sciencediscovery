@@ -2,8 +2,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 /**
  * E2E-META
- * Purpose: Explicit Codex task, same-channel settings, private config, cancellation/deadline, declared-only handoff, and fallback on/off.
- * Steps: Start production API/Runner; register local lead; delegate; configure through public API; inspect child/artifacts; cancel/deadline; reject auth with fallback on/off.
+ * Purpose: Explicit Codex task, same-channel settings, private config, cancellation/deadline, declared-only handoff, and rejected auth.
+ * Steps: Start production API/Runner; register local lead; delegate; configure through public API; inspect child/artifacts; cancel/deadline; reject auth.
  * Environment: Committed/built task worktree, Linux bubblewrap, isolated ephemeral ports/data.
  * Type: mocked by default; real only with SPECIALIST_REAL=1 and SPECIALIST_KEY_FILE.
  * LLM: Local scripted lead; official Codex SDK/CLI against local Responses fixture, or live Codex in explicit real mode.
@@ -14,7 +14,7 @@
  * Credentials: Random local bearer/fixture key; real key read from SPECIALIST_KEY_FILE and submitted through config API only.
  * CostSideEffects: Real mode uses billable Codex tokens; temporary records/processes are removed; report retained.
  * Run: node test/api/specialist-runtime-journey.mjs
- * Rejected real auth only: SPECIALIST_REAL=1 SPECIALIST_CASES=fallback-on,fallback-off node test/api/specialist-runtime-journey.mjs
+ * Rejected real auth only: SPECIALIST_REAL=1 SPECIALIST_CASES=auth-rejected node test/api/specialist-runtime-journey.mjs
  * Real: SPECIALIST_REAL=1 SPECIALIST_KEY_FILE=<private-key-file> SPECIALIST_MODEL=<model> node test/api/specialist-runtime-journey.mjs
  */
 import assert from "node:assert/strict";
@@ -23,16 +23,17 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
+import { startFakeSwarmAdapter } from "../../services/api/dist/testing/fake-swarm-adapter.fixture.js";
 
 const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 assert.equal(execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim(), "", "Commit candidate before E2E");
 const root = resolve(".tmp", `specialist-journey-${randomUUID()}`);
 await mkdir(root, { recursive: true });
 const real = process.env.SPECIALIST_REAL === "1";
-const allCases = ["handoff", "cancel", "timeout", "fallback-on", "fallback-off"];
+const allCases = ["handoff", "cancel", "timeout", "auth-rejected"];
 const cases = process.env.SPECIALIST_CASES?.split(",") ?? allCases;
 assert.ok(cases.length && cases.every(name => allCases.includes(name)), "SPECIALIST_CASES must name existing scenarios");
-const rejectedAuthOnly = cases.every(name => name.startsWith("fallback"));
+const rejectedAuthOnly = cases.every(name => name === "auth-rejected");
 const key = real && process.env.SPECIALIST_KEY_FILE ? (await readFile(process.env.SPECIALIST_KEY_FILE, "utf8")).trim() : real ? rejectedAuthOnly ? "invalid-e2e-key" : undefined : "fixture-codex-key";
 if (!key) {
   await writeFile(resolve(root, "report.md"), `# BLOCKED\nSHA: ${sha}\nReal Codex matrix blocked: SPECIALIST_KEY_FILE is required. No live calls made.\n`);
@@ -42,6 +43,7 @@ const token = randomUUID();
 const processes = [];
 const steps = [];
 let api;
+let adapter;
 let active;
 let logs = "";
 let providerCalls = 0;
@@ -56,11 +58,11 @@ const stub = createServer(async (req, res) => {
       assert.equal(req.headers.authorization, `Bearer ${key}`);
       assert.doesNotMatch(raw, /fixture-codex-key/);
       assert.doesNotMatch(JSON.stringify(body.tools), /"(?:exec_command|shell_command|local_shell|write_stdin)"/);
-      if (active.name.startsWith("fallback")) return res.writeHead(401).end(JSON.stringify({ error: { message: "Invalid API key", type: "invalid_request_error" } }));
+      if (active.name === "auth-rejected") return res.writeHead(401).end(JSON.stringify({ error: { message: "Invalid API key", type: "invalid_request_error" } }));
       if (active.name === "cancel" || active.name === "timeout") return; // held until process cancellation
       const choices = [
         { summary: "Configure, write and declare in one ordered turn", tools: [
-          { tool: "configure_specialist_runtime", arguments: JSON.stringify({ reasoningEffort: "low", timeoutSeconds: 45, fallback: false }) },
+          { tool: "configure_specialist_runtime", arguments: JSON.stringify({ reasoningEffort: "low", timeoutSeconds: 45 }) },
           { tool: "run_shell", arguments: JSON.stringify({ command: "printf declared > result.txt; printf private > scratch.txt; echo handoff-ready" }) },
           { tool: "declare_artifact", arguments: JSON.stringify({ path: "result.txt" }) },
         ] },
@@ -78,13 +80,12 @@ const stub = createServer(async (req, res) => {
       send({ type: "response.completed", response: { id: "resp_fixture", status: "completed", output: [message], usage: { input_tokens: 3, output_tokens: 4, total_tokens: 7, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } } });
       return res.end();
     }
-    // The lead and native fallback are local stubs; only Codex auth is live in real mode.
-    const nativeFallback = body.messages?.some(message => message.role === "system" && message.content?.includes("You are code-engineer"));
+    // The lead is a local stub; only Codex auth is live in real mode.
     const hasResult = body.messages?.some(message => message.role === "tool");
-    const call = !nativeFallback && !hasResult ? { name: "task", arguments: { description: active.name, specialistId: active.specialist.id,
-      prompt: "Use the Codex Specialist. As requested by the user, first set reasoningEffort=low, timeoutSeconds=45, fallback=false using configure_specialist_runtime. Then run_shell to write result.txt containing declared and scratch.txt containing private. Explicitly declare only result.txt. Return a brief handoff. Do not declare scratch.txt.", max_turns: 8 } } : undefined;
+    const call = !hasResult ? { name: "task", arguments: { description: active.name, specialistId: active.specialist.id,
+      prompt: "Use the Codex Specialist. As requested by the user, first set reasoningEffort=low, timeoutSeconds=45 using configure_specialist_runtime. Then run_shell to write result.txt containing declared and scratch.txt containing private. Explicitly declare only result.txt. Return a brief handoff. Do not declare scratch.txt.", max_turns: 8 } } : undefined;
     const delta = call ? { role: "assistant", tool_calls: [{ index: 0, id: `call_${randomUUID()}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
-      : { role: "assistant", content: nativeFallback ? "Native fallback completed." : "Delegation ended." };
+      : { role: "assistant", content: "Delegation ended." };
     res.writeHead(200, { "content-type": "text/event-stream" });
     const frame = (delta, finish_reason) => ({ id: "lead", object: "chat.completion.chunk", created: 1, model: "lead", choices: [{ index: 0, delta, finish_reason }] });
     res.write(`data: ${JSON.stringify(frame(delta, null))}\n\n`);
@@ -129,7 +130,11 @@ try {
   const endpoint = `http://127.0.0.1:${stub.address().port}/v1`;
   await step("1. Start isolated product CLI services", "API/Runner health responds", async () => {
     const runner = await start("runner");
-    api = await start("api", { SCIENCE_AGENT_RUNNER_URL: runner, ...(!real ? { SCIENCE_AGENT_CODEX_BASE_URL: endpoint } : {}) });
+    adapter = await startFakeSwarmAdapter();
+    api = await start("api", { SCIENCE_AGENT_RUNNER_URL: runner,
+      SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: adapter.url,
+      SCIENCE_AGENT_JIUWENSWARM_TOOLS: "ours", SCIENCE_AGENT_JIUWENSWARM_SKILLS: "ours", SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: "task",
+      ...(!real ? { SCIENCE_AGENT_CODEX_BASE_URL: endpoint } : {}) });
     assert.equal((await fetch(`${api}/health`)).status, 200);
     assert.equal((await fetch(`${runner}/health`, { headers: { authorization: `Bearer ${token}` } })).status, 200);
     return "Production API and Runner ready on ephemeral loopback ports";
@@ -139,7 +144,7 @@ try {
   for (const name of cases) {
     await step(`${steps.length + 1}. ${name}`, "Explicit task and config card lead to the required terminal outcome", async () => {
       const specialist = await json("/api/specialists", { name: `Codex ${name}`, description: "Phase 2", instructions: "Follow the user's exact task. Use only platform tools.",
-        runtime: { kind: "codex", model: process.env.SPECIALIST_MODEL ?? "gpt-5.4", fallback: name !== "fallback-off", timeoutSeconds: name === "timeout" ? 2 : 60 } });
+        runtime: { kind: "codex", model: process.env.SPECIALIST_MODEL ?? "gpt-5.4", timeoutSeconds: name === "timeout" ? 2 : 60 } });
       active = { name, specialist, turn: 0 };
       const session = await json(`/api/projects/${project.id}/sessions`, { title: name, modelId: model.id, approvalMode: "always_allow" });
       const response = await fetch(`${api}/api/sessions/${session.id}/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ content: `Delegate explicitly to ${specialist.id}.` }) });
@@ -149,7 +154,7 @@ try {
       assert.equal(child.specialistId, specialist.id);
       assert.ok(child.specialistConfigHash);
       const before = providerCalls;
-      await json(`/api/subagents/${child.id}/codex-config`, { inputId: child.runtimeInput.id, apiKey: name.startsWith("fallback") ? real ? "invalid-e2e-key" : key : key, fallback: name !== "fallback-off" });
+      await json(`/api/subagents/${child.id}/codex-config`, { inputId: child.runtimeInput.id, apiKey: name === "auth-rejected" ? real ? "invalid-e2e-key" : key : key });
       if (name === "cancel") {
         // Configuration was accepted; cancellation can interrupt auth/provider streaming.
         if (!real) await until(() => providerCalls > before);
@@ -161,12 +166,10 @@ try {
       const text = JSON.stringify(terminal);
       if (real) assert.ok(terminal.runtimeSessionId, "Real provider cases must start the pinned Codex CLI/thread, not pass via a launch failure");
       assert.equal(text.includes(key), false);
-      const fallback = terminal.steps.some(step => step.content?.includes("Falling back to builtin-code-engineer"));
       if (name === "handoff") {
         assert.equal(terminal.status, "completed", text);
         assert.equal(terminal.runtimeOptions?.reasoningEffort, "low");
         assert.equal(terminal.timeoutSeconds, 45, "visible timeout must match the applied task budget");
-        assert.equal(terminal.runtimeOptions?.fallback, false);
         assert.ok(terminal.runtimeSessionId);
         if (!real) assert.equal(active.turn, 2, "three platform calls must fit in one work decision plus final answer");
         const authorizations = await json(`/api/sessions/${session.id}/permission-authorizations?executionId=${child.id}`);
@@ -184,13 +187,12 @@ try {
         // Artifact catalog and declared receipts are the product boundary, independent of physical browsing.
         assert.equal(artifacts.some(item => item.logicalName === "scratch.txt"), false);
         assert.ok(files);
-      } else if (name === "cancel") { assert.equal(terminal.status, "cancelled", text); assert.equal(fallback, false); }
-      else if (name === "timeout") { assert.equal(terminal.status, "timed_out", text); assert.equal(fallback, false); }
-      else if (name === "fallback-on") { assert.equal(fallback, true, text); assert.equal(terminal.status, "completed", text); assert.match(text, /Native fallback completed/); }
-      else { assert.equal(fallback, false); assert.equal(terminal.status, "failed", text); }
+      } else if (name === "cancel") { assert.equal(terminal.status, "cancelled", text); }
+      else if (name === "timeout") { assert.equal(terminal.status, "timed_out", text); }
+      else { assert.equal(terminal.status, "failed", text); }
       await json(`/api/sessions/${session.id}`, { confirmationId: session.id }, "DELETE");
       await json(`/api/specialists/${specialist.id}`, undefined, "DELETE");
-      return `${terminal.status}; fallback=${fallback}; private config accepted; ${real ? name.startsWith("fallback") ? "live OpenAI rejected-auth path" : "live Codex auth path" : "official SDK/CLI + local Responses"}`;
+      return `${terminal.status}; private config accepted; ${real ? name === "auth-rejected" ? "live OpenAI rejected-auth path" : "live Codex auth path" : "official SDK/CLI + local Responses"}`;
     });
   }
   outcome = "PASS";
@@ -198,8 +200,9 @@ try {
 finally {
   if (project && api) await json(`/api/projects/${project.id}`, { confirmationId: project.id }, "DELETE").catch(() => {});
   for (const child of processes.reverse()) { child.kill("SIGTERM"); await Promise.race([new Promise(done => child.once("exit", done)), new Promise(done => setTimeout(done, 3000))]); if (child.exitCode === null) child.kill("SIGKILL"); }
+  if (adapter) await adapter.close();
   stub.closeAllConnections(); await new Promise(done => stub.close(done));
-  const report = `# Specialist Phase 2: ${outcome}\n\nSHA: ${sha}\nMode: ${real ? "real Codex API-key auth; local lead/native fallback stub" : "mocked providers; real pinned SDK/CLI and Runner sandbox"}\nCommand: node test/api/specialist-runtime-journey.mjs\n\n${steps.map(item => `## ${item.name}: ${item.status}\nExpected: ${item.expected}\nActual: ${item.actual}\n`).join("\n")}\nCounts: ${steps.filter(step => step.status === "PASS").length} passed / ${steps.filter(step => step.status === "FAIL").length} failed / ${cases.length + 1 - steps.length} unexecuted.\n`;
+  const report = `# Specialist Phase 2: ${outcome}\n\nSHA: ${sha}\nMode: ${real ? "real Codex API-key auth; local lead stub" : "mocked providers; real pinned SDK/CLI and Runner sandbox"}\nCommand: node test/api/specialist-runtime-journey.mjs\n\n${steps.map(item => `## ${item.name}: ${item.status}\nExpected: ${item.expected}\nActual: ${item.actual}\n`).join("\n")}\nCounts: ${steps.filter(step => step.status === "PASS").length} passed / ${steps.filter(step => step.status === "FAIL").length} failed / ${cases.length + 1 - steps.length} unexecuted.\n`;
   await writeFile(resolve(root, "report.md"), redact(report));
   await writeFile(resolve(root, "services.log"), logs);
   await rm(resolve(root, "data"), { recursive: true, force: true });
