@@ -115,6 +115,12 @@ def test_reasoning_streams_as_thinking_deltas():
 
 @pytest.mark.parametrize("text,code", [
     ("HTTP 401 Unauthorized", "unauthorized"),
+    ("HTTP 403 Forbidden", "unauthorized"),
+    (
+        'Model request failed with status 403: {"error":{"message":"Input image may contain sensitive '
+        'information. Modify the request and try again.","type":"permission_error","code":"403"}}',
+        "content-policy",
+    ),
     ("429 rate limit exceeded", "rate-limited"),
     ("request timed out", "timeout"),
     ("APIConnectionError: Connection error.", "transport-error"),

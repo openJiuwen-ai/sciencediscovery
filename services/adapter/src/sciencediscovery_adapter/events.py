@@ -37,6 +37,16 @@ from .mcp_server import RUN_ARG
 _IGNORED_EVENTS = frozenset({"connection.ack", "context.usage", "chat.tool_update", "chat.usage_summary"})
 
 _ERROR_CODES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # A 403 content-safety refusal shares the status with an auth failure; the
+    # content-policy wording is what separates them and must be read first.
+    (
+        re.compile(
+            r"(?=[\s\S]*\b403\b)(?=[\s\S]*(?:sensitive information|content[_ -]?(?:policy|filter|moderation)"
+            r"|(?:moderation|safety)\s+(?:filter|check|review|policy)))",
+            re.I,
+        ),
+        "content-policy",
+    ),
     (re.compile(r"\b(401|403)\b|unauthori[sz]ed|invalid.{0,10}api.?key", re.I), "unauthorized"),
     (re.compile(r"\b429\b|rate.?limit|too many requests", re.I), "rate-limited"),
     (re.compile(r"timed? ?out|timeout", re.I), "timeout"),

@@ -202,6 +202,29 @@ export function isEmptyTerminalTurn(turn: Pick<ModelTurn, "assistantMessage" | "
   return !contentText(turn.assistantMessage.content).trim();
 }
 
+/**
+ * Provider wording for a content-safety refusal (HTTP 403 from a model gateway
+ * or upstream moderation). This is a `permission_error` on the wire, but it is
+ * not a credential problem: the request was refused for what it contains, so
+ * re-authenticating cannot clear it and the run's failure card must not send
+ * the reader to the account page.
+ */
+const CONTENT_POLICY_MARKERS: readonly RegExp[] = [
+  /\bsensitive information\b/i,
+  /\bcontent[_ -]?(?:policy|filter|moderation)\b/i,
+  /\b(?:moderation|safety)\s+(?:filter|check|review|policy)\b/i,
+];
+
+/**
+ * Whether an error text describes a 403 content-safety refusal rather than a
+ * rejected credential. The status is required so an ordinary `403 forbidden`
+ * (or a tool message that happens to mention sensitive information) keeps its
+ * existing classification.
+ */
+export function isContentPolicyRejection(message: string): boolean {
+  return /\b403\b/u.test(message) && CONTENT_POLICY_MARKERS.some((pattern) => pattern.test(message));
+}
+
 const wireDiagnosticsByError = new WeakMap<object, ModelWireDiagnostics>();
 
 /** Diagnostics for a model request that failed; absent when it never reached the wire. */

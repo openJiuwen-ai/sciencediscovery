@@ -54,6 +54,39 @@ test("classification never discards the provider's own text", () => {
   assert.equal(runFailureMessage(error), detail);
 });
 
+test("a content-safety 403 is not mistaken for a rejected credential", () => {
+  // The upstream gateway answers a request containing an image its moderation
+  // flags as possibly sensitive with HTTP 403 / permission_error. It shares the
+  // status with an auth rejection, so the content-policy wording decides; the
+  // original text must still survive for the technical details.
+  const detail = 'Model request failed with status 403: {"error":{"message":"litellm.APIError: APIError: OpenAIException - Input image may contain sensitive information. Modify the request and try again.\\n\\nLiteLLM: model group \'deepseek-v4.1-flash-1017\' failed with the error above. No fallback was attempted.","type":"permission_error","param":null,"code":"403"}}';
+  const error = new Error(detail);
+  assert.equal(classifyRunFailure(error), "content-policy");
+  assert.equal(runFailureMessage(error), detail);
+
+  // A plain 403 and a 401 still mean the credential was refused.
+  assert.equal(classifyRunFailure(new Error("Model request failed with status 403: forbidden")), "unauthorized");
+  assert.equal(classifyRunFailure(new Error("Model request failed with status 401: invalid_token")), "unauthorized");
+  // A content-filter code with no 403 status is not silently relabelled.
+  assert.equal(classifyRunFailure(new Error("Model request failed with status 400: content_filter")), "semantic-error");
+});
+
+test("a stream 403 the gateway recorded as content policy keeps that cause", () => {
+  // JiuwenSwarm replaces the provider exception with a fixed string, so the
+  // gateway's record is the only place the content-policy refusal survives.
+  // The appended hint must outrank the generic 403 -> unauthorized mapping.
+  const error = appended(
+    FIXED_STRINGS[0],
+    "model stream provider_http; gateway request chatcmpl-8a1f; http status 403; content policy rejection",
+  );
+  assert.equal(classifyRunFailure(error), "content-policy");
+  assert.equal(
+    classifyRunFailure(appended(FIXED_STRINGS[0], "model stream provider_http; gateway request chatcmpl-8a1f; http status 403")),
+    "unauthorized",
+    "a bare 403 without the content-policy record remains an auth failure",
+  );
+});
+
 test("a model without a saved API key has its own failure class", () => {
   // The run never reaches the provider, so the generic semantic-error class
   // cannot explain the cause or the way out (Settings › Models).

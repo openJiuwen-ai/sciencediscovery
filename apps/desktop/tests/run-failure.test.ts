@@ -68,6 +68,28 @@ describe("formatRunFailure", () => {
     assert.match(message, /重新登录/);
   });
 
+  it("distinguishes a content-policy 403 from a credential failure", () => {
+    // A 403 content-safety refusal is not an auth failure: the card must name
+    // the sensitive content and show the error code instead of sending the
+    // reader to re-sign in.
+    const message = formatRunFailure("content-policy");
+    assert.match(message, /content safety review/i);
+    assert.match(message, /error code 403/i);
+    assert.match(message, /sensitive information/i);
+    assert.doesNotMatch(message, /credentials|sign in again/i);
+    assert.equal(formatRunFailureTitle("content-policy"), "Content may contain sensitive information");
+    assert.notEqual(formatRunFailureTitle("content-policy"), formatRunFailureTitle("unauthorized"));
+
+    setLanguage("zh-CN");
+    const zh = formatRunFailure("content-policy");
+    assert.match(zh, /内容安全审核/);
+    assert.match(zh, /错误码 403/);
+    assert.match(zh, /敏感信息/);
+    assert.doesNotMatch(zh, /凭据|重新登录/);
+    assert.equal(formatRunFailureTitle("content-policy"), "内容可能包含敏感信息");
+    assert.notEqual(formatRunFailureTitle("content-policy"), formatRunFailureTitle("unauthorized"));
+  });
+
   it("maps invalid-tool-call to an actionable message", () => {
     assert.match(formatRunFailure("invalid-tool-call"), /tool call/i);
   });
@@ -116,6 +138,7 @@ describe("failure titles and timeout guidance", () => {
     const titles: Record<Exclude<(typeof RUN_FAILURE_CODES)[number], "SESSION_MODEL_UNAVAILABLE">, string> = {
       timeout: "运行超时",
       unauthorized: "模型鉴权失败",
+      "content-policy": "内容可能包含敏感信息",
       "rate-limited": "模型请求受限",
       "transport-error": "模型服务连接失败",
       "server-error": "模型服务异常",
@@ -226,7 +249,7 @@ describe("failure wording stays in one language", () => {
   // Product names and established terms are exempt, as they are everywhere else.
   const TERMS = ["API", "Key", "Agent"];
   it("renders each summary and its stream cause without the other language", () => {
-    const prose = ["timeout", "unauthorized", "rate-limited", "transport-error", "server-error",
+    const prose = ["timeout", "unauthorized", "content-policy", "rate-limited", "transport-error", "server-error",
       "invalid-tool-call", "model-credential-missing", "semantic-error", "stream-dropped", "stream-unreadable"] as const;
     const before = getLanguage();
     try {
@@ -315,7 +338,7 @@ describe("settings action for a failed run", () => {
   };
   // These name a retry, a provider quota, the technical details, or the
   // composer's model chooser — none is a Settings pane.
-  const noAction = ["SESSION_MODEL_UNAVAILABLE", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
+  const noAction = ["SESSION_MODEL_UNAVAILABLE", "content-policy", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
 
   it("maps exactly the classes whose own sentence names a settings pane", () => {
     const covered = [...Object.keys(action), ...noAction].sort();

@@ -179,7 +179,7 @@ describe("retry on a failed run (#1844)", () => {
         setLanguage(before);
       }
     }
-    for (const code of ["SESSION_MODEL_UNAVAILABLE", "model-credential-missing", undefined, "unknown-code"]) {
+    for (const code of ["SESSION_MODEL_UNAVAILABLE", "model-credential-missing", "content-policy", undefined, "unknown-code"]) {
       assert.equal(isRetryableRunFailure(code), false, String(code));
     }
   });

@@ -1122,7 +1122,8 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         const stream = modelGateway.lastStreamFailure();
         if (stream && stream.classification !== "aborted" && !namesOwnCause(failure)) {
           const hint = `model stream ${stream.classification}; gateway request ${stream.requestId}` +
-            (stream.httpStatus === undefined ? "" : `; http status ${stream.httpStatus}`);
+            (stream.httpStatus === undefined ? "" : `; http status ${stream.httpStatus}`) +
+            (stream.contentPolicy ? "; content policy rejection" : "");
           failure = `${failure}: ${hint}`;
         }
         else if (!namesOwnCause(failure)) {

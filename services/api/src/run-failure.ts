@@ -22,6 +22,7 @@
  * so a failing run stays diagnosable.
  */
 
+import { isContentPolicyRejection } from "@sciencediscovery/model";
 import { RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
 
 /** The gateway's own classification of a failed model stream, as it appears in a
@@ -114,6 +115,12 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
   // means those retries were exhausted, so it is a model-service failure rather than the generic
   // semantic-error catch-all.
   if (message.includes("empty terminal turn")) return "server-error";
+  // A content-safety refusal arrives as HTTP 403, the same status a rejected
+  // credential uses. The provider's content-policy wording is what separates
+  // the two, so it is read before the generic 403 marker: a sensitive-image
+  // rejection is not an authentication failure and must not send the reader to
+  // re-sign in.
+  if (isContentPolicyRejection(raw)) return "content-policy";
   // A fixed upstream string the run appended the gateway's classification to. Read before the
   // prose markers below: the appended class is a fact about the request that failed, while the
   // markers would read the surrounding sentence and land on the catch-all.
