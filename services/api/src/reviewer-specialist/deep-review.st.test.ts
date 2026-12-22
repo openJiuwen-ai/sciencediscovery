@@ -144,6 +144,18 @@ function scriptedProvider(input: WireRequest, state: {
   }
   // Main Agent: ask for the checkpoint once, then finish.
   if (input.tools?.length) {
+    // Under JiuwenSwarm review_checkpoint sits behind tool_search; promote it
+    // first, the way a real model has to before it can call the tool.
+    const offered = (input.tools ?? []).map((tool) => tool.function?.name ?? "");
+    if (!offered.includes("review_checkpoint") && offered.includes("tool_search")) {
+      return {
+        tool: {
+          args: { query: "select:review_checkpoint" },
+          id: "deep-review-search",
+          name: "tool_search",
+        },
+      };
+    }
     if (!completedToolCalls.has(CHECKPOINT_TOOL_CALL_ID)) {
       return {
         tool: {
