@@ -27,6 +27,20 @@ from mcp.server.fastmcp.exceptions import ToolError
 from sciencediscovery_gateway import llm_wiki_mcp as wiki
 
 
+class _Stream(httpx.AsyncByteStream):
+    """A body available only as a stream: `response.text` raises ResponseNotRead
+    until the caller reads it, which is what a real network response looks like."""
+
+    def __init__(self, chunks):
+        self._chunks = chunks
+        self.pulled = 0
+
+    async def __aiter__(self):
+        for chunk in self._chunks:
+            self.pulled += len(chunk)
+            yield chunk
+
+
 class LlmWikiTests(unittest.IsolatedAsyncioTestCase):
     def client(self, handler):
         client = httpx.AsyncClient
@@ -146,20 +160,6 @@ class LlmWikiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(envelope["kind"], "http")
             self.assertEqual(envelope["statusCode"], status)
             self.assertEqual(envelope["failureKind"], failure_kind)
-        # A streamed 406 is classified by the shared helper after the body is read.
-        with self.client(lambda request: httpx.Response(406, content=b"query syntax error", headers={"content-type": "text/plain"})):
-            with self.assertRaises(RuntimeError) as caught:
-                await wiki.get_page("a.md")
-        envelope = caught.exception.envelope
-        self.assertEqual(envelope["kind"], "http")
-        self.assertEqual(envelope["statusCode"], 406)
-        self.assertEqual(envelope["failureScope"], "request")
-        with self.client(lambda request: httpx.Response(406, content=b"<html><title>406 Not Acceptable</title></html>",
-                                                        headers={"content-type": "text/html", "x-cache": "Error from cloudfront"})):
-            with self.assertRaises(RuntimeError) as caught:
-                await wiki.get_page("a.md")
-        self.assertEqual(caught.exception.envelope["statusCode"], 406)
-        self.assertEqual(caught.exception.envelope["failureScope"], "endpoint")
         # A non-JSON reply is an invalid response, not a decoder traceback.
         with self.client(lambda request: httpx.Response(200, content=b"<html>not json</html>")):
             with self.assertRaisesRegex(ValueError, "Invalid LLM Wiki JSON response"):
@@ -167,6 +167,42 @@ class LlmWikiTests(unittest.IsolatedAsyncioTestCase):
         with self.client(lambda request: httpx.Response(200, content=b"x" * 101)), patch.object(wiki, "MAX_RESPONSE_BYTES", 100):
             with self.assertRaisesRegex(ValueError, "RESPONSE_TOO_LARGE"):
                 await wiki.get_page("a.md")
+
+
+    async def test_streamed_error_responses_are_typed_and_read_only_a_bounded_prefix(self):
+        # A truly streaming 406: response.text is unavailable until the body is read,
+        # so this fails with ResponseNotRead unless the bridge reads the body first.
+        request_406 = _Stream([b"query syntax error"])
+        with self.client(lambda request: httpx.Response(406, stream=request_406, headers={"content-type": "text/plain"})):
+            with self.assertRaises(RuntimeError) as caught:
+                await wiki.get_page("a.md")
+        envelope = caught.exception.envelope
+        self.assertEqual(envelope["kind"], "http")
+        self.assertEqual(envelope["statusCode"], 406)
+        self.assertEqual(envelope["failureScope"], "request")
+
+        edge_406 = _Stream([b"<html><title>406 Not Acceptable</title></html>"])
+        with self.client(lambda request: httpx.Response(406, stream=edge_406,
+                                                        headers={"content-type": "text/html", "x-cache": "Error from cloudfront"})):
+            with self.assertRaises(RuntimeError) as caught:
+                await wiki.get_page("a.md")
+        self.assertEqual(caught.exception.envelope["statusCode"], 406)
+        self.assertEqual(caught.exception.envelope["failureScope"], "endpoint")
+
+        # The 406 classification reads at most its 8192-byte prefix, never the whole body.
+        big_406 = _Stream([b"x" * 4096] * 4)
+        with self.client(lambda request: httpx.Response(406, stream=big_406, headers={"content-type": "text/plain"})):
+            with self.assertRaises(RuntimeError):
+                await wiki.get_page("a.md")
+        self.assertLessEqual(big_406.pulled, 8192)
+
+        # Other error statuses read no body at all.
+        body_503 = _Stream([b"x" * 4096])
+        with self.client(lambda request: httpx.Response(503, stream=body_503)):
+            with self.assertRaises(RuntimeError) as caught:
+                await wiki.get_page("a.md")
+        self.assertEqual(body_503.pulled, 0)
+        self.assertEqual(caught.exception.envelope["statusCode"], 503)
 
     async def test_mcp_catalog_and_call_apply_input_constraints(self):
         tools = {tool.name: tool for tool in await wiki.SERVER.list_tools()}

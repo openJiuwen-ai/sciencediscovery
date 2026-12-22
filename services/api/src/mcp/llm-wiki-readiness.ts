@@ -42,15 +42,17 @@ export interface LlmWikiReadinessOptions {
 /** The facts of the structured failure envelope a bridge attaches to an error. */
 interface FailureFacts {
   failureKind?: string;
+  kind?: string;
   statusCode?: number;
 }
 
 function failureFacts(value: unknown): FailureFacts {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
-  const record = value as { failureKind?: unknown; ok?: unknown; statusCode?: unknown };
+  const record = value as { failureKind?: unknown; kind?: unknown; ok?: unknown; statusCode?: unknown };
   if (record.ok !== false) return {};
   return {
     ...(typeof record.failureKind === "string" ? { failureKind: record.failureKind } : {}),
+    ...(typeof record.kind === "string" ? { kind: record.kind } : {}),
     ...(typeof record.statusCode === "number" && Number.isInteger(record.statusCode) ? { statusCode: record.statusCode } : {}),
   };
 }
@@ -100,7 +102,11 @@ export function createLlmWikiReadiness(
       // service that does not answer there at all waits to be started; an
       // answering service that rejects the probe (a bad reply, an HTTP error)
       // is an upstream failure with its reason, not "start the service".
-      if (!configured && failure.failureKind === "unreachable") {
+      // Only a transport failure (nothing answered at the local origin) waits.
+      // An HTTP failure that happens to carry failureKind "unreachable" (an
+      // endpoint-scoped 406 from an answering service or proxy) is an upstream
+      // error with its HTTP reason, not "start the service".
+      if (!configured && failure.failureKind === "unreachable" && failure.kind !== "http" && failure.statusCode === undefined) {
         return { status: "waiting" };
       }
       return { error: `LLM Wiki upstream check failed: ${reason}`, status: "unavailable" };

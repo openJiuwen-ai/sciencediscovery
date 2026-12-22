@@ -235,7 +235,7 @@ def describe_transport_failure(
     )
 
 
-def raise_for_status(response: httpx.Response, *, fixed_endpoint: bool = False) -> None:
+def raise_for_status(response: httpx.Response, *, fixed_endpoint: bool = False, body_text: str | None = None) -> None:
     """Preserve status, Retry-After and refusal attribution without raw URLs/bodies.
 
     `fixed_endpoint` marks a URL that carries no record identifier — a service
@@ -267,7 +267,9 @@ def raise_for_status(response: httpx.Response, *, fixed_endpoint: bool = False) 
     elif response.status_code == 406:
         # Only a generic edge rejection is evidence of endpoint health. Query
         # validation errors (and unrecognized bodies) remain request-specific.
-        body = response.text[:8192].lower()
+        # `body_text` lets a streaming caller pass a bounded prefix it read
+        # itself instead of buffering the whole response here.
+        body = (body_text if body_text is not None else response.text)[:8192].lower()
         request_error = re.search(r"query|syntax|parameter|invalid|unsupported|malformed", body)
         edge_error = ("error from cloudfront" in response.headers.get("x-cache", "").lower()
                       or response.headers.get("cf-mitigated") == "challenge"
