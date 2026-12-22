@@ -114,6 +114,7 @@ export interface EvolveContinueResult {
   recomputed: string[];
   requestId: string;
   retrievalEnabled?: boolean;
+  retrievalObject?: { versionId: string; locator?: string };
   retrieval?: {
     enabled: boolean;
     called: boolean;

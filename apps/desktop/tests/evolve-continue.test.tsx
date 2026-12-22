@@ -1031,10 +1031,13 @@ describe("the continue panel on a child run", () => {
       lastRound: { engineRound: 2, commitId: "c2", items: plan().lastRound!.items },
     };
     let revoked = false;
+    let failRefresh = false;
+    const queries: string[] = [];
     const client = {
       request: async (path: string) => {
         if (path.endsWith("/round")) return childPlan;
         if (path.endsWith("/continue")) {
+          if (failRefresh) throw new Error("receipt unavailable");
           if (!revoked) return receipt;
           return {
             ...receipt,
@@ -1046,13 +1049,8 @@ describe("the continue panel on a child run", () => {
           };
         }
         if (path.includes("/research-history/query")) {
-          return revoked
-            ? { nativeVerified: false, channels: [{ channel: "sequence", status: "hits", hits: [], called: true }], hits: [] }
-            : {
-              nativeVerified: false,
-              channels: [{ channel: "sequence", status: "hits", hits: [{}], called: true }],
-              hits: receipt.retrieval.hits,
-            };
+          queries.push(path);
+          throw new Error("child receipt must not re-query the first citation");
         }
         if (path.includes("/artifacts/") && path.endsWith("/versions")) return [];
         if (path.endsWith("/artifacts")) return [];
@@ -1082,6 +1080,7 @@ describe("the continue panel on a child run", () => {
       assert.ok(receiptText.includes(TEXT.evolve.continueRound.recomputed("n3")));
       assert.ok(receiptText.includes("seq.fa"));
       assert.ok(receiptText.includes("hash-kept"));
+      assert.deepEqual(queries, []);
       revoked = true;
       await act(async () => {
         view.update(<EvolveContinuePanel
@@ -1100,6 +1099,24 @@ describe("the continue panel on a child run", () => {
       const afterText = textOf(after);
       assert.equal(afterText.includes("hash-kept"), false, "revoked citation remained on the child receipt");
       assert.equal(afterText.includes("case-kept"), false);
+      failRefresh = true;
+      revoked = false;
+      await act(async () => {
+        view.update(<EvolveContinuePanel
+          client={client as never}
+          onError={() => {}}
+          onRunChanged={() => {}}
+          run={{ ...child, lastSeq: 8 }}
+        />);
+      });
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await flush();
+        const current = view.root.findAll((node) => node.props.className === "evolve-continue-result")[0];
+        if (!current || !textOf(current).includes("hash-kept")) break;
+      }
+      const failed = view.root.findAll((node) => node.props.className === "evolve-continue-result")[0];
+      assert.equal(textOf(failed).includes("hash-kept"), false, "refresh failure kept an old citation");
+      assert.deepEqual(queries, []);
     } finally {
       await act(async () => view.unmount());
     }
