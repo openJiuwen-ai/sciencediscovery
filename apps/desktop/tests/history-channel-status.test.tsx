@@ -491,4 +491,40 @@ describe("the history channel status line", () => {
       await act(async () => view.unmount());
     }
   });
+
+  for (const mode of ["recover", "unmount", "switch", "forbidden"] as const) {
+    it(`503 retry lifecycle ${mode}`, async () => {
+      setLanguage("zh-CN");
+      const pending: Array<() => void> = [];
+      let oldCalls = 0;
+      let newCalls = 0;
+      const client = {
+        request: async (path: string) => {
+          const old = path.includes("/s-1/");
+          if (old) oldCalls += 1; else newCalls += 1;
+          if (old && oldCalls <= 2) {
+            await new Promise<void>((resolve) => pending.push(resolve));
+            throw Object.assign(new Error("fixture"), { status: mode === "forbidden" ? 403 : 503 });
+          }
+          if (path.endsWith("/research-history")) return status();
+          if (path.endsWith("/artifacts")) return [];
+          throw new Error(path);
+        },
+      };
+      const panel = (id: string) => <HistoryChannelStatus client={client as never} sessionId={id} />;
+      let view!: ReactTestRenderer;
+      await act(async () => { view = create(panel("s-1")); });
+      try {
+        assert.equal(pending.length, 2);
+        if (mode === "switch") await act(async () => { view.update(panel("s-2")); });
+        if (mode === "unmount") await act(async () => view.unmount());
+        await act(async () => { pending.forEach((resolve) => resolve()); await new Promise((resolveWait) => setTimeout(resolveWait, 200)); });
+        await flush();
+        assert.equal(newCalls, mode === "switch" ? 2 : 0);
+        assert.equal(oldCalls, mode === "recover" ? 4 : 2, `obsolete requests retried: ${mode}`);
+      } finally {
+        if (mode !== "unmount") await act(async () => view.unmount());
+      }
+    });
+  }
 });

@@ -44,18 +44,21 @@ interface Props {
 }
 
 /** Retry while the API is still starting after a process restart. */
-async function readUntilReady<T>(load: () => Promise<T>): Promise<T> {
+async function readUntilReady<T>(load: () => Promise<T>, isCurrent: () => boolean): Promise<T> {
   let last: unknown;
   for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (!isCurrent()) throw new Error("history channel request expired");
     try {
       return await load();
     } catch (error) {
       last = error;
+      if (!isCurrent()) throw error;
       const status = typeof error === "object" && error && "status" in error
         ? Number((error as { status: unknown }).status)
         : 0;
       if (status !== 503) throw error;
       await new Promise((resolve) => setTimeout(resolve, 50));
+      if (!isCurrent()) throw error;
     }
   }
   throw last instanceof Error ? last : new Error("history channel did not become ready");
@@ -101,9 +104,10 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
 
   const read = useCallback(async (): Promise<void> => {
     const seq = ++statusSeq.current;
+    const current = (): boolean => seq === statusSeq.current && liveSession.current === sessionId;
     try {
-      const next = await readUntilReady(() => readResearchHistoryStatus(client, sessionId));
-      if (seq !== statusSeq.current || liveSession.current !== sessionId) return;
+      const next = await readUntilReady(() => readResearchHistoryStatus(client, sessionId), current);
+      if (!current()) return;
       setStatus(next);
       setFailed(false);
     } catch {
@@ -114,9 +118,10 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
 
   const loadArtifacts = useCallback(async (): Promise<void> => {
     const seq = ++artifactSeq.current;
+    const current = (): boolean => seq === artifactSeq.current && liveSession.current === sessionId;
     try {
-      const next = await readUntilReady(() => listArtifacts(client, sessionId));
-      if (seq !== artifactSeq.current || liveSession.current !== sessionId) return;
+      const next = await readUntilReady(() => listArtifacts(client, sessionId), current);
+      if (!current()) return;
       setArtifacts(next);
       const first = next[0];
       setArtifactId(first?.id ?? "");
@@ -143,6 +148,12 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
     setVersionsReady(false);
     void read();
     void loadArtifacts();
+    return () => {
+      statusSeq.current += 1;
+      artifactSeq.current += 1;
+      versionSeq.current += 1;
+      querySeq.current += 1;
+    };
   }, [loadArtifacts, read, sessionId]);
 
   useEffect(() => {
