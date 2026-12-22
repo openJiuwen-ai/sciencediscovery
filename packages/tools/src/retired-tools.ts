@@ -23,12 +23,14 @@
  */
 const RETIRED_TOOLS: Readonly<Record<string, string>> = {
   run_python:
-    "Tool \"run_python\" was removed. Use run_shell with exactly one of command "
-    + "(for example python -c '...' or python path/to/script.py) or scriptPath. "
+    "Tool \"run_python\" was removed. Use run_shell with command and an explicit "
+    + "Python interpreter (for example python -c '...' or python path/to/script.py); "
+    + "scriptPath only accepts Bash scripts. "
     + "Select environment_id from environment_list when a managed environment is needed.",
   run_r:
-    "Tool \"run_r\" was removed. Use run_shell with exactly one of command "
-    + "(for example Rscript path/to/script.R) or scriptPath. "
+    "Tool \"run_r\" was removed. Use run_shell with command and an explicit "
+    + "R interpreter (for example Rscript path/to/script.R); "
+    + "scriptPath only accepts Bash scripts. "
     + "Select environment_id from environment_list when a managed environment is needed.",
 };
 

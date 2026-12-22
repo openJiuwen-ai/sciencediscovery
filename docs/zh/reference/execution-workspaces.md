@@ -15,7 +15,7 @@
 
 ## 执行与观察
 
-统一使用 `run_shell`，通过 `command` 或 `scriptPath` 二选一传入命令，可选 `runner_id`、`environment_id`。例如 `python -m module`、`python analysis.py`、`Rscript analysis.R`。每次都从 Workspace 根目录启动新进程，`cd`、`export` 和解释器内存不跨调用保留；本期不提供 Notebook。
+统一使用 `run_shell`，通过 `command` 或 `scriptPath` 二选一传入命令，可选 `runner_id`、`environment_id`。`scriptPath` 仅接受 Bash 脚本并以 `/usr/bin/bash` 执行；Python 和 R 脚本通过 `command` 指定显式解释器，例如 `command="python -m module"`、`command="python analysis.py"`、`command="Rscript analysis.R"`。每次都从 Workspace 根目录启动新进程，`cd`、`export` 和解释器内存不跨调用保留；本期不提供 Notebook。
 
 前台 `wait_ms` 是等待响应的预算，默认 10 秒、最多 30 秒，不是杀进程的超时。到期返回仍在运行的 Execution ID；`background: true` 在接受任务后立即返回。`execution_status`、`execution_logs`、`execution_cancel` 不另起 Shell、不取 Workspace 写锁。执行在显式取消、用户停止启动它的 run 或子 Agent、所属 Agent/Session 销毁时停止；终态必须等进程清理和文件版本提交。停止 run 会取消它（及其子 Agent）启动的全部非终态执行（包括 `background: true` 提交），并压制这些执行的完成通知，使其不会唤醒新 run 或回答下一条用户消息。
 

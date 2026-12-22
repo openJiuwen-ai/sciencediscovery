@@ -232,7 +232,7 @@ The Desktop Quotas settings persist values for new executions. Environment seeds
 
 | Entry | Process |
 |---|---|
-| Ordinary `run_shell` | Fresh strict Bash; may launch Python modules/files, Rscript and other selected-environment tools |
+| Ordinary `run_shell` | Fresh strict Bash; `scriptPath` accepts Bash scripts only, while `command` may launch Python modules/files, Rscript and other selected-environment tools |
 | Legacy Python HTTP execution | Ephemeral `python3 -I -` |
 | Legacy R HTTP execution | Ephemeral `R --vanilla --slave` |
 

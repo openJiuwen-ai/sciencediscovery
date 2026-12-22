@@ -19,8 +19,13 @@ const resultMessage = (call: { id: string; name: string }, content: string) => (
 
 test("retiredToolGuidance covers removed Python and R entry points only", () => {
   assert.match(retiredToolGuidance("run_python")!, /run_shell/);
-  assert.match(retiredToolGuidance("run_python")!, /command|scriptPath/);
+  assert.match(retiredToolGuidance("run_python")!, /command/);
+  assert.match(retiredToolGuidance("run_python")!, /scriptPath only accepts Bash scripts/);
+  assert.match(retiredToolGuidance("run_python")!, /python -c|python path\/to\/script\.py/);
   assert.match(retiredToolGuidance("run_r")!, /run_shell/);
+  assert.match(retiredToolGuidance("run_r")!, /command/);
+  assert.match(retiredToolGuidance("run_r")!, /scriptPath only accepts Bash scripts/);
+  assert.match(retiredToolGuidance("run_r")!, /Rscript path\/to\/script\.R/);
   assert.equal(retiredToolGuidance("run_shell"), undefined);
   assert.equal(retiredToolGuidance("missing"), undefined);
 });

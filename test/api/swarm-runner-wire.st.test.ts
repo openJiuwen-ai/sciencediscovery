@@ -178,6 +178,26 @@ test("uploaded script parameters keep spaces, quotes and empty values as separat
   assert.equal(f.submissions(), 1);
 });
 
+test("a Python scriptPath is rejected before Runner dispatch and the same script runs through an explicit Python command", async t => {
+  const f = await setup(t);
+  const script = await f.upload("gc_calc.py", "s = 'GGCCAT'\nprint(len(s), s.upper())\n");
+  const rejected = await f.command("Run the uploaded Python script by path.",
+    { args: { scriptPath: script } });
+  assert.match(rejected.results[0]!, /INVALID_TOOL_ARGUMENTS/u);
+  assert.match(rejected.results[0]!, /gc_calc\.py/u);
+  assert.match(rejected.results[0]!, /Python script/u);
+  assert.match(rejected.results[0]!, /scriptPath only accepts Bash scripts/u);
+  assert.match(rejected.results[0]!, /No command was dispatched/u);
+  assert.match(rejected.results[0]!, /command=\\?"python /u);
+  assert.equal(f.submissions(), 0);
+  const executed = await f.command("Run the same Python script with an explicit interpreter.",
+    { args: { command: `python ${script}` } });
+  assert.equal(shellResult(executed.results[0]).state, "completed");
+  assert.equal(shellResult(executed.results[0]).exitCode, 0);
+  assert.match(executed.results[0]!, /stdout:\s+6 GGCCAT/u);
+  assert.equal(f.submissions(), 1);
+});
+
 test("a model call containing both command forms is rejected before Runner dispatch and a corrected call can run", async t => {
   const f = await setup(t);
   const script = await f.upload("owned.sh", "printf 'script-only\\n'\n");

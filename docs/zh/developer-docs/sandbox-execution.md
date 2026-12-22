@@ -248,7 +248,7 @@ curl -s -X PUT -H "authorization: Bearer $TOKEN" -H "content-type: application/j
 
 | 入口 | 执行进程 |
 |---|---|
-| 常规 `run_shell` | 新建严格模式 Bash，可启动所选环境的 Python 模块/文件、Rscript 等工具 |
+| 常规 `run_shell` | 新建严格模式 Bash；`scriptPath` 仅接受 Bash 脚本，`command` 可启动所选环境的 Python 模块/文件、Rscript 等工具 |
 | 旧 Python HTTP 端点 | ephemeral `python3 -I -` |
 | 旧 R HTTP 端点 | ephemeral `R --vanilla --slave` |
 
