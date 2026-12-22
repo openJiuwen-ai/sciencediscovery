@@ -164,7 +164,7 @@ test("MCP source API exposes only native MCP sources", async (context) => {
     "geo", "llm-wiki", "medrxiv", "pdb", "pubmed", "reactome", "uniprot",
   ]);
   assert.equal(sources.find((source) => source.manifest.id === "uniprot")?.status.status, "ready");
-  assert.equal(sources.find((source) => source.manifest.id === "llm-wiki")?.status.status, "misconfigured");
+  assert.equal(sources.find((source) => source.manifest.id === "llm-wiki")?.status.status, "waiting");
   const wikiSettings = await fetch(`${origin}/api/mcp/llm-wiki/settings`, { headers: { authorization: "Bearer test-token" } });
   assert.equal(wikiSettings.status, 200);
   assert.deepEqual(await wikiSettings.json(), { url: "", hasToken: false });

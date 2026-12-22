@@ -1266,6 +1266,23 @@
       ]
     },
     {
+      "source": "services/api/src/mcp/llm-wiki-readiness.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/mcp/source-catalog.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/source-api.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/mcp-sources/src/plugin.ts",
       "risk": "P2",
       "owner": "mcp-sources",
@@ -3478,6 +3495,11 @@
         {
           "source": "apps/desktop/e2e/mcp-layout.spec.ts",
           "layer": "ui-st",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/mcp-waiting-local-service.test.tsx",
+          "layer": "ut",
           "complexity": "C2"
         }
       ]

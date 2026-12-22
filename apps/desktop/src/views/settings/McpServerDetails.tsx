@@ -12,10 +12,13 @@ export function McpDialogHeading({ name, builtin = false }: { name: string; buil
 }
 
 /** Read-only view of the API record. Secret maps expose names, never values. */
-export function McpServerDetails({ server, source, status, selected, busy, saving, authorizationUrl, returnFocus, onClose, onEdit, onTest, onAuthorize, onEndAuthorization, onToggleEnabled, onToggleDefault, onTry, tryDisabled, onDelete, failure }: {
+export function McpServerDetails({ server, source, status, selected, busy, saving, authorizationUrl, returnFocus, onClose, onEdit, onTest, onAuthorize, onEndAuthorization, onToggleEnabled, onToggleDefault, onTry, tryDisabled, onDelete, failure, notice, switchDisabled }: {
   server?: CustomMcpServerDetails; source?: McpSource; status: string; selected: boolean; busy: boolean; saving: boolean;
   authorizationUrl?: string; onClose: () => void; onEdit: () => void; onTest: () => void;
   returnFocus?: HTMLElement | null;
+  /** A neutral explanation of the current status (e.g. a local service to start). */
+  notice?: string;
+  switchDisabled?: boolean;
   failure?: string;
   onAuthorize: () => void; onEndAuthorization: (operation: "cancel" | "clear") => void;
   onToggleEnabled: () => void; onToggleDefault: () => void; onTry: () => void; tryDisabled: boolean; onDelete: () => void;
@@ -37,7 +40,7 @@ export function McpServerDetails({ server, source, status, selected, busy, savin
     <div className="mcp-detail-body">
       <div className="mcp-detail-hero">
         <span className={`mcp-source-mark${source ? " is-builtin" : ""}`} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
-        <div className="mcp-detail-name"><h3>{name}</h3><Switch label={`${name} · ${source ? t.useByDefault : t.enableService}`} value={server?.enabled ?? selected} disabled={busy} onChange={onToggleEnabled} /></div>
+        <div className="mcp-detail-name"><h3>{name}</h3><Switch label={`${name} · ${source ? t.useByDefault : t.enableService}`} value={server?.enabled ?? selected} disabled={busy || switchDisabled} onChange={onToggleEnabled} /></div>
         <small className="mcp-kind">{source ? t.builtin : t.custom}</small>
         <p>{server?.description || source?.manifest.description || t.noDescription}</p>
         {saving ? <span className="mcp-card-saving" role="status">
@@ -68,6 +71,7 @@ export function McpServerDetails({ server, source, status, selected, busy, savin
         {field(t.testedResult, status)}
         {field(t.checkedAt, checkedAt || t.neverChecked)}
       </dl>
+      {notice ? <p className="mcp-check-note" role="status">{notice}</p> : null}
       <p className="mcp-check-note">{t.checkHint}</p>
       {error ? <p className="mcp-inline-error" role="alert">{error}</p> : null}
       {server?.authorization ? <section className="mcp-authorization">
