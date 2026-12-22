@@ -271,6 +271,10 @@ CANCEL_DRAIN_TIMEOUT_S = 5.0
 SESSION_WAIT_TIMEOUT_S = 15.0
 
 
+class McpCatalogNotReady(gateway.GatewayError):
+    """The Swarm executor does not have the platform tools for a generation."""
+
+
 class SessionBusyError(gateway.GatewayError):
     """The previous run on this JiuwenSwarm session has not finished cancelling yet.
 
@@ -607,6 +611,23 @@ class AgentRunner:
         trace_boundary("mcp.server.tainted", server=server, reason=reason)
         logger.warning("Marking shared MCP server %s for rotation (%s)", server, reason)
 
+    async def _verify_shared_tools(self, server: str, expected: set[str]) -> None:
+        # The regular mcp.show can fetch tools from a temporary connection when
+        # the live catalog is empty; that does not make them callable by Swarm.
+        result = await self.rpc(self.settings.mgmt_url, "mcp.show", {
+            "name": server, "registered_only": True,
+        }, timeout=10)
+        if result.get("type") != "registered_tools" or result.get("name") != server:
+            raise gateway.GatewayError("Swarm does not support platform MCP catalog verification")
+        tools = result.get("tools")
+        if not isinstance(tools, list) or any(not isinstance(name, str) for name in tools):
+            raise gateway.GatewayError("Swarm returned an invalid platform MCP catalog")
+        missing = expected - set(tools)
+        if missing:
+            raise McpCatalogNotReady(
+                f"Swarm MCP catalog {server} is missing registered tools: {', '.join(sorted(missing))}"
+            )
+
     async def ensure_shared_tools(self, tools: list[dict[str, Any]], timeout_s: int) -> str:
         """Give JiuwenSwarm the one MCP server for every run's tools (see mcp_server), and its list again when a run
         brought a tool (or an argument) it did not have. Returns the server's name for this run, which holds it until
@@ -643,51 +664,63 @@ class AgentRunner:
             preview = ToolsetRegistry()
             preview.shared = {name: tool for name, tool in old_shared.items() if name in retained}
             changed = preview.merge(tools) or set(old_shared) != set(preview.shared)
-            tainted = self._server in self._tainted_servers
-            if self._shared_registered and not changed and not tainted:
+            reuse = self._shared_registered and not changed and self._server not in self._tainted_servers
+            if reuse:
+                try:
+                    await self._verify_shared_tools(self._server, names)
+                except McpCatalogNotReady:
+                    self.taint_shared_tools(self._server, "incomplete live catalog")
+                    reuse = False
+            if reuse:
                 await self._apply_approvals([{"name": name, "approval": level} for name, level in policies.items()], self._server)
                 self._approval_levels = policies
                 self.registry.shared = preview.shared
                 self._server_tools.setdefault(self._server, set()).update(names)
             else:
-                if previous is not None:
-                    self._generation += 1
-                    candidate = f"{SERVER_NAME}{self._generation:010d}"
-                else:
-                    candidate = self._server
-                try:
-                    await self._apply_approvals([{"name": name, "approval": level} for name, level in policies.items()], candidate)
-                    self._approval_levels = policies
-                    self.registry.shared = preview.shared
-                    # An earlier adapter may have left this name registered with another URL (its token changed).
-                    for method in ("mcp.disconnect", "mcp.delete_custom"):
-                        try:
-                            await self.rpc(self.settings.mgmt_url, method, {"name": candidate})
-                        except Exception:
-                            pass
-                    await self.rpc(self.settings.mgmt_url, "mcp.register_custom", {
-                        "name": candidate, "transport": "streamable-http",
-                        # Toolset enforces each run's deadline; a longer child
-                        # deadline must not replace its parent's transport.
-                        "url": f"{self.settings.public_url}/mcp/{self.registry.token}", "timeout_s": self.settings.tool_timeout_s,
-                    })
-                    await self.rpc(self.settings.mgmt_url, "mcp.connect", {"name": candidate})
-                except Exception:
-                    self.registry.shared = old_shared
-                    self._approval_levels = old_approvals
-                    self._permissions_on = old_permissions_on
-                    for key in [key for key in self._tool_approvals if key[0] == candidate]:
-                        self._tool_approvals.pop(key, None)
-                    # A lost acknowledgement may have persisted the batch. The
-                    # failed candidate never served a run, so its rules can go.
-                    self._pending_permission_deletes.update(f"mcp_{candidate}_{name}" for name in policies)
-                    await self._delete_retired_permissions()
-                    for method in ("mcp.disconnect", "mcp.delete_custom"):
-                        try:
-                            await self.rpc(self.settings.mgmt_url, method, {"name": candidate})
-                        except Exception:
-                            pass
-                    raise
+                for attempt in range(2):
+                    if previous is not None or attempt:
+                        self._generation += 1
+                        candidate = f"{SERVER_NAME}{self._generation:010d}"
+                    else:
+                        candidate = self._server
+                    try:
+                        await self._apply_approvals([{"name": name, "approval": level} for name, level in policies.items()], candidate)
+                        self._approval_levels = policies
+                        self.registry.shared = preview.shared
+                        # An earlier adapter may have left this name registered with another URL (its token changed).
+                        for method in ("mcp.disconnect", "mcp.delete_custom"):
+                            try:
+                                await self.rpc(self.settings.mgmt_url, method, {"name": candidate})
+                            except Exception:
+                                pass
+                        await self.rpc(self.settings.mgmt_url, "mcp.register_custom", {
+                            "name": candidate, "transport": "streamable-http",
+                            # Toolset enforces each run's deadline; a longer child
+                            # deadline must not replace its parent's transport.
+                            "url": f"{self.settings.public_url}/mcp/{self.registry.token}", "timeout_s": self.settings.tool_timeout_s,
+                        })
+                        await self.rpc(self.settings.mgmt_url, "mcp.connect", {"name": candidate})
+                        await self._verify_shared_tools(candidate, names)
+                    except (Exception, asyncio.CancelledError) as error:
+                        self.registry.shared = old_shared
+                        self._approval_levels = old_approvals
+                        self._permissions_on = old_permissions_on
+                        for key in [key for key in self._tool_approvals if key[0] == candidate]:
+                            self._tool_approvals.pop(key, None)
+                        # A lost acknowledgement may have persisted the batch. The
+                        # failed candidate never served a run, so its rules can go.
+                        self._pending_permission_deletes.update(f"mcp_{candidate}_{name}" for name in policies)
+                        await self._delete_retired_permissions()
+                        for method in ("mcp.disconnect", "mcp.delete_custom"):
+                            try:
+                                await self.rpc(self.settings.mgmt_url, method, {"name": candidate})
+                            except Exception:
+                                pass
+                        if isinstance(error, McpCatalogNotReady) and attempt == 0:
+                            logger.warning("%s; retrying with a fresh generation", error)
+                            continue
+                        raise
+                    break
                 self._server = candidate
                 self._shared_registered = True
                 self._server_tools[candidate] = set(self.registry.shared)

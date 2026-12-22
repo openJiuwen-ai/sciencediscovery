@@ -1,0 +1,197 @@
+diff --git a/jiuwenswarm/common/mcp_config.py b/jiuwenswarm/common/mcp_config.py
+index d39d715..05500d0 100644
+--- a/jiuwenswarm/common/mcp_config.py
++++ b/jiuwenswarm/common/mcp_config.py
+@@ -429,6 +429,21 @@ async def fill_mcp_tools_fallback(item: dict[str, Any], name: str) -> None:
+         logger.debug("[mcp-config] show tools fallback for '%s' failed: %s", name, fetch_exc)
+
+
++def is_platform_mcp_generation(name: str) -> bool:
++    return name == "sci" or (name.startswith("sci") and len(name) == 13 and name[3:].isdigit())
++
++
++async def retire_platform_mcp_generation(name: str) -> None:
++    """Close any process-global bridge left after its session abilities detached."""
++    if not is_platform_mcp_generation(name):
++        return
++    from openjiuwen.core.runner import Runner
++
++    tool_mgr = Runner.resource_mgr._resource_registry.tool()
++    for server_id in list(tool_mgr.get_mcp_server_ids(name)):
++        await Runner.resource_mgr.remove_mcp_server(server_id)
++
++
+ async def probe_mcp_live_connection(name: str) -> tuple[bool, str]:
+     """Live-connect probe for one MCP by name (connect-time preflight).
+
+diff --git a/jiuwenswarm/server/agent_ws_server.py b/jiuwenswarm/server/agent_ws_server.py
+index f713060..9a53b81 100644
+--- a/jiuwenswarm/server/agent_ws_server.py
++++ b/jiuwenswarm/server/agent_ws_server.py
+@@ -8187,6 +8187,21 @@ class AgentWebSocketServer:
+             name = str(params.get("id") or params.get("name") or "").strip()
+             if not name:
+                 raise ValueError("mcp id or name is required")
++            if params.get("registered_only") is True:
++                # Platform readiness must see the live ToolMgr, never the
++                # temporary connection that backs the normal detail view.
++                from jiuwenswarm.server.runtime.mcp.registry import get_mcp_tools
++                resp = AgentResponse(
++                    request_id=request.request_id,
++                    channel_id=request.channel_id,
++                    ok=True,
++                    payload={"type": "registered_tools", "name": name,
++                             "tools": [tool["name"] for tool in get_mcp_tools(name, live_only=True)]},
++                )
++                wire = encode_agent_response_for_wire(resp, response_id=request.request_id)
++                async with send_lock:
++                    await send_wire_payload(ws, wire)
++                return
+             item = await show_mcp_with_hub(name)
+             if item is None:
+                 raise KeyError(f"mcp '{name}' not found")
+@@ -8628,6 +8643,13 @@ class AgentWebSocketServer:
+                 applied = False
+                 error_message = str(reload_exc)
+                 logger.warning("[mcp] apply_mcp_change after disconnect failed: %s", reload_exc)
++            try:
++                from jiuwenswarm.common.mcp_config import retire_platform_mcp_generation
++                await asyncio.wait_for(retire_platform_mcp_generation(name), timeout=10.0)
++            except Exception as retire_exc:  # noqa: BLE001
++                applied = False
++                error_message = "Platform MCP generation retirement failed"
++                logger.warning("[mcp] platform generation retirement failed for '%s': %s", name, type(retire_exc).__name__)
+             # Clear this MCP's token env vars from the agent process so a
+             # disconnected skill-only MCP's token doesn't linger.
+             try:
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+index b2548b5..c63002c 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -3936,7 +3936,7 @@ class JiuWenSwarmDeepAdapter:
+             )
+             raise
+
+-    async def _unregister_mcp_server(self, server_id: str) -> None:
++    async def _unregister_mcp_server(self, server_id: str, *, keep_shared: bool = False) -> None:
+         if self._instance is None:
+             return
+         cfg = self._registered_mcp_servers.get(server_id)
+@@ -3949,7 +3949,8 @@ class JiuWenSwarmDeepAdapter:
+         # inconsistent). Isolate the removal in a fresh task so the cancel-scope
+         # error stays contained; the bookkeeping below runs regardless of the
+         # removal outcome.
+-        await self._safe_remove_mcp_server(server_id)
++        if not keep_shared:
++            await self._safe_remove_mcp_server(server_id)
+         if server_name:
+             try:
+                 self._instance.ability_manager.remove(server_name)
+@@ -4076,7 +4077,7 @@ class JiuWenSwarmDeepAdapter:
+             raise RuntimeError(first_error or f"MCP '{name}' register failed")
+         return applied_any
+
+-    async def unregister_mcp_by_name(self, name: str) -> bool:
++    async def unregister_mcp_by_name(self, name: str, *, keep_shared: bool = False) -> bool:
+         """Unregister one MCP by name (no full reload).
+
+         Propagates to every live session child — otherwise the child's MCP
+@@ -4090,7 +4091,10 @@ class JiuWenSwarmDeepAdapter:
+             for server_id, cfg in list(adapter._registered_mcp_servers.items()):
+                 if str(getattr(cfg, "server_name", "") or "").strip() == name:
+                     try:
+-                        await adapter._unregister_mcp_server(server_id)
++                        if keep_shared:
++                            await adapter._unregister_mcp_server(server_id, keep_shared=True)
++                        else:
++                            await adapter._unregister_mcp_server(server_id)
+                         removed_any = True
+                     except Exception as exc:  # noqa: BLE001
+                         logger.warning(
+@@ -4162,12 +4166,20 @@ class JiuWenSwarmDeepAdapter:
+         # Remove: self-loaded but not in needed. None (absent) and [] both
+         # land here as needed_set=∅ → unload all self-loaded. init's config.yaml
+         # MCPs are not in `selected`, so they survive.
++        from jiuwenswarm.common.mcp_config import is_platform_mcp_generation
++
+         for name in list(selected - needed_set):
+             if not name:
+                 selected.discard(name)
+                 continue
+             try:
+-                await child.unregister_mcp_by_name(name)
++                # ScienceDiscovery owns the global lifetime of its numbered
++                # bridge generations. A session changing selection must only
++                # detach its abilities; an active sibling may still use them.
++                if is_platform_mcp_generation(name):
++                    await child.unregister_mcp_by_name(name, keep_shared=True)
++                else:
++                    await child.unregister_mcp_by_name(name)
+             except Exception as exc:  # noqa: BLE001
+                 logger.warning(
+                     "[JiuWenSwarmDeepAdapter] reconcile remove '%s' failed: %s",
+diff --git a/jiuwenswarm/server/runtime/mcp/registry.py b/jiuwenswarm/server/runtime/mcp/registry.py
+index a8c6669..2f36b01 100644
+--- a/jiuwenswarm/server/runtime/mcp/registry.py
++++ b/jiuwenswarm/server/runtime/mcp/registry.py
+@@ -545,7 +545,7 @@ def get_mcp_skills(name: str) -> list[dict[str, str]]:
+     return out
+
+
+-def get_mcp_tools(name: str) -> list[dict[str, Any]]:
++def get_mcp_tools(name: str, *, live_only: bool = False) -> list[dict[str, Any]]:
+     """Return the tools currently registered for a connected MCP server.
+
+     Reads from the live ToolMgr's registered servers (no remote reconnect) so
+@@ -571,6 +571,13 @@ def get_mcp_tools(name: str) -> list[dict[str, Any]]:
+         tools: list[dict[str, Any]] = []
+         seen: set[str] = set()
+         for sid in server_ids:
++            if live_only:
++                resource = tool_mgr._mcp_server_resources.get(sid)
++                client = getattr(resource, "client", None)
++                # Platform transport can lose its session while ToolMgr still
++                # has cards. Cards backed by a closed client are not ready.
++                if getattr(client, "_is_disconnected", True):
++                    continue
+             for tid in tool_mgr.get_mcp_tool_ids(sid):
+                 tool = getattr(tool_mgr, "_tools", {}).get(tid)
+                 if tool is None or not hasattr(tool, "card"):
+diff --git a/tests/unit_tests/agentserver/mcp/test_session_mcp_scope.py b/tests/unit_tests/agentserver/mcp/test_session_mcp_scope.py
+index f0834cd..225be1c 100644
+--- a/tests/unit_tests/agentserver/mcp/test_session_mcp_scope.py
++++ b/tests/unit_tests/agentserver/mcp/test_session_mcp_scope.py
+@@ -98,3 +98,33 @@ def test_sync_mcp_registers_global_set_for_tui_session_child() -> None:
+         adapter._sync_mcp_servers_for_runtime({}))
+     assert "tui-mcp" in built
+     adapter._register_mcp_server.assert_awaited()
++
++
++
++def test_detaching_platform_generation_does_not_close_a_siblings_transport() -> None:
++    root = _make_adapter(channel_id="web")
++    child = _make_adapter(channel_id="web", session_scoped=True)
++    sibling = _make_adapter(channel_id="web", session_scoped=True)
++    old = _mk_cfg("sci0000000001")
++    new = _mk_cfg("sci0000000002")
++    for session in (child, sibling):
++        session._registered_mcp_servers[old.server_id] = old
++        session._registered_mcp_server_ids.add(old.server_id)
++        session._session_selected_mcp.add(old.server_name)
++        session._safe_remove_mcp_server = AsyncMock()
++    child.register_mcp_by_name = AsyncMock(return_value=True)
++    child.clear_pending_skill_scan_mcp_names = MagicMock()
++    child.refresh_skill_rails = AsyncMock()
++    root._get_or_create_session_adapter = AsyncMock(return_value=child)
++
++    asyncio.run(root.reconcile_session_mcp("child", [new.server_name]))
++
++    child.register_mcp_by_name.assert_awaited_once_with(new.server_name)
++    child._instance.ability_manager.remove.assert_called_once_with(old.server_name)
++    child._safe_remove_mcp_server.assert_not_awaited()
++    assert child._session_selected_mcp == {new.server_name}
++    assert sibling._registered_mcp_servers[old.server_id] is old
++
++    # An explicit management disconnect can still retire the old transport.
++    asyncio.run(sibling.unregister_mcp_by_name(old.server_name))
++    sibling._safe_remove_mcp_server.assert_awaited_once_with(old.server_id)

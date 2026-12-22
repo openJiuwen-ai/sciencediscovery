@@ -123,6 +123,8 @@ def harness(monkeypatch):
     rpcs = []
 
     async def fake_rpc(url, method, params=None, **kwargs):
+        if method == "mcp.show" and params.get("registered_only"):
+            return {"type": "registered_tools", "name": params["name"], "tools": list(runner.registry.shared)}
         if method == "models.list" and not rpcs and not FakeRun.instances:
             return {}  # the clean-up at start-up (see test_start_up_removes_stale_aliases), not part of a run
         rpcs.append((url, method, params))
@@ -255,6 +257,58 @@ async def test_bound_tools_map_skill_paths_and_keep_run_timeout_and_context(harn
         "command": 'python "$SCIENCEDISCOVERY_SKILLS_DIR"/demo/scripts/run.py',
     }}]
     assert not runner.registry._sets
+
+
+@pytest.mark.parametrize("initially_connected", [False, True])
+async def test_incomplete_live_mcp_catalog_rotates_before_chat_and_keeps_active_parent(harness, initially_connected):
+    _, runner, rpcs = harness
+    tools = [{"name": "task"}]
+    parent = await runner.ensure_shared_tools(tools, 60) if initially_connected else None
+    original_rpc = runner.rpc
+    missing = parent or "sci"
+    checked = []
+
+    async def incomplete(url, method, params=None, **kwargs):
+        if method == "mcp.show":
+            assert params["registered_only"] is True
+            checked.append(params["name"])
+            if params["name"] == missing:
+                return {"type": "registered_tools", "name": missing, "tools": []}
+        return await original_rpc(url, method, params, **kwargs)
+
+    runner.rpc = incomplete
+    rpcs.clear()
+    child = await runner.ensure_shared_tools(tools, 60)
+    assert child != missing
+    assert checked == [missing, child]
+    if parent:
+        assert not any(method == "mcp.disconnect" and params["name"] == parent for _, method, params in rpcs)
+        assert runner._server_runs[parent] == 1
+        await runner.release_shared_tools(parent)
+        assert any(method == "mcp.disconnect" and params["name"] == parent for _, method, params in rpcs)
+    await runner.release_shared_tools(child)
+
+
+async def test_persistently_missing_mcp_tools_prevent_chat_start(harness):
+    app, runner, rpcs = harness
+    original_rpc = runner.rpc
+
+    async def incomplete(url, method, params=None, **kwargs):
+        if method == "mcp.show":
+            return {"type": "registered_tools", "name": params["name"], "tools": []}
+        return await original_rpc(url, method, params, **kwargs)
+
+    runner.rpc = incomplete
+    _, lines = await post(app, {"sessionId": "missing-catalog", "prompt": "go",
+        "tools": [{"name": "task"}], "bridge": {"url": "http://legacy.test/bridge"}})
+    assert lines[-1]["done"]["status"] == "failed"
+    assert any("missing registered tools: task" in line.get("event", {}).get("error", "") for line in lines)
+    assert [params["name"] for _, method, params in rpcs if method == "mcp.connect"] == ["sci", "sci0000000001"]
+    assert not FakeRun.instances
+    assert not runner.registry.shared
+    assert not runner._server_runs
+
+
 async def test_new_mcp_generation_retries_after_a_failed_connect(harness):
     from sciencediscovery_adapter.gateway import GatewayError
 
@@ -903,6 +957,8 @@ async def test_the_run_binds_a_private_route_without_registering_a_model_alias(h
     listed = {"models": []}
 
     async def rpc(url, method, params=None, **kwargs):
+        if method == "mcp.show":
+            return await original_rpc(url, method, params, **kwargs)
         rpcs.append((url, method, params))
         if method == "models.list":
             return {"models": [dict(m) for m in listed["models"]]}
@@ -910,6 +966,7 @@ async def test_the_run_binds_a_private_route_without_registering_a_model_alias(h
             listed["models"] = params["models"]
         return {}
 
+    original_rpc = runner.rpc
     runner.rpc = rpc
     seen = {}
     original = runner.chat_run
@@ -1304,12 +1361,14 @@ async def test_permission_rpc_failure_is_retried_without_publishing_unconfigured
     _, runner, _ = harness
     calls = []
 
+    original_rpc = runner.rpc
+
     async def rpc(url, method, params=None, **kwargs):
         if method == "permissions.tools.update":
             calls.append(params)
             if len(calls) == 1:
                 raise GatewayError("fixture permission update failure")
-        return {}
+        return await original_rpc(url, method, params, **kwargs)
 
     runner.rpc = rpc
     tools = [{"name": "run_shell", "approval": "ask", "inputSchema": {}}]
