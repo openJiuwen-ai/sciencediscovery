@@ -545,6 +545,12 @@ export interface WorkspaceToolOptions {
     list(): unknown;
     cancel(id: string): unknown;
   };
+  watches?: {
+    create(input: { targetKind: "evolve_run" | "idea_research" | "execution"; targetId: string; timeoutSeconds?: number }): Promise<unknown>;
+    list(): unknown;
+    pause(id: string, paused: boolean): Promise<unknown>;
+    cancel(id: string): unknown;
+  };
   shellExecutions?: {
     start(code: string, input: { background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     wait(id: string, waitMs: number, signal?: AbortSignal): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
@@ -2318,6 +2324,50 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       description: "Cancel this Agent's pending reminder; does not cancel its associated execution.",
       execute: async (_id, params) => { const value = options.timers!.cancel(params.timer_id); return { content: [{ type: "text", text: JSON.stringify(value) }], details: value }; } };
     tools.push(create, list, cancel);
+  }
+  if (options.watches) {
+    const watchParameters = Type.Object({
+      target_kind: Type.Union([Type.Literal("evolve_run"), Type.Literal("idea_research"), Type.Literal("execution")], {
+        description: "Background target kind: evolve_run, idea_research or execution.",
+      }),
+      target_id: Type.String({ minLength: 1, description: "Id of the background target to watch." }),
+      timeout_seconds: Type.Optional(Type.Integer({ minimum: 1, description: "Optional maximum wait in seconds; on expiry the platform wakes this Agent once with the last known status." })),
+    });
+    const watchTask: AgentTool<typeof watchParameters> = {
+      name: "watch_task", label: "Watch background task", parameters: watchParameters,
+      description: "Register a watch so the platform later tells you when a background task finishes. Use this when the user wants to be told later that a background task finished. Supports evolve_run, idea_research and execution targets. After registering, end the turn; do NOT sleep or poll in the turn. The platform wakes this Agent once when the target finishes, fails, disappears or times out. Manage watches with watch_list, watch_pause and watch_cancel.",
+      execute: async (_id, params) => {
+        const value = await options.watches!.create({
+          targetKind: params.target_kind, targetId: params.target_id,
+          ...(params.timeout_seconds === undefined ? {} : { timeoutSeconds: params.timeout_seconds }),
+        });
+        return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+      },
+    };
+    const watchList: AgentTool = { name: "watch_list", label: "List watches", parameters: Type.Object({}),
+      description: "List this Agent's watches and their waiting/paused/completed/timed_out/stopped/interrupted state.",
+      execute: async () => { const value = options.watches!.list(); return { content: [{ type: "text", text: JSON.stringify(value) }], details: value }; } };
+    const watchPauseParameters = Type.Object({
+      watch_id: Type.String({ minLength: 1 }), paused: Type.Boolean(),
+    });
+    const watchPause: AgentTool<typeof watchPauseParameters> = {
+      name: "watch_pause", label: "Pause or resume watch", parameters: watchPauseParameters,
+      description: "Pause or resume one of this Agent's watches. paused=true pauses the watch (its deadline stops); paused=false resumes it and wakes this Agent immediately if the target already ended.",
+      execute: async (_id, params) => {
+        const value = await options.watches!.pause(params.watch_id, params.paused);
+        return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+      },
+    };
+    const watchCancelParameters = Type.Object({ watch_id: Type.String({ minLength: 1 }) });
+    const watchCancel: AgentTool<typeof watchCancelParameters> = {
+      name: "watch_cancel", label: "Cancel watch", parameters: watchCancelParameters,
+      description: "Cancel one of this Agent's watches; it stops checking and never wakes this Agent.",
+      execute: async (_id, params) => {
+        const value = await options.watches!.cancel(params.watch_id);
+        return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
+      },
+    };
+    tools.push(watchTask, watchList, watchPause, watchCancel);
   }
   if (options.shellExecutions) {
     const manager = options.shellExecutions;

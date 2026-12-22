@@ -18,6 +18,7 @@
 | `execution_status` / `execution_logs` / `execution_cancel` | Execution ID；状态支持列举/等待，日志支持 cursor | 独立管理通道，不另起 Shell、不取 Workspace 写锁 |
 | `workspace_transfer` | workspaces/start/list/status/cancel；显式 Workspace ID 与文件映射 | 复制已提交快照，记录逐文件结果与部分成功，不自动声明 Artifact |
 | `timer_create` / `timer_list` / `timer_cancel` | `after_ms` 与 `at` 二选一，message，可选 execution_id；取消用 timer_id | 所属 Agent 的一次性提醒；Stop/Archive 禁止自动唤醒并取消待触发提醒 |
+| `watch_task` / `watch_list` / `watch_pause` / `watch_cancel` | target_kind（evolve_run / idea_research / execution）、target_id，可选 timeout_seconds；操作使用 watch_id，暂停/恢复带 paused | 所属 Agent 的目标监视：注册后结束回合，不 sleep/轮询；目标结束、失败、消失或超时后由平台唤醒一次；可查看、暂停/恢复与取消 |
 | `read_tool_output` | `ref`；可选且互斥的行范围（`offset`、`limit`）、字符范围（`charOffset`、`charLimit`）或文本搜索（`query`、`contextChars`、`maxMatches`、`caseSensitive`） | 从已存工具结果中恢复一个明确缺失的事实；重复或累计读取过多会提示收敛，但不会阻止合理读取 |
 
 所有工具结果在进入模型输入前经过同一个边界：普通的非自限界结果超过 8 KiB 时原样落盘并在消息元数据中附结构化 ref，保证后续压缩可恢复；超过 2000 行或 50 KiB 时，首次展示即改为 head/tail 预览 + ref。完整正文按 Session 保存在 `<dataDir>/tool-outputs/<sessionId>/`。`read_tool_output` 应优先用 `query` 做普通文本搜索，常规文本使用行范围，只有单行过宽时才使用字符范围；三种模式的返回都限制在约 40 KiB。工具在单次 AgentRun 内按 ref 统计读取，重复范围/查询或累计约 64/96 KiB 时会提醒模型只为明确缺失信息继续读取，但不会阻断合理操作。阈值可通过 `.env.example` 中的 `SCIENCE_AGENT_TOOL_OUTPUT_*` 环境变量调整。

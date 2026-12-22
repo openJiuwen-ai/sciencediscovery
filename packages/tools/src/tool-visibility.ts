@@ -59,6 +59,7 @@ export const DEFERRED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
 export const DEFERRED_TOOL_PREFIXES: readonly string[] = [
   "environment_",
   "timer_",
+  "watch_",
   "execution_",
   "paper_",
   "get_evolve_",

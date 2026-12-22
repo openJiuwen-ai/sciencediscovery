@@ -1350,6 +1350,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     ...(options.shellExecutions ? { shellExecutions: options.shellExecutions } : {}),
     ...(options.sandboxKindFor ? { sandboxKindFor: options.sandboxKindFor } : {}),
     ...(options.timers ? { timers: options.timers } : {}),
+    ...(options.watches ? { watches: options.watches } : {}),
     ...(options.runnerReadiness ? { runnerReadiness: options.runnerReadiness } : {}),
     ...(options.mcpReadiness ? { mcpReadiness: options.mcpReadiness } : {}),
     ...(options.sandboxNetwork ? { sandboxNetwork: options.sandboxNetwork } : {}),

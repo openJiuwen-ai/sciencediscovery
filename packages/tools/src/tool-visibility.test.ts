@@ -52,7 +52,7 @@ test("a tool the system prompt names by name is never deferred", () => {
 
 test("the shared policy defers whole tool families", () => {
   for (const name of [
-    "environment_list", "environment_install", "timer_create", "execution_logs",
+    "environment_list", "environment_install", "timer_create", "watch_task", "watch_list", "execution_logs",
     "paper_extract_pdf", "get_evolve_run", "create_idea_tree", "configure_specialist_x",
   ]) {
     assert.equal(isDeferredToolName(name), true, name);

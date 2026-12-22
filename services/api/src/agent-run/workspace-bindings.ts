@@ -43,7 +43,7 @@ import { readPreparedSkillBundle, readPreparedSkillManifest } from "../skill-san
 
 type ExecutionBindings = Pick<
   WorkspaceAgentOptions,
-  "sandboxNetwork" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "runnerReadiness"
+  "sandboxNetwork" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "watches" | "runnerReadiness"
 >;
 
 /**
@@ -699,6 +699,19 @@ export function createWorkspaceExecutionBindings(
         options.store.notifications.cancelTimer(owner, id);
         return options.store.notifications.timers(owner).find((timer) => timer.id === id);
       },
+    },
+    watches: {
+      create: async (input) => {
+        options.store.assertSessionWritable(options.sessionId);
+        return await options.store.watches.create({ sessionId: options.sessionId, agentId: options.agentId }, input);
+      },
+      list: () => options.store.watches.list({ sessionId: options.sessionId, agentId: options.agentId }),
+      pause: async (id, paused) => {
+        const owner = { sessionId: options.sessionId, agentId: options.agentId };
+        if (paused) return options.store.watches.pause(owner, id);
+        return await options.store.watches.resume(owner, id);
+      },
+      cancel: (id) => options.store.watches.cancel({ sessionId: options.sessionId, agentId: options.agentId }, id),
     },
     workspaceTransfers: {
       workspaces: () => {

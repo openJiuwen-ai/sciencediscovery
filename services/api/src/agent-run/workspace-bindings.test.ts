@@ -523,6 +523,41 @@ test("one-time timer binding validates time and execution ownership without exec
   await assert.rejects(timer.create({ afterMs: 60000, message: "stopped" }), /stopped/);
 });
 
+test("watch binding scopes creation, listing and control to the owning Agent", async () => {
+  const owner = { sessionId: "session", agentId: "subagent:child-1" };
+  const record = { id: "watch-1", ...owner, targetKind: "evolve_run", targetId: "run-1", state: "waiting", createdAt: 1, deadlineAt: 2 };
+  const calls: unknown[] = [];
+  let writableChecks = 0;
+  const watches = {
+    create: async (actualOwner: unknown, input: unknown) => { calls.push(["create", actualOwner, input]); return record; },
+    list: (actualOwner: unknown) => { calls.push(["list", actualOwner]); return [record]; },
+    pause: (actualOwner: unknown, id: string) => { calls.push(["pause", actualOwner, id]); return { ...record, state: "paused" }; },
+    resume: async (actualOwner: unknown, id: string) => { calls.push(["resume", actualOwner, id]); return record; },
+    cancel: (actualOwner: unknown, id: string) => { calls.push(["cancel", actualOwner, id]); return { ...record, state: "stopped" }; },
+  };
+  const store = {
+    assertSessionWritable() { writableChecks += 1; },
+    watches,
+  } as unknown as SessionStore;
+  const bindings = createWorkspaceExecutionBindings({ store, agentId: "subagent:child-1", sessionId: "session", executionId: "turn",
+    workspaceRoot: "/workspace", permissionScopeLabel: "test", runnerClient: {} as RunnerClient,
+    provenanceRecorder: {} as ProvenanceRecorder, permission: {} as AgentPermissionRuntime }).watches!;
+  const created = await bindings.create({ targetKind: "idea_research", targetId: "research-1", timeoutSeconds: 30 });
+  bindings.list();
+  await bindings.pause("watch-1", true);
+  await bindings.pause("watch-1", false);
+  bindings.cancel("watch-1");
+  assert.equal((created as { id: string }).id, "watch-1");
+  assert.equal(writableChecks, 1, "creation checks the session is writable once");
+  assert.deepEqual(calls, [
+    ["create", owner, { targetKind: "idea_research", targetId: "research-1", timeoutSeconds: 30 }],
+    ["list", owner],
+    ["pause", owner, "watch-1"],
+    ["resume", owner, "watch-1"],
+    ["cancel", owner, "watch-1"],
+  ]);
+});
+
 /**
  * The inbox as the Agent tools see it. Executions finish on demand so each test
  * can decide whether the model reads the terminal state or is still waiting.

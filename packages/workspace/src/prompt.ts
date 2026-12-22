@@ -39,7 +39,7 @@ import type { ToolFilterPolicy, WorkspaceToolOptions } from "./workspace.js";
 // results) survive replay; the prompt layer only forwards them to the runtime.
 type AgentHistoryMessage = Record<string, unknown> & { role?: string };
 
-export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.10";
+export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.11";
 // Bump when the workspace prompt contract changes, including subagent orchestration or skill disclosure rules.
 /** How a declaration says what the file holds. Shared by every agent: a
  *  subagent's artifacts are read in the parent, and a report-writer answers
@@ -66,6 +66,7 @@ const WORKSPACE_RULES = [
   { tools: ["run_shell", "run_direct_shell", "execution_status", "execution_logs", "execution_cancel"], text: "Foreground wait_ms only limits how long you wait; it never kills the command. Same-workspace shell calls share one write lock: prefer foreground wait_ms (up to 300000 ms) unless you have independent non-shell work (such as a subagent task) to overlap with background=true. Never run sleep, tail, sed, or ls in run_shell to check a running command; read logs via read_file or execution_logs and wait via execution_status(execution_id=..., wait_ms=120000-300000). Discover execution_status/execution_logs/execution_cancel when needed to manage an execution, not another Shell." },
   { tools: ["run_shell", "run_direct_shell", "execution_status", "timer_create", "timer_list", "timer_cancel"], text: "A completed execution or one-time timer can notify you in a later turn; inspect recorded outcomes and never replay a command merely because a notification arrived." },
   { tools: ["timer_create", "timer_list", "timer_cancel"], text: "Use timer_create/list/cancel for reminders, not shell sleep." },
+  { tools: ["watch_task", "watch_list", "watch_pause", "watch_cancel"], text: "Use watch_task when the user wants to be told later that a background task (evolve_run, idea_research or execution) finished; after registering, end the turn and do not sleep or poll. The platform wakes you once when the target finishes, fails, disappears or times out. Use watch_list, watch_pause and watch_cancel to manage this Agent's watches." },
   { tools: ["workspace_transfer"], text: "Transfer selected files explicitly with workspace_transfer between owned Workspaces; only local files may be declared as Artifacts." },
   { tools: ["run_shell", "run_direct_shell", "check_runner", "wait_for_runner"], text: "When execution readiness fails before dispatch with Session runnerRecovery=ask, the framework automatically pauses the tool and displays a Runner recovery card. The default fail policy returns the blocker immediately without an automatic card; continue other work, explain and finish, or explicitly wait for user help if appropriate. The user can recheck, choose an authorized Runner or cancel the operation; a failed recheck keeps it paused. You do not need to discover or call wait_for_runner to create this card. After the decision, RUNNER_UNAVAILABLE with dispatched=false includes recovery and fresh diagnostics where available. No decision executes the failed operation: issue a NEW tool call if appropriate, preparing inputs and environments on a newly selected Runner. After cancellation do not resubmit the operation without a new user request. Use check_runner for fresh diagnostics; wait_for_runner supports unresolved operation_ids returned under fail policy. Do not replay a submitted execution whose outcome is unknown. Cancelling a pending operation does not cancel unrelated work." },
   { tools: [], text: "Host repair and unsandboxed execution are not authorized by a recheck. Direct execution requires separate explicit consent. Chat text alone is not consent." },
@@ -486,6 +487,7 @@ export interface WorkspaceAgentOptions {
   shellExecutions?: WorkspaceToolOptions["shellExecutions"];
   sandboxKindFor?: WorkspaceToolOptions["sandboxKindFor"];
   timers?: WorkspaceToolOptions["timers"];
+  watches?: WorkspaceToolOptions["watches"];
   runnerReadiness?: WorkspaceToolOptions["runnerReadiness"];
   mcpReadiness?: WorkspaceToolOptions["mcpReadiness"];
   /** Schema disclosures a rejection already made in this Session. Distinct from
