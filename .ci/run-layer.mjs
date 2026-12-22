@@ -78,14 +78,7 @@ async function run(command, args) {
 
 let exitCode = 0;
 try {
-  if (layer === "st-real") {
-    if (process.env.CI_ALLOW_REAL !== "1") {
-      throw new Error("set CI_ALLOW_REAL=1 for explicit live-model opt-in");
-    }
-    const required = ["SCIENCE_AGENT_LLM_BASE_URL", "SCIENCE_AGENT_LLM_MODEL", "SCIENCE_AGENT_LLM_API_TOKEN"];
-    const missing = required.filter((name) => !process.env[name]?.trim());
-    if (missing.length > 0) throw new Error(`missing ${missing.join(", ")}`);
-  } else if (layer === "st-npu") {
+  if (layer === "st-npu") {
     if (process.env.CI_ALLOW_NPU !== "1") {
       throw new Error("set CI_ALLOW_NPU=1 for explicit NPU opt-in");
     }

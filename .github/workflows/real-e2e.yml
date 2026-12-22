@@ -268,7 +268,10 @@ jobs:
   desktop-real:
     name: L3 Desktop real smoke
     needs: real-plan
-    if: ${{ success() && inputs.profile == 'merge' && github.event_name != 'pull_request' }}
+    # The isolated smoke drives the Hyperbot runtime the job provisions below;
+    # the removed native executor was its other path, so a JiuwenSwarm selection
+    # skips this job instead of reaching a guaranteed failure.
+    if: ${{ success() && inputs.profile == 'merge' && github.event_name != 'pull_request' && inputs.backend == 'hyperbot' }}
     runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && '["self-hosted","Linux","X64","sciencediscovery"]' || '"ubuntu-latest"') }}
     timeout-minutes: 45
     environment: nightly-research

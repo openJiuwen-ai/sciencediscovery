@@ -19,9 +19,6 @@ runner owns an isolated JiuwenSwarm instance for each concurrent Swarm lane.
 - `status:external` covers tests needing live services or fixtures, such as
   the memory-graph Neo4j cases and SSH Runner deployment. Nightly and Release
   provision the three Linux external ST fixture groups separately.
-- `CI_ALLOW_REAL=1 pnpm ci:st:real` selects the real agent-loop ST. Set
-  `SCIENCE_AGENT_LLM_BASE_URL`, `SCIENCE_AGENT_LLM_MODEL`, and
-  `SCIENCE_AGENT_LLM_API_TOKEN`.
 - `CI_ALLOW_NPU=1 SCIENCE_AGENT_NPU_PYTHON=/path/to/npu/python pnpm ci:st:npu`
   runs the `npu` profile's ST slice on a Linux/amd64 Ascend host.
 - Cases tagged `os:macos` select on an eligible macOS target. For example,

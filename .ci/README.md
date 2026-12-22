@@ -94,8 +94,8 @@ TC-E2E-01 (Research Team) starts at L5 and retains its Release case identity.
 The `basic` shard runs its cases serially. Each research worker runs one
 planned identity. The merge profile also runs the isolated Desktop smoke and
 reports it separately from the frozen matrix. Real E2E uses the
-`nightly-research` Environment. Scheduled profiles also run native real ST
-through `CI_ALLOW_REAL=1 pnpm ci:st:real`.
+`nightly-research` Environment. Scheduled profiles run the real-model and Desktop real E2E suites
+through the Real E2E workflow.
 
 The matrix workers start a fresh stack through `.ci/run-desktop-research.sh`.
 Daily and Release retry eligible failed cases once on a fresh stack. The case
