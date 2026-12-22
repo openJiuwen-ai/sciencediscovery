@@ -35,6 +35,7 @@ import { listArtifacts, listArtifactVersions } from "../../api/sessions.js";
 import type { ScientificArtifact, ScientificArtifactVersion } from "../../api/types.js";
 import { TEXT } from "../../text.js";
 import { historyQueryArtifacts } from "../history-query-artifacts.js";
+import { requestSessionCitationRecheck, subscribeSessionCitationRecheck } from "../session-citation-recheck.js";
 
 interface Props {
   client: ApiClient;
@@ -206,6 +207,13 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       };
     });
   }, [clearPreview]);
+
+  useEffect(() => subscribeSessionCitationRecheck((sessionId) => {
+    if (sessionId !== liveSession.current || !mounted.current) return;
+    receiptEpoch.current += 1;
+    clearStaleCitations();
+    setReload((value) => value + 1);
+  }), [clearStaleCitations]);
 
   useEffect(() => {
     mounted.current = true;
@@ -556,6 +564,13 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           </button>
         </>
       ) : null}
+      <button
+        className="evolve-continue-button"
+        onClick={() => requestSessionCitationRecheck(run.sessionId)}
+        type="button"
+      >
+        {TEXT.evolve.continueRound.recheckCitations}
+      </button>
       {result ? (
         <div className="evolve-continue-result">
           <p>{TEXT.evolve.continueRound.parent(result.parentRunId)}</p>

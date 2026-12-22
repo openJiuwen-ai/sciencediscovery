@@ -38,6 +38,7 @@ import { listArtifacts, listArtifactVersions } from "../api/sessions.js";
 import type { ScientificArtifact, ScientificArtifactVersion } from "../api/types.js";
 import { TEXT } from "../text.js";
 import { historyQueryArtifacts } from "./history-query-artifacts.js";
+import { requestSessionCitationRecheck } from "./session-citation-recheck.js";
 
 interface Props {
   client: ApiClient;
@@ -244,9 +245,19 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
           ))}
         </ul>
       ) : null}
-      <button className="history-channel-retry" onClick={() => { void read(); void loadArtifacts(); }} type="button">
+      <button
+        className="history-channel-retry"
+        onClick={() => {
+          clearQuery();
+          requestSessionCitationRecheck(sessionId);
+          void read();
+          void loadArtifacts();
+        }}
+        type="button"
+      >
         {TEXT.researchHistory.retry}
       </button>
+      <p className="history-channel-line">{TEXT.researchHistory.retryHint}</p>
 
       <div className="history-query">
         <div className="history-channel-heading">

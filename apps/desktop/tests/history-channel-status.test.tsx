@@ -361,6 +361,37 @@ describe("the history channel status line", () => {
     }
   });
 
+  it("clears verified query hits when Check again is clicked", async () => {
+    setLanguage("zh-CN");
+    const client = {
+      request: async (path: string) => {
+        if (path.endsWith("/research-history")) return status();
+        if (path.endsWith("/artifacts")) return [artifact];
+        if (path.endsWith("/versions")) return [version];
+        if (path.endsWith("/query")) return queryResult();
+        throw new Error(path);
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<HistoryChannelStatus client={client as never} sessionId="s-1" />);
+    });
+    try {
+      await flush();
+      await flush();
+      await act(async () => { queryButton(view)!.props.onClick(); });
+      await flush();
+      assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), true);
+      const refresh = view.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.researchHistory.retry)[0];
+      await act(async () => { refresh!.props.onClick(); });
+      await flush();
+      assert.equal(JSON.stringify(view.toJSON()).includes("case-a"), false);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
   it("does not keep old hits after a later query fails", async () => {
     setLanguage("zh-CN");
     let queries = 0;
