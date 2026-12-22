@@ -269,6 +269,12 @@ test("continue retrieval compares off, on and one failed channel", async (contex
     return { runId, plan, result, wallMs: Date.now() - wallStarted };
   };
 
+  const counted = () => ({ sequence: calls.sequence, structure: calls.structure });
+  const delta = (before: { sequence: number; structure: number }, after: { sequence: number; structure: number }) => ({
+    sequence: after.sequence - before.sequence,
+    structure: after.structure - before.structure,
+  });
+  const beforePreview = counted();
   const preview = await request(`/api/sessions/${sessionId}/research-history/query`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ object: { versionId: versions[0]!.id }, channels: ["sequence", "structure"] }),
@@ -277,6 +283,7 @@ test("continue retrieval compares off, on and one failed channel", async (contex
   assert.equal(preview.nativeVerified, false);
   assert.equal(calls.sequence, 1);
   assert.equal(calls.structure, 1);
+  const afterPreview = counted();
 
   const off = await continueOnce("retrieval-off-0001", false);
   assert.equal(calls.sequence, 1);
@@ -287,6 +294,7 @@ test("continue retrieval compares off, on and one failed channel", async (contex
   assert.equal(off.result.executionCounts.A, 0);
   assert.equal(off.result.executionCounts.B, 0);
   assert.equal(off.result.executionCounts.n3, 1);
+  const afterOff = counted();
 
   const on = await continueOnce("retrieval-on-00001", true);
   // Continue re-verifies before execution and again for the returned display.
@@ -302,6 +310,7 @@ test("continue retrieval compares off, on and one failed channel", async (contex
   assert.equal(on.result.executionCounts.B, 0);
   assert.equal(on.result.executionCounts.n3, 1);
   assert.equal(on.result.retrieval.elapsedMs >= 0, true);
+  const afterOn = counted();
 
   generation.failStructure = true;
   const degraded = await continueOnce("retrieval-degrade-01", true);
@@ -312,6 +321,7 @@ test("continue retrieval compares off, on and one failed channel", async (contex
   assert.equal(degraded.result.executionCounts.A, 0);
   assert.equal(degraded.result.executionCounts.B, 0);
   assert.equal(degraded.result.executionCounts.n3, 1);
+  const afterDegrade = counted();
 
   await request(`/api/sessions/${sessionId}/research-history/sources/source-a`, { method: "DELETE" });
   const replay = await request(`/api/evolve/runs/${on.runId}/continue`, {
@@ -330,20 +340,38 @@ test("continue retrieval compares off, on and one failed channel", async (contex
   assert.equal(replay.retrieval.hits.length, 0);
   assert.equal(replay.executionCounts.n3, 1);
   assert.equal(calls.sequence, 6);
+  const afterReplay = counted();
+  const previewDelta = delta(beforePreview, afterPreview);
+  const offDelta = delta(afterPreview, afterOff);
+  const onDelta = delta(afterOff, afterOn);
+  const degradeDelta = delta(afterOn, afterDegrade);
+  const replayDelta = delta(afterDegrade, afterReplay);
+  assert.deepEqual(previewDelta, { sequence: 1, structure: 1 });
+  assert.deepEqual(offDelta, { sequence: 0, structure: 0 });
+  assert.deepEqual(onDelta, { sequence: 2, structure: 2 });
+  assert.deepEqual(degradeDelta, { sequence: 2, structure: 2 });
+  assert.deepEqual(replayDelta, { sequence: 1, structure: 1 });
   console.log(JSON.stringify({
     adapter: "synthetic-test",
     nativeVerified: false,
-    preview: { sequence: 1, structure: 1, hits: preview.hits.length },
-    off: { sequence: 0, structure: 0, hits: off.result.retrieval.hits.length, elapsedMs: off.result.retrieval.elapsedMs, counts: off.result.executionCounts, wallMs: off.wallMs },
-    on: { sequence: 2, structure: 2, hits: on.result.retrieval.hits.length, elapsedMs: on.result.retrieval.elapsedMs, counts: on.result.executionCounts, wallMs: on.wallMs },
+    preview: { ...previewDelta, hits: preview.hits.length },
+    off: { ...offDelta, hits: off.result.retrieval.hits.length, elapsedMs: off.result.retrieval.elapsedMs, counts: off.result.executionCounts, wallMs: off.wallMs },
+    on: {
+      preview: previewDelta,
+      preflightAndReceipt: onDelta,
+      hits: on.result.retrieval.hits.length,
+      elapsedMs: on.result.retrieval.elapsedMs,
+      counts: on.result.executionCounts,
+      wallMs: on.wallMs,
+    },
     degrade: {
-      sequence: 4, structure: 4,
+      ...degradeDelta,
       structureStatus: degraded.result.retrieval.channels.find((channel) => channel.channel === "structure")?.status,
       hits: degraded.result.retrieval.hits.length,
       elapsedMs: degraded.result.retrieval.elapsedMs,
       counts: degraded.result.executionCounts,
       wallMs: degraded.wallMs,
     },
-    replayAfterDelete: { child: replay.childRun.id, hits: replay.retrieval.hits.length, sequenceCalls: calls.sequence },
+    replayAfterDelete: { child: replay.childRun.id, hits: replay.retrieval.hits.length, ...replayDelta },
   }));
 });
