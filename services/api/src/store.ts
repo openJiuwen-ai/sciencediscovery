@@ -7490,6 +7490,7 @@ export class SessionStore {
     if (!session) throw new Error("Session not found");
     // Close the wake gate before yielding to catalog persistence. Restore does not reopen it.
     this.notifications.stop(sessionId);
+    this.watches.stopSession(sessionId, "session_archived");
     if (!session.archivedAt) {
       session.archivedAt = new Date().toISOString();
       session.updatedAt = session.archivedAt;

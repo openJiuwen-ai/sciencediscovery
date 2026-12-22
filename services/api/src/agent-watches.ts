@@ -421,6 +421,15 @@ export class AgentWatches {
       .run(observed.status, this.clock(), current.id);
   }
 
+  /** Stop every active watch in a session without writing a notice. Used
+   *  when a session is archived at runtime; restore does not revive them. */
+  stopSession(sessionId: string, reason = "session_archived"): number {
+    const now = this.clock();
+    const result = this.db.prepare(`UPDATE agent_watches SET state = 'stopped', finished = ?, finish_reason = ?
+      WHERE session = ? AND state IN ('waiting', 'paused')`).run(now, reason, sessionId);
+    return Number(result.changes);
+  }
+
   deleteSession(sessionId: string): void {
     this.db.prepare("DELETE FROM agent_watches WHERE session = ?").run(sessionId);
   }
