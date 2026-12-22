@@ -9,7 +9,6 @@ import type { RunnerClient } from "@sciencediscovery/executor";
 import { CommandRefused } from "../idea-tree/research.js";
 import { EvolutionStoreError, type EvolutionStore } from "../evolution/store.js";
 import type { EvolveOrchestrator } from "../evolution/orchestrator.js";
-import { stopSessionSubagent } from "../runs/index.js";
 import type { SessionStore } from "../store.js";
 import {
   BACKGROUND_TASK_KINDS,
@@ -18,7 +17,6 @@ import {
   evolveTaskView,
   ideaResearchStates,
   ideaTaskView,
-  subagentTaskView,
   watchTaskView,
   type BackgroundTaskAction,
   type BackgroundTaskKind,
@@ -48,6 +46,8 @@ export async function loadSessionBackgroundSources(
   sessionId: string,
   preloadedEvolveRuns?: readonly EvolveRun[],
 ): Promise<Required<BackgroundTaskSources>> {
+  // Subagents are awaited by the parent turn and are not background tasks,
+  // but executions they started in the background still belong to this list.
   const subagents = deps.store.listSubagents(sessionId);
   const owners = [
     { sessionId, agentId: "main" },
@@ -65,7 +65,6 @@ export async function loadSessionBackgroundSources(
     evolveRuns,
     ideaResearches,
     executions: owners.flatMap((owner) => deps.store.shellExecutions.list(owner)),
-    subagents,
     watches: deps.store.watches.listSession(sessionId),
   };
 }
@@ -172,24 +171,6 @@ async function handleExecutionAction(
   sendJson(response, 200, { task: executionTaskView(updated) });
 }
 
-async function handleSubagentAction(
-  response: ServerResponse,
-  deps: BackgroundRouteDeps,
-  sessionId: string,
-  id: string,
-  action: BackgroundTaskAction,
-): Promise<void> {
-  const child = deps.store.listSubagents(sessionId).find((entry) => entry.id === id);
-  if (!child) return sendError(response, 404, `Background task not found: subagent ${id}`);
-  const view = subagentTaskView(child);
-  if (!view.actions.includes(action)) return sendError(response, 409, actionUnavailable("subagent", id, view));
-  if (!await stopSessionSubagent(deps.store, sessionId, id, deps.shellExecutionRunnerFor(sessionId))) {
-    return sendError(response, 404, `Background task not found: subagent ${id}`);
-  }
-  const updated = deps.store.getSubagent(sessionId, id) ?? child;
-  sendJson(response, 200, { task: subagentTaskView(updated) });
-}
-
 export async function handleBackgroundTaskAction(
   response: ServerResponse,
   deps: BackgroundRouteDeps,
@@ -225,6 +206,5 @@ export async function handleBackgroundTaskAction(
   }
   if (kind === "idea") return await handleIdeaAction(response, deps, sessionId, id, action);
   if (kind === "evolve") return await handleEvolveAction(response, deps, sessionId, id, action);
-  if (kind === "execution") return await handleExecutionAction(response, deps, sessionId, id, action);
-  return await handleSubagentAction(response, deps, sessionId, id, action);
+  return await handleExecutionAction(response, deps, sessionId, id, action);
 }

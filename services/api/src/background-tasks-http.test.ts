@@ -159,7 +159,7 @@ async function startFixture(context: TestContext): Promise<Fixture> {
   const db = new DatabaseSync(resolve(dataDir, "catalog.sqlite"));
   db.prepare("INSERT INTO shell_executions VALUES (?, ?, ?, ?)").run(executionId, session.id, "main", JSON.stringify({
     sessionId: session.id, agentId: "main", id: executionId, runnerId: "local", workspaceId: "ws", turnId: "turn-1",
-    state: "unknown", queuedAt: NOW, startedAt: NOW, accepted: true, provenance: "unconfirmed", error: "outcome unconfirmed",
+    state: "unknown", queuedAt: NOW, startedAt: NOW, accepted: true, background: true, provenance: "unconfirmed", error: "outcome unconfirmed",
   }));
   db.close();
 
@@ -204,7 +204,7 @@ async function startFixture(context: TestContext): Promise<Fixture> {
   };
 }
 
-test("background task list aggregates five kinds and the session list carries background counts", async (context) => {
+test("background task list aggregates the four background kinds and the session list carries background counts", async (context) => {
   const f = await startFixture(context);
   const response = await fetch(`${f.origin}/api/sessions/${f.sessionId}/background-tasks`, { headers });
   assert.equal(response.status, 200);
@@ -212,7 +212,8 @@ test("background task list aggregates five kinds and the session list carries ba
     tasks: Array<{ id: string; kind: string; status: string; actions: string[]; title: string; startedAt: string; detailRef: { kind: string; id: string } }>;
     counts: { active: number; blocked: number; paused: number; completed: number };
   };
-  assert.deepEqual([...new Set(body.tasks.map((task) => task.kind))].sort(), ["evolve", "execution", "idea", "subagent", "watch"]);
+  assert.deepEqual([...new Set(body.tasks.map((task) => task.kind))].sort(), ["evolve", "execution", "idea", "watch"]);
+  assert.equal(body.tasks.some((task) => task.kind === "subagent"), false, "a subagent is awaited by its parent turn, not a background task");
   const byKind = new Map(body.tasks.map((task) => [task.kind, task]));
   assert.equal(byKind.get("evolve")?.id, f.evolveRunId);
   assert.equal(byKind.get("evolve")?.status, "running");
@@ -223,14 +224,10 @@ test("background task list aggregates five kinds and the session list carries ba
   assert.deepEqual(byKind.get("idea")?.actions, ["pause", "stop"]);
   assert.equal(byKind.get("execution")?.status, "running");
   assert.deepEqual(byKind.get("execution")?.actions, ["stop"]);
-  assert.equal(byKind.get("subagent")?.id, f.subagentId);
-  assert.equal(byKind.get("subagent")?.status, "completed");
-  assert.deepEqual(byKind.get("subagent")?.actions, []);
   assert.equal(byKind.get("watch")?.id, f.watchId);
   assert.equal(byKind.get("watch")?.status, "running");
   assert.deepEqual(byKind.get("watch")?.actions, ["pause", "stop"]);
-  assert.deepEqual(body.counts, { active: 4, blocked: 0, paused: 0, completed: 1 });
-  assert.equal(body.tasks.at(-1)?.kind, "subagent", "terminal tasks sort after active tasks");
+  assert.deepEqual(body.counts, { active: 4, blocked: 0, paused: 0, completed: 0 });
   for (const task of body.tasks) assert.ok(!Number.isNaN(Date.parse(task.startedAt)), `${task.kind} has ISO startedAt`);
 
   const listed = await fetch(`${f.origin}/api/projects/${f.projectId}/sessions?state=all`, { headers });
@@ -315,18 +312,13 @@ test("unified actions control watches and idea research, and refuse unsupported 
   assert.equal(evolveStopped.status, 200);
   assert.equal((await evolveStopped.json() as { task: { kind: string; id: string } }).task.id, f.evolveRunId);
 
-  // Subagent cannot be paused; a finished subagent cannot be stopped either.
-  assert.equal((await action("subagent", f.subagentId, "pause")).status, 409);
-  assert.equal((await action("subagent", f.subagentId, "resume")).status, 409);
-  assert.equal((await action("subagent", f.subagentId, "stop")).status, 409);
-
   // Unknown kind, id, action and Session are refused with the intended statuses.
   assert.equal((await action("unknown", "x", "stop")).status, 404);
   assert.equal((await action("watch", "missing-watch", "stop")).status, 404);
   assert.equal((await action("idea", "missing-research", "stop")).status, 404);
   assert.equal((await action("evolve", "missing-run", "stop")).status, 404);
   assert.equal((await action("execution", "missing-exec", "stop")).status, 404);
-  assert.equal((await action("subagent", "missing-sub", "stop")).status, 404);
+  assert.equal((await action("subagent", "missing-sub", "stop")).status, 404, "subagent is not a background task kind");
   assert.equal((await action("watch", f.watchId, "jump")).status, 409);
   const missingSessionAction = await fetch(`${f.origin}/api/sessions/missing-session/background-tasks/watch/x/actions/stop`, { method: "POST", headers });
   assert.equal(missingSessionAction.status, 404);

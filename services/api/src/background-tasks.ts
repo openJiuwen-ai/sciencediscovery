@@ -7,16 +7,15 @@ import {
   type EvolveGoal,
   type EvolveRun,
   type IdeaResearchState,
-  type Subagent,
 } from "@sciencediscovery/schema";
 
 import type { AgentWatch, WatchState, WatchTargetKind } from "./agent-watches.js";
 
-export type BackgroundTaskKind = "evolve" | "idea" | "execution" | "subagent" | "watch";
+export type BackgroundTaskKind = "evolve" | "idea" | "execution" | "watch";
 export type BackgroundTaskStatus = "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" | "interrupted";
 export type BackgroundTaskAction = "pause" | "resume" | "stop";
 
-export const BACKGROUND_TASK_KINDS: readonly BackgroundTaskKind[] = ["evolve", "idea", "execution", "subagent", "watch"];
+export const BACKGROUND_TASK_KINDS: readonly BackgroundTaskKind[] = ["evolve", "idea", "execution", "watch"];
 export const MAX_TERMINAL_BACKGROUND_TASKS = 20;
 
 export interface BackgroundTaskProgress {
@@ -63,7 +62,6 @@ export interface BackgroundTaskSources {
   evolveRuns?: readonly EvolveRun[];
   ideaResearches?: readonly IdeaResearchState[];
   executions?: readonly AgentShellExecution[];
-  subagents?: readonly Subagent[];
   watches?: readonly AgentWatch[];
 }
 
@@ -134,22 +132,6 @@ export function executionTaskStatus(state: string): BackgroundTaskStatus {
   }
 }
 
-export function subagentTaskStatus(status: string): BackgroundTaskStatus {
-  switch (status) {
-    case "running":
-    case "queued":
-    default: return "running";
-    case "blocked":
-    case "waiting": return "blocked";
-    case "completed": return "completed";
-    case "failed":
-    case "timed_out": return "failed";
-    case "cancelled":
-    case "stopped": return "stopped";
-    case "paused": return "paused";
-  }
-}
-
 export function watchTaskStatus(watch: Pick<AgentWatch, "state" | "finishReason">): BackgroundTaskStatus {
   switch (watch.state) {
     case "waiting": return "running";
@@ -176,10 +158,6 @@ function ideaActions(rawStatus: string): BackgroundTaskAction[] {
 
 function executionActions(status: BackgroundTaskStatus): BackgroundTaskAction[] {
   return status === "running" ? ["stop"] : [];
-}
-
-function subagentActions(status: BackgroundTaskStatus): BackgroundTaskAction[] {
-  return activeStatus(status) ? ["stop"] : [];
 }
 
 function watchActions(state: WatchState): BackgroundTaskAction[] {
@@ -254,25 +232,6 @@ export function executionTaskView(execution: AgentShellExecution, options: ViewO
     summary,
     actions: executionActions(status),
     detailRef: { kind: "execution", id: execution.id },
-  };
-}
-
-export function subagentTaskView(subagent: Subagent, options: ViewOptions = {}): BackgroundTaskView {
-  const now = options.now ?? Date.now();
-  const startedAt = toIso(subagent.createdAt) ?? EPOCH_ISO;
-  const finishedAt = toIso(subagent.finishedAt);
-  const status = subagentTaskStatus(subagent.status);
-  const title = subagent.input?.description?.trim() || `Subagent ${subagent.id}`;
-  const summary = `steps ${subagent.steps?.length ?? 0} · turns ${subagent.turnCount ?? 0}`
-    + (subagent.error ? ` · ${subagent.error}` : "");
-  const elapsed = elapsedMs(startedAt, finishedAt, now);
-  return {
-    id: subagent.id, kind: "subagent", title, status, startedAt,
-    ...(finishedAt === undefined ? {} : { finishedAt }),
-    ...(elapsed === undefined ? {} : { elapsedMs: elapsed }),
-    summary,
-    actions: subagentActions(status),
-    detailRef: { kind: "subagent", id: subagent.id },
   };
 }
 
@@ -379,8 +338,11 @@ export function buildBackgroundTasks(
   const limit = options.limitCompleted ?? MAX_TERMINAL_BACKGROUND_TASKS;
   const evolveViews = (sources.evolveRuns ?? []).map((run) => evolveTaskView(run, { now }));
   const ideaViews = (sources.ideaResearches ?? []).map((research) => ideaTaskView(research, { now }));
-  const executionViews = (sources.executions ?? []).map((execution) => executionTaskView(execution, { now }));
-  const subagentViews = (sources.subagents ?? []).map((subagent) => subagentTaskView(subagent, { now }));
+  // Only managed executions that explicitly asked for background delivery are
+  // background tasks; a foreground run_shell belongs to the turn that waited.
+  const executionViews = (sources.executions ?? [])
+    .filter((execution) => execution.background === true)
+    .map((execution) => executionTaskView(execution, { now }));
 
   // A watch can name a target already loaded for this Session; reuse its title
   // and normalized status instead of leaving the card with only an id.
@@ -393,7 +355,7 @@ export function buildBackgroundTasks(
   for (const view of executionViews) targets.set(targetKey("execution", view.id), { kind: "execution", id: view.id, title: view.title, status: view.status });
   const watchViews = (sources.watches ?? []).map((watch) => watchTaskView(watch, { now, targets }));
 
-  const views = [...evolveViews, ...ideaViews, ...executionViews, ...subagentViews, ...watchViews];
+  const views = [...evolveViews, ...ideaViews, ...executionViews, ...watchViews];
   const active = views.filter((view) => activeStatus(view.status)).sort(compareStartedAtDesc);
   const terminal = views.filter((view) => !activeStatus(view.status))
     .sort(compareStartedAtDesc)

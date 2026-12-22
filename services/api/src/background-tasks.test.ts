@@ -4,7 +4,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import type { AgentShellExecution, EvolveRun, IdeaResearchState, Subagent } from "@sciencediscovery/schema";
+import type { AgentShellExecution, EvolveRun, IdeaResearchState } from "@sciencediscovery/schema";
 
 import type { AgentWatch } from "./agent-watches.js";
 import {
@@ -19,8 +19,6 @@ import {
   ideaResearchStates,
   ideaTaskStatus,
   ideaTaskView,
-  subagentTaskStatus,
-  subagentTaskView,
   watchTaskStatus,
   watchTaskView,
 } from "./background-tasks.js";
@@ -47,17 +45,8 @@ function execution(overrides: Partial<AgentShellExecution> = {}): AgentShellExec
   return {
     id: "exec-1", sessionId: "session-1", agentId: "main", state: "running",
     queuedAt: "2026-01-01T00:30:00.000Z", startedAt: "2026-01-01T00:30:01.000Z",
-    accepted: true, provenance: "pending", runnerId: "local", workspaceId: "ws", turnId: "turn", ...overrides,
+    accepted: true, background: true, provenance: "pending", runnerId: "local", workspaceId: "ws", turnId: "turn", ...overrides,
   } as AgentShellExecution;
-}
-
-function subagent(overrides: Partial<Subagent> = {}): Subagent {
-  return {
-    id: "sub-1", sessionId: "session-1", status: "running", createdAt: "2026-01-01T00:40:00.000Z",
-    input: { description: "Screen candidates", prompt: "Screen candidates" } as Subagent["input"],
-    steps: [], turnCount: 2, parentTurnId: "turn", maxTurns: 10, timeoutSeconds: 60,
-    ...overrides,
-  } as Subagent;
 }
 
 function watch(overrides: Partial<AgentWatch> = {}): AgentWatch {
@@ -94,17 +83,6 @@ test("normalized status maps every supported source state", () => {
   assert.equal(executionTaskStatus("failed"), "failed");
   assert.equal(executionTaskStatus("cancelled"), "stopped");
 
-  assert.equal(subagentTaskStatus("running"), "running");
-  assert.equal(subagentTaskStatus("queued"), "running");
-  assert.equal(subagentTaskStatus("blocked"), "blocked");
-  assert.equal(subagentTaskStatus("waiting"), "blocked");
-  assert.equal(subagentTaskStatus("completed"), "completed");
-  assert.equal(subagentTaskStatus("failed"), "failed");
-  assert.equal(subagentTaskStatus("timed_out"), "failed");
-  assert.equal(subagentTaskStatus("cancelled"), "stopped");
-  assert.equal(subagentTaskStatus("stopped"), "stopped");
-  assert.equal(subagentTaskStatus("paused"), "paused");
-
   assert.equal(watchTaskStatus({ state: "waiting" }), "running");
   assert.equal(watchTaskStatus({ state: "paused" }), "paused");
   assert.equal(watchTaskStatus({ state: "completed" }), "completed");
@@ -119,8 +97,6 @@ test("actions follow backend capability: everything active can stop, only idea a
   const activeStopOnly = (actions: string[]) => assert.deepEqual(actions, ["stop"]);
   activeStopOnly(evolveTaskView(evolve(), { now: NOW }).actions);
   activeStopOnly(executionTaskView(execution({ state: "queued" }), { now: NOW }).actions);
-  activeStopOnly(subagentTaskView(subagent(), { now: NOW }).actions);
-  assert.deepEqual(subagentTaskView(subagent({ status: "blocked" as Subagent["status"] }), { now: NOW }).actions, ["stop"]);
 
   assert.deepEqual(ideaTaskView(idea({ status: "running" }), { now: NOW }).actions, ["pause", "stop"]);
   assert.deepEqual(ideaTaskView(idea({ status: "pausing" }), { now: NOW }).actions, ["stop"]);
@@ -136,7 +112,6 @@ test("actions follow backend capability: everything active can stop, only idea a
   for (const task of [
     evolveTaskView(evolve({ status: "succeeded", finishedAt: "2026-01-01T00:55:00.000Z" }), { now: NOW }),
     executionTaskView(execution({ state: "completed" }), { now: NOW }),
-    subagentTaskView(subagent({ status: "failed" as Subagent["status"] }), { now: NOW }),
   ]) assert.deepEqual(task.actions, []);
 });
 
@@ -160,10 +135,6 @@ test("views carry normalized fields, summaries, progress, targets and elapsed ti
   assert.equal(executionView.status, "failed");
   assert.equal(executionView.summary, "state failed · outcome infrastructure-failed · spawn failed");
   assert.equal(executionView.elapsedMs, 59_000);
-
-  const subagentView = subagentTaskView(subagent(), { now: NOW });
-  assert.equal(subagentView.title, "Screen candidates");
-  assert.equal(subagentView.summary, "steps 0 · turns 2");
 
   const waiting = watchTaskView(watch({ lastStatus: "running" }), {
     now: NOW,
@@ -193,7 +164,6 @@ test("list keeps every active task, bounds terminal tasks to the newest 20 acros
   assert.equal(MAX_TERMINAL_BACKGROUND_TASKS, 20);
   const evolveRuns: EvolveRun[] = [];
   const executions: AgentShellExecution[] = [];
-  const subagents: Subagent[] = [];
   for (let index = 0; index < 15; index += 1) {
     evolveRuns.push(evolve({ id: `evolve-done-${index}`, status: "succeeded",
       startedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + index * 60_000).toISOString(),
@@ -205,12 +175,10 @@ test("list keeps every active task, bounds terminal tasks to the newest 20 acros
       startedAt: new Date(Date.parse("2026-01-01T00:00:30.000Z") + index * 60_000).toISOString() }));
   }
   const activeEvolve = evolve({ id: "active-evolve", startedAt: "2026-01-01T00:05:00.000Z" });
-  const blockedSubagent = subagent({ id: "blocked-subagent", status: "blocked" as Subagent["status"], createdAt: "2026-01-01T00:01:00.000Z" });
   const pausedWatch = watch({ id: "paused-watch", state: "paused",
     createdAt: Date.parse("2026-01-01T00:02:00.000Z"), deadlineAt: Date.parse("2026-01-01T02:00:00.000Z") });
-  subagents.push(blockedSubagent);
 
-  const result = buildBackgroundTasks({ evolveRuns: [...evolveRuns, activeEvolve], executions, subagents, watches: [pausedWatch] }, { now: NOW });
+  const result = buildBackgroundTasks({ evolveRuns: [...evolveRuns, activeEvolve], executions, watches: [pausedWatch] }, { now: NOW });
   const terminalIds = result.tasks.filter((task) => ["completed", "failed", "stopped", "interrupted"].includes(task.status)).map((task) => task.id);
   assert.equal(terminalIds.length, 20, "only 20 terminal items are returned");
   // The newest four evolve completions (indices 11-14) and all ten newer executions remain.
@@ -223,10 +191,10 @@ test("list keeps every active task, bounds terminal tasks to the newest 20 acros
   assert.equal(terminalIds.includes("evolve-done-11"), true);
   assert.equal(terminalIds.includes("exec-done-2"), true);
   assert.equal(terminalIds.includes("exec-done-9"), true);
-  assert.equal(result.tasks.length, 23, "three active tasks plus 20 terminal items");
-  assert.deepEqual(result.tasks.slice(0, 3).map((task) => task.id), ["active-evolve", "paused-watch", "blocked-subagent"],
+  assert.equal(result.tasks.length, 22, "two active tasks plus 20 terminal items");
+  assert.deepEqual(result.tasks.slice(0, 2).map((task) => task.id), ["active-evolve", "paused-watch"],
     "active tasks sort newest first; their order ignores kind");
-  assert.deepEqual(result.counts, { active: 3, blocked: 1, paused: 1, completed: 20 });
+  assert.deepEqual(result.counts, { active: 2, blocked: 0, paused: 1, completed: 20 });
   assert.deepEqual(backgroundTaskCounts(result.tasks), result.counts);
 });
 
@@ -240,17 +208,16 @@ test("idea list projection extracts nested, flat and single research states", ()
   assert.deepEqual(ideaResearchStates(null), []);
 });
 
-test("the unified task list contains all five kinds and keeps watches linked to their target", () => {
+test("the unified task list contains the four background-task kinds and links watches to their target", () => {
   const built = buildBackgroundTasks({
     evolveRuns: [evolve()],
     ideaResearches: [idea()],
     executions: [execution()],
-    subagents: [subagent()],
     watches: [watch()],
   }, { now: NOW });
   assert.deepEqual([...new Set(built.tasks.map((task) => task.kind))].sort(), [...BACKGROUND_TASK_KINDS].sort());
   const watchView = built.tasks.find((task) => task.kind === "watch")!;
   assert.deepEqual(watchView.target, { kind: "evolve_run", id: "run-1", title: "Improve binding affinity", status: "running" });
-  assert.equal(built.counts.active, 5);
+  assert.equal(built.counts.active, 4);
   assert.equal(built.counts.completed, 0);
 });
