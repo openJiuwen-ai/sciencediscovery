@@ -43,7 +43,7 @@ PUCT 和 OpenEvolve 共用同一套骨架（Domain 接缝、事件流、沙箱�
 | 参数 | PUCT | OpenEvolve | 依据 |
 |---|---|---|---|
 | `blast_radius` | 1.0 | 0.6 | 上游 agentdescent OpenEvolve 用 0.6 |
-| `solved_threshold` | 2.0（永不跳过） | 1.0（找到最优跳过） | OpenEvolve 的 shard 是同一目标的多个种子 |
+| `solved_threshold` | 2.0（永不跳过） | 2.0（永不跳过） | 两者的 shard 都是同一目标的多次测量；由评分卡的 solvedThreshold 结束整轮 |
 | `staleness` | full（从 options 读） | full（从 options 读） | 两者都 append-only |
 | `c_puct` / `prior_exponent` | 从 options 读 | 不用 | PUCT 特有 |
 | `islands` / `archive_size` / `feature_bins` / `exploitation_ratio` / `migration_interval` | 不用 | 从 options 读 | OpenEvolve 特有 |
@@ -58,14 +58,9 @@ PUCT 和 OpenEvolve 共用同一套骨架（Domain 接缝、事件流、沙箱�
 | `migrated` | 无 | fromIsland/toIsland |
 | `selected` | ancestorVisits + puct | ancestorVisits=[] |
 
-### 0.6 前端差异
+### 0.6 前端呈现
 
-| 视图 | PUCT | OpenEvolve |
-|---|---|---|
-| 图视图 | 树（x=depth） | 时间线森林（x=iteration，island 水平带 + inspires 虚线边） |
-| 网格视图 | 无 | 岛列视图（每岛一列，best ★ 高亮，迁移 ↔ 徽章） |
-| 表格列 | depth/rank/visits/outcome | island/cell/via/outcome + 失败原因 |
-| 算法选择器 | 无 | popover（标签 + 特性 + 适用场景） |
+桌面端对两种算法使用同一套视图：按深度展开的优化树（`Search tree`）和节点列表；没有 OpenEvolve 专用的时间线森林、岛网格或表格列，island/migration 元数据不单独展示。算法在新建演进对话框的算法选择区（PUCT / OpenEvolve）中选择。
 
 ---
 
@@ -103,7 +98,7 @@ POST /runs/{search_id}/stop  → 停止（可带 {cause, reason}）
 用户主动停止或墙钟超时则不做。不带请求体的 POST 视为用户停止；该原因同时会写入终止事件的
 `stopReason`，不再被框架自身的 `max_iters` 覆盖。
 
-`POST /runs` 的请求体 `RunRequest` 有 24 个字段。按性质分四类：
+`POST /runs` 的请求体 `RunRequest` 有 25 个字段。按性质分四类：
 
 **(a) 纯数据，可以直接跨网**
 

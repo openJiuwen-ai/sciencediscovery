@@ -43,24 +43,25 @@ hotspot 必须能在目标抗原 PDB 中找到对应的 CA 原子。不要只写
    `ssh_config` 导入已有的 Host 条目。
 3. 点击 **登记并测试**。第一次连接如果提示“未知主机密钥”，先向机器管理员核对指纹，再点击
    **信任并继续**。
-4. 在 Runner 卡片中点击 **连接**，等待状态变为**就绪**。如果远端还没有 Runner，
+4. 在 **执行机器** 中点击 Runner 卡片，进入 **连接与资源**，再点击 **连接**，等待状态变为**就绪**。如果远端还没有 Runner，
    ScienceDiscovery 会自动部署与当前版本匹配的单文件 SEA Runner，远端不需要预装 Node.js；Runner 流量
    始终走 SSH 隧道。
 
 ![在运行环境中添加 SSH Runner](../../images/antibody-design/runner-add.png)
 
-*添加 Runner 的实机界面。凭据只在运行环境页填写，不要把密码或私钥写进任务提示词。*
+*图中为**新增远端 Runner** 的实机界面。凭据只在运行环境页填写，不要把密码或私钥写进任务提示词。*
 
 远端机器仍需具备 Linux、可用的 Bubblewrap 沙箱，以及能访问 NPU 的 Ascend 驱动/CANN 运行时。这些属于
 机器级依赖，不会由 Skill 安装。连接失败时可查看 **连接过程** 了解具体步骤；连接成功后可在 **连接与资源** 中确认 Runner 版本、磁盘、CPU、内存和 NPU 清单均已返回。
 
 ### 3.1 为远程 Runner 选择 NPU
 
-在这个 Runner 的 **NPU 卡**区域查看探测结果，只勾选标为“沙箱内可用”的卡，然后点击**保存勾选**。
+在 **执行机器** 中点击 Runner 卡片打开详情页，在 **连接与资源** 的 **机器详情** 下找到 **NPU 卡**区域查看探测结果。
+不可用的卡会显示原因且无法勾选；只勾选能在沙箱中打开的卡，然后点击**保存勾选**。
 如果没有报告 NPU，先检查远端驱动和 `npu-smi`；如果卡存在但显示无法在沙箱中打开，先释放被占用的卡或
 修复设备节点/沙箱配置，不要继续启动模型。
 
-宿主机卡号与沙箱内卡号不是一回事。比如图中的宿主机 NPU 5 被单独授权后，会在沙箱内显示为 NPU 0；
+宿主机卡号与沙箱内卡号不是一回事。比如宿主机的 NPU 5 被单独授权后，会在沙箱内显示为 NPU 0；
 Skill 使用的是从 0 开始的沙箱逻辑编号。让 Agent 沿用系统选择即可，不要把宿主机卡号硬编码进流水线配置。
 
 ![查看并选择沙箱可用的 Ascend NPU](../../images/antibody-design/runner-npu.png)
@@ -68,32 +69,28 @@ Skill 使用的是从 0 开始的沙箱逻辑编号。让 Agent 沿用系统选�
 *这台实机探测到 8 张卡，其中当前有 2 张可在沙箱中打开；图中只勾选了 NPU 5，它会在沙箱内从 device 0
 开始重新编号。*
 
-### 3.2 允许当前 Session 使用 Runner
+### 3.2 确认当前 Session 可以使用 Runner
 
-**设置 → 运行环境** 中的机器目录只说明“这台 Runner 存在”。回到第 1 步创建的 Session，在 Session 行末打开
-**更多操作 → 设置**，找到 **Runners** 区域，在 **Allowed Runners** 中选择**覆盖**并勾选这台 Runner。
-也可以先在 Project 设置的 **Runner** 区域把它设为新 Session 的默认 Runner。保存后，后续所有准备、校验、
-运行和文件传输都应保持使用同一个 Runner ID。
+当前客户端没有单独的 Session Runner 白名单步骤。未显式选择 Runner 的 Project 或 Session 可以使用所有已登记的
+Runner，因此刚连接的 Runner 对当前 Session 直接可用。后续的准备、校验、运行和文件传输都应保持使用同一个
+Runner ID。
 
-![在当前 Session 设置中允许使用 Runner](../../images/antibody-design/session-runner.jpg)
-
-*Session 设置中的 Runners 位于 Skill libraries 下方；选择 Override 后即可勾选当前任务要使用的 Runner。*
+如需把 Project 或 Session 限制到指定 Runner，可在对话中让 Agent 分配 Runner；Agent 会给出配置卡，
+由你确认。显式选择会替换“全部 Runner”的默认行为，请把这台远端 Runner 列入其中（如果仍需本机执行，也请包含
+**内置 Runner**）。Project 级选择作用于继承它的 Session，Session 级选择会覆盖 Project 设置。
 
 ## 4. 允许首次资源准备所需的网络
 
-第一次运行会在当前 Session 的 Runner Workspace 中准备固定版本的模型代码和权重。将沙箱网络模式设为
-**域名白名单**。具体位置是 **设置 → 沙箱网络**；在 **允许的域名** 输入框中每行填写一个域名：
+第一次运行会在当前 Session 的 Runner Workspace 中准备固定版本的模型代码和权重。打开**设置 → 沙箱网络**，
+选择**域名白名单**，然后点击**新增白名单**，依次添加以下域名并在对话框中确认（在**网站地址**中填写域名，
+**备注**可不填）：
 
 - `gitcode.com`
 - `gitee.com`
 - `tools.mindspore.cn`
 - `af3-dev.tos-cn-beijing.volces.com`
 
-![在设置中配置沙箱网络域名白名单](../../images/antibody-design/sandbox-network.jpg)
-
-*在 **设置 → 沙箱网络** 的 **允许的域名** 输入框中每行填写一个域名；确认模式为 **域名白名单** 后保存。*
-
-最后一个域名用于 Protenix 的 CCD 缓存。不要为了省事改成开放网络。准备过程会校验固定源码版本、文件大小
+最后一个域名用于 Protenix 的 CCD 缓存。不要为了省事改成**开放网络**。准备过程会校验固定源码版本、文件大小
 和 SHA-256，并通过临时 `.part` 文件完成原子下载；同一 Session 内后续运行会复用已经验证的资源。
 新的 Session 有独立 Workspace，因此需要重新准备，当前流程不会跨 Session 共享模型缓存。
 
@@ -135,7 +132,7 @@ environment revision 供结果追溯。
 
 ![运行环境中的科学环境页面](../../images/antibody-design/managed-environment.png)
 
-*在 **设置 → 运行环境 → 内置 Runner** 下可以查看科学环境。实际运行中由 Agent 创建的托管环境卡片会显示环境名称、revision、任务 ID 和已安装依赖；这里用于核对，不是要求用户提前手工配置。*
+*在 **设置 → 运行环境 → 内置 Runner** 下可以查看科学环境；对远端 Runner，请在 **执行机器** 中打开其卡片查看在该机器上创建的环境。实际运行中由 Agent 创建的托管环境卡片会显示环境名称、revision、任务 ID 和已安装依赖；这里用于核对，不是要求用户提前手工配置。*
 
 如果环境准备失败，再根据 Agent 返回的错误检查 Runner 是否启用了托管科学环境、软件源是否可达，或是否
 需要管理员提供离线包缓存。不要在 `run_shell` 中手工 `pip install` 或激活宿主机虚拟环境。
@@ -172,16 +169,11 @@ Protenix 的官方权重。
 - NPU 是否使用沙箱逻辑编号，而不是宿主机物理编号。
 - 终态是否为 `completed`，退出码是否为 0，provenance 是否已经提交。
 
-下面截图对应一次用于验证完整链路的 smoke test，因此明确设置了 `num_designs=1`。它使用
+同一台远程 Ascend Runner 上的一次 smoke test 明确设置了 `num_designs=1` 以验证完整链路。它使用
 `diffuser_t=200`、`final_step=160`，约 17 分 20 秒完成，四类模型阶段计数为 **1/1/1/1**，并生成了两份
-screening 文件；这不是本教程提示词中的默认设计数量。本教程默认生成 2 个候选，正常应看到
+screening 文件；这不是本教程提示词中的设计数量。本教程生成 2 个候选，正常应看到
 **2/2/2/2**。你的耗时会随候选数量、可用 NPU、网络和模型缓存状态变化；需要判断的是同一条 Execution
-是否完整走完，而不是某一次等待有没有及时返回。
-
-![实机运行结束后的筛选摘要与产物入口](../../images/antibody-design/execution-session.png)
-
-*图中是同一远程 Ascend Runner 上的一次 smoke 验证，用来展示 Execution 终态、筛选摘要和两份产物入口；
-smoke 参数的科学数值不能与下面的完整参数运行直接比较。*
+是否完整走完，而不是某一次等待有没有及时返回。smoke 参数的科学数值不能与下方示例中的完整参数运行直接比较。
 
 ## 10. 读结果
 
@@ -203,12 +195,11 @@ antibody_pipeline/runs/<run_name>/
 模型运行时间和存储占用通常也越大。使用远程 Runner 时，Agent 需要先把你要查看的输出拉回本地 Session，
 再声明为产物；远程 Workspace 中的文件不会自动出现在右侧产物栏。
 
-在右侧**产物**中打开 `04_protenix_output` 下的 `.cif` 文件，进入**预览**后点击 **Open the interactive
-Mol* viewer**，就能直接在 ScienceDiscovery 中旋转、缩放并按链查看 Protenix 预测结构。
+在右侧**产物**中打开 `04_protenix_output` 下的 `.cif` 文件。文件会直接在内置 3D 预览中打开；点击结构或展开控件可进入全屏，在全屏视图中可以旋转、缩放并按链查看 Protenix 预测结构，也可以选择残基、切换表示方式或测量距离。
 
 ![在内置 3D 产物预览中查看结构（图示为 1ATP 示例）](../../images/antibody-design/protenix-structure.png)
 
-*升级后的内置 3D 预览界面（图示为 1ATP 示例结构）；Protenix 结果可按同样方式打开，并以不同颜色显示各条链，可继续选择残基、切换表示方式或测量结构。*
+*内置 3D 产物预览界面（图示为 1ATP 示例结构）；Protenix 结果可按同样方式打开，并以不同颜色显示各条链；全屏视图提供 Mol* 控件，可选择残基、切换表示方式或测量结构。*
 
 打开 `protenix_screening_summary.csv` 可以按候选逐行比较筛选状态、ipTM、pTM 和 hotspot contact，再打开
 对应的 `.cif` 查看结构。多个候选可以同时出现 PASS 和 FAIL；单个候选没有通过阈值，不代表整条流水线失败。
@@ -221,7 +212,7 @@ Mol* viewer**，就能直接在 ScienceDiscovery 中旋转、缩放并按链查�
 - **下载失败**：检查四个域名是否都在沙箱白名单中，并查看原 Execution 日志；不要换非官方镜像。
 - **没有可用环境**：确认 Runner 的托管科学环境已开启并批准环境变更；Skill 会在同一 Runner 上创建或更新
   环境，再按完整 `requirements.txt` 复检。
-- **NPU 不可用**：回到 **设置 → 运行环境** 确认卡已被 Runner 探测为 sandbox-usable，并已在 Runner 卡片中保存勾选。
+- **NPU 不可用**：回到 **设置 → 运行环境**，打开该 Runner，在 **机器详情** → **NPU 卡** 中确认卡在沙箱内可用，并已保存勾选。
 - **hotspot 校验失败**：使用错误信息列出的可用链与 CA 残基修正编号，不要让 Agent 自动猜测。
 - **筛选结果为 FAIL**：只要五个阶段和两份报告完整，这通常是候选未过科学阈值，不是系统故障。
 

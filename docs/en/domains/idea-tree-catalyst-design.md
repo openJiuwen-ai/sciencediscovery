@@ -40,7 +40,7 @@ Do not treat published measurements as performance of a new proposal,
 and do not invent experimental results.
 ```
 
-The agent prepares the evidence and hands it to Idea Tree. After launch is confirmed, click **View research progress** on the Idea Tree card.
+The agent prepares the evidence and hands it to Idea Tree. Once the research starts, it appears as a card in the conversation; click that card to open its task panel.
 
 If you have already supplied sufficient evidence, you can add: “Use only my supplied materials and skip external retrieval.”
 
@@ -55,7 +55,7 @@ Select a candidate node and read its design, three assessments, and summary. Loo
 
 For example, difficulty recovering a candidate might lead to a later proposal that immobilizes it on a support. Compare the expected recovery benefit with any possible loss of activity. This illustrates how to read the tree; actual branches depend on the research run.
 
-Click **Pause** when needed and **Continue** when ready. Later chat messages do not automatically update research settings or materials. Start new research to change the goal or add evidence.
+In the research panel, click **Pause** when needed and **Continue** when ready. Later chat messages do not automatically update research settings or materials. Start new research to change the goal or add evidence.
 
 ## 5. Choose what to validate next
 

@@ -18,14 +18,14 @@
 2. 检查依赖；
 3. 按需安装与构建；
 4. 在 Linux 选择 Bubblewrap，在 macOS 选择 Seatbelt；
-5. 启动 API/Web 和 Runner，通过已配置的 Hyperbot 服务执行 Agent 对话；
+5. 启动 API/Web 和 Runner，通过已配置的 Hyperbot 服务执行 Agent 对话（`--jiuwenswarm` 或 `--no-jiuwenswarm` 选择其他后端）；
 6. 打印 `Open to sign in` 链接与本地服务访问令牌。
 
 历史入口 `./scripts/run-local.sh [--no-build]`、`pnpm start` 与 `pnpm server` 继续作为兼容入口。
 
 公共 HTTP 入口为 4310。当前进程边界与端口职责见[整体运行时架构](architecture.md)。
 
-首次启动还会准备 gateway Python 环境和固定版本 micromamba。精确数据路径见[配置参考](../reference/configuration.md)。
+首次启动还会准备 gateway Python 环境。固定版本 micromamba 会在 Runner 首次创建托管科学环境时下载并校验；Docker 镜像与单文件 launcher 则会在启动时把它播种到数据目录。精确数据路径见[配置参考](../reference/configuration.md)。
 
 ## 远端 Runner 自动部署
 
@@ -105,7 +105,7 @@ Docker 镜像将服务运行环境预构建进镜像，并把应用状态放在�
 
 与宿主本地模式相比：
 
-- gateway/paper Python 环境位于镜像内的 `/opt/sciencediscovery/envs/`；
+- gateway、paper、adapter、memory-graph 与 evolve 的 Python 环境位于镜像内的 `/opt/sciencediscovery/envs/`；
 - 固定 micromamba 位于镜像内 `/opt/sciencediscovery/provisioner/micromamba`；
 - 空数据目录首次启动时会把 micromamba 播种到 `/app/data/scientific-envs/bin/micromamba`；
 - 项目、会话、凭据、工作区和审计记录仍全部写入 `/app/data`。

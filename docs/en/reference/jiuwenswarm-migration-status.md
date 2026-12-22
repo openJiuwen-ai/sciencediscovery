@@ -1,6 +1,6 @@
 # JiuwenSwarm migration: status and hand-over
 
-> **Archived migration snapshot.** Issue statuses, test counts, limits, and defaults below describe an earlier baseline and must not be used as current configuration guidance. All launchers now default to JiuwenSwarm; child delegation defaults to platform `task` with Swarm execution. Use [Agent backends](agent-backends.md) and [current orchestration](../developer-docs/subagent-orchestration.md) for current behavior.
+> **Archived migration snapshot.** Issue statuses, test counts, limits, and defaults below describe an earlier baseline and must not be used as current configuration guidance. At the time of this snapshot all launchers defaulted to JiuwenSwarm; current source and release packages default to Hyperbot (see [Agent backends](agent-backends.md)). Child delegation uses the platform `task` with Swarm execution. Use [Agent backends](agent-backends.md) and [current orchestration](../developer-docs/subagent-orchestration.md) for current behavior.
 
 Where issue 84 (reuse the JiuwenSwarm backend) stands, what runs today, what does not, and how to start
 working on a sub-issue. To run it from source, see [Local mode](../getting-started/deployment.md#local-mode-source-checkout).

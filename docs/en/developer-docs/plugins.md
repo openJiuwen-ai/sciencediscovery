@@ -11,7 +11,7 @@ This page describes the current implementation. Requirements are tracked in
 runtime behavior, see [Agent backend](agent-backend.md),
 [Subagent orchestration](subagent-orchestration.md), and [CAS](cas.md).
 
-The diagram below shows the **native executor's** in-process AgentLoop and ContextAssembler. In the default JiuwenSwarm backend, the API still composes product plugins and ToolRegistry, but the model loop and context run in JiuwenSwarm through the adapter. See [Agent backends](../reference/agent-backends.md).
+The diagram below shows the **native executor's** in-process AgentLoop and ContextAssembler. In the JiuwenSwarm and Hyperbot backends, the API still composes product plugins and ToolRegistry, but the model loop and context run in the executor (through the adapter for JiuwenSwarm). See [Agent backends](../reference/agent-backends.md).
 
 ## 1. How the platform and plugins work together
 
@@ -133,13 +133,7 @@ ID and field. Omission inherits; `enabled:false` explicitly disables. A plugin c
 startup. Project settings filter sources for the next Run rather than dynamically removing
 process-level adapters.
 
-**UI and composition are separate:** the optional-extension section only exposes a JSON
-preview switch. It does not expose a separate global switch for UniProt or another built-in
-MCP type. Skills, MCP, Plan, and default multi-Agent scheduling also have no global switch.
-Users still choose individual Skills, MCP services, and connectors at their own entries.
-The backend configuration API still supports Project/Session enablement, inheritance, and
-next-Run freezing for every plugin. Existing configuration remains unchanged: no data is
-migrated and nothing is enabled automatically.
+**UI and composition are separate:** the current Desktop client exposes no optional-extension section or plugin JSON preview; extension and plugin configuration is backend/API-only. It does not expose a separate global switch for UniProt or another built-in MCP type. Skills, MCP, Plan, and default multi-Agent scheduling also have no global switch. Users still choose individual Skills, MCP services, and connectors at their own pages. The backend configuration API still supports Project/Session enablement, inheritance, and next-Run freezing for every plugin. Existing configuration remains unchanged: no data is migrated and nothing is enabled automatically.
 
 When a run begins, it freezes the configuration, Skill assets, and other composition. Main
 Agents, Subagents, and reviewers choose the same composition and install contributions in

@@ -14,7 +14,7 @@ By the end, you will have the starting code, an evaluator, the search result, an
 
 Complete the [quick start](../getting-started/quick-start.md), start the service, and configure an available task model. The model designs the solution and generates candidate code, so the run incurs model usage costs.
 
-In **Settings → Runtime environments**, confirm that the Python scientific environment is ready; in **Settings → Sandbox network**, confirm that sandbox execution is available. Do not bypass sandbox checks with `--skip-sandbox-check`: evolution runs candidate programs in the sandbox. Scientific memory is optional and is not required for this tutorial.
+In **Settings → Runtime environments**, confirm that the Python scientific environment is ready. Evolution runs candidate code in the sandbox, so do not bypass the startup sandbox check with `--skip-sandbox-check`. If this machine has no usable sandbox (for example, Windows), the **New evolution run** dialog warns that candidates run without a sandbox and asks you to confirm before continuing. Scientific memory is optional and is not required for this tutorial.
 
 You do not need to upload data. The Agent will write an evaluator that generates test texts. Allow roughly fifteen minutes for a first attempt; actual duration depends on the model, search size, and candidate execution time.
 
@@ -28,13 +28,13 @@ decompress(bytes) -> str. The round-trip must be exact. Standard library only �
 zlib, lzma or bz2. Score is how much smaller the compressed form is.
 ```
 
-Typing `/evolve-design` opens an algorithm picker. Select **PUCT**, then send the task.
+Typing `/evolve-design` opens the **New evolution run** dialog, where you choose the algorithm. Select **PUCT**, click **Fill input**, then send the task from the composer.
 
 ![Choose the PUCT search algorithm](../../images/evolve/choose-algorithm-en.png)
 
 You can also specify the algorithm explicitly: `/evolve-design --algorithm puct …`.
 
-Add `--no-confirm` to let the design and the launch run in one pass, without pausing at each checkpoint; the desktop create dialog exposes the same choice as a switch. The checkpoints are still reported in the conversation, and a missing dataset or an ambiguous goal still stops and asks.
+Add `--no-confirm` to let the design and the launch run in one pass, without pausing at each checkpoint. In the **New evolution run** dialog, the same choice is the **Pause at each checkpoint** switch: turn it off for `--no-confirm`. The checkpoints are still reported in the conversation, and a missing dataset or an ambiguous goal still stops and asks.
 
 The picker also offers OpenEvolve for population-based search. This tutorial uses PUCT throughout; see [Program evolution](../core/evolve.md) for the differences between the engines.
 
@@ -59,7 +59,7 @@ Next, check how evaluation data is divided. You will encounter three names:
 
 For a first attempt, try **12 gate shards, 6 rollout shards, 6 test shards, 16 expansions, and 4 workers**. A shard represents a group of test texts; an expansion generates and evaluates a candidate; workers control search concurrency. This is a suggested size, not a requirement that every generated proposal be identical.
 
-The skill defines four checkpoints for requirements, evaluation, sizing, and launch results. When the Agent pauses, confirm or request changes. In the desktop app each checkpoint is drawn as a card with buttons to confirm it or ask for changes; a client that does not draw cards, such as the browser workspace, shows the same checkpoint record as a code block, and you answer it in the composer as usual. To accept reasonable defaults, you can reply:
+The skill defines four checkpoints for requirements, evaluation, sizing, and launch results. When the Agent pauses, confirm or request changes. In the desktop app each checkpoint is drawn as a card with buttons to confirm it or ask for changes. If a checkpoint arrives as plain text without a card, reply in the composer as usual. To accept reasonable defaults, you can reply:
 
 ```text
 You decide. Use the recommended search size from the tutorial, keep PUCT,
@@ -72,23 +72,19 @@ Before launch, the service probes the evaluator using the working seed and delib
 
 ## Optimization process
 
-When the Agent says the search has started, open the evolution task panel in the session. Search runs in the background; closing the panel does not stop it.
+When the Agent says the search has started, open the **Program evolution** task panel from the run card (**Open task panel**). Search runs in the background; closing the panel does not stop it.
 
-![Live evolution task panel](../../images/evolve/live-panel-en.png)
+Start with the baseline score, then watch whether the best score increases as candidates appear. You do not need to understand every algorithm detail. In the panel, **Nodes** and **Search tree** show each candidate; select one to see its **Score**, whether it is the **Best**, and its **Code changes** against its parent. The **Live search results** chart plots the best score so far across expansions.
 
-Start with the baseline score, then watch whether the best score increases as candidates appear. You do not need to understand every algorithm detail. The candidate stream shows what changed, whether execution succeeded, the score, and whether the candidate became the new best version.
-
-Some candidates will have syntax errors, fail decompression, or score lower. These attempts do not by themselves mean the whole task failed. Check that failures are recorded and that the search continues to a terminal result.
+Some candidates will have syntax errors, fail decompression, or score lower. These attempts do not by themselves mean the whole task failed. Check the chart's **Failed** points, open a failed candidate to read its reason, and confirm that the search continues to a terminal result.
 
 In the example run, the seed used byte-level Huffman coding. Search explored range coding, predicting bytes from preceding bytes, and repeated-sequence matching. The selected implementation combined statistics from the preceding one to three bytes with range coding.
 
-Wait until the panel shows that search has finished. A main Agent reply saying “search started” may arrive when the background work has only just begun; it is not a completion signal.
+Wait until the run card shows **Succeeded** (or **Stopped**, **Failed**, or **Budget used up**). A main Agent reply saying “search started” may arrive when the background work has only just begun; it is not a completion signal.
 
 ## Analyze results
 
-Open the result artifact and compare the starting and selected code. A search that finds an improvement saves them as two versions of the same result artifact, so you can inspect the diff and download them.
-
-![Compare the starting code and best candidate](../../images/evolve/result-diff-en.png)
+Open the run's result artifact from **Artifacts** and compare the starting and selected code. A search that finds an improvement saves them as two versions of the same result artifact: v1 is the starting point and v2 is the winning candidate. Use the **Version** picker in the document header to switch between them, and **Download** to save either version. To see what a candidate changed, select it in the task panel and read its **Code changes**; the diff compares the candidate with its parent.
 
 The following record comes from a real E2E run on 2026-09-25 using DeepSeek Flash, 16 expansions, and 4 workers. It took approximately 6 minutes 47 seconds from task submission to search completion:
 

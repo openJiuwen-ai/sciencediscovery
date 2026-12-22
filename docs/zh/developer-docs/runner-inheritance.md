@@ -4,23 +4,22 @@ Project 提供 Session 的默认设置，不是 Session 可选机器的权限上
 
 ## 三层职责
 
-- **系统设置**维护全局机器目录、连接方式、凭据和可用状态；“科学环境”页按 Runner 管理 Python/R 环境与远程 workspace。
-- **Project 设置**选择默认远程 Runner。未覆盖的 Session 跟随这些默认值，包括后续修改。
-- **Session 设置**可以继承 Project，也可以从全局可用机器目录独立选择。无需先在 Project 勾选同一台机器。
+- **设置 → 运行环境**维护全局机器目录、连接方式、凭据和可用状态。选中一台 Runner 后进入**连接与资源**和**科学环境**区块，按 Runner 管理 Python/R 环境；全局软件包源位于概览底部。
+- **Project**：Project 的 `runnerIds` 字段是其下 Session 可使用的完整机器列表。桌面端不再渲染按 Project 的机器白名单，该字段通过 `PATCH /api/projects/:id` 设置。未单独选择的 Session 跟随它，包括后续修改。
+- **Session**：显式设置的 Session `runnerIds` 会替换 Project 列表。桌面端没有会话级 Runner 行，需通过 `PATCH /api/sessions/:id` 设置。
 
-本地 Runner 始终可用。远程名单只是让机器成为候选，主 Agent 和子 Agent 的实际命令仍按本次选择的 Runner ID 执行；文件仍显式同步。
+内置 Runner（`local`）始终在目录中。远程名单只是让机器成为候选，主 Agent 和子 Agent 的实际命令仍按本次选择的 Runner ID 执行；文件仍显式同步。
 
 ## 精确定义
 
-| Session 的 remoteRunnerHostIds | 生效规则 |
+| Session 的 `runnerIds` | 生效规则 |
 |---|---|
-| 未设置 | 动态继承 Project.remoteRunnerHostIds |
-| 非空数组 | 完整替换默认值，不与 Project 取交集 |
-| 空数组 [] | 显式不使用任何远程 Runner，不回退到 Project |
+| 未设置 | 继承 `Project.runnerIds`；历史 Project 的 `remoteRunnerHostIds` 读作 `local` 加这些主机；两者都没有时使用实时目录 |
+| 数组（含 `[]`） | 完整替换 Project 列表；`[]` 禁用该 Session 的所有 Runner，包括 `local` |
 | 更新请求传 null | 清除覆盖，恢复动态继承 |
 | 更新请求省略字段 | 保持现有选择 |
 
-例如 Project 默认只有 A，Session 可以独立选 B 或 A+B。Project 之后移除 A，不影响已覆盖的 Session；只影响仍处于继承模式的 Session。Project 默认为空，也不妨碍 Session 独立选择 B。
+例如 Project 只允许 A 时，Session 可以独立允许 B 或 A+B。Project 之后移除 A，不影响已覆盖的 Session；只影响仍处于继承模式的 Session。Project 列表为空，也不妨碍 Session 独立选择 B。由于 `local` 是 `runnerIds` 中的普通 ID，显式列表必须包含它才能保留内置执行。写入 `runnerIds` 时还会同步派生旧的 `remoteRunnerHostIds` 字段（不含 `local`），供旧读取方使用。
 
 ## 校验与安全边界
 
@@ -28,9 +27,9 @@ Project 提供 Session 的默认设置，不是 Session 可选机器的权限上
 
 已被 Project 或 Session 引用的全局机器不能直接删除，需先解除对应选择。保存密码、主机密钥信任、Runner 沙箱与工作区边界不因继承规则改变。
 
-## 设置页的保存
+## 设置写入
 
-Project/Session 运行设置的最终保存按钮位于全部设置区块之后。远程 Runner 的勾选与继承切换沿用即时保存，页面明确标注；模型、连接器、Skill 等草稿由底部保存按钮提交。即时保存项不会因关闭对话框回滚。
+设置没有统一的底部保存按钮：每个面板在操作时即写入，关闭设置不会回滚已保存的修改。桌面端不再渲染按 Project 或按 Session 的机器白名单（也没有会话级 Runner 行）；请通过 `PATCH /api/projects/:id` 或 `PATCH /api/sessions/:id` 的 `runnerIds` 修改，Session 上传 `null` 可恢复继承。连接/断开机器、编辑其资源或环境，都是**设置 → 运行环境**下各自独立的逐行写入。
 
 ## 运行环境与工作区管理
 
@@ -40,14 +39,14 @@ Project/Session 运行设置的最终保存按钮位于全部设置区块之后�
 
 反过来，**记录一律用本安装的时钟**：Runner 报回来的执行开始/结束时间在客户端边界就按同一偏差换算回本地时钟，既保留 Runner 实测的时长，又不会让某台机器的时钟把时间线搅乱。
 
-系统设置 → 科学环境，先选择 Runner，再进入 Python/R 环境或 Workspaces。远端操作经主程序 API 转发到对应 Runner，SSH 仍只走隧道，自行部署仍走已配置端点；未连接不会回退到本地。包源偏好保持全局，远端环境及 revision 不合并到本地同名目录。
+在**设置 → 运行环境**中先选择 Runner，再进入**科学环境**管理其 Python/R 环境。远端操作经主程序 API 转发到对应 Runner，SSH 仍只走隧道，自行部署仍走已配置端点；未连接不会回退到本地。包源偏好保持全局，远端环境及 revision 不合并到本地同名目录。
 
-远端 workspace 按 Project/Session 展示本程序已知的位置及历史同步记录，包括已归档 Session 和取消选机后的历史使用。位置可能为空或尚未创建；这不是扫描远程机器全部磁盘目录。删除会清理所示 Session 在该 Runner 上的目录（含子 Agent 子目录），不清理本地文件、产物或历史记录；需确认，活跃运行期间拒绝。文件传输仍由模型显式发起。
+已知的远端 workspace 及其同步历史仅通过 API 提供：`GET /api/runners/:runnerId/workspaces` 列出本程序已知的 Session workspace（包括已归档 Session 和取消选机后的历史使用），`GET /api/sessions/:sessionId/remote-workspace/sync-records` 返回单个 Session 的同步记录。位置可能为空或尚未创建；这不是扫描远程机器全部磁盘目录。桌面端没有工作区清理页面。删除通过 `DELETE /api/runners/:runnerId/workspaces/:sessionId` 或 `DELETE /api/sessions/:sessionId/remote-workspace/delete?hostId=…` 完成，清理该 Session 在该 Runner 上的目录（含子 Agent 子目录），不清理本地文件、产物或历史记录；活跃运行期间拒绝。文件传输仍由模型显式发起。
 
-Session 设置只保留执行选择与继承，不再放远端工作区清理控件。
+桌面端不提供会话级 Runner 选择或远端工作区清理控件。
 
 ## 回归入口
 
 - services/api/src/store.test.ts：独立选机、默认值变化、清空与恢复继承、未知/不可用机器校验及重载。
 - services/api/src/remote-runner.test.ts：Project 默认为空时主/子 Agent 工作区操作仍按 Session 选择授权。
-- apps/desktop/e2e/remote-hosts.spec.ts：Session 独立选机、底部保存、全局按 Runner 管理环境及工作区。
+- apps/desktop/e2e/remote-hosts.spec.ts：运行环境导航、机器注册与连接、按 Runner 管理环境、NPU 勾选，以及浏览目录不改变 Project 可用性。

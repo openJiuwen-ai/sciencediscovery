@@ -43,7 +43,7 @@ Keenable 用自己的 JSON 索引返回结果，不需要 key，只在请求头�
 
 ## Provider 与配置
 
-在 **设置 → 联网搜索** 设置：
+在 Native 后端下，**设置 → 联网搜索** 提供：
 
 - 付费搜索 Provider：Tavily、Exa、Brave Search API、DeepSeek，各有开关，key 在下方输入；
 - 免费搜索引擎：Keenable、DuckDuckGo、Bing、Brave（免费），只有开关，不需要 key；
@@ -56,6 +56,8 @@ Keenable 用自己的 JSON 索引返回结果，不需要 key，只在请求头�
   `custom`（http/https/socks5 URL）与 `direct`。自定义地址同样加密且只写，不会
   修改模型、MCP、下载器或其他进程流量；
 - 默认 search cache 为 1 小时，fetch cache 为 24 小时。
+
+Hyperbot 后端的同一页面显示 **Hyperbot 搜索**：保存 **DeepSeek** 与 **Jina** 密钥，并可开启 **免费搜索** 中的 DuckDuckGo 与 Bing。Hyperbot 原生工具优先使用此处保存的 DeepSeek 密钥，其次使用 Jina 密钥，再使用部署端配置的密钥；未配置 DeepSeek/Jina 时按顺序尝试已启用的免费引擎。这里没有付费搜索多选、抓取来源、缓存时限或代理策略控件；产品 Web 的缓存、审计与代理规则不适用于 Hyperbot 原生工具。若部署未启用 Hyperbot 搜索网关，页面会提示保存的设置将在网关启用后生效。
 
 每个引擎按自己的 route 写缓存，任一候选引擎的缓存命中都算这次查询的有效结果，
 因此免费引擎成功过的查询不会在下次调用时再走一遍付费 Provider。付费与免费的
@@ -108,9 +110,9 @@ Node 原生 Agent Loop 会在远程工具结果进入历史和 UI 之前净化�
 首版不支持 JS 浏览器渲染、登录态网页、Browserless/Crawl4AI、SearXNG
 或自动写入 MemoryGraph。
 
-## 两种后端接入 DeepSeek
+## 各后端接入 DeepSeek
 
-在**设置 → 联网搜索**保存 **DeepSeek API key**，打开**启用 DeepSeek 搜索与抓取**（默认关闭）。付费搜索列表勾选 DeepSeek 后可用 Search；抓取服务商显式选择 **DeepSeek** 后可用 Fetch。只保存密钥不会启用请求。总开关关闭或删除密钥后，两种后端都不会发出 DeepSeek 请求；抓取没有选择 DeepSeek 时不会调用它。
+在 Native 后端下，在 **设置 → 联网搜索** 保存 **DeepSeek API key**，打开 **启用 DeepSeek 搜索与抓取**（默认关闭）；在付费搜索列表中勾选 DeepSeek 后可用 Search，在抓取来源中显式选择 **DeepSeek** 后可用 Fetch。只保存密钥不会启用 Native 请求；总开关关闭或删除密钥后，Native 不会发出 DeepSeek 请求；抓取没有选择 DeepSeek 时不会调用它。JiuwenSwarm 后端保存 DeepSeek 密钥即启用其搜索（页面只显示兼容子集，抓取来源可选 **JiuwenSwarm 默认** 或 **DeepSeek**）。Hyperbot 后端在 **Hyperbot 搜索** 中保存的 DeepSeek/Jina 密钥直接供其原生工具使用；移除密钥后回退到其他已配置密钥或免费引擎，见上文。
 
 可以通过 `PUT /api/web/settings` 发送以下局部更新，携带实例正常使用的鉴权 header。请仅在本机替换占位符，不要将真实密钥提交到仓库：
 
@@ -128,10 +130,11 @@ Node 原生 Agent Loop 会在远程工具结果进入历史和 UI 之前净化�
 | 后端 | 搜索与抓取调用链 |
 | --- | --- |
 | 产品自有工具 | `WebBroker` 调用 Node DeepSeek provider，沿用权限、已解析代理策略、缓存、CAS 和 `web_invocations` 审计。搜索把 `summary`（缺少时用 `snippet`）映射为现有 `content`，同时保留 `title` 与 `url`；抓取返回标题和 Markdown 正文。 |
-| 默认 JiuwenSwarm 工具 | 同一设置经 `jiuwenSwarmWebConfig`、adapter 的 `config.set` 写入 `DEEPSEEK_API_KEY`、`DEEPSEEK_SEARCH_ENABLED`、`DEEPSEEK_FETCH_ENABLED`。随产品交付的 `workswarm0.2.6` 兼容补丁扩展默认 Agent 真正使用的 `paid_search`、`fetch_webpage` 和 MCP 对应工具。`auto` 保持 Bocha → Perplexity → Serper → Jina，再尝试 DeepSeek；只配置 DeepSeek 时直接使用。Swarm 自有传输不复用产品 broker 的缓存和审计。 |
+| JiuwenSwarm 默认工具 | 同一设置经 `jiuwenSwarmWebConfig`、adapter 的 `config.set` 写入 `DEEPSEEK_API_KEY`、`DEEPSEEK_SEARCH_ENABLED`、`DEEPSEEK_FETCH_ENABLED`。随产品交付的 `workswarm0.2.6` 兼容补丁扩展默认 Agent 真正使用的 `paid_search`、`fetch_webpage` 和 MCP 对应工具。`auto` 保持 Bocha → Perplexity → Serper → Jina，再尝试 DeepSeek；只配置 DeepSeek 时直接使用。Swarm 自有传输不复用产品 broker 的缓存和审计。 |
+| Hyperbot 原生工具 | 会话启用 Web 时使用 Bot 的原生 `web_search` / `fetch_webpage`。搜索经 Hyperbot 搜索网关按「保存的 DeepSeek → 保存的 Jina → 部署端密钥」选择，未配置付费密钥时按顺序尝试已启用的 DuckDuckGo/Bing 免费引擎；抓取使用 **Hyperbot 搜索** 中保存的密钥或部署端配置。产品 Web 的权限卡、缓存、CAS 与 `web_invocations` 审计不适用于这条路径。 |
 
-默认后端无需 `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours`。升级后重新运行 `scripts/jiuwenswarm.sh setup` 并重启 Swarm；Docker 和二进制包自动构建补丁 wheel。既有 Bocha/Perplexity/Serper/Jina 代码路径保持不变；未选 DeepSeek 时，抓取仍直接获取网页并按原规则回退 Jina。Tavily/Exa 抓取选项仍只适用于 Native。
+JiuwenSwarm 默认工具无需 `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours`。升级后重新运行 `scripts/jiuwenswarm.sh setup` 并重启 Swarm；Docker 和二进制包自动构建补丁 wheel。既有 Bocha/Perplexity/Serper/Jina 代码路径保持不变；未选 DeepSeek 时，抓取仍直接获取网页并按原规则回退 Jina。Tavily/Exa 抓取选项仍只适用于 Native。
 
-两条路径均按[官方 Search 与 Fetch 文档](https://api-docs.deepseek.com/zh-cn/guides/search/)发送 Bearer 鉴权：搜索调用 `POST https://api.deepseek.com/v1/tools/search`，body 为 `query`、`count`；抓取调用 `POST https://api.deepseek.com/v1/tools/fetch`，body 只有 `url`。搜索 query 最多 128 个 Unicode 字符。空 `results` 继续现有免费兜底；Swarm 返回无匹配并建议 `free_search`，不视为服务商故障。
+Native 与 JiuwenSwarm 两条路径均按[官方 Search 与 Fetch 文档](https://api-docs.deepseek.com/zh-cn/guides/search/)发送 Bearer 鉴权：搜索调用 `POST https://api.deepseek.com/v1/tools/search`，body 为 `query`、`count`；抓取调用 `POST https://api.deepseek.com/v1/tools/fetch`，body 只有 `url`。搜索 query 最多 128 个 Unicode 字符。空 `results` 继续现有免费兜底；Swarm 返回无匹配并建议 `free_search`，不视为服务商故障。
 
 错误提示区分：缺凭证 `MISSING_CREDENTIALS`、401 鉴权失败 `UNAUTHORIZED`、402 余额不足 `INSUFFICIENT_BALANCE`、429 限流 `RATE_LIMITED`、408/504 或传输截止时间 `TIMEOUT`、403 安全策略拒绝、404 或无可用 Markdown `FETCH_FAILED`。Native 抓取被关闭时报告 `PROVIDER_DISABLED`。搜索可由其他已启用的供应商恢复，Native 审计保留各次尝试。工具错误不包含密钥或上游原始错误正文。

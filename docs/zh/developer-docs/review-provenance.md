@@ -53,15 +53,17 @@ Artifact 的 Provenance 页会在每条 Execution log 下展示该次运行的 c
 
 ## 4. Reviewer Specialist
 
-`reviewer-specialist/` 提供面向 Artifact 的显式审核。Reviewer 关闭时不会运行；启用后由 **Run review**、明确的对话请求或 `review_checkpoint` 触发，并以独立 checkpoint 执行，不参与普通主 Agent 响应的成功/失败判定。
+`reviewer-specialist/` 提供面向 Artifact 的审核。Reviewer Specialist 与会话自动审阅默认开启，新会话默认使用快速档位。符合条件的报告产物登记后会在后台自动审查；**立即审查** / **重新审查**、用户明确请求或 `review_checkpoint` 工具触发的审查以独立 checkpoint 执行，不参与普通主 Agent 响应的成功/失败判定。
 
-Quick 档位包含：
+快速档位包含：
 
+- Structure：检查 Artifact 的字段、格式与溯源是否完整；
 - Citation：识别 Markdown 引用标记、参考文献条目和明显的缺失或占位符；
 - Computation：按 Artifact 版本调用图谱溯源接口，检查 provenance 与 `[ev]` Evidence 链路；
+- Completeness：检查声明的交付物是否存在且非空；
 - 将标准化 `ArtifactReviewRun` / finding 持久化、展示在 Reviewer Specialist 卡片，并将摘要注入后续主 Agent 上下文。
 
-审核结果是只读反馈，不自动修改 Artifact，也不强制主 Agent 二次运行。Smart 与 Deep 档位沿用同一 checkpoint、finding 和上下文注入契约扩展。
+审核结果是只读反馈，不自动修改 Artifact，也不强制主 Agent 二次运行。深度档位在快速检查之上增加逐条核对来源原文与计算证据的语义审查；结构化 JSON 产物始终按快速档位检查。系统级 Reviewer 开关可关闭全部审查（桌面端只读取该开关，没有对应设置页）；**会话设置**中的**自动审阅**只关闭当前会话的自动审查，**立即审查**仍使用该会话的**审查档位**。
 
 ## 5. Claims 与 Evidence
 

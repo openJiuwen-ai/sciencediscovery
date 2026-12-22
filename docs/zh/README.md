@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-- [安装与部署](getting-started/deployment.md) — 按 Windows、macOS 或 Linux 的最短路径安装，包含长期运行与首次启动排障。
+- [安装与部署](getting-started/deployment.md) — 按 Windows、macOS 或 Linux 的最短路径安装，包含首次启动与常见问题排障。
 - [端到端体验案例](getting-started/quick-start.md) — 从一份样例数据到可追溯的结论：统计分析、外部证据、Reviewer 复核、结果追溯，并把流程沉淀成自己的 Skill。
 
 这一节只有这两篇：先安装，再跟着案例把完整流程走一遍。
@@ -32,8 +32,8 @@
 
 ## Reference（参考）
 
-- [Agent 后端](reference/agent-backends.md) — JiuwenSwarm 默认行为、native 切换、工具、规划、技能和子代理。
-- [CLI](reference/cli.md) — `serve`、`run`、`extract`、`version` 的命令与行为。
+- [Agent 后端](reference/agent-backends.md) — Hyperbot 默认行为，JiuwenSwarm/native 切换，工具、规划、技能和子代理。
+- [CLI](reference/cli.md) — `serve`、`run`、`extract`、`update`、`version` 的命令与行为。
 - [执行与工作区](reference/execution-workspaces.md)
 - [预置科研能力](reference/builtin-research-capabilities.md)
 - [配置、端口与存储](reference/configuration.md)

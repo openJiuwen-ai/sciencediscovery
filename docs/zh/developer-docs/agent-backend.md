@@ -2,7 +2,7 @@
 
 **Status: Current native executor implementation**
 
-本文只描述 `services/api/src/native-agent/` 的 **native executor**。所有启动器默认使用 JiuwenSwarm；用 `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native` 选择 native。Executor 选择和共同控制面见[整体运行时架构](architecture.md)。
+本文只描述 `services/api/src/native-agent/` 的 **native executor**。本地源码（`--mode local`）与默认发行包使用 Hyperbot；Docker 镜像默认使用 JiuwenSwarm；用 `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native` 选择 native。Executor 选择和共同控制面见[整体运行时架构](architecture.md)。
 
 JiuwenSwarm 路径的协议适配以：
 
@@ -12,6 +12,8 @@ JiuwenSwarm 路径的协议适配以：
 - `services/adapter/README.md`
 
 为准。
+
+Hyperbot 路径在 API 侧的执行器为 `services/api/src/agent-run/hyperbot-agent.ts`，逐 run 的模型网关在 `services/api/src/agent-run/hyperbot-model-gateway.ts`。连接配置与 Hyperbot profile 见 [Agent 后端参考](../reference/agent-backends.md)。
 
 ## 1. Executor seam
 
@@ -27,11 +29,12 @@ createAgentRun(profile, bindings, input)
 services/api/src/agent-run/create-agent-run.ts
 ```
 
-`defaultAgentFactory()` 根据部署配置选择：
+`configuredAgentExecutor()` 根据部署配置选择：
 
 ```text
-native       → createNativeAgent
+hyperbot     → createHyperbotAgentFactory
 jiuwenswarm  → createJiuwenSwarmAgentFactory
+native       → createNativeAgent
 ```
 
 因此修改 `createAgentRun` 时要保持 executor-neutral；native 专属行为应留在 `native-agent/`。
@@ -46,6 +49,8 @@ jiuwenswarm  → createJiuwenSwarmAgentFactory
 | `versioning.ts` | run/versioning snapshot 与 authority 记录 |
 | `native-agent.test.ts` | native loop 核心单测 |
 | `context-assembly.integration.test.ts` | context assembly 与 native loop 集成 |
+| `empty-turn-replay.test.ts` | native loop 内的空回合重放 |
+| `preamble-continuation.test.ts` | 工具轮次停在开场白后的续跑 |
 | `versioning.test.ts` | versioning 行为 |
 
 模型、工具、context 等能力大量来自 packages，而不是全部实现在该目录：
@@ -213,6 +218,8 @@ pnpm --filter @sciencediscovery/api test
 
 - `native-agent/native-agent.test.ts`
 - `native-agent/context-assembly.integration.test.ts`
+- `native-agent/empty-turn-replay.test.ts`
+- `native-agent/preamble-continuation.test.ts`
 - `native-agent/versioning.test.ts`
 - `agent-run/create-agent-run.test.ts`
 - `agent-run/jiuwenswarm-agent.test.ts`

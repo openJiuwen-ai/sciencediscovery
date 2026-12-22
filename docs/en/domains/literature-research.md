@@ -14,21 +14,21 @@ Complete the [quick start](../getting-started/quick-start.md), start the service
 
 ### Model
 
-In **Settings → Models**, add an available model with its provider's Base URL, model ID, and API key, then select it for your Project or Session. Enter credentials only in settings, not in task messages. Historical examples used DeepSeek Flash. Other tool-capable models may have different costs, runtimes, and results.
+In **Settings → Models**, add an available model with its provider, Base URL, model name, and API key, then choose it in the composer's model menu. You can also use **Set as primary** on a model to make it the default for new Sessions. Enter credentials only in settings, not in task messages. Historical examples used DeepSeek Flash. Other tool-capable models may have different costs, runtimes, and results.
 
 ![Models](../../images/model-en.png)
 
 ### Connectors and retrieval
 
-Configure and check literature sources in the left-rail **MCP** page, then confirm that the current Session can use them. PubMed can provide relevant biological research; bioRxiv can supplement it with preprints. Web search and accessible journal pages can broaden ecological coverage. Available sources depend on your installation and configuration; the task is not restricted to two databases.
+Configure and check literature sources in the left-rail **MCP** page. **Use by default** selects sources for Sessions that inherit global settings; an explicit Project or Session selection takes precedence, and an explicitly empty connector list disables inherited connectors. A Session bound to a Specialist with specific capabilities uses only that Specialist's list, intersected with the installed and enabled sources. Changes do not reconfigure a running task. PubMed can provide relevant biological research; bioRxiv can supplement it with preprints. Web search and accessible journal pages can broaden ecological coverage. Available sources depend on your installation and configuration; the task is not restricted to two databases.
 
-Check Session overrides: an explicitly empty connector list disables inherited connectors. Search snippets are not full papers. If a source is unavailable, the Agent should try available alternatives and disclose coverage gaps; “not retrieved” does not mean “no research exists.” See [Configure custom MCP servers](../advanced-setup/configure-custom-mcp.md).
+Search snippets are not full papers. If a source is unavailable, the Agent should try available alternatives and disclose coverage gaps; “not retrieved” does not mean “no research exists.” See [Configure custom MCP servers](../advanced-setup/configure-custom-mcp.md).
 
 ![MCP page](../../images/connector-en.png)
 
 ### Skills
 
-Inspect installed skills in **Skills** in the left rail. `literature-searcher` retrieves, deduplicates, and organizes sources; it does not coordinate the whole investigation or write the final report. The default Project / Session `all` mode makes installed skills available. If using a `selected` allowlist, include the skills you need.
+Inspect installed skills in **Skills** in the left rail; the switches there enable or disable each skill for every Project. `literature-searcher` retrieves, deduplicates, and organizes sources; it does not coordinate the whole investigation or write the final report. The default Project / Session `all` mode makes the enabled skills available. If a Project or Session uses a `selected` allowlist, include the skills you need.
 
 Availability does not prove that a skill was loaded. You can request suitable skills, but check execution records to confirm actual use. Start with existing skills; consider importing or creating one when you need to reuse your own retrieval workflow.
 
@@ -38,7 +38,7 @@ Availability does not prove that a skill was loaded. You can request suitable sk
 
 **Specialists** in the left rail packages instructions, models, skills, and connectors into reusable experts. Defaults are sufficient for a first attempt. If selecting an existing literature specialist, check whether it restricts tools needed by this task.
 
-Scientific memory is optional and can remain off to simplify setup. When enabling it in **Settings → Scientific memory**, the default local-file backend needs no additional service; configure Neo4j only if choosing that backend. Memory helps inspect recorded relationships. It does not guarantee complete evidence for every conclusion or replace source checking. See [ScienceMemory setup](../advanced-setup/science-memory-setup.md).
+Scientific memory is optional and can remain off to simplify setup. When enabling it in **Settings → Scientific memory**, the default local-file backend needs no additional service. Neo4j is optional; see [ScienceMemory setup](../advanced-setup/science-memory-setup.md) for installing and configuring it. Memory helps inspect recorded relationships. It does not guarantee complete evidence for every conclusion or replace source checking.
 
 ### Execution environment and time
 
@@ -61,7 +61,7 @@ In ecology, how do birds achieve precise location and direction navigation durin
 </task>
 ```
 
-The original English question supports comparison with existing experiments. For everyday use you can request another report language, but record that as a prompt change. Markdown and tables are suitable; extra figures or a prescribed literature count are not required.
+The original English question supports comparison with existing experiments. By default the report follows the interface language, unless the request explicitly names another language; the report states the language and its basis. Record a prompt-level language change as an experiment change. Markdown and tables are suitable; extra figures or a prescribed literature count are not required.
 
 ## Confirm requirements
 
@@ -86,7 +86,7 @@ If child tasks appear, inspect their assignments and execution records. Delegati
 
 Look for usable intermediate artifacts. During everyday collaboration, you can request that existing findings be saved and the same artifact revised later. A chat update saying “retrieval complete” does not establish task completion. If the run repeatedly encounters the same error or repeats queries, inspect recent tool errors and artifacts before narrowing or stopping the task.
 
-Finally, open `deepresearchbench-59.md` in the artifacts area. Confirm it can be previewed and downloaded, and that the final reply points to it. Writing a workspace file and registering an Artifact are separate steps; “the report is written” alone does not confirm delivery.
+Finally, open `deepresearchbench-59.md` in the artifacts area. Confirm it can be previewed and downloaded. The Agent's final reply normally points to it, though delivery is established by the declared Artifact, not by a link in chat. Writing a workspace file and registering an Artifact are separate steps; “the report is written” alone does not confirm delivery.
 
 ## Analyze results
 
@@ -104,7 +104,7 @@ The following table summarizes a historical three-run experiment. The scoring Ju
 
 **A RACE score of 50 means parity with the reference report, not 50% factual accuracy.** RACE assesses comprehensiveness, insight, instruction following, and readability. This experiment enabled RACE only; FACT was skipped by configuration. These scores do not establish that all citations were verified. Run 3 should be counted neither as zero nor as successful scoring.
 
-Real E2E completion requires a completed main run whose final reply references at least one readable, nonempty Artifact. Quality is evaluated separately; word count, citation count, child count, and a minimum score do not gate delivery. Ordinary interface sessions do not automatically run this independent evaluator. See the testing documentation below to reproduce the experiment.
+Real E2E completion requires a completed main run with a readable, nonempty declared final report Artifact (`deepresearchbench-59.md`, or another report name that the producing run explicitly hands off as final); the final chat reply need not repeat a link. Quality is evaluated separately; word count, citation count, child count, and a minimum score do not gate delivery. Ordinary interface sessions do not automatically run this independent evaluator. See the testing documentation below to reproduce the experiment.
 
 ## Caveats
 

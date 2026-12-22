@@ -15,7 +15,7 @@
 
 科学记忆横跨四个层，各自职责：
 
-- **前端 `apps/desktop`**：只读。渲染图谱（缩略卡 + 全屏浏览器）、把报告里的 `[alias]` 渲染成可点 chip、点击后分发到证据/产物/图节点详情。不直接连图谱，所有读请求经 Node API。
+- **前端 `apps/desktop`**：只读。为报告里的证据、上传文件与数据库记录引用 chip 渲染 **Scientific memory** 记忆卡，把 `[alias]` 渲染成可点 chip，并把产物 chip 分发到产物详情；当前客户端不渲染图谱画布或图谱浏览器。不直接连图谱，所有读请求经 Node API。
 - **共享包 `packages`**：`schema` 定义跨包类型（节点/边、Declare 输入、ComposerReference、报告版本 references）；`agent-runtime` 定义 LLM 可调的工具（`query_graph` / `declare_*`）并在功能开启时把 declare 流程注入系统提示。两者让前端、Node、工具三者不漂移。
 - **控制面 `services/api`（Node）**：唯一与图谱直连的客户端。做两件事——① 执行事件发生时 fire-and-forget 镜像写图、接收 LLM 工具回调做 declare；② 对浏览器反向代理 `/api/memory/*` 读请求。报告版本落盘时把 chip references drain 到版本上。
 - **图侧车 `services/memory-graph`（Python）**：FastAPI 服务，回环 `:17674`，Bearer 鉴权。把 Node 发来的写入落成图节点/边（`persistence.py`），响应读查询（`query.py`）。读写都经过同一个存储接缝（`backend.py`），有两种实现：默认的本地 JSONL 存储（`local_graph.py`，由 `_cypher.py` 里的小型 Cypher 解释器驱动）和 Neo4j。所选的 Neo4j 不可达时静默降级，不抛错。
@@ -119,12 +119,12 @@ declare_claim(content, cites_artifact_aliases={"artifact1": artifact_id}, …)
 
 | chip kind | 点击行为 |
 |-----------|----------|
-| `evidence` | 打开 `EvidenceModal`（显示证据 + 经 `getMemoryChain` 拿到的来源 Paper） |
-| `artifact` | 在 Project 产物目录中按 artifact_id 找到稳定身份 → 打开 `ArtifactModal` 直接看图/数据 |
+| `evidence` | 打开 **Scientific memory** 记忆卡（`MemoryCardDialog`）：展示证据内容、来源摘录与溯源；来源 Paper 通过链路 API 读取 |
+| `artifact` | 在 Project 产物目录中按 artifact_id 找到稳定身份 → 打开产物详情直接看图/数据 |
 
 ### 2.4 链路查看（View chain）
 
-`get_chain` 是链路查看的后端，以 `kind` 为键——一个按按钮区分的遍历 key，查 `_BUTTON_CHAIN_HOPS` 表（`query.py`）。每个节点 label 有自己的一组按钮（`MemoryGraphExplorer.tsx` 的 `CHAIN_BUTTONS` 矩阵）；每个按钮的 `kind` 选一小段定向跳表（一组 `(edge, direction, target_label, …)` 元组），由 `_walk_hops` 逐跳展开。已不再有全局的 `full`/`task`/`artifact` 分派——每条链都是一段短而 label 专属的走法。
+`get_chain` 是链路查询的后端 API，以 `kind` 为键——一个按按钮区分的遍历 key，查 `_BUTTON_CHAIN_HOPS` 表（`query.py`）。每个 `kind` 选一小段定向跳表（一组 `(edge, direction, target_label, …)` 元组），由 `_walk_hops` 逐跳展开。已不再有全局的 `full`/`task`/`artifact` 分派——每条链都是一段短而 label 专属的走法。旧的桌面端图谱浏览器（`MemoryGraphExplorer.tsx`，承载 `CHAIN_BUTTONS` 矩阵）已移除；下列 kind 仍对 API 调用方可用。
 
 | 源 label | 按钮（`kind`） | 各走什么 |
 |---|---|---|
@@ -137,9 +137,9 @@ declare_claim(content, cites_artifact_aliases={"artifact1": artifact_id}, …)
 | `Claim` | `viewCitingEvidenceForClaim` / `viewCitingDbRecordForClaim` / `viewCitingSourceFileForClaim` / `viewContainingArtifact` | 支撑该 Claim 的 Evidence（`supports` in，按 `Evidence` 标签过滤）；支撑它的 DbRecord（`supports` in，按 `DbRecord` 标签过滤）；支撑它的 SourceFile（`supports` in，按 `SourceFile` 标签过滤）——`supports` in 还会命中 Artifact，它在 Claim 上没有按钮；它 `stated_in` 的报告 Artifact |
 | `Artifact` | `viewContainedClaims` / `viewCitingClaimForArtifact` / `viewProducingCode` / `viewCitingEvidenceForArtifact` / `viewCitedPaper` / `viewRelatedTask` | `stated_in` 该报告的 claims；该 Artifact `supports` 的 claims；产出它的 `Code`；多跳引用溯源 `stated_in→Claim→supports→Evidence`；再 `+extracts→Paper`；以及完整任务尾巴 `produces→Code→ToolCall→next→ResearchGoal` |
 
-定向逐跳行走让每条链短且只走一条有向路径（每跳到达的节点作为下一跳的种子，所以是"追踪"而非"扇出"）。某跳找不到边就把整条链清空（全或无），这正是前端先调 `chain_exists` 把会空的按钮置灰的原因。`ResearchGoal` 与 `ToolCall` 不暴露链路按钮（它们是上述走法的端点）。
+定向逐跳行走让每条链短且只走一条有向路径（每跳到达的节点作为下一跳的种子，所以是"追踪"而非"扇出"）。某跳找不到边就把整条链清空（全或无），因此客户端可先调 `chain_exists` 判断链是否为空。`ResearchGoal` 与 `ToolCall` 没有链路 kind（它们是上述走法的端点）。
 
-前端入口：`ScientificArtifacts.tsx` / `EvidenceModal.tsx` 的 **"在 ScienceMemory 中查看此 {x}"** 按钮（仅科学记忆功能开启时显示）→ 打开 `MemoryGraphExplorer` 并传 `autoChain`，挂载时跑 `getMemoryChain` 展开入口节点、跑 `chainExists` 点亮或置灰各 label 的按钮。文案中英双语，随系统语言切换（i18n key 前缀 `chain.`；`{x}` 占位解析为 `chain.product` 或 `chain.evidence`）。
+当前桌面端入口：点击报告或回复中的证据、上传文件或数据库记录引用 chip，会打开 **Scientific memory** 记忆卡。当前客户端没有图谱画布、`MemoryGraphExplorer` 或“在 ScienceMemory 中查看此 {x}”按钮；链路查询仍可通过 API 程序化使用。
 
 ### 2.5 产物真实性溯源（trace_provenance，reviewer specialist 用）
 
@@ -222,7 +222,7 @@ reviewer 据返回的 `broken` 派生 `decision`：`broken:false` → `ACCEPT_AN
 | `POST /api/memory/query/by-node-type` | `byMemoryNodeType` |
 | `POST /api/memory/query/by-edge-type` | `byMemoryEdgeType` |
 | `POST /api/memory/query/chain` | `getMemoryChain` |
-| `POST /api/memory/query/chain-exists` | `chainExists`（点亮/置灰各 label 按钮） |
+| `POST /api/memory/query/chain-exists` | `chainExists`（API 调用方判断链是否为空） |
 | `POST /api/memory/query/scope-expansion` | `getScopeExpansion` |
 | `POST /api/memory/query/group-expansion` | `getGroupExpansion` |
 | `POST /api/memory/trace/provenance` | `traceProvenance`（reviewer 真实性溯源；返回 `broken`/`truncated`/`reason`） |
@@ -272,6 +272,6 @@ sidecar 与 Node 客户端的连接、鉴权、日志变量：
 | `SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN` | `sciencediscovery-memory-graph-local` | sidecar Bearer token；Node 与 sidecar 双向校验 |
 | `SCIENCE_AGENT_MEMORY_GRAPH_LOG_LEVEL` | `INFO` | sidecar 与 Node 两侧的日志级别（同源传递） |
 
-> ScienceMemory 的启停、存储后端（本地文件或 Neo4j），以及选 Neo4j 时的连接地址、用户与密码都在 **System Settings → ScienceMemory** 里管理（单一 toggle，无需改 `.env`、无需重启 stack）。
+> ScienceMemory 的启停由 **设置 → 科学记忆** 管理（单一 toggle，无需改 `.env`、无需重启 stack）。存储后端（本地文件或 Neo4j）与 Neo4j 地址、用户名、密码属于后端设置：通过 `PUT /api/memory/settings`（`backend`、`neo4jHttp`、`neo4jUser`、只写的 `neo4jPassword`）写入，或由环境变量播种；桌面端设置页不提供这些编辑控件。
 
 启动：`scripts/start-stack.sh` 无条件用 `.sciencediscovery-data/envs/memory-graph/bin/python -m sciencediscovery_memory_graph.server` 拉起 sidecar（环境随栈启动无条件 provision），并 `wait_healthy` 等 `http://127.0.0.1:17674/health`。toggle 关时 sidecar 空跑，sink 写入与读路径 short-circuit 返回 `memory_graph_disabled`。

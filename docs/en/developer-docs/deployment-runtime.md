@@ -16,14 +16,14 @@ The launcher:
 2. validates dependencies;
 3. installs and builds as needed;
 4. selects Bubblewrap on Linux or Seatbelt on macOS;
-5. starts the API/Web and Runner components, using the configured Hyperbot deployment for agent turns;
+5. starts the API/Web and Runner components, using the configured Hyperbot deployment for agent turns (`--jiuwenswarm` or `--no-jiuwenswarm` selects the other backends);
 6. prints the `Open to sign in` URL and local service access token.
 
 Historical entry points `./scripts/run-local.sh [--no-build]`, `pnpm start`, and `pnpm server` remain compatibility wrappers.
 
 The public HTTP entry point is 4310. See [Runtime architecture](architecture.md) for the current process and port responsibilities.
 
-The first local start also prepares the gateway Python environment and the pinned micromamba runtime. Exact storage paths live in [Configuration reference](../reference/configuration.md).
+The first local start also prepares the gateway Python environment. The pinned micromamba provisioner is downloaded and verified when Runner first sets up a managed scientific environment; the Docker image and the single-file launcher instead seed it into the data directory at start. Exact storage paths live in [Configuration reference](../reference/configuration.md).
 
 ## Remote Runner automatic deployment
 
@@ -101,7 +101,7 @@ The Docker image bakes service runtime environments into the image while applica
 
 Compared with host local mode:
 
-- gateway/paper Python environments live under `/opt/sciencediscovery/envs/`;
+- gateway, paper, adapter, memory-graph and evolve Python environments live under `/opt/sciencediscovery/envs/`;
 - pinned micromamba lives at `/opt/sciencediscovery/provisioner/micromamba`;
 - an empty data directory is seeded with micromamba at `/app/data/scientific-envs/bin/micromamba`;
 - projects, sessions, credentials, workspaces, and audit data remain under `/app/data`.

@@ -8,6 +8,7 @@ This is code navigation for deep developers and code agents. Directory presence 
 sciencediscovery/
 ├── apps/
 │   └── desktop/              # React/Vite Desktop workbench served in Electron and over HTTP
+├── application/              # Electron desktop shell (Windows/macOS) and installer/package scripts
 ├── services/
 │   ├── api/                  # Node control plane and composition root
 │   ├── adapter/              # JiuwenSwarm front door / protocol adapter
@@ -18,14 +19,17 @@ sciencediscovery/
 │   ├── gateway/              # Python MCP server code/interpreter environment
 │   └── launcher/             # single-file release launcher
 ├── packages/                 # primary owners of shared/domain capabilities
+├── config/                   # external-urls package and the Hyperbot profile/extensions
 ├── skills/                   # bundled Skill packages
 ├── scripts/                  # startup, packaging, architecture checks, CI helpers
 ├── test/                     # integration, ST, E2E, real-environment tests
+├── vendor/                   # vendored Hyperbot SDK/contracts packages and SBOM
+├── jiuwen_swarm/             # JiuwenSwarm compatibility patches and tests
 ├── docs/
 └── package.json
 ```
 
-`pnpm-workspace.yaml` registers `apps/*`, `services/*`, and `packages/*`. Python sidecars are managed by their own uv/pyproject projects.
+`pnpm-workspace.yaml` registers `config`, `apps/*`, `services/*`, and `packages/*`. Python sidecars are managed by their own uv/pyproject projects; `application/` is a separate Electron project with its own install.
 
 ## 2. Services: processes and protocol composition
 
@@ -47,7 +51,7 @@ Important entry points:
 | --- | --- |
 | `src/server.ts` | process entry |
 | `src/http/index.ts` | HTTP composition root / main route assembly |
-| `src/agent-run/create-agent-run.ts` | native / JiuwenSwarm executor seam |
+| `src/agent-run/create-agent-run.ts` | executor seam (Hyperbot, JiuwenSwarm, native) |
 | `src/agent-run/orchestrators.ts` | main/subagent run orchestration |
 | `src/native-agent/` | native executor |
 | `src/plugins/` | plugin/host composition |
@@ -65,14 +69,7 @@ Python front door for JiuwenSwarm mode:
 - provides per-run MCP tool bridge and LLM proxy;
 - maps JiuwenSwarm frames back to ScienceDiscovery run events.
 
-See:
-
-- `agent_runs.py`
-- `gateway.py`
-- `mcp_server.py`
-- `llm_proxy.py`
-- `events.py`
-- `services/adapter/README.md`
+Entry modules under `src/sciencediscovery_adapter/`: `agent_runs.py`, `gateway.py`, `mcp_server.py`, `llm_proxy.py`, `events.py`, and `server.py`. See `services/adapter/README.md` for the protocol and measured behavior.
 
 ### `services/runner`
 
@@ -125,7 +122,7 @@ The architecture intentionally moved reusable behavior out of `services/api` int
 
 ### Scientific/product capabilities
 
-Other owning packages include `skill`, `specialist`, `mcp`, `mcp-sources`, `data-source`, `artifact-manager`, `artifact-json`, `provenance`, `memory`, `idea-tree`, `evolve`, `cas`, and `scheduler`.
+Other owning packages include `account-session`, `configuration-ui`, `execution-router`, `feedback-worker`, `network`, `operational-logging`, `research-package`, `sandbox-capability`, `skill`, `specialist`, `mcp`, `mcp-sources`, `data-source`, `artifact-manager`, `artifact-json`, `provenance`, `memory`, `idea-tree`, `evolve`, `cas`, and `scheduler`.
 
 Before adding behavior, look for an existing owning package instead of defaulting to API code.
 
@@ -166,7 +163,7 @@ pnpm architecture:check
 The default runtime root is `.sciencediscovery-data/`. Important groups:
 
 - `catalog.sqlite`: Project, Session, Run, settings, model, permission catalog;
-- `projects/.../workspace/`: Session Workspace;
+- `projects/<project-id>/sessions/<session-id>/workspace/`: Session Workspace;
 - `versioning/` / CAS / artifact records: versioned/content-addressed objects;
 - `execution-runs/`, `run-events/`, `prompt-manifests/`: run audit/events;
 - `scientific-envs/`: managed scientific environments;
@@ -183,7 +180,7 @@ When modifying behavior:
 1. Start from the user-visible HTTP/tool/plugin manifest.
 2. Identify the owning package.
 3. Find API composition/bindings instead of changing policy in API first.
-4. If executor-related, inspect both native and JiuwenSwarm adapter paths.
+4. If executor-related, inspect the affected native, JiuwenSwarm, and Hyperbot paths.
 5. Locate tests beside the package/service.
 6. Run architecture check and target package tests.
 7. Add E2E for user-observable behavior.

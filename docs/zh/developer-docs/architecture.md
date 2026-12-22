@@ -2,16 +2,17 @@
 
 本文只描述**当前代码路径**。历史迁移方案不作为实现依据；遇到冲突时，以 `scripts/start-stack.sh`、`services/api/src/agent-run/create-agent-run.ts`、`services/adapter/`、`services/runner/` 和架构检查脚本为准。
 
-## 1. 两种 Agent executor，共用一个控制面
+## 1. 三种 Agent executor，共用一个控制面
 
-ScienceDiscovery 的 Project、Session、权限、工具实现、Artifact、溯源和运行事件仍由 Node 控制面 `services/api` 持有。Agent executor 有两条实现：
+ScienceDiscovery 的 Project、Session、权限、工具实现、Artifact、溯源和运行事件仍由 Node 控制面 `services/api` 持有。Agent executor 有三条实现：
 
 | Executor | 选择方式 | Agent loop 在哪里 | 公共入口 |
 | --- | --- | --- | --- |
+| Hyperbot | `--mode local` 与默认发行包的默认值；`--hyperbot` 或 `SCIENCE_AGENT_EXECUTOR=hyperbot` | Hyperbot headless 服务；发行包内嵌，本地源码连接外部服务 | API 直接监听 `:4310` |
+| JiuwenSwarm | Docker 的默认值；`--jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` | JiuwenSwarm；ScienceDiscovery adapter 负责协议适配 | adapter `:4310`，API 退到 `:4410` |
 | Native | `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native` | `services/api/src/native-agent/` | API 直接监听 `:4310` |
-| JiuwenSwarm | 本地源码、Docker 和发行包均默认 | JiuwenSwarm；ScienceDiscovery adapter 负责协议适配 | adapter `:4310`，API 退到 `:4410` |
 
-关键点：**切换 executor 不会把业务权威状态迁出 API。** `createAgentRun()` 通过 `defaultAgentFactory()` 在 `createNativeAgent` 和 `createJiuwenSwarmAgentFactory` 之间选择。
+关键点：**切换 executor 不会把业务权威状态迁出 API。** `createAgentRun()` 通过 `configuredAgentExecutor()` 在 `createHyperbotAgentFactory`、`createJiuwenSwarmAgentFactory` 与 `createNativeAgent` 之间选择。
 
 ## 2. 当前进程拓扑
 
@@ -66,20 +67,41 @@ JiuwenSwarm gateway
 
 Adapter 的真实协议与已验证行为见 `services/adapter/README.md`。未迁移的 HTTP 路由仍反向代理给 TypeScript API。
 
+### 2.3 Hyperbot 模式
+
+```text
+Browser
+   │ REST / SSE :4310
+   ▼
+services/api
+   ├─ authoritative Project / Session / Run state
+   ├─ tool construction, permission, Artifact, provenance
+   ├─ createAgentRun()
+   └─ Hyperbot agent factory
+            │ Hyperbot headless API
+            ▼
+Hyperbot headless service
+   ├─ model calls ──▶ API /internal/hyperbot-model/<token>/v1/chat/completions ──▶ provider
+   └─ host tool calls ──▶ API tool bridge ──▶ Runner / MCP / workspace / etc.
+```
+
+默认发行包内嵌 Hyperbot 运行时，并由 launcher 作为受监管子进程启动；本地源码栈连接已配置的 Hyperbot headless 服务。Hyperbot 拥有模型/工具循环，工具执行、权限、Artifact 与运行事件仍归 API。连接变量与 profile 见 [Agent 后端参考](../reference/agent-backends.md)。
+
 ## 3. 启动模式矩阵
 
 `scripts/start-stack.sh` 是源码/Docker 栈的事实源：
 
 | 模式 | 默认 executor | Adapter | API 端口 |
 | --- | --- | --- | --- |
-| `--mode local` | JiuwenSwarm | 4310 | 4410 |
+| `--mode local` | Hyperbot | 不启动 | 4310 |
+| `--mode local --jiuwenswarm` | JiuwenSwarm | 4310 | 4410 |
 | `--mode local --no-jiuwenswarm` | native | 不启动 | 4310 |
 | `--mode docker` | JiuwenSwarm | 4310 | 4410 |
 | `--mode docker --no-jiuwenswarm` | native | 不启动 | 4310 |
 
-发行单文件的默认行为与 Docker 一致：JiuwenSwarm 是默认 executor。
+发行单文件启动器运行其 payload 打包时选定的后端：默认的 `--backend hyperbot` 包运行 Hyperbot，`--backend jiuwenswarm` 包运行 JiuwenSwarm。`--hyperbot`、`--jiuwenswarm` 与 `--no-jiuwenswarm` 可覆盖打包或启动栈的默认值；`--hyperbot` 仅用于本地（`--mode local` 或单文件二进制），Docker 会拒绝它。
 
-无论 executor 如何选择，Runner 默认只监听回环 `:4311`。
+无论选择哪种 executor，Runner 默认只监听回环 `:4311`。
 
 ## 4. 服务与 sidecar 职责
 
@@ -93,12 +115,13 @@ Adapter 的真实协议与已验证行为见 `services/adapter/README.md`。未�
 | `services/paper` | 按需 Python worker | 有界 PDF 抽取 |
 | `services/gateway` | **不是 HTTP 服务** | 随包 Python MCP server 代码与解释器环境 |
 | JiuwenSwarm | 外部/随包运行时 | JiuwenSwarm executor 的会话与循环实现 |
+| Hyperbot | 外部/随包运行时 | Hyperbot executor 的模型与工具循环；默认发行包内嵌并由 launcher 监管 |
 
 不要再把 `services/gateway` 当成 Agent gateway 服务；也不要把 `deer-flow` 当成当前依赖。
 
 ## 5. 一次 Run 的共同控制面路径
 
-两种 executor 在 `createAgentRun()` 之前和工具执行之后共享同一控制面：
+所有 executor 在 `createAgentRun()` 之前和工具执行之后共享同一控制面：
 
 1. HTTP 层接收 Session message。
 2. API 解析生效设置、模型、Skill、Specialist、Connector、Workspace 和权限状态。
@@ -138,6 +161,8 @@ pnpm architecture:check
 | Agent Run | `services/api/src/agent-run/create-agent-run.ts` |
 | Native executor | `services/api/src/native-agent/` |
 | JiuwenSwarm executor | `services/api/src/agent-run/jiuwenswarm-agent.ts` |
+| Hyperbot executor | `services/api/src/agent-run/hyperbot-agent.ts` |
+| Hyperbot model gateway | `services/api/src/agent-run/hyperbot-model-gateway.ts` |
 | JiuwenSwarm front door | `services/adapter/src/sciencediscovery_adapter/` |
 | Tool/runtime capability | `packages/tools`, `packages/workspace`, capability packages |
 | Sandbox execution | `services/runner/src/server.ts` + `packages/executor` |
@@ -150,7 +175,7 @@ pnpm architecture:check
 
 - 这是 capability policy，还是进程/协议装配？
 - 是否已经有 owning package？
-- native 与 JiuwenSwarm 两个 executor 是否都需要适配？
+- 受影响的 executor（Hyperbot、JiuwenSwarm、native）是否都需要适配？
 - 是否改变公共端口、内部端口或 sidecar 生命周期？
 - 是否改变 Run/Tool/Artifact/Permission 的权威状态归属？
 - 是否增加 package dependency edge？能否通过 `pnpm architecture:check`？

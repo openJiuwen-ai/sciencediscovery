@@ -23,6 +23,8 @@ Skill Library provides:
 
 It does not own the Agent loop or context assembly. Runtime Skill tools/context are composed through `packages/skill`, `packages/workspace`, and `packages/context`.
 
+The Desktop exposes no Skill Library browsing, publication, or proposal review today: these operations are API-only. The **Skills** page manages installed skills instead.
+
 ## 2. Main code
 
 | Path | Responsibility |

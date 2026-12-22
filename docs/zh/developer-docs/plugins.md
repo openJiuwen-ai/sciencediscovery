@@ -4,7 +4,7 @@ ScienceDiscovery 按能力归属组织 `packages/`，组件通过插件入口接
 
 本文描述当前实现。需求见 [Issue #80](https://gitcode.com/openJiuwen/sciencediscovery/issues/80)，相关运行原理见 [Agent 后端](agent-backend.md)、[子 Agent 编排](subagent-orchestration.md) 和 [CAS](cas.md)。
 
-下图展示 **native executor** 进程内的 AgentLoop 和 ContextAssembler。默认 JiuwenSwarm 后端仍由 API 装配产品插件和 ToolRegistry，但模型循环与上下文在 JiuwenSwarm 中运行，经 adapter 接入。见 [Agent 后端](../reference/agent-backends.md)。
+下图展示 **native executor** 进程内的 AgentLoop 和 ContextAssembler。JiuwenSwarm 与 Hyperbot 后端仍由 API 装配产品插件和 ToolRegistry，但模型循环与上下文在执行器中运行（JiuwenSwarm 经 adapter 接入）。见 [Agent 后端](../reference/agent-backends.md)。
 
 ## 1. 基座与插件如何协作
 
@@ -77,7 +77,7 @@ packages/plan/
 
 配置按 **global → project → session** 逐层覆盖，插件配置按 ID/字段合并。省略表示继承；`enabled:false` 是显式关闭。`configuration.applies` 支持 `nextRun` 或 `restart` 声明，当前安装插件均声明 nextRun，不能据此宣称已支持通用热重载。数据源适配器在启动时装配，项目设置在下次运行筛选可用源，不是动态卸载进程级适配器。
 
-**界面与装配能力分开：** “可选扩展”仅提供 JSON 预览开关，不再单独提供 UniProt 或其他内置 MCP 类型的插件总开关。Skill、MCP、Plan、默认多 Agent 调度也不提供整体开关；用户仍在相应入口选择具体 Skill、MCP 服务和连接器。后端配置 API 继续支持所有插件的项目/会话级启停、继承和 nextRun 冻结。已有配置原样保留，不自动启用、不迁移数据。
+**界面与装配能力分开：** 当前桌面端没有“可选扩展”或插件 JSON 预览入口，扩展与插件配置仅通过后端 API 提供；也不单独提供 UniProt 或其他内置 MCP 类型的插件总开关。Skill、MCP、Plan、默认多 Agent 调度同样不提供整体开关；用户仍在相应页面选择具体 Skill、MCP 服务和连接器。后端配置 API 继续支持所有插件的项目/会话级启停、继承和 nextRun 冻结。已有配置原样保留，不自动启用、不迁移数据。
 
 运行开始固定配置、Skill 资产等组合，主 Agent、子 Agent、reviewer 使用同一组合选择，在各自作用域装配贡献。运行中编辑不会改写已冻结的工具集合。前端设置/查看器会刷新当前显示选择；历史 Plan 和 Artifact 仍可读取，关闭执行贡献不等于删除历史，也不妨碍以后重新配置。
 

@@ -18,20 +18,20 @@ Module strategies use one of these values:
 - `none`: connect directly and ignore the process proxy environment variables.
 - `proxy:<id>`: select a proxy record from the registry.
 
-The global default can only be `none` or `proxy:<id>`, to avoid recursive inheritance. A proxy record that is still referenced by the global default, a model, web, or an MCP server cannot be deleted; the referencing side must be changed first.
+The global default can only be `none` or `proxy:<id>`, to avoid recursive inheritance. A proxy record that is still referenced by the global default, a model or provider, web, an MCP server, or sandbox network access cannot be deleted; the referencing side must be changed first.
 
 ## Web configuration
 
 Open **Settings → Network proxies**:
 
 1. Under **Global settings**, set **Default policy** to **Do not use a proxy** or a registered proxy. Under **Proxy servers**, choose **Add proxy**, select **Custom URL**, **Environment variables**, or **System settings**, and save. Normally leave module policies at **Inherit global default**.
-2. **Default policy** and module policies save immediately; adding or editing a **Proxy servers** entry and saving the **Bypass proxy** list each use their own **Save** button. **Test connection** in the **Proxy servers** header tests each registered proxy server (custom URL and environment-variable entries; system entries are skipped) against the download source, one request per row, with the result shown on that row. It does not save settings, prove model authentication, or prove that every destination is reachable.
+2. **Default policy** and module policies save immediately; adding or editing a **Proxy servers** entry, and adding or editing a **Bypass proxy** entry, each use their own **Save** button; removing a bypass entry saves immediately. **Test connection** in the **Proxy servers** header tests each registered proxy server (custom URL and environment-variable entries; system entries are skipped) against the download source, one request per row, with the result shown on that row. It does not save settings, prove model authentication, or prove that every destination is reachable.
 3. Under **Module proxies**, **Built-in Web search and reading** and each MCP server have their own proxy selector; choose a proxy or **Inherit global default**. The entries are listed directly under **Module proxies**; there are no separate **Web policy** or **MCP policy** headings.
 4. Edit or delete named proxies under **Proxy servers**; the page also keeps the comma-separated **Bypass proxy** list and module policies. Existing model-specific proxy policies stay stored and continue to apply when runs resolve them, but the current **Settings → Models** form does not expose a control for editing them. Referenced entries cannot be deleted until their references are changed.
 
-Proxy summary cards mask credentials; editing remains available to authenticated administrators. The authenticated settings API still supplies custom URLs to the editor; storage is encrypted. Do not share raw settings responses. Switching a record to `environment` or `system` deletes the old secret.
+Proxy list rows mask credentials; editing remains available to authenticated users. The authenticated settings API still supplies custom URLs to the editor; storage is encrypted. Do not share raw settings responses. Switching a record to `environment` or `system` deletes the old secret.
 
-An environment entry shows the effective variable names and configured/unconfigured/invalid status. Credentials and query parameters are redacted. Lowercase variables take precedence, including an explicitly empty value. HTTP uses HTTP_PROXY then ALL_PROXY; HTTPS uses HTTPS_PROXY then ALL_PROXY. Local platform loopback HTTP/WebSocket traffic stays direct even with a broken outbound proxy.
+For environment entries, the authenticated settings response reports the effective variable names and configured/unconfigured/invalid status; credentials and query parameters are redacted. Lowercase variables take precedence, including an explicitly empty value. HTTP uses HTTP_PROXY then ALL_PROXY; HTTPS uses HTTPS_PROXY then ALL_PROXY. Local platform loopback HTTP/WebSocket traffic stays direct even with a broken outbound proxy.
 
 ## Installation, Runner environments and recovery
 

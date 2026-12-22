@@ -28,9 +28,7 @@ A held-out score still describes only the chosen test data. A narrow corpus, a s
 
 ## Deliver versions that support further work
 
-![Compare the seed and improved version](../../images/evolve/result-diff-en.png)
-
-When search finds an improvement, artifact versions and code differences help explain what changed. Download the result, review the evaluation, or start another search from an existing version. This incremental approach is especially useful when a working seed and a measurable objective already exist.
+When search finds an improvement, the result artifact holds the seed and the winner as two versions, so you can switch between them and download either one; the run panel's **Code changes** shows what a candidate changed from its parent. Download the result, review the evaluation, or start another `/evolve-design` search with the improved program as its starting point. This incremental approach is especially useful when a working seed and a measurable objective already exist.
 
 Idea Tree compares research directions and plans; RSI iteratively improves an evaluable artifact. They serve different research stages and do not automatically form a complete experimental pipeline.
 

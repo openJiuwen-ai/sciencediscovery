@@ -8,7 +8,7 @@ NDJSON export.
 
 1. After running a task, select **Trajectory** beside the Session title to replace the
    current Session conversation with its read-only trajectory view. It is not a dialog.
-   The session entry becomes **Conversation**; that entry and Escape both return to the
+   The session entry becomes **Chat**; that entry and Escape both return to the
    conversation. (The standalone viewer keeps its own close button.) The viewer does not subscribe to streaming
    model output. Refresh reads newly published records, and model output shows only the
    final completed response. The URL path
@@ -23,7 +23,7 @@ NDJSON export.
    event. Model work and tool/MCP activity have separate rows.
 3. Details retain **Event content** and **Agent state**. Model-input content is the fixed
    input for that invocation. Other entries show reasoning, final output, or tool
-   parameters/results. When an exact association exists, **View this input** locates the
+   parameters/results. When an exact association exists, **View request input** locates the
    associated input. Assembly diagnostics remain in the API and export rather than a
    separate viewer tab.
 4. Inputs have two areas: system prompt and messages retain their actual order; tool
@@ -34,8 +34,8 @@ NDJSON export.
 5. NDJSON exports trajectory evidence. They can contain sensitive conversation and tool
    result content, so handle them accordingly.
 
-   The desktop app (`apps/desktop`) currently exports without a viewer. The entry is the
-   Session row menu → **Export** → **Export trajectory**; the Export panel opens on hover.
+   The desktop app (`apps/desktop`) also exports from the Session row menu → **Export** →
+   **Export trajectory**; the Export panel opens on hover.
    The system save dialog suggests `<session title>_trajectory_<date>_<time>.ndjson`. The
    response is written as it streams; a finished save offers **Show in folder**, and a
    cancelled dialog says nothing. The file is the same export the viewer downloads.

@@ -64,7 +64,7 @@ Broker 的可扩展性来自“注册新的 workload manifest”，不是开放�
 - 按 Session 隔离的 status / logs / result / cancel；
 - job 状态沿用 `queued -> running -> succeeded | failed | cancelled | interrupted`。
 
-直接把 NPU 设备透传进 bwrap 只能作为未来优化：必须在目标部署上通过真实 Ascend 算子探针后才可启用；探针失败时继续回退到 Broker。
+选中的芯片现在可以直接交给 bubblewrap 沙箱（见 §1 与[沙箱执行](sandbox-execution.md#32-沙箱内的-ascend-npu)）；Broker 仍保留给不属于普通 Agent 执行的白名单宿主作业。
 
 ## 5. 已知限制
 

@@ -34,16 +34,17 @@ parent selection, mutation prompt, options, and emitted events.
 | Engine-specific options | `c_puct`, `prior_exponent` | islands, archive size, feature bins, exploitation ratio, migration interval, and model retry options |
 
 PUCT uses `blast_radius: 1.0` and a `solved_threshold` of `2.0` (never skip); OpenEvolve uses
-`0.6` and `1.0` (skip once optimal) because its shards are seeds for one objective. Both read
-staleness policy from options. OpenEvolve forwards `model_retries` / `retry_backoff` to the
+`0.6` and also `2.0` (never skip) because its shards are seeds for one objective. Neither
+engine treats a rollout as solved: the scorecard's own `solvedThreshold` ends the run
+instead. Both read staleness policy from options. OpenEvolve forwards `model_retries` / `retry_backoff` to the
 shared transient HTTP retry policy, which defaults to `2 / 0.5`; completed empty or capped
 replies are not sent again.
 
 PUCT emits `expanded` with depth, parent index, and score. OpenEvolve adds island, program ID, and
 inspiration indexes, and emits `inserted` (complexity bin, diversity bin, island, insertion or
-migration), `migrated`, and a `selected` event with no ancestor visits. The frontend therefore
-shows a PUCT tree by depth, but an OpenEvolve timeline forest, island-grid view, and different
-table columns.
+migration), `migrated`, and a `selected` event with no ancestor visits. The Desktop renders both
+algorithms with the same search tree by depth and the same node list; island and migration
+metadata is not shown as a separate view or column.
 
 ## 2. How standalone it is today
 
@@ -78,7 +79,7 @@ still run one bounded held-out evaluation of the best candidate, a user stop or 
 may not. A body-less POST is a user stop, and the cause also becomes the terminal event's
 `stopReason` instead of the framework's own `max_iters`.
 
-`POST /runs` (`RunRequest`) has four kinds of data:
+`POST /runs` (`RunRequest`) groups its fields as follows:
 
 - Plain cross-network data: search identity, engine and options, budget, statement, frozen
   scorecard, scorecard hash, baseline code and score, rubric, evaluator script, source material,

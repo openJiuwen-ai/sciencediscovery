@@ -20,7 +20,7 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_LOG_DIR` | `<data-dir>/logs` | Optional log directory override |
 | `SCIENCE_AGENT_LOG_MAX_BYTES` | `10485760` | Maximum bytes in one category log before rotation |
 | `SCIENCE_AGENT_LOG_BACKUP_COUNT` | `5` | Rotated files retained per category |
-| `SCIENCE_AGENT_EXECUTOR` | `jiuwenswarm` with the stack launcher | Selects `jiuwenswarm` or `native`; direct API startup without the launcher defaults to native. See [Agent backends](agent-backends.md). |
+| `SCIENCE_AGENT_EXECUTOR` | Determined by the launch path when unset: `hyperbot` for `start-stack.sh` and official installers, `native` for a directly started API | Selects `hyperbot`, `jiuwenswarm`, or `native`. See [Agent backends](agent-backends.md). |
 | `SCIENCE_AGENT_JIUWENSWARM_PROMPT` | `replace` | JiuwenSwarm prompt handling; `replace` selects the product prompt instead. |
 | `SCIENCE_AGENT_JIUWENSWARM_TOOLS` | `jiuwenswarm` | JiuwenSwarm tools plus product tools; `ours` selects the product tool list. |
 | `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` | `ours` | Whose Web tools the model gets under Swarm; `ours` keeps the product `web_search`/`web_fetch` and hides Swarm's, `jiuwenswarm` restores Swarm's own. |
@@ -49,7 +49,10 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_MEMORY_GRAPH_URL` | `http://127.0.0.1:17674` | Memory-graph endpoint used by the API |
 | `SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN` | `sciencediscovery-memory-graph-local` | API-to-memory-graph token |
 | `SCIENCE_AGENT_MEMORY_GRAPH_LOG_LEVEL` | `INFO` | Memory-graph log level |
-| `SCIENCE_AGENT_MEMORY_GRAPH_BACKEND` | `local` | Storage backend the memory-graph service starts with (`local` or `neo4j`); the API overrides it from Settings → Scientific memory |
+| `SCIENCE_AGENT_MEMORY_GRAPH_BACKEND` | `local` | Storage backend the memory-graph service starts with (`local` or `neo4j`); the API overrides it from stored memory settings (`PUT /api/memory/settings`) |
+| `SCIENCE_AGENT_MEMORY_GRAPH_NEO4J_HTTP` | `http://127.0.0.1:7474` | Neo4j HTTP endpoint (not Bolt) for the `neo4j` backend |
+| `SCIENCE_AGENT_MEMORY_GRAPH_NEO4J_USER` | `neo4j` | Neo4j user for the `neo4j` backend |
+| `SCIENCE_AGENT_MEMORY_GRAPH_NEO4J_PASSWORD` | — | Neo4j password seed for a new data directory; the API stores it encrypted and later `PUT /api/memory/settings` values take precedence |
 | `SCIENCE_AGENT_MEMORY_GRAPH_DATA_DIR` | `<data-dir>/memory-graph` under `scripts/start-stack.mjs` and the single-file launcher; `~/.science-agent/memory-graph` under `scripts/start-stack.sh` or a directly launched service | Where the local backend keeps `nodes.jsonl` and `edges.jsonl`; an explicit value wins verbatim, and an existing store is not moved automatically |
 | `SCIENCE_AGENT_EXEC_TIMEOUT_MS` | `0` | Initial sandbox wall-clock timeout (`0` is unlimited) |
 | `SCIENCE_AGENT_MAX_WORKSPACE_BYTES` | `10737418240` (10 GiB) | Runner workspace quota (`0` is unlimited); also seeds system settings |
@@ -115,7 +118,7 @@ Compose reads the root `.env` (template: `.env.docker.example`) and interpolates
 | `SCIENCE_AGENT_LOG_MAX_BYTES` | `10485760` | Maximum bytes per log category before rotation |
 | `SCIENCE_AGENT_LOG_BACKUP_COUNT` | `5` | Rotated files kept per category |
 | `SCIENCE_AGENT_EXECUTOR` | `jiuwenswarm` | Backend selected by the stack launcher; `native` opts out. |
-| `SCIENCE_AGENT_JIUWENSWARM_PROMPT` / `SCIENCE_AGENT_JIUWENSWARM_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_PLANNING` / `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` / `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `prepend` / `jiuwenswarm` / `ours` / `todo` / `task` / `jiuwenswarm` | JiuwenSwarm-specific behavior; see [Agent backends](agent-backends.md). Compose forwards these keys from `.env`. |
+| `SCIENCE_AGENT_JIUWENSWARM_PROMPT` / `SCIENCE_AGENT_JIUWENSWARM_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` / `SCIENCE_AGENT_JIUWENSWARM_PLANNING` / `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS` / `SCIENCE_AGENT_JIUWENSWARM_SKILLS` | `replace` / `jiuwenswarm` / `ours` / `todo` / `task` / `jiuwenswarm` | JiuwenSwarm-specific behavior; see [Agent backends](agent-backends.md). Compose forwards these keys from `.env`. |
 | `SCIENCE_AGENT_CONTEXT_MODE` | `dynamic` | Native-loop context-assembly mode; `legacy` and `shadow` exist for debugging and regression comparison. JiuwenSwarm owns its own model context. |
 | `SCIENCE_AGENT_CONTEXT_PROMPT_BUDGET_CHARS`, `…_SECTION_MAX_CHARS`, `…_DATA_BUDGET_CHARS`, `…_ATTACHMENT_MAX_CHARS`, `…_CONTRIBUTED_MESSAGE_BUDGET_CHARS`, `…_MAX_CONTRIBUTED_MESSAGES`, `…_WINDOW_MESSAGES`, `…_WINDOW_ROUNDS`, `…_WINDOW_TOKENS` | see `.env.docker.example` | Native-loop context-assembly budgets and windows; see [Context assembly](../developer-docs/context-assembly.md) |
 | `SCIENCE_AGENT_CONTEXT_TRACE` / `SCIENCE_AGENT_CONTEXT_TRACE_DIR` | `0` / `/app/data/context-traces` | Context-assembly tracing switch and output directory |

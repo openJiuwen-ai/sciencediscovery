@@ -16,6 +16,19 @@ Chips selected by an operator are therefore handed to the sandbox after all — 
 
 The Broker below is a separate, opt-in path that remains for allowlisted host workloads which are not ordinary Agent executions.
 
+## 1.1 NPU inside the sandbox and status reading
+
+Apart from the Broker, the Runner can hand selected Ascend chips to the bubblewrap sandbox (a fresh `/dev` plus one `--dev-bind` per device, renumbered from 0 inside). This path has to answer two questions: which compute chips the machine has, and which `/dev/davinciN` each chip maps to.
+
+Read the driver first, then the command line:
+
+- **DCMI (default)**: the host Python calls the driver's `libdcmi.so` through `ctypes` and reads each chip's card number, chip number on the card, chip logic id (the device number), chip name, health and occupancy. Nothing needs compiling; `SCIENCE_AGENT_NPU_PYTHON_PATH` selects the interpreter.
+- **npu-smi (fallback)**: when the host has no usable Python or the driver call fails, `npu-smi info -m` gives the card / chip / chip logic id / chip name mapping and the `npu-smi info` table fills in the readings, joined by (card, chip). Chips whose logic id is `-` in `-m` (such as Mcu) are not compute devices and do not appear in the list.
+
+**Device identity is always the chip logic id, never the card number**: on a one-chip-per-card device (910B) they are equal, on a two-die card (910C) they are not, and using the card number would bind the wrong die. Operators therefore select chips (dies); the selection is renumbered from 0 in the sandbox in ascending logic-id order, matching runtime ranks one-to-one.
+
+Scope is the Ascend 910 series; other chips (including 310 development boards) are listed but cannot be ticked, with the chip name in the reason.
+
 ## 2. Design boundary
 
 - Normal execution uses `run_shell` in a fresh sandbox (Bubblewrap and seccomp on Linux), including `python -m`, Python files, and `Rscript`; interpreter state does not persist between calls.
@@ -25,7 +38,7 @@ The Broker below is a separate, opt-in path that remains for allowlisted host wo
 - Built-in NPU workloads, including the smoke test, require a managed Python environment. The Agent selects `environment_id`; the API resolves its latest Revision for the Broker's internal receipt. The Broker rejects missing or unusable Python runtimes before enqueue. Historical Revision selection is not exposed to the Agent.
 - Workload children run in the host namespace to access CANN, MindSpore, and Ascend devices; Runner still validates paths, Session ownership, and job lifecycle.
 - Agent-writable `config.json` files describe only workspace inputs, presets, and run parameters. Python, helper scripts, CANN, HMMER, MindScience, model weights, and database directories come only from administrator environment variables or the workload manifest. They may live under `/home`, a shared filesystem, or another deployment path, but the Agent cannot rewrite them through `config.json`.
-- The antibody adapter does not execute helper scripts from the Session workspace. If a manager emits a `<workspace>/helpers/...` script path or a `--scripts-dir <workspace>/helpers` directory argument, the adapter rewrites it to the host skill/bundle `scripts/` directory and rejects any remaining workspace-helper execution path.
+- The antibody adapter does not execute helper scripts from the Session workspace. If a manager emits a `<workspace>/helpers/...` script path or a `--scripts-dir <workspace>/helpers` directory argument, the adapter rewrites it to the read-only host skill/bundle `scripts/` directory and rejects any remaining workspace-helper execution path.
 - Protenix model code, weights, databases, HMMER, CANN, and MindScience checkouts are deployment or skill assets. They do not belong in generic Runner code.
 
 ## 3. Documentation map
@@ -51,7 +64,7 @@ Broker extensibility comes from registering workload manifests, not from opening
 - Session-scoped status, logs, result, and cancel;
 - job states shaped as `queued -> running -> succeeded | failed | cancelled | interrupted`.
 
-Direct NPU passthrough into bwrap may be a future optimization only after a real Ascend operation probe succeeds on that deployment. Probe failure should fall back to the Broker.
+Selected chips now reach the bubblewrap sandbox directly (see §1 and [Sandbox execution](sandbox-execution.md#32-ascend-npu-inside-the-sandbox)); the Broker remains the path for allowlisted host workloads that are not ordinary Agent executions.
 
 ## 5. Known limitations
 

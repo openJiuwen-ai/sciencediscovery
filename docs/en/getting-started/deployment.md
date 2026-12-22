@@ -1,10 +1,10 @@
 # Install ScienceDiscovery
 
-Windows uses the desktop installer. Once it finishes you just open the app: no browser and no local service access token to paste.
+Windows and macOS use the desktop installer. Once it finishes you just open the app: no browser and no local service access token to paste.
 
 On Linux you download the prepackaged single-file build, start it from a terminal, and open the Desktop workbench in a browser.
 
-The screenshots below show the Windows installer and the first-launch wizard in Chinese; the controls are in the same places in other languages.
+The screenshots below show the Windows first-launch wizard, whose workspace and environment-preparation windows are currently Chinese-only. The sign-in and model pages that follow use the app language.
 
 ## Prerequisites
 
@@ -23,6 +23,11 @@ The screenshots below show the Windows installer and the first-launch wizard in 
 - network access on first launch to prepare the runtime dependencies;
 - at least one model provider API key.
 
+### macOS
+
+- Apple Silicon (M-series) Mac; macOS 14 or later;
+- at least one model provider API key (you can also sign in with a HUAWEI account and use credits instead).
+
 ## First-launch setup on Windows
 
 The first launch walks through three steps: pick the workspace directory, prepare the runtime, then sign in or configure a model. You only go through it once.
@@ -30,8 +35,8 @@ The first launch walks through three steps: pick the workspace directory, prepar
 ### Choose the research workspace
 
 The first launch opens the setup window. Artifacts, intermediate results and the runtime environment all live in this directory.
-The default is `C:\Users\<your user name>\AppData\Local\ScienceDiscovery`, and the window shows **Directory is writable**
-plus the free space on that drive (5 GB or more is recommended). Confirm and select **Next**.
+The default is `C:\Users\<your user name>\AppData\Local\ScienceDiscovery`, and the window shows **目录可写** (directory writable)
+plus the free space on that drive (5 GB or more is recommended). Confirm and select **下一步** (Next).
 
 ![Choose the research workspace](../../images/install/win-07-workspace.png)
 
@@ -70,6 +75,15 @@ Select **Test and continue** when the fields are filled in. After the test passe
 
 ![Main window](../../images/install/win-12-home.png)
 
+## Install and first start on macOS
+
+1. Download `ScienceDiscovery-<version>-mac-arm64.dmg` from the [official download page](https://sciencediscoveryai.com/) (select **Download ScienceDiscovery**) or the [Releases page](https://github.com/openJiuwen-ai/sciencediscovery/releases).
+2. Open the DMG and drag ScienceDiscovery into **Applications**.
+3. If macOS blocks the first launch, allow it in **System Settings → Privacy & Security**.
+4. The first launch follows the same steps as Windows: choose the workspace (default `~/Library/Application Support/ScienceDiscovery`), wait for the environment, then sign in with HUAWEI ID or configure a custom model. The sign-in and model pages follow the app language.
+
+> Only the Apple Silicon (ARM64) build is published; Intel Macs are not supported.
+
 ## Install and start on Linux
 
 ### Install Bubblewrap
@@ -82,14 +96,14 @@ sudo dnf install -y bubblewrap       # Fedora / RHEL / openEuler
 
 ### Download the build
 
-Download the file matching your architecture from the [Releases page](https://github.com/openJiuwen-ai/sciencediscovery/releases):
+Download the file matching your architecture from the [official download page](https://sciencediscoveryai.com/) (select **Download ScienceDiscovery**) or the [Releases page](https://github.com/openJiuwen-ai/sciencediscovery/releases):
 
 ```text
-ScienceDiscovery-<version>-hyperbot-linux-x86_64
-ScienceDiscovery-<version>-hyperbot-linux-aarch64
+ScienceDiscovery-<version>-linux-x86_64
+ScienceDiscovery-<version>-linux-aarch64
 ```
 
-Keep it on a local disk in your home directory, not on a network share or inside an archive.
+Keep it on a local disk (for example in your home directory), not on a network share or inside an archive.
 
 ### Start the service
 
@@ -126,6 +140,7 @@ Then open <http://127.0.0.1:4310> in your local browser.
 ScienceDiscovery serve [options]        Start the Desktop client, control API and sandbox runner
 ScienceDiscovery run [input] [options]  Submit an agent task to a running serve
 ScienceDiscovery extract --to <dir>     Unpack the bundled runtime without starting it
+ScienceDiscovery update [options]       Check for and install a newer build (Linux binary)
 ScienceDiscovery version                Print the release and bundled runtime versions
 ScienceDiscovery help                   Show all commands and options
 ```
@@ -137,6 +152,7 @@ The most used startup options:
 | `--data-dir <path>` | Data directory |
 | `--host <address>` | Web/API listen address |
 | `--port <port>` | Web/API port |
+| `--runner-port <port>` | Loopback runner port (default 4311) |
 | `--env-file <path>` | Read environment variables from a file |
 | `--skip-sandbox-check` | Start the UI even when the sandbox is unavailable; code execution is then disabled |
 
@@ -184,8 +200,11 @@ The desktop app has no data-directory control in **Settings**: the folder chosen
 
 ### Uninstall
 
-Open **Settings → Apps → Installed apps**, find ScienceDiscovery and uninstall it. Uninstalling leaves your
-chosen workspace directory in place; delete it manually if you no longer need it.
+- Windows: open **Windows Settings → Apps → Installed apps**, find ScienceDiscovery and uninstall it. The uninstaller keeps user data (interface settings, runtime environments and secrets, agent instance data) by default; only the optional data-deletion checkbox (同时删除用户数据) removes the data directory as well.
+- macOS: open **Help → 卸载与数据清理…** (Uninstall and data cleanup…) from the app menu. Moving the app to the Trash keeps data; use **删除全部用户数据…** in that dialog to remove it (irreversible).
+- Linux: remove the `ScienceDiscovery` binary; delete the data directory (default `.sciencediscovery-data`, or the directory chosen at first start/`--data-dir`) to remove state as well.
+
+Removing the app itself leaves your project files in place; confirm the data directory and workspace paths before any deep cleanup.
 
 ### Linux reports a missing `bwrap`
 

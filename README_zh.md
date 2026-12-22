@@ -55,7 +55,7 @@ ScienceDiscovery 在你的本机运行：智能体阅读文献、在沙箱中编
 ## 快速开始
 
 1. **下载与安装** — 前往 [官方网站](https://sciencediscovery-ai.com/zh/) 下载对应安装包，支持 **Windows（x64）**、**macOS（Apple Silicon / ARM64）** 与 **Linux（x64 / ARM64）**（版本发布说明见 [GitHub Releases](https://github.com/openJiuwen-ai/sciencediscovery/releases)）。
-2. **领取免费额度或连接自有模型** — 在桌面端使用 **华为账号** 登录即可直接使用赠送的免费 Token；也可以在首次引导或 **系统设置 → 模型注册表** 中配置预置服务商或自定义兼容端点（[模型 API 兼容性](docs/zh/model-api-compatibility.md)）。
+2. **领取免费额度或连接自有模型** — 在桌面端使用 **华为账号** 登录即可直接使用赠送的免费 Token；也可以在首次引导或 **设置 → 模型** 中配置预置服务商或自定义兼容端点（[模型 API 兼容性](docs/zh/model-api-compatibility.md)）。
 3. **运行第一个任务** — 新建项目与会话，拖入 CSV、PDF 或 PDB 文件并描述分析需求。
 
 > 完整部署步骤与端到端示例：[安装指南](https://sciencediscovery-ai.com/zh/docs/getting-started/deployment.html) · [快速开始教程](https://sciencediscovery-ai.com/zh/docs/getting-started/quick-start.html)
@@ -70,7 +70,7 @@ ScienceDiscovery 在你的本机运行：智能体阅读文献、在沙箱中编
 | 平台 | 系统要求 |
 | --- | --- |
 | **Windows** | Windows 10 及以上（x64）；约 5 GB 可用磁盘空间；无需 Node.js、Python 或 WSL |
-| **macOS** | 桌面安装包：Apple Silicon（ARM64）；源码开发：macOS x64 / arm64（见 [CONTRIBUTING.md](CONTRIBUTING.md)） |
+| **macOS** | 桌面安装包：Apple Silicon（ARM64）、macOS 14 及以上；源码开发：macOS x64 / arm64（见 [CONTRIBUTING.md](CONTRIBUTING.md)） |
 | **Linux** | 基于 glibc 的 x86_64 或 aarch64（含 WSL 2）；Bubblewrap 0.6+ 与免特权用户命名空间；无需系统 Python、R 或 conda |
 
 科研环境由固定版本的 `micromamba` 自动准备，Python 与 R 依赖无需手动配置。
@@ -80,7 +80,7 @@ ScienceDiscovery 在你的本机运行：智能体阅读文献、在沙箱中编
 ## 产品导览
 
 ### 1. 灵活选择科学 MCP
-在系统设置中按需启用 PubMed、arXiv、Europe PMC、PDB、UniProt、Reactome 等科研连接器，或接入自定义 MCP 服务器，统一权限治理。 [了解更多 →](https://sciencediscovery-ai.com/zh/docs/core/mcp-skills.html)
+在左侧 **MCP** 页面按需启用 PubMed、arXiv、Europe PMC、PDB、UniProt、Reactome 等科研连接器，或接入自定义 MCP 服务器，统一权限治理。 [了解更多 →](https://sciencediscovery-ai.com/zh/docs/core/mcp-skills.html)
 
 ![科学 MCP 配置页：一键勾选 UniProt、PubMed、PDB、arXiv、欧洲 PMC 等科研数据源](docs/images/readme/tour-mcp-zh.jpg)
 
@@ -95,7 +95,7 @@ ScienceDiscovery 在你的本机运行：智能体阅读文献、在沙箱中编
 ![Evolve 程序演进面板：得分曲线、搜索树与候选流水，并在保留过程记录的同时降低 token 消耗](docs/images/readme/tour-evolve-zh.jpg)
 
 ### 4. 科研产物可追溯
-打开产物的「溯源」标签页，即可核对结论出自哪次运行、哪份数据、哪段代码及当时的输入输出。 [了解更多 →](https://sciencediscovery-ai.com/zh/docs/core/science-memory-reviewer.html)
+打开产物详情（在报告或回复中点击产物引用），切换到 **溯源** 标签页，即可核对结论出自哪次运行、哪份数据、哪段代码及当时的输入输出。 [了解更多 →](https://sciencediscovery-ai.com/zh/docs/core/science-memory-reviewer.html)
 
 ![产物溯源面板：descriptive_absolute_risk.csv 的版本、run_shell 脚本与执行记录](docs/images/readme/tour-trace-zh.jpg)
 

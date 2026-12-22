@@ -112,7 +112,7 @@ Seatbelt 配置还允许命令使用自己的文件描述符：`/dev/fd/N` 可�
 
 ### 3.1 沙箱网络访问
 
-沙箱网络访问是系统设置里的策略，由 API 在创建 Permission Epoch 时快照进 epoch（`networkPolicy` + `networkAccess`，含内容派生的 `revision`），Runner 按该快照决定沙箱形态。它与「网络代理」设置无关：后者管的是 API / Gateway / MCP 自身的出站，不影响沙箱代码。
+沙箱网络访问是 **设置 → 沙箱网络** 中的策略，由 API 在创建 Permission Epoch 时快照进 epoch（`networkPolicy` + `networkAccess`，含内容派生的 `revision`），Runner 按该快照决定沙箱形态。它与「网络代理」设置无关：后者管的是 API / Gateway / MCP 自身的出站，不影响沙箱代码。
 
 | 模式 | 沙箱形态 |
 |---|---|
@@ -212,7 +212,7 @@ launch 具体做的事：
 
 - **同一 Workspace 单写**：同一物理 Workspace 的写入跨进程串行，不同 Workspace 可并行。执行进程退出并完成 CAS 快照/ref 提交后才释放租约；状态和日志查询不取写锁。
 - **配额**（可配置）：
-  - 工作区总量默认 **10 GiB**（`SCIENCE_AGENT_MAX_WORKSPACE_BYTES` / 系统设置 `runnerMaxWorkspaceBytes`）；**`0` = 不限制**。有限时执行前检查，执行中每 100 ms 轮询，超限 `SIGKILL`。已经超限的工作区不会被拒绝（#2279）：其中的执行可以删除内容，或用同样大小或更小的文件替换现有文件，但不能让工作区超过它首次超限时的大小。Runner 会为该工作区记住这个大小，并且只下调它。让工作区变大的执行会失败，它创建的文件会被移除。如果变大的文件是原本就存在的文件，则在执行之外移除这部分内容或调高配额之前，这个工作区无法启动其他执行。
+  - 工作区总量默认 **10 GiB**（`SCIENCE_AGENT_MAX_WORKSPACE_BYTES` / 设置项 `runnerMaxWorkspaceBytes`）；**`0` = 不限制**。有限时执行前检查，执行中每 100 ms 轮询，超限 `SIGKILL`。已经超限的工作区不会被拒绝（#2279）：其中的执行可以删除内容，或用同样大小或更小的文件替换现有文件，但不能让工作区超过它首次超限时的大小。Runner 会为该工作区记住这个大小，并且只下调它。让工作区变大的执行会失败，它创建的文件会被移除。如果变大的文件是原本就存在的文件，则在执行之外移除这部分内容或调高配额之前，这个工作区无法启动其他执行。
   - **无单文件配额**（`/health.maxFileBytes` 固定为 `0`）。
   - 执行输出默认保留 **1 GiB**（`SCIENCE_AGENT_MAX_OUTPUT_BYTES` / `runnerMaxOutputBytes`）；超限时截断首尾并标注，**不判失败**；`0` = 不截断。
   - 上传单文件默认 **1 GiB**、单次 multipart 请求默认 **10 GiB**（`uploadMaxFileBytes` / `uploadMaxRequestBytes`）；`0` = 不限制。
@@ -234,7 +234,7 @@ curl -s -X PUT -H "authorization: Bearer $TOKEN" -H "content-type: application/j
 
 也可在 Desktop → 设置 → **配额** 中调整（Upload per file / Upload per request / Workspace total / Execution output，单位均为 GiB；勾选 Unlimited = 0）。上传区提示与 `/health.workspace` 使用同一套持久化值。
 
-环境变量（需重启对应服务；首次播种系统设置初始值）：
+环境变量（需重启对应服务；首次播种设置初始值）：
 
 | 变量 | 默认 | 含义 |
 |---|---|---|

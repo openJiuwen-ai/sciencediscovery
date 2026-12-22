@@ -23,6 +23,8 @@ Skill Library 解决四件事：
 
 它不负责 Agent loop，也不直接负责上下文组装；运行时 Skill 工具和 context contribution 由 `packages/skill` / `packages/workspace` / `packages/context` 组合完成。
 
+桌面端目前不提供 Skill Library 浏览、发布或 proposal 审核界面，这些操作仅通过 API 提供；**技能**页管理的是已安装技能。
+
 ## 2. 主要代码
 
 | 路径 | 责任 |

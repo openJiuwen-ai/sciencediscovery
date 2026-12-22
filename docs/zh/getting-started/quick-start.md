@@ -4,7 +4,7 @@
 
 走完之后你会看到 ScienceDiscovery 与普通对话式工具的区别不在"能不能回答问题"，而在**每一步都能被检查、被复用**。全程约一小时，其中大部分是任务的运行时间。
 
-- **你需要**：已经启动的 ScienceDiscovery（见[安装与部署](deployment.md)），以及至少一个模型服务商 API Key。
+- **你需要**：已经启动的 ScienceDiscovery（见[安装与部署](deployment.md)），以及至少一个模型服务商 API Key（或已登录华为账号并可用积分模型）。
 - **使用的样例**：仓库自带的 [`plant-growth.csv`](../../examples/plant-growth.csv)，一份合成的植物生长数据，说明见[样例数据说明](../../examples/README.md)。
 
 ## 准备：配置任务模型
@@ -24,7 +24,7 @@
 
 ## 1. 把数据跑起来
 
-新建一个 Project，例如 `plant-growth`，打开其中的 Session。在右侧 **工作区** 面板中，把 [`plant-growth.csv`](../../examples/plant-growth.csv) 拖到 **拖放文件** 区域，或点击该区域选择文件。文件会出现在 **文件** 下，并作为用户上传出现在 **产物** 中。
+在左侧点击 **新建项目**，**项目名称** 填 `plant-growth` 并点击 **确认**；新项目会自动创建并打开它的第一个会话。在消息框中点击 **上传文件**（+）选择下载的 [`plant-growth.csv`](../../examples/plant-growth.csv)，或把文件直接拖到窗口里。上传后文件会出现在右侧 **工作区** 面板的 **工作区** 分组中。
 
 把下面的提示完整粘贴到消息框并发送：
 
@@ -58,7 +58,7 @@
 
 这一步把数据之外的知识引进来：查询文献数据库，得到一份参考文献可以逐条打开的证据摘要。
 
-打开左侧 **MCP**，在 **内置** 来源中为 **PubMed** 和 **Europe PMC** 打开 **默认使用**。新 Session 默认只开启 Web 访问，所以这一步决定了 Agent 能否查询这两个文献库。
+打开左侧 **MCP**，切换到 **官方MCP**，为 **PubMed** 和 **Europe PMC** 打开 **默认使用**。新 Session 默认只选用 Web 来源，所以这一步决定了 Agent 能否查询这两个文献库。
 
 再输入 `/`，依次选择 `literature-searcher`、`evidence-extractor` 和 `report-writer`，它们会以标签形式出现在消息框中；在提示里写出 Skill 名称同样有效。然后发送：
 
@@ -91,7 +91,7 @@ ScienceDiscovery 也可以通过 MCP 接入你自选的外部工具。这里用�
 | 名称 | `DeepWiki` |
 | 传输方式 | Streamable HTTP |
 | URL | `https://mcp.deepwiki.com/mcp` |
-| 鉴权方式 | 无认证 / 请求头，不添加任何请求头 |
+| 鉴权方式 | 请求头（不添加任何请求头） |
 
 打开 **启用服务**，点击 **确认添加** 保存并测试连接。如需重试，点击服务器卡片上的 **测试**。连接成功后，打开卡片的 **⋮** 菜单，选择 **去试试**，即可新建已选中 **DeepWiki** 的会话。
 
@@ -133,14 +133,14 @@ Reviewer 卡片列出了 growth-report.md 中没有关联到记录证据的数�
 
 ## 5. 对结果溯源
 
-复核之后还要能回答"这个数字是怎么来的"。打开 `treatment-boxplot.png`，从 **预览** 切换到 **溯源**：
+复核之后还要能回答"这个数字是怎么来的"。打开 `treatment-boxplot.png` 的产物详情（在报告或回复中点击它的产物引用），从 **预览** 切换到 **溯源**：
 
 - 产生这张图的命令，通常是运行分析脚本，并可 **下载脚本**；
 - **执行日志**，包含退出码和脚本打印的输出；
 - **工作目录**，以及默认折叠的 **进程环境**；
 - **受管软件包环境**，列出这次运行使用的确切软件包版本，例如 pandas、SciPy 和 Matplotlib。
 
-这些是实际运行的记录，不是模型写出的描述。在 **工作区** 面板的 **文件** 下点击 [`plant-growth.csv`](../../examples/plant-growth.csv) 旁的信息图标，可以看到它的来源是 **用户上传**；再点击 `treatment-boxplot.png` 旁的信息图标，可以看到写出它的工具和执行、**关联产物** 以及 **修订历史**。
+这些是实际运行的记录，不是模型写出的描述。**工作区** 面板的 **产物** 和 **工作区** 分组分别列出本次会话登记的产物与工作区文件；打开产物详情后，顶部的 **版本** 选择器可切换同一产物的不同版本。
 
 回到 `growth-report.md`，在产物顶部的 **版本** 选择器中对比两版：第 2 版新增了"数字来源"小节，表格与检验结果中的每个数值都应与第 1 版一致，因为提示要求的是添加关联而不是重新计算。两个版本都会保留，第 1 版仍显示原始文本及其自身的溯源。
 
@@ -158,7 +158,7 @@ Reviewer 卡片列出了 growth-report.md 中没有关联到记录证据的数�
 
 也可以在对话中让 Agent 创建技能（`/skill-creator`）；但 `create_skill` 生成的是待审草稿，当前桌面端的技能页没有草稿审核入口，草稿审核与 Skill 库发布目前只能通过 API 处理。
 
-在这个 Project 中新建一个 Session，按第 1 步再次上传 [`plant-growth.csv`](../../examples/plant-growth.csv)，发送：
+在这个项目中新建一个会话，按第 1 步再次上传 [`plant-growth.csv`](../../examples/plant-growth.csv)，发送：
 
 ```text
 用 group-comparison 分析 plant-growth.csv，比较不同 treatment 分组之间的 light_hours。

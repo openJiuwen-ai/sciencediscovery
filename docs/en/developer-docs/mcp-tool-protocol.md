@@ -273,7 +273,7 @@ Complete resources/prompts browsing, per-tool enablement settings, and custom co
 
 ## 14. UI
 
-The built-in scientific UI provides basic candidates, job state, cancel/retry, and invocation count. Scientific query/download is Agent-driven and legacy Connector search/import is removed. Settings additionally provide custom server management and tool details. Permission cards expose Allow once, Allow same type, and Deny; Sessions expose Always allow.
+The built-in scientific UI provides basic candidates, job state, cancel/retry, and invocation count. Scientific query/download is Agent-driven and legacy Connector search/import is removed. The **MCP** page additionally provides custom server management, source details, and tool details. Permission cards expose **Allow once**, **Allow this kind**, and **Deny**; the composer's **Permission mode** offers **Ask for approval**, **Auto approve**, and **Full access**.
 
 Custom server details start collapsed and expose schemas, connection details, and authorization status when expanded. Enablement applies to the entire server; timeout is always required. See section 5.3 for secret preservation and re-entry rules.
 

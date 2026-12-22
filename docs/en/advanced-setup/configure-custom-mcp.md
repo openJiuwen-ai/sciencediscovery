@@ -16,7 +16,7 @@ This guide covers custom MCP management in the Desktop **MCP** view. On desktop,
 
 1. Open **MCP** in the Desktop left rail, then choose **Add MCP server → Manual entry**.
 2. Enter a name and optional description, select a transport, and complete its fields.
-3. Set **Tool timeout (seconds)**. The default is 60, with an allowed integer range of 1-600. This timeout cannot be disabled.
+3. Set **Timeout (seconds)**. The default is 60, with an allowed integer range of 1-600. This timeout cannot be disabled.
 4. The **Enable service** switch at the bottom of the desktop create/edit form controls the entire server and starts off for a new configuration. The custom card, details and edit switches update the same saved value. **Use by default** is a separate switch in details: selecting a default does not enable a disabled server. **Enable all / Disable all** affect only currently visible custom servers and do not change session defaults. Built-in card switches control default selection, not service enablement.
 5. On desktop, choose **Confirm add** to save; the dialog closes and a single-server creation checks the connection. A failed check does not undo the saved configuration. Use **Test** on the card or in its details footer to retry. Click a card to read configuration and tools or manage OAuth. Its **⋮** menu offers **Try it**, **Edit** and **Delete**; built-in menus offer only **Try it**. Try it opens a new conversation with this source and the current model, without sending a message or granting extra permission.
 
@@ -50,14 +50,14 @@ Replace the placeholder URL with the actual endpoint. Desktop imports each serve
 
 ## Secret request headers and environment variables
 
-For HTTP/SSE, select **None / request headers** and add headers such as `Authorization` as required by the provider. STDIO accepts environment variables. Values are encrypted on the backend; reopening the editor shows **Saved value**, not plaintext.
+For HTTP/SSE, select **Headers** and add headers such as `Authorization` as required by the provider. STDIO accepts environment variables. Values are encrypted on the backend; reopening the editor shows **Stored; leave blank to keep** in the value field, not plaintext.
 
 - Leaving a saved key and value unchanged retains the secret.
 - Renaming a saved key requires re-entering its value; saving is blocked until you do so. The old secret is not automatically copied to the new name.
 - If you only changed the key, restoring its original name retains the saved value without re-entry.
-- Explicitly editing and clearing a value without renaming the key saves an empty string, rather than retaining the old value. Removing the row removes that entry.
+- To replace a saved value, type a new one; leaving a saved entry's value blank keeps the old value. Removing the row removes that entry.
 
-For direct API clients, `null` retains a value only under the exact same key. See [REST API](../reference/rest-api.md) for replacement and deletion semantics. This fix cannot recover credentials already cleared by an older version; obtain and enter them again from their original provider.
+For direct API clients, `null` retains a value only under the exact same key; a string (including `""`) replaces it, and omitting the key removes it. See [REST API](../reference/rest-api.md). This fix cannot recover credentials already cleared by an older version; obtain and enter them again from their original provider.
 
 ## Sign in with OAuth
 
@@ -67,10 +67,10 @@ OAuth applies to HTTP/SSE, not STDIO. Remote OAuth endpoints require HTTPS; loop
 2. Supply Client ID, Client Secret and Scope as required by the provider. Leave Client ID empty only when the provider supports an appropriate registration flow. A nonempty Client Secret requires a Client ID.
 3. If using a client metadata URL, provide an accessible HTTPS metadata document. The product accepts the URL but does not host that document for you.
 4. Check the displayed callback URL and, when required, register that exact address with the provider. `localhost`, `127.0.0.1`, different domains and ports are not interchangeable.
-5. Save, then choose **Sign in** in server details and complete consent in the new window. If the popup is blocked, use **Open login page**.
+5. Save, then choose **Authorize** in server details and complete consent in the new window. If the popup is blocked, use **Open login page**.
 6. Return to the product, check the authorization state, and test discovery and tool execution. You can sign in again or cancel a pending attempt.
 
-Tokens are stored and refreshed by the backend. Do not paste them into the local service access token field or manually copy them to request headers. Invalid refresh tokens, insufficient scope or configuration changes may require another sign-in. **Clear local authorization** removes this product's saved credentials, not consent at the provider; revoke provider-side access in the provider's own settings.
+Tokens are stored and refreshed by the backend. Do not paste them into the local service access token field or manually copy them to request headers. Invalid refresh tokens, insufficient scope or configuration changes may require another sign-in. **Clear authorization** removes this product's saved credentials, not consent at the provider; revoke provider-side access in the provider's own settings.
 
 Registration policies, scopes, callback allowlists and account permissions differ between providers. OAuth support does not imply universal zero-configuration compatibility.
 

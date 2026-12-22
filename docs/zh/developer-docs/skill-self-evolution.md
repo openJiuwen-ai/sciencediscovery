@@ -27,9 +27,8 @@ Self-evolution 的目标是把一次任务中值得复用的方法沉淀为 Skil
 
 - `packages/specialist/src/skills.ts`
 - API Skill draft/import routes
-- SkillManager UI
 
-这一条用于“生成一个可审核 Skill”。
+这一条用于“生成一个可审核 Skill”。当前桌面端**技能**页不提供 draft 审核/丢弃入口，草稿审核仅通过 API 进行。
 
 ### Skill Library self-evolution proposal
 
@@ -165,7 +164,7 @@ Skill Library 当前搜索实现见 [Skill Library 当前实现](skill-library-m
 - HTTP proposal API；
 - permission / audit；
 - runtime Skill version freeze；
-- UI review/publish 路径；
+- draft 审核与 proposal 发布路径（当前仅 API，桌面端无入口）；
 - tests 和用户旅程。
 
 ## 相关文档
