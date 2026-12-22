@@ -206,6 +206,20 @@ launch 具体做的事：
 
 与上面那条路径相互独立，Runner 仍然提供按需开启的宿主 NPU Broker，用于不属于普通 Agent 执行的白名单宿主作业：`SCIENCE_AGENT_NPU_BROKER=1` 时才暴露 `run_npu_job`，只接受白名单里的 `workloadId` 并以 `shell: false` 启动固定 entrypoint，作业子进程在宿主 namespace 中运行。设计背景见 [Ascend NPU 宿主 Broker](ascend-npu-runner.md)。
 
+### 3.4 沙箱内的只读 GitHub 令牌
+
+用户可在 **设置 → 连接 → GitHub 访问** 登记一个仅授权本仓库、权限为只读（Pull requests / Issues / Contents 的 Read-only）的 fine-grained token。API 负责加密保存并交给本地 Runner；沙箱内的 `gh` 通过 `GH_TOKEN` 读到它，只读查询不必再升级成宿主直接执行。这是使用者的显式选择：不配置时没有任何令牌，行为与之前一致。
+
+- **设置与存储**：`GET /api/github-access-settings` 只回答 `tokenConfigured` 与可选的 `updatedAt`，不返回令牌本身；`PUT` 请求体只接受 `{ "token": string | null }`，字符串为替换，`null` 为移除。令牌以共享主密钥的 AES-256-GCM 加密存入 `github_sandbox_secret` 表（独立的密钥上下文），不落明文。仅校验格式（细粒度 `github_pat_…` 或经典 `gh[pousr]_…`），不联网探测；非法格式、未知字段一律 400。
+- **变更即生效**：新增、替换或移除令牌后，API 对所有未归档会话调用 `teardownKernels`。持久终端与持久内核只在启动时拿到一次 `GH_TOKEN`，不重启就会一直用旧值。若这次 teardown 未送达 Runner，Runner 在复用持久终端前会比对启动时的令牌与本次请求的令牌，不一致（新增、替换或移除）就停掉旧终端并以当前令牌重新启动，返回结果带 `memoryStateLost` 说明。
+- **注入范围**：只有本地 Runner（`runnerId === "local"`）读取令牌，远端 Runner 不送——它属于本机，不应跨机器传输。只注入 `run_shell`（一次性执行与持久终端启动时）；`run_direct_shell`（显式授权的宿主直连）与 `direct_code` 永不注入，独立 Python/R 内核也不注入。令牌不写宿主环境变量、不进入权限卡片内容；`prepareShellExecutionContext` 与执行摘要在持久化前剥离该字段。
+- **环境档案**：令牌在会话 env profile 之后写入沙箱环境，profile 不能覆盖或清除它；`GH_TOKEN`、`GITHUB_TOKEN`、`GH_ENTERPRISE_TOKEN` 是保留键，持久终端导出的环境与 `env -0` 不会把令牌沉淀进会话档案。
+- **三端注入方式**：Linux 的 bubblewrap 用 `--setenv GH_TOKEN`（因 `--clearenv`，这是令牌进入沙箱的唯一途径；宿主 `/proc/<pid>/cmdline` 在执行窗口内可见，属残余风险，见下）；macOS 的 Seatbelt 通过 `launchEnvironment` 注入（spawn 环境，不进 argv）；Windows / `none` provider 的 `buildDirectLaunch` 注入（经 m2-bash 执行 `run_shell`）。
+- **网络前提**：沙箱网络默认 `none`，即使配好令牌，`gh` 仍需放行 `api.github.com:443` 才能访问 GitHub——把沙箱网络设为开放，或在域名白名单中列入 `api.github.com`（`*.github.com` 同样覆盖；带端口的条目只匹配该端口，例如 `api.github.com:8443` 不覆盖 HTTPS）。设置页在沙箱不可达时给出提示，并可跳转到 **沙箱网络** 页。
+- **脱敏**：令牌值在入库、输出流、执行结果、返回的环境变量、持久终端求值结果与 provenance 快照中都被替换为 `[REDACTED]`；持久终端求值同时脱敏本次请求的令牌与终端启动时的令牌；`github_pat_` 形态在日志与反馈文本中按模式脱敏；Runner 与 API 的新日志只记录状态，不写令牌或请求体。
+- **残余风险**：沙箱内的进程本身能读到 `GH_TOKEN`，并可把它写进工作区文件或输出——令牌限定为只读、仅本仓库、可在设置页一键移除，泄露面因此受限；Linux 的 bwrap 参数会让同用户在进程存活期间于 cmdline 看到令牌（Runner 数据目录与主密钥本就可被同一用户读取，信任模型不变）；`adoptShellOutcome` 外部采用的结果没有令牌值可用于脱敏，只能依赖 Runner 侧已脱敏与 `GH_TOKEN` 等键名兜底。
+- **Auto 档只读 `gh` 白名单**：自动审批档（Auto approve）下，只读的 `gh` 子命令（`pr`/`issue` 的 list、view、status、diff、checks，`repo view`，`label`/`release`/`run`/`workflow`/`search`/`cache`/`variable`/`secret`/`project`/`gist`/`org` 等列表与查看，`auth status`，`status`）直接放行，规则为 `github-read-only`，不弹出权限卡片；写操作、`gh api` 的写方法与带字段的请求、`--web`、`--show-token`、未知参数一律仍按普通授权流程处理。默认的「请求批准」档不受影响；远端 Runner 的 shell 不参与该自动判定。
+
 ## 4. 执行模型与配额
 
 工作区路径的写法取决于目标 Runner 的沙箱。bubblewrap 把工作区读写挂载到 `/workspace`，因此 `run_shell` 会把命令中的工作区宿主路径改写为该挂载路径。Seatbelt 与直接执行（`sandbox: "none"`，包括 Windows 桌面 Runner）不做任何挂载：`pwd`、`workingDirectory` 与会话环境 profile 携带工作区的宿主路径，`run_shell` 也原样透传宿主路径而不再改写成 `/workspace`（#2071、#2283）。在这类后端上使用宿主路径或相对于 cwd 的路径；bubblewrap 之外 `/workspace` 既不存在也不会被合成。

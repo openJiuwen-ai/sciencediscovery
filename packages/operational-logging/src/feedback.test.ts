@@ -92,6 +92,13 @@ test("feedback redaction forces keys to [REDACTED:key] and normalizes the Window
   assert.match(redacted, /%USERPROFILE%/);
 });
 
+test("feedback redaction covers fine-grained GitHub tokens", () => {
+  const token = "github_pat_11AAAAAA0exampleReadOnlyToken0123456789";
+  const redacted = redactFeedbackText(`failed with ${token}`);
+  assert.ok(!redacted.includes(token));
+  assert.match(redacted, /\[REDACTED:key\]/);
+});
+
 test("PII detection is advisory and does not mutate the text", () => {
   const text = "call 13800138000 or id 11010519491231002X, mail me at user@example.com";
   const hints = detectFeedbackPii(text).map((hint) => hint.kind);

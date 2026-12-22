@@ -488,6 +488,9 @@ importers:
       '@sciencediscovery/memory':
         specifier: workspace:*
         version: link:../memory
+      '@sciencediscovery/operational-logging':
+        specifier: workspace:*
+        version: link:../operational-logging
       '@sciencediscovery/schema':
         specifier: workspace:*
         version: link:../schema

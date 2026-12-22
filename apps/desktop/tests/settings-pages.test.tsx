@@ -90,7 +90,7 @@ describe("the settings tree", () => {
     assert.deepEqual(Object.values(TEXT.settings.system.categories), ["系统", "智能", "连接", "工作区"]);
     assert.deepEqual(
       Object.values(TEXT.settings.system.groups).map((group) => group.label),
-      ["通用", "关于", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树", "Hyperbot 连接"],
+      ["通用", "关于", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "GitHub 访问", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树", "Hyperbot 连接"],
     );
   });
 
@@ -103,8 +103,9 @@ describe("the settings tree", () => {
     assert.equal("about" in TEXT.settings.system.categories, false, "the 关于 category has a name again");
     // The page count is unchanged by the move: the page moved, it was not
     // added. The one page more than the 17 of before is Hyperbot 连接, which
-    // the main branch added to the menu in the meantime.
-    assert.equal(Object.keys(TEXT.settings.system.groups).length, 18);
+    // the main branch added to the menu in the meantime. GitHub 访问 (#2460)
+    // is the newest page, under 连接.
+    assert.equal(Object.keys(TEXT.settings.system.groups).length, 19);
     assert.equal(TEXT.settings.system.groups.about.label, "关于");
     // D4: the entry carries no sentence any more — the one it had described
     // build details that are no longer on the page.

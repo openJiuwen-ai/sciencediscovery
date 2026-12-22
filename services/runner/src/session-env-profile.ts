@@ -42,6 +42,11 @@ const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
  */
 export const PROFILE_RESERVED_KEYS = new Set([
   "ALL_PROXY",
+  // Runner-injected GitHub credential (or a user-exported equivalent): never
+  // sedimented into the session profile or carried across language launches.
+  "GH_ENTERPRISE_TOKEN",
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
   "HOME",
   "HTTPS_PROXY",
   "HTTP_PROXY",

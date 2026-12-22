@@ -2126,6 +2126,35 @@ export const EN: Text = {
         },
       },
     },
+    /** 设置 › 连接 › GitHub 访问 (#2460). The token is write-only from the
+     *  page's point of view: the server only answers whether one is stored
+     *  and when it last changed, never the value. */
+    githubAccess: {
+      heading: "GitHub read-only token",
+      eyebrow: "GitHub access",
+      description:
+        "Sandboxed commands (run_shell) use this token to access GitHub with read-only permissions. The token is stored encrypted and never shown on the page or in logs; write operations still require authorization and run on the host.",
+      rowTitle: "Read-only GitHub access in the sandbox",
+      statusConfigured: "Configured",
+      statusUnconfigured: "Not configured",
+      updatedPrefix: "Updated: ",
+      configure: "Configure",
+      replace: "Replace",
+      remove: "Remove",
+      removed: "GitHub read-only token removed",
+      saved: "GitHub read-only token saved",
+      dialogTitle: "Configure read-only token",
+      dialogHint: "Create a Fine-grained token on GitHub: select only this repository and grant Read-only access for Pull requests / Issues / Contents.",
+      tokenLabel: "Token",
+      tokenPlaceholder: "github_pat_…",
+      cancel: "Cancel",
+      save: "Save",
+      emptyToken: "The token cannot be empty.",
+      networkHint: "The sandbox network is set to No network or does not allow api.github.com, so gh still cannot reach the internet after configuring the token.",
+      openNetwork: "Open Sandbox network",
+      removeTitle: "Remove the GitHub read-only token?",
+      removeBody: "Sandboxed commands will no longer have read-only GitHub access. Each session's persistent shells and persistent kernels restart (they received the old token at launch) and lose their persisted state.",
+    },
     runtime: {
       heading: "Remote",
       allowlist: {
@@ -2342,6 +2371,7 @@ export const EN: Text = {
         mcp: { label: "MCP servers", description: "Manage built-in and custom MCP services and choose the tool sources sessions use by default" },
         specialists: { label: "Specialists", description: "Reusable instructions and tool bundles" },
         "sandbox-network": { label: "Sandbox network", description: "Network access permissions for commands (run_shell)" },
+        "github-access": { label: "GitHub access", description: "Token for read-only GitHub access from sandboxed commands" },
         remote: { label: "Runtime environments", description: "Runner connections, resources, scientific environments and global package sources" },
         quotas: { label: "Run quotas", description: "Concurrency, output, workspace and upload limits" },
         web: { label: "Web search", description: "Search, webpage fetching and cache for the active backend" },

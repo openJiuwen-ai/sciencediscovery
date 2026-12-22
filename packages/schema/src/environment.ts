@@ -354,6 +354,13 @@ export interface ShellExecutionRequest extends ShellRecoveryOptions {
    * persisted, and it never enters the sandbox: only the runner dials with it.
    */
   sandboxEgressProxy?: ResolvedProxy;
+  /**
+   * Read-only GitHub token the Runner exports as GH_TOKEN to this execution's
+   * sandboxed shell. One-execution secret: it travels with the execution rather
+   * than inside the epoch, is never persisted or returned in any result, and is
+   * absent for host/direct execution and for Python/R runs.
+   */
+  githubReadToken?: string;
   /** Logical persistent workspace resolved below the runner's own data root. */
   runnerWorkspaceKey?: string;
   /** See ScientificExecutionRequest.workspaceExternalRoot. */

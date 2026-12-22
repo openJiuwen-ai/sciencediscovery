@@ -53,6 +53,7 @@ import {
 } from "@sciencediscovery/schema";
 
 import { RunnerClient } from "@sciencediscovery/executor";
+import { redactSecretEnvironment, redactSecretValues } from "@sciencediscovery/operational-logging";
 import type { MemoryGraphSink, ObserveExecutionPayload } from "@sciencediscovery/memory";
 import { settledExecutionRun, type SettledExecutionStatus } from "./execution-outcome.js";
 import {
@@ -223,6 +224,12 @@ export type RecordShellExecutionOptions = Omit<RecordExecutionOptions, "environm
   dispatch?: RunnerClient["executeShell"];
   directAuthorization?: import("@sciencediscovery/schema").DirectExecutionAuthorization;
   /**
+   * Read-only GitHub token forwarded to the Runner for THIS shell execution.
+   * One-execution secret: stripped from the persisted ShellExecutionContext
+   * below, so a recovered or restarted context never carries it.
+   */
+  githubReadToken?: string;
+  /**
    * The caller's authoritative outcome for this execution. `unconfirmed` means
    * the outcome was never observed — the command may have run, but no
    * committed result proves how it ended.
@@ -230,10 +237,41 @@ export type RecordShellExecutionOptions = Omit<RecordExecutionOptions, "environm
   completionStatus?: () => ExecutionRun["status"];
 };
 
-/** Restart-safe audit context. Runtime transports, callbacks and proxy credentials
- * are deliberately excluded; recovering this context never grants a new launch. */
+/** GitHub credential variables an execution environment may carry, even under
+ * a different name the runner did not know when it built the result. */
+const GITHUB_CREDENTIAL_ENVIRONMENT_KEY = /^(?:GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN)$/u;
+
+/** Mask known secret values and GitHub credential keys in an environment map. */
+function redactShellEnvironmentVariables(
+  environmentVariables: Record<string, string>,
+  secrets: readonly string[] = [],
+): Record<string, string> {
+  const redacted = redactSecretEnvironment(environmentVariables, secrets);
+  for (const name of Object.keys(redacted)) {
+    if (GITHUB_CREDENTIAL_ENVIRONMENT_KEY.test(name) && redacted[name]) redacted[name] = "[REDACTED]";
+  }
+  return redacted;
+}
+
+/**
+ * Defense in depth for recorded shell results: the Runner redacts its own
+ * output, but provenance is where results are persisted and returned, so a
+ * known GitHub token is masked again before anything is written.
+ */
+function redactShellResultSecrets(result: ShellExecutionResult, secrets: readonly string[]): ShellExecutionResult {
+  return {
+    ...result,
+    environmentVariables: redactShellEnvironmentVariables(result.environmentVariables, secrets),
+    stdout: redactSecretValues(result.stdout, secrets),
+    stderr: redactSecretValues(result.stderr, secrets),
+  };
+}
+
+/** Restart-safe audit context. Runtime transports, callbacks and one-execution
+ * secrets (proxy credentials, GitHub token) are deliberately excluded;
+ * recovering this context never grants a new launch. */
 export type ShellExecutionContext = Omit<RecordShellExecutionOptions,
-  "runnerClient" | "signal" | "dispatch" | "completionStatus" | "sandboxEgressProxy" | "executionId"
+  "runnerClient" | "signal" | "dispatch" | "completionStatus" | "sandboxEgressProxy" | "executionId" | "githubReadToken"
 > & { executionId: string };
 
 /** Only an authoritative terminal Runner receipt may authorize this audit.
@@ -250,7 +288,8 @@ export function prepareShellExecutionContext(
   options: RecordShellExecutionOptions & { executionId: string },
 ): ShellExecutionContext {
   const { runnerClient: _runnerClient, signal: _signal, dispatch: _dispatch,
-    completionStatus: _completionStatus, sandboxEgressProxy: _sandboxEgressProxy, ...context } = options;
+    completionStatus: _completionStatus, sandboxEgressProxy: _sandboxEgressProxy,
+    githubReadToken: _githubReadToken, ...context } = options;
   return structuredClone(context);
 }
 
@@ -313,10 +352,13 @@ export class ProvenanceRecorder {
   /**
    * CAS-persist the effective env of an execution as canonical JSON (sorted
    * keys) so identical environments dedupe and different ones are hash-distinct.
+   * GitHub credential variables are always masked here as a last line of defense:
+   * a recovered result may arrive from a Runner that did not redact them yet.
    */
   private async putEnvSnapshot(environmentVariables: Record<string, string>): Promise<CasObjectRef> {
+    const redacted = redactShellEnvironmentVariables(environmentVariables);
     const canonical = Object.fromEntries(
-      Object.entries(environmentVariables).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0),
+      Object.entries(redacted).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0),
     );
     return await this.cas.put(JSON.stringify(canonical));
   }
@@ -993,6 +1035,7 @@ export class ProvenanceRecorder {
         ...(options.readOnlyWorkspaceRoot ? { readOnlyWorkspaceRoot: options.readOnlyWorkspaceRoot } : {}),
         ...(options.skillPackagesRoot ? { skillPackagesRoot: options.skillPackagesRoot } : {}),
         ...(options.sandboxEgressProxy ? { sandboxEgressProxy: options.sandboxEgressProxy } : {}),
+        ...(options.githubReadToken ? { githubReadToken: options.githubReadToken } : {}),
         ...(options.runnerWorkspaceKey ? { runnerWorkspaceKey: options.runnerWorkspaceKey } : {}),
         ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
         ...(options.npuDevices?.length ? { npuDevices: options.npuDevices } : {}),
@@ -1042,7 +1085,8 @@ export class ProvenanceRecorder {
     }
 
     return await this.commitExistingShellExecutionResult(
-      prepareShellExecutionContext({ ...options, executionId }), result,
+      prepareShellExecutionContext({ ...options, executionId }),
+      redactShellResultSecrets(result, options.githubReadToken ? [options.githubReadToken] : []),
       options.runnerClient, settledOutcome(result, options.completionStatus),
     );
   }
@@ -1116,7 +1160,7 @@ export class ProvenanceRecorder {
     status: ExecutionRun["status"] = result.exitCode === 0 ? "succeeded" : "failed",
   ): Promise<ShellExecutionResult> {
     options = structuredClone(options);
-    result = structuredClone(result);
+    result = redactShellResultSecrets(structuredClone(result), []);
     const executionId = options.executionId;
     if (result.executionId !== executionId) throw executionResultConflict("EXECUTION_RESULT_CONFLICT: execution identity mismatch");
     // JSON round-tripping matches the persisted context and strips optional

@@ -27,6 +27,7 @@ import {
   type ShellExecutionResult,
 } from "@sciencediscovery/schema";
 
+import { redactSecretEnvironment, redactSecretValues } from "@sciencediscovery/operational-logging";
 import type { EgressGatewayRegistry } from "./egress-gateway.js";
 import {
   DEFAULT_MAX_OUTPUT_BYTES,
@@ -159,6 +160,8 @@ class ManagedShellSession {
     readonly workspaceRoot: string,
     readonly readOnlyWorkspaceRoot: string | undefined,
     readonly skillPackagesRoot: string | undefined,
+    /** The GitHub read token this shell was launched with, if any. */
+    readonly githubReadToken: string | undefined,
     private idleTimeoutMs: number,
     /** Invoked exactly once, on every stop path (idle, teardown, exit, error). */
     private readonly onStopped: (shellSession: ManagedShellSession, reason: string) => void,
@@ -313,6 +316,29 @@ class ManagedShellSession {
   }
 }
 
+/** Value-level redaction for one persistent-shell evaluation result. */
+export function redactShellEvaluation<T extends { env: Record<string, string>; stderr: string; stdout: string }>(
+  response: T,
+  secrets: readonly string[],
+): T {
+  if (secrets.length === 0) return response;
+  return {
+    ...response,
+    env: redactSecretEnvironment(response.env, secrets),
+    stderr: redactSecretValues(response.stderr, secrets),
+    stdout: redactSecretValues(response.stdout, secrets),
+  };
+}
+
+/**
+ * A persistent shell receives GH_TOKEN once at launch. A later request with a
+ * different token (added, replaced or removed — `undefined` means no token)
+ * must not reuse it. Exported for tests.
+ */
+export function shellTokenChanged(launchToken: string | undefined, requestToken: string | undefined): boolean {
+  return launchToken !== requestToken;
+}
+
 export interface ShellSessionManagerConfig {
   bwrapPath: string;
   sandboxProvider?: SandboxKind;
@@ -444,6 +470,22 @@ export class ShellSessionManager {
       this.profiles.clear(sessionId, request.agentId, request.permissionEpoch.id);
       shellSession = undefined;
     }
+    // A persistent shell receives GH_TOKEN once at launch. If the credential
+    // changed and the API's teardown did not reach this Runner, never evaluate
+    // with the stale token: stop the shell and start a fresh one with the
+    // current request's token (the caller sees the environment loss).
+    if (shellSession
+      && shellTokenChanged(shellSession.githubReadToken, request.githubReadToken)
+      && shellSession.workspaceRoot === workspaceRoot
+      && shellSession.readOnlyWorkspaceRoot === readOnlyWorkspaceRoot
+      && shellSession.skillPackagesRoot === skillRoots?.packagesRoot) {
+      await shellSession.stop("GitHub access credential changed; persistent memory was lost");
+      this.lostState.set(agentKey, shellSession.session.memoryLostReason
+        ?? "GitHub access credential changed; persistent memory was lost");
+      this.sessions.delete(key);
+      this.profiles.clear(sessionId, request.agentId, request.permissionEpoch.id);
+      shellSession = undefined;
+    }
     if (!shellSession) {
       shellSession = await this.startSession(request, key, workspaceRoot, readOnlyWorkspaceRoot, skillRoots, networkAccess);
       this.sessions.set(key, shellSession);
@@ -489,6 +531,13 @@ export class ShellSessionManager {
     } finally {
       if (quotaTimer) clearInterval(quotaTimer);
     }
+    // The token is a profile-reserved key so it never sediments, but a command
+    // may still echo it into stdout/stderr or export a copy under another name:
+    // the returned result and the stored profile only see redacted text. The
+    // launch token is included as well so a stale shell (if one is ever reused)
+    // cannot echo the value it was started with.
+    const secrets = [request.githubReadToken, shellSession.githubReadToken].filter((value): value is string => Boolean(value));
+    response = redactShellEvaluation(response, secrets);
     await settleWorkspace(this.config.dataDir, workspaceRoot, workspaceLimit);
     // Sediment the post-eval shell state for later cross-language injection.
     // Skipped when the session died mid-eval (the exit trap still reported).
@@ -590,6 +639,7 @@ export class ShellSessionManager {
       egress: await prepareSandboxEgress(this.config.dataDir, networkAccess, this.gateways, sandbox, request.sandboxEgressProxy),
       environmentBinds: [],
       environmentPaths: [],
+      githubReadToken: request.githubReadToken,
       hostInterpreterMasks: [],
       hostRuntimeSupport: await resolveHostRuntimeSupport(),
       language: "shell",
@@ -638,6 +688,7 @@ export class ShellSessionManager {
       workspaceRoot,
       readOnlyWorkspaceRoot,
       skillRoots?.packagesRoot,
+      request.githubReadToken,
       idleTimeoutMs,
       (shellSession, reason) => {
         if (this.sessions.get(key) === shellSession) this.sessions.delete(key);

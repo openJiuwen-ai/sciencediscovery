@@ -49,6 +49,7 @@ import type {
   EnvironmentSourceSettings,
   ExternalEnvironmentValidationResult,
   GitSkillRepositoryInspection,
+  GithubAccessSettings,
   IdeaTreeSettingsDetails,
   ImportSkillFromGitRequest,
   GitSkillImportJob,
@@ -77,6 +78,8 @@ import type {
   Specialist,
   SystemQuotaSettings,
   SystemTimeoutSettings,
+  UpdateGithubAccessSettingsRequest,
+  UpdateGithubAccessSettingsResult,
   UpdateIdeaTreeSettingsRequest,
   UpdateMemoryGraphSettingsRequest,
   UpdateSkillFileRequest,
@@ -477,6 +480,33 @@ export function updateSandboxNetwork(
   body: SandboxNetworkSettings,
 ): Promise<SandboxNetworkSettings> {
   return client.request<SandboxNetworkSettings>("/api/sandbox-network-settings", {
+    body: JSON.stringify(body),
+    method: "PUT",
+  });
+}
+
+/* -- GitHub 访问 (#2460) --------------------------------------------------- */
+
+/**
+ * The repository-scoped read-only GitHub token kept for sandboxed shell
+ * commands. The read model only says whether one is stored and when it last
+ * changed; the token itself never comes back from the server.
+ */
+export function getGithubAccessSettings(client: ApiClient): Promise<GithubAccessSettings> {
+  return client.request<GithubAccessSettings>("/api/github-access-settings");
+}
+
+/**
+ * Register, replace (`token: string`) or remove (`token: null`) the token.
+ *
+ * A changed token makes the server tear down every session's persistent
+ * kernels, because they received the old value (or none) at launch.
+ */
+export function updateGithubAccessSettings(
+  client: ApiClient,
+  body: UpdateGithubAccessSettingsRequest,
+): Promise<UpdateGithubAccessSettingsResult> {
+  return client.request<UpdateGithubAccessSettingsResult>("/api/github-access-settings", {
     body: JSON.stringify(body),
     method: "PUT",
   });

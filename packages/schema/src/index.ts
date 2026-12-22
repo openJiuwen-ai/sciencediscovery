@@ -32,6 +32,7 @@ export * from "./session.js";
 export * from "./permission.js";
 export * from "./permission-description.js";
 export * from "./sandbox-network.js";
+export * from "./github-access.js";
 export * from "./environment.js";
 export * from "./starter-bootstrap-timing.js";
 export * from "./execution.js";

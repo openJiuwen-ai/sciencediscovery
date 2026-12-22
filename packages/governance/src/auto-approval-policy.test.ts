@@ -352,3 +352,50 @@ test("macOS treats a case-only difference as ambiguous, not as inside", () => {
   assertAsks(decide("cat /Users/me/Workspace/notes.md"), "path-case-ambiguous");
   assertAsks(decide("cat /Users/me/other/notes.md"), "path-outside-workspace");
 });
+
+test("read-only gh commands are allowed with the GitHub rule", () => {
+  for (const command of [
+    "gh pr list", "gh pr view 2460 --json title,comments", "gh pr diff 2460", "gh pr checks 2460",
+    "gh pr status", "gh issue list --state open -L 20", "gh issue view 2460 -c", "gh issue status",
+    "gh repo view --json nameWithOwner", "gh label list", "gh release list", "gh release view v1.0.0",
+    "gh run list -L 5", "gh run view 123 --log", "gh workflow list", "gh workflow view CI",
+    "gh search repos CRISPR --limit 5", "gh search issues 'token leak'", "gh search prs 'gh token'",
+    "gh search code 'decideGithubCli' -R openJiuwen-ai/sciencediscovery", "gh search commits 'fix'",
+    "gh auth status", "gh status", "gh cache list", "gh variable list", "gh secret list",
+    "gh project list --owner openJiuwen-ai", "gh project view 1 --owner openJiuwen-ai",
+    "gh gist list", "gh gist view 123", "gh org list",
+    "gh -R openJiuwen-ai/sciencediscovery pr list", "gh --repo=openJiuwen-ai/sciencediscovery issue view 2460",
+    "gh search issues -- '-label:bug'",
+    "gh api repos/openJiuwen-ai/sciencediscovery",
+    "gh api repos/openJiuwen-ai/sciencediscovery/issues/2460 --jq .title",
+    "gh api repos/x/contents -X GET", "gh api repos/x -X HEAD", "gh api repos/x -XGET",
+    "gh api repos/x --method GET --jq .name", "gh api /repos/x/issues --paginate --slurp",
+    "gh api repos/x -i --silent --cache 60s", "gh api repos/x --hostname github.com",
+    "gh api repos/x -p cloak --verbose",
+  ]) {
+    assertAllowed(shell(command), "github-read-only");
+  }
+});
+
+test("gh commands that write or carry unsafe options ask", () => {
+  for (const command of [
+    "gh pr merge 1", "gh pr create --title x --body y", "gh pr close 1", "gh pr checkout 1",
+    "gh pr edit 1 --title x", "gh pr comment 1 --body hi", "gh issue create", "gh issue edit 1 --title x",
+    "gh issue close 1", "gh issue comment 1 --body hi", "gh release create v1.0.0", "gh repo delete x",
+    "gh repo create new", "gh alias set co checkout", "gh auth login", "gh auth token",
+    "gh secret set X", "gh variable set X", "gh label create bug", "gh workflow run CI",
+    "gh run rerun 123", "gh cache delete 1", "gh gist create notes.md", "gh project create",
+    "gh api -f name=x repos/x", "gh api -F name=x repos/x", "gh api --raw-field name=x repos/x",
+    "gh api --field name=x repos/x", "gh api --input body.json repos/x", "gh api -H 'Accept: x' repos/x",
+    "gh api -X POST repos/x", "gh api -X DELETE repos/x", "gh api --method PATCH repos/x",
+    "gh api -XPUT repos/x", "gh api --method=DELETE repos/x",
+    "gh api graphql -f query='{viewer{login}}'", "gh api repos/x/graphql",
+    "gh pr list --web", "gh pr view 1 -w", "gh pr diff 1 -w", "gh auth status --show-token",
+    "gh auth status -t", "gh pr list --bogus-flag", "gh pr list -Z", "gh --repo x pr merge 1",
+    "gh --bogus pr list", "gh pr", "gh", "gh search", "gh pr list --repo",
+    "gh api repos/x --json", "gh api repos/x -iXGET", "gh api repos/x -w", "gh pr list -wL5",
+    "gh auth status --show-token=false", "gh auth status -at", "gh auth status -at=false", "gh api repos/x --method GET --input -",
+  ]) {
+    assertAsks(shell(command), "not-proven-read-only");
+  }
+});

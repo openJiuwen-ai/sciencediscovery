@@ -30,7 +30,7 @@ import { epochSandboxNetworkAccess, redactPermissionCommand } from "@sciencedisc
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
-import { createOperationalLogger } from "@sciencediscovery/operational-logging";
+import { createOperationalLogger, shortErrorMessage } from "@sciencediscovery/operational-logging";
 
 import { prepareShellExecutionContext, type ProvenanceRecorder } from "@sciencediscovery/provenance";
 import type { RunnerClient } from "@sciencediscovery/executor";
@@ -152,6 +152,27 @@ export function createWorkspaceExecutionBindings(
   const sandboxEgressProxy = (epoch = options.permission.getEpoch()): { sandboxEgressProxy?: ResolvedProxy } => {
     const resolved = options.store.resolveSandboxEgressProxy(epoch);
     return resolved ? { sandboxEgressProxy: resolved } : {};
+  };
+  /**
+   * The read-only GitHub token the local Runner exports as GH_TOKEN to a
+   * sandboxed shell. Read per execution so a settings change lands on the next
+   * run without an epoch rotation; a remote Runner never receives it (the token
+   * belongs to this host and is not shipped to another machine). Spread into
+   * the recorder options, which strips it from the persisted execution context
+   * and removes it from the restart-safe digest. A token that cannot be read
+   * degrades to no injection instead of failing the shell.
+   */
+  const githubReadToken = async (runnerId: string): Promise<{ githubReadToken?: string }> => {
+    if (runnerId !== "local") return {};
+    const read = options.store.getGithubSandboxToken;
+    if (typeof read !== "function") return {};
+    try {
+      const token = await read.call(options.store);
+      return token ? { githubReadToken: token } : {};
+    } catch (error) {
+      executionLogger().warn("github_read_token_unavailable", { errorMessage: shortErrorMessage(error) });
+      return {};
+    }
   };
   /**
    * The NPU cards the operator ticked for whichever Runner this execution
@@ -523,6 +544,7 @@ export function createWorkspaceExecutionBindings(
         ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
         ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
         ...sandboxEgressProxy(permissionEpoch),
+        ...await githubReadToken(target.runnerId),
         sessionId: options.sessionId,
         signal,
         ...(toolCallId ? { toolCallId } : {}),

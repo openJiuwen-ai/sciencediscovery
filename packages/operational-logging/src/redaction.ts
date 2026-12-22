@@ -30,11 +30,102 @@ export function redactLogText(value: string): string {
     .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, "[REDACTED]")
     .replace(/\b(authorization|(?:set-)?cookie)\s*[:=]\s*[^\r\n]+/gi, "$1=[REDACTED]")
     .replace(/(["']?(?:[\w-]*(?:token|secret|password)|api[-_]?key|authorization|(?:set-)?cookie)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi, "$1\"[REDACTED]\"")
-    .replace(/\b(?:sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_]{8,})\b/gi, "[REDACTED]")
+    .replace(/\b(?:sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,})\b/gi, "[REDACTED]")
     .replace(URL_CREDENTIALS, "$1[REDACTED]@")
     .replace(SENSITIVE_QUERY_VALUE, "$1[REDACTED]")
     .replace(SENSITIVE_ASSIGNMENT, "$1=[REDACTED]")
     .replace(BEARER_VALUE, "Bearer [REDACTED]");
+}
+
+const REDACTED_VALUE = "[REDACTED]";
+
+/** Longest-first so a secret that contains another one still matches whole. */
+function activeSecrets(secrets: readonly string[]): string[] {
+  return [...new Set(secrets.filter((secret) => secret.length > 0))].sort((left, right) => right.length - left.length);
+}
+
+/** Replace every complete occurrence of a known secret value with `[REDACTED]`. */
+export function redactSecretValues(value: string, secrets: readonly string[]): string {
+  const active = activeSecrets(secrets);
+  if (active.length === 0 || value.length === 0) return value;
+  let output = "";
+  let index = 0;
+  while (index < value.length) {
+    const secret = active.find((candidate) => value.startsWith(candidate, index));
+    if (secret) {
+      output += REDACTED_VALUE;
+      index += secret.length;
+    } else {
+      output += value[index];
+      index += 1;
+    }
+  }
+  return output;
+}
+
+export interface SecretValueRedactor {
+  /** Redact one text chunk; a trailing partial secret is held until the next chunk or `end()`. */
+  write(chunk: string): string;
+  /** Release any held text once the stream has ended. */
+  end(): string;
+}
+
+/**
+ * Streaming form of `redactSecretValues`: a secret split across chunks must
+ * still be replaced. Text that could be the start of a secret is buffered
+ * until it can be decided; at most `longest secret - 1` characters are held.
+ */
+export function createSecretValueRedactor(secrets: readonly string[]): SecretValueRedactor {
+  const active = activeSecrets(secrets);
+  if (active.length === 0) {
+    return { write: (chunk) => chunk, end: () => "" };
+  }
+  let pending = "";
+  return {
+    write(chunk: string): string {
+      pending += chunk;
+      let output = "";
+      let index = 0;
+      while (index < pending.length) {
+        const rest = pending.slice(index);
+        const secret = active.find((candidate) => rest.startsWith(candidate));
+        // Wait while a longer secret could still match here: either `rest` is a
+        // proper prefix of a longer secret, or a shorter secret matched but a
+        // longer one that starts with it may be completed by the next chunk.
+        const couldExtend = active.some((candidate) => candidate.length > (secret?.length ?? 0) && candidate.startsWith(rest));
+        if (couldExtend) break;
+        if (secret) {
+          output += REDACTED_VALUE;
+          index += secret.length;
+          continue;
+        }
+        // `rest` is not a prefix of any secret (otherwise couldExtend held it).
+        output += rest[0];
+        index += 1;
+      }
+      pending = pending.slice(index);
+      return output;
+    },
+    end(): string {
+      // Flush with the non-streaming rule: complete secrets held back because a
+      // longer one might have followed are still redacted, trailing fragments
+      // that never completed are released as ordinary text.
+      const rest = redactSecretValues(pending, active);
+      pending = "";
+      return rest;
+    },
+  };
+}
+
+/** Redact known secret values out of every environment variable value. */
+export function redactSecretEnvironment(
+  variables: Record<string, string>,
+  secrets: readonly string[],
+): Record<string, string> {
+  if (activeSecrets(secrets).length === 0) return { ...variables };
+  return Object.fromEntries(
+    Object.entries(variables).map(([name, value]) => [name, redactSecretValues(value, secrets)]),
+  );
 }
 
 export function shortErrorMessage(error: unknown, maxLength = 500): string {

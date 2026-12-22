@@ -2518,6 +2518,35 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, saved.settings);
         return;
       }
+      // GitHub access for sandboxed shell commands (#2460). GET only reports
+      // whether a token is configured; PUT always answers the same shape and
+      // never echoes the token. A changed token invalidates persistent shells
+      // started under the old value: they receive GH_TOKEN once at launch, so
+      // only a teardown makes the new credential (or its removal) effective.
+      if (url.pathname === "/api/github-access-settings" && request.method === "GET") {
+        sendJson(response, 200, store.getGithubAccessSettings());
+        return;
+      }
+      if (url.pathname === "/api/github-access-settings" && request.method === "PUT") {
+        const saved = await store.updateGithubAccessSettings(await readJson(request));
+        if (saved.changed) {
+          for (const project of store.listProjects()) {
+            for (const session of store.listSessions(project.id, "all")) {
+              if (session.archivedAt) continue;
+              await runnerClient
+                .teardownKernels(session.id, "GitHub access credential changed; persistent memory was lost")
+                .catch((error: unknown) => {
+                  runLog.warn("github_access_teardown_failed", {
+                    errorMessage: shortErrorMessage(error),
+                    sessionId: session.id,
+                  });
+                });
+            }
+          }
+        }
+        sendJson(response, 200, saved);
+        return;
+      }
       if (url.pathname === "/api/environment-source-settings" && request.method === "GET") {
         sendJson(response, 200, store.getEnvironmentSourceSettings());
         return;
@@ -6180,6 +6209,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // later edit could reword. Only the validation is tagged: a catalog write
       // failure in the same save keeps its 500 and the log line below.
       else if (code === "INVALID_SANDBOX_NETWORK_SETTINGS") sendError(response, 400, message);
+      else if (code === "INVALID_GITHUB_ACCESS_SETTINGS") sendError(response, 400, message);
       else if (code === "INVALID_IDEA_TREE_SETTINGS") sendError(response, 400, message);
       // A refused upload name is the caller's own input, whatever the wording of
       // the guard that refused it: `sanitizeUploadFilename` tags every branch with

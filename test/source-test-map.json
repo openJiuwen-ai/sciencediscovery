@@ -1514,6 +1514,11 @@
           "source": "packages/provenance/src/recorder.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "packages/provenance/src/recorder-github-token.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -3078,6 +3083,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/settings/GithubAccessSettings.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/github-access-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/settings/GeneralSettings.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -3610,6 +3627,11 @@
           "source": "packages/operational-logging/src/diagnostics.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "packages/operational-logging/src/redaction-secrets.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -3764,6 +3786,11 @@
           "source": "services/runner/src/shell-session.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/runner/src/github-token.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -3781,6 +3808,16 @@
           "source": "services/runner/src/shell-session.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/runner/src/github-token.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/runner/src/github-token-redaction.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -4505,6 +4542,16 @@
           "source": "services/runner/src/scientific-execution.test.ts",
           "layer": "st",
           "complexity": "C4"
+        },
+        {
+          "source": "services/runner/src/github-token.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/runner/src/github-token-redaction.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -5612,6 +5659,23 @@
       ]
     },
     {
+      "source": "apps/desktop/src/api/settings.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/api-settings.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/github-access-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/app/shell-bridge.ts",
       "risk": "P2",
       "owner": "desktop",
@@ -5647,6 +5711,16 @@
           "source": "services/api/src/session-list-active-run.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/github-access-api.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/auto-approval-github.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -5657,6 +5731,11 @@
       "tests": [
         {
           "source": "services/api/src/agent-run/workspace-bindings.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/agent-run/github-read-token.test.ts",
           "layer": "ut",
           "complexity": "C3"
         }
@@ -5693,6 +5772,11 @@
       "tests": [
         {
           "source": "services/runner/src/direct-execution-host-shell.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/runner/src/github-token.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -6658,6 +6742,30 @@
           "source": "services/api/src/update-control.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/schema/src/github-access.ts",
+      "risk": "P1",
+      "owner": "schema",
+      "tests": [
+        {
+          "source": "services/api/src/github-access-api.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/store/github-access.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/github-access-api.test.ts",
+          "layer": "st",
+          "complexity": "C3"
         }
       ]
     }
