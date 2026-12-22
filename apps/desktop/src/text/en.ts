@@ -442,6 +442,39 @@ export const EN: Text = {
     export: "Export",
   },
 
+  localContext: {
+    addContext: "Add context",
+    menuLabel: "Add context",
+    files: "Files",
+    filesHint: "Choose local files as read-only context (not copied into the Session workspace).",
+    folder: "Folder",
+    folderHint: "Choose a local folder, list its files, and tick the entries to add.",
+    noShell: "This surface cannot reach the local file manager. Use the desktop app.",
+    readOnlyNote: "Local paths are referenced as read-only context and are not copied into the Session workspace; the execution sandbox enforces read-only access.",
+    /** Windows (provider=none) cannot enforce read-only, so the UI says so. */
+    windowsReadOnly: "Commands on Windows have no operating-system sandbox isolation, so read-only cannot be enforced; only reference files and folders you trust.",
+    pickFailed: "The selected path could not be read. Try again.",
+    folderListFailed: "The folder contents could not be listed.",
+    folderEmpty: "This folder has no files to list.",
+    folderTruncated: (count: number) => `This folder is large; only the first ${count} files are listed.`,
+    folderTitle: (name: string) => `Choose files in "${name}"`,
+    wholeFolder: "Whole folder",
+    filesSection: "Files in the folder",
+    confirm: (count: number) => `Add context (${count})`,
+    cancel: "Cancel",
+    noneSelected: "Select at least one item.",
+    tooMany: (max: number) => `A message can hold at most ${max} context references; the extra items were not added.`,
+    remove: (label: string) => `Remove ${label}`,
+    openInFileManager: (label: string) => `Open ${label} in the system file manager`,
+    tray: "Added context",
+    missing: (label: string) => `"${label}" no longer exists or cannot be reached. Remove it and choose again.`,
+    notAuthorized: "The app has not been granted access to this path; choose it again to confirm.",
+    invalid: "This path is invalid and cannot be opened in the file manager.",
+    kindFile: "File",
+    kindFolder: "Folder",
+    unopenable: "The path could not be opened in the file manager.",
+  },
+
   projectFolders: {
     /** The folder choice in the new-Project dialog. */
     localFolder: "Local folder (optional)",
@@ -1294,6 +1327,7 @@ export const EN: Text = {
       dbrecord: "Record",
       session: "Session",
       skill: "Skill",
+      local_path: "Local path",
     },
     status: {
       healthy: "Running",

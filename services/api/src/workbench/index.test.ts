@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import type { ChatMessage, Project, ScientificArtifact, Session } from "@sciencediscovery/schema";
 
 import type { SessionStore } from "../store.js";
-import { searchWorkbench } from "./index.js";
+import { messagePromptContent, resolveComposerReferences, searchWorkbench } from "./index.js";
 
 const project: Project = {
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -758,4 +758,77 @@ test("without a body reader, or with an empty query, a name hit carries no reaso
   const empty = await searchWorkbench(store, "", { cas });
   const row = empty.results.find((result) => result.id === "artifact:artifact-pdf");
   assert.equal(row?.contentUnsearchable, undefined, "listing everything is not a content search");
+});
+
+test("local_path references resolve their absolute path, label and kind without touching the workspace", async () => {
+  const store = {
+    getSession: (id: string) => (id === "session-0" ? session(0) : undefined),
+  } as unknown as SessionStore;
+  const catalog = { get: () => undefined } as never;
+  const resolved = await resolveComposerReferences([
+    { id: "/tmp/context/data.csv", kind: "local_path", label: "data.csv", path: "/tmp/context/data.csv", pathKind: "file" },
+    { id: "C:\\Users\\me\\project", kind: "local_path", label: "project", path: "C:\\Users\\me\\project", pathKind: "directory" },
+    { id: "/tmp/context/data.csv", kind: "local_path", label: "duplicate", path: "/tmp/context/data.csv", pathKind: "file" },
+  ], "session-0", store, catalog);
+  assert.deepEqual(resolved, [
+    { id: "/tmp/context/data.csv", kind: "local_path", label: "data.csv", path: "/tmp/context/data.csv", pathKind: "file" },
+    { id: "C:\\Users\\me\\project", kind: "local_path", label: "project", path: "C:\\Users\\me\\project", pathKind: "directory" },
+  ]);
+});
+
+test("local_path references fall back to the basename and ignore an unverified label", async () => {
+  const store = { getSession: () => session(0) } as unknown as SessionStore;
+  const resolved = await resolveComposerReferences([
+    { id: "/tmp/context/measurements.csv", kind: "local_path", label: "   " },
+    { id: "C:\\Users\\me\\notes.md", kind: "local_path", label: "" },
+  ], "session-0", store, { get: () => undefined } as never);
+  assert.deepEqual(resolved.map((reference) => [reference.label, reference.path, reference.pathKind]), [
+    ["measurements.csv", "/tmp/context/measurements.csv", undefined],
+    ["notes.md", "C:\\Users\\me\\notes.md", undefined],
+  ]);
+});
+
+test("local_path references reject malformed paths before any run or workspace write", async () => {
+  const store = { getSession: () => session(0) } as unknown as SessionStore;
+  const catalog = { get: () => undefined } as never;
+  const cases: Array<[unknown, RegExp]> = [
+    [{ id: "", kind: "local_path", label: "empty", path: "" }, /missing or malformed/iu],
+    [{ id: "relative/file.txt", kind: "local_path", label: "relative", path: "relative/file.txt" }, /must be absolute/iu],
+    [{ id: "/tmp/a\0b", kind: "local_path", label: "nul", path: "/tmp/a\0b" }, /NUL byte/iu],
+    [{ id: "/tmp/a", kind: "local_path", label: "bad kind", path: "/tmp/a", pathKind: "socket" }, /file or directory/iu],
+  ];
+  for (const [reference, message] of cases) {
+    await assert.rejects(
+      () => resolveComposerReferences([reference as never], "session-0", store, catalog),
+      message,
+    );
+  }
+});
+
+test("local_path references share the sixteen-reference admission limit", async () => {
+  const store = { getSession: () => session(0) } as unknown as SessionStore;
+  const catalog = { get: () => undefined } as never;
+  const refs = Array.from({ length: 17 }, (_, index) => ({
+    id: `/tmp/context/file-${index}.txt`,
+    kind: "local_path" as const,
+    label: `file-${index}.txt`,
+    path: `/tmp/context/file-${index}.txt`,
+  }));
+  await assert.rejects(() => resolveComposerReferences(refs, "session-0", store, catalog), /at most 16 context references/iu);
+  const admitted = await resolveComposerReferences(refs.slice(0, 16), "session-0", store, catalog);
+  assert.equal(admitted.length, 16);
+});
+
+test("messagePromptContent names local context as read-only in place rather than uploaded", () => {
+  const content = messagePromptContent({
+    content: "Read the selected data.",
+    references: [
+      { id: "/tmp/context/data.csv", kind: "local_path", label: "data.csv", path: "/tmp/context/data.csv", pathKind: "file" },
+      { id: "/tmp/context/shapes", kind: "local_path", label: "shapes", path: "/tmp/context/shapes", pathKind: "directory" },
+    ],
+  });
+  assert.match(content, /Local read-only context: "\/tmp\/context\/data\.csv" \(data\.csv, file\)/u);
+  assert.match(content, /Local read-only context: "\/tmp\/context\/shapes" \(shapes, folder\)/u);
+  assert.match(content, /not copied into the workspace/u);
+  assert.match(content, /do not modify it/u);
 });

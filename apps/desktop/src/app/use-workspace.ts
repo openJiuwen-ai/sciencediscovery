@@ -24,6 +24,12 @@ import {
   takeWithinLimit,
   type Attachment,
 } from "./attachments.js";
+import {
+  LOCAL_CONTEXT_REFERENCE_LIMIT,
+  localContextBridge,
+  mergeLocalReferences,
+  revealLocalContext,
+} from "./local-context.js";
 import { type ChatTiming, startChatTiming, timeRunEvent } from "./chat-timing.js";
 import { resolveCatalog, resolveConnection } from "./bootstrap.js";
 import { documentPayload } from "./document-payload.js";
@@ -101,6 +107,7 @@ import type {
   ApprovalMode,
   ArtifactReviewRun,
   ChatMessage,
+  ComposerReference,
   ClientTurnOrigin,
   ExecutionRun,
   ModelProfile,
@@ -236,6 +243,10 @@ export interface WorkspaceState {
   /** The files in the composer, oldest first. Cleared when the open Session
    *  changes, and emptied of what it sent by a send. */
   attachments: Attachment[];
+  /** Local read-only path references held for the next user message. Cleared
+   *  on a Session change and consumed by a normal send; never copied into the
+   *  Session workspace. */
+  contextReferences: ComposerReference[];
   connection: Connection;
   confirm: ConfirmRequest | undefined;
   defaultModelId?: string;
@@ -339,6 +350,13 @@ export interface WorkspaceActions {
   confirmAction: (request: ConfirmRequest) => void;
   /** Take every card out of the composer. The tray's 清空附件. */
   clearAttachments: () => void;
+  /** Add local read-only path references from the Add context menu. */
+  addContextReferences: (references: ComposerReference[]) => void;
+  /** Remove one local read-only path reference from the composer. */
+  removeContextReference: (id: string) => void;
+  /** Reveal a local reference in the system file manager, reporting a missing
+   *  or unauthorized path rather than failing silently. */
+  revealContextReference: (reference: ComposerReference) => Promise<void>;
   /** Answer one authorization request raised by the running turn. */
   decidePermission: (requestId: string, decision: PermissionDecision) => Promise<void>;
   /** Reversible: moves the Session to 设置 → 会话管理 and makes it read-only
@@ -750,6 +768,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const commitAttachments = useCallback((update: (current: Attachment[]) => Attachment[]) => {
     attachmentsRef.current = update(attachmentsRef.current);
     setAttachments(attachmentsRef.current);
+  }, []);
+  const [contextReferences, setContextReferences] = useState<ComposerReference[]>([]);
+  const contextReferencesRef = useRef<ComposerReference[]>([]);
+  const commitContextReferences = useCallback((update: (current: ComposerReference[]) => ComposerReference[]) => {
+    contextReferencesRef.current = update(contextReferencesRef.current);
+    setContextReferences(contextReferencesRef.current);
   }, []);
 
   // Mirrors for the async paths. A run's own callbacks outlive the render that
@@ -1878,6 +1902,34 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     commitAttachments(() => []);
   }, [commitAttachments]);
 
+  const addContextReferences = useCallback(
+    (references: ComposerReference[]) => {
+      if (references.length === 0) return;
+      let overflow = 0;
+      commitContextReferences((current) => {
+        const merged = mergeLocalReferences(current, references);
+        overflow = merged.overflow;
+        return merged.references;
+      });
+      if (overflow > 0) toast(TEXT.localContext.tooMany(LOCAL_CONTEXT_REFERENCE_LIMIT), "info");
+    },
+    [commitContextReferences, toast],
+  );
+
+  const removeContextReference = useCallback(
+    (id: string) => {
+      commitContextReferences((current) => current.filter((reference) => (reference.path ?? reference.id) !== id));
+    },
+    [commitContextReferences],
+  );
+
+  const revealContextReference = useCallback(
+    async (reference: ComposerReference) => {
+      await revealLocalContext(localContextBridge(), reference, (message, tone) => toast(message, tone));
+    },
+    [toast],
+  );
+
   /** Re-send one card that failed. The file is still in the browser, so this is
    *  the same upload with the same card rather than a second one. */
   const retryAttachment = useCallback(
@@ -2589,7 +2641,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (!queuedBehindActiveRun) setPendingMessage(undefined);
         return;
       }
-      // Automatic turns leave the composer's pending files for the next user message.
+      // Automatic turns leave the composer's pending files and context
+      // references for the next user message.
       const sentAttachments = clientOrigin !== undefined ? [] : attachmentsRef.current.flatMap((card) => card.status === "uploaded" && card.path
         ? [{ cardId: card.id, reference: { id: card.path, kind: "workspace_file" as const, label: card.name } }]
         : []);
@@ -2597,6 +2650,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         const sentIds = new Set(sentAttachments.map(({ cardId }) => cardId));
         commitAttachments((current) => current.filter((card) => !sentIds.has(card.id)));
       }
+      const sentContextReferences = clientOrigin !== undefined ? [] : contextReferencesRef.current;
+      if (sentContextReferences.length) commitContextReferences(() => []);
+      const sentReferences = [...sentAttachments.map(({ reference }) => reference), ...sentContextReferences];
       if (!queuedBehindActiveRun) {
         turnTiming?.mark("session", { sessionId: session });
         timingRef.current?.dispose();
@@ -2617,7 +2673,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         await streamMessage(client, session, {
           content: text,
           ...(clientOrigin === undefined ? {} : { clientOrigin }),
-          ...(sentAttachments.length ? { references: sentAttachments.map(({ reference }) => reference) } : {}),
+          ...(sentReferences.length ? { references: sentReferences } : {}),
           uiLocale: getLanguage(),
         }, applyEvent(session, queuedBehindActiveRun, turnTiming), controller.signal, {
           // One low-key notice for the whole stream, and only when something
@@ -2658,7 +2714,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         }
       }
     },
-    [applyEvent, client, commitAttachments, ensureSession, onAuthRejected, report, resetRun, settle, settleQueued, toast, updateRun],
+    [applyEvent, client, commitAttachments, commitContextReferences, ensureSession, onAuthRejected, report, resetRun, settle, settleQueued, toast, updateRun],
   );
 
   /** Put a recalled queue sentence back the way it came — behind the live
@@ -2797,6 +2853,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // its own workspace, and a card for a file that is not in it would be a
     // receipt for something the user cannot find.
     commitAttachments(() => []);
+    // Local context references were chosen for this conversation too; the next
+    // Session starts with its own context chips.
+    commitContextReferences(() => []);
     setUploading(false);
     // The listing belonged to the Session being left, so the next one starts
     // with nothing to compare against rather than reading its documents as
@@ -2808,7 +2867,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     panelRefresh.current?.cancel();
     panelRefreshTarget.current = undefined;
     resetRun();
-  }, [commitAttachments, commitQueuedRuns, commitRunRecords, publishArtifacts, resetRun]);
+  }, [commitAttachments, commitContextReferences, commitQueuedRuns, commitRunRecords, publishArtifacts, resetRun]);
 
   /** Clear the view back to an empty draft, writing nothing. Used by 新增会话
    *  before it creates, and by a deletion that removed the open Session (there
@@ -4063,6 +4122,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const actions: WorkspaceActions = useMemo(
     () => ({
       clearAttachments,
+      addContextReferences,
+      removeContextReference,
+      revealContextReference,
       cancelQueuedRun,
       recallQueuedMessage,
       reorderQueue,
@@ -4228,6 +4290,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       uploadFiles,
     }),
     [
+      addContextReferences,
+      removeContextReference,
+      revealContextReference,
       cancelQueuedRun,
       recallQueuedMessage,
       reorderQueue,
@@ -4289,6 +4354,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     activeProjectId,
     activeProjectName,
     attachments,
+    contextReferences,
     connection,
     confirm,
     hyperbot,

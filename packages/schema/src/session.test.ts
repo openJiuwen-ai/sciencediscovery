@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import {
+  MAX_CONTEXT_REFERENCES,
   SESSION_TITLE_MAX_CHARACTERS,
   UNTITLED_SESSION_TITLE,
   createLocalSessionTitle,
@@ -35,4 +36,17 @@ test("evidence snapshots are read-only until a ready working copy exists", () =>
   assert.equal(isEvidenceSessionReadOnly({ researchSnapshot: { role: "imported_snapshot", state: "ready" } as never }), true);
   assert.equal(isEvidenceSessionReadOnly({ researchSnapshot: { role: "research_copy", state: "importing" } as never }), true);
   assert.equal(isEvidenceSessionReadOnly({ researchSnapshot: { role: "research_copy", state: "ready" } as never }), false);
+});
+
+test("local-path composer references are part of the shared schema surface", () => {
+  const reference: import("./session.js").ComposerReference = {
+    id: "/tmp/context/data.csv",
+    kind: "local_path",
+    label: "data.csv",
+    path: "/tmp/context/data.csv",
+    pathKind: "file",
+  };
+  assert.equal(reference.kind, "local_path");
+  assert.equal(reference.pathKind, "file");
+  assert.equal(MAX_CONTEXT_REFERENCES, 16);
 });

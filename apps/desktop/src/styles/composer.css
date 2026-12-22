@@ -502,3 +502,214 @@
   background: transparent;
   box-shadow: none;
 }
+
+/* ── local read-only context (issue #2054) ─────────────────────────────── */
+/* The chips sit above the input like attachments, but are references: one
+   compact pill per selected local path with remove and reveal actions. */
+.context-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 4px;
+}
+.composer:not(.is-landing) .context-tray {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.context-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 6px 5px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+}
+.context-chip:hover,
+.context-chip:focus-within {
+  border-color: var(--border-strong);
+}
+.context-chip-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+.context-chip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.context-chip-name {
+  overflow: hidden;
+  max-width: 220px;
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.context-chip-meta {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 14px;
+}
+.context-chip-open,
+.context-chip-remove {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.context-chip-open:hover,
+.context-chip-remove:hover {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+
+.composer-dropdown.is-context {
+  width: 320px;
+  max-height: 440px;
+  padding: 8px;
+}
+.context-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.context-menu-head {
+  padding: 4px 6px 6px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.context-menu-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.context-menu-row:hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+.context-menu-row:disabled {
+  opacity: .5;
+  cursor: default;
+}
+.context-menu-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  color: var(--text-secondary);
+}
+.context-menu-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.context-menu-label {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.context-menu-desc,
+.context-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.context-note {
+  padding: 4px 6px 0;
+}
+.context-note.is-warning {
+  color: var(--danger);
+}
+.context-note.is-error {
+  color: var(--danger);
+}
+.context-folder-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 0;
+}
+.context-folder-section {
+  padding: 8px 6px 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+.context-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.context-check-row:hover {
+  background: var(--surface-soft);
+}
+.context-check-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.context-check-meta {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+.context-menu-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 2px 2px;
+}
+.context-action {
+  padding: 5px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.context-action:hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+.context-action.is-primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+.context-action:disabled {
+  opacity: .5;
+  cursor: default;
+}

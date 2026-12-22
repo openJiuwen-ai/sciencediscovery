@@ -112,7 +112,7 @@ export function remapRunEvent<T>(value: T, ids: ResearchPackageIds): T {
       if (typeof (reference as { id?: unknown }).id !== "string") {
         return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, visit(child, key)]));
       }
-      return { ...reference, id: ["skill", "dbrecord"].includes(reference.kind) ? reference.id : ids.id(reference.id),
+      return { ...reference, id: ["skill", "dbrecord", "local_path"].includes(reference.kind) ? reference.id : ids.id(reference.id),
         ...(reference.sessionId ? { sessionId: ids.id(reference.sessionId) } : {}),
         ...(reference.projectId ? { projectId: ids.id(reference.projectId) } : {}) };
     }
@@ -126,7 +126,7 @@ export function remapRunEvent<T>(value: T, ids: ResearchPackageIds): T {
 /** Map structured references only. Prose, URLs, paths and CAS hashes remain byte exact. */
 export function remapReferences(references: ComposerReference[] | undefined, ids: ResearchPackageIds, projectId: string): ComposerReference[] | undefined {
   return references?.map((reference) => ({ ...reference,
-    id: reference.kind === "skill" || reference.kind === "dbrecord" ? reference.id : ids.id(reference.id),
+    id: reference.kind === "skill" || reference.kind === "dbrecord" || reference.kind === "local_path" ? reference.id : ids.id(reference.id),
     ...(reference.sessionId ? { sessionId: ids.id(reference.sessionId) } : {}),
     ...(reference.projectId ? { projectId } : {}),
   }));
