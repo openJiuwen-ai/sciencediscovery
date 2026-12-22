@@ -53,7 +53,7 @@ export function EvolveNodeList({
   return <div className="evolve-node-list">
     <header className="evolve-node-list-head">{TEXT.evolve.detail.nodeList}</header>
     {rows.length === 0
-      ? <p className="evolve-tree-empty">{TEXT.evolve.detail.treeEmpty}</p>
+      ? <p className="evolve-node-list-empty">{TEXT.evolve.detail.treeEmpty}</p>
       : <ol className={branches ? "evolve-node-rows is-grouped" : "evolve-node-rows"}>
         {rows.map((candidate, at) => {
           const branch = branches?.[at];

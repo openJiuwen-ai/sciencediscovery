@@ -1418,6 +1418,11 @@
   line-height: 1.5;
 }
 
+.evolve-continue {
+  position: relative;
+  z-index: 1;
+}
+
 .evolve-continue-button {
   padding: 6px 12px;
   border: 1px solid #ddd;
@@ -1775,6 +1780,7 @@
 }
 
 .evolve-node-list {
+  position: relative;
   flex: 1 1 220px;
   min-width: 0;
   max-width: 320px;
@@ -1784,6 +1790,15 @@
   display: flex;
   flex-direction: column;
   max-height: clamp(380px, 62vh, 720px);
+  overflow: hidden;
+}
+
+.evolve-node-list-empty {
+  margin: 0;
+  padding: 24px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .evolve-node-list-head {
