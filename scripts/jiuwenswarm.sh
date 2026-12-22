@@ -167,21 +167,27 @@ if missing:
     with open(env_path, "a", encoding="utf-8") as handle:
         handle.write(("" if not env or env.endswith("\n") else "\n") + "".join(f'{name}="true"\n' for name in missing))
 PY
-  local bootstrap_env
+  local bootstrap_env registry_yaml
   bootstrap_env="$(instance_workspace)/.env"
+  registry_yaml="$JIUWENSWARM_HOME/.jiuwenswarm/instances.yaml"
   if [[ ( "${CI_SWARM_AUTO_PORTS:-0}" == "1" || -n "${CI_SWARM_AGENT_SERVER_PORT:-}${CI_SWARM_WEB_PORT:-}${CI_SWARM_GATEWAY_PORT:-}${CI_SWARM_FRONTEND_PORT:-}" ) && -f "$bootstrap_env" ]]; then
-    python3 - "$bootstrap_env" \
+    "$jw_bin/python" - "$bootstrap_env" "$registry_yaml" "$jw_instance" \
       "${CI_SWARM_AUTO_PORTS:-0}" \
       "AGENT_SERVER_PORT=${CI_SWARM_AGENT_SERVER_PORT:-}" \
       "WEB_PORT=${CI_SWARM_WEB_PORT:-}" \
       "GATEWAY_PORT=${CI_SWARM_GATEWAY_PORT:-}" \
       "FRONTEND_PORT=${CI_SWARM_FRONTEND_PORT:-}" <<'PY'
-import re, socket, sys
-path = sys.argv[1]
-auto = sys.argv[2] == "1"
-text = open(path, encoding="utf-8").read()
+import os, re, socket, sys, yaml
+env_path, registry_path, instance_name = sys.argv[1], sys.argv[2], sys.argv[3]
+auto = sys.argv[4] == "1"
+key_map = {
+    "AGENT_SERVER_PORT": "agent_server",
+    "WEB_PORT": "web",
+    "GATEWAY_PORT": "gateway",
+    "FRONTEND_PORT": "frontend",
+}
 requested = {}
-for pair in sys.argv[3:]:
+for pair in sys.argv[5:]:
     key, value = pair.split("=", 1)
     if value:
         if not value.isdigit() or int(value) <= 0:
@@ -191,7 +197,7 @@ if auto:
     # Probe free ephemeral ports while the caller holds CI_SWARM_START_LOCK,
     # right before starting the instance, to avoid colliding with sibling
     # instances or concurrent jobs on the same host.
-    keys = [k for k in ("AGENT_SERVER_PORT", "WEB_PORT", "GATEWAY_PORT", "FRONTEND_PORT") if k not in requested]
+    keys = [k for k in key_map if k not in requested]
     held = []
     try:
         for key in keys:
@@ -202,8 +208,20 @@ if auto:
     finally:
         for sock in held:
             sock.close()
+if not requested:
+    sys.exit(0)
+# Update instances.yaml first: jiuwenswarm-start regenerates bootstrap .env from it.
+if os.path.exists(registry_path):
+    registry = yaml.safe_load(open(registry_path, encoding="utf-8").read()) or {}
+    entry = (registry.get("instances") or {}).get(instance_name)
+    if isinstance(entry, dict):
+        ports = entry.setdefault("ports", {})
+        for env_key, value in requested.items():
+            ports[key_map[env_key]] = int(value)
+        open(registry_path, "w", encoding="utf-8").write(yaml.safe_dump(registry))
+text = open(env_path, encoding="utf-8").read()
 updates = []
-for key in ("AGENT_SERVER_PORT", "WEB_PORT", "GATEWAY_PORT", "FRONTEND_PORT"):
+for key in key_map:
     value = requested.get(key)
     if not value:
         continue
@@ -211,9 +229,8 @@ for key in ("AGENT_SERVER_PORT", "WEB_PORT", "GATEWAY_PORT", "FRONTEND_PORT"):
     if count == 0:
         text = (text if not text or text.endswith("\n") else text + "\n") + f"{key}={value}\n"
     updates.append(f"{key}={value}")
-if updates:
-    open(path, "w", encoding="utf-8").write(text)
-    print("ports: " + ", ".join(updates))
+open(env_path, "w", encoding="utf-8").write(text)
+print("ports: " + ", ".join(updates))
 PY
   fi
 }
