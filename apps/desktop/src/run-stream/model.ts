@@ -242,6 +242,11 @@ export interface RunStreamState {
    *  is what keeps it visible in the transcript from the moment its turn
    *  begins rather than from the moment the answer lands. */
   prompt?: string;
+  /** The structured context references the prompt above was sent with, as
+   *  the run snapshot carries them. The leading row draws these chips before
+   *  the server persists the message; the persisted message takes over once
+   *  it exists. */
+  promptReferences?: ComposerReference[];
   /** The client's own automatic continuation that sent this run, when nobody
    *  typed the `prompt`. The leading row above draws the question as the
    *  reader's own; a continuation has to wait for its marked message instead of

@@ -6860,6 +6860,30 @@
           "complexity": "C2"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/run-stream/model.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/run-stream-reducer.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/run-stream/reducer.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/run-stream-reducer.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
     }
   ]
 }

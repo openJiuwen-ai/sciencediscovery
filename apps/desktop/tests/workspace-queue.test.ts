@@ -570,6 +570,8 @@ test("local-path context references travel with a typed send, stay for auto turn
     references,
     uiLocale: "zh-CN",
   }, "the typed wire carries the read-only path references, not workspace uploads");
+  assert.deepEqual(harness.workspace.state.pendingMessage, { content: "inspect the folder", references },
+    "the optimistic echo keeps the sent local_path references while the server row is pending");
   assert.deepEqual(harness.workspace.state.contextReferences, [], "sent references clear with the message");
   assert.equal(backend.seen.some((entry) => entry.includes("/workspace/upload")), false,
     "referencing a local path never uploads or copies it into the workspace");
@@ -1214,6 +1216,31 @@ test("pressing ↑ on a queued row does not delete the question already being an
     "and the press has a row of its own",
   );
   assert.equal(harness.workspace.state.pendingDeliveries[0]?.runId, "q1", "naming the run it waits on");
+  closeWires();
+  close();
+});
+
+test("a pressed queued row carries the run's local_path references on its pending bubble", async () => {
+  const references = [
+    { id: "/tmp/project", kind: "local_path" as const, label: "project", path: "/tmp/project", pathKind: "directory" as const },
+  ];
+  const queued = { ...(queuedRun("q1", "the queued one", 1) as object), references };
+  const backend = queueBackend({
+    runs: [queued],
+    streams: [() => liveSse([{ run: queuedRun("live", "AM-I-STILL-HERE", 1), type: "run.queued" }]).response],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  void harness.workspace.actions.send("AM-I-STILL-HERE");
+  await act(async () => {
+    await tick();
+  });
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+  assert.deepEqual(harness.workspace.state.pendingDeliveries, [
+    { content: "the queued one", references, runId: "q1" },
+  ]);
   closeWires();
   close();
 });

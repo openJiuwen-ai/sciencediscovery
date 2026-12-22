@@ -1001,6 +1001,40 @@ test("an ordinary send stays above the answer it is the question for", () => {
   assert.deepEqual([...positions].sort((left, right) => left - right), positions, "the send is above the answer");
 });
 
+test("pending, pressed and leading rows keep their local_path chips before the server persists them", () => {
+  const reference = {
+    id: "/tmp/project/data.csv",
+    kind: "local_path" as const,
+    label: "data.csv",
+    path: "/tmp/project/data.csv",
+    pathKind: "file" as const,
+  };
+  const pendingMarkup = render({ pending: { content: "JUST-SENT", references: [reference] } });
+  assert.match(pendingMarkup, /class="context-tray user-context-tray"/u);
+  assert.match(pendingMarkup, /data\.csv/);
+  assert.ok(pendingMarkup.includes(TEXT.localContext.openInFileManager("data.csv")));
+
+  const pressedMarkup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pendingDeliveries: [{ content: "WAITING-SENTENCE", references: [reference], runId: "run-queued" }],
+    run: streaming(),
+  });
+  assert.match(pressedMarkup, /class="context-tray user-context-tray"/u);
+  assert.match(pressedMarkup, /data\.csv/);
+  assert.equal(pressedMarkup.match(/context-chip-name/gu)?.length, 1, "the pressed row carries one chip, not a duplicate");
+
+  const leadingMarkup = render({
+    detail: detail([]),
+    run: { ...streaming(), prompt: "LEADING-QUESTION", promptReferences: [reference] },
+  });
+  assert.match(leadingMarkup, /LEADING-QUESTION/);
+  assert.match(leadingMarkup, /data\.csv/);
+  assert.equal(leadingMarkup.match(/context-chip-name/gu)?.length, 1, "the leading row carries the run's path reference");
+
+  const emptyMarkup = render({ pending: { content: "NO-CONTEXT", references: [] } });
+  assert.doesNotMatch(emptyMarkup, /user-context-tray/u, "an empty reference list leaves no empty chip");
+});
+
 test("a message pressed ↑ is drawn below the answer it is waiting on", () => {
   // A message pressed ↑ joins the answer that is already streaming, at that
   // answer's next turn boundary — so while it waits it is the last thing in the

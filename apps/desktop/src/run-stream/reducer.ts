@@ -164,6 +164,7 @@ export function reduceRunStream(
         blockedReason: undefined,
         clientOrigin: event.run.clientOrigin,
         prompt: event.run.prompt,
+        promptReferences: event.run.references ?? [],
         runId: event.run.id,
         userMessageId: event.run.userMessageId ?? advanced.userMessageId,
         ...runTimes(advanced, event.run),
@@ -311,6 +312,7 @@ export function reduceRunStream(
         // one must be enough to draw the leading user row and to hand it
         // over to the server's own record (W4).
         prompt: event.run?.prompt ?? advanced.prompt,
+        promptReferences: event.run?.references ?? advanced.promptReferences,
         userMessageId: event.run?.userMessageId ?? advanced.userMessageId,
         // A terminal or running status has no wait to name. Only a blocked run
         // carries one, and the value is cleared as soon as it moves on.
