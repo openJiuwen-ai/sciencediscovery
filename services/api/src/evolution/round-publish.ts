@@ -270,23 +270,46 @@ function sameStoredEvent(left: EvolveEventRecord, right: EvolveEventRecord): boo
   return left.sequence === right.sequence && roundEventDigest(left.event) === roundEventDigest(right.event);
 }
 
+/**
+ * First publication and a direct retry of the stored event.
+ *
+ * Both take the same run queue as deletion and boot recovery. The run is read
+ * again under that queue before the ledger or any result file is written, and
+ * this function does not acquire the queue when the caller already holds it.
+ */
 export async function publishComputeRound(
   store: EvolutionStore,
   run: EvolveRun,
   record: EvolveEventRecord,
-): Promise<void> {
-  if (record.event.type !== "round_completed") return;
-  if (!canInheritCompletedRounds(run.goal)) return;
+  options: { lockHeld?: boolean } = {},
+): Promise<boolean> {
+  if (record.event.type !== "round_completed") return false;
+  if (!canInheritCompletedRounds(run.goal)) return false;
+  const publish = () => publishComputeRoundLocked(store, run, record);
+  if (options.lockHeld) return publish();
+  return withEvolutionRunLock(store.dataDir, run.id, publish);
+}
+
+async function publishComputeRoundLocked(
+  store: EvolutionStore,
+  run: EvolveRun,
+  record: EvolveEventRecord,
+): Promise<boolean> {
+  const live = await store.readRun(run.id);
+  if (!live) {
+    apiLog.info("evolve_round_publish_skipped", { reason: "run no longer exists", runId: run.id });
+    return false;
+  }
 
   const dataDir = store.dataDir;
-  const accepted = await new RoundCommitLog(dataDir).acceptRecord(run.id, record);
+  const accepted = await new RoundCommitLog(dataDir).acceptRecord(live.id, record);
   const commit = accepted.commit;
   if (!commit) {
     apiLog.info("evolve_round_commit_skipped", {
       reason: accepted.accepted ? "missing commit" : accepted.reason,
-      runId: run.id,
+      runId: live.id,
     });
-    return;
+    return false;
   }
 
   // A rejected event must not write. The one exception is the local event the
@@ -294,24 +317,25 @@ export async function publishComputeRound(
   let source = record;
   const resuming = !accepted.accepted;
   if (resuming) {
-    if (!recoveryAllowed(commit, run.id)) {
-      apiLog.info("evolve_round_commit_skipped", { reason: "round commit is not recoverable", runId: run.id });
-      return;
+    if (!recoveryAllowed(commit, live.id)) {
+      apiLog.info("evolve_round_commit_skipped", { reason: "round commit is not recoverable", runId: live.id });
+      return false;
     }
-    const trusted = await readTrustedRoundEvent(store, run.id, commit);
+    const trusted = await readTrustedRoundEvent(store, live.id, commit);
     if (!trusted || !sameStoredEvent(record, trusted)) {
-      apiLog.info("evolve_round_commit_skipped", { reason: accepted.reason, runId: run.id });
-      return;
+      apiLog.info("evolve_round_commit_skipped", { reason: accepted.reason, runId: live.id });
+      return false;
     }
-    const publication = await inspectRoundPublication(dataDir, run.id, commit.engineRound, commit.commitId);
+    const publication = await inspectRoundPublication(dataDir, live.id, commit.engineRound, commit.commitId);
     if (publication !== "unpublished") {
-      apiLog.info("evolve_round_recover_skipped", { publication, runId: run.id, commitId: commit.commitId });
-      return;
+      apiLog.info("evolve_round_recover_skipped", { publication, runId: live.id, commitId: commit.commitId });
+      return false;
     }
     source = trusted;
   }
 
-  await writeAcceptedRound(store, run, commit, source, resuming, false);
+  if (!await store.readRun(live.id)) return false;
+  return writeAcceptedRound(store, live, commit, source, resuming, true);
 }
 
 async function writeAcceptedRound(
@@ -410,7 +434,7 @@ export async function recoverUnpublishedRounds(store: EvolutionStore): Promise<n
             && item.endSequence === commit.endSequence
             && item.eventDigest === commit.eventDigest);
           if (!stillThere || !await store.readRun(run.id)) continue;
-          const wrote = await writeAcceptedRound(store, live, commit, trusted, true, true);
+          const wrote = await publishComputeRound(store, live, trusted, { lockHeld: true });
           if (wrote) filled += 1;
         }
         return filled;
