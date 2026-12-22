@@ -37,6 +37,7 @@ import {
 import { listArtifacts, listArtifactVersions } from "../api/sessions.js";
 import type { ScientificArtifact, ScientificArtifactVersion } from "../api/types.js";
 import { TEXT } from "../text.js";
+import { historyQueryArtifacts } from "./history-query-artifacts.js";
 
 interface Props {
   client: ApiClient;
@@ -120,7 +121,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
     const seq = ++artifactSeq.current;
     const current = (): boolean => seq === artifactSeq.current && liveSession.current === sessionId;
     try {
-      const next = await readUntilReady(() => listArtifacts(client, sessionId), current);
+      const next = historyQueryArtifacts(await readUntilReady(() => listArtifacts(client, sessionId), current));
       if (!current()) return;
       setArtifacts(next);
       const first = next[0];
@@ -260,6 +261,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
               {TEXT.researchHistory.artifact}
               <select
                 onChange={(event) => {
+                  if (event.target.value === artifactId) return;
                   clearQuery();
                   setVersions([]);
                   setVersionId("");

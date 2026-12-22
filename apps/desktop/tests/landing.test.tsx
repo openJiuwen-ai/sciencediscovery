@@ -116,6 +116,20 @@ test("a transcript is empty only while nothing at all has happened in it", () =>
     isEmptyTranscript({ ...empty, detail: detail([]), replays: [{ runId: "r1" } as never] }),
     false,
   );
+  assert.equal(
+    isEmptyTranscript({
+      ...empty,
+      detail: { ...detail([]), researchSnapshot: { role: "imported_snapshot", state: "ready" } } as never,
+    }),
+    false,
+  );
+  assert.equal(
+    isEmptyTranscript({
+      ...empty,
+      detail: { ...detail([]), researchSnapshot: { role: "research_copy", state: "ready" } } as never,
+    }),
+    false,
+  );
   const run: RunStreamState = {
     ...emptyRunStream(),
     turns: [{ responses: [], subagents: [], thinking: "", thinkingTruncated: false, tools: [], turn: 1 }],

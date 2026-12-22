@@ -693,6 +693,15 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     }
     finally { busyRef.current = false; setBusy(false); }
   }
+  useEffect(() => {
+    // File selection can happen before the inbox project id is known. Inspect
+    // once the destination exists so the import button does not stay disabled.
+    if (dialog !== "import" || !file || !projectId || inspection || busy) return;
+    void perform(async () => {
+      setInspection(await inspectPackage(client, projectId, file));
+      setInspectedProject(projectId);
+    }, true);
+  }, [busy, client, dialog, file, inspection, projectId]);
   async function copyResearch(id?: string) {
     const source = id ? detail : activeDetail;
     if (!source || copying.current || copy?.state === "copying" || (id ? isEvidenceSessionReadOnly(source) : !canContinue)) return;

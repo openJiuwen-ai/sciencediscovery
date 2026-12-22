@@ -33,6 +33,7 @@ import { queryResearchHistory, type ResearchHistoryQuery } from "../../api/resea
 import { listArtifacts, listArtifactVersions } from "../../api/sessions.js";
 import type { ScientificArtifact, ScientificArtifactVersion } from "../../api/types.js";
 import { TEXT } from "../../text.js";
+import { historyQueryArtifacts } from "../history-query-artifacts.js";
 
 interface Props {
   client: ApiClient;
@@ -160,8 +161,9 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       return;
     }
     let cancelled = false;
-    void listArtifacts(client, run.sessionId).then((next) => {
+    void listArtifacts(client, run.sessionId).then((listed) => {
       if (cancelled) return;
+      const next = historyQueryArtifacts(listed);
       setArtifacts(next);
       setArtifactId(next[0]?.id ?? "");
     }).catch(() => {
@@ -355,6 +357,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         <label className="evolve-continue-hint">
           {TEXT.evolve.continueRound.retrievalObject}
           <select value={artifactId} onChange={(event) => {
+            if (event.target.value === artifactId) return;
             setVersions([]);
             setVersionId("");
             clearPreview();

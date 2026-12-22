@@ -50,6 +50,10 @@ export interface TranscriptSnapshot {
 export function isEmptyTranscript({ detail, pending, replays, run }: TranscriptSnapshot): boolean {
   if (pending !== undefined || replays.length > 0) return false;
   if (run.turns.length > 0 || run.finalContent !== undefined) return false;
+  // An imported snapshot or writable copy can arrive with no messages. Those
+  // sessions still carry research records, Evolve runs and history evidence,
+  // so the welcome page must not hide the conversation column.
+  if (detail?.researchSnapshot) return false;
   return (detail?.messages.length ?? 0) === 0;
 }
 

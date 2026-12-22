@@ -2216,7 +2216,12 @@ export function App({ initialToken }: Props) {
               setPackageRequest({ kind: "export", sessionId: session.id, projectId: session.projectId });
             }}
             onExportTrajectory={exportTrajectory}
-            onImportSession={() => setPackageRequest({ kind: "import", projectId: state.inboxProject?.id })}
+            onImportSession={() => {
+              void (async () => {
+                const inbox = state.inboxProject ?? await ensureInbox(client);
+                setPackageRequest({ kind: "import", projectId: inbox.id });
+              })();
+            }}
             activeProjectId={state.activeProjectId}
             activeSessionId={state.sessionId}
             onToggleSidebar={() => setSidebarOpen(false)}
