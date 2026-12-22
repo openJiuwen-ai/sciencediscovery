@@ -656,6 +656,7 @@ export class EvolveOrchestrator {
       resolveVersion?: ResolveRoundVersion;
       executor?: RoundItemExecutor;
       authorizeItem?: ContinueAuthorizeItem;
+      retrieveHistory?: import("./round-continue.js").ContinueHistoryLookup;
     } = {},
   ): Promise<ContinueEvolveRunResult> {
     return continueFromCommittedRound(this.store, parentRunId, request, options);

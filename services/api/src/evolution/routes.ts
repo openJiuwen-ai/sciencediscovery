@@ -302,6 +302,7 @@ export async function handleContinueRun(
     resolveVersion?: ResolveRoundVersion;
     executor?: RoundItemExecutor;
     authorizeItem?: ContinueAuthorizeItem;
+    retrieveHistory?: import("./round-continue.js").ContinueHistoryLookup;
   } = {},
 ): Promise<void> {
   const run = await readRunOr404(response, store, runId);

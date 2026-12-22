@@ -4484,6 +4484,64 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         await handleEvolveContinueRun(
           request, response, evolutionStore, evolveOrchestrator,
           decodePathParam(evolveRunContinueMatch[1]!, "runId"), store,
+          {
+            retrieveHistory: async ({ sessionId, object }) => {
+              const started = Date.now();
+              const calls = { sequence: 0, structure: 0 };
+              const wrap = (channel: "sequence" | "structure") => {
+                const adapter = historyAdapters?.[channel];
+                if (!adapter) return undefined;
+                return {
+                  search: async (query: Parameters<typeof adapter.search>[0]) => {
+                    calls[channel] += 1;
+                    return adapter.search(query);
+                  },
+                };
+              };
+              const scopeId = researchScopeId(store, sessionId);
+              if (!scopeId) throw new Error("Session has no research scope");
+              await historyMappings.load();
+              const sequence = wrap("sequence");
+              const structure = wrap("structure");
+              const found = await queryResearchHistory(store, provenanceRecorder.cas, sessionId, {
+                object,
+                channels: ["sequence", "structure"],
+              }, {
+                mappings: historyMappings,
+                generation: historyMappings.generation(scopeId),
+                adapters: {
+                  ...(sequence ? { sequence } : {}),
+                  ...(structure ? { structure } : {}),
+                },
+              });
+              return {
+                called: true,
+                elapsedMs: Date.now() - started,
+                nativeVerified: false as const,
+                source: historyAdapters?.sequence || historyAdapters?.structure ? "synthetic-adapter" as const : "none" as const,
+                channels: found.channels.map((channel) => ({
+                  channel: channel.channel,
+                  called: calls[channel.channel] > 0,
+                  status: channel.status,
+                  ...(channel.reason ? { reason: channel.reason } : {}),
+                  hits: channel.hits.length,
+                })),
+                hits: found.hits.map((hit) => ({
+                  caseId: hit.caseId,
+                  citations: hit.citations.map((citation) => ({
+                    name: citation.name,
+                    version: citation.version,
+                    sha256: citation.sha256,
+                    versionId: citation.versionId,
+                  })),
+                  channels: hit.channels.map((channel) => ({
+                    channel: channel.channel,
+                    basis: channel.basis,
+                  })),
+                })),
+              };
+            },
+          },
         );
         return;
       }

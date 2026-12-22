@@ -82,9 +82,40 @@ export type ContinueRoundRequest = {
   engineRound: number;
   commitId: string;
   items: ContinueItemSpec[];
-  /** Retrieval never decides inheritance. Recorded only for the receipt. */
+  /** Retrieval never decides inheritance. When on, the continue entry queries history. */
   retrievalEnabled?: boolean;
+  /** Authorised object version used only when retrieval is on. */
+  retrievalObject?: { versionId: string; locator?: string };
 };
+
+export type ContinueHistoryRetrieval = {
+  enabled: boolean;
+  called: boolean;
+  elapsedMs: number;
+  nativeVerified: false;
+  source: "none" | "synthetic-adapter";
+  reason?: string;
+  channels: Array<{
+    channel: "sequence" | "structure";
+    called: boolean;
+    status: string;
+    reason?: string;
+    hits: number;
+  }>;
+  hits: Array<{
+    caseId: string;
+    citations: Array<{ name: string; version: number; sha256: string; versionId: string }>;
+    channels: Array<{
+      channel: "sequence" | "structure";
+      basis: { metric: string; value: number; unit: string };
+    }>;
+  }>;
+};
+
+export type ContinueHistoryLookup = (input: {
+  sessionId: string;
+  object: { versionId: string; locator?: string };
+}) => Promise<Omit<ContinueHistoryRetrieval, "enabled">>;
 
 export type ContinueSessionGuard = {
   assertSessionWritable(sessionId: string): {
@@ -132,6 +163,7 @@ export type ContinueRoundResult = {
   reused: string[];
   recomputed: string[];
   retrievalEnabled: boolean;
+  retrieval?: ContinueHistoryRetrieval;
   requestId: string;
 };
 
@@ -731,7 +763,57 @@ export function parseContinueRequest(body: unknown): ContinueRoundRequest {
     commitId: value.commitId,
     items: normalizeItems(value.items),
     retrievalEnabled: value.retrievalEnabled !== false,
+    ...(value.retrievalObject && typeof value.retrievalObject === "object"
+      && typeof (value.retrievalObject as { versionId?: unknown }).versionId === "string"
+      && (value.retrievalObject as { versionId: string }).versionId
+      ? {
+        retrievalObject: {
+          versionId: (value.retrievalObject as { versionId: string }).versionId,
+          ...(typeof (value.retrievalObject as { locator?: unknown }).locator === "string"
+            && (value.retrievalObject as { locator: string }).locator
+            ? { locator: (value.retrievalObject as { locator: string }).locator }
+            : {}),
+        },
+      }
+      : {}),
   };
+}
+
+function skippedRetrieval(enabled: boolean, reason: string): ContinueHistoryRetrieval {
+  return {
+    enabled,
+    called: false,
+    elapsedMs: 0,
+    nativeVerified: false,
+    source: "none",
+    reason,
+    channels: [
+      { channel: "sequence", called: false, status: enabled ? "unavailable" : "closed", reason, hits: 0 },
+      { channel: "structure", called: false, status: enabled ? "unavailable" : "closed", reason, hits: 0 },
+    ],
+    hits: [],
+  };
+}
+
+/** History lookup never changes which items execute. A failed lookup degrades. */
+async function resolveContinueRetrieval(
+  request: ContinueRoundRequest,
+  lookup: ContinueHistoryLookup | undefined,
+): Promise<ContinueHistoryRetrieval> {
+  if (request.retrievalEnabled === false) return skippedRetrieval(false, "retrieval closed");
+  if (!request.retrievalObject) return skippedRetrieval(true, "no authorised query object");
+  if (!lookup) return skippedRetrieval(true, "history query is not configured");
+  const started = Date.now();
+  try {
+    const found = await lookup({ sessionId: request.sessionId, object: request.retrievalObject });
+    return { ...found, enabled: true, elapsedMs: found.elapsedMs || Date.now() - started };
+  } catch (error) {
+    return {
+      ...skippedRetrieval(true, error instanceof Error ? error.message : "history query unavailable"),
+      called: true,
+      elapsedMs: Date.now() - started,
+    };
+  }
 }
 
 function requestIdentity(parentRunId: string, request: ContinueRoundRequest): string {
@@ -953,6 +1035,7 @@ async function replayAuthorizedReceipt(
   options: {
     sessions?: ContinueSessionGuard;
     authorizeItem?: ContinueAuthorizeItem;
+    retrieveHistory?: ContinueHistoryLookup;
   },
 ): Promise<ContinueRoundResult | undefined> {
   const inspected = await inspectReceipt(store.dataDir, request.requestId);
@@ -990,7 +1073,10 @@ async function replayAuthorizedReceipt(
   if (intent?.status !== "done") {
     await markContinueDone(store.dataDir, request, inspected.receipt.identity, child.id).catch(() => undefined);
   }
-  return { ...inspected.receipt.result, childRun: child };
+  // Replay returns the same child, but history hits are checked again.
+  const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
+  await assertContinueAccess(store, parentRunId, request, options.sessions);
+  return { ...inspected.receipt.result, childRun: child, retrievalEnabled: request.retrievalEnabled !== false, retrieval };
 }
 
 async function recoverStartedContinue(
@@ -1001,6 +1087,7 @@ async function recoverStartedContinue(
   options: {
     sessions?: ContinueSessionGuard;
     authorizeItem?: ContinueAuthorizeItem;
+    retrieveHistory?: ContinueHistoryLookup;
   },
 ): Promise<ContinueRoundResult> {
   const parent = await assertContinueAccess(store, parentRunId, request, options.sessions);
@@ -1033,8 +1120,9 @@ async function recoverStartedContinue(
       });
     }
     await markContinueDone(store.dataDir, request, intent.identity, child.id);
+    const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
     await assertContinueAccess(store, parentRunId, request, options.sessions);
-    return { ...intent.commit, childRun: child };
+    return { ...intent.commit, childRun: child, retrievalEnabled: request.retrievalEnabled !== false, retrieval };
   }
   const reason = intent.reason ?? "continue request failed";
   await settleFailedContinue(store, request, intent.identity, child?.id ?? childRunId, reason);
@@ -1215,6 +1303,7 @@ export async function continueFromCommittedRound(
     resolveVersion?: ResolveRoundVersion;
     executor?: RoundItemExecutor;
     authorizeItem?: ContinueAuthorizeItem;
+    retrieveHistory?: ContinueHistoryLookup;
   } = {},
 ): Promise<ContinueRoundResult> {
   const request = parseContinueRequest(rawRequest);
@@ -1504,8 +1593,9 @@ export async function continueFromCommittedRound(
         await markContinueDone(dataDir, request, identity, finished.id);
         // A finished child stays recorded. If the session lost write permission
         // while the round ran, do not return that result and do not rerun.
+        const retrieval = await resolveContinueRetrieval(request, options.retrieveHistory);
         await assertContinueAccess(store, parentRunId, request, options.sessions);
-        return result;
+        return { ...result, retrieval };
       } catch (error) {
         const reason = error instanceof Error ? error.message : "continue request failed";
         const current = child ? await store.readRun(child.id) : undefined;
