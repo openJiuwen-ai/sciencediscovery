@@ -157,7 +157,11 @@ function directHost(endpoint: string): string | undefined {
 
 /**
  * NO_PROXY for a stdio subprocess whose server declares direct endpoints: what
- * `env` already has, followed by each endpoint's host that it does not name yet.
+ * `env` already names, followed by each endpoint's host that it does not name yet.
+ *
+ * Both spellings get the same list, made from both. Python reads the lowercase
+ * one first, so an entry the environment has under one spelling only would
+ * otherwise stop counting once the other is set.
  *
  * It is set under every policy, `direct` included. A subprocess with no proxy
  * variable at all lets Python fall back on the Windows or macOS system proxy;
@@ -166,13 +170,15 @@ function directHost(endpoint: string): string | undefined {
 export function directHostsOverlay(env: Record<string, string | undefined>, endpoints: readonly string[]): Record<string, string> {
   const hosts = [...new Set(endpoints.map(directHost).filter((host): host is string => Boolean(host)))];
   if (!hosts.length) return {};
-  const overlay: Record<string, string> = {};
-  for (const name of ["NO_PROXY", "no_proxy"]) {
-    const named = (env[name] ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
-    const known = new Set(named.map((entry) => entry.toLowerCase()));
-    overlay[name] = [...named, ...hosts.filter((host) => !known.has(host.toLowerCase()))].join(",");
-  }
-  return overlay;
+  const named = [env.NO_PROXY, env.no_proxy].flatMap((value) => (value ?? "").split(",")).map((entry) => entry.trim()).filter(Boolean);
+  const known = new Set<string>();
+  const merged = [...named, ...hosts].filter((entry) => {
+    const key = entry.toLowerCase();
+    if (known.has(key)) return false;
+    known.add(key);
+    return true;
+  }).join(",");
+  return { NO_PROXY: merged, no_proxy: merged };
 }
 
 /** Data dir `bootstrap/config.ts` defaults to when the API sets no override. */

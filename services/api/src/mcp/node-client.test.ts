@@ -642,10 +642,16 @@ test("direct endpoints' hosts are added to NO_PROXY, after what it already names
   assert.deepEqual(directHostsOverlay({}, endpoints), {
     NO_PROXY: "192.0.2.7,stevin.example.test,::1", no_proxy: "192.0.2.7,stevin.example.test,::1",
   });
-  // What the environment names stays first, and a host it already names is not repeated.
-  assert.deepEqual(directHostsOverlay({ NO_PROXY: "corp.example.test, 192.0.2.7", no_proxy: "STEVIN.example.test" }, endpoints), {
-    NO_PROXY: "corp.example.test,192.0.2.7,stevin.example.test,::1", no_proxy: "STEVIN.example.test,192.0.2.7,::1",
-  });
+  // What the environment names stays first, under either spelling, and a host it
+  // already names is not repeated; both spellings get the one list.
+  const both = "corp.example.test,192.0.2.7,STEVIN.example.test,::1";
+  assert.deepEqual(directHostsOverlay({ NO_PROXY: "corp.example.test, 192.0.2.7", no_proxy: "STEVIN.example.test" }, endpoints),
+    { NO_PROXY: both, no_proxy: both });
+  // An entry named under one spelling only is kept under the other too: Python
+  // reads the lowercase one first.
+  const upperOnly = "corp.example.test,192.0.2.7,stevin.example.test,::1";
+  assert.deepEqual(directHostsOverlay({ NO_PROXY: "corp.example.test" }, endpoints), { NO_PROXY: upperOnly, no_proxy: upperOnly });
+  assert.deepEqual(directHostsOverlay({ no_proxy: "corp.example.test" }, endpoints), { NO_PROXY: upperOnly, no_proxy: upperOnly });
   // A server that declares none leaves the environment as the policy made it.
   assert.deepEqual(directHostsOverlay({ NO_PROXY: "corp.example.test" }, []), {});
   assert.deepEqual(directHostsOverlay({}, ["", "http://"]), {});
@@ -684,9 +690,12 @@ test("a stdio server's direct endpoints reach its process as NO_PROXY under ever
     assert.equal(await seenBy("local", { mode: "direct" }, "no_proxy"), "192.0.2.7,127.0.0.1");
     assert.equal(await seenBy("local", { mode: "direct" }, "HTTPS_PROXY"), null);
     assert.equal(await seenBy("local", { mode: "environment" }, "NO_PROXY"), "corp.example.test,192.0.2.7,127.0.0.1");
+    // The parent names its own exemption in capitals only; the process has it under both spellings.
+    assert.equal(await seenBy("local", { mode: "environment" }, "no_proxy"), "corp.example.test,192.0.2.7,127.0.0.1");
     assert.equal(await seenBy("local", { mode: "environment" }, "HTTPS_PROXY"), "http://ambient.test:8080");
     const pinned: ResolvedProxy = { mode: "url", url: "http://pinned.test:3128" };
     assert.equal(await seenBy("local", pinned, "NO_PROXY"), "corp.example.test,192.0.2.7,127.0.0.1");
+    assert.equal(await seenBy("local", pinned, "no_proxy"), "corp.example.test,192.0.2.7,127.0.0.1");
     assert.equal(await seenBy("local", pinned, "ALL_PROXY"), "http://pinned.test:3128");
     // Without the variable, only the default is named.
     delete process.env.MCP_TEST_DIRECT_URL;
