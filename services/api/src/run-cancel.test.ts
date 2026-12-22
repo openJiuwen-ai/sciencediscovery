@@ -308,6 +308,25 @@ function startUsageGateway(context: TestContext): Promise<{ origin: string; runC
  * answers "Done" at once (a directly sent message, or a delivery that Stop
  * kept). The `runCount` tells how many turns actually reached the gateway.
  */
+/**
+ * What the user said in a captured model request. JiuwenSwarm hands the model
+ * a user message inside its own envelope (`你收到一条消息：{"source": ...,
+ * "content": "..."}`, or its English form); the text is its `content`.
+ * Anything else is the message itself.
+ */
+function latestUserText(messages: Array<{ content?: unknown; role?: string }>): string | undefined {
+  const raw = messages.filter((message) => message.role === "user").map((message) => String(message.content)).at(-1);
+  if (raw === undefined) return undefined;
+  const envelope = raw.match(/^[^\n{]{0,40}[:：]\s*(\{[\s\S]*\})\s*$/);
+  if (!envelope) return raw;
+  try {
+    const parsed = JSON.parse(envelope[1]!) as { content?: unknown };
+    return typeof parsed.content === "string" ? parsed.content : raw;
+  } catch {
+    return raw;
+  }
+}
+
 function startHoldFirstTurnGateway(context: TestContext): Promise<{
   origin: string;
   requests: Array<Array<{ content?: unknown; role?: string }>>;
@@ -1291,8 +1310,7 @@ test("sending a message while the queue is paused runs it directly and leaves th
   assert.equal(wakeStopped(api, sessionId), true, "sending while held leaves the gate closed");
   assert.equal((await getSession(api, sessionId)).queuePaused, true, "the queue is still held");
 
-  const prompts = gateway.requests.map((messages) =>
-    messages.filter((message) => message.role === "user").map((message) => String(message.content)).at(-1));
+  const prompts = gateway.requests.map(latestUserText);
   assert.equal(prompts[0], "First turn hangs");
   assert.equal(prompts[1], "Direct message while held", "the second turn answers the message sent while held, not the queue");
 
@@ -1343,8 +1361,7 @@ test("sending a waiting row now runs it alone while the rest of the queue stays 
   assert.equal(sentRun.sendNowRequestedAt, undefined, "it is not the running-state press");
   await waitForRunStatus(api, sessionId, picked.id, "completed", true);
   assert.equal(gateway.runCount(), 2, "only the picked row reached the gateway");
-  const prompts = gateway.requests.map((messages) =>
-    messages.filter((message) => message.role === "user").map((message) => String(message.content)).at(-1));
+  const prompts = gateway.requests.map(latestUserText);
   assert.equal(prompts[1], "Row sent directly", "the picked row is the turn the gateway answered");
 
   // The head row is still waiting and held; the gate was never reopened.
