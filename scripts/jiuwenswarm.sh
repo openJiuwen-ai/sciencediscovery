@@ -167,6 +167,33 @@ if missing:
     with open(env_path, "a", encoding="utf-8") as handle:
         handle.write(("" if not env or env.endswith("\n") else "\n") + "".join(f'{name}="true"\n' for name in missing))
 PY
+  local bootstrap_env
+  bootstrap_env="$(instance_workspace)/.env"
+  if [[ -n "${CI_SWARM_AGENT_SERVER_PORT:-}${CI_SWARM_WEB_PORT:-}${CI_SWARM_GATEWAY_PORT:-}${CI_SWARM_FRONTEND_PORT:-}" && -f "$bootstrap_env" ]]; then
+    python3 - "$bootstrap_env" \
+      "AGENT_SERVER_PORT=${CI_SWARM_AGENT_SERVER_PORT:-}" \
+      "WEB_PORT=${CI_SWARM_WEB_PORT:-}" \
+      "GATEWAY_PORT=${CI_SWARM_GATEWAY_PORT:-}" \
+      "FRONTEND_PORT=${CI_SWARM_FRONTEND_PORT:-}" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+updates = []
+for pair in sys.argv[2:]:
+    key, value = pair.split("=", 1)
+    if not value:
+        continue
+    if not value.isdigit() or int(value) <= 0:
+        sys.exit(f"Invalid port for {key}: {value}")
+    text, count = re.subn(rf"^{key}=.*$", f"{key}={value}", text, flags=re.M)
+    if count == 0:
+        text = (text if not text or text.endswith("\n") else text + "\n") + f"{key}={value}\n"
+    updates.append(f"{key}={value}")
+if updates:
+    open(path, "w", encoding="utf-8").write(text)
+    print("ports: " + ", ".join(updates))
+PY
+  fi
 }
 
 clone_pinned_sdk() {

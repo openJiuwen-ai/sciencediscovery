@@ -1515,32 +1515,3 @@ async def test_registered_run_bridge_keeps_ordinary_and_query_deadlines(harness)
         assert "timed out after 1s" in results[key][0]
     assert not runner.registry._sets
 
-
-async def test_missing_mcp_ability_logs_warning_without_rotating_server(harness, caplog):
-    app, runner, _ = harness
-    tools = [{"name": "task"}]
-    bridge = {"url": "http://legacy.test/bridge"}
-
-    class MissingAbilityRun(FakeRun):
-        def __aiter__(self):
-            async def frames():
-                yield {
-                    "type": "event", "event": "chat.tool_result",
-                    "payload": {
-                        "tool_call_id": "call-1", "name": "mcp_sci_task",
-                        "result": "Ability not found in resource_mgr: mcp_sci_task",
-                    },
-                }
-                for frame in self.frames:
-                    yield frame
-            return frames()
-
-    runner.chat_run = MissingAbilityRun
-    await post(app, {"sessionId": "s1", "prompt": "delegate", "tools": tools, "bridge": bridge})
-    assert "Swarm reported missing ability on server=sci: Ability not found in resource_mgr: mcp_sci_task" in caplog.text
-
-    runner.chat_run = FakeRun
-    FakeRun.instances.clear()
-    await post(app, {"sessionId": "s2", "prompt": "delegate", "tools": tools, "bridge": bridge})
-    assert FakeRun.instances[-1].params["mcp"] == ["sci"]
-

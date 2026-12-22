@@ -29,6 +29,7 @@ import { checks } from './checks.mjs';
 import { planGroups, schedule, utWorkers, stWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
 import { startSwarm, withoutSwarm } from './swarm.mjs';
 import { availableParallelism, tmpdir, totalmem } from 'node:os';
+import { createServer as createNetServer } from 'node:net';
 
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 // Source-loaded JavaScript workspaces participate in V8 coverage as-is. Only
@@ -432,15 +433,36 @@ export async function main(args=process.argv.slice(2)) {
     const swarmRuntimeRoot=process.env.SCIENCE_AGENT_DATA_DIR?.trim()||process.env.CI_RUNTIME_DIR||join(outputDir,'runtime');
     const swarmState=resolve(root,swarmRuntimeRoot,'swarm');
     const swarmStartLock=process.env.CI_SWARM_START_LOCK?.trim()||join(tmpdir(),'sciencediscovery-jiuwenswarm-start.lock');
+    const reservePorts=async count=>{
+      const servers=[],ports=[];
+      try{
+        for(let i=0;i<count;i++){
+          const srv=createNetServer();
+          await new Promise((res,rej)=>{srv.once('error',rej);srv.listen(0,'127.0.0.1',res);});
+          servers.push(srv);ports.push(String(srv.address().port));
+        }
+        return ports;
+      }finally{
+        await Promise.all(servers.map(srv=>new Promise(res=>srv.close(res))));
+      }
+    };
     const instanceCount=declaring.length?(stQuery?Math.min(workers,declaring.length):1):0;
+    const allocatedPorts=instanceCount?await reservePorts(instanceCount*4):[];
     const instances=Array.from({length:instanceCount},(_,slot)=>({
       instance:`sd-st-${process.pid}-${slot+1}`,log:join(outputDir,`swarm-${slot+1}.log`),readyMs:null,exitCode:null,
+      ports:{
+        CI_SWARM_AGENT_SERVER_PORT:allocatedPorts[slot*4],
+        CI_SWARM_WEB_PORT:allocatedPorts[slot*4+1],
+        CI_SWARM_GATEWAY_PORT:allocatedPorts[slot*4+2],
+        CI_SWARM_FRONTEND_PORT:allocatedPorts[slot*4+3],
+      },
     }));
     const swarms=instances.map((record,slot)=>{
       const stateDir=join(swarmState,record.instance);
       const requested=Date.now();
       const swarm=startSwarm({root,log:record.log,env:{
         ...env,
+        ...record.ports,
         JIUWENSWARM_INSTANCE:record.instance,
         // The state directory the wrapper builds its adapter environment, log
         // and registry under; the registry is also the SDK's own HOME, so two
@@ -455,6 +477,18 @@ export async function main(args=process.argv.slice(2)) {
       swarm.ready.then(()=>{record.readyMs=Date.now()-requested;},()=>{});
       return swarm;
     });
+    const claimedEndpoints=new Map();
+    const checkUniqueEndpoint=(slot,vars)=>{
+      for(const key of ['JIUWENSWARM_GATEWAY_URL','JIUWENSWARM_MGMT_URL']){
+        const value=vars?.[key];if(!value)continue;
+        const owner=claimedEndpoints.get(value);
+        if(owner&&owner!==instances[slot].instance){
+          throw new Error(`SWARM_PORT_COLLISION: ${instances[slot].instance} and ${owner} share ${key}=${value}`);
+        }
+        claimedEndpoints.set(value,instances[slot].instance);
+      }
+      return vars;
+    };
     const swarmTiming=instanceCount?{tests:declaring.reduce((n,group)=>n+group.entries.length,0),groups:declaring.length,instances}:null;
     if(instanceCount){
       console.log(`JiuwenSwarm: ${swarmTiming.tests} test(s) declare ${SWARM_TAG}; starting ${instanceCount} instance(s) for them (logs: ${instances.map(record=>record.log).join(', ')})`);
@@ -467,7 +501,7 @@ export async function main(args=process.argv.slice(2)) {
       const held=group.resource===SWARM?instances[slot].instance:null;
       const label=held?`${source} [${SWARM_TAG} ${held}]`:source;
       const directory=join(outputDir,`group-${index+1}`);
-      const instance=held?await Promise.race([swarms[slot].ready,aborted]):{};
+      const instance=held?checkUniqueEndpoint(slot,await Promise.race([swarms[slot].ready,aborted])):{};
       const startedAt=new Date();
       console.log(`Run ${index+1}/${groups.length}: ${label} (${entries.length})`);
       if(coverage&&!project)owed.node++;
