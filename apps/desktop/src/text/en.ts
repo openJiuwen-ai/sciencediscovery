@@ -3871,6 +3871,8 @@ export const EN: Text = {
       monitorRecord: "Watch record",
       monitorNote: "(Phase one is event-driven: start and end only, no periodic sampling)",
       watchStarted: "Watch started",
+      watchTitle: (target: string) => `Watching ${target}`,
+      executionTarget: "Background command",
       watchFinished: "Watch finished",
       watchFinishedWith: (reason: string) => `Watch finished · ${reason}`,
       valueMissing: "—",
@@ -3901,6 +3903,5 @@ export const EN: Text = {
       watchFallback: (id: string) => `Background watch finished (${id})`,
     },
     detailFootNote: "When it finishes, the platform writes one inbox notice and wakes the agent once; the conversation turn is not held open meanwhile.",
-    watchFootNote: "In phase one the platform wakes the agent once on the target's terminal state or timeout without holding a turn or waking the model; periodic sampling records arrive in a later phase.",
   },
 };

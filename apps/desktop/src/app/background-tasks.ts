@@ -241,10 +241,25 @@ export function taskSummaryText(task: Pick<BackgroundTaskView, "summary" | "kind
   return taskKindLabel(task.kind);
 }
 
+function shortTargetId(id: string): string {
+  const clean = id.replace(/^shell:/u, "");
+  return clean.length > 10 ? `${clean.slice(0, 10)}…` : clean;
+}
+
 export function targetLabel(target: BackgroundTaskView["target"]): string {
   if (target === undefined) return "";
+  if (target.kind === "execution") {
+    return `${TEXT.backgroundTasks.inline.executionTarget} ${shortTargetId(target.id)}`;
+  }
   if (target.title !== undefined && target.title.trim() !== "") return target.title;
   return target.id || target.kind;
+}
+
+/** The card title. A watch's server title repeats the target's long execution
+ *  id; the surface names the kind and short id instead. */
+export function displayTaskTitle(task: Pick<BackgroundTaskView, "kind" | "title" | "target">): string {
+  if (task.kind !== "watch" || task.target === undefined) return task.title;
+  return TEXT.backgroundTasks.inline.watchTitle(targetLabel(task.target));
 }
 
 export function targetStatusOf(task: Pick<BackgroundTaskView, "target"> & Partial<Pick<WatchView, "lastStatus">>): string | undefined {
@@ -335,7 +350,7 @@ export function watchInfoRows(watch: Pick<WatchView, "target" | "lastStatus" | "
   const deadline = formatTaskTimeHM(watch.deadlineAt);
   if (deadline !== "") rows.push({ label: TEXT.backgroundTasks.inline.deadlineAt, value: deadline });
   const last = watch.lastStatus ?? watch.target?.status;
-  if (last !== undefined && last !== "") {
+  if (last !== undefined && last !== "" && last !== watch.target?.status) {
     rows.push({ label: TEXT.backgroundTasks.inline.lastStatus, value: targetStatusLabel(last) });
   }
   const reason = finishReasonLabel(watch.finishReason);

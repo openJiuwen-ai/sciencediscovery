@@ -35,6 +35,7 @@ import {
 } from "../../api/background-tasks.js";
 import {
   availableTaskActions,
+  displayTaskTitle,
   backgroundTaskKey,
   formatTaskDuration,
   splitTranscriptTasks,
@@ -171,7 +172,6 @@ function InlineTaskDetail({
   extras,
   pending,
   onAction,
-  onCollapse,
 }: {
   client: ApiClient;
   sessionId: string;
@@ -179,7 +179,6 @@ function InlineTaskDetail({
   extras?: ReadonlyMap<string, BackgroundTaskExtra>;
   pending?: ReadonlySet<string>;
   onAction: (task: BackgroundTaskView, action: BackgroundTaskAction) => void | Promise<void>;
-  onCollapse: () => void;
 }) {
   const [watch, setWatch] = useState<WatchView>();
   const watchId = task.detailRef.id !== "" ? task.detailRef.id : task.id;
@@ -284,13 +283,7 @@ function InlineTaskDetail({
       ) : null}
       <div className="bg-inline-actions">
         <TaskActionButtons pending={pending} onAction={onAction} task={task} variant="large" />
-        <button className="bg-btn is-ghost" onClick={onCollapse} type="button">
-          {TEXT.backgroundTasks.collapse}
-        </button>
       </div>
-      {task.kind === "watch" ? (
-        <p className="bg-inline-note">{TEXT.backgroundTasks.watchFootNote}</p>
-      ) : null}
     </div>
   );
 }
@@ -330,7 +323,7 @@ function InlineTaskCard({
         >
           <TaskKindIcon kind={task.kind} />
           <span className="bg-card-main">
-            <span className="bg-card-title">{task.title}</span>
+            <span className="bg-card-title">{displayTaskTitle(task)}</span>
             <span className="bg-card-sub">
               <TaskProgressBar green={task.kind === "idea"} task={task} />
               <span className="bg-card-summary">{taskSummaryText(task)}</span>
@@ -361,7 +354,6 @@ function InlineTaskCard({
             client={client}
             extras={extras}
             onAction={onAction}
-            onCollapse={onToggle}
             pending={pending}
             sessionId={sessionId}
             task={task}

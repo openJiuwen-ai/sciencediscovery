@@ -3895,7 +3895,10 @@ export const ZH = {
       session_archived: "会话已归档",
       session_missing: "会话已不存在",
       completed: "目标已结束",
-      failed: "监视失败",
+      succeeded: "目标已完成",
+      cancelled: "目标已取消",
+      budget_exhausted: "目标预算已用尽",
+      failed: "目标已失败",
     } as Record<string, string>,
     actions: {
       pause: "暂停",
@@ -3929,6 +3932,8 @@ export const ZH = {
       monitorRecord: "监视记录",
       monitorNote: "（第一期事件驱动：仅开始与结束，不周期采样）",
       watchStarted: "开始监视",
+      watchTitle: (target: string) => `监视 ${target}`,
+      executionTarget: "后台命令",
       watchFinished: "监视结束",
       watchFinishedWith: (reason: string) => `监视结束 · ${reason}`,
       valueMissing: "—",
@@ -3959,7 +3964,6 @@ export const ZH = {
       watchFallback: (id: string) => `后台监视已结束（${id}）`,
     },
     detailFootNote: "完成后平台会向会话收件箱写一条通知并唤醒 Agent 一次；期间不占用对话回合。",
-    watchFootNote: "第一期由平台按目标终态/超时只唤醒 Agent 一次，期间不占用对话回合、不唤醒模型；周期采样记录放在第二期。",
   },
 };
 

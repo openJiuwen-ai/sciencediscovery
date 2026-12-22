@@ -280,7 +280,6 @@ export function WatchDetail({
       <div className="bg-detail-actions">
         <TaskActionButtons onAction={onAction} pending={pending} task={task} variant="large" />
       </div>
-      <p className="bg-panel-note">{TEXT.backgroundTasks.watchFootNote}</p>
     </div>
   );
 }
