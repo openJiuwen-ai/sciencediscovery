@@ -1122,3 +1122,231 @@ describe("the continue panel on a child run", () => {
     }
   });
 });
+
+describe("V01 child receipt writeback order and stale citations", () => {
+  const child = run({
+    id: "run-2",
+    sessionId: "session-1",
+    resumedFromRunId: "run-1",
+    lastSeq: 6,
+  });
+  const childPlan: EvolveContinuePlan = {
+    ...plan(),
+    runId: "run-2",
+    parentRunId: "run-1",
+    canContinue: true,
+    lastRound: { engineRound: 2, commitId: "c2", items: plan().lastRound!.items },
+  };
+  const oldReceipt = {
+    parentRunId: "run-1",
+    childRun: child,
+    reused: ["A", "B"],
+    recomputed: ["n3"],
+    requestId: "q1",
+    retrieval: {
+      enabled: true,
+      called: true,
+      elapsedMs: 1,
+      nativeVerified: false,
+      source: "synthetic-adapter" as const,
+      channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 1 }],
+      hits: [{
+        caseId: "case-old",
+        citations: [{ name: "old-row.csv", version: 1, sha256: "old-hash", versionId: "e-v1" }],
+        channels: [],
+      }],
+    },
+  };
+  const latestReceipt = {
+    parentRunId: "run-2",
+    childRun: { ...child, id: "run-3", resumedFromRunId: "run-2" },
+    reused: ["A", "B", "n3"],
+    recomputed: ["n4"],
+    requestId: "q2",
+    retrieval: { enabled: false, called: false, hits: [], channels: [] },
+  };
+
+  async function settle(view: ReactTestRenderer, ready: () => boolean): Promise<void> {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await flush();
+      if (ready()) return;
+    }
+    assert.fail("continue panel did not settle");
+  }
+
+  function resultText(view: ReactTestRenderer): string {
+    return textOf(view.root.findAll((node) => node.props.className === "evolve-continue-result")[0]);
+  }
+
+  for (const mode of ["late-read", "late-failure"] as const) {
+    it(`keeps the newer continue receipt after a ${mode}`, async () => {
+      setLanguage("zh-CN");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let gets = 0;
+      let posts = 0;
+      const client = {
+        request: async (path: string, init?: { method?: string }) => {
+          if (path.endsWith("/round")) return childPlan;
+          if (path.endsWith("/continue")) {
+            if (init?.method === "POST") {
+              posts += 1;
+              return latestReceipt;
+            }
+            gets += 1;
+            await held;
+            if (mode === "late-failure") throw new Error("delayed GET failed");
+            return oldReceipt;
+          }
+          if (path.endsWith("/artifacts")) return [];
+          throw new Error(`unexpected ${path}`);
+        },
+      };
+      let view!: ReactTestRenderer;
+      await act(async () => {
+        view = create(<EvolveContinuePanel
+          client={client as never}
+          onError={() => {}}
+          onRunChanged={() => {}}
+          run={child}
+        />);
+      });
+      try {
+        await settle(view, () => Boolean(view.root.findAll((node) =>
+          node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue && !node.props.disabled)[0]));
+        assert.equal(gets, 1);
+        await act(async () => {
+          view.root.findAll((node) =>
+            node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+        });
+        await settle(view, () => resultText(view).includes("run-3") && resultText(view).includes("n4"));
+        assert.equal(posts, 1);
+        await act(async () => { release(); });
+        for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+        const after = resultText(view);
+        assert.ok(after.includes("run-3") && after.includes("n4"), `${mode} overwrote the newer POST result`);
+        assert.equal(after.includes("old-hash"), false, `${mode} restored an expired citation`);
+        assert.equal(after.includes("run-2") && after.includes("n3") && !after.includes("n4"), false);
+      } finally {
+        release();
+        await act(async () => view.unmount());
+      }
+    });
+  }
+
+  it("clears expired citations when the round read fails and rechecks after recovery", async () => {
+    setLanguage("zh-CN");
+    let current = child;
+    let failPlan = false;
+    let recovered = false;
+    let gets = 0;
+    const client = {
+      request: async (path: string) => {
+        if (path.endsWith("/round")) {
+          if (failPlan) throw new Error("round read failed");
+          return childPlan;
+        }
+        if (path.endsWith("/continue")) {
+          gets += 1;
+          if (!recovered) return oldReceipt;
+          return {
+            ...oldReceipt,
+            retrieval: {
+              ...oldReceipt.retrieval,
+              channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
+              hits: [],
+            },
+          };
+        }
+        if (path.endsWith("/artifacts")) return [];
+        throw new Error(`unexpected ${path}`);
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel client={client as never} onError={() => {}} onRunChanged={() => {}} run={current} />
+    );
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(render()); });
+    try {
+      await settle(view, () => resultText(view).includes("old-hash"));
+      failPlan = true;
+      current = { ...child, lastSeq: 7 };
+      await act(async () => { view.update(render()); });
+      await settle(view, () => JSON.stringify(view.toJSON()).includes(TEXT.evolve.continueRound.readFailed));
+      const failed = resultText(view);
+      assert.equal(failed.includes("old-hash"), false, "plan failure kept an expired citation");
+      assert.ok(failed.includes(TEXT.evolve.continueRound.recomputed("n3")), "plan failure dropped still-confirmable counts");
+      assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.evolve.continueRound.reload));
+      failPlan = false;
+      recovered = true;
+      await act(async () => {
+        view.root.findAll((node) =>
+          node.type === "button" && node.props.children === TEXT.evolve.continueRound.reload)[0]!.props.onClick();
+      });
+      await settle(view, () => gets >= 2 && !resultText(view).includes("old-hash") && resultText(view).includes("n3"));
+      assert.equal(resultText(view).includes("old-hash"), false, "recovery skipped receipt recheck");
+      assert.ok(resultText(view).includes(TEXT.evolve.continueRound.recomputed("n3")));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not keep past citations after a session switch or the next round", async () => {
+    setLanguage("zh-CN");
+    let current = child;
+    let nextRound = false;
+    let revoked = false;
+    const client = {
+      request: async (path: string, init?: { method?: string }) => {
+        if (path.endsWith("/round")) {
+          if (!nextRound) return childPlan;
+          return { ...childPlan, lastRound: { ...childPlan.lastRound!, commitId: "c3", engineRound: 3 } };
+        }
+        if (path.endsWith("/continue")) {
+          if (init?.method === "POST") return latestReceipt;
+          if (!revoked) return oldReceipt;
+          return {
+            ...oldReceipt,
+            retrieval: {
+              ...oldReceipt.retrieval,
+              channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
+              hits: [],
+            },
+          };
+        }
+        if (path.endsWith("/artifacts")) return [];
+        throw new Error(`unexpected ${path}`);
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel client={client as never} onError={() => {}} onRunChanged={() => {}} run={current} />
+    );
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(render()); });
+    try {
+      await settle(view, () => resultText(view).includes("old-hash"));
+      current = { ...child, sessionId: "session-2" };
+      await act(async () => { view.update(render()); });
+      await settle(view, () => !JSON.stringify(view.toJSON()).includes("old-hash"));
+      assert.equal(JSON.stringify(view.toJSON()).includes("old-hash"), false, "session switch kept a past citation");
+      current = child;
+      await act(async () => { view.update(render()); });
+      await settle(view, () => resultText(view).includes("old-hash"));
+      await act(async () => {
+        view.root.findAll((node) =>
+          node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      await settle(view, () => resultText(view).includes("run-3"));
+      nextRound = true;
+      revoked = true;
+      current = { ...child, lastSeq: 8 };
+      await act(async () => { view.update(render()); });
+      await settle(view, () => !JSON.stringify(view.toJSON()).includes("run-3") && !JSON.stringify(view.toJSON()).includes("old-hash"));
+      const after = JSON.stringify(view.toJSON());
+      assert.equal(after.includes("old-hash"), false, "next round kept a past citation");
+      assert.equal(after.includes("run-3"), false, "next round kept the previous continue receipt");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+});
