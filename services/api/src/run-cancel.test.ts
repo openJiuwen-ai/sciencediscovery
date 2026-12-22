@@ -509,6 +509,202 @@ function startStubRunner(context: TestContext): Promise<string> {
   });
 }
 
+/** Minimal managed Shell Runner: accepts executions, keeps them running until
+ *  cancelled, and records every cancel request by execution ID. */
+function startManagedShellRunner(context: TestContext): Promise<{
+  origin: string;
+  started: string[];
+  cancelled: string[];
+}> {
+  const executions = new Map<string, Record<string, unknown> & { id: string; sessionId: string; agentId: string; state: string; queuedAt: string }>();
+  const started: string[] = [];
+  const cancelled: string[] = [];
+  const server = createHttpServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const send = (status: number, body: unknown) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(body));
+      return true;
+    };
+    if (request.method === "GET" && url.pathname === "/health") {
+      return send(200, RUNNER_HEALTH);
+    }
+    if (request.method === "GET" && url.pathname === "/execution-capability") {
+      return send(200, {
+        checkedAt: new Date().toISOString(),
+        ready: true,
+        readyFor: { python: true, shell: true },
+        sandbox: "bubblewrap",
+        shell: { available: true },
+      });
+    }
+    if (request.method === "POST" && url.pathname === "/shell-executions") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const input = JSON.parse(Buffer.concat(chunks).toString()) as { executionId: string; agentId: string; permissionEpoch?: { sessionId?: string } };
+      const record = { id: input.executionId, sessionId: input.permissionEpoch?.sessionId ?? "", agentId: input.agentId, state: "running", queuedAt: new Date().toISOString() };
+      executions.set(record.id, record);
+      started.push(record.id);
+      return send(200, record);
+    }
+    const cancelMatch = url.pathname.match(/^\/shell-executions\/([^/]+)\/cancel$/);
+    if (cancelMatch && request.method === "POST") {
+      const id = decodeURIComponent(cancelMatch[1]!);
+      const record = executions.get(id);
+      if (!record) return send(404, { error: "not found" });
+      cancelled.push(id);
+      record.state = "cancelled";
+      return send(202, record);
+    }
+    const getMatch = url.pathname.match(/^\/shell-executions\/([^/]+)$/);
+    if (getMatch && request.method === "GET") {
+      const id = decodeURIComponent(getMatch[1]!);
+      const record = executions.get(id);
+      if (!record) return send(404, { error: "not found" });
+      return send(200, record);
+    }
+    return send(404, { error: "not found" });
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      started, cancelled,
+    }));
+  });
+}
+
+/** First turn starts a background run_shell, the second model call hangs so the
+ *  run stays active for Stop, and any later run answers its own question
+ *  while recording the exact prompt the model received. */
+function startStopExecutionsGateway(context: TestContext): Promise<{
+  origin: string;
+  runCount: () => number;
+  prompts: () => Array<Array<{ role?: string; content?: unknown }>>;
+}> {
+  let turns = 0;
+  const prompts: Array<Array<{ role?: string; content?: unknown }>> = [];
+  const server = createHttpServer(async (request, response) => {
+    if (request.url !== "/chat/completions" || request.method !== "POST") {
+      response.writeHead(404).end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { tools?: unknown[]; messages?: Array<{ role?: string; content?: unknown }>; stream?: boolean };
+    if (!body.tools?.length) {
+      if (body.stream) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        writeSseEvent(response, { choices: [{ delta: { content: "{}" } }] });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+        response.end("data: [DONE]\n\n");
+      } else {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "{}" }, finish_reason: "stop" }] }));
+      }
+      return;
+    }
+    turns += 1;
+    prompts.push(body.messages ?? []);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    if (turns === 1) {
+      writeSseEvent(response, {
+        choices: [{ delta: { tool_calls: [{ index: 0, id: "call-stop-shell", type: "function",
+          function: { name: "run_shell", arguments: JSON.stringify({ command: "sleep 30", background: true }) } }] } }],
+      });
+      writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      response.write("data: [DONE]\n\n");
+      response.end();
+      return;
+    }
+    if (turns === 2) {
+      // Keep the turn open so the run is active when Stop arrives.
+      return;
+    }
+    writeSseEvent(response, { choices: [{ delta: { content: "2+2 等于 4。" } }] });
+    writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+    response.write("data: [DONE]\n\n");
+    response.end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => turns,
+      prompts: () => prompts,
+    }));
+  });
+}
+
+/** Run 1 starts a background shell and completes; run 2 starts another and
+ *  hangs so Stop lands only on run 2. */
+function startEarlierRunBackgroundGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
+  let turns = 0;
+  const server = createHttpServer(async (request, response) => {
+    if (request.url !== "/chat/completions" || request.method !== "POST") {
+      response.writeHead(404).end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { tools?: unknown[]; stream?: boolean; messages?: Array<{ role?: string }> };
+    const toolMessages = body.messages?.filter((message) => message.role === "tool").length ?? 0;
+    if (!body.tools?.length) {
+      if (body.stream) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        writeSseEvent(response, { choices: [{ delta: { content: "{}" } }] });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+        response.end("data: [DONE]\n\n");
+      } else {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "{}" }, finish_reason: "stop" }] }));
+      }
+      return;
+    }
+    turns += 1;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    if (turns === 1 || turns === 3) {
+      writeSseEvent(response, {
+        choices: [{ delta: { tool_calls: [{ index: 0, id: `call-bg-${turns}`, type: "function",
+          function: { name: "run_shell", arguments: JSON.stringify({ command: `sleep ${turns}`, background: true }) } }] } }],
+      });
+      writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      response.write("data: [DONE]\n\n");
+      response.end();
+      return;
+    }
+    if (turns === 2 && toolMessages >= 1) {
+      writeSseEvent(response, { choices: [{ delta: { content: "后台任务已启动。" } }] });
+      writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+      response.write("data: [DONE]\n\n");
+      response.end();
+      return;
+    }
+    // Run 2 after its tool result stays open for Stop.
+    if (turns === 4) return;
+    writeSseEvent(response, { choices: [{ delta: { content: "done" } }] });
+    writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+    response.write("data: [DONE]\n\n");
+    response.end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => turns,
+    }));
+  });
+}
+
 interface TestApi {
   close: () => Promise<void>;
   dataDir: string;
@@ -522,7 +718,7 @@ async function startApi(
   context: TestContext,
   name: string,
   startGateway: (context: TestContext) => Promise<{ origin: string; runCount: () => number }> = startHangingGateway,
-  options: { dataDir?: string; modelId?: string; projectId?: string; gateway?: { origin: string; runCount: () => number } } = {},
+  options: { dataDir?: string; modelId?: string; projectId?: string; gateway?: { origin: string; runCount: () => number }; runnerUrl?: string } = {},
 ): Promise<TestApi> {
   // Only the call that creates the directory owns its teardown; a call that
   // reopens an existing data directory (a restart) closes its own server and
@@ -545,7 +741,7 @@ async function startApi(
     await rm(dataDir, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
   });
   const [runnerUrl, startedGateway] = await Promise.all([
-    startStubRunner(context),
+    options.runnerUrl ? Promise.resolve(options.runnerUrl) : startStubRunner(context),
     options.gateway ? Promise.resolve(options.gateway) : startGateway(context),
   ]);
   const gateway = options.gateway ?? startedGateway;
@@ -1706,4 +1902,95 @@ test("API close joins cancelled-run trajectory writes before releasing its direc
     AgentVersionRecorder.prototype.flushEvents = original;
     await api?.close();
   }
+});
+
+
+test("Stop cancels the run's background Shell Execution silently and the next message is answered on its own", { tags: ["swarm:required"] }, async (context) => {
+  const runner = await startManagedShellRunner(context);
+  const gateway = await startStopExecutionsGateway(context);
+  const api = await startApi(context, "stop-executions", startStopExecutionsGateway, { gateway, runnerUrl: runner.origin });
+  const sessionId = await createSession(api, "Stop background shell", { approvalMode: "always_allow" });
+
+  const run = await startRun(api, sessionId, "启动一个后台任务");
+  assert.equal(run.status, 200);
+  const runId = run.headers.get("x-sciencediscovery-run-id");
+  assert.ok(runId);
+  const streamed = readUntilTerminal(run);
+  await waitUntil(() => gateway.prompts().length, (count) => count >= 2, { description: "the background run_shell call to return to the model" });
+  await waitUntil(() => runner.started.length, (count) => count >= 1, { description: "the managed Shell Execution to start" });
+  const executionId = runner.started[0]!;
+  const activityBefore = await fetch(`${api.origin}/api/sessions/${sessionId}/agent-activity`, { headers: authorization });
+  const before = await activityBefore.json() as { executions: Array<{ id: string; state: string; turnId: string }> };
+  assert.equal(before.executions.find((entry) => entry.id === executionId)?.state, "running", JSON.stringify(before));
+  assert.equal(before.executions.find((entry) => entry.id === executionId)?.turnId, runId);
+
+  const stop = await cancelRun(api, sessionId);
+  assert.equal(stop.status, 200);
+  assert.ok((await streamed).includes("run.cancelled"));
+  await waitUntil(() => runner.cancelled.length, (count) => count >= 1, { description: "the Runner cancel request" });
+  assert.ok(runner.cancelled.includes(executionId), "Stop cancels the execution the run started");
+  await waitUntil(async () => {
+    const response = await fetch(`${api.origin}/api/sessions/${sessionId}/agent-activity`, { headers: authorization });
+    return await response.json() as { executions: Array<{ id: string; state: string }> };
+  }, (body) => body.executions.find((entry) => entry.id === executionId)?.state === "cancelled",
+  { description: "the execution record to settle cancelled" });
+
+  const db = new DatabaseSync(resolve(api.dataDir, "catalog.sqlite"), { readOnly: true });
+  try {
+    const unread = db.prepare("SELECT source FROM agent_notifications WHERE session = ? AND read_at IS NULL").all(sessionId);
+    assert.deepEqual(unread, [], "the cancelled execution leaves no unread completion notice");
+  } finally { db.close(); }
+  const artifacts = await fetch(`${api.origin}/api/sessions/${sessionId}/artifact-outputs`, { headers: authorization });
+  assert.deepEqual(await artifacts.json(), [], "cancellation declares no artifact");
+
+  const next = await startRun(api, sessionId, "算了，2+2 等于几？");
+  assert.equal(next.status, 200);
+  assert.ok((await readUntilTerminal(next)).includes("run.completed"));
+  const prompts = gateway.prompts();
+  assert.ok(prompts.length >= 3, "a model request was made for the next user message");
+  const promptText = JSON.stringify(prompts[2]);
+  assert.match(promptText, /2\+2 等于几？/, "the new question is in the prompt");
+  assert.doesNotMatch(promptText, /Execution [^ ]+ on Runner .*cancelled/, "no cancelled-execution notice is attached to the user's run");
+  assert.doesNotMatch(promptText, /\[Execution notifications\]|\[Execution completion notices\]/, "no notice block is injected");
+});
+
+
+test("Stop leaves an earlier run's background Shell Execution running", { tags: ["swarm:required"] }, async (context) => {
+  const runner = await startManagedShellRunner(context);
+  const gateway = await startEarlierRunBackgroundGateway(context);
+  const api = await startApi(context, "stop-scope", startEarlierRunBackgroundGateway, { gateway, runnerUrl: runner.origin });
+  const sessionId = await createSession(api, "Stop scope", { approvalMode: "always_allow" });
+
+  const firstRun = await startRun(api, sessionId, "第一轮后台任务");
+  assert.equal(firstRun.status, 200);
+  assert.ok((await readUntilTerminal(firstRun)).includes("run.completed"));
+  await waitUntil(() => runner.started.length, (count) => count >= 1, { description: "the first background execution to start" });
+  const firstExecution = runner.started[0]!;
+
+  const secondRun = await startRun(api, sessionId, "第二轮后台任务");
+  assert.equal(secondRun.status, 200);
+  const secondStream = readUntilTerminal(secondRun);
+  await waitUntil(() => runner.started.length, (count) => count >= 2, { description: "the second background execution to start" });
+  const secondExecution = runner.started[1]!;
+  await waitUntil(() => gateway.runCount(), (count) => count >= 4, { description: "the second run to wait on its tool result" });
+
+  assert.equal((await cancelRun(api, sessionId)).status, 200);
+  assert.ok((await secondStream).includes("run.cancelled"));
+  await waitUntil(() => runner.cancelled.length, (count) => count >= 1, { description: "the second execution's cancel request" });
+  assert.deepEqual(runner.cancelled, [secondExecution], "only the stopped run's execution is cancelled");
+  const activity = await waitUntil(async () => {
+    const response = await fetch(`${api.origin}/api/sessions/${sessionId}/agent-activity`, { headers: authorization });
+    return await response.json() as { executions: Array<{ id: string; state: string }> };
+  }, (body) => body.executions.find((entry) => entry.id === secondExecution)?.state === "cancelled",
+  { description: "the second execution to settle cancelled" });
+  assert.equal(activity.executions.find((entry) => entry.id === firstExecution)?.state, "running", "the earlier run's execution keeps running");
+
+  // Clean up through the explicit per-execution route so the observer settles before teardown.
+  const manualCancel = await fetch(`${api.origin}/api/sessions/${sessionId}/agent-activity/executions/${encodeURIComponent(firstExecution)}/cancel`, { headers: authorization, method: "POST" });
+  assert.equal(manualCancel.status, 200);
+  await waitUntil(async () => {
+    const response = await fetch(`${api.origin}/api/sessions/${sessionId}/agent-activity`, { headers: authorization });
+    return await response.json() as { executions: Array<{ id: string; state: string }> };
+  }, (body) => body.executions.find((entry) => entry.id === firstExecution)?.state === "cancelled",
+  { description: "the earlier execution to settle after explicit cancel" });
 });

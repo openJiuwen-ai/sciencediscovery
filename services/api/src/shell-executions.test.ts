@@ -1876,3 +1876,135 @@ test("a running row whose writer lease expired is adopted after restart, never r
   assert.equal(finalizes, 1, "exactly one committed result");
   assert.equal(submissions, 0, "recovery never submits a replacement");
 });
+
+
+test("marking a turn stopped refuses a new submission without dispatch", async (context) => {
+  const f = await fixture(context);
+  f.service.markTurnsStopped(owner.sessionId, ["stopped-turn"]);
+  let submitted = 0;
+  const runner = {
+    startShellExecution: async () => { submitted += 1; throw new Error("must not dispatch"); },
+  } as unknown as RunnerClient;
+  await assert.rejects(
+    f.service.start(owner, { ...identity, turnId: "stopped-turn" }, () => runner, (id, dispatch) => dispatch(request(id))),
+    /Run stopped before the execution started/,
+  );
+  assert.equal(submitted, 0, "a stopped turn never reaches the Runner");
+});
+
+test("Stop cancels only the stopped turn's non-terminal executions and leaves no unread notice", async (context) => {
+  const f = await fixture(context);
+  const gates = new Map<string, ReturnType<typeof deferred<void>>>();
+  const cancelled: string[] = [];
+  const cancelledIds = new Set<string>();
+  const completed = new Set<string>();
+  let starts = 0;
+  const runner = {
+    startShellExecution: async (input: ShellExecutionRequest) => {
+      if (starts++ === 0) completed.add(input.executionId);
+      return { ...owner, id: input.executionId, state: "running", queuedAt: "now" };
+    },
+    cancelShellExecution: async (id: string) => {
+      cancelled.push(id);
+      cancelledIds.add(id);
+      gates.get(id)?.resolve();
+    },
+    getShellExecution: async (id: string) => {
+      if (completed.has(id)) return { ...owner, id, state: "completed", queuedAt: "now", startedAt: "now", result: f.result, version: f.ref };
+      if (!cancelledIds.has(id)) {
+        let gate = gates.get(id);
+        if (!gate) { gate = deferred<void>(); gates.set(id, gate); }
+        await gate.promise;
+      }
+      return { ...owner, id, state: "cancelled", queuedAt: "now" };
+    },
+  } as unknown as RunnerClient;
+  const startJob = async (turnId: string, background: boolean) => {
+    const job = await f.service.start(owner, { ...identity, turnId, background }, () => runner,
+      (id, dispatch) => dispatch(request(id)));
+    return job.id;
+  };
+  const terminal = await startJob("run-a", false);
+  assert.equal((await f.service.wait(terminal, owner, 1000)).state, "completed");
+  const runningA = await startJob("run-a", false);
+  const runningBackgroundA = await startJob("run-a", true);
+  const otherTurn = await startJob("run-b", false);
+  assert.equal(f.notices.unread(owner).length, 1, "the completed execution's notice starts unread");
+
+  const outcomes = await f.service.cancelForStoppedTurns(owner.sessionId, new Set(["run-a"]), () => runner);
+  assert.deepEqual(outcomes.map((entry) => entry.ok), [true, true, true], "terminal and running matches all handled");
+
+  await f.service.wait(runningA, owner, 1000);
+  await f.service.wait(runningBackgroundA, owner, 1000);
+  assert.deepEqual(cancelled.sort(), [runningA, runningBackgroundA].sort(), "only non-terminal run-a executions go to the Runner");
+  assert.equal((await f.service.get(runningA, owner)).state, "cancelled");
+  assert.equal((await f.service.get(runningBackgroundA, owner)).state, "cancelled");
+  assert.equal((await f.service.get(terminal, owner)).state, "completed", "a terminal execution is not cancelled");
+  assert.equal((await f.service.get(otherTurn, owner)).state, "running", "another turn's execution keeps running");
+  assert.equal(f.notices.prepareDelivery(owner), undefined, "Stop-cancelled results cannot wake the owner");
+  assert.equal(f.notices.unread(owner).length, 0, "existing unread notices of the stopped run are read; cancelled ones are born read");
+  const rows = f.db.prepare("SELECT source, read_at FROM agent_notifications WHERE session = ? AND agent = ?").all(owner.sessionId, owner.agentId) as Array<{ source: string; read_at: number | null }>;
+  for (const id of [runningA, runningBackgroundA, terminal]) {
+    const row = rows.find((entry) => entry.source === id);
+    assert.ok(row, `notification row retained for ${id}`);
+    assert.notEqual(row.read_at, null, `notification for ${id} is read`);
+  }
+
+  // Let the untouched turn finish so no observer is left behind.
+  cancelledIds.add(otherTurn);
+  gates.get(otherTurn)?.resolve();
+  await f.service.wait(otherTurn, owner, 1000);
+});
+
+test("a stop that lands during Runner acceptance cancels the accepted execution silently", async (context) => {
+  const f = await fixture(context);
+  const accepting = deferred<void>();
+  const cancelled = deferred<void>();
+  let id = "";
+  const runner = {
+    startShellExecution: async (input: ShellExecutionRequest) => {
+      id = input.executionId;
+      await accepting.promise;
+      return { ...owner, id, state: "running", queuedAt: "now" };
+    },
+    cancelShellExecution: async () => { cancelled.resolve(); },
+    getShellExecution: async () => {
+      await cancelled.promise;
+      return { ...owner, id, state: "cancelled", queuedAt: "now" };
+    },
+  } as unknown as RunnerClient;
+  const started = f.service.start(owner, { ...identity, turnId: "stopped-turn" }, () => runner,
+    (executionId, dispatch) => dispatch(request(executionId)));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  f.service.markTurnsStopped(owner.sessionId, ["stopped-turn"]);
+  accepting.resolve();
+  const job = await started;
+  assert.equal((await f.service.wait(job.id, owner, 1000)).state, "cancelled");
+  assert.equal(f.notices.unread(owner).length, 0, "the Stop race produces no unread notice");
+  assert.equal(f.notices.prepareDelivery(owner), undefined);
+});
+
+
+test("a failed Runner cancel keeps the execution for manual stop and still suppresses its later completion", async (context) => {
+  const f = await fixture(context);
+  const finish = deferred<void>();
+  const runner = {
+    startShellExecution: async (input: ShellExecutionRequest) => ({ ...owner, id: input.executionId, state: "running", queuedAt: "now" }),
+    cancelShellExecution: async () => { throw Object.assign(new Error("Runner refused"), { statusCode: 500 }); },
+    getShellExecution: async (id: string) => {
+      await finish.promise;
+      return { ...owner, id, state: "completed", queuedAt: "now", startedAt: "now", result: f.result, version: f.ref };
+    },
+  } as unknown as RunnerClient;
+  const job = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch(request(id)));
+  const outcomes = await f.service.cancelForStoppedTurns(owner.sessionId, new Set([identity.turnId]), () => runner);
+  assert.equal(outcomes.length, 1);
+  assert.equal(outcomes[0]!.id, job.id);
+  assert.equal(outcomes[0]!.ok, false);
+  assert.equal((await f.service.get(job.id, owner)).state, "running", "the execution stays visible for an explicit retry");
+
+  finish.resolve();
+  assert.equal((await f.service.wait(job.id, owner, 1000)).state, "completed");
+  assert.equal(f.notices.unread(owner).length, 0, "its later completion still produces no unread notice");
+  assert.equal(f.notices.prepareDelivery(owner), undefined);
+});

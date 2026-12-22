@@ -513,11 +513,67 @@ type RunEventSink = (event: RunStreamEvent, delivery?: RunEventDelivery) => void
 type RunEventSubscriber = (event: SessionRunEvent) => void;
 const runEventSubscribers = new Map<string, Set<RunEventSubscriber>>();
 
+type StopExecutionRunner = (runnerId: string) => RunnerClient;
+/** Bound the Stop response while cancellation reaches the Runner; a slow Runner
+ *  must not hold the cancelled turn's UI, and the silent settlement continues. */
+const STOP_EXECUTION_CANCEL_WAIT_MS = 3_000;
+
+/** The stopped turn itself and every child Agent (recursively) created under it. */
+function stoppedTurnIds(store: SessionStore, sessionId: string, rootTurnId: string): Set<string> {
+  const ids = new Set([rootTurnId]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const child of store.listSubagents(sessionId)) {
+      if (!ids.has(child.id) && ids.has(child.parentTurnId)) {
+        ids.add(child.id);
+        added = true;
+      }
+    }
+  }
+  return ids;
+}
+
+/** Mark the turns stopped synchronously (so no new execution can land), then
+ *  cancel their non-terminal executions and suppress their completion notices. */
+function beginStopRunExecutions(
+  store: SessionStore,
+  sessionId: string,
+  rootTurnId: string,
+  runner?: StopExecutionRunner,
+): Promise<void> {
+  const turnIds = stoppedTurnIds(store, sessionId, rootTurnId);
+  store.shellExecutions.markTurnsStopped(sessionId, [...turnIds]);
+  return store.shellExecutions.cancelForStoppedTurns(sessionId, turnIds, runner)
+    .then(() => undefined)
+    .catch((error) => {
+      runLog.warn("run_execution_stop_failed", {
+        errorMessage: shortErrorMessage(error), runId: rootTurnId, sessionId,
+      });
+    });
+}
+
+async function awaitStopExecutions(work: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([work, new Promise<void>((resolve) => { timer = setTimeout(resolve, STOP_EXECUTION_CANCEL_WAIT_MS); timer.unref(); })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** Stop only this Agent instance; its parent and sibling Agents remain available. */
-export function stopSessionSubagent(store: SessionStore, sessionId: string, subagentId: string): boolean {
+export async function stopSessionSubagent(
+  store: SessionStore,
+  sessionId: string,
+  subagentId: string,
+  runner?: StopExecutionRunner,
+): Promise<boolean> {
   if (!store.listSubagents(sessionId).some((child) => child.id === subagentId)) return false;
+  const stopExecutions = beginStopRunExecutions(store, sessionId, subagentId, runner);
   store.notifications.stopAgent({ sessionId, agentId: `subagent:${subagentId}` });
   activeSubagentAbortControllers.get(subagentId)?.abort(new Error("Subagent stopped by user"));
+  await awaitStopExecutions(stopExecutions);
   return true;
 }
 
@@ -4047,6 +4103,7 @@ export async function cancelCurrentSessionRun(
   store: SessionStore,
   sessionId: string,
   legacyResponse = false,
+  runner?: StopExecutionRunner,
 ): Promise<void> {
   if (!store.getSession(sessionId)) {
     sendError(response, 404, "Session not found");
@@ -4066,6 +4123,7 @@ export async function cancelCurrentSessionRun(
   }
   cancelledRuns.add(active.id);
   runLog.info("run_cancel_requested", { reason: "user_cancelled", runId: active.id, sessionId });
+  const stopExecutions = active.status === "queued" ? Promise.resolve() : beginStopRunExecutions(store, sessionId, active.id, runner);
   const controller = activeRunAbortControllers.get(active.id);
   if (controller) controller.abort();
   else if (active.status === "blocked" && active.configurationWait) {
@@ -4092,6 +4150,7 @@ export async function cancelCurrentSessionRun(
       }
     }
   }
+  await awaitStopExecutions(stopExecutions);
   sendJson(
     response,
     legacyResponse ? 202 : 200,
@@ -5669,6 +5728,7 @@ export async function cancelSessionRun(
   store: SessionStore,
   sessionId: string,
   runId: string,
+  runner?: StopExecutionRunner,
 ): Promise<void> {
   const run = await store.getSessionRun(sessionId, runId);
   if (!run) return sendError(response, 404, "Run not found");
@@ -5682,9 +5742,11 @@ export async function cancelSessionRun(
   }
   cancelledRuns.add(runId);
   runLog.info("run_cancel_requested", { reason: "user_cancelled", runId, sessionId });
+  const stopExecutions = run.status === "queued" ? Promise.resolve() : beginStopRunExecutions(store, sessionId, runId, runner);
   const controller = activeRunAbortControllers.get(runId);
   if (controller) {
     controller.abort();
+    await awaitStopExecutions(stopExecutions);
     sendJson(response, 202, run);
     return;
   }
@@ -5701,6 +5763,7 @@ export async function cancelSessionRun(
         type: "run.cancelled",
       });
       await publishRunEvent(store, sessionId, runId, { reason: "Configuration wait cancelled", run: cancelled, status: "cancelled", type: "run.status" });
+      await awaitStopExecutions(stopExecutions);
       sendJson(response, 200, cancelled);
       return;
     }
@@ -5720,8 +5783,10 @@ export async function cancelSessionRun(
     store.notifications.stop(sessionId);
     store.invalidateConnectorConfigurationRequestsForStop(sessionId);
     activeRunAbortControllers.get(runId)?.abort();
+    await awaitStopExecutions(stopExecutions);
     sendJson(response, 202, current);
     return;
   }
+  await awaitStopExecutions(stopExecutions);
   sendJson(response, 202, run);
 }
