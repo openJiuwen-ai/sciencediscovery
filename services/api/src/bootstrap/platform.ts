@@ -591,6 +591,11 @@ export function createPlatformServices(
           : "this session has no searches yet.");
       }
       const summary = summariseRun(run, await evolutionStore.readEvents(run.id));
+      if (!isEvolveRunActive(run.status)) {
+        // The Agent is reading the terminal result itself. Do not wake it again
+        // after this turn to report the same completion.
+        store.notifications.markRead({ sessionId: run.sessionId, agentId: "main" }, "background", run.id);
+      }
       if (!summary.bestCodeHash) return summary;
       // Hand the winner over with the numbers. Without it the reader had scores
       // and a one-line change summary, and set out to rebuild the program from
