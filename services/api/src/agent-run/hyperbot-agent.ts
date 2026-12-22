@@ -43,6 +43,17 @@ const terminalStates = new Set(["succeeded", "failed", "interrupted", "cancelled
 const runStates = new Set(["queued", "running", "waiting_user", "waiting_child", "waiting_computer", ...terminalStates]);
 const transientStatuses = new Set([408, 429, 502, 503, 504]);
 const requestTimeoutMs = 10_000;
+const HYPERBOT_NATIVE_WEB_TOOLS = ["web_search", "fetch_webpage"] as const;
+
+function hyperbotToolPolicy(
+  options: Pick<NativeAgentOptions, "enabledConnectorIds" | "toolPolicy">,
+): NativeAgentOptions["toolPolicy"] {
+  if (options.enabledConnectorIds.includes("web")) return options.toolPolicy;
+  return {
+    ...options.toolPolicy,
+    disallowed: [...new Set([...(options.toolPolicy?.disallowed ?? []), ...HYPERBOT_NATIVE_WEB_TOOLS])],
+  };
+}
 const reconnectWindowMs = 25_000;
 /** How often a paused execution is first re-read while its host tools are pending. */
 const hostWaitPollMs = 500;
@@ -553,7 +564,8 @@ class HyperbotAgent implements NativeAgentHandle {
       }
       if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
       if (this.enforcedMaxModelTurns !== undefined && (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0)) throw new Error("Invalid Hyperbot model budget");
-      const nativeWebTools = this.config.toolCatalog && (this.options.webFetch || this.options.webSearch)
+      const webEnabled = this.options.enabledConnectorIds.includes("web");
+      const nativeWebTools = this.config.toolCatalog && webEnabled && (this.options.webFetch || this.options.webSearch)
         ? await hyperbotWebTools(this.config)
         : undefined;
       const tools = this.config.toolCatalog ? await prepareHyperbotTools(
@@ -687,7 +699,7 @@ class HyperbotAgent implements NativeAgentHandle {
         // and malformed tool-arg turns are retried inside the gateway via recoverTruncatedTurns.
         unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint, modelPolicy,
           signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
-            toolPolicy: this.options.toolPolicy,
+            toolPolicy: hyperbotToolPolicy(this.options),
             recoverTruncatedTurns: true,
             takeResearchGuidance: this.options.takeResearchGuidance,
             ...(this.options.disabledMcpSources?.length

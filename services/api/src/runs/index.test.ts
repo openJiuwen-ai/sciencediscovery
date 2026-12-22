@@ -911,6 +911,9 @@ test("a Hyperbot Bot without native web_search records the product Web search th
     nativeWebSearchAvailable: async () => true }), true, "a native grant alone is search");
   assert.equal(await webSearchReadyForRun({ hyperbotConfig, webSearch, settings: () => off,
     nativeWebSearchAvailable: async () => false }), false);
+  assert.equal(await webSearchReadyForRun({ hyperbotConfig, webSearch: undefined, settings: () => freeEngine,
+    nativeWebSearchAvailable: async () => { throw new Error("disabled Web connector must not probe the Bot"); } }), false,
+  "a disabled Web connector ignores native Bot grants");
   assert.equal(await webSearchReadyForRun({ webSearch, settings: () => freeEngine,
     nativeWebSearchAvailable: async () => { throw new Error("no Hyperbot run"); } }), true,
   "a non-Hyperbot run never probes the Bot");
