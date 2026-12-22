@@ -195,24 +195,30 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
           return;
         }
         const results = body.messages.slice(lastUser + 1).filter((message: { role: string }) => message.role === "tool");
-        const intent = results.length === 0
-          ? { name: "get_evolve_budget", arguments: {} }
-          : results.length === 1
-            ? {
-              name: "create_evolve_run",
-              arguments: {
-                algorithm: scenario.algorithm,
-                mode: "custom_script",
-                statement: "Improve the deterministic bounded score",
-                howScored: "Mean solve value on held-out cases",
-                startingPointPath: baselinePath,
-                evaluatorSource,
-                split: { gateShards: 8, rolloutShards: 4, testShards: 2, seed: 0, shardRows: 1, trainRows: null },
-                expansions: 4,
-                workers: 1,
-              },
-            }
-            : undefined;
+        // Under JiuwenSwarm the evolve tools sit behind tool_search: promote
+        // them before the scripted model calls them.
+        const offered = new Set((body.tools ?? []).map((tool) => tool.function?.name));
+        const called = new Set(results.map((message) => message.name));
+        const intent = !offered.has("get_evolve_budget")
+          ? { name: "tool_search", arguments: { query: "select:get_evolve_budget,create_evolve_run" } }
+          : !called.has("get_evolve_budget")
+            ? { name: "get_evolve_budget", arguments: {} }
+            : !called.has("create_evolve_run")
+              ? {
+                name: "create_evolve_run",
+                arguments: {
+                  algorithm: scenario.algorithm,
+                  mode: "custom_script",
+                  statement: "Improve the deterministic bounded score",
+                  howScored: "Mean solve value on held-out cases",
+                  startingPointPath: baselinePath,
+                  evaluatorSource,
+                  split: { gateShards: 8, rolloutShards: 4, testShards: 2, seed: 0, shardRows: 1, trainRows: null },
+                  expansions: 4,
+                  workers: 1,
+                },
+              }
+              : undefined;
         sse(response, intent
           ? { role: "assistant", tool_calls: [{ index: 0, id: randomUUID(), type: "function", function: { name: intent.name, arguments: JSON.stringify(intent.arguments) } }] }
           : { role: "assistant", content: "Background search submitted." }, intent ? "tool_calls" : "stop");

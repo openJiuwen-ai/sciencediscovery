@@ -131,14 +131,20 @@ const provider = createServer(async (request, response) => {
       const history = body.messages.slice(lastUser + 1);
       const results = history.filter(m => m.role === 'tool');
       assert.ok(!JSON.stringify(results).includes('refusedBecause'), JSON.stringify(results));
-      const call = results.length === 0 ? { name: 'get_evolve_budget', arguments: {} }
-        : results.length === 1 ? { name: 'create_evolve_run', arguments: {
+      // Under JiuwenSwarm the evolve tools sit behind tool_search: promote them
+      // before the scripted model calls them.
+      const offered = new Set((body.tools ?? []).map(t => t.function?.name));
+      const called = new Set(results.map(m => m.name));
+      const call = !offered.has('get_evolve_budget')
+        ? { name: 'tool_search', arguments: { query: 'select:get_evolve_budget,create_evolve_run' } }
+        : !called.has('get_evolve_budget') ? { name: 'get_evolve_budget', arguments: {} }
+        : !called.has('create_evolve_run') ? { name: 'create_evolve_run', arguments: {
           algorithm: scenario.algorithm, mode: 'custom_script', statement: 'Improve deterministic bounded score',
           howScored: 'Mean solve value on held-out cases', startingPointPath: baselinePath,
           evaluatorSource, split: { gateShards: 8, rolloutShards: 4, testShards: 2, seed: 0, shardRows: 1, trainRows: null },
           expansions: 4, workers: 1,
         } } : undefined;
-      if (results.length === 1) assert.match(JSON.stringify(results), /low/);
+      if (called.has('get_evolve_budget')) assert.match(JSON.stringify(results), /low/);
       sse(response, call ? { role: 'assistant', tool_calls: [{ index: 0, id: randomUUID(), type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
         : { role: 'assistant', content: 'Background search submitted.' }, call ? 'tool_calls' : 'stop');
       return;
