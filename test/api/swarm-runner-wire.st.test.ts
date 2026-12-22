@@ -191,7 +191,7 @@ test("a Python scriptPath is rejected before Runner dispatch and the same script
   assert.match(rejected.results[0]!, /command=\\?"python /u);
   assert.equal(f.submissions(), 0);
   const executed = await f.command("Run the same Python script with an explicit interpreter.",
-    { args: { command: `python ${script}` } });
+    { args: { command: `python3 ${script}` } });
   assert.equal(shellResult(executed.results[0]).state, "completed");
   assert.equal(shellResult(executed.results[0]).exitCode, 0);
   assert.match(executed.results[0]!, /stdout:\s+6 GGCCAT/u);

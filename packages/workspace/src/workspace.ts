@@ -975,15 +975,38 @@ async function resolveSandboxScriptPath(
   return { hostPath: canonicalScript, path: `${sandboxRoot}/${relativeScriptPath}` };
 }
 
-const NON_BASH_SCRIPT_EXTENSION = /\.(?:py|pyw|r|rscript|jl|js|mjs|cjs|ts|tsx|rb|pl|pm|lua|php|ps1|psm1|bat|cmd|awk|sed|ksh|zsh|fish|csh|tcsh)$/iu;
 const BASH_SHEBANG_INTERPRETER = /^(?:bash|sh)(?:\.exe)?$/iu;
+const NON_BASH_SCRIPT_KINDS: Readonly<Record<string, { interpreter?: string; label: string }>> = {
+  ".awk": { interpreter: "awk", label: "awk" },
+  ".bat": { label: "Windows batch" },
+  ".cjs": { interpreter: "node", label: "JavaScript" },
+  ".cmd": { label: "Windows batch" },
+  ".csh": { interpreter: "csh", label: "csh" },
+  ".fish": { interpreter: "fish", label: "fish" },
+  ".jl": { interpreter: "julia", label: "Julia" },
+  ".js": { interpreter: "node", label: "JavaScript" },
+  ".ksh": { interpreter: "ksh", label: "KornShell" },
+  ".lua": { interpreter: "lua", label: "Lua" },
+  ".mjs": { interpreter: "node", label: "JavaScript" },
+  ".php": { interpreter: "php", label: "PHP" },
+  ".pl": { interpreter: "perl", label: "Perl" },
+  ".pm": { interpreter: "perl", label: "Perl" },
+  ".ps1": { interpreter: "pwsh", label: "PowerShell" },
+  ".psm1": { interpreter: "pwsh", label: "PowerShell" },
+  ".py": { interpreter: "python", label: "Python" },
+  ".pyw": { interpreter: "python", label: "Python" },
+  ".r": { interpreter: "Rscript", label: "R" },
+  ".rb": { interpreter: "ruby", label: "Ruby" },
+  ".rscript": { interpreter: "Rscript", label: "R" },
+  ".sed": { interpreter: "sed", label: "sed" },
+  ".tcsh": { interpreter: "tcsh", label: "tcsh" },
+  ".ts": { interpreter: "node", label: "TypeScript" },
+  ".tsx": { interpreter: "node", label: "TypeScript" },
+  ".zsh": { interpreter: "zsh", label: "Zsh" },
+};
 
-function nonBashExtensionKind(hostPath: string): string | undefined {
-  const extension = extname(hostPath).toLowerCase();
-  if (extension === ".py" || extension === ".pyw") return "Python";
-  if (extension === ".r" || extension === ".rscript") return "R";
-  if (NON_BASH_SCRIPT_EXTENSION.test(extension)) return `a non-Bash script (${extension})`;
-  return undefined;
+function nonBashExtensionKind(hostPath: string): { interpreter?: string; label: string } | undefined {
+  return NON_BASH_SCRIPT_KINDS[extname(hostPath).toLowerCase()];
 }
 
 function shebangInterpreter(firstLine: string): string | undefined {
@@ -995,6 +1018,16 @@ function shebangInterpreter(firstLine: string): string | undefined {
     interpreter = tokens.slice(1).find((token) => !token.startsWith("-") && !token.includes("=")) ?? "";
   }
   return interpreter.split(/[\\/]/u).pop() ?? "";
+}
+
+function shebangSuggestedInterpreter(interpreter: string): string | undefined {
+  const base = interpreter.toLowerCase().replace(/\.exe$/u, "");
+  if (/^(?:python(?:\d+(?:\.\d+)*)?|py)$/u.test(base)) return "python";
+  if (base === "r" || base === "rscript") return "Rscript";
+  if (base === "node" || base === "nodejs") return "node";
+  if (base === "pwsh" || base === "powershell") return "pwsh";
+  if (/^[a-z0-9][a-z0-9._-]*$/u.test(base)) return interpreter.replace(/\.exe$/iu, "");
+  return undefined;
 }
 
 async function readFirstLine(hostPath: string): Promise<string> {
@@ -1021,33 +1054,27 @@ async function nonBashScriptRejection(hostPath: string, requestedPath: string): 
     { constraint: "scriptPath must be a Bash script", field: "scriptPath", received: requestedPath },
   );
 
+  const genericGuidance = "Run it through command with the script's own explicit interpreter instead, rather than passing it to Bash via scriptPath.";
   const extensionKind = nonBashExtensionKind(hostPath);
-  if (extensionKind === "Python") {
-    return reject(
-      `"${requestedPath}" is a Python script`,
-      `Run it through command with an explicit interpreter instead, for example command="python ${requestedPath}" (such as command="python analysis.py").`,
-    );
-  }
-  if (extensionKind === "R") {
-    return reject(
-      `"${requestedPath}" is an R script`,
-      `Run it through command with an explicit interpreter instead, for example command="Rscript ${requestedPath}" (such as command="Rscript analysis.R").`,
-    );
-  }
   if (extensionKind) {
     return reject(
-      `"${requestedPath}" has a non-Bash script extension`,
-      `Run it through command with the explicit interpreter instead, for example command="python ${requestedPath}".`,
+      `"${requestedPath}" is a ${extensionKind.label} script`,
+      extensionKind.interpreter
+        ? `Run it through command with an explicit interpreter instead, for example command="${extensionKind.interpreter} ${requestedPath}".`
+        : genericGuidance,
     );
   }
 
   const interpreter = shebangInterpreter(await readFirstLine(hostPath));
   if (interpreter !== undefined && !BASH_SHEBANG_INTERPRETER.test(interpreter)) {
+    const suggested = interpreter ? shebangSuggestedInterpreter(interpreter) : undefined;
     return reject(
       interpreter
         ? `"${requestedPath}" declares non-Bash interpreter "${interpreter}" in its shebang`
         : `"${requestedPath}" has a shebang without a sh/bash interpreter`,
-      `Run it through command with the explicit interpreter instead, for example command="python ${requestedPath}" (or command="Rscript analysis.R" for R).`,
+      suggested
+        ? `Run it through command with an explicit interpreter instead, for example command="${suggested} ${requestedPath}".`
+        : genericGuidance,
     );
   }
   return undefined;
