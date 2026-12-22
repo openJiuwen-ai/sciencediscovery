@@ -1,0 +1,131 @@
+# Copyright (C) 2026 Huawei Technologies Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
+# Dedicated Windows Installed-Client E2E test group (P0-P24, 65 spec files / 358 tests).
+# Called by `ci.yml` immediately after `windows-desktop` builds and uploads
+# `windows-desktop-installer` in `daily` (Nightly) and `release` profiles.
+# Runs in parallel with `windows-installed-e2e` (L4 Mock) on multiple runners,
+# and is declared ahead of it so it queues first on a single runner.
+#
+# Installs the built NSIS setup.exe silently, sets SD_INSTALLED_EXE and
+# SD_UPDATE_ARTIFACT_DIR (so E2E-UPD-01-02 verifies latest.yml/blockmap/sha512),
+# and executes apps/desktop/e2e/installed.config.ts over CDP.
+
+name: Windows Installed E2E (P0-P4)
+
+on:
+  workflow_call:
+    inputs:
+      installer-artifact:
+        description: "Name of the Windows installer artifact uploaded by the build gate"
+        type: string
+        default: windows-desktop-installer
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installed-e2e:
+    name: Windows Installed E2E (P0-P4)
+    runs-on: windows-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CI: "true"
+      NO_PROXY: "127.0.0.1,localhost,::1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+          cache: pnpm
+
+      - name: Download built Windows installer artifact
+        id: download-installer
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.installer-artifact }}
+          path: dist-win-installer
+
+      - name: Check Windows installer availability
+        id: check-installer
+        run: |
+          $installers = @(Get-ChildItem -Path "dist-win-installer/ScienceDiscovery-*-win-x64-setup.exe" -File -ErrorAction SilentlyContinue)
+          if ($installers.Count -eq 1) {
+            "has_installer=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Found installer: $($installers[0].FullName)"
+          } else {
+            "has_installer=false" >> $env:GITHUB_OUTPUT
+            Write-Host "::warning::Artifact '${{ inputs.installer-artifact }}' does not contain a single Windows installer (found $($installers.Count)); skipping Windows Installed E2E (P0-P4)."
+          }
+
+      - name: Install Windows package silently
+        if: steps.check-installer.outputs.has_installer == 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installers = @(Get-ChildItem -Path "dist-win-installer/ScienceDiscovery-*-win-x64-setup.exe" -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly 1 Windows installer in dist-win-installer, found $($installers.Count)"
+          }
+          $setupExe = $installers[0].FullName
+          $installRoot = "D:\ProgramData\SD"
+          New-Item -ItemType Directory -Force -Path $installRoot | Out-Null
+          Write-Host "Installing $setupExe into $installRoot ..."
+          $proc = Start-Process -FilePath $setupExe -ArgumentList "/S", "/D=$installRoot" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "NSIS silent install failed with exit code $($proc.ExitCode)"
+          }
+          $found = Get-ChildItem -Path $installRoot -Filter "ScienceDiscovery.exe" -Recurse -File | Select-Object -First 1
+          if (-not $found) {
+            throw "ScienceDiscovery.exe not found under $installRoot after silent install"
+          }
+          Write-Host "Installed exe: $($found.FullName)"
+          "SD_INSTALLED_EXE=$($found.FullName)" >> $env:GITHUB_ENV
+          "SD_UPDATE_ARTIFACT_DIR=$((Resolve-Path 'dist-win-installer').Path)" >> $env:GITHUB_ENV
+
+      - name: Install workspace dependencies
+        if: steps.check-installer.outputs.has_installer == 'true'
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install shared Playwright and link dependencies
+        if: steps.check-installer.outputs.has_installer == 'true'
+        run: |
+          node test/sync-e2e.mjs --write
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --prefix .e2e
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node test/sync-e2e.mjs --link
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Windows Installed E2E suite (P0-P4)
+        if: steps.check-installer.outputs.has_installer == 'true'
+        env:
+          SD_INSTALLED_EVIDENCE_DIR: ${{ github.workspace }}/.ci-results/windows-installed-e2e
+          CI_RESULT_FILE: ${{ github.workspace }}/.ci-results/windows-installed-e2e/playwright.json
+          E2E_LLM_BASE_URL: ${{ secrets.E2E_LLM_BASE_URL }}
+          E2E_LLM_MODEL: ${{ secrets.E2E_LLM_MODEL }}
+          E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:SD_INSTALLED_EVIDENCE_DIR | Out-Null
+          node ".\.e2e\node_modules\@playwright\test\cli.js" test -c apps/desktop/e2e/installed.config.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows Installed E2E results
+        if: always() && steps.check-installer.outputs.has_installer == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installed-e2e-results
+          path: .ci-results/windows-installed-e2e
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14

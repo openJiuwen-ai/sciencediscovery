@@ -2056,6 +2056,20 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  windows-desktop-e2e-p0-p4:
+    name: Windows Installed E2E (P0-P4)
+    needs: [policy, windows-desktop]
+    # Runs immediately after the Windows installer build succeeds in daily
+    # (Nightly) and release profiles. Declared before `windows-installed-e2e`
+    # so it runs ahead of L4 Mock when only one Windows runner is available,
+    # and in parallel with L4 Mock when multiple runners are available.
+    if: ${{ needs.policy.outputs.test_layers == 'true' && (needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'release') && needs.windows-desktop.result == 'success' }}
+    uses: ./.github/workflows/windows-desktop-e2e-p0-p4.yml
+    permissions:
+      actions: read
+      contents: read
+    secrets: inherit
+
   windows-installed-e2e:
     name: Windows installed client E2E
     needs: [policy, windows-desktop]
