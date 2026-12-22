@@ -37,7 +37,7 @@ import {
 import { setLanguage, TEXT } from "../src/text.js";
 import { CdrTree, layoutCdrTree } from "../src/views/evolve/CdrTree.js";
 import { EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
-import { EvolveDetail } from "../src/views/evolve/EvolveDetail.js";
+import { EvolveDetail, RoundProgress } from "../src/views/evolve/EvolveDetail.js";
 import { EvolveTree } from "../src/views/evolve/EvolveTree.js";
 import { EvolveTreeSection } from "../src/views/evolve/EvolveTreeSection.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
@@ -316,6 +316,243 @@ test("EvolveDetail keeps the continue panel beside the restored tree section", a
     await act(async () => { await Promise.resolve(); });
     assert.equal(panel.root.findAllByType(EvolveTreeSection).length, 1);
     assert.equal(panel.root.findAllByType(EvolveContinuePanel).length, 1);
+  } finally {
+    await act(async () => panel.unmount());
+  }
+});
+
+function rect(top: number, height: number) {
+  return {
+    bottom: top + height,
+    height,
+    left: 0,
+    right: 240,
+    top,
+    width: 240,
+    x: 0,
+    y: top,
+    toJSON: () => ({}),
+  };
+}
+
+class ListBox {
+  clientHeight = 96;
+  scrollTop = 0;
+  getBoundingClientRect() { return rect(0, this.clientHeight); }
+}
+
+class BestRow {
+  offsetHeight = 28;
+  parentElement: ListBox;
+  constructor(private readonly list: ListBox) {
+    this.parentElement = list;
+  }
+  getBoundingClientRect() { return rect(220 - this.list.scrollTop, this.offsetHeight); }
+}
+
+class TreeViewport {
+  clientHeight = 120;
+  clientWidth = 220;
+  scrollLeft = 0;
+  scrollTop = 0;
+  addEventListener() {}
+  removeEventListener() {}
+  scrollTo(left: number, top: number) {
+    this.scrollLeft = left;
+    this.scrollTop = top;
+  }
+}
+
+function cdrRunEvents(): EvolveEventRecord[] {
+  const events: EvolveEventRecord[] = [{
+    createdAt: "2026-12-22T00:00:01.000Z",
+    event: { baselineScore: 0.2, nodeIndex: 0, type: "seeded" },
+    sequence: 1,
+  }];
+  let sequence = 1;
+  const add = (event: EvolveEventRecord["event"]) => {
+    sequence += 1;
+    events.push({ createdAt: `2026-12-22T00:00:${String(sequence).padStart(2, "0")}.000Z`, event, sequence });
+  };
+  for (let index = 1; index < FOLD_THRESHOLD; index += 1) {
+    add({
+      depth: 1,
+      gatePassed: true,
+      nodeIndex: index,
+      parentIndex: 0,
+      score: 0.3 + index / 100,
+      type: "expanded",
+      valid: true,
+    });
+    add({ accepted: true, nodeIndex: index, reason: "kept", type: "merged" });
+  }
+  add({
+    depth: 2,
+    gatePassed: true,
+    nodeIndex: FOLD_THRESHOLD,
+    parentIndex: 1,
+    score: 0.91,
+    type: "expanded",
+    valid: true,
+  });
+  add({ accepted: true, nodeIndex: FOLD_THRESHOLD, reason: "kept", type: "merged" });
+  add({
+    bestNodeIndex: FOLD_THRESHOLD,
+    candidates: FOLD_THRESHOLD + 1,
+    status: "succeeded",
+    type: "search_finished",
+  });
+  return events;
+}
+
+test("selecting a node, locating the best row and scrolling stay with the continue panel", async () => {
+  setLanguage("zh-CN");
+  const events = cdrRunEvents();
+  const list = new ListBox();
+  const bestRow = new BestRow(list);
+  const viewport = new TreeViewport();
+  const client = {
+    fetchStream: async () => new Response(""),
+    request: async (path: string) => {
+      if (path.includes("/events")) return events;
+      if (path.endsWith("/round")) {
+        return {
+          runId: "run-tree-1",
+          sessionId: "session-tree-1",
+          parentRunId: null,
+          researchScopeId: null,
+          origin: null,
+          canContinue: true,
+          reason: null,
+          lastRound: { engineRound: 1, commitId: "c1", items: [{ itemId: "A" }] },
+          nextItems: [{ itemId: "B" }],
+        };
+      }
+      return [];
+    },
+  } as unknown as ApiClient;
+
+  let panel!: ReactTestRenderer;
+  await act(async () => {
+    panel = create(<EvolveDetail
+      client={client}
+      onError={() => {}}
+      onRunChanged={() => {}}
+      run={run({ lastSeq: 1, status: "succeeded" })}
+    />, {
+      createNodeMock: (node: { props: { className?: string }; type?: unknown }) => {
+        const className = String(node.props.className ?? "");
+        if (className.includes("cdr-viewport")) return viewport;
+        if (className.includes("evolve-node-rows")) return list;
+        if (node.type === "li") return bestRow;
+        return null;
+      },
+    });
+  });
+  try {
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    assert.equal(panel.root.findAllByType(EvolveContinuePanel).length, 1);
+    assert.equal(textOf(panel.root).includes(TEXT.evolve.continueRound.continue), true);
+    assert.equal(panel.root.findAll((node) => textOf(node) === TEXT.evolve.detail.nodeTitle(FOLD_THRESHOLD)).length, 0);
+
+    await act(async () => {
+      panel.root.findAll((node) =>
+        node.type === "button" && String(node.props.className).includes("evolve-node-row"))[1]!.props.onClick();
+    });
+    assert.equal(panel.root.findAll((node) =>
+      node.type === "button" && node.props["aria-pressed"] === true).length > 0, true);
+
+    const locate = panel.root.findAll((node) =>
+      node.type === "button" && String(node.props.className).includes("cdr-locate"))[0];
+    assert.ok(locate, "the restored CDR tree still offers locate-best");
+    const beforeList = list.scrollTop;
+    const beforeTree = viewport.scrollTop;
+    await act(async () => { locate!.props.onClick(); });
+    assert.equal(panel.root.findAll((node) =>
+      textOf(node).includes(TEXT.evolve.detail.nodeTitle(FOLD_THRESHOLD))).length > 0, true);
+    assert.equal(list.scrollTop > beforeList, true, `list scrolled to ${list.scrollTop}`);
+    assert.equal(viewport.scrollTop !== beforeTree || viewport.scrollLeft !== 0, true);
+    assert.equal(panel.root.findAllByType(EvolveContinuePanel).length, 1);
+    assert.equal(textOf(panel.root).includes(TEXT.evolve.continueRound.continue), true);
+    assert.equal(textOf(panel.root).includes(TEXT.evolve.continueRound.recomputed("")), false);
+  } finally {
+    await act(async () => panel.unmount());
+  }
+});
+
+test("an interrupted live round closes without inventing a continue receipt", async () => {
+  setLanguage("zh-CN");
+  const current = run({
+    algorithm: "puct",
+    goal: {
+      ...run().goal,
+      algorithm: "puct",
+      engine: "stub",
+      scorecard: {
+        hash: "sha256:card",
+        criteria: [{
+          direction: "maximize",
+          id: "score",
+          measure: { kind: "npu_job", scriptCas: "sha256:script", timeoutSeconds: 120 },
+          name: "Score",
+          normalize: { kind: "identity" },
+          weight: 1,
+        }],
+      },
+    },
+    lastSeq: 1,
+    status: "running",
+  });
+  const events: EvolveEventRecord[] = [
+    { createdAt: "2026-12-22T00:00:01.000Z", event: { baselineScore: 0.2, nodeIndex: 0, type: "seeded" }, sequence: 1 },
+    { createdAt: "2026-12-22T00:00:02.000Z", event: { ancestorVisits: [{ nodeIndex: 0, visits: 1 }], nodeIndex: 0, type: "selected" }, sequence: 2 },
+  ];
+  const client = {
+    fetchStream: async () => new Response(""),
+    request: async (path: string) => {
+      if (path.includes("/events")) return events;
+      if (path.endsWith("/round")) {
+        return {
+          runId: current.id,
+          sessionId: current.sessionId,
+          parentRunId: null,
+          researchScopeId: null,
+          origin: null,
+          canContinue: false,
+          reason: TEXT.evolve.continueRound.noRound,
+          lastRound: null,
+          nextItems: [],
+        };
+      }
+      return [];
+    },
+  } as unknown as ApiClient;
+
+  let reportFailure!: () => void;
+  function Harness() {
+    const [status, setStatus] = React.useState(current.status);
+    reportFailure = () => setStatus("failed");
+    return <EvolveDetail client={client} onError={() => {}} onRunChanged={() => {}} run={{ ...current, status }} />;
+  }
+
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(<Harness />); });
+  try {
+    await act(async () => { await Promise.resolve(); });
+    assert.equal(panel.root.findAllByType(RoundProgress).length, 1);
+    assert.equal(panel.root.findAllByType(EvolveContinuePanel).length, 1);
+    assert.equal(textOf(panel.root).includes(TEXT.evolve.continueRound.continue), false);
+    assert.equal(textOf(panel.root).includes("重算："), false);
+
+    await act(async () => { reportFailure(); });
+    await act(async () => { await Promise.resolve(); });
+    assert.equal(panel.root.findAllByType(RoundProgress).length, 0);
+    assert.equal(panel.root.findAllByProps({ className: "evolve-tree-spinner" }).length, 0);
+    assert.equal(panel.root.findAllByType(EvolveContinuePanel).length, 1);
+    assert.equal(textOf(panel.root).includes(TEXT.evolve.continueRound.continue), false);
+    assert.equal(textOf(panel.root).includes(TEXT.evolve.continueRound.retry), false);
+    assert.equal(textOf(panel.root).includes("重算："), false);
   } finally {
     await act(async () => panel.unmount());
   }
