@@ -50,6 +50,7 @@ async function setup(t: TestContext, scenario: string, childReplies: Reply[], pa
   const parentFinish = "The parent received the calibration handoff.";
   const taskKey = `owned-task-${scenario}`;
   const parentTurns: ModelMessage[][] = [];
+  const parentToolNames: string[][] = [];
   const childTurns: Array<{ messages: ModelMessage[]; tools: string[] }> = [];
   let release = () => {};
   const barrier = held ? new Promise<void>(done => { release = done; }) : undefined;
@@ -69,6 +70,7 @@ async function setup(t: TestContext, scenario: string, childReplies: Reply[], pa
     }
     if (!user.includes(parentPrompt)) return false;
     parentTurns.push(messages);
+    parentToolNames.push((body.tools as Array<{ function: { name: string } }> | undefined)?.map(tool => tool.function.name) ?? []);
     modelReply(response, parentTurns.length === 1 ? {
       id: taskKey, name: "task", args: { description: name, prompt: childPrompt, ...params },
     } : parentFinish);
@@ -82,7 +84,12 @@ async function setup(t: TestContext, scenario: string, childReplies: Reply[], pa
     const receipt = parentTurns.at(-1)?.find(message => message.role === "tool" && message.tool_call_id === taskKey);
     assert.ok(receipt, JSON.stringify({ parentTurns, ordinaryRequests: api.modelRequests.map(request =>
       (request.messages as ModelMessage[] | undefined)?.filter(message => message.role === "user")) }));
-    return JSON.parse(await modelToolText(receipt.content)) as TaskSummary;
+    const text = await modelToolText(receipt.content);
+    try {
+      return JSON.parse(text) as TaskSummary;
+    } catch (error) {
+      throw new Error(`Expected JSON task receipt (taskVisible=${parentToolNames[0]?.includes("task") ?? false}): ${text}`, { cause: error });
+    }
   };
   return { ...api, root, children, begin: () => api.start(parentPrompt), finish, release, parentTurns, childTurns };
 }

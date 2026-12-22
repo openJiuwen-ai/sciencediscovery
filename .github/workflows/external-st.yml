@@ -199,5 +199,7 @@ jobs:
           path: |
             .ci-results/st-external
             ${{ runner.temp }}/st-external-runtime/with-jiuwenswarm/jiuwenswarm-test.log
+            ${{ runner.temp }}/st-external-runtime/swarm/*/with-jiuwenswarm/jiuwenswarm-test.log
+            ${{ runner.temp }}/st-external-runtime/swarm/*/with-jiuwenswarm/home/*.log
           include-hidden-files: true
           if-no-files-found: warn

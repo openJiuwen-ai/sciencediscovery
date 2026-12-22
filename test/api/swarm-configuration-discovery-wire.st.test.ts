@@ -54,7 +54,12 @@ async function setup(t: TestContext) {
     const messages = f.modelRequests.at(-1)?.messages as ToolMessage[];
     const records = messages.filter(row => row.role === "tool" && row.tool_call_id === id);
     assert.equal(records.length, 1);
-    return JSON.parse(await modelToolText(records[0]!.content)) as Result;
+    const text = await modelToolText(records[0]!.content);
+    try {
+      return JSON.parse(text) as Result;
+    } catch (error) {
+      throw new Error(`Expected JSON configuration receipt: ${text}`, { cause: error });
+    }
   };
   const overview = (limit: number, cursor?: string) => call({ action: "search", query: "settings", limit, ...(cursor ? { cursor } : {}) });
   return { ...f, call, cards, overview, scope, settings };
