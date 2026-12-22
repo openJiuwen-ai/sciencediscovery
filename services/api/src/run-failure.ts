@@ -95,7 +95,7 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
     return "model-credential-missing";
   }
   // Hyperbot is selected but has no usable connection settings. The factory sets
-  // the code so the card can point at Settings › Hyperbot connection instead of
+  // the code so the card can explain the missing configuration instead of
   // falling into the "unexpected run error" catch-all (#2173).
   if (error instanceof Error && "code" in error && error.code === "hyperbot-unconfigured") {
     return "hyperbot-unconfigured";

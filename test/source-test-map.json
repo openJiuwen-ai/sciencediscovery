@@ -6162,18 +6162,6 @@
       ]
     },
     {
-      "source": "apps/desktop/src/views/settings/HyperbotSettings.tsx",
-      "risk": "P1",
-      "owner": "desktop",
-      "tests": [
-        {
-          "source": "apps/desktop/tests/hyperbot-connection.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
       "source": "apps/desktop/src/views/settings/hyperbot-copy.ts",
       "risk": "P1",
       "owner": "desktop",
