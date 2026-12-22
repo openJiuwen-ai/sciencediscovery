@@ -58,6 +58,15 @@ import { OFFLINE_CDR, offlineCdrGoal } from "./offline-cdr.js";
 import { probeEvolveSandbox, toSidecarCapability, type EvolveSandboxCapability } from "./sandbox.js";
 import { EvolveSidecarError, type EvolveSidecarClient, type EvolveStopReason } from "./sidecar.js";
 import type { EvolutionStore } from "./store.js";
+import {
+  continueFromCommittedRound,
+  type ContinueAuthorizeItem,
+  type ContinueRoundResult,
+  type ContinueSessionGuard,
+  type RoundItemExecutor,
+} from "./round-continue.js";
+import type { ResolveRoundVersion } from "./round-manifest.js";
+import { publishComputeRound, recoverUnpublishedRounds } from "./round-publish.js";
 
 export type EvolveRunSubscriber = (record: EvolveEventRecord) => void;
 
@@ -116,6 +125,8 @@ function failureFrom(error: unknown): EvolveRunFailure {
 }
 
 export type RetryEvolveRunResult = { refusedBecause: string } | { run: EvolveRun };
+
+export type ContinueEvolveRunResult = ContinueRoundResult;
 
 /** Whether this goal is scored by running the project's tests. */
 function gatedByTests(goal: EvolveGoal): boolean {
@@ -184,6 +195,31 @@ function mergedOptions(
   return Object.keys(options).length ? { options } : {};
 }
 
+const STUB_DIAGNOSTIC_ENV = "SCIENCEDISCOVERY_STUB_DIAGNOSTIC";
+const STUB_DIAGNOSTIC_FAULT_ENV = "SCIENCEDISCOVERY_STUB_DIAGNOSTIC_FAULT";
+const STUB_DIAGNOSTIC_MODES = new Set([
+  "synthetic-strings",
+  "bad-digest",
+  "duplicate",
+  "hold",
+  "fail",
+  "path-content",
+]);
+
+/**
+ * Forward one diagnostic case to the stub sidecar.
+ *
+ * Off unless this process is explicitly armed and the engine actually sent is
+ * `stub`. Production engines never receive the option. An unknown case is
+ * omitted, so the sidecar keeps its default event sequence.
+ */
+function diagnosticStubOptions(engine: string): Record<string, unknown> | undefined {
+  if (process.env[STUB_DIAGNOSTIC_ENV] !== "1" || engine !== STUB_ENGINE) return undefined;
+  const requested = process.env[STUB_DIAGNOSTIC_FAULT_ENV] || "synthetic-strings";
+  if (!STUB_DIAGNOSTIC_MODES.has(requested)) return undefined;
+  return { diagnosticRound: requested };
+}
+
 const STUB_ENGINE = "stub";
 
 export interface EvolveOrchestratorOptions {
@@ -239,6 +275,7 @@ export interface EvolveOrchestratorOptions {
 export interface StartEvolveRunInput {
   goal: EvolveGoal;
   projectId?: string;
+  researchScopeId?: string;
   resumedFromRunId?: string;
   /** Set when this run was created by retrying a failed run. */
   retryOfRunId?: string;
@@ -527,6 +564,7 @@ export class EvolveOrchestrator {
    * never shows a run that has been "running" since last Tuesday.
    */
   async adoptOrphanedRuns(): Promise<number> {
+    await recoverUnpublishedRounds(this.store);
     const runs = await this.store.listRuns();
     let adopted = 0;
     for (const run of runs) {
@@ -607,6 +645,27 @@ export class EvolveOrchestrator {
     const run = await this.store.createRun(input);
     void this.drive(run);
     return run;
+  }
+
+  /**
+   * Continue from one specified committed round.
+   *
+   * This is the scheduling entry: it reuses E01/E02 identity and manifests,
+   * refuses engines that cannot inherit, and never starts a silent full rerun.
+   * The synthetic stub path executes only the items the plan marks recompute.
+   */
+  async continueFromRound(
+    parentRunId: string,
+    request: unknown,
+    options: {
+      sessions?: ContinueSessionGuard;
+      resolveVersion?: ResolveRoundVersion;
+      executor?: RoundItemExecutor;
+      authorizeItem?: ContinueAuthorizeItem;
+      retrieveHistory?: import("./round-continue.js").ContinueHistoryLookup;
+    } = {},
+  ): Promise<ContinueEvolveRunResult> {
+    return continueFromCommittedRound(this.store, parentRunId, request, options);
   }
 
   async startOfflineCdr(sessionId: string, projectId: string): Promise<RetryEvolveRunResult> {
@@ -764,7 +823,10 @@ export class EvolveOrchestrator {
           }
           : {}),
         maxTokensPerCall: run.goal.budget.maxTokensPerCall,
-        ...mergedOptions(searchOptions(run.goal).options, usesNpu(run.goal)
+        ...mergedOptions({
+          ...(searchOptions(run.goal).options ?? {}),
+          ...(diagnosticStubOptions(engine) ?? {}),
+        }, usesNpu(run.goal)
           ? this.npuSidecarOptions(run.id, run.sessionId, script, run.goal.budget.candidateTimeoutSeconds)
           : undefined),
         ...(run.goal.packages?.length ? { packages: run.goal.packages } : {}),
@@ -789,6 +851,12 @@ export class EvolveOrchestrator {
         // A record at or below the watermark was already applied; replaying it
         // to subscribers would double-count in every consumer downstream.
         if (!applied.applied.length) continue;
+        // A compute round is published from `round_completed` only. Whole-run
+        // success is folded later and must not stand in for that event.
+        if (record.event.type === "round_completed") {
+          const current = await this.store.readRun(run.id);
+          if (current) await publishComputeRound(this.store, current, record);
+        }
         // Fold into the run record *before* publishing: a client that sees the
         // terminal event and immediately reads the run must not find it still
         // "running". The stream closing is the signal the run has settled.

@@ -39,6 +39,7 @@ function isExecutionLedgerPath(path: string): boolean {
   return /[\\/]execution-runs[\\/][^\\/]+\.json$/u.test(path);
 }
 import { SessionStoreHttpError, artifactNameKey, isDeliveredRun } from "./store.js";
+import { RESEARCH_CASE_FORMAT, rebuildResearchCaseIndex } from "./research-cases.js";
 import { apiLog } from "./logging.js";
 import type { createPlatformServices } from "./bootstrap/platform.js";
 import { createContinuationOperations } from "./research-continuations.js";
@@ -53,7 +54,7 @@ import { inlineTrajectoryRecords, rejoinTrajectoryMembers, splitTrajectoryMember
 import { casHashes, versionRefs, remapRunEvent, remapRunStreamId, remapReferences, remapMessages, exportHistory, ResearchPackageIds, restoreHistory, restoreEvidenceItems, remapMemorySnapshot, remapWorkspaceProvenance, type PackageHistory } from "./research-package-history.js";
 
 type ResearchEngine = ReturnType<typeof createPlatformServices>["ideaResearch"];
-type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates"> & {
+type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates" | "caseIndex" | "semanticRecall"> & {
   /**
    * The engine owns research. Production always supplies it; a caller that omits
    * it is a test double that does not exercise research, and every research
@@ -529,7 +530,7 @@ export const IDEA_RESEARCH_IMPORT_OMISSION = "This package does not carry Idea T
  */
 export type ImportedPackageSource = { imported?: ImportedResearchPackage; packageFile?: string; bytes?: Buffer };
 
-export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder, ideaResearch }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
+export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder, caseIndex, semanticRecall, ideaResearch }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
   const engine = ideaResearch ?? unavailableIdeaResearch;
   const researchPackageProvider = researchPackagePlugin.create().contribution.provider;
   const previewDependencies = new Map<string, Set<string>>();
@@ -1013,7 +1014,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     // them an imported session shows the candidate files with no search behind
     // them (#1019). A broken run store must not abort an export, so it costs the
     // runs only — the same way an unavailable memory graph costs the graph.
-    let evolveRuns: Awaited<ReturnType<typeof exportEvolveRuns>> = { runs: [], truncated: 0 };
+    let evolveRuns: Awaited<ReturnType<typeof exportEvolveRuns>> = { runs: [], truncated: 0, omissions: [] };
     try {
       evolveRuns = await exportEvolveRuns(evolutionStore, sessions.map((session) => session.id));
     } catch {
@@ -1022,6 +1023,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     if (evolveRuns.truncated > 0) {
       omissions.push(`Evolution (evolve) search runs were capped at ${MAX_RUNS}: ${evolveRuns.truncated} older runs are not carried.`);
     }
+    omissions.push(...evolveRuns.omissions);
     const evolveCandidateSources: Array<{ hash: string; objectPath: string; runId: string }> = [];
     for (const { run } of evolveRuns.runs) {
       try {
@@ -1049,6 +1051,16 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     const availableMemoryGraph = memoryGraph?.nodes.length === 0 && inheritedMemorySummary ? undefined : memoryGraph;
 
     const artifactVersionIds = idSet(packagedArtifacts.flatMap((artifact) => artifact.versions.map((version) => version.id)));
+    // Complete session exports can omit another session's evidence. Preserve the
+    // chosen boundary and make this loss visible before the user downloads it.
+    for (const artifact of packagedArtifacts) {
+      if (artifact.originMeta?.kind !== RESEARCH_CASE_FORMAT) continue;
+      for (const version of artifact.versions) {
+        if (version.inputArtifactVersionIds.some((id) => !artifactVersionIds.has(id))) {
+          omissions.push(`research-case:${version.id}:缺少引用的产物版本，导入后此案例无法参与检索。请一并导出来源会话。`);
+        }
+      }
+    }
     const selectedArtifacts = packagedArtifacts.map((artifact) => ({ ...artifact, versions: artifact.versions.map((version) => ({ ...version,
       ...(level === "necessary" && version.baseVersionId && !artifactVersionIds.has(version.baseVersionId) ? { baseVersionId: undefined } : {}),
     })) }));
@@ -1730,7 +1742,16 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           if (source) await restoreHistory(store, target.id, source, ids);
           const packedEvolve = packageEvolveRunsFor(records.evolve, source?.session?.id);
           if (packedEvolve.length) {
-            const restoredEvolve = await restoreEvolveRuns(evolutionStore, { projectId, sessionId: target.id }, { runs: packedEvolve });
+            const restoredEvolve = await restoreEvolveRuns(
+              evolutionStore,
+              {
+                projectId,
+                sessionId: target.id,
+                writableCopy: role === "research_copy",
+                researchScopeId: `snapshot:${operationId}`,
+              },
+              { runs: packedEvolve },
+            );
             // A colliding run gets a fresh id; its result artifact has to carry
             // that id, because `get_evolve_run` recomputes the artifact name from
             // the restored run (#1176 review F3).
@@ -2038,6 +2059,14 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           sourceSnapshotSessionId: options.sourceSessionId ? [...targetBySource].find(([, target]) => target === id)?.[0] : undefined,
           snapshotChecksum: frozenChecksum, continuationAvailable, continuationDowngraded,
           missingImmutableEvidence, omissions } })));
+        // The snapshot is ready and readable; its indexes are derived and rebuilt
+        // now, after the case records exist. A rebuild failure leaves a keyword-only
+        // snapshot, which is still usable and still retryable from the status view.
+        for (const id of restoredSessionIds) {
+          void rebuildResearchCaseIndex(store, provenanceRecorder.cas, id, caseIndex, semanticRecall)
+            .catch((error: unknown) => apiLog.warn("research_import_index_rebuild_failed",
+              { sessionId: id, error: error instanceof Error ? error.message : String(error) }));
+        }
         return result;
       } catch (error) {
         const affected = store.researchOperationSessions(operationId);
@@ -2091,7 +2120,15 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       return await restorePackage(projectId, sessionId, pkg, { operationId: randomUUID() });
     } finally { activeImports.delete(key); }
   };
-  const continuations = createContinuationOperations({ store, memoryGraphClient }, restorePackage,
+  const continuations = createContinuationOperations({
+    store,
+    memoryGraphClient,
+    // A restored Session arrives with cases but no indexes; rebuilding them here is
+    // what makes a restored project searchable the way its source was.
+    onRestored: async (sessionId) => {
+      await rebuildResearchCaseIndex(store, provenanceRecorder.cas, sessionId, caseIndex, semanticRecall);
+    },
+  }, restorePackage,
     async (sourceSessionId, messageId) => {
       const source = store.getSession(sourceSessionId);
       if (!source) throw new SessionStoreHttpError("Session not found", 404);

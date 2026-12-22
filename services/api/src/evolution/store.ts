@@ -63,6 +63,8 @@ export interface CreateEvolveRunInput {
   /** Optional explicit id; generated when absent. */
   id?: string;
   projectId?: string;
+  /** Trusted research scope persisted onto restored copies and child continues. */
+  researchScopeId?: string;
   /** Set when this run continues another run's search. */
   resumedFromRunId?: string;
   /** Set when this run was created by retrying a failed run. */
@@ -100,6 +102,33 @@ class RunLocks {
 
 export function assertValidRunId(runId: string): void {
   if (!RUN_ID_PATTERN.test(runId)) throw new EvolutionStoreError(`Invalid evolve run id: ${runId}`);
+}
+
+export function isValidRunId(runId: unknown): runId is string {
+  return typeof runId === "string" && RUN_ID_PATTERN.test(runId);
+}
+
+/** Serialises delete and final manifest commit for one resolved run directory. */
+class ProcessRunLocks {
+  private readonly tails = new Map<string, Promise<unknown>>();
+
+  run<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.tails.get(key) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    this.tails.set(key, next.catch(() => undefined));
+    return next;
+  }
+}
+
+const PROCESS_RUN_LOCKS = new ProcessRunLocks();
+
+export function evolutionRunDirectory(dataDir: string, runId: string): string {
+  assertValidRunId(runId);
+  return resolve(dataDir, "evolution", "runs", runId);
+}
+
+export function withEvolutionRunLock<T>(dataDir: string, runId: string, task: () => Promise<T>): Promise<T> {
+  return PROCESS_RUN_LOCKS.run(evolutionRunDirectory(dataDir, runId), task);
 }
 
 /**
@@ -140,6 +169,11 @@ export class EvolutionStore {
 
   constructor(dataDir: string) {
     this.root = resolve(dataDir, "evolution");
+  }
+
+  /** Data directory that owns this store's `evolution/` tree. */
+  get dataDir(): string {
+    return resolve(this.root, "..");
   }
 
   /** Idempotent: safe on every boot. */
@@ -184,6 +218,7 @@ export class EvolutionStore {
       id,
       lastSeq: 0,
       ...(input.projectId ? { projectId: input.projectId } : {}),
+      ...(input.researchScopeId ? { researchScopeId: input.researchScopeId } : {}),
       ...(input.resumedFromRunId ? { resumedFromRunId: input.resumedFromRunId } : {}),
       ...(input.retryOfRunId ? { retryOfRunId: input.retryOfRunId } : {}),
       sessionId: input.sessionId,
@@ -315,10 +350,13 @@ export class EvolutionStore {
 
   /** Removes a run's metadata, event log, ledger and results. */
   async deleteRun(runId: string): Promise<void> {
-    await this.locks.run(runId, async () => {
-      await rm(this.runDirectory(runId), { force: true, recursive: true });
-      await rm(this.ledgerDirectory(runId), { force: true, recursive: true });
-      await rm(this.resultsDirectory(runId), { force: true, recursive: true });
+    const dataDir = resolve(this.root, "..");
+    await withEvolutionRunLock(dataDir, runId, async () => {
+      await this.locks.run(runId, async () => {
+        await rm(this.runDirectory(runId), { force: true, recursive: true });
+        await rm(this.ledgerDirectory(runId), { force: true, recursive: true });
+        await rm(this.resultsDirectory(runId), { force: true, recursive: true });
+      });
     });
   }
 

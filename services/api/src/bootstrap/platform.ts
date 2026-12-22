@@ -48,6 +48,12 @@ import { CandidateSources } from "../evolution/candidates.js";
 import { RunTokenRegistry } from "../evolution/llm-proxy.js";
 import { EvolveOrchestrator } from "../evolution/orchestrator.js";
 import { EvolveAvailability } from "../evolution/availability.js";
+import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
+import { PersistentHistoryMappingStore } from "../research-history-mapping.js";
+import { TurnObservations } from "../turn-observations.js";
+import type { CaseRecallAugmenter } from "../research-cases.js";
+import { HttpEmbeddingBackend, SemanticCaseIndex, SemanticRecall } from "../research-case-semantic.js";
+import { retireEmbeddingScopes, scheduleResearchCaseReconcile } from "../research-cases.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";
@@ -59,7 +65,7 @@ import { readEvolveDirection } from "@sciencediscovery/schema";
 import { evolveSummaryMarkdown, publishMeasuredDesign, registerEvolveSummary, registerStagedDesigns } from "../evolution/design-artifacts.js";
 import { isEvolveCommand, evolveCommandApprovesUnisolated } from "@sciencediscovery/evolve";
 import type { EvolveRuntimeFactory } from "../runs/index.js";
-import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, scheduleSessionRuns } from "../runs/index.js";
+import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, registerCaseIndex, scheduleSessionRuns } from "../runs/index.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
 import { isSchedulableRun, SessionStore } from "../store.js";
@@ -98,6 +104,14 @@ export interface ApiServerDependencies {
   /** Test seam: replace the boot model-secret-key resolution (default `modelSecretKey`)
    *  so a case can hold it in flight across a close and observe its key-file write. */
   bootModelSecretKey?: (path: string) => Promise<unknown>;
+  /** Test seam: replace the derived case index (its switch, backend, or both). */
+  caseIndex?: CaseIndexService;
+  /** Test seam: replace the turn-observation store. */
+  turnObservations?: TurnObservations;
+  /** Test seam: synthetic sequence/structure adapters. Production leaves native channels unverified. */
+  historyAdapters?: Partial<Record<"sequence" | "structure", import("../research-history-query.js").HistoryChannelAdapter>>;
+  /** Optional semantic recall channel (T07). Absent leaves recall on text alone. */
+  caseRecallAugmenter?: CaseRecallAugmenter;
 }
 
 async function initializeComponent<T>(component: string, operation: () => Promise<T>): Promise<T> {
@@ -173,6 +187,42 @@ export function createPlatformServices(
     uploadMaxFileBytes: config.workspaceUpload.maxFileBytes,
     uploadMaxRequestBytes: config.workspaceUpload.maxRequestBytes,
   }, config.memoryGraph.neo4jPassword, config.memoryGraph.available !== false, config.accountsBaseUrl);
+  // The case index is derived data: it follows deletions rather than owning them,
+  // and stays switched off unless the deployment asks for it.
+  const caseIndex = dependencies.caseIndex ?? new CaseIndexService(config.caseIndex?.enabled
+    ? new FileCaseIndex(config.dataDir)
+    : new DisabledCaseIndex("case index disabled by configuration"));
+  store.deletions.subscribe((scopes) => caseIndex.retire(scopes));
+  // Turn observations outlive a failed index but retire with their scope: they are
+  // the only record of what a turn saw before any case was saved from it.
+  const turnObservations = dependencies.turnObservations ?? new TurnObservations(config.dataDir);
+  store.deletions.subscribe((scopes) => Promise.all(scopes.map((scope) => turnObservations.retire(scope))).then(() => undefined));
+  // History mappings are derived too: the last reader leaving a scope must drop
+  // the previous generation so a late native commit cannot revive it.
+  const historyMappings = new PersistentHistoryMappingStore(config.dataDir);
+  store.deletions.subscribe((scopes) => historyMappings.retire(scopes));
+  const historyAdapters = dependencies.historyAdapters;
+  // Semantic recall is opt-in: with no embedding service configured this is
+  // undefined, and recall answers from keywords exactly as before. A test may also
+  // inject a plain augmenter, which has no vectors to write — hence two names.
+  const semanticRecall: SemanticRecall | undefined = dependencies.caseRecallAugmenter
+    ? undefined
+    : config.caseSemantic
+      ? new SemanticRecall(new HttpEmbeddingBackend(config.caseSemantic),
+        new SemanticCaseIndex(config.dataDir, config.caseSemantic.model))
+      : undefined;
+  const caseRecallAugmenter: CaseRecallAugmenter | undefined = dependencies.caseRecallAugmenter ?? semanticRecall;
+  if (semanticRecall) {
+    store.deletions.subscribe(async (scopes) => {
+      // The queue goes first: a vector already in flight must be told the scope is
+      // gone before its write lands, and queued work for it is dropped outright.
+      retireEmbeddingScopes(scopes);
+      await Promise.all(scopes.map((scope) => semanticRecall.forget(scope)));
+    });
+  }
+  // The run path reads both from a process-wide registry rather than through
+  // eleven positional arguments; this is the single place that fills it.
+  registerCaseIndex(caseIndex, turnObservations, caseRecallAugmenter, semanticRecall);
   const skillCatalog = new SkillCatalog(config.dataDir, repositoryRoot);
   const runnerClient = new RunnerClient(config.runnerUrl, config.runnerToken, () => store.resolveProxy());
   // Execution router: registry + capability probing (reuses the runner's
@@ -689,6 +739,9 @@ export function createPlatformServices(
   return {
     connectorPlugins,
     artifactManager,
+    caseIndex,
+    semanticRecall,
+    caseRecallAugmenter,
     customMcpServers,
     evolutionStore,
     evolveAvailability,
@@ -715,6 +768,8 @@ export function createPlatformServices(
     skillCatalog,
     store,
     webBroker,
+    historyMappings,
+    historyAdapters,
   };
 }
 
@@ -743,9 +798,11 @@ export async function initializePlatformServices(
     provenanceRecorder,
     remoteCompute,
     runnerClient,
+    semanticRecall,
     skillCatalog,
     store,
     webBroker,
+    historyMappings,
   } = services;
   await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   const connectorPlugins = await services.connectorPlugins;
@@ -764,6 +821,15 @@ export async function initializePlatformServices(
   }
   store.setAvailableSkillIds(skillCatalog.ids());
   await initializeComponent("session_store", () => store.load());
+  await initializeComponent("history_mappings", () => historyMappings.load());
+  // A process that died after the catalog delete may have left derived rows.
+  // Walk each scope once: drop term rows the catalog no longer has, and queue
+  // vectors this model is missing. Term recovery does not need the semantic channel.
+  for (const project of store.listProjects()) {
+    for (const session of store.researchSessions(project.id)) {
+      scheduleResearchCaseReconcile(store, provenanceRecorder.cas, session.id, semanticRecall);
+    }
+  }
   // A search can finish before its structure files are pulled. Register any
   // design the workspace already holds so the panel is not empty after a restart.
   await registerStagedDesigns({

@@ -29,11 +29,13 @@ import { randomUUID } from "node:crypto";
 
 import { isEvolveRunActive, type EvolveEventRecord, type EvolveRun, type EvolveRunStatus } from "@sciencediscovery/schema";
 
+import { exportRoundHandover, inspectRoundHandover, isolateRestoredScopeVersions, restoreRoundHandover, type RoundHandover } from "./round-package.js";
 import { EvolutionStore } from "./store.js";
 
 export interface PackageEvolveRun {
   events: EvolveEventRecord[];
   run: EvolveRun;
+  handover?: RoundHandover;
 }
 
 export interface EvolveRestoreResult {
@@ -53,6 +55,8 @@ export interface ExportEvolveRunsResult {
   runs: PackageEvolveRun[];
   /** Runs dropped because the package caps at {@link MAX_RUNS}. */
   truncated: number;
+  /** Missing manifests and other handover problems found while packing. */
+  omissions: string[];
 }
 
 /** Every run of the given sessions, with its event log, oldest first so a
@@ -64,10 +68,16 @@ export async function exportEvolveRuns(store: EvolutionStore, sessionIds: readon
   // Cap by keeping the newest runs; the tail of an oldest-first list is still
   // oldest-first, so the dropped set is the oldest and the receipt can say so.
   const packed: PackageEvolveRun[] = [];
+  const omissions: string[] = [];
   for (const run of ordered.slice(-MAX_RUNS)) {
-    packed.push({ events: await store.readEvents(run.id), run });
+    const handover = await exportRoundHandover(store.dataDir, run.id, omissions, store);
+    packed.push({
+      events: await store.readEvents(run.id),
+      run,
+      ...(handover ? { handover } : {}),
+    });
   }
-  return { runs: packed, truncated: Math.max(0, ordered.length - MAX_RUNS) };
+  return { runs: packed, truncated: Math.max(0, ordered.length - MAX_RUNS), omissions };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -126,7 +136,7 @@ function validDateString(value: unknown): string | undefined {
  */
 export async function restoreEvolveRuns(
   store: EvolutionStore,
-  target: { projectId?: string; sessionId: string },
+  target: { projectId?: string; sessionId: string; writableCopy?: boolean; researchScopeId?: string },
   payload: unknown,
 ): Promise<EvolveRestoreResult> {
   const result: EvolveRestoreResult = { omissions: [], restored: 0, runIds: new Map() };
@@ -167,12 +177,20 @@ export async function restoreEvolveRuns(
     }
     const status = typeof run?.status === "string" && STATUSES.has(run.status) ? run.status as EvolveRunStatus : "failed";
     const createdAt = validDateString(run?.createdAt);
+    const handoverProblem = packed?.handover === undefined ? undefined : inspectRoundHandover(id, packed.handover);
+    if (handoverProblem) {
+      result.omissions.push(`evolve:${id}:${handoverProblem}`);
+      continue;
+    }
     try {
       await store.createRun({
         goal: goal as unknown as EvolveRun["goal"],
         id: targetId,
         ...(createdAt ? { createdAt } : {}),
         ...(target.projectId ? { projectId: target.projectId } : {}),
+        ...(target.writableCopy
+          ? { researchScopeId: target.researchScopeId ?? `snapshot:${target.sessionId}` }
+          : target.researchScopeId ? { researchScopeId: target.researchScopeId } : {}),
         sessionId: target.sessionId,
       });
       const events = validEvents(packed?.events);
@@ -191,14 +209,35 @@ export async function restoreEvolveRuns(
         // id was free here: an imported run never ran in this installation, and the
         // cross-Session views must not read it as one of this installation's runs.
         sourceRunId: id,
-        origin: "snapshot",
+        // A writable research copy may continue after local versions are
+        // rechecked. An imported snapshot stays a read-only record.
+        ...(target.writableCopy ? {} : { origin: "snapshot" as const }),
         status: isEvolveRunActive(status) ? "stopped" : status,
         tokens: Number.isInteger(run?.tokens) ? Number(run?.tokens) : 0,
       });
+      await restoreRoundHandover(store.dataDir, targetId, id, packed?.handover, result.omissions);
+      if (target.writableCopy) {
+        await isolateRestoredScopeVersions(store.dataDir, target.researchScopeId ?? `snapshot:${target.sessionId}`);
+      }
       result.restored += 1;
       result.runIds.set(id, targetId);
     } catch (caught) {
+      await store.deleteRun(targetId).catch(() => undefined);
       result.omissions.push(`evolve:${id}:${caught instanceof Error ? caught.message : "restore failed"}`);
+    }
+  }
+  for (const entry of withinCap) {
+    const packed = asRecord(entry);
+    const run = asRecord(packed?.run);
+    const id = typeof run?.id === "string" ? run.id : "";
+    const sourceParent = typeof run?.resumedFromRunId === "string" ? run.resumedFromRunId : "";
+    const localId = result.runIds.get(id);
+    const localParent = sourceParent ? result.runIds.get(sourceParent) : undefined;
+    if (!localId || !localParent || localParent === localId) continue;
+    try {
+      await store.patchRun(localId, { resumedFromRunId: localParent });
+    } catch (caught) {
+      result.omissions.push(`evolve:${id}:${caught instanceof Error ? caught.message : "parent link restore failed"}`);
     }
   }
   return result;

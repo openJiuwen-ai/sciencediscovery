@@ -663,6 +663,13 @@ export interface EvolveRun {
   lastSeq: number;
   projectId?: string;
   /**
+   * Trusted research scope for version isolation. Ordinary sessions use
+   * `project:<projectId>`; writable copies use `snapshot:<operationId>`.
+   * Child continues inherit this value. Absent on older ordinary runs, which
+   * still resolve against the global version catalog.
+   */
+  researchScopeId?: string;
+  /**
    * Set when this run was copied out of an imported research-package snapshot:
    * the id of the run it was copied from. The copy is a record of what the package
    * carried, not a search this installation ran, which is why read paths that
@@ -876,7 +883,43 @@ export type EvolveEvent =
    *  Absent on events written before the field existed; readers fall back to
    *  the accepted set. */
   | { capacity: number; nodeIndexes: number[]; type: "population" }
-  | { level: "error" | "info" | "warn"; message: string; type: "log" };
+  | { level: "error" | "info" | "warn"; message: string; type: "log" }
+  /**
+   * One engine compute round finished.
+   *
+   * Distinct from a conversation turn (`observe_turn`) and from the whole run
+   * (`search_finished`). The engine assigns `engineRound` and `commitId`; the
+   * record sequence is the round's end watermark. Production sidecars do not
+   * emit this event. An explicitly enabled local diagnostic stub may. A
+   * finished run is not a round. Duplicate or out-of-order records must not
+   * create a second commit for the same round.
+   */
+  | {
+    commitId: string;
+    engineRound: number;
+    type: "round_completed";
+    /** Completed compute items for this round. Absent on older records. */
+    items?: Array<{
+      itemId: string;
+      inputDigest: string;
+      programVersion: string;
+      modelVersion: string;
+      configDigest: string;
+      randomness: string;
+      status: "completed" | "failed" | "skipped";
+      versionId?: string;
+      sha256?: string;
+      dependsOn: string[];
+      caseId?: string;
+      artifactSource?: "file";
+      /**
+       * Bounded ordinary text from an explicitly enabled diagnostic stub.
+       * Absent on older records. SD rehashes these bytes and chooses the
+       * version id; a path or a digest that does not match is not a file.
+       */
+      content?: string;
+    }>;
+  };
 
 
 /** One line of a run's `events.ndjson`. Mirrors the shape run streams already

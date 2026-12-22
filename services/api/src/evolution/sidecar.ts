@@ -413,7 +413,7 @@ export function refusalText(text: string, status: number, prefix: string): strin
   return `${prefix} (${status})${text ? `: ${text.slice(0, 300)}` : ""}`;
 }
 
-export async function refusal(response: Response, prefix: string): Promise<string> {
+export async function refusal(response: Pick<Response, "text" | "status">, prefix: string): Promise<string> {
   const text = await response.text().catch(() => "");
   return refusalText(text, response.status, prefix);
 }

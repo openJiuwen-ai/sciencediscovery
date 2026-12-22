@@ -36,6 +36,7 @@ import { apiLog } from "./logging.js";
 import { PluginControl } from "./plugins/control.js";
 import { canonicalize, markExternalWorkspaceRoot, resetExternalWorkspaceCoordination, unmarkExternalWorkspaceRoot, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
 import { dirname, posix, relative, resolve, win32 } from "node:path";
+import { notifyCaseSetChanged, type CaseSetChange } from "./research-scope-life.js";
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
 import { ShellExecutions } from "./shell-executions.js";
@@ -722,6 +723,39 @@ export class PermissionRequestExpiredError extends SessionStoreHttpError {
 }
 
 /**
+ * Announces deletions to stores that derived data from them.
+ *
+ * A subscriber sees only what has already gone, and its own failure is logged
+ * rather than propagated: derived data is rebuildable, and a deleted Project must
+ * stay deleted even if the index behind it cannot be reached.
+ */
+export class SessionDeletionObserver {
+  readonly #listeners = new Set<(scopes: readonly string[]) => void | Promise<void>>();
+  readonly #log: (event: string, fields: Record<string, unknown>) => void;
+
+  constructor(log: (event: string, fields: Record<string, unknown>) => void = () => {}) {
+    this.#log = log;
+  }
+
+  subscribe(listener: (scopes: readonly string[]) => void | Promise<void>): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** Wait for every subscriber; one failure never stops the others. */
+  async notify(scopes: readonly string[]): Promise<void> {
+    if (!scopes.length) return;
+    for (const listener of this.#listeners) {
+      try {
+        await listener(scopes);
+      } catch (error) {
+        this.#log("deletion_observer_failed", { scopes, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  }
+}
+
+/**
  * Identity of an Artifact's logical workspace path on the desktop targets.
  *
  * Windows and macOS compare workspace paths case-insensitively, and macOS also
@@ -869,8 +903,34 @@ export class SessionStore {
   researchOperationSessions(operationId: string): Session[] {
     return this.catalog.sessions.filter((session) => session.researchSnapshot?.operationId === operationId);
   }
+
+  /**
+   * The scopes among `deleted` that no surviving Session can still read.
+   *
+   * A scope outlives one of its Sessions: deleting a single ordinary Session must
+   * not drop the Project's shared index, and deleting one copy must not touch the
+   * other. Only the last reader's departure retires the scope.
+   */
+  #emptyScopesOf(deleted: readonly Session[]): string[] {
+    const retired = new Set(deleted.map((session) => session.researchSnapshot
+      ? `snapshot:${session.researchSnapshot.operationId}` : `project:${session.projectId}`));
+    for (const session of this.catalog.sessions) {
+      retired.delete(session.researchSnapshot
+        ? `snapshot:${session.researchSnapshot.operationId}` : `project:${session.projectId}`);
+    }
+    return [...retired];
+  }
   readonly executionBlocks = new ExecutionBlocks<ConfigurationLiveActivation>();
   readonly dataDir: string;
+  /**
+   * Called after a Session or Project is durably deleted, with the scopes whose
+   * derived data should now go.
+   *
+   * Derived stores (the research-case index today) subscribe here instead of the
+   * delete paths knowing about them: the delete has already committed by this
+   * point, and a subscriber failing must not resurrect a deleted Project.
+   */
+  readonly deletions: SessionDeletionObserver;
   // Ephemeral provenance: after a restart, stale rename requests fail closed.
   // Weak keys avoid retaining deleted sessions solely for title tracking.
   private readonly refinedSessionTitles = new WeakMap<Session, { previous: string; title: string }>();
@@ -984,6 +1044,7 @@ export class SessionStore {
     this.initialQuotaSettings = initialQuotaSettings;
     this.initialNeo4jPassword = initialNeo4jPassword?.trim() || undefined;
     this.memoryGraphAvailable = memoryGraphAvailable;
+    this.deletions = new SessionDeletionObserver();
     const accounts = accountsBaseUrl?.trim().replace(/\/+$/, "");
     this.managedCreditsBaseUrl = accounts ? `${accounts}/v1` : undefined;
   }
@@ -6389,12 +6450,129 @@ export class SessionStore {
     const artifact = this.catalog.artifacts.find((candidate) => candidate.id === artifactId && candidate.projectId === projectId);
     if (!artifact) throw new SessionStoreHttpError("Artifact not found", 404);
     this.assertSessionWritable(artifact.createdInSessionId);
-    if (artifact.deletedAt) return structuredClone(artifact);
+    if (artifact.deletedAt) {
+      // The catalog deletion already committed. Rebuild the cleanup from that
+      // record: the in-memory note does not survive a restart, and a case saved
+      // again under the same content hash must not lose the new publication.
+      await this.#publishCaseCleanup(artifact);
+      return structuredClone(artifact);
+    }
     const now = new Date().toISOString();
     artifact.deletedAt = now;
     artifact.updatedAt = now;
     await this.saveCatalog();
+    // One case leaving, or evidence a case cites, is not a scope retiring. The
+    // indexes drop that case and advance the content revision so a scan that
+    // already read the old set cannot write it back. The catalog row stays
+    // deleted even when a derived cleanup fails; repeating the delete retries it.
+    await this.#publishCaseCleanup(artifact);
     return structuredClone(artifact);
+  }
+
+  /**
+   * Drop derived records this deletion still owns.
+   *
+   * The check runs at publish time, not when the catalog row was marked deleted.
+   * A save of the same content hash may have landed in between, and that newer
+   * publication keeps its index, its write claim, and its embedding.
+   */
+  async #publishCaseCleanup(artifact: ScientificArtifact): Promise<void> {
+    const changes = this.#caseSetChanges(artifact).flatMap((change) => {
+      const adopt: Record<string, string> = {};
+      const sources: Record<string, string> = {};
+      for (const caseId of change.caseIds) {
+        const expected = change.sources?.[caseId];
+        const live = this.#liveCaseSource(artifact.projectId, change.scopeId, caseId);
+        // A replacement is in the catalog. The index may still name the deleted
+        // publication; retarget it instead of leaving a row nobody will clean.
+        if (live && live !== expected) adopt[caseId] = live;
+        if (expected) sources[caseId] = expected;
+      }
+      if (!change.caseIds.length) return [];
+      return [{ scopeId: change.scopeId, caseIds: change.caseIds, sources, adopt }];
+    });
+    if (!changes.length) return;
+    await notifyCaseSetChanged(this.dataDir, changes);
+  }
+
+  /**
+   * The artifact that currently publishes this case id with readable evidence.
+   *
+   * A deleted case, or one whose evidence was deleted, is not a live source.
+   * Another artifact with the same content hash is.
+   */
+  #liveCaseSource(projectId: string, scopeId: string, caseId: string): string | undefined {
+    let live: { id: string; updatedAt: string } | undefined;
+    for (const artifact of this.catalog.artifacts) {
+      if (artifact.projectId !== projectId || artifact.deletedAt) continue;
+      if (artifact.originMeta?.kind !== "sd-research-case-v1") continue;
+      const session = this.getSession(artifact.createdInSessionId);
+      if (!session || session.projectId !== projectId) continue;
+      const scope = session.researchSnapshot
+        ? `snapshot:${session.researchSnapshot.operationId}`
+        : `project:${session.projectId}`;
+      if (scope !== scopeId) continue;
+      const latest = this.catalog.artifactVersions
+        .filter((version) => version.artifactId === artifact.id && version.projectId === projectId)
+        .reduce<ScientificArtifactVersion | undefined>((newest, version) =>
+          !newest || version.version > newest.version ? version : newest, undefined);
+      if (!latest || latest.content.hash !== caseId) continue;
+      const evidenceLive = (latest.inputArtifactVersionIds ?? []).every((id) => {
+        const version = this.catalog.artifactVersions.find((candidate) =>
+          candidate.id === id && candidate.projectId === projectId);
+        if (!version) return false;
+        const owner = this.catalog.artifacts.find((candidate) =>
+          candidate.id === version.artifactId && candidate.projectId === projectId);
+        return Boolean(owner && !owner.deletedAt);
+      });
+      if (!evidenceLive) continue;
+      if (!live || artifact.updatedAt > live.updatedAt) live = { id: artifact.id, updatedAt: artifact.updatedAt };
+    }
+    return live?.id;
+  }
+
+  /**
+   * Scopes whose derived case index must notice this artifact is gone.
+   *
+   * Deleting the case names its ids. Deleting evidence a case cites names that
+   * case too, so its pending vector work and both derived records are dropped
+   * now rather than left until a later scan. Another case in the same scope stays.
+   */
+  #caseSetChanges(artifact: ScientificArtifact): CaseSetChange[] {
+    const versions = this.catalog.artifactVersions.filter((version) =>
+      version.artifactId === artifact.id && version.projectId === artifact.projectId);
+    const versionIds = new Set(versions.map((version) => version.id));
+    const byScope = new Map<string, Map<string, string>>();
+    const add = (sessionId: string | undefined, caseIds: readonly string[], sourceId: string) => {
+      if (!sessionId) return;
+      const session = this.getSession(sessionId);
+      if (!session || session.projectId !== artifact.projectId) return;
+      const scopeId = session.researchSnapshot
+        ? `snapshot:${session.researchSnapshot.operationId}`
+        : `project:${session.projectId}`;
+      const ids = byScope.get(scopeId) ?? new Map<string, string>();
+      for (const caseId of caseIds) ids.set(caseId, sourceId);
+      byScope.set(scopeId, ids);
+    };
+    if (artifact.originMeta?.kind === "sd-research-case-v1") {
+      add(artifact.createdInSessionId, versions.map((version) => version.content.hash), artifact.id);
+    }
+    for (const version of this.catalog.artifactVersions) {
+      if (version.projectId !== artifact.projectId) continue;
+      if (!version.inputArtifactVersionIds?.some((id) => versionIds.has(id))) continue;
+      const owner = this.catalog.artifacts.find((candidate) =>
+        candidate.id === version.artifactId && candidate.projectId === artifact.projectId);
+      if (!owner || owner.originMeta?.kind !== "sd-research-case-v1") continue;
+      if (owner.deletedAt && owner.id !== artifact.id) continue;
+      // The citing version's content hash is that case's id. Naming it here is
+      // what lets the indexes drop this case instead of only bumping the revision.
+      add(owner.createdInSessionId, owner.id === artifact.id
+        ? versions.map((item) => item.content.hash)
+        : [version.content.hash], owner.id);
+    }
+    return [...byScope].map(([scopeId, sources]) => ({
+      scopeId, caseIds: [...sources.keys()], sources: Object.fromEntries(sources),
+    }));
   }
 
   /**
@@ -6458,7 +6636,7 @@ export class SessionStore {
     return artifact ? structuredClone(artifact) : undefined;
   }
 
-  private artifactSharesResearchScope(sessionId: string, ownerId: string): boolean {
+  artifactSharesResearchScope(sessionId: string, ownerId: string): boolean {
     const source = this.getSession(sessionId)?.researchSnapshot;
     const owner = this.getSession(ownerId)?.researchSnapshot;
     return !source && !owner || Boolean(source && owner && source.operationId === owner.operationId);
@@ -6659,6 +6837,16 @@ export class SessionStore {
     const dependencies = [...new Set([...(input.inputArtifactVersionIds ?? []), ...(base ? [base.id] : [])])];
     if (dependencies.some((id) => !this.catalog.artifactVersions.some((version) => version.id === id && version.projectId === projectId))) {
       throw new Error("Artifact dependency must reference a version in the same Project");
+    }
+    // A research case is only publishable while every cited artifact is still
+    // readable. The version row survives a soft delete, so existence is not enough.
+    if (input.originMeta?.kind === "sd-research-case-v1" && dependencies.some((id) => {
+      const version = this.catalog.artifactVersions.find((candidate) => candidate.id === id && candidate.projectId === projectId);
+      const owner = version && this.catalog.artifacts.find((candidate) =>
+        candidate.id === version.artifactId && candidate.projectId === projectId);
+      return !owner || Boolean(owner.deletedAt);
+    })) {
+      throw new SessionStoreHttpError("Evidence version is no longer readable", 400);
     }
     const now = new Date().toISOString();
     const implicitCandidates = explicit || input.forceNewArtifact ? [] : this.catalog.artifacts.filter((candidate) =>
@@ -7556,6 +7744,9 @@ export class SessionStore {
     this.activeRunIndex.delete(session.id);
     this.notifications.deleteSession(session.id);
     this.retireDeletedData(operation, roots);
+    // The Session is gone; its scope may still hold other Sessions' cases, so the
+    // scope itself is only dropped below when this was its last Session.
+    await this.deletions.notify(this.#emptyScopesOf([session]));
     });
   }
 
@@ -7614,6 +7805,10 @@ export class SessionStore {
       this.activeRunIndex.delete(session.id);
     }
     this.retireDeletedData(operation, roots);
+    // Every Session of the Project is gone. That includes imported snapshots and
+    // continuation copies, each of which has its own scope, so the project
+    // partition alone is not enough.
+    await this.deletions.notify(this.#emptyScopesOf(sessions));
     }, projectId);
   }
 

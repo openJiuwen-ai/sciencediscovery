@@ -79,6 +79,86 @@ export function retryEvolveRun(client: ApiClient, runId: string): Promise<Evolve
   return client.request<EvolveRun>(`/api/evolve/runs/${encodeURIComponent(runId)}/retry`, { method: "POST" });
 }
 
+export interface EvolveContinueItem {
+  itemId: string;
+  inputDigest: string;
+  programVersion: string;
+  modelVersion: string;
+  configDigest: string;
+  randomness: string;
+  dependsOn: string[];
+  caseId?: string;
+  versionId?: string;
+  sha256?: string;
+}
+
+export interface EvolveContinuePlan {
+  runId: string;
+  sessionId: string;
+  parentRunId: string | null;
+  researchScopeId: string | null;
+  origin: "snapshot" | null;
+  canContinue: boolean;
+  reason: string | null;
+  lastRound: { engineRound: number; commitId: string; items: EvolveContinueItem[] } | null;
+  /** Server-built next round: unchanged committed items plus one new item. */
+  nextItems?: EvolveContinueItem[] | null;
+}
+
+export interface EvolveContinueResult {
+  parentRunId: string;
+  parentEngineRound: number;
+  parentCommitId: string;
+  childRun: EvolveRun;
+  reused: string[];
+  recomputed: string[];
+  requestId: string;
+  retrievalEnabled?: boolean;
+  retrieval?: {
+    enabled: boolean;
+    called: boolean;
+    elapsedMs: number;
+    nativeVerified: boolean;
+    source: "none" | "synthetic-adapter";
+    reason?: string;
+    channels: Array<{
+      channel: "sequence" | "structure";
+      called: boolean;
+      status: string;
+      reason?: string;
+      hits: number;
+    }>;
+    hits: Array<{
+      caseId: string;
+      citations: Array<{ name: string; version: number; sha256: string }>;
+      channels: Array<{ channel: "sequence" | "structure"; basis: { metric: string; value: number; unit: string } }>;
+    }>;
+  };
+}
+
+export function getEvolveContinuePlan(client: ApiClient, runId: string): Promise<EvolveContinuePlan> {
+  return client.request<EvolveContinuePlan>(`/api/evolve/runs/${encodeURIComponent(runId)}/round`);
+}
+
+export function continueEvolveRun(
+  client: ApiClient,
+  runId: string,
+  body: {
+    requestId: string;
+    sessionId: string;
+    engineRound: number;
+    commitId: string;
+    items: EvolveContinueItem[];
+    retrievalEnabled?: boolean;
+    retrievalObject?: { versionId: string };
+  },
+): Promise<EvolveContinueResult> {
+  return client.request<EvolveContinueResult>(`/api/evolve/runs/${encodeURIComponent(runId)}/continue`, {
+    body: JSON.stringify(body),
+    method: "POST",
+  });
+}
+
 /**
  * One candidate's text, by the hash the event stream carries.
  *

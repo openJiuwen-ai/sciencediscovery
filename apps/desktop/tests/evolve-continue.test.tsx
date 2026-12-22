@@ -1,0 +1,612 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * E03 desktop continue entry.
+ *
+ * Only a synthetic stub run with a committed round can continue. Production
+ * engines and snapshots stay read-only. A retry reuses the same request id.
+ */
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { describe, it } = createTest(import.meta.url, {
+  tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
+});
+import assert from "node:assert/strict";
+import React from "react";
+import type { EvolveRun } from "@sciencediscovery/schema";
+
+import {
+  continueEvolveRun,
+  getEvolveContinuePlan,
+  type EvolveContinuePlan,
+} from "../src/api/evolve.js";
+import { setLanguage, TEXT } from "../src/text.js";
+import { continueRequestId, EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
+import { StubClient, json } from "./api-stub.js";
+import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
+
+async function flush(): Promise<void> {
+  await act(async () => { await Promise.resolve(); });
+}
+
+const budget = {
+  candidateTimeoutSeconds: 60,
+  expansions: 2,
+  maxCostCents: 500,
+  maxSeconds: 1800,
+  maxTokens: 200_000,
+  maxTokensPerCall: 16_000,
+  workers: 1,
+};
+
+function run(over: Partial<EvolveRun> = {}): EvolveRun {
+  return {
+    algorithm: "puct",
+    candidates: 1,
+    costCents: 0,
+    createdAt: "2026-12-22T00:00:00.000Z",
+    goal: {
+      algorithm: "puct",
+      budget,
+      engine: "stub",
+      frozen: [],
+      modelId: "model-1",
+      scorecard: { hash: "sha256:card" },
+      schemaVersion: 2,
+      statement: "synthetic continue",
+    },
+    id: "run-1",
+    lastSeq: 4,
+    sessionId: "session-1",
+    status: "succeeded",
+    tokens: 10,
+    ...over,
+  } as unknown as EvolveRun;
+}
+
+const plan = (): EvolveContinuePlan => ({
+  runId: "run-1",
+  sessionId: "session-1",
+  parentRunId: null,
+  researchScopeId: null,
+  origin: null,
+  canContinue: true,
+  reason: null,
+  lastRound: {
+    engineRound: 1,
+    commitId: "c1",
+    items: [{
+      itemId: "A",
+      inputDigest: "digest-A",
+      programVersion: "prog-1",
+      modelVersion: "model-1",
+      configDigest: "cfg-1",
+      randomness: "seed-0",
+      dependsOn: [],
+    }],
+  },
+});
+
+describe("the evolve continue panel", () => {
+  it("reads the committed round and posts the existing continue entry", async () => {
+    const stub = new StubClient().reply(plan()).reply({
+      parentRunId: "run-1",
+      childRun: { id: "run-2" },
+      reused: ["A"],
+      recomputed: [],
+      requestId: "desktop-run-1-c1",
+    });
+    await getEvolveContinuePlan(stub.asClient(), "run-1");
+    assert.equal(stub.calls[0]!.path, "/api/evolve/runs/run-1/round");
+    await continueEvolveRun(stub.asClient(), "run-1", {
+      requestId: "desktop-run-1-c1",
+      sessionId: "session-1",
+      engineRound: 1,
+      commitId: "c1",
+      items: plan().lastRound!.items,
+    });
+    assert.equal(stub.calls[1]!.path, "/api/evolve/runs/run-1/continue");
+    assert.equal(stub.calls[1]!.init.method, "POST");
+  });
+
+  it("keeps production engines and snapshots read-only with a reason", async () => {
+    setLanguage("zh-CN");
+    const production = new StubClient();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={production.asClient()}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run({ goal: { ...run().goal, engine: undefined } })}
+      />);
+    });
+    try {
+      const html = JSON.stringify(view.toJSON());
+      assert.ok(html.includes(TEXT.evolve.continueRound.production));
+      assert.equal(html.includes(TEXT.evolve.continueRound.continue), false);
+      assert.equal(production.calls.length, 0);
+    } finally {
+      await act(async () => view.unmount());
+    }
+
+    const snapshot = new StubClient();
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={snapshot.asClient()}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run({ origin: "snapshot" })}
+      />);
+    });
+    try {
+      const html = JSON.stringify(view.toJSON());
+      assert.ok(html.includes(TEXT.evolve.continueRound.snapshot));
+      assert.equal(html.includes(TEXT.evolve.continueRound.continue), false);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("continues a stub run and shows parent, child, reuse and recompute", async () => {
+    setLanguage("zh-CN");
+    const stub = new StubClient().reply(plan()).reply({
+      parentRunId: "run-1",
+      parentEngineRound: 1,
+      parentCommitId: "c1",
+      childRun: { id: "run-2" },
+      reused: ["A"],
+      recomputed: ["C"],
+      requestId: "desktop-run-1-c1",
+    });
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={stub.asClient()}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run()}
+      />);
+    });
+    try {
+      await flush();
+      const button = view.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0];
+      await act(async () => { button!.props.onClick(); });
+      await flush();
+      const html = JSON.stringify(view.toJSON());
+      assert.ok(html.includes(TEXT.evolve.continueRound.parent("run-1")));
+      assert.ok(html.includes(TEXT.evolve.continueRound.child("run-2")));
+      assert.ok(html.includes(TEXT.evolve.continueRound.reused("A")));
+      assert.ok(html.includes(TEXT.evolve.continueRound.recomputed("C")));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("reuses the same request id when a continue is retried", async () => {
+    setLanguage("zh-CN");
+    const stub = new StubClient()
+      .reply(plan())
+      .fail(new Error("offline"))
+      .reply({
+        parentRunId: "run-1",
+        childRun: { id: "run-2" },
+        reused: ["A"],
+        recomputed: [],
+        requestId: "desktop-run-1-c1",
+      });
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={stub.asClient()}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run()}
+      />);
+    });
+    try {
+      await flush();
+      const button = view.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0];
+      await act(async () => { button!.props.onClick(); });
+      await flush();
+      const retry = view.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.retry)[0];
+      await act(async () => { retry!.props.onClick(); });
+      await flush();
+      const posts = stub.calls.filter((call) => call.path.endsWith("/continue"));
+      assert.equal(posts.length, 2);
+      assert.equal((json(posts[0]!) as { requestId: string }).requestId, (json(posts[1]!) as { requestId: string }).requestId);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("keeps a bounded stable request id for a long legal commit id", async () => {
+    const short = await continueRequestId("run-1", 1, "c1");
+    assert.equal(short, "desktop-run-1-c1");
+    const longCommit = `c${"x".repeat(127)}`;
+    const first = await continueRequestId("run-1", 1, longCommit);
+    const again = await continueRequestId("run-1", 1, longCommit);
+    const otherRound = await continueRequestId("run-1", 2, longCommit);
+    const otherRun = await continueRequestId("run-2", 1, longCommit);
+    assert.equal(first, again);
+    assert.equal(first.length <= 128, true);
+    assert.notEqual(first, otherRound);
+    assert.notEqual(first, otherRun);
+  });
+
+  it("keeps success and retry after a parent rerender with new inline handlers", async () => {
+    setLanguage("zh-CN");
+    for (const mode of ["success", "failure"] as const) {
+      const same = run();
+      let gets = 0;
+      const client = {
+        request: async (path: string) => {
+          if (path.endsWith("/round")) {
+            gets += 1;
+            return plan();
+          }
+          if (path.endsWith("/continue")) {
+            if (mode === "failure") throw new Error("offline");
+            return {
+              parentRunId: "run-1",
+              childRun: { id: "child-X" },
+              reused: ["A"],
+              recomputed: [],
+              requestId: "desktop-run-1-c1",
+            };
+          }
+          throw new Error(path);
+        },
+      };
+      const render = () => (
+        <EvolveContinuePanel
+          client={client as never}
+          key={same.id}
+          onError={(message) => void message}
+          onRunChanged={() => {}}
+          run={same}
+        />
+      );
+      let view!: ReactTestRenderer;
+      await act(async () => { view = create(render()); });
+      try {
+        await flush();
+        await act(async () => { view.root.findAll((node) => node.type === "button")[0]!.props.onClick(); });
+        await flush();
+        const visible = () => JSON.stringify(view.toJSON()).includes(
+          mode === "success" ? "child-X" : TEXT.evolve.continueRound.retry,
+        );
+        assert.equal(visible(), true);
+        await act(async () => { view.update(render()); });
+        await flush();
+        assert.equal(visible(), true);
+        assert.equal(gets, 1);
+      } finally {
+        await act(async () => view.unmount());
+      }
+    }
+  });
+});
+
+describe("the evolve continue panel refreshes the committed round", () => {
+  function planFor(commitId: string, engineRound: number): EvolveContinuePlan {
+    const base = plan();
+    return { ...base, lastRound: { ...base.lastRound!, commitId, engineRound } };
+  }
+
+  it("submits the round that appears after the same run finishes", async () => {
+    setLanguage("zh-CN");
+    let current = run({ status: "running", lastSeq: 3 });
+    let ready = false;
+    const posts: Array<{ commitId: string }> = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) {
+          if (!ready) return { ...plan(), canContinue: false, lastRound: null, reason: "no committed round" };
+          return planFor(current.lastSeq === 7 ? "c2" : "c1", current.lastSeq === 7 ? 2 : 1);
+        }
+        posts.push(JSON.parse(init!.body!) as { commitId: string });
+        return { parentRunId: current.id, childRun: { id: "child-X" }, reused: ["A"], recomputed: [] };
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel client={client as never} run={current} onRunChanged={() => {}} onError={(message) => { throw new Error(message); }} />
+    );
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(render()); });
+    try {
+      await flush();
+      assert.equal(view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue).length, 0);
+      ready = true;
+      current = { ...current, status: "succeeded", lastSeq: 7 };
+      await act(async () => { view.update(render()); });
+      await flush();
+      const button = view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0];
+      assert.ok(button);
+      await act(async () => { button.props.onClick(); });
+      await flush();
+      assert.equal(posts[0]?.commitId, "c2");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("submits the newer commit after the same run advances", async () => {
+    setLanguage("zh-CN");
+    let current = run({ status: "succeeded", lastSeq: 3 });
+    const posts: Array<{ commitId: string; requestId: string }> = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return planFor(current.lastSeq === 7 ? "c2" : "c1", current.lastSeq === 7 ? 2 : 1);
+        posts.push(JSON.parse(init!.body!) as { commitId: string; requestId: string });
+        return { parentRunId: current.id, childRun: { id: "child-X" }, reused: ["A"], recomputed: [] };
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel client={client as never} run={current} onRunChanged={() => {}} onError={(message) => { throw new Error(message); }} />
+    );
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(render()); });
+    try {
+      await flush();
+      current = { ...current, lastSeq: 7 };
+      await act(async () => { view.update(render()); });
+      await flush();
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      await flush();
+      assert.equal(posts[0]?.commitId, "c2");
+      assert.equal(posts[0]?.requestId, await continueRequestId("run-1", 2, "c2"));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("ignores a late empty plan after the run has a committed round", async () => {
+    setLanguage("zh-CN");
+    let current = run({ status: "running", lastSeq: 3 });
+    let gets = 0;
+    let resolveFirst: ((value: EvolveContinuePlan) => void) | undefined;
+    const first = new Promise<EvolveContinuePlan>((resolve) => { resolveFirst = resolve; });
+    const posts: Array<{ commitId: string }> = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) {
+          gets += 1;
+          if (gets === 1) return await first;
+          return planFor("c2", 2);
+        }
+        posts.push(JSON.parse(init!.body!) as { commitId: string });
+        return { parentRunId: current.id, childRun: { id: "child-X" }, reused: ["A"], recomputed: [] };
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel client={client as never} run={current} onRunChanged={() => {}} onError={(message) => { throw new Error(message); }} />
+    );
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(render()); });
+    try {
+      await flush();
+      current = { ...current, status: "succeeded", lastSeq: 7 };
+      await act(async () => { view.update(render()); });
+      await flush();
+      resolveFirst!({ ...plan(), canContinue: false, lastRound: null, reason: "no committed round" });
+      await flush();
+      const button = view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0];
+      assert.ok(button);
+      await act(async () => { button.props.onClick(); });
+      await flush();
+      assert.equal(posts[0]?.commitId, "c2");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("keeps the result and retry when the same round is read again", async () => {
+    setLanguage("zh-CN");
+    for (const mode of ["success", "failure"] as const) {
+      let current = run({ lastSeq: 4 });
+      const posts: Array<{ requestId: string }> = [];
+      const client = {
+        request: async (path: string, init?: { body?: string }) => {
+          if (path.endsWith("/round")) return plan();
+          posts.push(JSON.parse(init!.body!) as { requestId: string });
+          if (mode === "failure" && posts.length === 1) throw new Error("offline");
+          return { parentRunId: "run-1", childRun: { id: "child-X" }, reused: ["A"], recomputed: [] };
+        },
+      };
+      const render = () => (
+        <EvolveContinuePanel client={client as never} run={current} onRunChanged={() => {}} onError={() => {}} />
+      );
+      let view!: ReactTestRenderer;
+      await act(async () => { view = create(render()); });
+      try {
+        await flush();
+        await act(async () => {
+          view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+        });
+        await flush();
+        current = { ...current, lastSeq: 5 };
+        await act(async () => { view.update(render()); });
+        await flush();
+        const html = JSON.stringify(view.toJSON());
+        assert.equal(html.includes(mode === "success" ? "child-X" : TEXT.evolve.continueRound.retry), true);
+        if (mode === "failure") {
+          await act(async () => {
+            view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.retry)[0]!.props.onClick();
+          });
+          await flush();
+          assert.equal(posts[0]?.requestId, posts[1]?.requestId);
+        }
+      } finally {
+        await act(async () => view.unmount());
+      }
+    }
+  });
+
+  it("shows authorised history channels after a continue with retrieval on", async () => {
+    setLanguage("zh-CN");
+    const posts: Array<{ retrievalEnabled?: boolean; retrievalObject?: { versionId: string } }> = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return plan();
+        if (path.endsWith("/artifacts")) return [{ id: "artifact-1", logicalName: "seq.fa" }];
+        if (path.includes("/versions")) return [{ id: "version-1", artifactId: "artifact-1" }];
+        posts.push(JSON.parse(init!.body!) as { retrievalEnabled?: boolean; retrievalObject?: { versionId: string } });
+        return {
+          parentRunId: "run-1",
+          childRun: { id: "child-X" },
+          reused: ["A"],
+          recomputed: ["n3"],
+          retrieval: {
+            enabled: true,
+            called: true,
+            elapsedMs: 4,
+            nativeVerified: false,
+            source: "synthetic-adapter",
+            channels: [
+              { channel: "sequence", called: true, status: "hits", hits: 1 },
+              { channel: "structure", called: true, status: "unavailable", reason: "synthetic structure adapter failed", hits: 0 },
+            ],
+            hits: [{
+              caseId: "case-1",
+              citations: [{ name: "seq.fa", version: 1, sha256: "abc" }],
+              channels: [{ channel: "sequence", basis: { metric: "bits", value: 42, unit: "bit" } }],
+            }],
+          },
+        };
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel client={client as never} run={run()} onRunChanged={() => {}} onError={() => {}} />);
+    });
+    try {
+      await flush();
+      const toggle = view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0];
+      await act(async () => { toggle!.props.onChange({ target: { checked: true } }); });
+      await flush();
+      await flush();
+      await flush();
+      await flush();
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      await flush();
+      assert.equal(posts[0]?.retrievalEnabled, true);
+      assert.equal(posts[0]?.retrievalObject?.versionId, "version-1");
+      const html = JSON.stringify(view.toJSON());
+      assert.equal(html.includes(TEXT.evolve.continueRound.retrievalNative), true);
+      assert.equal(html.includes("bits 42 bit"), true);
+      assert.equal(html.includes("seq.fa"), true);
+      assert.equal(html.includes("synthetic structure adapter failed"), true);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not submit the previous plan after a refresh read fails", async () => {
+    setLanguage("zh-CN");
+    let current = run({ status: "running", lastSeq: 3 });
+    let gets = 0;
+    let failNext = false;
+    const posts: Array<{ commitId: string }> = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) {
+          gets += 1;
+          if (failNext) throw new Error("temporary read failure");
+          return planFor(current.lastSeq === 7 ? "c2" : "c1", current.lastSeq === 7 ? 2 : 1);
+        }
+        posts.push(JSON.parse(init!.body!) as { commitId: string });
+        return { parentRunId: current.id, childRun: { id: "child-X" }, reused: ["A"], recomputed: [] };
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel client={client as never} run={current} onRunChanged={() => {}} onError={() => {}} />
+    );
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(render()); });
+    try {
+      await flush();
+      failNext = true;
+      current = { ...current, status: "succeeded", lastSeq: 7 };
+      await act(async () => { view.update(render()); });
+      await flush();
+      assert.equal(view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue).length, 0);
+      assert.equal(posts.length, 0);
+      failNext = false;
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.reload)[0]!.props.onClick();
+      });
+      await flush();
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      await flush();
+      assert.equal(posts[0]?.commitId, "c2");
+      assert.equal(gets >= 3, true);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not show a late continue result after the round changes", async () => {
+    setLanguage("zh-CN");
+    let current = run({ lastSeq: 3 });
+    let release: ((value: unknown) => void) | undefined;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const posts: Array<{ commitId: string }> = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return planFor(current.lastSeq === 7 ? "c2" : "c1", current.lastSeq === 7 ? 2 : 1);
+        posts.push(JSON.parse(init!.body!) as { commitId: string });
+        if (posts.length === 1) return await pending;
+        return { parentRunId: "run-1", childRun: { id: "child-new" }, reused: ["A"], recomputed: [] };
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel client={client as never} run={current} onRunChanged={() => {}} onError={() => {}} />
+    );
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(render()); });
+    try {
+      await flush();
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      current = { ...current, lastSeq: 7 };
+      await act(async () => { view.update(render()); });
+      await flush();
+      release!({ parentRunId: "run-1", childRun: { id: "child-old" }, reused: ["A"], recomputed: [] });
+      await flush();
+      assert.equal(JSON.stringify(view.toJSON()).includes("child-old"), false);
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+      });
+      await flush();
+      assert.equal(posts[1]?.commitId, "c2");
+      assert.equal(JSON.stringify(view.toJSON()).includes("child-new"), true);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+});

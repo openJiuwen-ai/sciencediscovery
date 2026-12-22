@@ -437,9 +437,12 @@ export function nodeTone(
   const cdr = options.cdr === true;
   if (!candidate.valid) return "failed";
   const verdict = gatePassed(candidate, cdr);
-  // The crown is for a winner that also passed: a rejected node can never be
-  // the best of a CDR run, and drawing it dark blue would say the opposite.
-  if (verdict === true && candidate.nodeIndex === options.bestIndex) return "best";
+  // The crown is only for a node this run kept. Passing the gate is not enough:
+  // bestIndex can name an unseated node, and painting that node best would mark
+  // a candidate the population refused. A rejected node is never the best of a
+  // CDR run.
+  const kept = !cdr || candidate.accepted === true;
+  if (verdict === true && candidate.nodeIndex === options.bestIndex && kept) return "best";
   if (cdr) {
     // Unknown is drawn quiet, never amber: nothing measured the gate, so
     // claiming a failure would be a guess (the seed of an older run is the

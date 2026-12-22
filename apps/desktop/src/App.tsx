@@ -125,6 +125,8 @@ import { HyperbotSetupScreen } from "./views/HyperbotSetupScreen.js";
 import { Rail } from "./views/Rail.js";
 import { LandingHeaderToggle, SessionBar } from "./views/SessionBar.js";
 import { Trajectory } from "./views/Trajectory.js";
+import { CaseIndexStatus } from "./views/CaseIndexStatus.js";
+import { HistoryChannelStatus } from "./views/HistoryChannelStatus.js";
 import { IdeaResearchCards } from "./views/idea/IdeaResearchCard.js";
 import { IdeaResearchPanel } from "./views/idea/IdeaResearchPanel.js";
 import { LegacyIdeaCard, LegacyIdeaTreePanel, useLegacyIdeaTree } from "./views/idea/LegacyIdeaTree.js";
@@ -2382,6 +2384,16 @@ export function App({ initialToken }: Props) {
                 />
               </CheckpointRefusedProvider>
               {archivedBanner}
+              {/* The case index's state belongs beside the conversation it describes:
+                  it is where a reader looks after a search missed, and where a retry
+                  is useful. Keyed by Session so switching clears the previous one. */}
+              {state.sessionId ? (
+                <>
+                  <CaseIndexStatus key={state.sessionId} client={client} sessionId={state.sessionId}
+                    refreshToken={state.detail?.messages?.length ?? 0} />
+                  <HistoryChannelStatus key={`history-${state.sessionId}`} client={client} sessionId={state.sessionId} />
+                </>
+              ) : null}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
             /* The design's seat (F15): the queue card and the composer are two
                 boxes stacked in one column — the card lists the queued rows

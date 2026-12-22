@@ -410,3 +410,18 @@ def search_finished(
 
 def log(level: str, message: str) -> dict[str, Any]:
     return {"level": level, "message": message, "type": "log"}
+
+
+def round_completed(commit_id: str, engine_round: int, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """One compute round finished.
+
+    Distinct from ``search_finished``. Production engines do not emit this.
+    An explicitly enabled diagnostic stub may. Callers must not rename a
+    finished run into a round.
+    """
+    return {
+        "commitId": commit_id,
+        "engineRound": int(engine_round),
+        "items": items,
+        "type": "round_completed",
+    }

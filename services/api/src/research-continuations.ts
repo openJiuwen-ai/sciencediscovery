@@ -27,7 +27,12 @@ import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 type Restore = (projectId: string, sessionId: undefined, bytes: Buffer, options: { operationId: string; sourceSessionId: string; sourceMessageId?: string }) => Promise<{ importedSessionIds: string[]; sessionMapping: Record<string, string> }>;
 
 /** Durable request identities survive client disconnects and API restarts. */
-export function createContinuationOperations({ store, memoryGraphClient }: { store: SessionStore; memoryGraphClient: MemoryGraphClient }, restore: Restore, prepareBranch?: (sessionId: string, messageId: string) => Promise<Uint8Array>) {
+export function createContinuationOperations({ store, memoryGraphClient, onRestored }: {
+  store: SessionStore;
+  memoryGraphClient: MemoryGraphClient;
+  /** Called once a restored Session is ready, so derived indexes can be rebuilt. */
+  onRestored?: (sessionId: string) => void | Promise<void>;
+}, restore: Restore, prepareBranch?: (sessionId: string, messageId: string) => Promise<Uint8Array>) {
   const root = resolve(store.dataDir, "research-continuations");
   const starting = new Map<string, Promise<ResearchContinuationOperation>>();
   const active = new Set<string>();
@@ -72,6 +77,12 @@ export function createContinuationOperations({ store, memoryGraphClient }: { sto
       operation.entrySessionId = restored.sessionMapping[operation.sourceSessionId] ?? restored.importedSessionIds[0];
       if (!operation.entrySessionId) throw new Error("Continuation entry session missing");
       operation.state = "ready";
+      // The copy is usable now; its derived indexes catch up afterwards. A rebuild
+      // failure must not turn a successful copy into a failed one, so it is logged
+      // and left for the status surface's retry.
+      void Promise.resolve(onRestored?.(operation.entrySessionId))
+        .catch((error: unknown) => apiLog.warn("research_continuation_index_rebuild_failed",
+          { operationId: operation.id, errorMessage: shortErrorMessage(error) }));
     } catch (error) {
       apiLog.warn("research_continuation_failed", { operationId: operation.id, errorMessage: shortErrorMessage(error) });
       operation.state = "failed";
@@ -178,6 +189,10 @@ export function createContinuationOperations({ store, memoryGraphClient }: { sto
         if (!operation.entrySessionId) {
           operation.state = "failed";
           operation.error = "找不到复制后的入口会话，请检查会话列表。";
+        } else {
+          void Promise.resolve(onRestored?.(operation.entrySessionId))
+            .catch((error: unknown) => apiLog.warn("research_continuation_index_rebuild_failed",
+              { operationId: operation.id, errorMessage: shortErrorMessage(error) }));
         }
       } else {
         operation.state = "failed"; operation.error = "服务重启中断了复制，请重试。未完成的会话保持锁定。";

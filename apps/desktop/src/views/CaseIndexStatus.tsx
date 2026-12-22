@@ -1,0 +1,209 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * The research-case index's state for the Session being viewed.
+ *
+ * This line reports one thing: how much of this scope's derived index is finished.
+ * It is deliberately not a health indicator for the cases themselves, because a
+ * case is saved whether or not it was ever indexed — so the worst reading here is
+ * "find them by keyword", never "your work is missing". That is also why the line
+ * keeps its last answer when a re-read fails instead of blanking out: the entries
+ * are still there, and a blank would read as loss.
+ *
+ * A retry is offered whenever anything is unfinished. Pressing it is the only way
+ * this component writes anything; every other read is automatic.
+ */
+
+import { useCallback, useEffect, useState } from "react";
+
+import type { ApiClient } from "../api/client.js";
+import {
+  caseIndexWork,
+  readCaseIndexStatus,
+  retryCaseIndex,
+  type CaseIndexScopeStatus,
+} from "../api/case-index.js";
+import { TEXT } from "../text.js";
+
+/** How often the line re-reads while work remains. A finished index stops it. */
+const CASE_INDEX_POLL_MS = 4_000;
+
+interface Props {
+  client: ApiClient;
+  sessionId: string;
+  /** The index is switched off for this deployment; there is nothing to build. */
+  disabled?: boolean;
+  /**
+   * A value that changes when something the index describes has changed — a save,
+   * a restore. Polling stops once a scope is idle, so without this a case saved
+   * after that would never appear in the panel.
+   */
+  refreshToken?: string | number;
+}
+
+/**
+ * The one line that describes the state, chosen by what is wrong first.
+ *
+ * Order matters: "unavailable" outranks counts because a scope whose backend
+ * cannot be reached has no meaningful progress, and "failed" outranks "pending"
+ * because a failure is the thing a reader can act on.
+ */
+export function caseIndexSummary(status: CaseIndexScopeStatus, disabled: boolean): string {
+  const text = TEXT.researchCase;
+  if (disabled) return text.indexDisabled;
+  if (status.unavailable) return text.indexUnavailable(status.unavailable);
+  const { pending, building, ready, failed } = status.counts;
+  if (failed) return text.indexFailed(failed);
+  if (building) return text.indexBuilding(building);
+  if (pending) return text.indexPending(pending);
+  // A scope whose vectors are still missing is not finished, even when every term
+  // entry is ready: a semantic search would silently miss those cases.
+  if (status.semanticPending) return text.semanticPending(status.semanticPending);
+  if (ready) return text.indexReady(ready);
+  return text.indexIdle;
+}
+
+export function CaseIndexStatus({ client, sessionId, disabled = false, refreshToken }: Props) {
+  const [status, setStatus] = useState<CaseIndexScopeStatus | undefined>();
+  const [retrying, setRetrying] = useState(false);
+  const [outcome, setOutcome] = useState<string | undefined>();
+
+  const read = useCallback(async (): Promise<CaseIndexScopeStatus | undefined> => {
+    try {
+      return await readCaseIndexStatus(client, sessionId);
+    } catch {
+      // A read that fails is not an answer, so the previous one stays on screen.
+      return undefined;
+    }
+  }, [client, sessionId]);
+
+  useEffect(() => {
+    if (disabled) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Tracked locally rather than through state: the effect decides whether to
+    // poll again from the answer it just received, and reading state here would
+    // either restart the effect on every answer or read a stale closure.
+    let work = Number.POSITIVE_INFINITY;
+
+    // One read at a time, the next scheduled by this one's answer, so a slow
+    // backend cannot stack requests. Polling stops once nothing is unfinished.
+    const tick = async (): Promise<void> => {
+      const next = await read();
+      if (cancelled) return;
+      if (next) {
+        setStatus(next);
+        // A deployment that never switched the index on has nothing to poll for
+        // and nothing to retry; counting its "off" as unfinished work would make
+        // every default install poll forever and show a fault it does not have.
+        work = next.configuredOff ? 0 : caseIndexWork(next) + (next.unavailable ? 1 : 0);
+      }
+      if (work > 0) timer = setTimeout(() => void tick(), CASE_INDEX_POLL_MS);
+    };
+
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [client, sessionId, disabled, read, refreshToken]);
+
+  if (disabled) return null;
+  if (!status) return null;
+  // Hidden only when nothing optional is running and nothing is broken. A term
+  // index that is off by configuration is quiet — unless a channel it left running
+  // is failing, which the reader needs to see and can retry.
+  const channelDown = status.backends?.some((backend) => backend.name !== "keyword" && backend.enabled
+    && Boolean(backend.unavailable)) ?? false;
+  const termOff = status.configuredOff ?? false;
+  if (termOff && !status.semanticPending && !channelDown) return null;
+
+  const work = caseIndexWork(status);
+  const onRetry = async (): Promise<void> => {
+    setRetrying(true);
+    setOutcome(undefined);
+    try {
+      const result = await retryCaseIndex(client, sessionId);
+      // Both channels report their own outcome, so a recovered model is not read as
+      // a recovered index or the reverse.
+      const semantic = result.semantic;
+      setOutcome(result.unavailable
+        ? TEXT.researchCase.indexUnavailable(result.unavailable)
+        : semantic && semantic.failed
+          ? TEXT.researchCase.semanticPending(semantic.failed)
+          : TEXT.researchCase.indexRetryDone(result.ready, result.failed));
+      const next = await read();
+      if (next) setStatus(next);
+    } catch {
+      // The line keeps reporting what it last saw; the failure is not the
+      // reader's to interpret as "cases are gone".
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const failedReasons = status.entries
+    .filter((entry) => entry.state === "failed" && entry.error)
+    .slice(0, 3);
+
+  return (
+    <section className="case-index-status" aria-live="polite">
+      <div className="case-index-heading">
+        <span>{TEXT.researchCase.indexTitle}</span>
+        <span className="case-index-scope">{TEXT.researchCase.indexScope(status.scopeId)}</span>
+      </div>
+      <p className={status.unavailable ? "case-index-line is-degraded" : "case-index-line"}>
+        {caseIndexSummary(status, false)}
+      </p>
+      {failedReasons.length ? (
+        <ul className="case-index-failures">
+          {failedReasons.map((entry) => (
+            <li key={entry.caseId}>
+              <code>{entry.caseId.slice(0, 12)}</code>
+              {" — "}
+              {TEXT.researchCase.indexEntryFailed(entry.error ?? "")}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {outcome ? <p className="case-index-outcome">{outcome}</p> : null}
+      {status.backends?.length ? (
+        <ul className="case-index-backends">
+          {status.backends.map((backend) => (
+            <li key={backend.name} className={backend.unavailable ? "is-down" : backend.enabled ? "is-on" : "is-off"}>
+              <span className="case-index-backend-name">
+                {backend.name === "keyword" ? TEXT.researchCase.backendKeyword
+                  : backend.name === "index" ? TEXT.researchCase.backendIndex
+                    : TEXT.researchCase.backendSemantic}
+              </span>
+              <span className="case-index-backend-state">
+                {backend.unavailable ? TEXT.researchCase.backendDown(backend.unavailable)
+                  : backend.enabled ? TEXT.researchCase.backendOn : TEXT.researchCase.backendOff}
+              </span>
+              {backend.model ? (
+                <span className="case-index-backend-model">{TEXT.researchCase.backendModel(backend.model)}</span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {work > 0 || status.unavailable || channelDown ? (
+        <button className="case-index-retry" disabled={retrying} onClick={() => void onRetry()} type="button">
+          {retrying ? TEXT.researchCase.indexRetrying : TEXT.researchCase.indexRetry}
+        </button>
+      ) : null}
+    </section>
+  );
+}

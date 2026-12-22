@@ -1410,6 +1410,35 @@
   line-height: 20px;
 }
 
+.evolve-continue-hint,
+.evolve-continue-reason {
+  margin: 0 0 10px;
+  color: #666;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.evolve-continue-button {
+  padding: 6px 12px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.evolve-continue-button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.evolve-continue-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+
 /* ── the chart ─────────────────────────────────────────────────────────────── */
 
 .evolve-chart { margin: 0; }
