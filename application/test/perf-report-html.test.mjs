@@ -976,6 +976,158 @@ test("F36: a trend.json whose last entry IS the current run renders one current 
   }
 });
 
+// --- F1 (bot review): ⑦ rows in the chain + the report's current-run dedup ---
+// A CI artifact dir carries the chain (perf-history-*.json) whose last entry
+// IS the current run, plus the current perf-7-prompt-size-*.json. Before the
+// chain collected ⑦, the dedup compared unequal row sets and drew the current
+// run twice on EVERY curve (F1). These two cases pin both shapes: a chain that
+// already carries the ⑦ rows (the fixed writer) and a pre-⑦ chain entry
+// (compat window).
+const PROMPT_SIZE_CHAIN_ROWS = PROMPT_SIZE_OK.rows.map((r) => ({
+  component: r.component, sessionKind: r.sessionKind, durationMs: r.durationMs, verdict: r.verdict,
+}));
+
+test("F1: a chain whose last entry IS the current run (with ⑦ rows) draws one current point — html renderer", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // Previous run: install 40s + an earlier ⑦ sample (10000 chars).
+    // Current run: install 52s + the four ⑦ rows (12345 chars).
+    const earlierPs = PROMPT_SIZE_CHAIN_ROWS.map((r) => (r.component === "prompt-size" ? { ...r, durationMs: 10000 } : r));
+    writeFileSync(join(dir, "perf-history-win.json"), JSON.stringify({
+      history: [
+        {
+          runId: 111, generatedAt: "2026-12-01T10:00:00Z",
+          gates: [
+            { gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 40000, verdict: "ok" }] },
+            { gate: "7-prompt-size", machine: "ci", rows: earlierPs },
+          ],
+        },
+        {
+          runId: 222, generatedAt: "2026-12-01T12:00:00Z",
+          gates: [
+            { gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 52000, verdict: "ok" }] },
+            { gate: "7-prompt-size", machine: "ci", rows: PROMPT_SIZE_CHAIN_ROWS },
+          ],
+        },
+      ],
+    }));
+    writeFileSync(join(dir, "install.json"), JSON.stringify({
+      ...INSTALL_OK, machine: "ci", generatedAt: "2026-12-01T12:00:00Z",
+      rows: [{ component: "install-dit", durationMs: 52000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+    }));
+    writePromptSize(dir);
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    // Every curve holds exactly the TWO runs (40s, 52s) — never a third point
+    // from appending the current dir again.
+    const chartCircles = (trend.match(/<svg class="(?:spark|bigchart)"[^>]*>[\s\S]*?<\/svg>/g) || [])
+      .map((s) => (s.match(/<circle /g) || []).length);
+    assert.ok(chartCircles.length >= 2, "the ② curve and ⑦ curve both render");
+    for (const n of chartCircles) {
+      assert.equal(n, 2, "F1: every curve shows exactly two runs — the duplicate append is gone");
+    }
+    // The ⑦ card is in the trend section and keeps the current point (12345
+    // chars) with a real delta against the chain's earlier point.
+    const psCard = trend.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("⑦ 提示词数量"));
+    assert.ok(psCard, "⑦ keeps a trend card");
+    assert.ok(psCard.includes("12345 chars"), "the current ⑦ value is plotted");
+    // The ⑦ curve holds exactly two points (10000 → 12345 chars), never three:
+    // the current run is not appended a second time.
+    const psCircles = (psCard.match(/<svg class="bigchart"[^>]*>[\s\S]*?<\/svg>/g) || [])
+      .map((s) => (s.match(/<circle /g) || []).length);
+    assert.ok(psCircles.length >= 1, "the ⑦ metric curve renders");
+    for (const n of psCircles) assert.equal(n, 2, "F1: the ⑦ curve holds the two distinct runs (10000, 12345)");
+    assert.ok(trend.includes("delta-up"), "the 环比 column is alive (12345 vs 10000, not compared against itself)");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("F1 (compat): a pre-⑦ chain entry that IS the current run still dedups, and grafts this run's ⑦ rows", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // The chain's last entry is this run but predates ⑦ (no prompt-size gate).
+    writeFileSync(join(dir, "perf-history-win.json"), JSON.stringify({
+      history: [
+        { runId: 111, generatedAt: "2026-12-01T10:00:00Z", gates: [{ gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 40000, verdict: "ok" }] }] },
+        { runId: 222, generatedAt: "2026-12-01T12:00:00Z", gates: [{ gate: "install", machine: "ci", rows: [{ component: "install-dit", sessionKind: "install", durationMs: 52000, verdict: "ok" }] }] },
+      ],
+    }));
+    writeFileSync(join(dir, "install.json"), JSON.stringify({
+      ...INSTALL_OK, machine: "ci", generatedAt: "2026-12-01T12:00:00Z",
+      rows: [{ component: "install-dit", durationMs: 52000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+    }));
+    writePromptSize(dir);
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    // ①–⑥ curves still have 2 points, not 3: dedup holds across the compat window.
+    const installCard = trend.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("② 安装时长"));
+    const circles = (installCard.match(/<svg class="(?:spark|bigchart)"[^>]*>[\s\S]*?<\/svg>/g) || [])
+      .map((s) => (s.match(/<circle /g) || []).length);
+    for (const n of circles) assert.equal(n, 2, "F1 compat: the install curve shows the two runs, not three");
+    // ...and ⑦ is grafted onto the current entry so its point is drawn (not lost).
+    const psCard = trend.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("⑦ 提示词数量"));
+    assert.ok(psCard, "⑦ still has a trend card");
+    assert.ok(psCard.includes("12345 chars"), "the current ⑦ point is grafted onto the deduped entry");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- F2 (bot review): ⑦'s trend card must not vanish when the doc is absent ---
+test("F2: a run with no prompt-size doc renders a ⑦ not-run placeholder card in 历史趋势曲线", () => {
+  const { parent, dir } = trendFixture();
+  try {
+    // The six-metric run shape (jiuwenswarm backend / stub / old package): all
+    // of ①–⑥ present, only perf-7-prompt-size-*.json absent.
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", mode: "full", exitCode: 0,
+      sessions: [
+        {
+          kind: "first", summary: { ok: 2, regression: 0, hang: 0, blocked: 0, skipped: 0 },
+          rows: [
+            { component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
+            { component: "run-enqueue", durationMs: 310, verdict: "ok", budget: 10000, sessionKind: "first" },
+            { component: "recording-done", durationMs: 2400, verdict: "ok", budget: 60000, sessionKind: "first" },
+          ],
+        },
+        {
+          kind: "warm", summary: { ok: 1, regression: 0, hang: 0, blocked: 0, skipped: 0 },
+          rows: [{ component: "shell-boot", durationMs: 1547, verdict: "ok", budget: 30000, sessionKind: "warm" }],
+        },
+      ],
+    }));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 0,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "ports", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "win安装包性能报告.html"), "utf8");
+    const trend = html.split("历史趋势曲线")[1].split("CI 体系总览")[0];
+    const psCard = trend.split(`<details class="card trend"`).find((s) => s.slice(0, 300).includes("⑦ 提示词数量"));
+    assert.ok(psCard, "F2: ⑦ keeps a card in 历史趋势曲线 even when no sample exists");
+    assert.ok(psCard.includes("not-run-strip"), "F2: the placeholder is the honest not-run strip, not a fabricated curve");
+    assert.ok(psCard.includes("未测量"), "F2: the badge says 未测量");
+    assert.ok(/perf-7-prompt-size-.*\.json 不存在|无 chars 数值行/.test(psCard), "F2: the not-run reason is carried");
+    assert.ok(!/本次测量（1 个数据点/.test(psCard), "F2: a placeholder claims no data point");
+    // the current table and the trend section agree: 未测量 1/7 for this dir
+    assert.ok(html.includes("未测量 1/7"), "the meta line counts ⑦ as unmeasured");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 test("F37: the size card's delta wears MB, never ms", () => {
   const { parent, dir } = trendFixture();
   try {

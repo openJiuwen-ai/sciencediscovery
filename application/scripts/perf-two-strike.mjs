@@ -66,6 +66,16 @@ import {
 // each history entry — it is a chain-internal name, not a file name, and it stays
 // stable so an old entry and a new entry remain comparable.
 //
+// ⑦ `7-prompt-size` is collected too: the report draws its history from this
+// chain, so without it the ⑦ trend card could only ever show the current run
+// (every run writes perf-7-prompt-size-<platform>.json). Every ⑦ row is
+// `verdict: observed` and `budget: null`, so collecting it can never create a
+// regression or a second strike — it only completes the chain. Its rows also
+// carry no `sessionKind` (single point-in-time marker), which is fine: the
+// strike key is `${machine}/${sessionKind}/${component}` and the row still
+// lands in the entry with its component + durationMs (the character count —
+// ⑦ stores chars in `durationMs` so every existing reader works).
+//
 // The file names themselves come from the shared table, never from a list here.
 // A hard-coded per-platform list would know the platform it was written for
 // only: main's Linux chain shipped one that named `perf-*-linux.json` and
@@ -73,7 +83,7 @@ import {
 // all and appended an empty entry — which reads as "measured nothing" and
 // silently resets a two-strike streak.
 const SESSIONS_GATE = "sessions";
-const FLAT_GATE_METRICS = ["1-installer-size", "2-install-duration", "6-uninstall-residue"];
+const FLAT_GATE_METRICS = ["1-installer-size", "2-install-duration", "6-uninstall-residue", "7-prompt-size"];
 const TREND_CAP = 30;
 
 // --- argv --------------------------------------------------------------------

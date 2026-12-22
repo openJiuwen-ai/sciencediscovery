@@ -686,6 +686,80 @@ test("plan renderer: perf-two-strike keeps the launch index in the rows it appen
     "perf-two-strike must carry sessionIndex on the chain rows it writes");
 });
 
+// --- F1 (bot review): the ⑦ rows in the chain + the plan renderer's dedup -----
+// A CI artifact dir carries the chain whose last entry IS the current run plus
+// the current perf-7-prompt-size-*.json. Before perf-two-strike collected ⑦
+// the containment test failed on the four ⑦ rows alone, the current run was
+// appended again and every curve drew it twice (F1). These pin the fixed
+// writer's chain (⑦ rows present) and the compat window (a pre-⑦ entry).
+const PS_ROWS = [
+  { component: "prompt-size", durationMs: 12345, verdict: "observed", budget: null },
+  { component: "prompt-size-system", durationMs: 2345, verdict: "observed", budget: null },
+  { component: "prompt-size-history", durationMs: 5000, verdict: "observed", budget: null },
+  { component: "prompt-size-tools", durationMs: 5000, verdict: "observed", budget: null },
+];
+const writePlanPromptSize = (dir) => write(dir, "perf-7-prompt-size-win.json", {
+  machine: "test-machine", generatedAt: "2026-12-18T00:00:00.000Z", kind: "prompt-size", exitCode: 0,
+  rows: PS_ROWS.map((r) => ({ ...r, chars: r.durationMs, systemChars: 2345, historyChars: 5000, toolsChars: 5000, messages: 2, note: "fixture" })),
+});
+const installDoc = (ms) => ({
+  ...docBase, kind: "install", installer: "x.exe",
+  rows: [{ component: "install-wizard", durationMs: ms, verdict: "ok", budget: 300000, sessionKind: "install" }],
+});
+const psCirclesOf = (html) => {
+  const a = html.indexOf("<span class=\"r-card-title\">⑦ 提示词数量");
+  const rest = html.slice(a + 10);
+  const b = rest.indexOf("<span class=\"r-card-title\">");
+  return [...html.slice(a, b < 0 ? undefined : a + 10 + b).matchAll(/<svg[^>]*aria-label="⑦[^"]*"[^>]*>[\s\S]*?<\/svg>/g)]
+    .map((m) => (m[0].match(/<circle /g) || []).length);
+};
+
+for (const withSeven of [true, false]) {
+  test(`plan renderer (n-${withSeven ? "new" : "compat"}): the current run already in the chain is drawn once (⑦ ${withSeven ? "rows present" : "absent = compat window"})`, () => {
+    // The chain entry for the current run as the fixed writer produces it
+    // (⑦ gate rows included) or, for the compat case, as an older writer left it.
+    const tmp = tmpDir(`chain-7-${withSeven}`);
+    try {
+      const prevEntry = {
+        generatedAt: "2026-12-17T10:00:00.000Z",
+        gates: [
+          { gate: "2-install-duration", machine: "test-machine", rows: [{ component: "install-wizard", sessionKind: "install", durationMs: 40000, verdict: "ok" }] },
+          ...(withSeven ? [{ gate: "7-prompt-size", machine: "test-machine", rows: PS_ROWS.map((r) => ({ ...r, durationMs: 10000 })) }] : []),
+        ],
+      };
+      const curEntry = {
+        generatedAt: "2026-12-18T10:00:00.000Z",
+        gates: [
+          { gate: "2-install-duration", machine: "test-machine", rows: [{ component: "install-wizard", sessionKind: "install", durationMs: 52000, verdict: "ok" }] },
+          ...(withSeven ? [{ gate: "7-prompt-size", machine: "test-machine", rows: PS_ROWS }] : []),
+        ],
+      };
+      write(tmp, "perf-history-win.json", { history: [prevEntry, curEntry] });
+      write(tmp, "perf-2-install-duration-win.json", installDoc(52000));
+      writePlanPromptSize(tmp);
+      const html = render(tmp);
+      if (withSeven) {
+        assert.match(html, /此前 1 次采集/, "only the genuinely earlier run counts as history");
+        assert.doesNotMatch(html, /此前 2 次采集/, "F1: the current run must not be counted a second time");
+        const p2 = polylinesOf(html, "② 安装时长");
+        assert.ok(p2.length >= 1 && p2.every((n) => n === 2), `② curves hold exactly two points, got ${JSON.stringify(p2)}`);
+        const p7 = psCirclesOf(html);
+        assert.ok(p7.length >= 1 && p7.every((n) => n === 2), `F1: ⑦ curve holds the two distinct runs (10000, 12345), got ${JSON.stringify(p7)}`);
+      } else {
+        // Compat: the pre-⑦ chain entry still matches, and the current ⑦ rows
+        // are grafted on so the ⑦ curve keeps its point instead of being lost.
+        assert.match(html, /此前 1 次采集/, "compat: the pre-⑦ entry IS the current run");
+        assert.doesNotMatch(html, /此前 2 次采集/, "F1 compat: the current run must not be counted a second time");
+        const p2 = polylinesOf(html, "② 安装时长");
+        assert.ok(p2.length >= 1 && p2.every((n) => n === 2), `② curves hold exactly two points, got ${JSON.stringify(p2)}`);
+        assert.match(html, /12345 chars/, "F1 compat: the current ⑦ point is grafted onto the deduped entry");
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+}
+
 // --- Linux D3 ⑤ doc: the ledger rides on each session, and only the ⑤ doc knows the backend ---
 test("plan renderer (l): a Linux D3 ⑤ doc renders its ledger, its mock label and its backend", () => {
   // perf-api-gate.mjs writes one `firstChat` per chat window and `agentBackend`

@@ -941,7 +941,19 @@ const historyRuns = (() => {
   const current = gateRowsFromDir(jsonDir);
   if (current) {
     const last = runs.length > 0 ? runs[runs.length - 1] : null;
-    const signature = (rows) => rows.map((r) => `${r.component}|${r.sessionKind ?? ""}|${r.durationMs}`).sort().join(";");
+    // [SD-PERF] 7th metric (prompt-size) and the CLI compat window: a chain
+    // entry written before perf-two-strike collected ⑦ (or a current dir whose
+    // ⑦ file is absent) makes the two row sets differ by the four ⑦ rows
+    // alone. Exact signature equality then failed, the current run was
+    // appended a second time, and EVERY curve — ① through ⑥ included — drew
+    // the same measurement twice (prevMeasured returned the current run
+    // itself: delta 0). Strip ⑦ rows from the signature so "same run" still
+    // holds across the compat window; if the chain's last entry is the current
+    // run but predates ⑦, graft this run's ⑦ rows onto it below so the ⑦ curve
+    // keeps its current point instead of losing it to the relabel.
+    const isPromptSizeRow = (r) => typeof r?.component === "string" && r.component.startsWith("prompt-size");
+    const signature = (rows) => rows.filter((r) => !isPromptSizeRow(r))
+      .map((r) => `${r.component}|${r.sessionKind ?? ""}|${r.durationMs}`).sort().join(";");
     const duplicate = last && signature(last.rows) === signature(current.rows);
     // the current run's own label: its DATE, not the word 当前 (the user
     // reads the axis to see WHEN — "当前" answers neither). Which field that
@@ -980,6 +992,15 @@ const historyRuns = (() => {
     if (duplicate) {
       last.label = currentLabel; // relabel, never draw twice
       if (!last.title) last.title = currentTitle;
+      // Compat window (see the signature note above): the chain's last entry
+      // IS this run but was written before ⑦ was collected (or the dir's ⑦
+      // file was not part of the upload), so it may carry no prompt-size rows
+      // or stale ones. Take this run's ⑦ rows, and only those — the ①–⑥ set
+      // already matched exactly — so the ⑦ curve shows the current point
+      // without touching anything else the entry records. When the dir has no
+      // ⑦ rows at all, keep whatever the chain entry already holds.
+      const psRows = current.rows.filter(isPromptSizeRow);
+      if (psRows.length > 0) last.rows = [...last.rows.filter((r) => !isPromptSizeRow(r)), ...psRows];
     } else {
       runs.push({
         label: currentLabel,
@@ -2241,7 +2262,32 @@ function trendSectionHtml() {
   <p class="hint" style="margin:6px 0 0">这一项没有时长可画：扫描给的是「有残留」/「没残留」的二分结果，曲线会假装它有一个连续的量。判定色沿用全局语义。</p>
 </div>`;
     }
-    if (body.length === 0 && !chatExemptHtml && !passFailHtml) continue; // nothing to render at all
+    // [SD-PERF] 7th metric (prompt-size): ⑦'s card must NOT vanish silently
+    // when this run has no prompt-size sample. `docWithRows(promptSizeDoc, …)`
+    // always adds the ⑦ group, so the current-run table renders its not-run
+    // card (未测量 1/7) — but with no rows the loop above never builds a body
+    // row, and without a placeholder the empty-guard below skipped the whole
+    // group: 历史趋势曲线 then showed six cards under a heading that says seven,
+    // the same card-count mismatch the ⑥ note above exists to prevent. Same
+    // treatment as ⑤'s exemption banner and ⑥'s pass/fail strip: an honest
+    // not-run card carrying the reason, never a fabricated zero-point curve.
+    let promptSizeNotRunHtml = "";
+    if (c.id === "prompt-size" && body.length === 0) {
+      // A ⑦ point in THIS run puts rows in `body`; a point only in an earlier
+      // chain entry still draws the card-top metric curve below. Only when NO
+      // run in the chain carries a numeric prompt-size row is the card truly
+      // not-run — then the honest placeholder (with the reason) stands in for
+      // it instead of the group being skipped.
+      const anyPoint = historyRuns.some((run) => (run.rows || []).some((x) => x.component === "prompt-size" && typeof x.durationMs === "number"));
+      if (!anyPoint) {
+        const reason = c.reason || (c.judged ? "本次未测到提示词数量（无 chars 数值行）" : "未运行（perf-7-prompt-size-<plat>.json 不存在）");
+        promptSizeNotRunHtml = `<div class="not-run-strip">
+  <span class="exempt-badge">未测量</span>
+  <span class="hint">${esc(reason)} —— 本次运行未产出 ⑦ 提示词数量采样（只有 hyperbot 后端的首对话首轮任务请求会写），无数据点，不画假曲线。之后的 run 采到后此处会出现曲线。</span>
+</div>`;
+      }
+    }
+    if (body.length === 0 && !chatExemptHtml && !passFailHtml && !promptSizeNotRunHtml) continue; // nothing to render at all
     // 大指标曲线: the metric-level series, always visible at the card top —
     // the summary the eye lands on before diving into the component rows.
     // ① = the installer row (the DMG total; the pieces sum double-counts a
@@ -2404,10 +2450,17 @@ function trendSectionHtml() {
     </table>
   </details>`
       : "";
+    // A placeholder card carries NO points — saying "本次测量（1 个数据点：当前）"
+    // over an absent sample would be the same false claim the placeholder
+    // exists to avoid (the reader would look for a point that is not drawn).
+    const cardHeaderLabel = promptSizeNotRunHtml && !metricCurveHtml && body.length === 0
+      ? `未运行（${historyRuns.length} 个 run 均无 ⑦ 采样）`
+      : headerLabel;
     parts.push(`<details class="card trend" open>
-  <summary><span class="title">${esc(c.title)} · ${headerLabel}</span>${verdictBadge(c.worst)}${cardBackendTag}<span class="chev" aria-hidden="true">▾</span></summary>
+  <summary><span class="title">${esc(c.title)} · ${esc(cardHeaderLabel)}</span>${verdictBadge(c.worst)}${cardBackendTag}<span class="chev" aria-hidden="true">▾</span></summary>
   ${chatExemptHtml}
   ${passFailHtml}
+  ${promptSizeNotRunHtml}
   ${metricCurveHtml}
   ${rowsFoldHtml}
 </details>`);
@@ -2442,10 +2495,10 @@ const ciOverview = `
       <tr><td>④ 热启动</td><td>perf-gate.mjs（smoke 末轮 warm 会话）</td><td>同一日志的 warm 会话（窗口内 5 个组件 + 大数字行 ui-ready）</td><td>per-component</td><td>per-component</td></tr>
       <tr><td>⑤ 首对话</td><td>perf-gate.mjs（api 域 10 项）</td><td>api.log [api] sd-perf 打点</td><td>per-component</td><td>per-component</td></tr>
       <tr><td>⑥ 卸载残留</td><td>perf-6-uninstall-residue-mac.sh / -win.ps1</td><td>进程/端口/数据足迹三扫描</td><td>存在即 fail</td><td>—</td></tr>
-      <tr><td>⑦ 提示词数量</td><td>perf-gate.mjs / perf-api-gate.mjs（追加落盘 perf-7-prompt-size-&lt;plat&gt;.json）</td><td>api.log [api] sd-perf component=prompt-size phase=mark chars=…（仅 hyperbot 后端首轮任务请求）</td><td>—（一期仅观测，无数值线，不影响退出码）</td><td>—（不进两连击链）</td></tr>
+      <tr><td>⑦ 提示词数量</td><td>perf-gate.mjs / perf-api-gate.mjs（追加落盘 perf-7-prompt-size-&lt;plat&gt;.json）</td><td>api.log [api] sd-perf component=prompt-size phase=mark chars=…（仅 hyperbot 后端首轮任务请求）</td><td>—（一期仅观测，无数值线，不影响退出码）</td><td>—（行随 perf-history 链积累趋势历史，但恒为 observed，不触发两连击）</td></tr>
     </tbody>
   </table>
-  <p class="hint">两层判定：hang = 绝对线，单次超即红；regression = 基线×1.4，首跑 warn、两连击才 fail（CI 查上一 run 的 perf-metrics artifact 判连击）。判定日志随 run 落盘，perf-history-*.json 链随 artifact 传递。⑦ 提示词数量一期只观测：判定恒为观测中，无 hang 线、无基线、不影响门禁退出码。</p>
+  <p class="hint">两层判定：hang = 绝对线，单次超即红；regression = 基线×1.4，首跑 warn、两连击才 fail（CI 查上一 run 的 perf-metrics artifact 判连击）。判定日志随 run 落盘，perf-history-*.json 链随 artifact 传递。⑦ 提示词数量一期只观测：判定恒为观测中，无 hang 线、无基线、不影响门禁退出码；其行仍进 perf-history 链以积累趋势曲线，但不可能构成 regression，因而不会触发两连击。</p>
 </section>`;
 
 const html = `<!DOCTYPE html>
@@ -2612,6 +2665,16 @@ const html = `<!DOCTYPE html>
     background: #fef3c7; color: #92400e; border: 1px solid #fde68a;
   }
   .chat-exempt .hint { margin: 0; }
+  /* ⑦ not-run placeholder: same honest-absence treatment as ⑤'s */
+  .not-run-strip {
+    margin: 2px 18px 10px; padding: 10px 12px; display: flex; gap: 10px; align-items: flex-start;
+    background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px;
+  }
+  .not-run-strip .exempt-badge {
+    flex: none; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 500;
+    background: #fef3c7; color: #92400e; border: 1px solid #fde68a;
+  }
+  .not-run-strip .hint { margin: 0; }
   /* ⑤ skipped rows stay visible with their reason; model-call rows tag their cost */
   tr.trend-row.skipped-row td { color: #94a3b8; }
   tr.trend-row.skipped-row .skip-note { font-size: 11px; color: #92400e; background: #fef3c7; border: 1px solid #fde68a; border-radius: 4px; padding: 1px 6px; white-space: nowrap; }
