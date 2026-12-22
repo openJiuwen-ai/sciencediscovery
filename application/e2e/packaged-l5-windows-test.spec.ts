@@ -36,6 +36,12 @@ import {
   ensureModelSelectedInWindow,
   openNewSessionThroughUi,
 } from "./support.ts";
+import {
+  collectRunTimeoutDiagnosticsMessage,
+  PACKAGED_L5_J5_RUN_WAIT_MS,
+  PACKAGED_L5_J5_TEST_TIMEOUT_MS,
+  type RunTimeoutOutput,
+} from "./packaged-l5-timeouts.ts";
 
 const L5_WIN_TAGS = [
   "@real",
@@ -53,11 +59,13 @@ async function waitForSubmittedRunCompleted(
   headers: Record<string, string>,
   modelProfileId: string,
   timeoutMs: number,
+  info: RunTimeoutOutput,
 ): Promise<{ sessionId: string; runId: string; status: string }> {
   const sessionUrl = new URL(messageResponse.url().replace(/\/messages$/u, ""));
   const sessionId = decodeURIComponent(sessionUrl.pathname.split("/").at(-1)!);
   const deadline = Date.now() + timeoutMs;
   let lastState = "waiting for session/run";
+  let lastRunId: string | undefined;
   while (Date.now() < deadline) {
     // Safety net: if any governed/tool permission card appears in the live window,
     // click "允许同类操作" (or "仅允许一次") so the L5 run never stalls.
@@ -72,6 +80,7 @@ async function waitForSubmittedRunCompleted(
       const run = runs.find(candidate => !candidate.automaticWake && !candidate.notificationDelivery);
       if (run) {
         expect(run.settingsSnapshot).toMatchObject({ modelId: modelProfileId, thinkingMode: "enabled", thinkingEffort: "low" });
+        lastRunId = run.id;
         lastState = `${run.status}${run.error ? `: ${run.error}` : ""}`;
         if (["completed", "failed", "cancelled", "interrupted"].includes(run.status)) {
           return { sessionId, runId: run.id, status: run.status };
@@ -80,7 +89,16 @@ async function waitForSubmittedRunCompleted(
     }
     await new Promise((r) => setTimeout(r, 2_000));
   }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for real run completion (last state: ${lastState})`);
+  const timeoutMessage = await collectRunTimeoutDiagnosticsMessage({
+    headers,
+    lastRunId,
+    lastState,
+    output: info,
+    screenshot: async (path) => { await win.screenshot({ path }); },
+    sessionUrl: sessionUrl.href,
+    timeoutMs,
+  });
+  throw new Error(timeoutMessage);
 }
 
 test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] }, () => {
@@ -102,7 +120,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
    * CostSideEffects: Billable live LLM calls; isolated temporary userData and dataDir removed in finally.
    */
   test("J5-statistical-analysis-and-report", async ({}, info) => {
-    test.setTimeout(360_000);
+    test.setTimeout(PACKAGED_L5_J5_TEST_TIMEOUT_MS);
     const { client, headers, workRoot, modelProfileId } = await prepareElectronRealSession(info);
 
     try {
@@ -115,7 +133,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
         "请用 Python 生成一组 12 个模拟催化转化率测量值，计算均值和标准差，并将简明结果写入 stat-report.md 作为产物交付。不要联网搜索。",
       );
 
-      const terminal = await waitForSubmittedRunCompleted(win, messageResponse, headers, modelProfileId, 240_000);
+      const terminal = await waitForSubmittedRunCompleted(win, messageResponse, headers, modelProfileId, PACKAGED_L5_J5_RUN_WAIT_MS, info);
       expect(terminal.status).toBe("completed");
       await win.screenshot({ path: info.outputPath("j5-statistical-analysis-02-replied.png") });
 
@@ -195,7 +213,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
       const messageResponse = await messageResponsePromise;
       expect(messageResponse.status()).toBe(200);
 
-      const terminal = await waitForSubmittedRunCompleted(win, messageResponse, headers, modelProfileId, 600_000);
+      const terminal = await waitForSubmittedRunCompleted(win, messageResponse, headers, modelProfileId, 600_000, info);
       expect(terminal.status).toBe("completed");
       await win.screenshot({ path: info.outputPath("idea-tree-water-treatment-02-after-submit.png") });
 
