@@ -40,7 +40,9 @@ The skill guides the agents through this workflow. Check the task record and out
 
 ## What you receive
 
-Specify the report language, filenames, and formats, plus any figures, tables, code, and rerun instructions you need. Delivery should identify the completed work, review outcome, and remaining limitations.
+Report language follows a fixed order: an explicit language request in your message wins; otherwise the desktop interface language decides (Chinese interface → Simplified Chinese, English interface → English); if neither is available, English is the default. When the interface language decides, the whole report is written in that language. The report states its output language and the basis (explicit request, interface language, or default English). This policy applies to the desktop client and every agent executor (native, JiuwenSwarm, and Hyperbot). You can still specify filenames and formats, plus any figures, tables, code, and rerun instructions you need. Delivery should identify the completed work, review outcome, and remaining limitations.
+
+For literature reports, check for a concise Methods/Search section covering the sources actually used, fallback or failed sources and their coverage limitations, search date, queries, and filters, counts or `not computed`, preprint/grey/non-English policy or out of scope, and screening criteria or `not applied`.
 
 Check that conclusions trace to data or literature, methods are recorded, and incomplete work is clearly marked. Review helps identify problems but cannot guarantee every conclusion is correct.
 
