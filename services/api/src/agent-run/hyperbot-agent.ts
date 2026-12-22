@@ -568,8 +568,9 @@ class HyperbotAgent implements NativeAgentHandle {
       const nativeWebTools = this.config.toolCatalog && webEnabled && (this.options.webFetch || this.options.webSearch)
         ? await hyperbotWebTools(this.config)
         : undefined;
+      const toolOptions = webEnabled ? this.options : { ...this.options, webFetch: undefined, webSearch: undefined };
       const tools = this.config.toolCatalog ? await prepareHyperbotTools(
-        this.options, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
+        toolOptions, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
         // Only the gateway sees each model request. A fixed route trusts Hyperbot's own rail.
         this.config.mode === "gateway" ? (name: string) => this.modelVisibleTools.has(name) : undefined,
       ) : undefined;

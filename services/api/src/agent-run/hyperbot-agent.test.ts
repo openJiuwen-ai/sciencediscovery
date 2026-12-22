@@ -258,6 +258,7 @@ test("Hyperbot hides and rejects native web tools when the Web connector is disa
     let gatewayStatus = 0;
     let gatewayError = "";
     let botToolsProbed = false;
+    let submittedToolNames: string[] = [];
     let externalId = "";
     let base!: URL;
     const execution = () => ({ externalId, run: { id: `host-${caseId}`, state: "succeeded", output: "Done." } });
@@ -287,7 +288,9 @@ test("Hyperbot hides and rejects native web tools when the Web connector is disa
         } else if (url.pathname === "/v1/host-executions") {
           const chunks: Buffer[] = [];
           for await (const chunk of request) chunks.push(chunk);
-          ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string });
+          const payload = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string; tools?: Array<{ name: string }> };
+          externalId = payload.externalId;
+          submittedToolNames = (payload.tools ?? []).map(tool => tool.name);
           response.writeHead(202).end(JSON.stringify(execution()));
         } else if (url.pathname.endsWith("/events")) {
           const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
@@ -313,7 +316,7 @@ test("Hyperbot hides and rejects native web tools when the Web connector is disa
         enabledConnectorIds, sessionId: `web-gate-${caseId}`, workspaceRoot, runTimeoutMs: 8000,
         versioning: { agentId: "main", trajectoryId: `web-gate-${caseId}`, requestExecutionId: `req-${caseId}` },
         executePython: unused, executeShell: unused,
-        ...(enabledConnectorIds.includes("web") ? { webSearch: unused, webFetch: unused } : {}),
+        webSearch: unused, webFetch: unused,
       });
       let executionError: unknown;
       try {
@@ -321,7 +324,7 @@ test("Hyperbot hides and rejects native web tools when the Web connector is disa
       } catch (error) {
         executionError = error;
       }
-      return { visibleSnapshots, gatewayStatus, gatewayError, botToolsProbed, executionError };
+      return { visibleSnapshots, submittedToolNames, gatewayStatus, gatewayError, botToolsProbed, executionError };
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
@@ -330,6 +333,8 @@ test("Hyperbot hides and rejects native web tools when the Web connector is disa
   const disabled = await runCase("disabled", [], false);
   assert.equal(disabled.executionError, undefined);
   assert.deepEqual(disabled.visibleSnapshots, [["read_tool_result"]]);
+  assert.equal(disabled.submittedToolNames.includes("web_fetch"), false, "disabled Web connector must not submit product web_fetch");
+  assert.equal(disabled.submittedToolNames.includes("web_search"), false, "disabled Web connector must not submit product web_search");
   assert.equal(disabled.gatewayStatus, 200);
   assert.equal(disabled.botToolsProbed, false, "disabled Web connector must not probe native web grants");
 
