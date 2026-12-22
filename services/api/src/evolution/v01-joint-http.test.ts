@@ -24,11 +24,14 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { TestContext } from "node:test";
 
 import type { EvolveGoal, EvolveRun, ResearchContinuationOperation } from "@sciencediscovery/schema";
@@ -358,4 +361,151 @@ test("V01 joint HTTP session covers import, verify, restart, counts and degradat
   }) as { hits: Array<{ caseId: string }>; channels: Array<{ channel: string; status: string }> };
   assert.equal(degraded.hits[0]?.caseId, saved.caseId);
   assert.equal(degraded.channels.find((item) => item.channel === "structure")?.status, "closed");
+});
+
+const runFile = promisify(execFile);
+const desktopHelper = fileURLToPath(new URL("./v01-desktop-http.fixture.ts", import.meta.url));
+
+test("V01 explicit Python diagnostic survives copy, restart and partial retry", async (context) => {
+  const previousDiagnostic = process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
+  const previousLog = process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG;
+  const previousPython = process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+  const generation = { value: 1, objectId: "" };
+  const { request, rawRequest, restart, root } = await fixture(context, generation);
+  const logPath = resolve(root, "diagnostic-items.log");
+  process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
+  process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = logPath;
+  delete process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+  const readLog = async () => {
+    try {
+      const text = (await readFile(logPath, "utf8")).trim();
+      return text ? text.split("\n") : [];
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  };
+  try {
+    const source = await request("/api/projects", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "v01-diagnostic-source" }),
+    }) as { id: string; firstSession: { id: string } };
+    const seeded = await runFile(process.execPath, [
+      "--import", "tsx", desktopHelper, "seed-diagnostic", root, source.firstSession.id, source.id,
+    ]);
+    const sourceRunId = (JSON.parse(seeded.stdout) as { runId: string }).runId;
+    const sourcePlan = await request(`/api/evolve/runs/${sourceRunId}/round`) as {
+      lastRound: { engineRound: number; commitId: string };
+      nextItems: Array<{ itemId: string }>;
+    };
+    const first = await request(`/api/evolve/runs/${sourceRunId}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-diag-n3",
+        sessionId: source.firstSession.id,
+        engineRound: sourcePlan.lastRound.engineRound,
+        commitId: sourcePlan.lastRound.commitId,
+        retrievalEnabled: false,
+        items: sourcePlan.nextItems,
+      }),
+    }) as { executionCounts: Record<string, number>; childRun: { id: string } };
+    assert.deepEqual(first.executionCounts, { A: 0, B: 0, n3: 1 });
+    assert.deepEqual(await readLog(), ["n3"]);
+
+    const exported = Buffer.from(await (await rawRequest(
+      `/api/projects/${source.id}/research-package?sessionId=${source.firstSession.id}&level=complete`,
+    )).arrayBuffer());
+    const target = await request("/api/projects", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "v01-diagnostic-target" }),
+    }) as { id: string; firstSession: { id: string } };
+    const imported = await rawRequest(
+      `/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`,
+      { method: "POST", body: exported },
+    );
+    assert.equal(imported.ok, true, await imported.text());
+    const started = await request(`/api/sessions/${target.firstSession.id}/research-continuations`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "v01-diagnostic-copy" }),
+    }) as ResearchContinuationOperation;
+    const copied = await waitUntil(async () =>
+      await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
+    (operation) => operation.state !== "copying", { intervalMs: 50, description: "diagnostic research copy" });
+    assert.equal(copied.state, "ready", copied.error);
+    const copySessionId = copied.entrySessionId!;
+    const copyRuns = await request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
+    let copyParent: { id: string; plan: { lastRound: { engineRound: number; commitId: string }; nextItems: Array<{ itemId: string }> } } | undefined;
+    for (const run of copyRuns) {
+      const plan = await request(`/api/evolve/runs/${run.id}/round`) as {
+        canContinue: boolean;
+        lastRound: { engineRound: number; commitId: string; items: Array<{ itemId: string }> } | null;
+        nextItems: Array<{ itemId: string }> | null;
+      };
+      if (plan.canContinue && plan.lastRound?.items.some((item) => item.itemId === "n3") && plan.nextItems?.some((item) => item.itemId === "n4")) {
+        copyParent = { id: run.id, plan: { lastRound: plan.lastRound, nextItems: plan.nextItems } };
+      }
+    }
+    assert.ok(copyParent, "writable copy did not keep the n3 round");
+    const fixturePath = resolve(root, "emit.py");
+    await writeFile(
+      fixturePath,
+      "#!/usr/bin/env python3\nimport sys\nsys.stdin.buffer.read()\nsys.stdout.buffer.write(bytes([65,255,66]))\n",
+      { mode: 0o700 },
+    );
+    process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = fixturePath;
+    const rejected = await rawRequest(`/api/evolve/runs/${copyParent.id}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-diag-n4",
+        sessionId: copySessionId,
+        engineRound: copyParent.plan.lastRound.engineRound,
+        commitId: copyParent.plan.lastRound.commitId,
+        retrievalEnabled: false,
+        items: copyParent.plan.nextItems,
+      }),
+    });
+    assert.equal(rejected.ok, false);
+    assert.deepEqual(await readLog(), ["n3"]);
+    delete process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+    await restart();
+    const retried = await request(`/api/evolve/runs/${copyParent.id}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-diag-n4",
+        sessionId: copySessionId,
+        engineRound: copyParent.plan.lastRound.engineRound,
+        commitId: copyParent.plan.lastRound.commitId,
+        retrievalEnabled: false,
+        items: copyParent.plan.nextItems,
+      }),
+    }) as { executionCounts: Record<string, number>; childRun: { id: string } };
+    assert.equal(retried.executionCounts.n3, 0);
+    assert.equal(retried.executionCounts.n4, 1);
+    assert.equal(retried.executionCounts.A, 0);
+    assert.equal(retried.executionCounts.B, 0);
+    const replay = await request(`/api/evolve/runs/${copyParent.id}/continue`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: "v01-diag-n4",
+        sessionId: copySessionId,
+        engineRound: copyParent.plan.lastRound.engineRound,
+        commitId: copyParent.plan.lastRound.commitId,
+        retrievalEnabled: false,
+        items: copyParent.plan.nextItems,
+      }),
+    }) as { childRun: { id: string } };
+    assert.equal(replay.childRun.id, retried.childRun.id);
+    assert.deepEqual(await readLog(), ["n3", "n4"]);
+    const history = await request(`/api/sessions/${copySessionId}/research-history`) as { nativeVerified: boolean };
+    assert.equal(history.nativeVerified, false);
+  } finally {
+    if (previousDiagnostic === undefined) delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
+    else process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = previousDiagnostic;
+    if (previousLog === undefined) delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG;
+    else process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = previousLog;
+    if (previousPython === undefined) delete process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON;
+    else process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON = previousPython;
+  }
 });

@@ -33,9 +33,11 @@ import type { ServerConfig } from "../bootstrap/config.js";
 import { closeApiServer, createApiServer } from "../http/index.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { SessionStore } from "../store.js";
+import { hashRoundArtifact, stubRoundItem } from "./round-artifact.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
 import { writeRoundVersion, type ContinueItemSpec } from "./round-continue.js";
 import { publishRoundManifest } from "./round-manifest.js";
+import { publishComputeRound } from "./round-publish.js";
 import { startStubSidecar } from "./stub-sidecar.fixture.js";
 import { EvolutionStore } from "./store.js";
 
@@ -111,6 +113,26 @@ async function seedPublishedRun(dataDir: string, sessionId: string, projectId: s
   return run.id;
 }
 
+/** File-backed A/B round for the explicit Python diagnostic continue path. */
+async function seedDiagnosticRound(dataDir: string, sessionId: string, projectId: string): Promise<string> {
+  const store = new EvolutionStore(dataDir);
+  await store.initialize();
+  const run = await store.createRun({ goal: goal(), sessionId, projectId });
+  const items = ["A", "B"].map((itemId) => {
+    const content = `${itemId}:first`;
+    return { ...stubRoundItem(run.id, itemId), content, sha256: hashRoundArtifact(content) };
+  });
+  const record = {
+    createdAt: new Date().toISOString(),
+    sequence: 1,
+    event: { type: "round_completed" as const, items, engineRound: 1, commitId: "c1" },
+  };
+  await store.appendEvents(run.id, [record]);
+  await publishComputeRound(store, run, record);
+  await store.finishRun(run.id, "succeeded");
+  return run.id;
+}
+
 async function historyObjectId(dataDir: string): Promise<string> {
   try {
     const raw = JSON.parse(await readFile(resolve(dataDir, "v01-history.json"), "utf8")) as { versionId?: string };
@@ -135,6 +157,10 @@ async function seedHistory(dataDir: string, sessionId: string): Promise<{ versio
 }
 
 async function start(dataDir: string, mode = "none"): Promise<void> {
+  if (mode === "diagnostic") {
+    process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
+    process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC_LOG = resolve(dataDir, "diagnostic-items.log");
+  }
   const graph = createServer((_request, response) => {
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({ ok: true, status: "healthy", reason: "not_available" }));
@@ -192,7 +218,11 @@ if (invoked) {
     process.stdout.write(`${JSON.stringify({ runId })}\n`);
   } else if (command === "seed-history" && dataDir && sessionId) {
     process.stdout.write(`${JSON.stringify(await seedHistory(dataDir, sessionId))}\n`);
+  } else if (command === "seed-diagnostic" && dataDir && sessionId && projectId) {
+    process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
+    const runId = await seedDiagnosticRound(dataDir, sessionId, projectId);
+    process.stdout.write(`${JSON.stringify({ runId })}\n`);
   } else {
-    throw new Error("usage: start <dataDir> [none|sequence] | seed <dataDir> <sessionId> <projectId> [commitId] | seed-history <dataDir> <sessionId>");
+    throw new Error("usage: start <dataDir> [none|sequence|diagnostic] | seed <dataDir> <sessionId> <projectId> [commitId] | seed-diagnostic <dataDir> <sessionId> <projectId> | seed-history <dataDir> <sessionId>");
   }
 }
