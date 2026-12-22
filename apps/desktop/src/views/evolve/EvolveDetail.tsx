@@ -46,6 +46,7 @@ import {
   type EvolveRunView,
   type NpuStage,
 } from "../../evolve/model.js";
+import { createEvolveEventMerger } from "../../evolve/event-merge.js";
 import { evolveFailureLabel } from "../../evolve/status.js";
 import { getLanguage, TEXT } from "../../text.js";
 import { decideResume } from "../../evolve/resume-policy.js";
@@ -73,7 +74,7 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
     algorithm: run.algorithm,
     status: run.status,
   }));
-  const cursor = useRef(0);
+  const merger = useRef(createEvolveEventMerger());
   const lastStreamEventAt = useRef(0);
   const [selectedIndex, setSelectedIndex] = useState<number>();
   const [stopping, setStopping] = useState(false);
@@ -94,7 +95,7 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
 
   useEffect(() => {
     const controller = new AbortController();
-    cursor.current = 0;
+    merger.current.reset();
     lastStreamEventAt.current = 0;
     setView({ ...emptyRunView(), algorithm: run.algorithm, status: run.status });
     setSelectedIndex(undefined);
@@ -105,32 +106,21 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
+    const apply = (records: readonly EvolveEventRecord[]) => {
+      const ready = merger.current.ingest(records);
+      if (ready.length) setView(current => reduceEvolveRecords(current, ready));
+    };
+
     const connect = () => {
       let received = 0;
-      let folded = cursor.current;
-      const pending = new Map<number, EvolveEventRecord>();
-      const flush = (records: EvolveEventRecord[]) => {
-        if (records.length) setView(current => reduceEvolveRecords(current, records));
-      };
-      void subscribeEvolveEvents(client, run.id, cursor.current, (record) => {
+      void subscribeEvolveEvents(client, run.id, merger.current.folded, (record) => {
         if (disposed) return;
         received += 1;
         lastStreamEventAt.current = Date.now();
-        if (record.sequence > cursor.current) cursor.current = record.sequence;
-        if (record.sequence <= folded) return;
-        // Keep a later event pending while an earlier frame can still arrive on this stream.
-        pending.set(record.sequence, record);
-        const ready: EvolveEventRecord[] = [];
-        for (let next = pending.get(folded + 1); next; next = pending.get(folded + 1)) {
-          ready.push(next);
-          pending.delete(next.sequence);
-          folded = next.sequence;
-        }
-        flush(ready);
+        apply([record]);
       }, controller.signal)
         .then(() => {
           if (disposed) return;
-          flush([...pending.values()]);
           // Re-read the record however the stream ended: a run whose sidecar
           // died settles without an event, and only the record's status says so.
           callbacks.current.onRunChanged();
@@ -145,7 +135,6 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
         })
         .catch((reason: unknown) => {
           if (controller.signal.aborted || disposed) return;
-          flush([...pending.values()]);
           const decision = decideResume(
             { kind: "failed", reason: reason instanceof Error ? reason.message : String(reason) },
             resumes,
@@ -183,13 +172,12 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
       try {
         if (active && Date.now() - lastStreamEventAt.current < REPLAY_POLL_MS) return;
         const rows = await client.request<EvolveEventRecord[]>(
-          `/api/evolve/runs/${encodeURIComponent(run.id)}/events?after=${cursor.current}`,
+          `/api/evolve/runs/${encodeURIComponent(run.id)}/events?after=${merger.current.folded}`,
           { signal: controller.signal },
         );
         if (controller.signal.aborted || !Array.isArray(rows)) return;
-        const fresh = rows.filter((record) => record.sequence > cursor.current);
-        for (const record of fresh) cursor.current = Math.max(cursor.current, record.sequence);
-        if (fresh.length > 0) setView((current) => reduceEvolveRecords(current, fresh));
+        const ready = merger.current.ingest(rows);
+        if (ready.length > 0) setView((current) => reduceEvolveRecords(current, ready));
       } catch {
         // A transient read failure leaves the cursor in place for the next pull.
       } finally {
