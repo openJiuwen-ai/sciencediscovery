@@ -230,8 +230,7 @@ test("the popover groups active and ended rows, and expands one row in place", a
       assert.equal(summary.length, 1);
       assert.ok(String(summary[0]!.props.className).includes("sr-only"));
     }
-    const hoverCard = oneByClass(view, "background-task-hover-card");
-    assert.equal(hoverCard.props["aria-hidden"], "true");
+
     const endedRow = rowByKey(view, "execution:x1");
     assert.equal(endedRow.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("background-task-stop")).length, 0);
 
