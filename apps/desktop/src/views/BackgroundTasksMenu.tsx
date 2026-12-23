@@ -297,7 +297,7 @@ export function BackgroundTasksMenu({
         <div className="background-task-main">
           <span
             aria-label={taskStatusLabel(task.status)}
-            className={`background-task-status-mark is-${task.status}`}
+            className={`background-task-status-mark is-${task.status}${task.status === "completed" && task.exitCode !== undefined && task.exitCode !== 0 ? " is-warning" : ""}`}
             role="img"
             title={taskStatusLabel(task.status)}
           >

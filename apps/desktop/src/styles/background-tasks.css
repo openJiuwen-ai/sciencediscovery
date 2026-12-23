@@ -183,6 +183,7 @@
 
 .background-task-status-mark.is-completed::after { background: #22a06b; }
 .background-task-status-mark.is-failed::after { background: var(--danger, #d13939); }
+.background-task-status-mark.is-completed.is-warning::after { background: var(--warning); }
 .background-task-status-mark.is-blocked { color: var(--warning); }
 .background-task-status-mark.is-paused { color: var(--text-hint); }
 
