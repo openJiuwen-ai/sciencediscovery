@@ -159,9 +159,10 @@ test("the add-context menu without a shell disables its choices and says why", a
     assert.equal([...markup.matchAll(/<button[^>]*disabled=""/gu)].length, 2);
     assert.match(markup, new RegExp(TEXT.localContext.noShell));
     assert.match(markup, new RegExp(TEXT.localContext.readOnlyNote));
-    assert.ok(TEXT.localContext.readOnlyNote.includes("#1767"), "the UI says mount enforcement is pending #1767");
-    assert.doesNotMatch(TEXT.localContext.readOnlyNote, /由执行沙箱约束|enforces read-only/u,
-      "the UI does not claim sandbox-enforced read-only while #1767 is unmerged");
+    assert.match(TEXT.localContext.readOnlyNote, /以只读方式挂载/u);
+    assert.match(TEXT.localContext.readOnlyNote, /写入会被拒绝/u);
+    assert.doesNotMatch(TEXT.localContext.readOnlyNote, /尚待接入|pending/u,
+      "the UI no longer says read-only mount enforcement is pending");
   });
 });
 
