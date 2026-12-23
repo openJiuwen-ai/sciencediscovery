@@ -48,7 +48,10 @@ if (!compiler) {
     "Install zig (https://ziglang.org/download/) or set ZIG to a zig executable;",
     "the helper is not built with MSVC because CI does not install Visual Studio.",
   ].join("\n"));
-  process.exit(checkOnly ? 0 : 1);
+  // --check reports availability, so a missing compiler is a failure in both
+  // modes: exiting 0 here would say the helper can be built when it cannot
+  // (review F7).
+  process.exit(1);
 }
 
 const version = spawnSync(compiler, ["version"], { encoding: "utf8" }).stdout?.toString().trim();

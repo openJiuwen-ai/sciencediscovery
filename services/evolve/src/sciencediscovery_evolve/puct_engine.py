@@ -443,6 +443,26 @@ class PuctEngine:
                     **common,
                 )
         except RuntimeError as error:
+            # A stop that lands while the seed evaluation is measuring the
+            # starting program comes through the same refusal: the cancelled
+            # evaluation reports the stop sentence as its error, so `seed`
+            # refuses a root that was never actually broken. Nothing about the
+            # program was established; the search never started because it was
+            # stopped (review #1690 CI: Session delete during seeding was
+            # recorded as a failed run).
+            if should_stop():
+                reason = stop_reason_of(should_stop)
+                reporter.emit(events.log(
+                    "info",
+                    "the search was stopped before the starting program could be measured"
+                    + (f": {reason}" if reason else ""),
+                ))
+                reporter.emit(events.search_finished(
+                    "stopped", None, 0, stop_reason=reason,
+                    expansions_planned=spec.expansions,
+                ))
+                log.info("run %s stopped before the root was measured", spec.search_id)
+                return
             # `PuctTreeAggregator.seed` refuses a root that will not run, and the
             # engine surfaces it here. Every score in the search is relative to
             # the root, so without it there is nothing for "better" to mean.

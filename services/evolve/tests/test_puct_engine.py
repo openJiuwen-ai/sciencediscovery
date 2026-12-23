@@ -117,6 +117,7 @@ class Harness:
         cancel_cause: str = "budget",
         cancel_reason: str = "token budget reached (600000)",
         cancel_during_evaluation: bool = False,
+        cancel_on_baseline: bool = False,
         cancel_on_test_shards: bool = False,
         fail_then_stop_at: Optional[int] = None,
         test_shard_failure: str = "",
@@ -138,6 +139,9 @@ class Harness:
         #: Trip the gate from inside a candidate evaluation instead of a model
         #: call — the other place a stop cuts work short.
         self.cancel_during_evaluation = cancel_during_evaluation
+        #: Trip the gate from inside the seed evaluation of the starting
+        #: program: the search is stopped before its root exists.
+        self.cancel_on_baseline = cancel_on_baseline
         #: Trip the gate from inside the *held-out* evaluation — the window
         #: between `finish()`'s own stop check and the final measurement.
         self.cancel_on_test_shards = cancel_on_test_shards
@@ -222,6 +226,17 @@ class Harness:
             if (self.raise_on_test_shards_at is not None
                     and self._test_calls == self.raise_on_test_shards_at):
                 raise RuntimeError("the evaluator could not report a result")
+            if (self.cancel_on_baseline and not self._evaluation_cancelled
+                    and "0.0" in code and "1.0" not in code):
+                # A stop landing while the seed measures the starting program:
+                # the cancelled evaluation carries the stop sentence as its
+                # error, exactly as `run_killable` reports it.
+                self._evaluation_cancelled = True
+                self.stop()
+                gate = self.gate
+                reason = gate.reason if gate is not None else "a stop request"
+                return False, {"score": float("-inf"), "cancelled": True,
+                               "cancelReason": reason}, reason
             if (self.cancel_on_test_shards and not self._test_cancel and on_test_shards):
                 self._test_cancel = True
                 self.stop()
@@ -590,6 +605,24 @@ def test_a_user_stop_is_obeyed_without_a_final_evaluation() -> None:
     log = _logs(harness)
     assert "not evaluated: cancelled by a user stop" in log
     assert "best candidate failed" not in log
+
+
+def test_a_stop_while_the_starting_program_is_measured_reports_stopped() -> None:
+    """A Session delete can land while the seed is still measuring the starting
+    program. The cancelled measurement comes back as an invalid root whose
+    error is the stop sentence; that was recorded as `failed` ("the initial
+    program failed to run: …"), sending the reader after a program fault that
+    does not exist. Nothing was established about the program: it stopped."""
+    harness = Harness(cancel_on_baseline=True, cancel_cause="user",
+                      cancel_reason="the Session was deleted; this search was stopped")
+    harness.run(spec(expansions=1))
+
+    finished = harness.of("search_finished")[0]
+    assert finished["status"] == "stopped"
+    assert finished["stopReason"] == "the Session was deleted; this search was stopped"
+    assert harness.of("expanded") == []
+    log = _logs(harness)
+    assert "initial program failed to run" not in log
 
 
 def test_a_wall_clock_stop_is_obeyed_without_a_final_evaluation() -> None:
