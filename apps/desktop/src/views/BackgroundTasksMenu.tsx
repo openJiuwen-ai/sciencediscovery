@@ -219,9 +219,8 @@ export function BackgroundTasksMenu({
             <KindIcon kind={task.kind} />
           </span>
           <div className="background-task-text">
-            <div className="background-task-title">{displayTaskTitle(task)}</div>
+            <div className={`background-task-title${task.kind === "execution" ? " is-command" : ""}`}>{displayTaskTitle(task)}</div>
             <div className="background-task-meta">
-              <span className="background-task-kind-label">{taskKindLabel(task.kind)}</span>
               <span className={`background-task-status is-${task.status}`}>
                 {taskStatusLabel(task.status)}
               </span>
@@ -229,7 +228,6 @@ export function BackgroundTasksMenu({
                 <span className="background-task-elapsed">{formatTaskDuration(elapsed)}</span>
               )}
             </div>
-            {!active ? <div className="background-task-reason">{summary}</div> : null}
           </div>
           <div className="background-task-controls">
             <button
@@ -293,13 +291,19 @@ export function BackgroundTasksMenu({
         )}
         {expandedNow ? (
           <div className="background-task-detail">
-            {task.command === undefined ? (
-              <div className="background-task-detail-title">{displayTaskTitle(task)}</div>
+            {task.kind === "execution" ? (
+              <>
+                <div className="background-task-command"><span aria-hidden="true">$ </span>{task.command ?? displayTaskTitle(task)}</div>
+                {task.output === undefined
+                  ? (summary === "" ? null : <div className="background-task-detail-value">{summary}</div>)
+                  : <pre className="background-task-output">{task.output}</pre>}
+              </>
             ) : (
-              <div className="background-task-command"><span aria-hidden="true">$ </span>{task.command}</div>
+              <>
+                <div className="background-task-detail-title">{displayTaskTitle(task)}</div>
+                {summary === "" ? null : <div className="background-task-detail-value">{summary}</div>}
+              </>
             )}
-            {task.output === undefined ? null : <pre className="background-task-output">{task.output}</pre>}
-            {summary === "" ? null : <div className="background-task-detail-value">{summary}</div>}
             {progress === undefined ? null : (
               <div className="background-task-detail-block">
                 <div className="background-task-progress" aria-hidden="true">
@@ -313,10 +317,12 @@ export function BackgroundTasksMenu({
                 </div>
               </div>
             )}
-            <div className="background-task-detail-meta">
-              <span>{formatTaskTime(task.startedAt)}</span>
-              {elapsed === undefined ? null : <span>{formatTaskDuration(elapsed)}</span>}
-            </div>
+            {task.kind === "execution" ? null : (
+              <div className="background-task-detail-meta">
+                <span>{formatTaskTime(task.startedAt)}</span>
+                {elapsed === undefined ? null : <span>{formatTaskDuration(elapsed)}</span>}
+              </div>
+            )}
             <div className="background-task-detail-actions">
               <CopyButton content={taskDetailCopyText(task)} label={TEXT.backgroundTasks.detail.copy} />
             </div>
