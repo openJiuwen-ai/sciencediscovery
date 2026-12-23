@@ -15,7 +15,9 @@
 /**
  * V01: history mappings follow the versions actually packed, and a
  * multi-session restore writes every mapping whose evidence came back.
- * Synthetic adapters only. Native MMseqs2 and Foldseek remain unverified.
+ * Two writable copies of one imported snapshot keep the same source id
+ * isolated. Synthetic adapters only. Native MMseqs2 and Foldseek remain
+ * unverified.
  */
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
@@ -39,6 +41,16 @@ import type { HistoryMapping } from "./research-history-query.js";
 
 type Version = { id: string; content: { hash: string } };
 type Artifact = { id: string; logicalName?: string; name?: string };
+type HistoryQueryBody = {
+  hits: Array<{
+    caseId: string;
+    citations: Array<{ versionId: string; sha256: string; name: string }>;
+    channels: Array<{ channel: string; sourceId: string; objectId: string }>;
+  }>;
+  nativeVerified: boolean;
+  channels: Array<{ channel: string; called?: boolean; callCount?: number; status: string; hits: unknown[] }>;
+};
+type SessionView = { id: string; researchSnapshot?: { operationId: string; role?: string } };
 
 async function fixture(context: TestContext) {
   const root = await mkdtemp(resolve(tmpdir(), "history-package-scope-"));
@@ -59,11 +71,13 @@ async function fixture(context: TestContext) {
     workspaceUpload: { maxFileBytes: 1_000_000, maxRequestBytes: 10_000_000, maxWorkspaceBytes: 10_737_418_240 },
     memoryGraph: { url: `http://127.0.0.1:${(graph.address() as AddressInfo).port}`, internalToken: "test" }, evolve: { url: "http://127.0.0.1:1", internalToken: "test" },
   };
+  const sequenceCalls = { count: 0 };
   const dependencies = {
     mcpTransport: offlineMcpTransport,
     historyAdapters: {
       sequence: {
         async search(query: { versionId: string; generation: number }) {
+          sequenceCalls.count += 1;
           return ["mmseqs-a", "mmseqs-b", "mmseqs-pin"].map((externalId) => ({
             channel: "sequence" as const, externalId,
             objectId: query.versionId, generation: query.generation,
@@ -99,7 +113,7 @@ async function fixture(context: TestContext) {
     assert.equal(response.ok, true, `${path}: ${response.status} ${text}`);
     return text ? JSON.parse(text) : undefined;
   };
-  return { request, raw, restart, root };
+  return { request, raw, restart, root, sequenceCalls };
 }
 
 async function uploadCsv(raw: (path: string, init?: RequestInit) => Promise<Response>, sessionId: string, name: string, body: string) {
@@ -140,7 +154,46 @@ async function queryHits(request: (path: string, init?: RequestInit) => Promise<
   return await request(`/api/sessions/${sessionId}/research-history/query`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ object: { versionId }, channels: ["sequence"] }),
-  }) as { hits: Array<{ caseId: string }>; nativeVerified: boolean };
+  }) as HistoryQueryBody;
+}
+
+async function copyFromSnapshot(
+  request: (path: string, init?: RequestInit) => Promise<unknown>,
+  snapshotSessionId: string,
+  requestId: string,
+) {
+  const started = await request(`/api/sessions/${snapshotSessionId}/research-continuations`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ requestId }),
+  }) as ResearchContinuationOperation;
+  const copied = await waitUntil(async () =>
+    await request(`/api/sessions/${snapshotSessionId}/research-continuations/${started.id}`) as ResearchContinuationOperation,
+  (operation) => operation.state !== "copying", { intervalMs: 50, description: requestId });
+  assert.equal(copied.state, "ready", copied.error);
+  assert.ok(copied.entrySessionId);
+  return copied.entrySessionId!;
+}
+
+function assertCitedLocally(query: HistoryQueryBody, version: Version, sourceId: string) {
+  assert.equal(query.nativeVerified, false);
+  assert.equal(query.hits.length > 0, true, JSON.stringify(query));
+  const sequence = query.channels.find((channel) => channel.channel === "sequence");
+  assert.equal(sequence?.called, true);
+  assert.equal(sequence?.callCount, 1);
+  assert.equal(sequence?.status, "hits");
+  for (const hit of query.hits) {
+    assert.equal(hit.channels.some((channel) => channel.sourceId === sourceId && channel.objectId === version.id), true, JSON.stringify(hit));
+    assert.equal(hit.citations.some((citation) => citation.versionId === version.id && citation.sha256 === version.content.hash), true, JSON.stringify(hit));
+  }
+}
+
+function assertUnmapped(query: HistoryQueryBody) {
+  assert.equal(query.nativeVerified, false);
+  assert.equal(query.hits.length, 0, JSON.stringify(query));
+  const sequence = query.channels.find((channel) => channel.channel === "sequence");
+  assert.equal(sequence?.called, true);
+  assert.equal(sequence?.callCount, 1);
+  assert.equal(sequence?.status, "empty");
 }
 
 function packedMappings(bytes: Buffer) {
@@ -279,4 +332,106 @@ test("single-session export keeps only packed mappings and multi-session restore
     scopes: Record<string, { mappings?: unknown[] }>;
   };
   assert.deepEqual(Object.keys(afterFail.scopes).sort(), Object.keys(beforeFail.scopes).sort());
+});
+
+test("two writable copies of one snapshot keep source-a isolated after unmap and reopen", async (context) => {
+  const { request, raw, restart, root, sequenceCalls } = await fixture(context);
+  const project = await request("/api/projects", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "history-copy-scope" }),
+  }) as { id: string; firstSession: { id: string } };
+  const sessionA = project.firstSession.id;
+  await uploadCsv(raw, sessionA, "session-a.csv", "id,seq\n1,AAAA\n");
+  const versionA = await published(request, sessionA, "session-a.csv");
+  const caseA = await saveCase(request, sessionA, versionA.id);
+  assert.equal((await request(`/api/sessions/${sessionA}/research-history/import`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mappings: [mappingOf(`project:${project.id}`, "mmseqs-a", "source-a", caseA.caseId, versionA)] }),
+  }) as { imported: number }).imported, 1);
+
+  const exportedResponse = await raw(`/api/projects/${project.id}/research-package?sessionId=${sessionA}&level=complete`);
+  assert.equal(exportedResponse.ok, true, await exportedResponse.clone().text());
+  const exported = Buffer.from(await exportedResponse.arrayBuffer());
+  const packed = packedMappings(exported);
+  assert.equal(packed.mappings.some((row) => row.sourceId === "source-a" && row.versionId === versionA.id), true);
+
+  const target = await request("/api/projects", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "history-copy-scope-target" }),
+  }) as { id: string; firstSession: { id: string } };
+  const imported = await raw(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, {
+    method: "POST", body: exported,
+  });
+  assert.equal(imported.ok, true, await imported.text());
+  const snapshotId = target.firstSession.id;
+  const snapshotSession = await request(`/api/sessions/${snapshotId}`) as SessionView;
+  const snapshotVersion = await published(request, snapshotId, "session-a.csv");
+  assert.equal(snapshotVersion.content.hash, versionA.content.hash);
+  assert.notEqual(snapshotVersion.id, versionA.id);
+
+  const copy1 = await copyFromSnapshot(request, snapshotId, "history-copy-scope-1");
+  const copy2 = await copyFromSnapshot(request, snapshotId, "history-copy-scope-2");
+  const copy1Session = await request(`/api/sessions/${copy1}`) as SessionView;
+  const copy2Session = await request(`/api/sessions/${copy2}`) as SessionView;
+  const copy1Version = await published(request, copy1, "session-a.csv");
+  const copy2Version = await published(request, copy2, "session-a.csv");
+  assert.equal(copy1Version.content.hash, snapshotVersion.content.hash);
+  assert.equal(copy2Version.content.hash, snapshotVersion.content.hash);
+  assert.equal(new Set([snapshotVersion.id, copy1Version.id, copy2Version.id]).size, 3);
+  assert.equal(new Set([
+    snapshotSession.researchSnapshot?.operationId,
+    copy1Session.researchSnapshot?.operationId,
+    copy2Session.researchSnapshot?.operationId,
+  ]).size, 3);
+
+  const snapshotHits = await queryHits(request, snapshotId, snapshotVersion.id);
+  const copy1Hits = await queryHits(request, copy1, copy1Version.id);
+  const copy2Hits = await queryHits(request, copy2, copy2Version.id);
+  assertCitedLocally(snapshotHits, snapshotVersion, "source-a");
+  assertCitedLocally(copy1Hits, copy1Version, "source-a");
+  assertCitedLocally(copy2Hits, copy2Version, "source-a");
+  assert.equal(copy1Hits.hits.some((hit) => hit.citations.some((citation) => citation.versionId === copy2Version.id)), false);
+  assert.equal(copy2Hits.hits.some((hit) => hit.citations.some((citation) => citation.versionId === copy1Version.id)), false);
+  assert.equal(snapshotHits.hits.some((hit) => hit.citations.some((citation) => (
+    citation.versionId === copy1Version.id || citation.versionId === copy2Version.id
+  ))), false);
+
+  const beforeForeign = sequenceCalls.count;
+  const foreign = await raw(`/api/sessions/${copy1}/research-history/query`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ object: { versionId: copy2Version.id }, channels: ["sequence"] }),
+  });
+  assert.equal(foreign.status, 404, await foreign.text());
+  assert.equal(sequenceCalls.count, beforeForeign);
+
+  const snapshotDelete = await raw(`/api/sessions/${snapshotId}/research-history/sources/source-a`, { method: "DELETE" });
+  assert.equal(snapshotDelete.status, 409, await snapshotDelete.text());
+  assertCitedLocally(await queryHits(request, snapshotId, snapshotVersion.id), snapshotVersion, "source-a");
+
+  const removed = await request(`/api/sessions/${copy1}/research-history/sources/source-a`, { method: "DELETE" }) as { removed: number };
+  assert.equal(removed.removed > 0, true);
+  const beforeUnmapQuery = sequenceCalls.count;
+  assertUnmapped(await queryHits(request, copy1, copy1Version.id));
+  assert.equal(sequenceCalls.count, beforeUnmapQuery + 1);
+  assertCitedLocally(await queryHits(request, snapshotId, snapshotVersion.id), snapshotVersion, "source-a");
+  assertCitedLocally(await queryHits(request, copy2, copy2Version.id), copy2Version, "source-a");
+
+  const stored = JSON.parse(await readFile(resolve(root, "research-history", "mappings.json"), "utf8")) as {
+    scopes: Record<string, { mappings: HistoryMapping[] }>;
+  };
+  const snapshotScope = `snapshot:${snapshotSession.researchSnapshot!.operationId}`;
+  const copy1Scope = `snapshot:${copy1Session.researchSnapshot!.operationId}`;
+  const copy2Scope = `snapshot:${copy2Session.researchSnapshot!.operationId}`;
+  assert.equal((stored.scopes[copy1Scope]?.mappings ?? []).some((row) => row.sourceId === "source-a"), false);
+  assert.equal((stored.scopes[snapshotScope]?.mappings ?? []).some((row) => (
+    row.sourceId === "source-a" && row.versionId === snapshotVersion.id
+  )), true);
+  assert.equal((stored.scopes[copy2Scope]?.mappings ?? []).some((row) => (
+    row.sourceId === "source-a" && row.versionId === copy2Version.id
+  )), true);
+
+  await restart();
+  const beforeReopenUnmap = sequenceCalls.count;
+  assertUnmapped(await queryHits(request, copy1, copy1Version.id));
+  assert.equal(sequenceCalls.count, beforeReopenUnmap + 1);
+  assertCitedLocally(await queryHits(request, snapshotId, snapshotVersion.id), snapshotVersion, "source-a");
+  assertCitedLocally(await queryHits(request, copy2, copy2Version.id), copy2Version, "source-a");
 });
