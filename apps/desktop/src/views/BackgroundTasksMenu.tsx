@@ -316,11 +316,6 @@ export function BackgroundTasksMenu({
               )}
             </div>
           </div>
-          <span className="background-task-hover-card" aria-hidden="true">
-            <strong>{task.shell ?? taskKindLabel(task.kind)}</strong>
-            <span>{taskStatusLabel(task.status)}</span>
-            {elapsed === undefined ? null : <span>{formatTaskDuration(elapsed)}</span>}
-          </span>
           <div className="background-task-controls">
             <button
               aria-describedby={summaryId}

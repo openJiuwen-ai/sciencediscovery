@@ -194,40 +194,6 @@
   box-shadow: 0 0 0 2px var(--primary-soft);
 }
 
-.background-task-hover-card {
-  position: absolute;
-  left: 30px;
-  top: calc(100% + 4px);
-  z-index: 2;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding: 5px 8px;
-  pointer-events: none;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface);
-  color: var(--text-hint);
-  font-size: 11.5px;
-  line-height: 16px;
-  white-space: nowrap;
-  opacity: 0;
-  visibility: hidden;
-  box-shadow: var(--shadow);
-  transition: opacity .12s ease .5s, visibility 0s .5s;
-}
-
-.background-task-hover-card strong {
-  color: var(--text-secondary);
-  font-weight: 600;
-}
-
-.background-task-main:hover .background-task-hover-card {
-  opacity: 1;
-  visibility: visible;
-  transition-delay: 0s;
-}
-
 .background-task-spinner,
 .background-tasks-entry-spinner {
   width: 12px;
