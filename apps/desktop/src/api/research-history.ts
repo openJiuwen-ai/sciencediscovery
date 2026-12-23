@@ -58,6 +58,7 @@ export interface HistoryChannelQueryResult {
   reason?: string;
   hits: HistoryVerifiedHit[];
   rejected: number;
+  /** Present on current query responses. Older payloads may omit it. */
   called?: boolean;
 }
 

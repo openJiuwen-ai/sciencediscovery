@@ -586,6 +586,66 @@ describe("the evolve continue panel refreshes the committed round", () => {
       assert.equal(html.includes("case-1"), true);
       assert.equal(html.includes("bits 42 bit"), true);
       assert.equal(html.includes("structure channel is closed"), true);
+      assert.equal(html.includes(TEXT.evolve.continueRound.calledYes), false);
+      assert.equal(html.includes(TEXT.evolve.continueRound.calledNo), false);
+      assert.equal(html.includes(TEXT.evolve.continueRound.channelStatus(
+        TEXT.researchHistory.sequence, "hits", 0,
+      )), true);
+      assert.equal(html.includes(TEXT.evolve.continueRound.channelStatus(
+        TEXT.researchHistory.structure, "closed", 0,
+      )), true);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not guess called when an old preview response omits the field", async () => {
+    setLanguage("zh-CN");
+    const client = {
+      request: async (path: string) => {
+        if (path.endsWith("/round")) return plan();
+        if (path.endsWith("/artifacts")) return [{ id: "artifact-1", logicalName: "seq.fa" }];
+        if (path.includes("/versions")) return [{ id: "version-1", artifactId: "artifact-1" }];
+        if (path.endsWith("/research-history/query")) {
+          return {
+            scopeId: "project:p1",
+            object: { versionId: "version-1" },
+            nativeVerified: false,
+            channels: [
+              { channel: "sequence", status: "empty", hits: [], rejected: 0 },
+              { channel: "structure", status: "unavailable", reason: "channel closed", hits: [], rejected: 0 },
+            ],
+            hits: [],
+          };
+        }
+        throw new Error(`Unexpected path ${path}`);
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel client={client as never} run={run()} onRunChanged={() => {}} onError={() => {}} />);
+    });
+    try {
+      await flush();
+      const toggle = view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0];
+      await act(async () => { toggle!.props.onChange({ target: { checked: true } }); });
+      await flush();
+      await flush();
+      await flush();
+      await flush();
+      await act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.preview)[0]!.props.onClick();
+      });
+      await flush();
+      const html = JSON.stringify(view.toJSON());
+      assert.equal(html.includes(TEXT.evolve.continueRound.calledYes), false);
+      assert.equal(html.includes(TEXT.evolve.continueRound.calledNo), false);
+      assert.equal(html.includes(TEXT.evolve.continueRound.channelStatus(
+        TEXT.researchHistory.sequence, "empty", 0,
+      )), true);
+      assert.equal(html.includes(TEXT.evolve.continueRound.channelStatus(
+        TEXT.researchHistory.structure, "unavailable", 0,
+      )), true);
     } finally {
       await act(async () => view.unmount());
     }
