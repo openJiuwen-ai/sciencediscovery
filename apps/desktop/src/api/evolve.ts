@@ -125,6 +125,8 @@ export interface EvolveContinueResult {
     channels: Array<{
       channel: "sequence" | "structure";
       called: boolean;
+      /** Adapter calls in this HTTP request, including any recheck. */
+      callCount?: number;
       status: string;
       reason?: string;
       hits: number;

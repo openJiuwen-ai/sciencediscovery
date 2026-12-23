@@ -60,14 +60,28 @@ export interface HistoryChannelQueryResult {
   rejected: number;
   /** Present on current query responses. Older payloads may omit it. */
   called?: boolean;
+  /** Actual invocations for this channel in the current HTTP request. */
+  callCount?: number;
 }
 
 export interface ResearchHistoryQuery {
   scopeId: string;
   object: { versionId: string; locator?: string };
+  elapsedMs?: number;
   channels: HistoryChannelQueryResult[];
   hits: HistoryVerifiedHit[];
   nativeVerified: boolean;
+}
+
+/** Older replies may omit either field. Never infer a count from a flag. */
+export function historyCallCount({ callCount, called }: { callCount?: unknown; called?: unknown }): number | undefined {
+  if (typeof callCount !== "number" || !Number.isSafeInteger(callCount) || callCount < 0) return undefined;
+  if (called !== undefined && called !== (callCount > 0)) return undefined;
+  return callCount;
+}
+
+export function historyElapsedMs(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 const historyPath = (sessionId: string) =>

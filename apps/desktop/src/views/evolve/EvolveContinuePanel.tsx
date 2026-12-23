@@ -32,7 +32,7 @@ import {
   type EvolveContinuePlan,
   type EvolveContinueResult,
 } from "../../api/evolve.js";
-import { queryResearchHistory, type ResearchHistoryQuery } from "../../api/research-history.js";
+import { historyCallCount, historyElapsedMs, queryResearchHistory, type ResearchHistoryQuery } from "../../api/research-history.js";
 import { listArtifacts, listArtifactVersions } from "../../api/sessions.js";
 import type { ScientificArtifact, ScientificArtifactVersion } from "../../api/types.js";
 import { TEXT } from "../../text.js";
@@ -77,15 +77,14 @@ function receiptHasCitations(receipt: EvolveContinueResult | undefined): boolean
   return Boolean(receipt?.retrieval?.hits.some((hit) => hit.citations.length > 0));
 }
 
-function channelSummary(channel: { channel: string; called?: unknown; status: string }, hits: number): string {
+function channelSummary(channel: { channel: string; called?: unknown; callCount?: number; status: string }, hits: number): string {
   const text = TEXT.evolve.continueRound;
   const name = channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure;
-  if (typeof channel.called !== "boolean") return text.channelStatus(name, channel.status, hits);
-  return text.channelCalled(name, channel.called ? text.calledYes : text.calledNo, channel.status, hits);
-}
-
-function visibleElapsedMs(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const label = typeof channel.called === "boolean"
+    ? text.channelCalled(name, channel.called ? text.calledYes : text.calledNo, channel.status, hits)
+    : text.channelStatus(name, channel.status, hits);
+  const count = historyCallCount(channel);
+  return count === undefined ? label : `${label} · ${text.channelCallCount(count)}`;
 }
 
 function receiptIdentityMatches(
@@ -521,7 +520,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const reason = blocked
     ?? (plan && !plan.canContinue ? (plan.reason ?? TEXT.evolve.continueRound.noRound) : undefined);
   const alreadyContinued = result?.parentRunId === run.id;
-  const receiptElapsedMs = visibleElapsedMs(result?.retrieval?.elapsedMs);
+  const previewElapsedMs = historyElapsedMs(preview?.elapsedMs);
+  const receiptElapsedMs = historyElapsedMs(result?.retrieval?.elapsedMs);
   const receiptStatsCurrent = !historyStatsStale;
 
   return (
@@ -592,6 +592,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       {preview ? (
         <div className="evolve-continue-preview">
           <p>{TEXT.evolve.continueRound.retrievalNative}</p>
+          {previewElapsedMs !== undefined ? <p>{TEXT.evolve.continueRound.retrievalElapsed(previewElapsedMs)}</p> : null}
           {preview.channels.map((channel) => (
             <p key={channel.channel}>
               {channelSummary(channel, channel.hits.length)}

@@ -28,6 +28,8 @@ import assert from "node:assert/strict";
 import React from "react";
 
 import {
+  historyCallCount,
+  historyElapsedMs,
   mergeHistoryHits,
   queryResearchHistory,
   readResearchHistoryStatus,
@@ -98,6 +100,23 @@ function queryButton(view: ReactTestRenderer) {
 }
 
 describe("the history channel status line", () => {
+  it("accepts only explicit, consistent per-request measurements", () => {
+    for (const value of [undefined, null, "1", false, -1, NaN, Infinity]) {
+      assert.equal(historyCallCount({ callCount: value }), undefined);
+      assert.equal(historyElapsedMs(value), undefined);
+    }
+    for (const callCount of [0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.equal(historyCallCount({ callCount }), undefined);
+    }
+    assert.equal(historyElapsedMs(0.5), 0.5);
+    assert.equal(historyCallCount({ called: false }), undefined);
+    assert.equal(historyCallCount({ called: true }), undefined);
+    assert.equal(historyCallCount({ called: false, callCount: 1 }), undefined);
+    assert.equal(historyCallCount({ called: true, callCount: 0 }), undefined);
+    assert.equal(historyCallCount({ called: "false", callCount: 0 }), undefined);
+    assert.equal(historyCallCount({ callCount: 2 }), 2);
+  });
+
   it("asks the server for the scope of the session it was given", async () => {
     const stub = new StubClient().reply(status());
     await readResearchHistoryStatus(stub.asClient(), "s-1");
@@ -180,6 +199,10 @@ describe("the history channel status line", () => {
       const stub = new StubClient().reply(status()).reply([artifact]).reply([version])
         .reply(legacy)
         .reply(current)
+        .reply(queryResult({ hits: [], elapsedMs: 0, channels: [
+          { ...current.channels[0]!, callCount: 1 },
+          { ...current.channels[1]!, callCount: 0 },
+        ] }))
         .fail(new Error("offline"));
       let view!: ReactTestRenderer;
       await act(async () => { view = create(<HistoryChannelStatus client={stub.asClient()} sessionId="s-1" />); });
@@ -196,7 +219,14 @@ describe("the history channel status line", () => {
         await query();
         assert.deepEqual(rows(), [...initial, `${unavailable} · ${calledYes}`, `${closed} · ${calledNo}`]);
         await query();
+        const elapsed = language === "zh-CN" ? "本次请求的历史查询用时 0 毫秒" : "History query time for this request · 0 ms";
+        const one = language === "zh-CN" ? "本次请求调用 1 次" : "1 call in this request";
+        const zero = language === "zh-CN" ? "本次请求调用 0 次" : "0 calls in this request";
+        assert.deepEqual(rows(), [...initial, `${unavailable} · ${calledYes} · ${one}`, `${closed} · ${calledNo} · ${zero}`]);
+        assert.ok(JSON.stringify(view.toJSON()).includes(elapsed));
+        await query();
         assert.deepEqual(rows(), initial);
+        assert.ok(!JSON.stringify(view.toJSON()).includes(elapsed));
         assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.researchHistory.queryFailed));
       } finally {
         await act(async () => view.unmount());

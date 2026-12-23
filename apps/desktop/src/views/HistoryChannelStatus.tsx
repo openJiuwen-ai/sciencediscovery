@@ -26,6 +26,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ApiClient } from "../api/client.js";
 import {
+  historyCallCount,
+  historyElapsedMs,
   mergeHistoryHits,
   queryResearchHistory,
   readResearchHistoryStatus,
@@ -77,10 +79,11 @@ export function historyChannelLabel(channel: HistoryChannelState): string {
 }
 
 function historyQueryChannelLabel(channel: HistoryChannelQueryResult): string {
-  const label = historyChannelLabel(channel);
-  if (typeof channel.called !== "boolean") return label;
+  let label = historyChannelLabel(channel);
   const text = TEXT.evolve.continueRound;
-  return `${label} · ${channel.called ? text.calledYes : text.calledNo}`;
+  if (typeof channel.called === "boolean") label += ` · ${channel.called ? text.calledYes : text.calledNo}`;
+  const count = historyCallCount(channel);
+  return count === undefined ? label : `${label} · ${text.channelCallCount(count)}`;
 }
 
 export function HistoryChannelStatus({ client, sessionId }: Props) {
@@ -233,6 +236,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
   if (!status && !failed) return null;
 
   const hits: HistoryVerifiedHit[] = query?.hits ?? [];
+  const elapsedMs = historyElapsedMs(query?.elapsedMs);
   const rejected = query?.channels.reduce((sum, channel) => sum + channel.rejected, 0) ?? 0;
 
   return (
@@ -328,6 +332,9 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
         ) : null}
         {query ? (
           <>
+            {elapsedMs !== undefined ? (
+              <p className="history-channel-line">{TEXT.evolve.continueRound.retrievalElapsed(elapsedMs)}</p>
+            ) : null}
             <ul className="history-channel-list">
               {query.channels.map((channel) => (
                 <li key={channel.channel} className={channel.status === "unavailable" || channel.status === "closed" ? "is-down" : undefined}>

@@ -3314,7 +3314,8 @@ export const EN: Text = {
       retrieval: "Query history while continuing",
       retrievalObject: "Query object",
       retrievalOff: "History query is closed.",
-      retrievalElapsed: (ms: number) => `History query time · ${ms} ms`,
+      retrievalElapsed: (ms: number) => `History query time for this request · ${ms} ms`,
+      channelCallCount: (count: number) => `${count} ${count === 1 ? "call" : "calls"} in this request`,
       retrievalNative: "Native MMseqs2 and Foldseek are unverified. These results come from a test adapter or an explicit degradation.",
       channelCalled: (name: string, called: string, status: string, hits: number) =>
         `${name} ${called}, status ${status}, verified hits ${hits}`,

@@ -658,6 +658,47 @@ describe("the evolve continue panel refreshes the committed round", () => {
   });
 
   for (const language of ["zh-CN", "en"] as const) {
+    it(`reports preview statistics only for the current request (${language})`, async () => {
+      setLanguage(language);
+      const text = TEXT.evolve.continueRound;
+      const sequence = { channel: "sequence", status: "empty", hits: [], rejected: 0 };
+      const structure = { channel: "structure", status: "closed", hits: [], rejected: 0, called: false };
+      const preview = { scopeId: "project:p1", object: { versionId: "v1" }, nativeVerified: false, hits: [] };
+      const stub = new StubClient().reply(plan())
+        .reply([{ id: "one", logicalName: "input.txt" }]).reply([{ id: "v1", artifactId: "one" }])
+        .reply({ ...preview, elapsedMs: 5, channels: [{ ...sequence, callCount: 1 }, { ...structure, callCount: 0 }] })
+        .reply({ ...preview, elapsedMs: "5", channels: [{ ...sequence, called: true, callCount: 0 }, { ...structure, callCount: -1 }] });
+      const watched = watchStub(stub);
+      let view!: ReactTestRenderer;
+      const query = () => act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === text.preview)[0]!.props.onClick();
+      });
+      const lines = () => view.root.findByProps({ className: "evolve-continue-preview" }).findAllByType("p").map(textOf);
+      await act(async () => {
+        view = create(<EvolveContinuePanel client={watched.client as never} run={run()} onError={assert.fail} onRunChanged={assert.fail} />);
+      });
+      try {
+        await actWait(watched.reads.wait(1), "preview plan did not load");
+        await act(async () => { view.root.findByType("input").props.onChange({ target: { checked: true } }); });
+        await actWait(watched.reads.wait(3), "preview version did not load");
+        await query();
+        await actWait(watched.reads.wait(4), "first preview did not finish");
+        const closed = text.channelCalled(TEXT.researchHistory.structure, text.calledNo, "closed", 0);
+        assert.deepEqual(lines(), [
+          text.retrievalNative, text.retrievalElapsed(5),
+          text.channelStatus(TEXT.researchHistory.sequence, "empty", 0) + " · " + text.channelCallCount(1),
+          closed + " · " + text.channelCallCount(0),
+        ]);
+        await query();
+        await actWait(watched.reads.wait(5), "second preview did not finish");
+        assert.deepEqual(lines(), [
+          text.retrievalNative, text.channelCalled(TEXT.researchHistory.sequence, text.calledYes, "empty", 0), closed,
+        ]);
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+
     it(`shows only reported history timing and channel calls across receipt rechecks (${language})`, async () => {
       setLanguage(language);
       const text = TEXT.evolve.continueRound;
@@ -670,12 +711,14 @@ describe("the evolve continue panel refreshes the committed round", () => {
       const structure = { channel: "structure", status: "closed", hits: 0 };
       const facts = {
         enabled: true, called: true, hits: [], nativeVerified: false, elapsedMs: 37,
-        channels: [{ ...sequence, called: true }, { ...structure, called: false }],
+        channels: [{ ...sequence, called: true, callCount: 2 }, { ...structure, called: false, callCount: 0 }],
       };
       const legacy = { enabled: false, hits: [], channels: [sequence, structure] };
       const stub = new StubClient()
         .reply(plan()).reply({ ...receipt, retrieval: facts })
-        .reply(plan()).reply({ ...receipt, retrieval: { ...facts, elapsedMs: 0 } })
+        .reply(plan()).reply({ ...receipt, retrieval: {
+          ...facts, elapsedMs: 0, channels: [{ ...sequence, called: true, callCount: 1 }, { ...structure, called: false, callCount: 2 }],
+        } })
         .reply(plan()).reply({ ...receipt, retrieval: legacy })
         .reply(plan()).reply({ ...receipt, retrieval: {
           ...legacy, elapsedMs: -1, channels: [{ ...sequence, called: "false" }, { ...structure, called: null }],
@@ -710,13 +753,19 @@ describe("the evolve continue panel refreshes the committed round", () => {
         posted = deferred<void>();
         await click(text.continue);
         await actWait(posted.promise, "continue receipt did not arrive");
-        assert.ok(lines().includes(language === "zh-CN" ? "历史查询用时 37 毫秒" : "History query time · 37 ms"));
-        assert.ok(lines().includes(text.channelCalled(TEXT.researchHistory.sequence, text.calledYes, "unavailable", 0) + " offline"));
-        assert.ok(lines().includes(text.channelCalled(TEXT.researchHistory.structure, text.calledNo, "closed", 0)));
+        const unavailable = text.channelCalled(TEXT.researchHistory.sequence, text.calledYes, "unavailable", 0);
+        const closed = text.channelCalled(TEXT.researchHistory.structure, text.calledNo, "closed", 0);
+        const twice = language === "zh-CN" ? "本次请求调用 2 次" : "2 calls in this request";
+        assert.ok(lines().includes(language === "zh-CN" ? "本次请求的历史查询用时 37 毫秒" : "History query time for this request · 37 ms"));
+        assert.ok(lines().includes(`${unavailable} · ${twice} offline`));
+        assert.ok(lines().includes(closed + " · " + text.channelCallCount(0)));
         await click(text.recheckCitations);
         await actWait(reads.wait(4), "elapsed 0 receipt recheck did not finish");
         assert.ok(lines().includes(text.retrievalElapsed(0)));
         assert.ok(!lines().includes(text.retrievalElapsed(37)));
+        assert.ok(lines().includes(unavailable + " · " + text.channelCallCount(1) + " offline"));
+        assert.ok(lines().includes(closed), "a positive count conflicts with called=false");
+        assert.ok(!lines().some((line) => line.includes(twice)));
         await click(text.recheckCitations);
         await actWait(reads.wait(6), "legacy receipt recheck did not finish");
         const retrievalOff = language === "zh-CN" ? "历史查询已关闭。" : "History query is closed.";
@@ -1552,7 +1601,7 @@ describe("V01 child receipt writeback order and stale citations", () => {
           return {
             execution: result.includes(text.recomputed("n3")) && result.includes(text.child(child.id)),
             citation: result.includes("old-hash") || result.includes("case-old"),
-            elapsed: result.includes(language === "zh-CN" ? "历史查询用时 1 毫秒" : "History query time · 1 ms"),
+            elapsed: result.includes(language === "zh-CN" ? "本次请求的历史查询用时 1 毫秒" : "History query time for this request · 1 ms"),
             called: channel.includes(language === "zh-CN" ? "已调用" : "called"),
             status: [0, 1].some((hits) => [
               language === "zh-CN" ? `序列通道状态 hits，已核验命中 ${hits}` : `Sequence channel status hits, verified hits ${hits}`,
@@ -1610,8 +1659,8 @@ describe("V01 child receipt writeback order and stale citations", () => {
           const latest = resultText(view);
           assert.equal(latest.includes(text.recomputed("n3")) && latest.includes(text.child(child.id)), true);
           assert.equal(latest.includes("old-hash"), false, `${language} ${fault} recovery kept an expired citation`);
-          assert.equal(latest.includes(language === "zh-CN" ? "历史查询用时 9 毫秒" : "History query time · 9 ms"), true);
-          assert.equal(latest.includes(language === "zh-CN" ? "历史查询用时 1 毫秒" : "History query time · 1 ms"), false);
+          assert.equal(latest.includes(language === "zh-CN" ? "本次请求的历史查询用时 9 毫秒" : "History query time for this request · 9 ms"), true);
+          assert.equal(latest.includes(language === "zh-CN" ? "本次请求的历史查询用时 1 毫秒" : "History query time for this request · 1 ms"), false);
           assert.ok(latest.includes(
             language === "zh-CN" ? "序列通道已调用，状态 hits，已核验命中 0" : "Sequence channel called, status hits, verified hits 0",
           ));
@@ -1642,7 +1691,7 @@ describe("V01 child receipt writeback order and stale citations", () => {
         ...oldReceipt, requestId: "desktop-run-1-c1", parentEngineRound: 1, parentCommitId: "c1",
         retrieval: {
           ...oldReceipt.retrieval, elapsedMs: 37,
-          channels: [...oldReceipt.retrieval.channels,
+          channels: [{ ...oldReceipt.retrieval.channels[0]!, callCount: 2 },
             { channel: "structure", called: true, status: "unavailable", hits: 0, reason: "post-only-error" }],
         },
       };
@@ -1675,7 +1724,7 @@ describe("V01 child receipt writeback order and stale citations", () => {
               return {
                 ...posted, retrieval: {
                   ...posted.retrieval, elapsedMs: 9, hits: [],
-                  channels: [{ channel: "sequence", called: true, status: "empty", hits: 0 }],
+                  channels: [{ channel: "sequence", called: true, callCount: 1, status: "empty", hits: 0 }],
                 },
               };
             } finally {
@@ -1697,6 +1746,7 @@ describe("V01 child receipt writeback order and stale citations", () => {
           execution: rendered.includes(text.child(child.id)) && rendered.includes(text.recomputed("n3")),
           citation: rendered.includes("case-old") || rendered.includes("old-hash"),
           elapsed: rendered.includes("历史查询用时 37 毫秒"),
+          count: rendered.includes("本次请求调用 2 次"),
           called: rendered.includes(seq + "已调用"),
           status: rendered.includes("状态 hits") || rendered.includes("unavailable"),
           reason: rendered.includes("post-only-error"),
@@ -1725,7 +1775,7 @@ describe("V01 child receipt writeback order and stale citations", () => {
         const waiting = postFacts();
         assert.equal(waiting.execution, true, "pending child GET dropped execution facts");
         assert.deepEqual(waiting, {
-          execution: true, citation: false, elapsed: false, called: false, status: false, reason: false,
+          execution: true, citation: false, elapsed: false, count: false, called: false, status: false, reason: false,
         }, "while the child GET is pending only execution facts are trustworthy");
         await act(async () => { allowRead.resolve(); });
         await actWait(readFinished.promise, `${completion} child GET did not finish`);
@@ -1737,6 +1787,8 @@ describe("V01 child receipt writeback order and stale citations", () => {
         assert.ok(final.includes(text.child(child.id)) && final.includes(text.recomputed("n3")));
         assert.ok(!final.includes("old-hash") && !final.includes("post-only-error") && !final.includes("历史查询用时 37 毫秒"));
         assert.equal(final.includes("历史查询用时 9 毫秒"), completion === "fresh");
+        assert.ok(!final.includes("本次请求调用 2 次"));
+        assert.equal(final.includes("本次请求调用 1 次"), completion === "fresh");
         assert.equal(final.includes("序列通道已调用，状态 empty，已核验命中 0"), completion === "fresh");
       } finally {
         allowPost.resolve();
