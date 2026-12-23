@@ -56,7 +56,8 @@ test("continue preview called facts match the local HTTP query", async () => {
   let server = await startV01Helper({ helperPath: helper, root, mode: "none", startTimeoutMs: 60_000 });
   const queries: Array<{
     nativeVerified: boolean;
-    channels: Array<{ channel: string; called?: boolean; status: string; hits: unknown[] }>;
+    elapsedMs?: number;
+    channels: Array<{ channel: string; called?: boolean; callCount?: number; status: string; hits: unknown[] }>;
   }> = [];
   const client = {
     request: async (path: string, init: RequestInit = {}) => {
@@ -143,6 +144,10 @@ test("continue preview called facts match the local HTTP query", async () => {
     const preview = queries[beforePreview]!;
     const sequence = preview.channels.find((item) => item.channel === "sequence")!;
     const structure = preview.channels.find((item) => item.channel === "structure")!;
+    assert.ok(typeof preview.elapsedMs === "number" && Number.isFinite(preview.elapsedMs) && preview.elapsedMs >= 0);
+    assert.ok(previewHtml().includes(TEXT.evolve.continueRound.retrievalElapsed(preview.elapsedMs)));
+    assert.equal(sequence.callCount, 1);
+    assert.equal(structure.callCount, 0);
     assert.equal(sequence.called, probe.channels.find((item) => item.channel === "sequence")?.called);
     assert.equal(structure.called, probe.channels.find((item) => item.channel === "structure")?.called);
     assert.equal(sequence.status, probe.channels.find((item) => item.channel === "sequence")?.status);
@@ -152,13 +157,13 @@ test("continue preview called facts match the local HTTP query", async () => {
       sequence.called ? TEXT.evolve.continueRound.calledYes : TEXT.evolve.continueRound.calledNo,
       sequence.status,
       sequence.hits.length,
-    )));
+    ) + " · " + TEXT.evolve.continueRound.channelCallCount(1)));
     assert.ok(previewHtml().includes(TEXT.evolve.continueRound.channelCalled(
       TEXT.researchHistory.structure,
       structure.called ? TEXT.evolve.continueRound.calledYes : TEXT.evolve.continueRound.calledNo,
       structure.status,
       structure.hits.length,
-    )));
+    ) + " · " + TEXT.evolve.continueRound.channelCallCount(0)));
   } finally {
     if (panel) await act(async () => panel!.unmount());
     await server.stop();

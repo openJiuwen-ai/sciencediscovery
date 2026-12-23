@@ -60,6 +60,7 @@ test("the continue panel reuses committed items and executes only the server-add
   const server = await startV01Helper({ helperPath: helper, root, mode: "none" });
   const origin = server.origin;
 
+  const attempts: Array<{ path: string; body: string }> = [];
   const posted: Array<{ items: Array<{ itemId: string }>; requestId: string }> = [];
   const receipts: Array<{
     reused: string[];
@@ -69,6 +70,9 @@ test("the continue panel reuses committed items and executes only the server-add
   }> = [];
   const client = {
     request: async (path: string, init: RequestInit = {}) => {
+      if (path.endsWith("/continue") && init.method === "POST") {
+        attempts.push({ path, body: String(init.body) });
+      }
       const response = await fetch(`${origin}${path}`, {
         ...init,
         headers: {
@@ -137,11 +141,23 @@ test("the continue panel reuses committed items and executes only the server-add
     for (const itemId of committed) assert.equal(receipts[0]!.executionCounts[itemId], 0);
     assert.equal(receipts[0]!.executionCounts[added[0]!], 1);
 
-    await act(async () => {
-      view!.root.findAll((node) =>
-        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
-    });
-    await waitFor(() => receipts.length === 2, "retry continue receipt");
+    // A successful submission disables the button. Even invoking its handler
+    // directly must not cause another network request.
+    const continueButton = () => view!.root.findAll((node) =>
+      node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0];
+    await waitFor(() => continueButton()?.props.disabled === true
+      && JSON.stringify(view!.toJSON()).includes(receipts[0]!.childRun.id), "confirmed child and disabled continue button");
+    assert.equal(attempts.length, 1);
+    await act(async () => { continueButton()!.props.onClick(); });
+    assert.equal(attempts.length, 1, "the disabled button submitted another request");
+    assert.equal(receipts.length, 1);
+
+    // Separately replay the exact request over HTTP to verify server idempotency.
+    const original = attempts[0]!;
+    assert.equal(original.path, `/api/evolve/runs/${runId}/continue`);
+    await client.request(original.path, { method: "POST", body: original.body });
+    assert.equal(attempts.length, 2);
+    assert.equal(receipts.length, 2);
     assert.equal(posted[1]!.requestId, posted[0]!.requestId);
     assert.equal(receipts[1]!.childRun.id, receipts[0]!.childRun.id);
     for (const itemId of committed) assert.equal(receipts[1]!.executionCounts[itemId], 0);
