@@ -4513,6 +4513,16 @@
           "source": "packages/schema/src/session.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": ".ci/scientific-paired.test.mjs",
+          "layer": "st",
+          "complexity": "C4"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
         }
       ]
     },
@@ -5000,6 +5010,11 @@
           "source": ".ci/scientific-paired.test.mjs",
           "layer": "st",
           "complexity": "C4"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
         }
       ]
     },
@@ -5469,6 +5484,11 @@
           "source": ".ci/scientific-paired.test.mjs",
           "layer": "st",
           "complexity": "C4"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
         }
       ]
     },
@@ -5650,6 +5670,16 @@
           "source": "services/api/src/background-tasks-http.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": ".ci/scientific-paired.test.mjs",
+          "layer": "st",
+          "complexity": "C4"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
         }
       ]
     },
@@ -5928,6 +5958,28 @@
       ]
     },
     {
+      "source": "services/api/src/idea-tree/research.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/idea-tree/research.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": ".ci/scientific-paired.test.mjs",
+          "layer": "st",
+          "complexity": "C4"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/mcp/llm-wiki-readiness.ts",
       "risk": "P2",
       "owner": "api",
@@ -6019,6 +6071,11 @@
         },
         {
           "source": ".ci/scientific-paired.test.mjs",
+          "layer": "st",
+          "complexity": "C4"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
           "layer": "st",
           "complexity": "C4"
         }
@@ -6336,6 +6393,16 @@
           "source": "services/api/src/shell-executions.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": ".ci/scientific-paired.test.mjs",
+          "layer": "st",
+          "complexity": "C4"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
         }
       ]
     },
@@ -6426,6 +6493,16 @@
           "source": "services/api/src/auto-approval-github.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": ".ci/scientific-paired.test.mjs",
+          "layer": "st",
+          "complexity": "C4"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
         }
       ]
     },
