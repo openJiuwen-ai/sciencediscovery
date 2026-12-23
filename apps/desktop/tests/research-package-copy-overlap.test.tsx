@@ -72,7 +72,7 @@ const copying = (id: Owner) => ({
   id: "operation-" + id, sourceSessionId: id, state: "copying" as const, createdAt: "2026-12-22T00:00:00.000Z",
 });
 const ready = (id: Owner) => ({ ...copying(id), state: "ready" as const, entrySessionId: "destination-" + id });
-type Operation = ReturnType<typeof copying> | ReturnType<typeof ready>;
+type Operation = (ReturnType<typeof copying> | ReturnType<typeof ready>) & { sourceMessageId?: string };
 
 async function flush(change: () => void): Promise<void> {
   await act(async () => { change(); await Promise.resolve(); });
@@ -112,7 +112,8 @@ async function mount(context: TestContext, initialBranch?: PackageRequest) {
     },
   } as never;
   const onOpen = (id: string) => { opened.push(id); };
-  const onRefresh = async () => undefined;
+  let refreshes = 0;
+  const onRefresh = async () => { refreshes += 1; };
   const element = (id: Owner, request?: PackageRequest) => React.createElement(ResearchPackage, {
     client, detail: (initialBranch ? live(id) : snapshot(id)) as never,
     onOpen, onRefresh, projects, request,
@@ -128,6 +129,7 @@ async function mount(context: TestContext, initialBranch?: PackageRequest) {
     }
   });
   await flush(() => { view = create(element("A", initialBranch)); });
+  const reopenBranch = (id: Owner) => flush(() => view.update(element(id, branchRequest(id))));
   const showB = (request = initialBranch) => flush(() => view.update(element("B", request)));
   const button = (label: string) =>
     view.root.findAll(node => node.type === "button" && String(node.props.children) === label)[0];
@@ -150,7 +152,7 @@ async function mount(context: TestContext, initialBranch?: PackageRequest) {
   }
   const tick = (ms: number) => flush(() => { context.mock.timers.tick(ms); });
   const markup = () => JSON.stringify(view.toJSON());
-  return { opened, posts, polls, completed, showB, button, click, start, tick, markup };
+  return { opened, posts, polls, completed, showB, button, click, start, tick, markup, reopenBranch, refreshes: () => refreshes };
 }
 
 test("a late copying acknowledgement for A cannot replace B's pending status GET", async (context) => {
@@ -213,6 +215,61 @@ test("an unconfirmed branch dialog from A cannot submit after switching to B", a
   const post = ui.posts[0]!;
   assert.equal(post.body.messageId, "message-B");
   assert.ok(post.body.requestId);
-  await flush(() => post.reply.resolve(ready("B")));
+  await flush(() => post.reply.resolve({ ...ready("B"), sourceMessageId: "message-B" }));
   assert.deepEqual(ui.opened, ["destination-B"]);
 });
+
+async function checkBranchMessage(context: TestContext, via: "POST" | "GET", problem: "missing" | "wrong") {
+  const ui = await mount(context, branchRequest("A"));
+  const label = TEXT.researchPackage.branch;
+  const sourceMessageId = "message-A";
+  const path = session("A") + "/conversation-branches";
+  const valid = { ...ready("A"), sourceMessageId };
+  // The operation, source session and destination all match. Only the selected
+  // reply is absent or different. In particular, a bad GET has the right job ID.
+  const invalid = problem === "missing" ? ready("A") : { ...ready("A"), sourceMessageId: "other-message" };
+
+  await ui.click(label);
+  assert.deepEqual(ui.posts.map(p => p.path), [path]);
+  const first = ui.posts[0]!;
+  assert.equal(first.body.messageId, sourceMessageId);
+  assert.ok(first.body.requestId);
+  if (via === "GET") {
+    await flush(() => first.reply.resolve({ ...copying("A"), sourceMessageId }));
+    await ui.tick(1000);
+    assert.deepEqual(ui.polls, [statusPath("A")]);
+    await flush(() => ui.completed.A.resolve(invalid));
+  } else {
+    await flush(() => first.reply.resolve(invalid));
+  }
+  assert.deepEqual(ui.opened, [], "unverified branch must not open");
+  assert.equal(ui.refreshes(), 0);
+  assert.ok(ui.markup().includes(TEXT.researchPackage.failed), "the invalid reply reached the error state");
+
+  if (via === "GET") {
+    assert.equal(ui.button(label), undefined, "the copying acknowledgement closed the dialog");
+    ui.completed.A = deferred<Operation>();
+    await ui.reopenBranch("A"); // New request prop on the original component.
+  }
+  await ui.click(label);
+  assert.deepEqual(ui.posts.map(p => p.path), [path, path]);
+  const retry = ui.posts[1]!;
+  assert.deepEqual(retry.body, first.body, "retry the same message and requestId");
+  if (via === "GET") {
+    await flush(() => retry.reply.resolve({ ...copying("A"), sourceMessageId }));
+    await ui.tick(1000);
+    assert.deepEqual(ui.polls, [statusPath("A"), statusPath("A")]);
+    await flush(() => ui.completed.A.resolve(valid));
+  } else {
+    await flush(() => retry.reply.resolve(valid));
+    assert.deepEqual(ui.polls, []);
+  }
+  assert.deepEqual(ui.opened, ["destination-A"], "the matching response must still open once");
+  assert.equal(ui.refreshes(), 1);
+  assert.equal(ui.markup().includes(TEXT.researchPackage.failed), false);
+}
+
+test("branch POST rejects missing sourceMessageId and keeps requestId", context => checkBranchMessage(context, "POST", "missing"));
+test("branch POST rejects wrong sourceMessageId and keeps requestId", context => checkBranchMessage(context, "POST", "wrong"));
+test("branch GET rejects missing sourceMessageId and keeps requestId", context => checkBranchMessage(context, "GET", "missing"));
+test("branch GET rejects wrong sourceMessageId and keeps requestId", context => checkBranchMessage(context, "GET", "wrong"));

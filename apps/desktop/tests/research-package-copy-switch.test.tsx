@@ -361,11 +361,16 @@ test("the same snapshot still opens its copy once, and a double click starts one
   }
 });
 
+function readyBranch() {
+  return { ...readyOp("A", "branch-A"), sourceMessageId: "m1" };
+}
+
 test("the branch dialog is a separate entry: switching away must not open A's branch", async (context) => {
   setLanguage("zh-CN");
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const restoreDocument = stubDocument();
-  const start = deferred<ReturnType<typeof readyOp>>();
+  const start = deferred<ReturnType<typeof readyBranch>>();
+  let refreshes = 0;
   const opened: string[] = [];
   const starts: string[] = [];
   const client = {
@@ -384,7 +389,7 @@ test("the branch dialog is a separate entry: switching away must not open A's br
       client,
       detail: detail as never,
       onOpen: (id: string) => { opened.push(id); },
-      onRefresh: async () => undefined,
+      onRefresh: async () => { refreshes += 1; },
       projects,
       request: { kind: "branch", projectId: "p1", sessionId: "A", messageId: "m1" },
     });
@@ -403,8 +408,9 @@ test("the branch dialog is a separate entry: switching away must not open A's br
 
     act(() => { view.update(React.createElement(Harness, { detail: liveDetail("B") })); });
     await settle();
-    await act(async () => { start.resolve(readyOp("A", "branch-A")); await Promise.resolve(); });
+    await act(async () => { start.resolve(readyBranch()); await Promise.resolve(); });
     await settle();
+    assert.equal(refreshes, 1, "the valid branch completed in the background");
     assert.deepEqual(opened, [], "a late branch copy must not pull the user off B");
   } finally {
     act(() => { view.unmount(); });
@@ -423,7 +429,7 @@ test("the branch dialog still opens the new branch once when the user stays on A
     request: async (path: string, init?: { method?: string }) => {
       if (init?.method === "POST" && path.includes("/conversation-branches")) {
         starts.push(path);
-        return readyOp("A", "branch-A");
+        return readyBranch();
       }
       if (path.startsWith("/api/sessions/")) return liveDetail("A");
       return {};

@@ -762,7 +762,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       publish({ pending: false, error: message, requestId: terminal ? crypto.randomUUID() : task.requestId });
     };
     const matches = (value: CopyOperation) => value.sourceSessionId === source.id
-      && (value.sourceMessageId === undefined || value.sourceMessageId === id);
+      && value.sourceMessageId === id;
     publish(task);
     try {
       let operation = await startCopy(client, source.id, task.requestId, id);
