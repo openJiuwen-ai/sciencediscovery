@@ -71,3 +71,21 @@ test("two different works cited on one line of prose remain two works", () => {
 
   assert.deepEqual(citationSummary(review), { biorxivDois: 0, dois: 0, pmids: 2, total: 2 });
 });
+
+test("two plain newline-separated references in one paragraph stay two works", () => {
+  const review = "Edgar et al. 2025. PMID: 40123456.\nGawrieh et al. 2023. DOI: 10.1002/hep.99999.";
+
+  assert.deepEqual(citationSummary(review), { biorxivDois: 0, dois: 1, pmids: 1, total: 2 });
+});
+
+test("a prose line naming one work by PMID and another by DOI keeps two works", () => {
+  const review = "Edgar et al. (2025) reported PMID: 40123456, while Gawrieh et al. (2023) reported DOI: 10.1002/hep.99999.";
+
+  assert.deepEqual(citationSummary(review), { biorxivDois: 0, dois: 1, pmids: 1, total: 2 });
+});
+
+test("a wrapped reference with identifier-leading continuation lines counts once", () => {
+  const review = "Edgar et al. (2025). A single pediatric liver study.\nPMID: 40123456.\nDOI: 10.1002/hep.12345.";
+
+  assert.deepEqual(citationSummary(review), { biorxivDois: 0, dois: 1, pmids: 1, total: 1 });
+});

@@ -28,28 +28,54 @@ interface Identifier {
   index: number;
 }
 
+interface CitationEntry {
+  text: string;
+  pair: boolean;
+}
+
 const HEADING = /^\s{0,3}#{1,6}\s/u;
+const REFERENCES_HEADING = /^\s{0,3}#{1,6}\s+(?:references|bibliography)\b/iu;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)]|\[\d+\])\s+/u;
+const IDENTIFIER_LINE = /^(?:PMID\b|DOI\b|PubMed\b|https?:\/\/|doi:\s*|10\.\d{4,9}\/)/iu;
 
 /**
  * Break the markdown into blocks that can each describe a single cited work: a list item with its
- * continuation lines, or one paragraph. Splitting around headings and blank lines keeps separate
- * reference entries apart, while wrapped reference lines stay with the entry they belong to.
+ * continuation lines, a wrapped reference whose identifier metadata starts a line, or one line of
+ * a paragraph. Prose lines are kept apart so two works mentioned in one paragraph are not paired
+ * into one; pairing is limited to list items and reference blocks.
  */
-function citationEntries(text: string): string[] {
-  const entries: string[] = [];
-  let current: string[] = [];
+function citationEntries(text: string): CitationEntry[] {
+  const entries: CitationEntry[] = [];
+  let current: CitationEntry | undefined;
+  let inReferences = false;
   const flush = () => {
-    if (current.length) entries.push(current.join("\n"));
-    current = [];
+    if (current && current.text.trim()) entries.push(current);
+    current = undefined;
   };
   for (const line of text.split(/\r?\n/u)) {
-    if (line.trim() === "" || HEADING.test(line)) {
+    if (line.trim() === "") {
       flush();
       continue;
     }
-    if (LIST_ITEM.test(line)) flush();
-    current.push(line);
+    if (HEADING.test(line)) {
+      flush();
+      inReferences = REFERENCES_HEADING.test(line);
+      continue;
+    }
+    if (LIST_ITEM.test(line)) {
+      flush();
+      current = { text: line, pair: true };
+      continue;
+    }
+    const indented = /^\s/u.test(line);
+    const identifierLead = IDENTIFIER_LINE.test(line.trim());
+    if (current && (indented || identifierLead)) {
+      current.text += `\n${line}`;
+      if (identifierLead) current.pair = true;
+      continue;
+    }
+    flush();
+    current = { text: line, pair: inReferences };
   }
   flush();
   return entries;
@@ -109,12 +135,13 @@ export function citationSummary(text: string): { biorxivDois: number; dois: numb
   };
 
   for (const entry of citationEntries(text)) {
-    const identifiers = identifiersIn(entry);
+    const identifiers = identifiersIn(entry.text);
     for (const identifier of identifiers) {
       add(identifier.key);
       if (identifier.kind === "pmid") pmids.add(identifier.key.slice("pmid:".length));
       else dois.add(identifier.key.slice("doi:".length));
     }
+    if (!entry.pair) continue;
     const entryPmids = identifiers.filter((identifier) => identifier.kind === "pmid");
     const entryDois = identifiers.filter((identifier) => identifier.kind === "doi");
     if (entryPmids.length === 0 || entryDois.length === 0) continue;
