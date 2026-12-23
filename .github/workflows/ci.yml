@@ -457,6 +457,10 @@ jobs:
 
       - name: Merge coverage
         id: merge
+        env:
+          # UT and ST LCOV records are merged in memory. Keep the merge below
+          # the runner's available memory instead of V8's default heap limit.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: >-
           node scripts/coverage-report.mjs
           --layer "ut=${{ runner.temp }}/ut-coverage" --producer "ut=${{ needs.ut.result }}"

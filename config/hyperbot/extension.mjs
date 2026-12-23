@@ -1,8 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
-import { mkdtemp, readFile, access, realpath } from "node:fs/promises";
-import { constants } from "node:fs";
+import { mkdtemp, readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -12,6 +11,7 @@ import { noteRelayFailure, searchFeedback } from "./search-feedback.mjs";
 import { formatNativeSkillOmissionWarning, nativeSkillReadLimits, stageNativeSkills } from "./stage-native-skills.mjs";
 import { skillSwitchSource } from "./skill-switch-state.mjs";
 import { managedSkillSource } from "./managed-skills.mjs";
+import { resolveHyperbotPackage } from "./resolve-package.mjs";
 
 function setting(name) {
   const value = process.env[name]?.trim();
@@ -19,29 +19,22 @@ function setting(name) {
   return value;
 }
 
-async function resolveHyperbotPackage(requireHyperbot, home, name) {
-  try {
-    return requireHyperbot.resolve(name);
-  } catch (error) {
-    // CI E2E links packages/ beside server/; packaged deploys may vendor dist under packages/.
-    const short = name.replace(/^@hyperbot\//, "");
-    for (const candidate of [
-      resolve(home, "packages", short, "dist/index.js"),
-      resolve(home, "server/node_modules/@hyperbot", short, "dist/index.js"),
-    ]) {
-      try {
-        await access(candidate, constants.R_OK);
-        return candidate;
-      } catch { /* try next */ }
-    }
-    throw new Error(`Could not resolve ${name} from HYPERBOT_HOME (needed for native Skills)`, { cause: error });
-  }
-}
-
 const hyperbotHome = setting("HYPERBOT_HOME");
 const requireHyperbot = createRequire(resolve(hyperbotHome, "server/package.json"));
 const { trustedHostExecutionPlugin } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/execution")).href);
 const { toolServices } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/core")).href);
+const nativeToolIterationLimit = process.env.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS?.trim();
+let nativeToolIterationPlugin;
+if (nativeToolIterationLimit) {
+  const iterations = Number(nativeToolIterationLimit);
+  if (!Number.isSafeInteger(iterations) || iterations < 1) {
+    throw new Error("SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS must be a positive safe integer");
+  }
+  const agentCoreEntry = await resolveHyperbotPackage(requireHyperbot, hyperbotHome, "@hyperbot/agent-core");
+  const { nativeToolIterationsPlugin } = await import(pathToFileURL(agentCoreEntry).href);
+  nativeToolIterationPlugin = nativeToolIterationsPlugin(iterations);
+  console.info(`Hyperbot native tool iteration limit: ${iterations}`);
+}
 const { deepSeekSearchPlugin, webSearchToolPlugin } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/web-search")).href);
 const skillsEntry = await resolveHyperbotPackage(requireHyperbot, hyperbotHome, "@hyperbot/skills");
 const { nativeSkillsPlugin, skillReadCapabilities } = await import(pathToFileURL(skillsEntry).href);
@@ -127,7 +120,7 @@ export default {
     botId,
     modelRoutes: [modelRoute],
     ...(toolCatalogId && { submittedToolCatalogs: [{ id: toolCatalogId, version: process.env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1" }] }),
-  }]), webSearch,
+  }]), ...(nativeToolIterationPlugin ? [nativeToolIterationPlugin] : []), webSearch,
     searchFeedback(singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered, toolServices.scoped), toolServices.registered),
     nativeSkills],
 };

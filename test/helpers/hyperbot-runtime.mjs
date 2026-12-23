@@ -11,6 +11,12 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+export function hyperbotChildEnvironment(processEnv = process.env) {
+  return processEnv.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS
+    ? { SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS: processEnv.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS }
+    : {};
+}
+
 export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false, dynamicPort = false, dataDir } = {}) {
   const installed = process.env.SCIENCE_E2E_HYPERBOT_HOME?.trim();
   if (!installed) throw new Error("Set SCIENCE_E2E_HYPERBOT_HOME to the unpacked Hyperbot deployment");
@@ -102,6 +108,7 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
           HYPERBOT_MODEL_URL: fixture.url,
           HYPERBOT_MODEL_KEY: fixture.token,
           HYPERBOT_PYTHON: process.env.SCIENCE_E2E_HYPERBOT_PYTHON ?? process.env.HYPERBOT_PYTHON,
+          ...hyperbotChildEnvironment(),
           SCIENCE_HYPERBOT_BINDING_FILE: bindingFile,
           SCIENCE_HYPERBOT_MODEL_GATEWAY_URL: `${scienceUrl}/internal/hyperbot-model`,
           SCIENCE_HYPERBOT_MODEL_ROUTE_VERSION: "1",
