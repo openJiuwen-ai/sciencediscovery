@@ -90,6 +90,9 @@ export interface AgentRuntimeOptions extends WorkspaceAgentOptions {
   runTimeoutMs?: number;
   /** Maximum time without model-stream progress (tool waits pause it via beginExternalWait). */
   runIdleTimeoutMs?: number;
+  /** Called when the run's idle deadline pauses or resumes for an external
+   *  wait (or internal work that must not count as a stall) (#1630). */
+  onIdleDeadlinePaused?: (paused: boolean) => void;
   /** Canonical wire-format transcript handed off by a preceding AgentRun. */
   gatewayHistory?: AgentHistoryMessage[];
   /** Runtime-pinned request/task contract preserved outside compactable history. */
