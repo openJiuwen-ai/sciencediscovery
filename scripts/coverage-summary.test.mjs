@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { createTest } from "../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
-import { isTestSource, parseLcov, summarizeCoverage, writeCoverageSummary } from "./coverage-summary.mjs";
+import { createCoverageAccumulator, isTestSource, parseLcov, summarizeCoverage, writeCoverageSummary } from "./coverage-summary.mjs";
 
 const lcov = `TN:
 SF:packages/example/dist/index.js
@@ -123,6 +123,14 @@ test("one source measured by several isolated runs is merged, not counted twice"
   assert.deepEqual(summary.totals.branches, { covered: 2, percentage: 100, total: 2 });
   // Hits add up: line 4 was executed by both runs.
   assert.match(summary.records[0].text, /^DA:4,2$/m);
+});
+
+test("the streaming accumulator matches whole-report LCOV merging", () => {
+  const other = "TN:other\nSF:packages/example/src/other.ts\nDA:1,1\nLF:1\nLH:1\nend_of_record\n";
+  const records = parseLcov(partial("alpha") + partial("beta") + other);
+  const accumulator = createCoverageAccumulator();
+  for (const record of records) accumulator.add(record);
+  assert.deepEqual(summarizeCoverage(accumulator.finish()), summarizeCoverage(records));
 });
 
 test("a record carrying only totals is not merged into a zero", () => {

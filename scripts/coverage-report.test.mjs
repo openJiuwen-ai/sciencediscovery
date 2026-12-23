@@ -131,6 +131,34 @@ test("UT and ST merge into one count per source line, and each keeps its own", a
   }
 });
 
+test("cross-layer merging preserves totals-only LCOV records", async () => {
+  const opaque = record("test/opaque.test.ts", "packages/cas/src/a.ts", { hit: [1, 2, 3, 4, 5] })
+    .replace(/DA:\d+,1\n/g, "")
+    .replace("LF:5\nLH:5", "LF:10\nLH:5");
+  const detailed = record("test/detailed.test.ts", "packages/cas/src/a.ts", { hit: [1, 2, 3, 4, 5, 6] });
+  const st = record("test/st.test.ts", "packages/cas/src/a.ts", { miss: [7, 8, 9, 10] });
+  const ut = await uploaded({
+    "manifest.json": manifest(),
+    "node/a.lcov": opaque + detailed,
+  });
+  const stLayer = await uploaded({
+    "manifest.json": manifest({ slice: "st", python: { report: false, processes: { started: 0, measured: 0, unmeasured: [] } } }),
+    "node/a.lcov": st,
+  });
+  try {
+    await withOutput(async (output) => {
+      const report = await buildCoverageReport({ layers: [
+        { layer: "ut", input: ut, producer: "success" },
+        { layer: "st", input: stLayer, producer: "success" },
+      ], output });
+      assert.deepEqual(report.node.totals.lines, { covered: 6, percentage: 100, total: 6 });
+    });
+  } finally {
+    await rm(ut, { recursive: true, force: true });
+    await rm(stLayer, { recursive: true, force: true });
+  }
+});
+
 test("the aggregate is the group files concatenated, written in bounded chunks", async () => {
   // Every test file leaves a partial record, and a real corpus is larger than
   // V8's maximum string length. The report must therefore never build the
