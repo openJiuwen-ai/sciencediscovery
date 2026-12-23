@@ -221,6 +221,9 @@ export function BackgroundTasksMenu({
           <div className="background-task-text">
             <div className={`background-task-title${task.kind === "execution" ? " is-command" : ""}`}>{displayTaskTitle(task)}</div>
             <div className="background-task-meta">
+              {task.exitCode === undefined ? null : (
+                <span className="background-task-exit">{TEXT.backgroundTasks.exitCode(task.exitCode)}</span>
+              )}
               {elapsed === undefined ? null : (
                 <span className="background-task-elapsed">{formatTaskDuration(elapsed)}</span>
               )}
@@ -290,7 +293,10 @@ export function BackgroundTasksMenu({
           <div className="background-task-detail">
             {task.kind === "execution" ? (
               <>
-                <div className="background-task-command"><span aria-hidden="true">$ </span>{task.command ?? displayTaskTitle(task)}</div>
+                <div className="background-task-command-row">
+                  <div className="background-task-command"><span aria-hidden="true">$ </span>{task.command ?? displayTaskTitle(task)}</div>
+                  <CopyButton content={task.command ?? displayTaskTitle(task)} label={TEXT.backgroundTasks.detail.copy} />
+                </div>
                 {task.output === undefined
                   ? (summary === "" ? null : <div className="background-task-detail-value">{summary}</div>)
                   : <pre className="background-task-output">{task.output}</pre>}
@@ -320,9 +326,11 @@ export function BackgroundTasksMenu({
                 {elapsed === undefined ? null : <span>{formatTaskDuration(elapsed)}</span>}
               </div>
             )}
-            <div className="background-task-detail-actions">
-              <CopyButton content={taskDetailCopyText(task)} label={TEXT.backgroundTasks.detail.copy} />
-            </div>
+            {task.kind === "execution" ? null : (
+              <div className="background-task-detail-actions">
+                <CopyButton content={taskDetailCopyText(task)} label={TEXT.backgroundTasks.detail.copy} />
+              </div>
+            )}
           </div>
         ) : null}
       </div>

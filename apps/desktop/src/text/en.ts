@@ -3888,6 +3888,7 @@ export const EN: Text = {
     activeGroup: (count: number) => `Active · ${count}`,
     endedGroup: (count: number) => `Ended · ${count}`,
     clear: "Clear",
+    exitCode: (code: number) => `exit code: ${code}`,
     empty: "No background tasks",
     kind: {
       evolve: "Evolve search",

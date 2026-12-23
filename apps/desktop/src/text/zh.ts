@@ -3949,6 +3949,7 @@ export const ZH = {
     activeGroup: (count: number) => `进行中 · ${count}`,
     endedGroup: (count: number) => `已结束 · ${count}`,
     clear: "清空",
+    exitCode: (code: number) => `exit code: ${code}`,
     empty: "暂无后台任务",
     kind: {
       evolve: "evolve 搜索",

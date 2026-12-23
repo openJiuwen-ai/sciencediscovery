@@ -34,6 +34,8 @@ export interface BackgroundTaskView {
   kind: BackgroundTaskKind;
   /** The command text for managed background executions. */
   command?: string;
+  /** Exit code for a finished managed execution. */
+  exitCode?: number;
   /** Bounded stdout/stderr detail for completed executions. */
   output?: string;
   title: string;
