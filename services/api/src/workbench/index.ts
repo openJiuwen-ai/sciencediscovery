@@ -434,7 +434,10 @@ export function messagePromptContent(
       // The label is a user-controlled file name: JSON-encode it so a newline,
       // quote or structured-context marker cannot inject another prompt line.
       const label = JSON.stringify(String(reference.label ?? ""));
-      return `- Local path context: ${JSON.stringify(reference.path ?? reference.id)} (${label}, ${kind}); referenced in place, not copied into the workspace; read-only mount enforcement is pending (#1767); do not modify it`;
+      const mountNote = process.platform === "win32"
+        ? "read-only cannot be OS-enforced on Windows; do not modify it"
+        : "mounted read-only on the local Runner for this Session (write attempts are denied; not mounted on remote machines); do not modify it";
+      return `- Local path context: ${JSON.stringify(reference.path ?? reference.id)} (${label}, ${kind}); referenced in place, not copied into the workspace; ${mountNote}`;
     }
     if (reference.kind === "artifact") {
       return `- Artifact: ${reference.label} (artifact_id=${reference.id}, origin=${reference.origin ?? "unknown"}, created in session ${reference.createdInSessionTitle ?? reference.sessionId ?? "unknown"}); use the Project artifact reader to read its content`;

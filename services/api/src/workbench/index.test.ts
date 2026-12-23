@@ -830,7 +830,8 @@ test("messagePromptContent names local context as read-only in place rather than
   assert.match(content, /Local path context: "\/tmp\/context\/data\.csv" \("data\.csv", file\)/u);
   assert.match(content, /Local path context: "\/tmp\/context\/shapes" \("shapes", folder\)/u);
   assert.match(content, /not copied into the workspace/u);
-  assert.match(content, /read-only mount enforcement is pending \(#1767\)/u);
+  assert.match(content, /mounted read-only on the local Runner for this Session/u);
+  assert.match(content, /not mounted on remote machines/u);
   assert.match(content, /do not modify it/u);
 });
 
