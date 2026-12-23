@@ -17,6 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { AddressInfo } from "node:net";
+import { Agent, EnvHttpProxyAgent, ProxyAgent } from "undici";
 
 
 import {
@@ -1295,6 +1296,20 @@ test("model proxy policy selects an HTTP/1.1 dispatching agent for every mode", 
     assert.equal(typeof dispatcher.close, "function");
   }
   assert.throws(() => proxyDispatcher({ mode: "url" } as ResolvedProxy), /requires a proxy URL/);
+});
+
+test("a known target applies environment bypass rules even when the endpoint omits its proxy policy", () => {
+  // Loopback and profile noProxy targets must resolve to a direct Agent, not
+  // an EnvHttpProxyAgent that only inspects NO_PROXY and ignores the target's
+  // bypass rules. An unknown target keeps the environment dispatcher.
+  const loopback = proxyDispatcher(undefined, "http://127.0.0.1:4310/v1");
+  assert.ok(loopback instanceof Agent, `loopback target built ${loopback.constructor.name}`);
+  assert.ok(!(loopback instanceof ProxyAgent));
+  assert.ok(!(loopback instanceof EnvHttpProxyAgent));
+  const bypassed = proxyDispatcher({ mode: "environment", noProxy: "bypass.invalid" } as ResolvedProxy, "http://bypass.invalid/v1");
+  assert.ok(bypassed instanceof Agent, `noProxy target built ${bypassed.constructor.name}`);
+  assert.ok(!(bypassed instanceof EnvHttpProxyAgent));
+  assert.ok(proxyDispatcher(undefined) instanceof EnvHttpProxyAgent);
 });
 
 

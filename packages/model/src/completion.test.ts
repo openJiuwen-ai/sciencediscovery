@@ -486,6 +486,33 @@ test("JSON on a stream request retains strict shape, byte and cancellation limit
 });
 
 
+test("loopback completions bypass an environment proxy when the endpoint omits its proxy policy", async () => {
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const keys = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"];
+  const saved = new Map(keys.map(key => [key, process.env[key]]));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no fixture address");
+    for (const key of keys) delete process.env[key];
+    // A dead loopback proxy: routing this request through it would fail.
+    process.env.HTTP_PROXY = process.env.http_proxy = "http://127.0.0.1:9";
+    const response = await completeChatRequest(
+      { baseUrl: `http://127.0.0.1:${address.port}/v1`, model: "synthetic" },
+      { messages: [{ role: "user", content: "hi" }] }, AbortSignal.timeout(2000));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json() as ContentCompletionPayload).choices[0]!.message.content, "ok");
+  } finally {
+    for (const [key, value] of saved) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    server.closeAllConnections();
+    await new Promise<void>(r => server.close(() => r()));
+  }
+});
+
 test("Evolve completion diagnostics report actual controls after rejection and cached stripping", async () => {
   const requests: Record<string, unknown>[] = [];
   const server = createServer(async (req, res) => {

@@ -39,6 +39,7 @@ import { connect as connectSocket, createServer as createNetServer, type Socket 
 import { join, resolve } from "node:path";
 
 import { pathToFileURL } from "node:url";
+import { Agent, ProxyAgent } from "undici";
 
 import type { McpInvocation, McpToolResult } from "@sciencediscovery/schema";
 import { createBuiltinMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
@@ -506,7 +507,12 @@ test("the PDB byte hop stays direct when biomed proxying is switched off", async
   const terminal = await terminalPromise;
 
   assert.equal(terminal.status, "completed");
-  assert.deepEqual(dispatchers, [undefined]);
+  // Even when the policy is "none", the byte hop now pins an explicit direct
+  // HTTP/1.1 Agent instead of leaving the global HTTP/2-capable dispatcher in
+  // place (#2772). It must still be direct: no ProxyAgent and no proxy traffic.
+  assert.equal(dispatchers.length, 1);
+  assert.ok(dispatchers[0] instanceof Agent);
+  assert.ok(!(dispatchers[0] instanceof ProxyAgent));
   assert.deepEqual(proxy.requests, []);
 });
 
