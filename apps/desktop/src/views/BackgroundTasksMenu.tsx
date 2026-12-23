@@ -216,8 +216,15 @@ export function BackgroundTasksMenu({
     return (
       <div className={`background-task-row is-${task.status}`} data-task-key={key} key={key}>
         <div className="background-task-main">
-          <span className={`background-task-kind is-${task.kind}`}>
-            <KindIcon kind={task.kind} />
+          <span
+            aria-label={taskStatusLabel(task.status)}
+            className={`background-task-status-mark is-${task.status}`}
+            role="img"
+            title={taskStatusLabel(task.status)}
+          >
+            {task.status === "running" ? <span aria-hidden="true" className="background-task-spinner" /> : null}
+            {task.status === "blocked" ? <span aria-hidden="true">!</span> : null}
+            {task.status === "paused" ? <span aria-hidden="true">Ⅱ</span> : null}
           </span>
           <div className="background-task-text">
             <div className={`background-task-title${task.kind === "execution" ? " is-command" : ""}`}>{displayTaskTitle(task)}</div>
@@ -357,10 +364,14 @@ export function BackgroundTasksMenu({
         title={TEXT.backgroundTasks.open}
         type="button"
       >
-        <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="14">
-          <circle cx="12" cy="12" r="8" />
-          <path d="M12 8v4l2.5 1.8" />
-        </svg>
+        {groups.active.length > 0 ? (
+          <span aria-hidden="true" className="background-tasks-entry-spinner" />
+        ) : (
+          <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="14">
+            <circle cx="12" cy="12" r="8" />
+            <path d="M12 8v4l2.5 1.8" />
+          </svg>
+        )}
         <span>{entryLabel}</span>
       </button>
       {open ? (

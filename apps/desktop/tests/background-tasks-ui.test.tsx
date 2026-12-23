@@ -212,9 +212,9 @@ test("the popover groups active and ended rows, and expands one row in place", a
     assert.ok(body.includes("12 秒"));
     assert.equal(text(oneByClass(view, "background-tasks-entry")), TEXT.backgroundTasks.entry(4));
 
-    // Kind marks and stop-only controls: active rows can stop, ended rows cannot.
-    for (const kind of ["evolve", "idea", "execution"]) {
-      assert.ok(view.root.findAll((node) => String(node.props.className ?? "").includes(`background-task-kind is-${kind}`)).length > 0);
+    // Status marks and stop-only controls: active rows can stop, ended rows cannot.
+    for (const status of ["running", "paused", "completed", "failed"]) {
+      assert.ok(view.root.findAll((node) => String(node.props.className ?? "").includes(`background-task-status-mark is-${status}`)).length > 0);
     }
     assert.equal(byClass(view, "background-task-stop").length, 2);
     const endedRow = rowByKey(view, "execution:x1");
@@ -478,5 +478,5 @@ test("the background task stylesheet is loaded and respects reduced motion", () 
   assert.ok(index.includes('@import "./background-tasks.css";'));
   assert.match(css, /\.background-tasks-anchor\s*\{[^}]*position:\s*relative;/u);
   assert.match(css, /\.background-tasks-popover\s*\{[\s\S]*?position:\s*absolute;/u);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.side-bg-spinner\s*\{[\s\S]*?animation:\s*none;/u);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?background-task-spinner[\s\S]*?animation:\s*none;/u);
 });
