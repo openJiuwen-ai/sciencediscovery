@@ -42,6 +42,33 @@ import { EvolutionStore } from "./store.js";
 import { researchHistoryFixture } from "../../../../test/support/research-package.fixture.js";
 import { waitUntil } from "../../../../test/helpers/wait-until.js";
 
+function assertCurrentDispatch(
+  response: {
+    channels: ReadonlyArray<{ channel: string; called?: boolean; callCount?: number }>;
+    elapsedMs?: number;
+  } | undefined,
+  delta: Partial<Record<"sequence" | "structure", number>>,
+  expectedElapsedMs?: number,
+): void {
+  assert.ok(response);
+  const expected = Object.entries(delta);
+  assert.deepEqual(
+    response.channels.map(row => row.channel).sort(),
+    expected.map(([name]) => name).sort(),
+    "exactly the requested channels, without duplicates",
+  );
+  for (const [name, count] of expected) {
+    const row = response.channels.find(item => item.channel === name);
+    assert.ok(row);
+    assert.ok(Number.isSafeInteger(count) && count >= 0);
+    assert.equal(row.callCount, count, name + " dispatches in this request only");
+    assert.equal(row.called, count > 0, name + " called must match dispatches");
+  }
+  assert.ok(typeof response.elapsedMs === "number" && Number.isFinite(response.elapsedMs)
+    && response.elapsedMs >= 0, "current response must expose a valid elapsedMs, including zero");
+  if (expectedElapsedMs !== undefined) assert.equal(response.elapsedMs, expectedElapsedMs);
+}
+
 function goal(): EvolveGoal {
   return {
     algorithm: "puct",
@@ -117,7 +144,7 @@ type ContinueBody = {
     nativeVerified: boolean;
     source: string;
     hits: Array<{ caseId: string }>;
-    channels: Array<{ channel: "sequence" | "structure"; called: boolean; status: string; hits: number }>;
+    channels: Array<{ channel: "sequence" | "structure"; called: boolean; callCount?: number; status: string; hits: number }>;
   };
 };
 
@@ -316,6 +343,7 @@ test("first continue POST sums this request retrieval stats without merging old 
       assert.equal(first.retrieval.source, "synthetic-adapter");
       assert.equal(clockMs - firstClock, 120);
       assert.equal(first.retrieval.elapsedMs, 120);
+      assertCurrentDispatch(first.retrieval, delta(previous, counted()), 120);
       assert.equal(channelOf(first, "sequence")?.called, true);
       assert.equal(channelOf(first, "structure")?.called, true);
       assert.equal(first.retrieval.hits.length, revoke ? 0 : 1);
@@ -344,6 +372,7 @@ test("first continue POST sums this request retrieval stats without merging old 
       assert.equal(replay.retrieval.nativeVerified, false);
       assert.equal(clockMs - replayClock, revoke ? 0 : 40);
       assert.equal(replay.retrieval.elapsedMs, revoke ? 0 : 40);
+      assertCurrentDispatch(replay.retrieval, delta(afterFirst, counted()), revoke ? 0 : 40);
 
       const afterReplay = counted();
       pendingDelayMs = revoke ? 0 : 25;
@@ -357,6 +386,7 @@ test("first continue POST sums this request retrieval stats without merging old 
       assert.equal(reread.retrieval.nativeVerified, false);
       assert.equal(clockMs - rereadClock, revoke ? 0 : 25);
       assert.equal(reread.retrieval.elapsedMs, revoke ? 0 : 25);
+      assertCurrentDispatch(reread.retrieval, delta(afterReplay, counted()), revoke ? 0 : 25);
     } finally {
       SessionStore.prototype.getArtifactVersion = originalGet;
       EvolutionStore.prototype.finishRun = originalFinish;
@@ -383,6 +413,7 @@ test("first continue POST sums this request retrieval stats without merging old 
     assert.deepEqual(executedItems(), ["n3", "n3"]);
     assert.deepEqual(delta(before, counted()), { sequence: 1, structure: 1 });
     assert.equal(receipt.retrieval.elapsedMs, delay);
+    assertCurrentDispatch(receipt.retrieval, delta(before, counted()), delay);
     assert.equal(receipt.retrieval.called, true);
     assert.equal(receipt.retrieval.nativeVerified, false);
     assert.deepEqual(receipt.retrieval.hits, visible ? first.retrieval.hits : []);

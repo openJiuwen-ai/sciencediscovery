@@ -41,6 +41,33 @@ import { EvolutionStore } from "./store.js";
 import { researchHistoryFixture } from "../../../../test/support/research-package.fixture.js";
 import { waitUntil } from "../../../../test/helpers/wait-until.js";
 
+function assertCurrentDispatch(
+  response: {
+    channels: ReadonlyArray<{ channel: string; called?: boolean; callCount?: number }>;
+    elapsedMs?: number;
+  } | undefined,
+  delta: Partial<Record<"sequence" | "structure", number>>,
+  expectedElapsedMs?: number,
+): void {
+  assert.ok(response);
+  const expected = Object.entries(delta);
+  assert.deepEqual(
+    response.channels.map(row => row.channel).sort(),
+    expected.map(([name]) => name).sort(),
+    "exactly the requested channels, without duplicates",
+  );
+  for (const [name, count] of expected) {
+    const row = response.channels.find(item => item.channel === name);
+    assert.ok(row);
+    assert.ok(Number.isSafeInteger(count) && count >= 0);
+    assert.equal(row.callCount, count, name + " dispatches in this request only");
+    assert.equal(row.called, count > 0, name + " called must match dispatches");
+  }
+  assert.ok(typeof response.elapsedMs === "number" && Number.isFinite(response.elapsedMs)
+    && response.elapsedMs >= 0, "current response must expose a valid elapsedMs, including zero");
+  if (expectedElapsedMs !== undefined) assert.equal(response.elapsedMs, expectedElapsedMs);
+}
+
 function goal(): EvolveGoal {
   return {
     algorithm: "puct",
@@ -116,7 +143,8 @@ type ContinueBody = {
     nativeVerified: boolean;
     source: string;
     hits: Array<{ caseId: string }>;
-    channels: Array<{ channel: "sequence" | "structure"; called: boolean; status: string; hits: number }>;
+    elapsedMs?: number;
+    channels: Array<{ channel: "sequence" | "structure"; called: boolean; callCount?: number; status: string; hits: number }>;
     reason?: string;
   };
 };
@@ -320,6 +348,7 @@ test("HTTP continue keeps this query adapter calls after dispatch loses readabil
             }) as ContinueBody;
           })();
       const counters = delta(previous, counted());
+      assertCurrentDispatch(body.retrieval, counters);
       if (where !== "FIRST") assert.equal(body.childRun.id, first.childRun.id);
       assert.deepEqual(body.executionCounts, { A: 0, B: 0, n3: 1 });
       assert.equal(body.retrieval.nativeVerified, false);

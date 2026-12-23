@@ -92,6 +92,7 @@ export type HistoryMapping = {
 export type HistoryChannelResult = {
   channel: HistoryChannel;
   called: boolean;
+  callCount?: number;
   status: HistoryChannelStatus;
   reason?: string;
   hits: HistoryVerifiedHit[];
@@ -225,9 +226,10 @@ async function searchChannel(
     limit: number;
     generation: number;
   },
-): Promise<{ called: boolean; hits?: HistoryAdapterHit[]; reason?: string }> {
-  if (!adapter) return { called: false, reason: "channel closed" };
+): Promise<{ called: boolean; callCount: number; hits?: HistoryAdapterHit[]; reason?: string }> {
+  if (!adapter) return { called: false, callCount: 0, reason: "channel closed" };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const callCount = 1;
   try {
     const hits = await Promise.race([
       adapter.search(query),
@@ -236,11 +238,15 @@ async function searchChannel(
       }),
     ]);
     if (!Array.isArray(hits) || hits.some((item) => !isAdapterHit(item))) {
-      return { called: true, reason: "history channel returned an unreadable result" };
+      return { called: true, callCount, reason: "history channel returned an unreadable result" };
     }
-    return { called: true, hits };
+    return { called: true, callCount, hits };
   } catch (error) {
-    return { called: true, reason: error instanceof Error ? error.message : "history channel unavailable" };
+    return {
+      called: true,
+      callCount,
+      reason: error instanceof Error ? error.message : "history channel unavailable",
+    };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -266,9 +272,11 @@ export async function queryResearchHistory(
 ): Promise<{
   scopeId: string;
   object: HistoryObjectRef;
+  elapsedMs: number;
   channels: HistoryChannelResult[];
   hits: HistoryVerifiedHit[];
 }> {
+  const started = Date.now();
   const session = store.getSession(sessionId);
   if (!session) throw new SessionStoreHttpError("Session not found", 404);
   const request = parseHistoryQuery(input);
@@ -302,6 +310,7 @@ export async function queryResearchHistory(
       channels.push({
         channel,
         called: result.called,
+        callCount: result.callCount,
         status: result.called ? "unavailable" : "closed",
         reason: result.reason,
         hits: [],
@@ -370,6 +379,7 @@ export async function queryResearchHistory(
       channels.push({
         channel,
         called: true,
+        callCount: result.callCount,
         status: "unavailable",
         reason: error instanceof Error ? error.message : "history channel unavailable",
         hits: [],
@@ -380,6 +390,7 @@ export async function queryResearchHistory(
     channels.push({
       channel,
       called: true,
+      callCount: result.callCount,
       status: "empty",
       hits: [...verified.values()].map((item) => cloneHit(item, channel)),
       rejected,
@@ -444,6 +455,7 @@ export async function queryResearchHistory(
   return {
     scopeId,
     object: request.object,
+    elapsedMs: Date.now() - started,
     channels,
     hits: [...merged.values()].slice(0, limit).map((item) => cloneHit(item)),
   };

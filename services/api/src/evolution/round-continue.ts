@@ -98,6 +98,7 @@ export type ContinueHistoryRetrieval = {
   channels: Array<{
     channel: "sequence" | "structure";
     called: boolean;
+    callCount?: number;
     status: string;
     reason?: string;
     hits: number;
@@ -790,8 +791,8 @@ function skippedRetrieval(enabled: boolean, reason: string): ContinueHistoryRetr
     source: "none",
     reason,
     channels: [
-      { channel: "sequence", called: false, status: enabled ? "unavailable" : "closed", reason, hits: 0 },
-      { channel: "structure", called: false, status: enabled ? "unavailable" : "closed", reason, hits: 0 },
+      { channel: "sequence", called: false, callCount: 0, status: enabled ? "unavailable" : "closed", reason, hits: 0 },
+      { channel: "structure", called: false, callCount: 0, status: enabled ? "unavailable" : "closed", reason, hits: 0 },
     ],
     hits: [],
   };
@@ -810,12 +811,38 @@ async function resolveContinueRetrieval(
     const found = await lookup({ sessionId: request.sessionId, object: request.retrievalObject });
     return { ...found, enabled: true, elapsedMs: found.elapsedMs ?? Date.now() - started };
   } catch (error) {
+    const failed = skippedRetrieval(true, error instanceof Error ? error.message : "history query unavailable");
     return {
-      ...skippedRetrieval(true, error instanceof Error ? error.message : "history query unavailable"),
+      ...failed,
       called: true,
       elapsedMs: Date.now() - started,
+      channels: failed.channels.map(({ callCount: _unknown, ...channel }) => channel),
     };
   }
+}
+
+function knownCallCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function consistentCallCount(
+  channel: { called?: boolean; callCount?: number } | undefined,
+): number | undefined {
+  if (!channel) return undefined;
+  const count = knownCallCount(channel.callCount);
+  if (count === undefined) return undefined;
+  if (channel.called !== (count > 0)) return undefined;
+  return count;
+}
+
+function sumKnownCallCount(
+  earlier: { called?: boolean; callCount?: number } | undefined,
+  latest: { called?: boolean; callCount?: number } | undefined,
+): number | undefined {
+  const left = consistentCallCount(earlier);
+  const right = consistentCallCount(latest);
+  if (left === undefined || right === undefined) return undefined;
+  return knownCallCount(left + right);
 }
 
 function mergeRequestRetrieval(
@@ -831,10 +858,16 @@ function mergeRequestRetrieval(
     source: earlier.source === "synthetic-adapter" || latest.source === "synthetic-adapter"
       ? "synthetic-adapter"
       : "none",
-    channels: latest.channels.map((channel) => ({
-      ...channel,
-      called: channel.called || Boolean(earlierChannels.get(channel.channel)?.called),
-    })),
+    channels: latest.channels.map((channel) => {
+      const earlierChannel = earlierChannels.get(channel.channel);
+      const callCount = sumKnownCallCount(earlierChannel, channel);
+      const { callCount: _latestCount, ...rest } = channel;
+      return {
+        ...rest,
+        called: channel.called || Boolean(earlierChannel?.called),
+        ...(callCount !== undefined ? { callCount } : {}),
+      };
+    }),
   };
 }
 
@@ -855,6 +888,7 @@ function degradeRetrieval(
     channels: retrieval.channels.map((channel) => ({
       channel: channel.channel,
       called: false,
+      ...(called ? {} : { callCount: 0 }),
       status: channel.status === "closed" ? "closed" : "unavailable",
       reason,
       hits: 0,

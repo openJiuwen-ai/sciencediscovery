@@ -90,6 +90,7 @@ export async function lookupContinueHistory(input: {
       channels: found.channels.map((channel) => ({
         channel: channel.channel,
         called: calls[channel.channel] > 0,
+        callCount: calls[channel.channel],
         status: channel.status,
         ...(channel.reason ? { reason: channel.reason } : {}),
         hits: channel.hits.length,
@@ -119,6 +120,7 @@ export async function lookupContinueHistory(input: {
       channels: CHANNELS.map((channel) => ({
         channel,
         called: calls[channel] > 0,
+        callCount: calls[channel],
         status: input.historyAdapters?.[channel] ? "unavailable" : "closed",
         reason,
         hits: 0,

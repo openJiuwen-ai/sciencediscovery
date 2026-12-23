@@ -38,6 +38,33 @@ import { researchHistoryFixture } from "../../../test/support/research-package.f
 import type { ResearchContinuationOperation } from "@sciencediscovery/schema";
 import { waitUntil } from "../../../test/helpers/wait-until.js";
 
+function assertCurrentDispatch(
+  response: {
+    channels: ReadonlyArray<{ channel: string; called?: boolean; callCount?: number }>;
+    elapsedMs?: number;
+  } | undefined,
+  delta: Partial<Record<"sequence" | "structure", number>>,
+  expectedElapsedMs?: number,
+): void {
+  assert.ok(response);
+  const expected = Object.entries(delta);
+  assert.deepEqual(
+    response.channels.map(row => row.channel).sort(),
+    expected.map(([name]) => name).sort(),
+    "exactly the requested channels, without duplicates",
+  );
+  for (const [name, count] of expected) {
+    const row = response.channels.find(item => item.channel === name);
+    assert.ok(row);
+    assert.ok(Number.isSafeInteger(count) && count >= 0);
+    assert.equal(row.callCount, count, name + " dispatches in this request only");
+    assert.equal(row.called, count > 0, name + " called must match dispatches");
+  }
+  assert.ok(typeof response.elapsedMs === "number" && Number.isFinite(response.elapsedMs)
+    && response.elapsedMs >= 0, "current response must expose a valid elapsedMs, including zero");
+  if (expectedElapsedMs !== undefined) assert.equal(response.elapsedMs, expectedElapsedMs);
+}
+
 test("HTTP preview query reports called from dispatch facts", async (context: TestContext) => {
   const root = await mkdtemp(resolve(tmpdir(), "history-query-called-"));
   const calls = { sequence: 0, structure: 0 };
@@ -124,11 +151,13 @@ test("HTTP preview query reports called from dispatch facts", async (context: Te
     body: JSON.stringify({ object: { versionId: versions[0]!.id }, channels: ["sequence", "structure"] }),
   }) as {
     nativeVerified: boolean;
+    elapsedMs?: number;
     hits: unknown[];
-    channels: Array<{ channel: string; called?: boolean; status: string; reason?: string; hits: unknown[] }>;
+    channels: Array<{ channel: string; called?: boolean; callCount?: number; status: string; reason?: string; hits: unknown[] }>;
   };
   assert.equal(calls.sequence, 1);
   assert.equal(calls.structure, 1);
+  assertCurrentDispatch(query, calls);
   assert.equal(query.nativeVerified, false);
   assert.equal(query.hits.length, 0);
   assert.equal(query.channels.find((item) => item.channel === "sequence")?.called, true);
