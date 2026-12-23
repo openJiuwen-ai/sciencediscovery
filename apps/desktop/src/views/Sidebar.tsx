@@ -384,7 +384,8 @@ export function Sidebar({
               {backgroundState === "running" && activeRun === undefined ? (
                 <span aria-hidden="true" className="side-bg-spinner" />
               ) : null}
-              <span>{TEXT.sidebar.backgroundStatus[backgroundState]}</span>
+              {backgroundState === "blocked" ? <span aria-hidden="true" className="side-bg-mark">!</span> : null}
+              {backgroundState === "paused" ? <span aria-hidden="true" className="side-bg-mark">Ⅱ</span> : null}
             </span>
           )}
           {editing ? null : <span className="side-session-time">{stamp(session)}</span>}
