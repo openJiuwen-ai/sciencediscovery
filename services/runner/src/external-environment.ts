@@ -172,13 +172,40 @@ export function externalRuntimeRoots(interpreterPath: string, prefixPath: string
  * `dirname(dirname("C:\Python311\python.exe"))` is `C:\`).
  */
 export function hostInterpreterRoot(interpreterPath: string): string {
-  const binaryDirectory = dirname(interpreterPath);
-  if (/^[a-zA-Z]:[\\/]/u.test(interpreterPath)) {
+  const windowsPath = /^[a-zA-Z]:[\\/]|^\\\\/u.test(interpreterPath);
+  const binaryDirectory = windowsPath ? win32.dirname(interpreterPath) : dirname(interpreterPath);
+  if (windowsPath) {
     // Windows layout: python.exe sits in the prefix root itself (envs/foo,
     // Python311). The binary's own directory is the tree to grant.
     return binaryDirectory;
   }
   return dirname(binaryDirectory);
+}
+
+/**
+ * Resolve a bare interpreter name (`python`, the fallback when no
+ * `SCIENCE_AGENT_PYTHON_PATH` is configured) to the tree it lives in on a
+ * Windows PATH, so an AppContainer launch can grant that tree read-only
+ * (review F2). The Store alias stubs under `Microsoft\WindowsApps` are skipped:
+ * granting them would hand the sandbox an alias directory instead of a real
+ * interpreter. `exists` is injectable so the lookup is testable off Windows.
+ */
+export function interpreterTreeFromPath(
+  name: string,
+  pathEnv: string | undefined,
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  if (!pathEnv || isAbsolute(name) || /^[a-zA-Z]:[\\/]/u.test(name)) return undefined;
+  const names = /\.(?:exe|com)$/iu.test(name) ? [name] : [`${name}.exe`, name];
+  for (const raw of pathEnv.split(";")) {
+    const dir = raw.trim().replace(/^"|"$/gu, "");
+    if (!dir || /(?:^|[\\/])microsoft[\\/]windowsapps(?:[\\/]|$)/iu.test(dir)) continue;
+    for (const candidate of names) {
+      const file = win32.resolve(dir, candidate);
+      if (exists(file)) return hostInterpreterRoot(file);
+    }
+  }
+  return undefined;
 }
 
 /**

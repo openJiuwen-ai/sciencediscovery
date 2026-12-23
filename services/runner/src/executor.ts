@@ -786,7 +786,7 @@ export async function resolveSandboxSkillRoots(
 
 export { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
 import { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
-import { externalRuntimeRoots, hostInterpreterRoot } from "./external-environment.js";
+import { externalRuntimeRoots, hostInterpreterRoot, interpreterTreeFromPath } from "./external-environment.js";
 
 /**
  * Optional host resources the sandbox may use. Every one of them is absent on
@@ -2549,6 +2549,13 @@ export async function executePython(
     : undefined;
   const workspaceBinds = workspaceBindArguments(workspaceRoot, readOnlyWorkspaceRoot);
   const hostPython = !runtime && language === "python" ? await nativePythonPath(config, sandbox) : undefined;
+  // A bare `python` (no configured SCIENCE_AGENT_PYTHON_PATH) is resolved
+  // through the launch PATH like direct execution; on Windows AppContainer the
+  // tree it resolves to still needs a read grant or CreateProcessW cannot open
+  // it (review F2).
+  const hostPythonTree = hostPython ? (isAbsolute(hostPython)
+    ? hostInterpreterRoot(hostPython)
+    : sandbox === "appcontainer" ? interpreterTreeFromPath(hostPython, process.env.PATH) : undefined) : undefined;
   const npu = sandbox === "appcontainer" ? undefined : await resolveExecutionNpu(config, request.npuDevices,
     async () => await sandboxLaunchProfile(config.bwrapPath));
   const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy);
@@ -2589,7 +2596,7 @@ export async function executePython(
       // `C:\Python311\python.exe` parent would grant the whole drive, and a
       // conda `...\envs\foo\python.exe` parent would grant sibling envs too
       // (review F2). hostInterpreterRoot picks the layout-aware tree.
-      ...(hostPython && isAbsolute(hostPython) ? [hostInterpreterRoot(hostPython)] : []),
+      ...(hostPythonTree ? [hostPythonTree] : []),
     ],
     writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
     envProfile,
