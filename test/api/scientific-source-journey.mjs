@@ -33,10 +33,8 @@ assert.ok(groups[group],'Unknown static scientific journey group');
 const test=(name,...arguments_)=>{if(groups[group].some(prefix=>name.startsWith(prefix+' ')))register(name,...arguments_);};
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const token = randomUUID(), calls = [], children = [], tunnels = new Set();
-let root, origin, source, proxy, provider, model, modelScript = [], modelIndex = 0, fixtureError, serviceLog = '';
-let modelToolReplies = new Map(), activeTaskSession;
-const offeredSchemas = new Map();
-const modelToolNames = new Map();
+let root, origin, source, proxy, provider, model, fixtureError, serviceLog = '';
+const scriptsBySession = new Map();
 let evolvePrograms=[], evolveDelay=0, evolveMutationCalls=0, evolveUsage=20, evolveUsageSequence=[], evolveRaw=false;
 const judgeRequests=[];let judgeModel;
 const evolveWire=new Map();let evolveTap;
@@ -150,7 +148,6 @@ before(async () => {
   provider = createServer(async (request, response) => {
     try {
       const body = JSON.parse(await requestBody(request));
-      for(const tool of body.tools??[])offeredSchemas.set(tool.function.name,tool.function.parameters);
       if(request.url.startsWith('/judge/')){
         assert.equal(body.model,'local-judge');
         const prompt=body.messages.map(item=>item.content).join('\n');
@@ -171,20 +168,40 @@ before(async () => {
         response.write('data: '+JSON.stringify({choices:[{index:0,delta:{role:'assistant',content},finish_reason:null}]})+'\n\n');
         response.end('data: '+JSON.stringify({choices:[{index:0,delta:{},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:usage-10,total_tokens:usage}})+'\n\ndata: [DONE]\n\n');return;
       }
-      for (const item of body.messages.filter(item => item.role === 'tool')) {
-        modelToolReplies.set(item.tool_call_id, { ...item, name: modelToolNames.get(item.tool_call_id) ?? item.name });
+      // A completion can wake an earlier session while the next task is starting.
+      // Only the current user turn may consume its script or record tool receipts.
+      const user = JSON.stringify(body.messages.findLast(item => item.role === 'user')?.content ?? '');
+      const wake = user.includes('[Execution notifications]');
+      const sessionId = user.match(/\[scientific-session:([^\]]+)\]/u)?.[1];
+      const script = wake ? undefined : scriptsBySession.get(sessionId);
+      assert.ok(wake || script, 'Unrecognized scientific task turn');
+      if (script) {
+        for (const tool of body.tools) script.schemas.set(tool.function.name, tool.function.parameters);
+        for (const item of body.messages) {
+          if (item.role !== 'tool') continue;
+          item.name = script.names.get(item.tool_call_id) ?? item.name;
+          script.replies.set(item.tool_call_id, item);
+        }
       }
-      const planned = modelScript[modelIndex]; let call;
+      const planned = script?.calls[script.index];
+      let call;
       if (planned) {
         const available = body.tools?.some(tool => tool.function.name === planned.name);
         if (!available) {
           assert.ok(body.tools?.some(tool => tool.function.name === 'tool_search'), 'tool_search must be exposed');
           call = { name: 'tool_search', arguments: JSON.stringify({ query: 'select:' + planned.name }) };
-        } else { modelIndex++; call = { name: planned.name, arguments: JSON.stringify(typeof planned.input==='function'?await planned.input({messages:body.messages,session:activeTaskSession}):planned.input) }; }
+        } else {
+          script.index++;
+          const input = typeof planned.input === 'function'
+            ? await planned.input({ messages: body.messages, session: script.session })
+            : planned.input;
+          call = { name: planned.name, arguments: JSON.stringify(input) };
+        }
       }
       const callId = call ? `call-${randomUUID()}` : undefined;
-      if (callId) modelToolNames.set(callId, call.name);
-      const delta = call ? { tool_calls: [{ index: 0, id: callId, type: 'function', function: call }] } : { content: 'Scientific task completed using the returned source records.' };
+      if (callId) script.names.set(callId, call.name);
+      const delta = call ? { tool_calls: [{ index: 0, id: callId, type: 'function', function: call }] }
+        : { content: wake ? 'Background task finished.' : 'Scientific task completed using the returned source records.' };
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.write('data: ' + JSON.stringify({ id: randomUUID(), object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n');
       response.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: call ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } }) + '\n\ndata: [DONE]\n\n'); response.end();
@@ -254,10 +271,8 @@ after(async () => {
 });
 
 async function scientificTask(id, tools, sourceIds, expectedResults = tools.length, files = []) {
-  modelScript = tools.map(([sourceId, toolId, input]) => ({ name: sourceId ? `mcp__${sourceId}__${toolId}` : toolId, input })); modelIndex = 0;
-  modelToolReplies = new Map(); modelToolNames.clear();
   const project = await json('/api/projects', { name: id }, 'POST', 201);
-  const session = await json(`/api/projects/${project.id}/sessions`, { title: id, modelId: model.id, approvalMode: 'always_allow' }, 'POST', 201);activeTaskSession=session;
+  const session = await json(`/api/projects/${project.id}/sessions`, { title: id, modelId: model.id, approvalMode: 'always_allow' }, 'POST', 201);
   await json(`/api/sessions/${session.id}/settings`, { enabledConnectorIds: sourceIds, semanticReviewEnabled: false }, 'PUT');
   await json(`/api/sessions/${session.id}/reviewer-specialist/settings`,{automaticReviewEnabled:false,level:'quick'},'PUT');
   if(files.length) {
@@ -268,10 +283,23 @@ async function scientificTask(id, tools, sourceIds, expectedResults = tools.leng
       const upload = await fetch(origin+`/api/sessions/${session.id}/workspace/upload`,{method:'POST',headers:{authorization:`Bearer ${token}`},body:form});assert.equal(upload.status,201);const accepted=await upload.json();assert.deepEqual(accepted.errors,[]);assert.equal(accepted.uploaded.length,flat.length);
     }
   }
-  const response = await fetch(origin + `/api/sessions/${session.id}/messages`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ content: `Complete the scientific source goal ${id}.` }), signal: AbortSignal.timeout(90000) });
-  assert.equal(response.status, 200); const text = await response.text();
+  const script = {
+    session, index: 0, replies: new Map(), names: new Map(), schemas: new Map(),
+    calls: tools.map(([sourceId, toolId, input]) => ({ name: sourceId ? `mcp__${sourceId}__${toolId}` : toolId, input })),
+  };
+  scriptsBySession.set(session.id, script);
+  let text;
+  try {
+    const content = `Complete the scientific source goal ${id}. [scientific-session:${session.id}]`;
+    const response = await fetch(origin + `/api/sessions/${session.id}/messages`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ content }), signal: AbortSignal.timeout(90000) });
+    assert.equal(response.status, 200);
+    text = await response.text();
+  } finally {
+    scriptsBySession.delete(session.id);
+  }
+  if (fixtureError) throw fixtureError;
   assert.match(text, /"type":"run.completed"/); assert.doesNotMatch(text, /"type":"run.failed"/);
-  assert.equal(modelIndex, tools.length, 'all actual promoted tools must run');
+  assert.equal(script.index, tools.length, `missing tool calls for ${id} in session ${session.id}`);
   const invocations = await json(`/api/sessions/${session.id}/mcp/invocations`);
   const results = [];
   for (const invocation of invocations) {
@@ -280,9 +308,9 @@ async function scientificTask(id, tools, sourceIds, expectedResults = tools.leng
       results.push({ invocation, result });
     }
   }
-  const toolReplies = [...modelToolReplies.values()];
+  const toolReplies = [...script.replies.values()];
   assert.equal(results.length, expectedResults, JSON.stringify({ invocations, toolReplies }));
-  return { session, invocations, results, stream: text, toolReplies };
+  return { session, invocations, results, stream: text, toolReplies, schemas: script.schemas };
 }
 
 async function deny(task, index) {
@@ -502,7 +530,15 @@ test('R2-BPY-013 Python paired evidence survives actual public test-gate runs an
     const id='paired-'+wins+'-'+reverse;
     const task=await scientificTask(id,[['','create_evolve_run',{algorithm:'puct',mode:'test_gate',statement:'Improve the owned solver against frozen cases',howScored:'Per-case correctness in an independent frozen suite',startingPointPath:'solver.py',entrypointPath:'solver.py',testCmd:'suite.py',frozenGlobs:['suite.py'],caseSplit:{gateGroups:4,rolloutGroups:4,testGroups:2},expansions:4,workers:1}]],[],0,[['solver.py','def solve(x):\n    return int(x) % 2\n'],['suite.py',gateFixture(wins,reverse)]]);
     assert.doesNotMatch(task.stream,/the search did not start:/, JSON.stringify(task.toolReplies));
-    const run=await until(async()=>{const runs=await json(`/api/evolve/runs?sessionId=${task.session.id}`);const item=runs[0];return item&&!['pending','running'].includes(item.status)?item:null;},120000);
+    const receipt = task.toolReplies.find(reply => reply.name === 'create_evolve_run');
+    const run = await until(async () => {
+      const runs = await json(`/api/evolve/runs?sessionId=${task.session.id}`);
+      assert.equal(runs.length, 1, `Expected one search for ${id} in session ${task.session.id}`);
+      const [item] = runs;
+      assert.equal(item.sessionId, task.session.id);
+      assert.ok(receipt?.content.includes(item.id), `Missing create_evolve_run receipt for ${item.id}`);
+      return ['pending', 'running'].includes(item.status) ? null : item;
+    }, 120000);
     assert.equal(run.status,'succeeded',JSON.stringify(run));
     const events=await json(`/api/evolve/runs/${run.id}/events`);
     const terminal=events.findLast(item=>item.event.type==='search_finished').event;
@@ -630,7 +666,7 @@ test('R2-BPY-009 real sidecar bare-newline heartbeat reaches the wire without be
 
 
 function toolJson(messages, name, index = 0) {
-  const reply = messages.filter(item => item.role === 'tool' && (item.name ?? modelToolNames.get(item.tool_call_id)) === name)[index];
+  const reply = messages.filter(item => item.role === 'tool' && item.name === name)[index];
   assert.ok(reply, `missing model receipt for ${name} at index ${index}`);
   let text = reply.content;
   if (/^\{['"]result['"]:/.test(text)) {
@@ -780,7 +816,7 @@ test('R2-CPY-016 actual Node producers and Python sink preserve exact artifact v
 test('R2-CPY-012 public dataset proposal exposes one generated criterion and no full-scorecard creation route', {timeout:120000},()=>journey('R2-CPY-012',async steps=>{
   const supplied={aggregate:'weighted_sum',criteria:[{id:'mae',direction:'minimize',weight:.6},{id:'r2',direction:'maximize',weight:.4}],constraints:[{criterionId:'mae',operator:'<=',value:1}]};
   const task=await scientificTask('dataset-public-contract',[['','create_evolve_run',{algorithm:'puct',mode:'dataset_metric',statement:'Check whether the public interface can preserve a frozen multi-criterion scorecard',howScored:'MAE and R2 with raw veto',startingPointText:'def train_and_predict(train, test):\n    return [0 for _ in range(len(test))]\n',datasetPath:'absent-owned-dataset.csv',targetColumn:'y',metric:'mae',direction:'minimize',expansions:4,workers:1,split:{gateShards:4,rolloutShards:4,testShards:2,seed:0,shardRows:5,trainRows:20},scorecard:supplied}]],[],0);
-  const schema=offeredSchemas.get('create_evolve_run');assert.ok(schema);
+  const schema=task.schemas.get('create_evolve_run');assert.ok(schema);
   for(const field of ['scorecard','criteria','constraints','weights'])assert.ok(!(field in schema.properties),field+' is unexpectedly public');
   const response=await fetch(origin+'/api/evolve/runs',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({sessionId:task.session.id,goal:{scorecard:supplied}})});assert.equal(response.status,404,await response.text());
   assert.deepEqual(await json(`/api/evolve/runs?sessionId=${task.session.id}`),[]);
