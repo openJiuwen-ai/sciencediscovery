@@ -2,9 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { UPDATE_ERROR_CODES, type UpdateChannel } from "../src/release-manifest.ts";
 import { cleanupStaleMacUpdateBundles, createReleaseUpdater, installDownloadedUpdate, macAppBundlePath, parseVersionJson, staleMacUpdateBundleNames, updateCachePath } from "../src/release-updater.ts";
 
@@ -166,6 +166,11 @@ test("version.json parsing, safe cache paths and channel aliases are guarded", (
   assert.deepEqual(parseVersionJson(JSON.stringify({ appVersion: "0.4.3", builtAt: "2026-12-16T17:53:00Z", platform: "win32-x64" })), {
     appVersion: "0.4.3", builtAt: "2026-12-16T17:53:00Z", platform: "win32-x64",
   });
+  assert.deepEqual(parseVersionJson(JSON.stringify({
+    repoCommit: "fddf368d454e496f8d1fcead85f38e23f809ea3e", appVersion: "0.4.5", builtAt: "2026-12-23T13:42:18.739Z", platform: "darwin-arm64",
+  })), {
+    appVersion: "0.4.5", repoCommit: "fddf368d454e496f8d1fcead85f38e23f809ea3e", builtAt: "2026-12-23T13:42:18.739Z", platform: "darwin-arm64",
+  }, "version.json repoCommit is kept so the marker can record build identity");
   assert.deepEqual(parseVersionJson("not json"), {});
   assert.throws(() => updateCachePath("C:/tmp", "../evil.exe"), (error: unknown) => (error as { code?: string }).code === UPDATE_ERROR_CODES.manifestInvalid);
   assert.match(updateCachePath("C:/tmp", "ok.exe"), /updates[\\/]ok\.exe$/);
@@ -243,6 +248,105 @@ test("macOS startup cleanup removes stale bundles in place and keeps the target 
     assert.equal(existsSync(join(target, "Contents", "MacOS", "ScienceDiscovery")), true, "the running app bundle is untouched");
     assert.equal(logs.filter((line) => line.includes("removed stale update bundle")).length, 2);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("macOS swap clears the install marker before relaunch and removes the old bundle", {
+  skip: process.platform === "win32" ? "POSIX fake installer scripts" : false,
+}, () => {
+  const root = mkdtempSync(join(tmpdir(), "sd-mac-swap-"));
+  const fakeBin = join(root, "bin");
+  const apps = join(root, "Applications");
+  const target = join(apps, "ScienceDiscovery.app");
+  const dmg = join(root, "update.dmg");
+  const eventsFile = join(root, "events.log");
+  const oldPath = process.env.PATH;
+  const oldLog = process.env.SD_FAKE_LOG;
+  try {
+    mkdirSync(fakeBin, { recursive: true });
+    mkdirSync(join(target, "Contents", "MacOS"), { recursive: true });
+    mkdirSync(join(target, "Contents", "Resources"), { recursive: true });
+    writeFileSync(join(target, "Contents", "MacOS", "ScienceDiscovery"), "old");
+    writeFileSync(join(target, "Contents", "Resources", "app.asar"), "dummy");
+    writeFileSync(dmg, "fake dmg");
+    const scripts: Record<string, string> = {
+      hdiutil: [
+        "#!/bin/sh",
+        "printf 'hdiutil %s\\n' \"$*\" >> \"$SD_FAKE_LOG\"",
+        "mount=''", "prev=''", "for arg in \"$@\"; do", "  if [ \"$prev\" = '-mountpoint' ]; then mount=\"$arg\"; fi", "  prev=\"$arg\"", "done",
+        "if [ -n \"$mount\" ]; then mkdir -p \"$mount/Fake.app/Contents/Resources\"; printf 'new' > \"$mount/Fake.app/Contents/Resources/marker\"; fi",
+        "exit 0", "",
+      ].join("\n"),
+      ditto: [
+        "#!/bin/sh",
+        "printf 'ditto\\n' >> \"$SD_FAKE_LOG\"",
+        "mkdir -p \"$2/Contents\"",
+        "printf 'new' > \"$2/Contents/new-marker\"",
+        "exit 0", "",
+      ].join("\n"),
+      open: ["#!/bin/sh", "printf 'open\\n' >> \"$SD_FAKE_LOG\"", "exit 0", ""].join("\n"),
+    };
+    for (const [name, body] of Object.entries(scripts)) {
+      const scriptPath = join(fakeBin, name);
+      writeFileSync(scriptPath, body);
+      chmodSync(scriptPath, 0o755);
+    }
+    process.env.PATH = fakeBin + delimiter + (oldPath ?? "");
+    process.env.SD_FAKE_LOG = eventsFile;
+    let quitCalls = 0;
+    let clearResult = true;
+    installDownloadedUpdate({
+      downloadedPath: dmg,
+      update: {
+        available: true, channel: "release", version: "0.4.5",
+        package: { file: "ScienceDiscovery-0.4.5-mac-arm64.dmg", path: "test/update/ScienceDiscovery-0.4.5-mac-arm64.dmg", sha256: "a".repeat(64) },
+        url: "https://obs.example.test/test/update/ScienceDiscovery-0.4.5-mac-arm64.dmg",
+      },
+      platform: "darwin",
+      execPath: join(target, "Contents", "MacOS", "ScienceDiscovery"),
+      log: (line) => appendFileSync(eventsFile, `log:${line}\n`),
+      quitApp: () => { quitCalls += 1; appendFileSync(eventsFile, "quit\n"); },
+      clearInstallMarker: () => { appendFileSync(eventsFile, "clear-marker\n"); return clearResult; },
+    });
+    const events = readFileSync(eventsFile, "utf8").split("\n");
+    const clearAt = events.indexOf("clear-marker");
+    const openAt = events.indexOf("open");
+    assert.ok(clearAt >= 0, "the swap calls clearInstallMarker");
+    assert.ok(openAt >= 0, "the mocked open relaunches the updated app");
+    assert.ok(clearAt < openAt, "the marker is cleared before `open -n` launches the new instance");
+    assert.equal(quitCalls, 1, "the old process quits after opening the new app");
+    assert.equal(existsSync(join(target, "Contents", "new-marker")), true, "the staged bundle replaced the target");
+    assert.equal(existsSync(`${target}.old-${process.pid}`), false, "the old bundle backup was removed");
+    assert.equal(existsSync(`${target}.update-${process.pid}`), false, "the staging bundle was cleaned up");
+    assert.ok(events.some((line) => line.includes("update: replaced") && line.includes("relaunching")));
+    assert.ok(events.includes("log:update: install marker cleared after swap (completed)"), "success is logged only when clear reports true");
+
+    // A reported clear failure must be logged as a failure, without blocking
+    // relaunch; the build-identity comparison is the fallback next launch.
+    const offset = readFileSync(eventsFile, "utf8").length;
+    clearResult = false;
+    installDownloadedUpdate({
+      downloadedPath: dmg,
+      update: {
+        available: true, channel: "release", version: "0.4.5",
+        package: { file: "ScienceDiscovery-0.4.5-mac-arm64.dmg", path: "test/update/ScienceDiscovery-0.4.5-mac-arm64.dmg", sha256: "a".repeat(64) },
+        url: "https://obs.example.test/test/update/ScienceDiscovery-0.4.5-mac-arm64.dmg",
+      },
+      platform: "darwin",
+      execPath: join(target, "Contents", "MacOS", "ScienceDiscovery"),
+      log: (line) => appendFileSync(eventsFile, `log:${line}\n`),
+      quitApp: () => { quitCalls += 1; appendFileSync(eventsFile, "quit\n"); },
+      clearInstallMarker: () => { appendFileSync(eventsFile, "clear-marker\n"); return clearResult; },
+    });
+    const failedEvents = readFileSync(eventsFile, "utf8").slice(offset).split("\n");
+    assert.ok(failedEvents.includes("log:update: install marker clear after swap failed; next launch falls back to build identity"), "a false clear result logs failure");
+    assert.ok(!failedEvents.includes("log:update: install marker cleared after swap (completed)"), "a failed clear never logs success");
+    assert.ok(failedEvents.includes("open"), "relaunch still happens after a clear failure");
+    assert.equal(quitCalls, 2, "the second swap still opens the new app and quits the old one");
+  } finally {
+    process.env.PATH = oldPath ?? "";
+    if (oldLog === undefined) delete process.env.SD_FAKE_LOG; else process.env.SD_FAKE_LOG = oldLog;
     rmSync(root, { recursive: true, force: true });
   }
 });

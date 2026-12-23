@@ -48,7 +48,7 @@ import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
 import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileChannelStore, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
-import { parseUpdateChannel, type UpdateChannel } from "./release-manifest.ts";
+import { parseUpdateChannel, type LocalReleaseIdentity, type UpdateChannel } from "./release-manifest.ts";
 import { cleanupStaleMacUpdateBundles, createReleaseUpdater, parseVersionJson } from "./release-updater.ts";
 import { type AgentInfo } from "./agent-ready.ts";
 // Option A: the updater reads the OBS release.yaml manifest (fixed URL in
@@ -383,24 +383,41 @@ function notifyInstallInProgress(): void {
  *  setupAutoUpdate turns it into the 「上次更新未完成，请重试」 note. */
 let installAbortedThisSession = false;
 
+/** Read the installed resources/version.json; {} when unreadable. */
+function readInstalledIdentity(): LocalReleaseIdentity {
+  try {
+    return parseVersionJson(readFileSync(join(process.resourcesPath, "version.json"), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
 /** Issue #2610 (A): the early-startup install-marker gate. Runs at the very
  *  top of whenReady, before any window, backend or wizard exists — a launch
  *  that races ShipIt's swap has to leave immediately.
  *
- *  - fresh marker for this same version → the swap is in flight: notify and
- *    return "exiting" (the caller calls app.exit(0) without creating a
+ *  - fresh marker for this same version AND build identity → the swap is in
+ *    flight: notify and return "exiting" (the caller calls app.exit(0) without creating a
  *    window or spawning the stack — that is what lets ShipIt finish);
  *  - stale marker for this same version → the install never completed: clear
  *    it, remember installAbortedThisSession, and continue a normal start
  *    (setupAutoUpdate then shows the "last update did not finish" note);
- *  - any marker on a different version → the install succeeded: clear it.
+ *  - a different version OR a different build identity of the same appVersion
+ *    (daily rebuild) → the install succeeded: clear it.
  *  Packaged macOS only; dev builds and Windows/Linux never read a marker. */
 function checkInstallMarkerEarly(): "continue" | "exiting" {
   if (!IS_DARWIN || !updateEnabled(app.isPackaged)) return "continue";
   const store = fileInstallMarkerStore(app.getPath("userData"));
   const marker = store.read();
   if (!marker) return "continue";
-  const verdict = classifyInstallMarker(marker, app.getVersion(), Date.now(), INSTALL_MARKER_TTL_MS);
+  // Same appVersion can be a different build (daily rebuild): compare the
+  // recorded build identity too so a completed same-version upgrade does not
+  // look like an in-flight swap and exit before a window exists.
+  const installed = readInstalledIdentity();
+  const verdict = classifyInstallMarker(marker, app.getVersion(), Date.now(), INSTALL_MARKER_TTL_MS, {
+    repoCommit: installed.repoCommit,
+    builtAt: installed.builtAt,
+  });
   if (verdict === "installing") {
     log(`update: install in flight (from ${marker.fromVersion}) — exiting early so the swap is not cancelled`);
     notifyInstallInProgress();
@@ -2897,13 +2914,7 @@ void app.whenReady().then(async () => {
   if (updateEnabled(app.isPackaged)) {
     const releaseUpdater = createReleaseUpdater({
       channel: () => updateChannelStore.read(),
-      readIdentity: () => {
-        try {
-          return parseVersionJson(readFileSync(join(process.resourcesPath, "version.json"), "utf8"));
-        } catch {
-          return {};
-        }
-      },
+      readIdentity: readInstalledIdentity,
       appVersion: () => app.getVersion(),
       platform: process.platform,
       arch: process.arch,
@@ -2911,6 +2922,9 @@ void app.whenReady().then(async () => {
       log,
       fetch: ((input: RequestInfo | URL, init?: RequestInit) => net.fetch(input as never, init as never)) as typeof fetch,
       quitApp: () => app.quit(),
+      // The swap clears the in-flight marker as soon as both renames succeed;
+      // app/build identity comparison is only the fallback if clearing fails.
+      clearInstallMarker: () => fileInstallMarkerStore(app.getPath("userData")).clear(),
     });
     setupAutoUpdate({
       app,
@@ -3016,6 +3030,10 @@ void app.whenReady().then(async () => {
       platform: IS_DARWIN ? "darwin" : "win32",
       onInstallHandoff: () => { notifyInstallInProgress(); },
       installMarkerStore: fileInstallMarkerStore(app.getPath("userData")),
+      readBuildIdentity: () => {
+        const installed = readInstalledIdentity();
+        return { repoCommit: installed.repoCommit, builtAt: installed.builtAt };
+      },
       initialInstallAborted: installAbortedThisSession,
     });
   }
