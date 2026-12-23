@@ -45,6 +45,7 @@ import {
   SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID,
   epochDirectoryMounts,
   epochSandboxNetworkAccess,
+  homeContextPathDenial,
   type PermissionDirectoryMount,
   type PythonExecutionRequest,
   type PythonExecutionResult,
@@ -621,6 +622,13 @@ export interface ValidatedDirectoryMount {
 }
 
 export async function validatedDirectoryMount(dataDir: string, mount: PermissionDirectoryMount): Promise<ValidatedDirectoryMount> {
+  // Session context mounts carry a kind (file or directory) because the user
+  // picked them in the desktop dialog; D1 agent-requested directory mounts
+  // leave it absent. The presence selects the home policy below: user context
+  // may name non-credential paths under the user's home (documents live
+  // there), while agent-requested grants keep D1's whole-home refusal.
+  const userContext = mount.kind !== undefined;
+  const kind: "directory" | "file" = mount.kind === "file" ? "file" : "directory";
   const raw = mount.path?.trim();
   if (!raw || !isAbsolute(raw) || raw.includes("\0")) {
     throw new Error("Host directory mount requires an absolute path");
@@ -650,8 +658,9 @@ export async function validatedDirectoryMount(dataDir: string, mount: Permission
   const real = await realpath(raw).catch((error: NodeJS.ErrnoException) => {
     throw new Error(`Host directory mount target does not exist: ${raw}${error.code === "ENOENT" ? "" : ` (${error.code})`}`);
   });
-  if (!(await stat(real)).isDirectory()) {
-    throw new Error(`Host directory mount target is not a directory: ${raw}`);
+  const info = await stat(real);
+  if (kind === "file" ? !info.isFile() : !info.isDirectory()) {
+    throw new Error(`Host directory mount target is not a ${kind}: ${raw}`);
   }
   if (isDeniedDirectoryMountRoot(real)) {
     throw new Error(`Host directory mount target is a sensitive root: ${real}`);
@@ -662,11 +671,25 @@ export async function validatedDirectoryMount(dataDir: string, mount: Permission
     // directions for the same reason.
     throw new Error(`Host directory mount target contains a sensitive root: ${real}`);
   }
-  if (isServiceAccountHome(real)) {
-    throw new Error(`Host directory mount target is the service account's home tree: ${real}`);
-  }
-  if (containsServiceAccountHome(real)) {
-    throw new Error(`Host directory mount target contains the service account's home tree: ${real}`);
+  if (userContext) {
+    let home: string | undefined;
+    try {
+      home = userInfo().homedir;
+    } catch {
+      // No passwd entry: the home boundary does not apply (the denied-root
+      // and data-dir checks still do).
+    }
+    const homeDenial = home ? homeContextPathDenial(home, real) : undefined;
+    if (homeDenial) {
+      throw new Error(`Host context mount target is ${homeDenial}: ${real}`);
+    }
+  } else {
+    if (isServiceAccountHome(real)) {
+      throw new Error(`Host directory mount target is the service account's home tree: ${real}`);
+    }
+    if (containsServiceAccountHome(real)) {
+      throw new Error(`Host directory mount target contains the service account's home tree: ${real}`);
+    }
   }
   const dataRoot = await realpath(dataDir).catch(() => undefined);
   if (dataRoot && (real === dataRoot || real.startsWith(`${dataRoot}${sep}`) || dataRoot.startsWith(`${real}${sep}`))) {

@@ -21,6 +21,7 @@ import {
   type PermissionAction,
   type PermissionAuthorization,
   type PermissionAuthorizationSource,
+  type PermissionDirectoryMount,
   type PermissionEpoch,
   type PermissionGrantScope,
   type SandboxNetworkAccess,
@@ -33,9 +34,14 @@ export function createPermissionEpoch(
   executeGrantScope?: PermissionGrantScope,
   /** Sandbox network access snapshot; the epoch freezes it for its lifetime. */
   networkAccess: SandboxNetworkAccess = NO_SANDBOX_NETWORK_ACCESS,
+  /** Read-only host context mounts carried by this epoch; absent when none. */
+  directoryMounts?: PermissionDirectoryMount[],
 ): PermissionEpoch {
   return {
     createdAt: new Date().toISOString(),
+    ...(directoryMounts?.length
+      ? { directoryMounts: directoryMounts.map((mount) => ({ ...mount })) }
+      : {}),
     environmentRevisionId: DEFAULT_ENVIRONMENT_REVISION_ID,
     id: randomUUID(),
     ...(executeGrantScope ? { executeGrantScope } : {}),

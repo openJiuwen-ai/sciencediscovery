@@ -22,12 +22,16 @@ export interface PermissionMount {
 }
 
 /**
- * A host directory this epoch authorizes mounting read-only into the sandbox.
- * D1 (2026-12-02): only read-only is expressible — a writable host mount would
- * bypass workspace attribution/quota/provenance and is deliberately not part
- * of the schema (host writes go through request_direct_execution instead).
+ * A host directory or file this epoch authorizes mounting read-only into the
+ * sandbox. D1 (2026-12-02): only read-only is expressible — a writable host
+ * mount would bypass workspace attribution/quota/provenance and is deliberately
+ * not part of the schema (host writes go through request_direct_execution
+ * instead). `kind` defaults to "directory" so epochs written before file
+ * context mounts still read as directories.
  */
 export interface PermissionDirectoryMount {
+  /** Mount a single file read-only, or a whole directory. */
+  kind?: "directory" | "file";
   /** Canonical host path (realpath-resolved, absolute, no ".." segments). */
   path: string;
 }
@@ -105,10 +109,65 @@ export function isReservedSandboxMountPath(path: string): boolean {
   return RESERVED_SANDBOX_MOUNT_ROOTS.some(isUnder);
 }
 
+/**
+ * Credential locations under a user's home directory that a read-only
+ * context mount must never expose. The home directory itself and its ancestors
+ * are refused too (see {@link homeContextPathDenial}), while the rest of the
+ * home tree stays selectable because desktop users keep their documents in it.
+ * Paths are relative to the home directory and POSIX-only; Windows runs
+ * without a sandbox boundary and never reaches the Runner guard. Agent-initiated
+ * directory grants keep D1's stricter refusal of the whole service account
+ * home; this list applies only to paths the user explicitly picked in the
+ * desktop dialog.
+ */
+export const DENIED_HOME_CONTEXT_SUBTREES = [
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".azure",
+  ".kube",
+  ".docker",
+  ".config/gcloud",
+  ".config/gh",
+  ".netrc",
+  ".git-credentials",
+  ".npmrc",
+  ".pypirc",
+  "Library/Keychains",
+];
+
+function normalizeMountPath(path: string): string {
+  return path.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+}
+
+/**
+ * Why a canonicalized POSIX path may not be granted as read-only context
+ * through the user's home directory, or `undefined` when it is allowed.
+ * Refuses the home directory itself, any ancestor of it, and the credential
+ * subtrees listed in {@link DENIED_HOME_CONTEXT_SUBTREES}. The home argument
+ * is explicit so this stays a pure function shared by the API and Runner
+ * without either layer importing the other, and callers pass `os.homedir()`.
+ */
+export function homeContextPathDenial(home: string, path: string): string | undefined {
+  if (typeof home !== "string" || !home.startsWith("/") || home === "/") return undefined;
+  const homePath = normalizeMountPath(home);
+  const target = normalizeMountPath(path);
+  if (!target.startsWith("/")) return undefined;
+  if (target === homePath) return "the user's home directory itself";
+  if (target !== "/" && homePath.startsWith(`${target}/`)) return "an ancestor of the user's home directory";
+  if (target.startsWith(`${homePath}/`)) {
+    const relative = target.slice(homePath.length + 1);
+    for (const denied of DENIED_HOME_CONTEXT_SUBTREES) {
+      if (relative === denied || relative.startsWith(`${denied}/`)) return `the credential location ~/${denied}`;
+    }
+  }
+  return undefined;
+}
+
 export interface PermissionEpoch {
   createdAt: string;
   /**
-   * Host directories this epoch additionally mounts read-only into the
+   * Host files/folders this epoch additionally mounts read-only into the
    * sandbox. Absent on epochs created before D1 — read it through
    * {@link epochDirectoryMounts} so those degrade to "no extra mounts".
    */
