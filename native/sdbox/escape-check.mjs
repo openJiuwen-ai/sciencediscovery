@@ -26,11 +26,32 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sdbox = join(here, "sdbox.exe");
-const python = process.env.SD_CHECK_PYTHON || "python";
+const requestedPython = process.env.SD_CHECK_PYTHON || "python";
 const work = mkdtempSync(join(tmpdir(), "sdbx-"));
 const other = mkdtempSync(join(tmpdir(), "sdbx-other-"));
 const profile = `sd-check-${process.pid}`;
 let failures = 0;
+
+/**
+ * Resolve the interpreter to its real executable and base install root.
+ *
+ * A bare `python` is a PATH lookup, not a path: `dirname("python")` is `.`,
+ * and granting `.` hands the AppContainer the whole current directory
+ * (usually the repository root). Asking the interpreter itself gives the
+ * absolute executable and `sys.base_prefix` — the tree a venv's stdlib and DLLs
+ * actually live in — so only the runtime trees are granted. `dirname(dirname())`
+ * is never used: on Windows `C:\Python311\python.exe` would make it `C:\`.
+ */
+function resolvePython() {
+  const probe = spawnSync(requestedPython,
+    ["-c", "import sys; print(sys.executable); print(sys.base_prefix)"], { encoding: "utf8" });
+  if (probe.status !== 0) return undefined;
+  const [executable, basePrefix] = (probe.stdout || "").trim().split(/\r?\n/);
+  if (!executable) return undefined;
+  const roots = new Set([dirname(executable)]);
+  if (basePrefix) roots.add(basePrefix);
+  return { executable, roots: [...roots] };
+}
 
 function check(name, ok, detail = "") {
   if (ok) console.log(`ok   ${name}`);
@@ -43,6 +64,9 @@ function sdboxRun(extra, args, timeout = 60_000) {
 
 try {
   if (!readFileSync(sdbox)) throw new Error("missing sdbox.exe");
+  const python = resolvePython();
+  if (!python) throw new Error(`python not found: ${requestedPython} (set SD_CHECK_PYTHON)`);
+  const pythonRoots = python.roots.flatMap((root) => ["--ro", root]);
 
   const probe = sdboxRun([], ["--probe"]);
   check("probe ok", /appcontainer=ok/.test(probe.stdout), probe.stdout.trim());
@@ -85,11 +109,10 @@ for k, v in out.items():
   const run = sdboxRun([
     "--profile", profile,
     "--rw", work,
-    "--ro", dirname(python),
-    "--ro", dirname(dirname(python)),
+    ...pythonRoots,
     "--ro", here,
     "--cwd", work,
-  ], ["--", python, childScript, work, other]);
+  ], ["--", python.executable, childScript, work, other]);
   const text = run.stdout || "";
   check("rw-write ok", /rw-write=ok/.test(text), text.trim());
   check("read user profile denied", /read-userprofile=denied:/.test(text), text.trim());
@@ -100,10 +123,9 @@ for k, v in out.items():
   const timeoutRun = sdboxRun([
     "--profile", profile,
     "--timeout-ms", "800",
-    "--ro", dirname(python),
-    "--ro", dirname(dirname(python)),
+    ...pythonRoots,
     "--cwd", work,
-  ], ["--", python, "-c", "import time; time.sleep(30)"]);
+  ], ["--", python.executable, "-c", "import time; time.sleep(30)"]);
   check("timeout returns 124", timeoutRun.status === 124, `status=${timeoutRun.status}`);
 } finally {
   try { rmSync(work, { recursive: true, force: true }); } catch { /* Windows may hold the python file briefly */ }
