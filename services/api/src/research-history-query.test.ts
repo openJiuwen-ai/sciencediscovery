@@ -635,6 +635,85 @@ test("a history hit does not change compute completion", async () => {
     assert.equal("completed" in history, false);
     assert.equal("computeStatus" in history, false);
     assert.equal(history.channels[0]?.status, "closed");
+    assert.equal(history.channels[0]?.called, false);
+  } finally {
+    await rm(context.root, { force: true, recursive: true });
+  }
+});
+
+test("preview channels report called from dispatch, not from the error text", async () => {
+  const context = await fixture();
+  try {
+    const { store, cas, project } = context;
+    const session = await store.createSession(project.id, "s", {}, {}, { allowUnconfiguredModel: true });
+    const evidence = await publish(context, session.id, ">seq\nACDE");
+    const calls = { sequence: 0, structure: 0, closedThrow: 0, timeout: 0 };
+
+    const closed = await queryResearchHistory(store, cas, session.id, {
+      object: { versionId: evidence.versionId }, channels: ["sequence", "structure"],
+    });
+    assert.equal(closed.channels.find((item) => item.channel === "sequence")?.called, false);
+    assert.equal(closed.channels.find((item) => item.channel === "sequence")?.status, "closed");
+    assert.equal(closed.channels.find((item) => item.channel === "structure")?.called, false);
+    assert.equal(closed.channels.find((item) => item.channel === "structure")?.status, "closed");
+
+    const empty: HistoryChannelAdapter = {
+      async search() {
+        calls.sequence += 1;
+        return [];
+      },
+    };
+    const emptyHistory = await queryResearchHistory(store, cas, session.id, {
+      object: { versionId: evidence.versionId }, channels: ["sequence"],
+    }, { adapters: { sequence: empty }, generation: 1 });
+    assert.equal(calls.sequence, 1);
+    assert.equal(emptyHistory.channels[0]?.called, true);
+    assert.equal(emptyHistory.channels[0]?.status, "empty");
+    assert.equal(emptyHistory.hits.length, 0);
+
+    const closedThrow: HistoryChannelAdapter = {
+      async search() {
+        calls.closedThrow += 1;
+        throw new Error("channel closed");
+      },
+    };
+    const thrown = await queryResearchHistory(store, cas, session.id, {
+      object: { versionId: evidence.versionId }, channels: ["structure"],
+    }, { adapters: { structure: closedThrow }, generation: 1 });
+    assert.equal(calls.closedThrow, 1);
+    assert.equal(thrown.channels[0]?.called, true);
+    assert.equal(thrown.channels[0]?.status, "unavailable");
+    assert.equal(thrown.channels[0]?.reason, "channel closed");
+    assert.equal(thrown.hits.length, 0);
+
+    const timeout: HistoryChannelAdapter = {
+      async search() {
+        calls.timeout += 1;
+        return await new Promise(() => undefined);
+      },
+    };
+    const timedOut = await queryResearchHistory(store, cas, session.id, {
+      object: { versionId: evidence.versionId }, channels: ["sequence"],
+    }, { adapters: { sequence: timeout }, generation: 1 });
+    assert.equal(calls.timeout, 1);
+    assert.equal(timedOut.channels[0]?.called, true);
+    assert.equal(timedOut.channels[0]?.status, "unavailable");
+    assert.equal(timedOut.channels[0]?.reason, "history channel timed out");
+
+    let blockedCalls = 0;
+    const blocked: HistoryChannelAdapter = {
+      async search() {
+        blockedCalls += 1;
+        return [];
+      },
+    };
+    await assert.rejects(
+      () => queryResearchHistory(store, cas, session.id, {
+        object: { versionId: "missing-version" }, channels: ["sequence"],
+      }, { adapters: { sequence: blocked }, generation: 1 }),
+      (error: unknown) => error instanceof SessionStoreHttpError && error.statusCode === 404,
+    );
+    assert.equal(blockedCalls, 0);
   } finally {
     await rm(context.root, { force: true, recursive: true });
   }

@@ -91,6 +91,7 @@ export type HistoryMapping = {
 
 export type HistoryChannelResult = {
   channel: HistoryChannel;
+  called: boolean;
   status: HistoryChannelStatus;
   reason?: string;
   hits: HistoryVerifiedHit[];
@@ -224,8 +225,8 @@ async function searchChannel(
     limit: number;
     generation: number;
   },
-): Promise<{ hits?: HistoryAdapterHit[]; reason?: string }> {
-  if (!adapter) return { reason: "channel closed" };
+): Promise<{ called: boolean; hits?: HistoryAdapterHit[]; reason?: string }> {
+  if (!adapter) return { called: false, reason: "channel closed" };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const hits = await Promise.race([
@@ -235,11 +236,11 @@ async function searchChannel(
       }),
     ]);
     if (!Array.isArray(hits) || hits.some((item) => !isAdapterHit(item))) {
-      return { reason: "history channel returned an unreadable result" };
+      return { called: true, reason: "history channel returned an unreadable result" };
     }
-    return { hits };
+    return { called: true, hits };
   } catch (error) {
-    return { reason: error instanceof Error ? error.message : "history channel unavailable" };
+    return { called: true, reason: error instanceof Error ? error.message : "history channel unavailable" };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -300,7 +301,8 @@ export async function queryResearchHistory(
     if (!result.hits) {
       channels.push({
         channel,
-        status: result.reason === "channel closed" ? "closed" : "unavailable",
+        called: result.called,
+        status: result.called ? "unavailable" : "closed",
         reason: result.reason,
         hits: [],
         rejected: 0,
@@ -367,6 +369,7 @@ export async function queryResearchHistory(
     } catch (error) {
       channels.push({
         channel,
+        called: true,
         status: "unavailable",
         reason: error instanceof Error ? error.message : "history channel unavailable",
         hits: [],
@@ -376,6 +379,7 @@ export async function queryResearchHistory(
     }
     channels.push({
       channel,
+      called: true,
       status: "empty",
       hits: [...verified.values()].map((item) => cloneHit(item, channel)),
       rejected,
