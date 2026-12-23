@@ -317,6 +317,50 @@ describe("the evolve continue panel refreshes the committed round", () => {
     return { ...base, lastRound: { ...base.lastRound!, commitId, engineRound } };
   }
 
+  it("keeps a fast success closed through a receipt recheck and accepts the next round", async () => {
+    const first = {
+      parentRunId: "run-1", parentCommitId: "c1", parentEngineRound: 1,
+      childRun: { id: "child-1" }, reused: ["A"], recomputed: [], requestId: "desktop-run-1-c1",
+    };
+    const stub = new StubClient().reply(plan()).reply(first).reply(plan()).reply(first)
+      .reply(planFor("c2", 2)).reply({
+        ...first, parentCommitId: "c2", parentEngineRound: 2, childRun: { id: "child-2" }, requestId: "desktop-run-1-c2",
+      });
+    let changes = 0;
+    const errors: string[] = [];
+    const render = (lastSeq: number) => (
+      <EvolveContinuePanel client={stub.asClient()} run={run({ lastSeq })} onRunChanged={() => { changes++; }} onError={(e) => errors.push(e)} />
+    );
+    let view!: ReactTestRenderer;
+    const button = (label: string = TEXT.evolve.continueRound.continue) =>
+      view.root.findAll((node) => node.type === "button" && node.props.children === label)[0]!;
+    const posts = () => stub.calls.filter((call) => call.init.method === "POST");
+    await act(async () => { view = create(render(4)); });
+    try {
+      await flush();
+      const click = button().props.onClick as () => void;
+      await act(async () => { click(); });
+      assert.ok(JSON.stringify(view.toJSON()).includes("child-1"));
+      assert.equal(button().props.disabled, true);
+      await act(async () => { click(); });
+      await act(async () => { button(TEXT.evolve.continueRound.recheckCitations).props.onClick(); });
+      assert.ok(stub.calls.some((call) => call.path.endsWith("/child-1/continue") && (call.init.method ?? "GET") === "GET"));
+      assert.equal(button().props.disabled, true);
+      assert.equal(posts().length, 1);
+      assert.equal(changes, 1);
+      await act(async () => { view.update(render(5)); });
+      assert.equal(button().props.disabled, false);
+      await act(async () => { click(); });
+      assert.equal(button().props.disabled, false);
+      await act(async () => { button().props.onClick(); });
+      assert.deepEqual(posts().map((call) => (json(call) as { commitId: string }).commitId), ["c1", "c2"]);
+      assert.equal(changes, 2);
+      assert.deepEqual(errors, []);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
   it("submits the round that appears after the same run finishes", async () => {
     setLanguage("zh-CN");
     let current = run({ status: "running", lastSeq: 3 });

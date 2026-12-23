@@ -15,8 +15,8 @@
 /**
  * Continue a synthetic stub run from its last committed round.
  *
- * Production engines and snapshot runs stay read-only and say why. A second
- * click reuses the same request id so one continue cannot create two children.
+ * Production engines and snapshot runs stay read-only and say why. Retries
+ * reuse the request id. An accepted child closes submission for this round.
  * The submit lock is taken before the request id is generated, so a second
  * click cannot start another continue while that identity is still pending.
  */
@@ -391,11 +391,15 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   }, [artifactId, client, retrievalEnabled, run.id, run.sessionId, versionId, versions]);
 
   const submit = useCallback(async (): Promise<void> => {
+    // Only a successful POST sets this ref. Reading a parent's receipt on a
+    // resumed run must not prevent that run from submitting its own round.
+    if (postedChildId.current) return;
     if (submitLock.current !== undefined || busy || refreshing || planFailed || !plan?.canContinue || !plan.lastRound) return;
     const seq = submitSeq.current;
+    const round = roundIdentity(plan);
+    if (!submitIsCurrent(seq, run.sessionId, run.id, round)) return;
     submitLock.current = seq;
     setBusy(true);
-    const round = roundIdentity(plan);
     const requestedSession = run.sessionId;
     const requestedRun = run.id;
     const engineRound = plan.lastRound.engineRound;
@@ -436,7 +440,10 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         sessionId: requestedSession,
         requestId: requestId.current,
       };
-      if (!next.childRun?.id || !receiptIdentityMatches(next, expected)) {
+      if (!receiptIdentityMatches(next, expected) || next.childRun.id === requestedRun
+        || (next.requestId !== undefined && next.requestId !== expected.requestId)
+        || (next.parentEngineRound !== undefined && next.parentEngineRound !== engineRound)
+        || (next.parentCommitId !== undefined && next.parentCommitId !== commitId)) {
         setFailed(true);
         onErrorRef.current(TEXT.evolve.continueRound.failed);
         return;
@@ -490,6 +497,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
 
   const reason = blocked
     ?? (plan && !plan.canContinue ? (plan.reason ?? TEXT.evolve.continueRound.noRound) : undefined);
+  const alreadyContinued = result?.parentRunId === run.id;
 
   return (
     <section className="evolve-section evolve-continue">
@@ -588,14 +596,14 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       {!refreshing && !planFailed && !reason && plan?.canContinue ? (
         <button
           className="evolve-continue-button"
-          disabled={busy}
+          disabled={busy || alreadyContinued}
           onClick={() => void submit()}
           type="button"
         >
           {busy ? TEXT.evolve.continueRound.continuing : TEXT.evolve.continueRound.continue}
         </button>
       ) : null}
-      {!refreshing && !planFailed && failed ? (
+      {!refreshing && !planFailed && failed && !alreadyContinued ? (
         <>
           <p className="evolve-continue-reason">{TEXT.evolve.continueRound.failed}</p>
           <button className="evolve-continue-button" disabled={busy} onClick={() => void submit()} type="button">
