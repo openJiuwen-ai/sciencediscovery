@@ -803,6 +803,41 @@ describe("a long live turn shows the real stage and its real budget (#1630)", ()
     assert.match(resolvedSlow, /已 45 秒没有新进展/u);
   });
 
+  it("suppresses the budget while the server pauses its idle deadline, and restores it on resume", () => {
+    // The server pauses the same idle deadline for waits the transcript cannot
+    // otherwise see (runner, MCP readiness, configuration live wait, token
+    // renewal, evolve probe). While paused, the remaining-budget and overdue
+    // wording would describe a deadline that is not running.
+    const toolTurn = turn({
+      tools: [{ after: -1, id: "c1", trace: { id: "c1", name: "run_shell", status: "running" } }],
+    });
+    const base = {
+      idleTimeoutMs: 240_000,
+      lastProgressAt: Date.now() - 300_000,
+      lastProgressWasLive: true,
+      phaseTurn: 5,
+      status: "running" as const,
+      turns: [toolTurn],
+    };
+
+    const overduePaused = render({ ...base, idleDeadlinePaused: true });
+    assert.doesNotMatch(overduePaused, /run-progress-note/u);
+    assert.match(overduePaused, /正在运行 run_shell/u);
+    assert.match(overduePaused, /第 5 轮/u);
+
+    const slowPaused = render({ ...base, idleDeadlinePaused: true, lastProgressAt: Date.now() - 45_000 });
+    assert.doesNotMatch(slowPaused, /run-progress-note/u);
+
+    const overdueResumed = render({ ...base, idleDeadlinePaused: false });
+    assert.match(overdueResumed, /data-overdue="true"/u);
+    assert.match(overdueResumed, /可能已停止这一轮/u);
+
+    const slowResumed = render({ ...base, idleDeadlinePaused: false, lastProgressAt: Date.now() - 45_000 });
+    assert.match(slowResumed, /run-progress-note/u);
+    assert.doesNotMatch(slowResumed, /data-overdue/u);
+    assert.match(slowResumed, /已 45 秒没有新进展/u);
+  });
+
   it("hides the parent budget while a child runs, and restores it after the child completes", () => {
     // A child pauses the parent idle deadline and its substream progress is not
     // replayed, so a running delegation must not be called overdue. Once the

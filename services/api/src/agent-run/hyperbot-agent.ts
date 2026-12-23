@@ -370,7 +370,12 @@ class HyperbotAgent implements NativeAgentHandle {
     this.enforcedMaxModelTurns = config.unlimitedModelTurns || options.maxModelTurns === undefined
       ? undefined
       : Math.min(options.maxModelTurns, 1024);
-    this.deadlines = new RunDeadlines(options.runTimeoutMs ?? 0, options.runIdleTimeoutMs ?? 0, () => this.abort());
+    this.deadlines = new RunDeadlines(
+      options.runTimeoutMs ?? 0,
+      options.runIdleTimeoutMs ?? 0,
+      () => this.abort(),
+      (paused) => options.onIdleDeadlinePaused?.(paused),
+    );
     if (config.mode === "gateway") this.trajectory = new ExternalAgentTrajectory(options, "hyperbot");
   }
 

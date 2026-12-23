@@ -376,6 +376,20 @@ test("only work events move the live progress clock", () => {
   assert.equal(isLiveProgressEvent(null), false);
 });
 
+test("run.idle_deadline records whether the server paused its idle deadline", () => {
+  const paused = fold([
+    { paused: true, type: "run.idle_deadline" } as RunStreamEvent,
+  ]);
+  assert.equal(paused.idleDeadlinePaused, true);
+  assert.equal(paused.unknownEvents, 0);
+  assert.equal(isLiveProgressEvent({ paused: true, type: "run.idle_deadline" } as RunStreamEvent), true);
+  const resumed = fold([
+    { paused: true, type: "run.idle_deadline" } as RunStreamEvent,
+    { paused: false, type: "run.idle_deadline" } as RunStreamEvent,
+  ]);
+  assert.equal(resumed.idleDeadlinePaused, false);
+});
+
 test("run.queued is where the run id first appears, since the POST returns none", () => {
   const state = fold([
     { run: { id: "run-9", status: "queued" }, type: "run.queued" } as RunStreamEvent,

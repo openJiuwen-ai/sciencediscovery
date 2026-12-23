@@ -810,6 +810,15 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
    * predates the field and the bound is unknown.
    */
   | { idleTimeoutMs?: number; model: ModelRunInfo; runId: string; settings: EffectiveRuntimeSettings; steerSupported?: boolean; type: "run.started" }
+  /**
+   * The server paused (`paused: true`) or resumed the run's no-progress idle
+   * deadline for a wait outside the run (#1630): an approval, a subagent, a
+   * runner or MCP readiness wait, a live configuration wait, a token renewal,
+   * or internal maintenance that must not count as a stall. The transcript
+   * hides its quiet-time note while paused so a paused budget is never shown
+   * as overdue.
+   */
+  | { paused: boolean; type: "run.idle_deadline" }
   /** A user message injected into the running turn. It is persisted before the
    *  event, so a reload reads the message even if this frame is lost. */
   | { message: ChatMessage; type: "run.steered" }

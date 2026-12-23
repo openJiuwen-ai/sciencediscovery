@@ -532,3 +532,59 @@ test("a replayed running tool waits for live progress before showing the budget"
   await screenshot(page, testInfo, "08-reopen-running-tool-live-progress.png");
   stream.end();
 });
+
+
+test("a server-paused idle deadline hides the budget note until the wait resumes", { tag: "@ui-st" }, async ({ page }, testInfo) => {
+  // The server pauses its no-progress deadline for waits the transcript cannot
+  // otherwise see (runner, MCP readiness, live configuration, token renewal).
+  // Its run.idle_deadline frame keeps the note silent while paused, so a
+  // healthy paused tool wait is never shown as overdue; resuming restores it.
+  const session = makeSession({ id: "session-progress-paused-wait", title: "等待外部任务" });
+  const prompt = "Run a long shell command";
+  await installMockApi(page, { sessions: [session] });
+  await page.addInitScript(({ key, token }) => {
+    localStorage.setItem(key, token);
+    localStorage.setItem("sciencediscovery-desktop:locale", "zh-CN");
+  }, { key: TOKEN_STORAGE_KEY, token: randomUUID() });
+  await page.route(`**/api/sessions/${session.id}/messages`, (route) => route.continue());
+  await page.route(`**/api/sessions/${session.id}/idea-tree/research`, (route) =>
+    route.fulfill({ body: JSON.stringify({ items: [] }), contentType: "application/json", status: 200 }));
+  await page.route(`**/api/sessions/${session.id}/idea-tree/graph`, (route) =>
+    route.fulfill({
+      body: JSON.stringify({ graph: null, hasIdeaTreeRun: false, treeIds: [] }),
+      contentType: "application/json",
+      status: 200,
+    }));
+  await page.clock.install({ time: new Date(RUN_STARTED_AT) });
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await openSession(page, session.title);
+  await submit(page, prompt);
+  const stream = await waitForLiveStream(session.id);
+  const run = runRecord(session.id, prompt);
+  stream.send([
+    { run: { ...run, status: "running" }, type: "run.queued" },
+    { idleTimeoutMs: IDLE_BUDGET_MS, model: { name: "Local mock" }, runId: run.id, settings: {}, type: "run.started" },
+    { responseId: "response-paused-wait", turn: 1, type: "assistant.response.started" },
+    { phase: "thinking", turn: 1, type: "agent.phase" },
+    { trace: { id: "tool-paused-1", name: "run_shell", status: "running" }, type: "tool.started" },
+    { paused: true, type: "run.idle_deadline" },
+  ]);
+  await expect(page.locator(".run-fold > summary .collapse-title")).toContainText("正在运行 run_shell");
+  const progressAt = await progressAtOf(page);
+  await page.clock.pauseAt(new Date(progressAt + 45_000 + IDLE_BUDGET_MS));
+  await expect(page.locator(".run-progress-note")).toHaveCount(0);
+  await expect(page.locator(".run-fold > summary .collapse-title")).toContainText("正在运行 run_shell");
+  await page.clock.resume();
+  await screenshot(page, testInfo, "09-paused-deadline-suppressed.png");
+
+  stream.send([{ paused: false, type: "run.idle_deadline" }]);
+  await expect(page.locator(".run-fold")).toHaveAttribute("data-progress-at", /^\d+$/u);
+  const resumedAt = await progressAtOf(page);
+  await page.clock.pauseAt(new Date(resumedAt + 45_000));
+  await expect(page.locator(".run-progress-note")).toContainText("已 45 秒没有新进展");
+  await expect(page.locator(".run-progress-note")).not.toHaveAttribute("data-overdue", "true");
+  await page.clock.resume();
+  await screenshot(page, testInfo, "10-resumed-deadline-shows-slow.png");
+  stream.end();
+});

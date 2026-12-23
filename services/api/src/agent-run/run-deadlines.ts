@@ -35,7 +35,12 @@ export class RunDeadlines {
   private waits = 0;
   private stopped = false;
 
-  constructor(private readonly turnMs: number, private readonly idleMs: number, private readonly onExpired: () => void) {
+  constructor(
+    private readonly turnMs: number,
+    private readonly idleMs: number,
+    private readonly onExpired: () => void,
+    private readonly onWaitChange?: (paused: boolean) => void,
+  ) {
     this.remainingTurnMs = turnMs;
   }
 
@@ -66,12 +71,16 @@ export class RunDeadlines {
   /** The run waits on something outside it; both deadlines stand still until the returned release is called. */
   beginWait(): () => void {
     this.waits += 1;
-    if (this.waits === 1) this.pause();
+    if (this.waits === 1) {
+      this.pause();
+      this.onWaitChange?.(true);
+    }
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.waits = Math.max(0, this.waits - 1);
+      if (this.waits === 0) this.onWaitChange?.(false);
       if (this.waits === 0 && !this.stopped && !this.kind) {
         this.armTurn();
         this.progress();

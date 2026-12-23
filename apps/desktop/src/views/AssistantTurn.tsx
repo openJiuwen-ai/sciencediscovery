@@ -1057,6 +1057,11 @@ function RunProgressNote({ run }: { run: RunStreamState }) {
   // tool is silent. Suppress the note until then; a silent tool after a stale
   // reopen has no pre-warning, and the server timeout notice covers it.
   if (hasRunningSubagent(run)) return null;
+  // The server pauses the same deadline for waits the rest of the transcript
+  // cannot see (runner, MCP readiness, configuration, token renewal, internal
+  // maintenance). Its `run.idle_deadline` frame says so, and a paused budget
+  // must never be shown as overdue.
+  if (run.idleDeadlinePaused === true) return null;
   // An approval wait pauses the same deadline and leaves the status `running`;
   // the card is the whole state until the user answers. Calling that quiet
   // stretch overdue would contradict a card that is still actionable.
