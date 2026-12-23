@@ -125,6 +125,40 @@ export function mergeLcovRecords(records) {
   });
 }
 
+/** Merge one source at a time without keeping every test's raw LCOV record. */
+export function createCoverageAccumulator() {
+  const byFile = new Map();
+  return {
+    add(record) {
+      const state = byFile.get(record.file);
+      const hasLineData = /^DA:/m.test(record.text);
+      if (!state) {
+        byFile.set(record.file, {
+          count: 1,
+          best: record,
+          hasOpaqueRecord: !hasLineData,
+          merged: hasLineData ? readRecord(record.text) : undefined,
+        });
+        return;
+      }
+      state.count += 1;
+      if (record.metrics.lines.covered > state.best.metrics.lines.covered) state.best = record;
+      if (!hasLineData || state.hasOpaqueRecord) {
+        state.hasOpaqueRecord = true;
+        state.merged = undefined;
+        return;
+      }
+      state.merged = combineRecords(state.merged, readRecord(record.text));
+    },
+    finish() {
+      return [...byFile.values()].map((state) => {
+        if (state.count === 1 || state.hasOpaqueRecord) return state.best;
+        return writeRecord(state.merged);
+      });
+    },
+  };
+}
+
 export function isTestSource(file) {
   const normalized = file.replaceAll("\\", "/");
   return /(^|\/)(?:test|tests|__tests__|\.tmp)\//.test(normalized)
