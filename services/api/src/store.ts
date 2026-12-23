@@ -1107,19 +1107,28 @@ export class SessionStore {
   /** Idea Tree researches whose completion must reach the Agent even if the
    *  client that started them restarted before the engine finished. */
   recordIdeaBackgroundTarget(sessionId: string, researchId: string): void {
-    this.database!.prepare("INSERT OR IGNORE INTO idea_background_targets(session, research) VALUES (?, ?)").run(sessionId, researchId);
+    if (!this.database) return;
+    this.database.prepare("INSERT OR IGNORE INTO idea_background_targets(session, research) VALUES (?, ?)").run(sessionId, researchId);
   }
 
   isIdeaBackgroundTarget(sessionId: string, researchId: string): boolean {
-    return Boolean(this.database!.prepare("SELECT 1 FROM idea_background_targets WHERE session = ? AND research = ?").get(sessionId, researchId));
+    if (!this.database) return false;
+    return Boolean(this.database.prepare("SELECT 1 FROM idea_background_targets WHERE session = ? AND research = ?").get(sessionId, researchId));
   }
 
   clearIdeaBackgroundTarget(sessionId: string, researchId: string): void {
-    this.database!.prepare("DELETE FROM idea_background_targets WHERE session = ? AND research = ?").run(sessionId, researchId);
+    if (!this.database) return;
+    this.database.prepare("DELETE FROM idea_background_targets WHERE session = ? AND research = ?").run(sessionId, researchId);
+  }
+
+  clearIdeaBackgroundTargetsForSession(sessionId: string): void {
+    if (!this.database) return;
+    this.database.prepare("DELETE FROM idea_background_targets WHERE session = ?").run(sessionId);
   }
 
   listIdeaBackgroundTargets(): Array<{ sessionId: string; researchId: string }> {
-    return (this.database!.prepare("SELECT session, research FROM idea_background_targets ORDER BY session, research").all() as Array<{ session: string; research: string }>)
+    if (!this.database) return [];
+    return (this.database.prepare("SELECT session, research FROM idea_background_targets ORDER BY session, research").all() as Array<{ session: string; research: string }>)
       .map((row) => ({ sessionId: String(row.session), researchId: String(row.research) }));
   }
 
@@ -7759,6 +7768,7 @@ export class SessionStore {
     // Close the wake gate before yielding to catalog persistence. Restore does not reopen it.
     this.notifications.stop(sessionId);
     this.schedules.pauseSession(sessionId, "session_archived");
+    this.clearIdeaBackgroundTargetsForSession(sessionId);
     if (!session.archivedAt) {
       session.archivedAt = new Date().toISOString();
       session.updatedAt = session.archivedAt;

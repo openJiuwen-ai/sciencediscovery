@@ -679,6 +679,8 @@ export function createPlatformServices(
 }
 
 export function notifyEvolveSettled(evolutionStore: EvolutionStore, store: SessionStore, runId: string, status: string): void {
+  // A user stop is not a completion and must not wake the Agent.
+  if (status === "stopped") return;
   void evolutionStore.readRun(runId).then((run) => {
     if (!run) return;
     store.notifications.background({ sessionId: run.sessionId, agentId: "main" }, runId,

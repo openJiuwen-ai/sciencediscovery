@@ -16,7 +16,12 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
 import { createIdeaResearchClient } from "./research.js";
+import { SessionStore } from "../store.js";
 import { RunTokenRegistry } from "../evolution/llm-proxy.js";
 import { normalizeIdeaTreeSettings } from "../store/settings.js";
 import { DEFAULT_IDEA_TREE_SETTINGS } from "@sciencediscovery/schema";
@@ -913,22 +918,29 @@ test("a 5xx is a lost answer, not a refusal", async () => {
   }
 });
 
-test("a read-back that itself answers 5xx keeps the grant", async () => {
+test("a read-back that itself answers 5xx keeps the grant and the durable target", async () => {
   const tokens = recordingTokens();
+  const { store, calls } = trackedStore(false);
   const operations: string[] = [];
   const original = globalThis.fetch;
   let reads = 0;
+  let completed = false;
   globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
     const payload = JSON.parse(init.body) as { operation: string };
     operations.push(payload.operation);
     if (payload.operation === "continue") {
       return { ok: false, status: 503, json: async () => ({ detail: "engine busy" }) } as never;
     }
+    if (completed) {
+      return { ok: true, json: async () => researchView("completed") } as never;
+    }
     // The resumability read answers; the read-back after the lost command does not.
     if (reads++ === 0) return { ok: true, json: async () => researchView("paused") } as never;
     return { ok: false, status: 503, json: async () => ({ detail: "engine busy" }) } as never;
   }) as never;
-  const client = clientWith(tokens);
+  const client = createIdeaResearchClient({
+    url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens: tokens.api as never,
+  });
   try {
     await assert.rejects(
       client.command("s1", "continue", { researchId: "research-1" }),
@@ -936,6 +948,13 @@ test("a read-back that itself answers 5xx keeps the grant", async () => {
     );
     assert.deepEqual(operations, ["get", "continue", "get"], "the read-back is made, and it failed");
     assert.ok(tokens.last("research-1"), "a 5xx read-back says nothing about whether the run is live");
+    assert.deepEqual(calls.recorded, ["research-1"], "the target was durable before the lost answer");
+    assert.deepEqual(calls.cleared, []);
+    completed = true;
+    await client.targetStatus("s1", "research-1");
+    await client.targetStatus("s1", "research-1");
+    assert.equal(calls.background.length, 1, "the later completed view writes exactly one notice");
+    assert.deepEqual(calls.cleared, ["research-1"]);
   } finally {
     client.close();
     globalThis.fetch = original;
@@ -984,7 +1003,7 @@ function trackedStore(initialTracked = true) {
     },
     isIdeaBackgroundTarget: () => tracked,
     clearIdeaBackgroundTarget: (_session: string, id: string) => { tracked = false; calls.cleared.push(id); },
-    recordIdeaBackgroundTarget: (_session: string, id: string) => calls.recorded.push(id),
+    recordIdeaBackgroundTarget: (_session: string, id: string) => { tracked = true; calls.recorded.push(id); },
   };
   return { store, calls };
 }
@@ -1044,6 +1063,77 @@ test("a persisted target is checked after a restart with no in-memory grant", as
     assert.equal(calls.background.length, 1, "the unique notice and cleared target stop a second wake");
     assert.match(calls.background[0]!.message, /finished with status completed/);
   } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("background target storage stays safe before the SessionStore loads", async () => {
+  const root = await mkdtemp(join(tmpdir(), "idea-target-unloaded-"));
+  try {
+    const store = new SessionStore(root);
+    assert.deepEqual(store.listIdeaBackgroundTargets(), []);
+    assert.equal(store.isIdeaBackgroundTarget("s1", "research-1"), false);
+    store.recordIdeaBackgroundTarget("s1", "research-1");
+    store.clearIdeaBackgroundTarget("s1", "research-1");
+    store.clearIdeaBackgroundTargetsForSession("s1");
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("a persisted target the engine no longer knows emits one notice and clears", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const calls = { background: [] as Array<{ id: string; message: string }>, cleared: [] as string[] };
+  let tracked = true;
+  const store = {
+    ...storeWith({}),
+    notifications: { background: (_owner: unknown, id: string, message: string) => calls.background.push({ id, message }) },
+    listIdeaBackgroundTargets: () => tracked ? [{ sessionId: "s1", researchId: "research-gone" }] : [],
+    isIdeaBackgroundTarget: () => tracked,
+    clearIdeaBackgroundTarget: (_session: string, id: string) => { tracked = false; calls.cleared.push(id); },
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: false, status: 404, json: async () => ({ detail: "no such research" }) })) as never;
+  const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens: recordingTokens() });
+  try {
+    context.mock.timers.tick(5_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls.background.length, 1);
+    assert.match(calls.background[0]!.message, /no longer exists/);
+    assert.deepEqual(calls.cleared, ["research-gone"]);
+  } finally {
+    client.close();
+    context.mock.timers.reset();
+    globalThis.fetch = original;
+  }
+});
+
+test("a paused persisted target is cleared and not polled again", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const calls = { background: [] as Array<{ id: string; message: string }>, cleared: [] as string[] };
+  let tracked = true;
+  let reads = 0;
+  const store = {
+    ...storeWith({}),
+    notifications: { background: (_owner: unknown, id: string, message: string) => calls.background.push({ id, message }) },
+    listIdeaBackgroundTargets: () => tracked ? [{ sessionId: "s1", researchId: "research-1" }] : [],
+    isIdeaBackgroundTarget: () => tracked,
+    clearIdeaBackgroundTarget: (_session: string, id: string) => { tracked = false; calls.cleared.push(id); },
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => { reads += 1; return { ok: true, json: async () => researchView("paused") } as never; }) as never;
+  const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens: recordingTokens() });
+  try {
+    context.mock.timers.tick(5_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    context.mock.timers.tick(5_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(reads, 1, "the paused target is read once, then dropped");
+    assert.deepEqual(calls.cleared, ["research-1"]);
+    assert.deepEqual(calls.background, []);
+  } finally {
+    client.close();
+    context.mock.timers.reset();
     globalThis.fetch = original;
   }
 });

@@ -226,7 +226,9 @@ test("SessionStore archive closes the gate; restoring the Session retains record
   const session = await store.createSession(project.id, "Archive lifecycle", {}, {}, { allowUnconfiguredModel: true });
   const owner = { ...main, sessionId: session.id };
   store.notifications.createTimer(owner, { dueAt: Date.now() + 60_000, message: "Reminder" });
+  store.recordIdeaBackgroundTarget(session.id, "research-archived");
   await store.archiveSession(session.id);
+  assert.equal(store.isIdeaBackgroundTarget(session.id, "research-archived"), false, "archiving drops the Idea Tree completion target");
   store.notifications.complete(owner, "one", "Background result retained");
   await store.restoreSession(session.id);
   assert.equal(store.notifications.prepareDelivery(owner), undefined);
