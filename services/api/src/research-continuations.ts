@@ -15,7 +15,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { MemoryGraphClient } from "@sciencediscovery/memory";
 import { sha256 } from "@sciencediscovery/research-package";
 import type { ResearchContinuationOperation } from "@sciencediscovery/schema";
@@ -36,6 +36,10 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
   const root = resolve(store.dataDir, "research-continuations");
   const starting = new Map<string, Promise<ResearchContinuationOperation>>();
   const active = new Set<string>();
+  // Operations isolated by a temporary receipt read fault during this instance's
+  // startup scan. Later polls may finish a published copy without a restart.
+  const startupIoIsolated = new Set<string>();
+  const publishing = new Map<string, Promise<ResearchContinuationOperation>>();
   const compensate = async (operationId: string) => {
     const sessions = store.researchOperationSessions(operationId);
     if (!sessions.length) return;
@@ -95,19 +99,166 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
     }
     throw last;
   };
+  const insideDir = (parent: string, child: string) => {
+    const rel = relative(parent, child);
+    // A different Windows drive makes relative() return an absolute path.
+    return Boolean(rel) && !isAbsolute(rel) && !rel.startsWith("..") && !rel.split(sep).includes("..");
+  };
+  const sanitizeReceiptReadError = (error: unknown, isolated: boolean): never => {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" && !isolated) throw Object.assign(new SessionStoreHttpError("Operation not found", 404), { code: "ENOENT" });
+    // Known isolated receipts must not look absent: POST would allocate again.
+    if (code === "ENOENT" && isolated) throw Object.assign(new Error(RECEIPT_UNREAD), { code: "EIO" });
+    if (typeof code === "string" && code) throw Object.assign(new Error(RECEIPT_UNREAD), { code });
+    throw error;
+  };
   const getContinuation = async (sourceSessionId: string, id: string): Promise<ResearchContinuationOperation> => {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new SessionStoreHttpError("Invalid operation id", 400);
     let operation: ResearchContinuationOperation;
     try { operation = await readReceipt(id, 2); }
-    catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT") throw Object.assign(new SessionStoreHttpError("Operation not found", 404), { code: "ENOENT" });
-      // Disk faults stay explicit and keep their errno, without echoing a path.
-      if (typeof code === "string" && code) throw Object.assign(new Error(RECEIPT_UNREAD), { code });
-      throw error;
+    catch (error) { sanitizeReceiptReadError(error, startupIoIsolated.has(id)); }
+    if (operation!.sourceSessionId !== sourceSessionId) throw new SessionStoreHttpError("Operation not found", 404);
+    return await publishIsolatedReadyCopy(operation!);
+  };
+  const sameSessionIds = (left: string[] | undefined, right: string[]) =>
+    Array.isArray(left) && left.length === right.length && left.every((id, index) => id === right[index]);
+  const readSourceArchive = async (source: {
+    id: string;
+    projectId: string;
+    researchSnapshot?: { storagePath?: string; snapshotChecksum?: string; packageChecksum?: string; sessionIds?: string[] };
+  }) => {
+    const storagePath = source.researchSnapshot?.storagePath;
+    const sourceChecksum = source.researchSnapshot?.snapshotChecksum ?? source.researchSnapshot?.packageChecksum;
+    if (!storagePath || !sourceChecksum) return undefined;
+    const packageRoot = resolve(store.dataDir, "projects", source.projectId, "research-packages");
+    const snapshotPath = resolve(store.dataDir, storagePath);
+    if (!insideDir(packageRoot, snapshotPath)) return undefined;
+    const receiptPath = storagePath.replace(/\\/g, "/").endsWith("/snapshot.sdresearch")
+      ? resolve(snapshotPath, "..", "receipt.json")
+      : resolve(snapshotPath, "receipt.json");
+    if (!insideDir(packageRoot, receiptPath)) return undefined;
+    try {
+      const receipt = JSON.parse(await readFile(receiptPath, "utf8")) as {
+        projectId?: string;
+        packageChecksum?: string;
+        sessionMapping?: Record<string, string>;
+        importedSessionIds?: string[];
+      };
+      const sourceMembers = source.researchSnapshot?.sessionIds;
+      if (receipt.projectId !== source.projectId || receipt.packageChecksum !== sourceChecksum) return undefined;
+      if (!receipt.sessionMapping || typeof receipt.sessionMapping !== "object" || Array.isArray(receipt.sessionMapping)) return undefined;
+      if (!Array.isArray(receipt.importedSessionIds) || !Array.isArray(sourceMembers)
+        || !sameSessionIds(receipt.importedSessionIds, sourceMembers)) return undefined;
+      const mapped = Object.values(receipt.sessionMapping);
+      const originals = Object.keys(receipt.sessionMapping);
+      if (mapped.some((id) => typeof id !== "string" || !id) || originals.some((id) => !id)
+        || receipt.importedSessionIds.some((id) => typeof id !== "string" || !id)
+        || mapped.length !== sourceMembers.length || new Set(mapped).size !== mapped.length
+        || new Set(originals).size !== originals.length
+        || !sourceMembers.every((id) => mapped.includes(id))) return undefined;
+      return receipt as {
+        projectId: string;
+        packageChecksum: string;
+        sessionMapping: Record<string, string>;
+        importedSessionIds: string[];
+      };
+    } catch {
+      // Archive read failures stay unpublished; they must not look like a missing receipt.
+      return undefined;
     }
-    if (operation.sourceSessionId !== sourceSessionId) throw new SessionStoreHttpError("Operation not found", 404);
-    return operation;
+  };
+  const publishedCopySet = async (operation: ResearchContinuationOperation) => {
+    const sessions = store.researchOperationSessions(operation.id);
+    // Check the whole group before looking up the source. Mixed roles or an
+    // unpublished member stay copying, including fixtures without getSession.
+    if (!sessions.length
+      || sessions.some((session) => session.researchSnapshot?.role !== "research_copy")
+      || sessions.some((session) => session.researchSnapshot?.state !== "ready")) return undefined;
+    const source = store.getSession(operation.sourceSessionId);
+    if (!source) return undefined;
+    if (sessions.some((session) =>
+      session.projectId !== source.projectId
+      || session.researchSnapshot?.operationId !== operation.id)) return undefined;
+    const declared = sessions[0]?.researchSnapshot?.sessionIds;
+    if (!Array.isArray(declared) || !declared.length || declared.some((id) => typeof id !== "string" || !id)
+      || new Set(declared).size !== declared.length
+      || sessions.length !== declared.length
+      || !declared.every((id) => sessions.some((session) => session.id === id))
+      || sessions.some((session) => !sameSessionIds(session.researchSnapshot?.sessionIds, declared))) return undefined;
+    const ordered = declared.map((id) => sessions.find((session) => session.id === id)!);
+    const originals = ordered.map((session) => session.researchSnapshot?.sourceSnapshotSessionId);
+    if (operation.sourceMessageId) {
+      // A conversation branch packages only the current source Session, so the
+      // published copy is a single member even when that source belongs to a
+      // multi-member writable snapshot. Ordinary Sessions without a snapshot
+      // can branch as well.
+      if (sessions.length !== 1 || declared.length !== 1) return undefined;
+      const copy = ordered[0]!;
+      if (copy.researchSnapshot?.sourceSnapshotSessionId !== operation.sourceSessionId
+        || copy.conversationBranch?.sourceSessionId !== operation.sourceSessionId
+        || copy.conversationBranch?.sourceMessageId !== operation.sourceMessageId) return undefined;
+      return { sessionIds: declared, entrySessionId: copy.id };
+    }
+    if (sessions.some((session) => session.conversationBranch)) return undefined;
+    if (source.researchSnapshot?.role !== "imported_snapshot" || source.researchSnapshot.state !== "ready") return undefined;
+    const sourceMembers = source.researchSnapshot.sessionIds;
+    if (!Array.isArray(sourceMembers) || !sourceMembers.length || new Set(sourceMembers).size !== sourceMembers.length
+      || !sourceMembers.includes(operation.sourceSessionId)) return undefined;
+    const sourceChecksum = source.researchSnapshot.snapshotChecksum ?? source.researchSnapshot.packageChecksum;
+    if (!sourceChecksum || ordered.some((session) => session.researchSnapshot?.packageChecksum !== sourceChecksum)) return undefined;
+    const positionalDirect = declared.length === sourceMembers.length
+      && ordered.every((session, index) => session.researchSnapshot?.sourceSnapshotSessionId === sourceMembers[index]);
+    if (!positionalDirect) {
+      if (declared.length !== sourceMembers.length) return undefined;
+      if (originals.some((id) => typeof id !== "string" || !id) || new Set(originals).size !== originals.length) return undefined;
+      const archive = await readSourceArchive(source);
+      const mapping = archive?.sessionMapping;
+      if (!mapping) return undefined;
+      // Ordinary remapped copies must match the source member at the same
+      // declared position. A key that merely exists, or any mapped value that
+      // happens to hit the source, is not enough.
+      if (ordered.some((session, index) => mapping[session.researchSnapshot!.sourceSnapshotSessionId!] !== sourceMembers[index])) return undefined;
+    }
+    const localEntry = ordered.find((session) => session.researchSnapshot?.sourceSnapshotSessionId === operation.sourceSessionId);
+    // Source attribution is separate from entry selection. Match local S first;
+    // a verified remap uses the declared order, never catalog order.
+    return { sessionIds: declared, entrySessionId: localEntry?.id ?? declared[0]! };
+  };
+  const publishIsolatedReadyCopy = async (operation: ResearchContinuationOperation): Promise<ResearchContinuationOperation> => {
+    if (operation.state !== "copying" || active.has(operation.id) || !startupIoIsolated.has(operation.id)) return operation;
+    const pending = publishing.get(operation.id);
+    if (pending) return pending;
+    const work = (async () => {
+      let current: ResearchContinuationOperation;
+      try { current = await readReceipt(operation.id, 2); }
+      catch (error) { sanitizeReceiptReadError(error, true); }
+      if (current!.sourceSessionId !== operation.sourceSessionId) throw new SessionStoreHttpError("Operation not found", 404);
+      if (current!.state !== "copying" || active.has(current!.id) || !startupIoIsolated.has(current!.id)) return current!;
+      const published = await publishedCopySet(current!);
+      if (!published) return current!;
+      const ready: ResearchContinuationOperation = {
+        ...current!,
+        state: "ready",
+        sessionIds: published.sessionIds,
+        entrySessionId: published.entrySessionId,
+      };
+      try { await write(ready); }
+      catch (error) {
+        apiLog.warn("research_continuation_receipt_unreadable", {
+          operationId: current!.id,
+          errorMessage: RECEIPT_UNREAD,
+        });
+        return current!;
+      }
+      startupIoIsolated.delete(current!.id);
+      void Promise.resolve(onRestored?.(published.entrySessionId))
+        .catch((error: unknown) => apiLog.warn("research_continuation_index_rebuild_failed",
+          { operationId: current!.id, errorMessage: shortErrorMessage(error) }));
+      return ready;
+    })();
+    publishing.set(operation.id, work);
+    try { return await work; }
+    finally { publishing.delete(operation.id); }
   };
   const run = async (operation: ResearchContinuationOperation, projectId: string, prepare: () => Promise<Buffer>) => {
     active.add(operation.id);
@@ -154,7 +305,9 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
         throw new SessionStoreHttpError("只有完整恢复的导入证据快照可以创建研究会话。", 409);
       }
       try { return await getContinuation(sourceSessionId, id); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || startupIoIsolated.has(id)) throw error;
+      }
       const operation: ResearchContinuationOperation = { id, sourceSessionId, state: "copying", createdAt: new Date().toISOString() };
       await write(operation);
       // Acknowledge the durable task before expensive IO/validation; disconnects cannot cancel it.
@@ -196,7 +349,9 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
     const start = (async () => {
       // A lost response must return the same operation, even if the source has since changed.
       try { return await getContinuation(sourceSessionId, id); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || startupIoIsolated.has(id)) throw error;
+      }
       const before = await assertBranchSourceIdle(sourceSessionId);
       const source = store.getSession(sourceSessionId)!;
       const messages = await store.readMessages(sourceSessionId);
@@ -238,6 +393,7 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
           operationId: fileId,
           errorMessage: typeof code === "string" && code ? RECEIPT_UNREAD : RECEIPT_UNREADABLE,
         });
+        if (typeof code === "string" && code && code !== "ENOENT") startupIoIsolated.add(fileId);
         continue;
       }
       if (active.has(operation.id) || operation.state === "ready") continue;
