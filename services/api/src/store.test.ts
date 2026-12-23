@@ -7774,7 +7774,13 @@ test("the store boundary refuses an unsandboxed always_allow switch even without
   const root = resolve(process.cwd(), ".tmp/r", `approval-mode-gate-${randomUUID()}`);
   const store = new SessionStore(root); await store.load();
   context.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
-  const project = await store.createProject("Approval gate");
+  const model = await store.createModel({
+    apiToken: "approval-gate-test-token",
+    baseUrl: "https://models.example.test/v1",
+    model: "science-model",
+    name: "Approval gate model",
+  });
+  const project = await store.createProject("Approval gate", { modelId: model.id, reviewModelId: model.id });
   const session = await store.createSession(project.id, "Approval gate session");
   let sandboxed = false;
   store.setApprovalModeGovernance(async () => sandboxed);
