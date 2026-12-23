@@ -166,6 +166,44 @@ describe("the history channel status line", () => {
     }
   });
 
+  for (const language of ["zh-CN", "en"] as const) {
+    it(`shows only explicit per-query call facts and clears them on failure (${language})`, async () => {
+      setLanguage(language);
+      const legacy = queryResult({ hits: [], channels: [
+        { channel: "sequence", status: "unavailable", reason: "channel closed", hits: [], rejected: 0 },
+        { channel: "structure", status: "closed", reason: "channel closed", hits: [], rejected: 0 },
+      ] });
+      const current = queryResult({ hits: [], channels: [
+        { ...legacy.channels[0]!, called: true },
+        { ...legacy.channels[1]!, called: false },
+      ] });
+      const stub = new StubClient().reply(status()).reply([artifact]).reply([version])
+        .reply(legacy)
+        .reply(current)
+        .fail(new Error("offline"));
+      let view!: ReactTestRenderer;
+      await act(async () => { view = create(<HistoryChannelStatus client={stub.asClient()} sessionId="s-1" />); });
+      try {
+        await flush();
+        const rows = () => view.root.findAllByType("li").map((node) => node.children.join(""));
+        const query = () => act(async () => { queryButton(view)!.props.onClick(); });
+        const initial = status().channels.map(historyChannelLabel);
+        const [unavailable, closed] = legacy.channels.map(historyChannelLabel);
+        const { calledYes, calledNo } = TEXT.evolve.continueRound;
+        assert.deepEqual(rows(), initial);
+        await query();
+        assert.deepEqual(rows(), [...initial, unavailable, closed]);
+        await query();
+        assert.deepEqual(rows(), [...initial, `${unavailable} · ${calledYes}`, `${closed} · ${calledNo}`]);
+        await query();
+        assert.deepEqual(rows(), initial);
+        assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.researchHistory.queryFailed));
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+  }
+
   it("shows merged verified provenance and keeps unverified hits uncitable", async () => {
     setLanguage("zh-CN");
     const stub = new StubClient()

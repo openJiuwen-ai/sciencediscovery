@@ -29,6 +29,7 @@ import {
   mergeHistoryHits,
   queryResearchHistory,
   readResearchHistoryStatus,
+  type HistoryChannelQueryResult,
   type HistoryChannelState,
   type HistoryVerifiedHit,
   type ResearchHistoryQuery,
@@ -73,6 +74,13 @@ export function historyChannelLabel(channel: HistoryChannelState): string {
   if (channel.status === "closed") return text.closed(name, channel.reason ?? text.unverified);
   if (channel.status === "empty") return text.empty(name);
   return text.hits(name);
+}
+
+function historyQueryChannelLabel(channel: HistoryChannelQueryResult): string {
+  const label = historyChannelLabel(channel);
+  if (typeof channel.called !== "boolean") return label;
+  const text = TEXT.evolve.continueRound;
+  return `${label} · ${channel.called ? text.calledYes : text.calledNo}`;
 }
 
 export function HistoryChannelStatus({ client, sessionId }: Props) {
@@ -323,7 +331,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
             <ul className="history-channel-list">
               {query.channels.map((channel) => (
                 <li key={channel.channel} className={channel.status === "unavailable" || channel.status === "closed" ? "is-down" : undefined}>
-                  {historyChannelLabel(channel)}
+                  {historyQueryChannelLabel(channel)}
                 </li>
               ))}
             </ul>
