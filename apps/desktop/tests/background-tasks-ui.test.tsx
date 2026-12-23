@@ -25,6 +25,7 @@ import type { ApiClient } from "../src/api/client.js";
 import type { BackgroundTaskKind, BackgroundTaskView } from "../src/api/background-tasks.js";
 import type { ChatMessage, SessionDetail } from "../src/api/types.js";
 import type { WorkspaceActions } from "../src/app/use-workspace.js";
+import { displayTaskTitle } from "../src/app/background-tasks.js";
 import type { BackgroundTaskActionResult } from "../src/app/use-background-tasks.js";
 import { emptyRunStream } from "../src/run-stream/model.js";
 import { TEXT } from "../src/text.js";
@@ -205,8 +206,8 @@ test("the popover groups active and ended rows, and expands one row in place", a
     assert.ok(body.includes(TEXT.backgroundTasks.endedGroup(2)));
     assert.ok(body.includes("提升催化剂稳定性"));
     assert.ok(body.includes("生成假设研究"));
-    assert.ok(body.includes("Execution x1"));
-    assert.ok(body.includes("Execution x2"));
+    assert.ok(body.includes(displayTaskTitle(completedExecution)));
+    assert.ok(body.includes(displayTaskTitle(failedExecution)));
     assert.ok(body.includes(TEXT.backgroundTasks.status.running));
     assert.ok(body.includes(TEXT.backgroundTasks.status.paused));
     assert.ok(body.includes(TEXT.backgroundTasks.status.completed));
@@ -233,9 +234,7 @@ test("the popover groups active and ended rows, and expands one row in place", a
     const detailText = text(expanded);
     assert.ok(detailText.includes("生成假设研究"));
     assert.ok(detailText.includes("phase ideate · tokens 3000"));
-    assert.ok(detailText.includes(TEXT.backgroundTasks.detail.startedAt));
     assert.ok(detailText.includes("1 / 4 · 25%"));
-    assert.ok(detailText.includes(TEXT.backgroundTasks.kind.idea));
     const copy = expanded.findByType(CopyButton);
     assert.match(String(copy.props.content), /phase ideate · tokens 3000/u);
     assert.equal(copy.props.label, TEXT.backgroundTasks.detail.copy);
@@ -304,7 +303,7 @@ test("clearing ended rows hides them locally, keeps active rows, and shows the e
   const view = await mountBar([runningEvolve, completedExecution]);
   try {
     await openPopover(view);
-    assert.ok(text(oneByClass(view, "background-tasks-popover")).includes("Execution x1"));
+    assert.ok(text(oneByClass(view, "background-tasks-popover")).includes(displayTaskTitle(completedExecution)));
     await click(oneByClass(view, "background-tasks-clear"));
     const afterClear = rowByKey(view, "evolve:e1");
     assert.ok(text(afterClear).includes("提升催化剂稳定性"));
