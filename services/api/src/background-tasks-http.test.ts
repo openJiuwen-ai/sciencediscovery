@@ -61,6 +61,7 @@ function researchState(id: string, objective: string, status: string) {
 }
 
 interface Fixture {
+  dataDir: string;
   origin: string;
   projectId: string;
   sessionId: string;
@@ -199,6 +200,7 @@ async function startFixture(context: TestContext, options: { ideaUnavailable?: b
   });
 
   return {
+    dataDir,
     origin, projectId: project.id, sessionId: session.id, subagentId: child.id, evolveRunId, terminalEvolveRunId, ideaCommands,
   };
 }
@@ -304,6 +306,12 @@ test("stop actions work for all three kinds, pause and resume are refused with 4
   assert.equal(execTask.status, "stopped");
   assert.deepEqual(execTask.actions, []);
   assert.equal((await action("execution", backgroundExecutionId, "stop")).status, 409);
+  const db = new DatabaseSync(resolve(f.dataDir, "catalog.sqlite"));
+  try {
+    const unread = db.prepare("SELECT COUNT(*) AS count FROM agent_notifications WHERE session = ? AND agent = 'main' AND kind = 'execution' AND read_at IS NULL")
+      .get(f.sessionId) as { count: number };
+    assert.equal(unread.count, 0, "a manual background stop must not leave a wake notice");
+  } finally { db.close(); }
 
   // Foreground executions are not background tasks and cannot be stopped through this route.
   assert.equal((await action("execution", foregroundExecutionId, "stop")).status, 404);
