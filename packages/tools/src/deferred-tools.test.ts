@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { Type } from "typebox";
-import { DeferredToolCatalog, runToolSearchDetailed, TOOL_SEARCH_SPEC } from "./deferred-tools.js";
+import { DeferredToolCatalog, deferredToolsPromptSection, routingHintsPromptSection, runToolSearchDetailed, TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC } from "./deferred-tools.js";
 import type { ToolSpec } from "./registry.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -191,4 +191,47 @@ test("exact queries distinguish visible, deferred and missing names without gran
   assert.match(visible.content, /called directly/);
   const mixedMissing = runToolSearchDetailed({ catalog: state.catalog, promoted: new Set<string>() }, `select:${papers.name},missing`);
   assert.deepEqual(JSON.parse(mixedMissing.content).unmatchedToolNames, ["missing"]);
+});
+
+test("keyword, prefix, and regex queries report already-visible tools and exclude tool_search", () => {
+  const visible = new Set(["web_search", "web_fetch", "run_shell", TOOL_SEARCH_NAME]);
+  for (const query of ["web_search", "+web", "web.*search"]) {
+    const state = { catalog: new DeferredToolCatalog([papers]), promoted: new Set<string>() };
+    const result = runToolSearchDetailed(state, query, visible);
+    const payload = JSON.parse(result.content);
+    assert.deepEqual(payload.tools, [], query);
+    assert.ok(payload.alreadyVisibleToolNames.includes("web_search"), query);
+    assert.equal(result.details.recovery, undefined, query);
+    assert.match(payload.guidance, /called directly/, query);
+    assert.deepEqual(payload.unmatchedQueryTerms, [], query);
+  }
+  const searchSelf = runToolSearchDetailed({ catalog: new DeferredToolCatalog([papers]), promoted: new Set<string>() }, TOOL_SEARCH_NAME, visible);
+  assert.equal(searchSelf.details.recovery?.code, "NO_DEFERRED_TOOL_MATCH");
+  assert.equal(searchSelf.details.alreadyVisibleToolNames, undefined);
+  assert.match(searchSelf.content, /mcp_readiness/);
+});
+
+test("mixed keyword queries return deferred schemas, note visible matches, and keep missing terms", () => {
+  const state = { catalog: new DeferredToolCatalog([papers]), promoted: new Set<string>() };
+  const result = runToolSearchDetailed(state, "web_search pubmed uniprot", new Set(["web_search"]));
+  const payload = JSON.parse(result.content);
+  assert.deepEqual(payload.tools, [papers]);
+  assert.deepEqual(payload.alreadyVisibleToolNames, ["web_search"]);
+  assert.deepEqual(payload.unmatchedQueryTerms, ["uniprot"]);
+  assert.deepEqual(result.details.promotedToolNames, [papers.name]);
+});
+
+test("deferred catalog stays names-only and routing hints use backend-neutral wording", () => {
+  const state = { catalog: new DeferredToolCatalog([papers, europe]), promoted: new Set([europe.name]) };
+  assert.equal(
+    deferredToolsPromptSection(state),
+    `<available-deferred-tools>\n${papers.name}\n</available-deferred-tools>`,
+  );
+  const hints = routingHintsPromptSection([
+    { ...papers, label: "PubMed", execute: async () => ({ content: [] }), routing: { mode: "prefer", keywords: ["PubMed"], priority: 2 } },
+    { name: "timer_create", label: "Timer", description: "Create a reminder timer.", parameters: Type.Object({}), execute: async () => ({ content: [] }), routing: { mode: "prefer", keywords: ["reminder"], priority: 1 } },
+  ], new Set(["timer_create"]));
+  assert.doesNotMatch(hints, /prefer that MCP tool/);
+  assert.match(hints, /prefer the `mcp__pubmed__search` tool\./);
+  assert.match(hints, /if not already visible, use `tool_search` to fetch `timer_create`, then prefer that tool\./);
 });

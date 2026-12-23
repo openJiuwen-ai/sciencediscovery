@@ -31,6 +31,7 @@ export const DEFERRED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "create_skill",
   // Execution control and consent: discovered when an execution needs them
   "request_sandbox_network",
+  "request_directory_access",
   "request_direct_execution",
   "run_direct_shell",
   "check_runner",

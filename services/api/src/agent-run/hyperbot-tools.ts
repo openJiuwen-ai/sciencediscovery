@@ -268,7 +268,7 @@ export async function prepareHyperbotTools(
       }
       return { ...spec, parameters: parameters as Record<string, unknown> };
     });
-    const promptSections = registry.promptSections("executor");
+    const promptSections = registry.promptSections("executor", deferredNames);
     trajectory?.useStateProviders({
       providers: [
         stateProvider("context.durable", () => durable.snapshot()),
