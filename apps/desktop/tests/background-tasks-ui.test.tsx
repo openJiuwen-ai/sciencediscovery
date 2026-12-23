@@ -311,12 +311,9 @@ test("clearing ended rows hides them locally, keeps active rows, and shows the e
   try {
     await openPopover(onlyEnded);
     await click(oneByClass(onlyEnded, "background-tasks-clear"));
-    assert.equal(text(oneByClass(onlyEnded, "background-tasks-empty")), TEXT.backgroundTasks.empty);
-    assert.equal(text(oneByClass(onlyEnded, "background-tasks-entry")), TEXT.backgroundTasks.title);
-    assert.ok(!text(oneByClass(onlyEnded, "background-tasks-entry")).includes("0"));
-
-    await openPopover(onlyEnded);
-    assert.equal(onlyEnded.root.findAll((node) => typeof node.props.className === "string" && node.props.className.includes("background-tasks-entry")).length, 0);
+    assert.equal(onlyEnded.root.findAll((node) => typeof node.props.className === "string" && node.props.className.includes("background-tasks-entry")).length, 0,
+      "clearing the last visible tasks removes the header entry entirely");
+    assert.equal(onlyEnded.root.findAll((node) => typeof node.props.className === "string" && node.props.className.includes("background-tasks-popover")).length, 0);
   } finally {
     await act(async () => { onlyEnded.unmount(); });
   }

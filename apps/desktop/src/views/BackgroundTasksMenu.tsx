@@ -135,7 +135,7 @@ export function BackgroundTasksMenu({
   const groups = splitBackgroundTasks(tasks);
   const visibleEnded = groups.ended.filter((task) => !dismissed.has(backgroundTaskKey(task)));
   const visibleCount = groups.active.length + visibleEnded.length;
-  if (visibleCount === 0 && !open) return null;
+  if (visibleCount === 0) return null;
 
   const toggleOpen = () => {
     if (open) close();
@@ -151,6 +151,7 @@ export function BackgroundTasksMenu({
     setConfirming(undefined);
     setExpanded(new Set());
     setErrors({});
+    if (groups.active.length === 0) setOpen(false);
   };
 
   const toggleExpanded = (key: string) => {
