@@ -27,11 +27,12 @@ const { test } = createTest(import.meta.url, {
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const pythonOverride = process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON?.trim();
@@ -421,14 +422,20 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
     const detail = error instanceof Error ? error.stack ?? error.message : String(error);
     throw new Error(`${detail}\n${logs()}`);
   } finally {
-    for (const state of children.reverse()) {
-      state.child.kill("SIGTERM");
-      const end = Date.now() + 5000;
-      while (!state.closed && Date.now() < end) await new Promise((done) => setTimeout(done, 40));
-      if (!state.closed) state.child.kill("SIGKILL");
+    try {
+      for (const state of children.reverse()) {
+        state.child.kill("SIGTERM");
+        const end = Date.now() + 5000;
+        while (!state.closed && Date.now() < end) await new Promise((done) => setTimeout(done, 40));
+        if (!state.closed) state.child.kill("SIGKILL");
+      }
+    } finally {
+      try {
+        provider.closeAllConnections();
+        await new Promise<void>((done) => provider.close(() => done()));
+      } finally {
+        await cleanupTempDir(root, { label: "evolve-lifecycle dataDir" });
+      }
     }
-    provider.closeAllConnections();
-    await new Promise<void>((done) => provider.close(() => done()));
-    await rm(root, { recursive: true, force: true });
   }
 });
