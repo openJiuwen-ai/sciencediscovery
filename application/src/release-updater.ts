@@ -13,7 +13,9 @@
  */
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
+import * as nodeFs from "node:fs";
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -35,6 +37,52 @@ import type { CheckStep } from "./updater.ts";
 
 const MANIFEST_TIMEOUT_MS = 30_000;
 const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
+
+/**
+ * Electron patches `node:fs` so paths ending in `.asar` behave like directories.
+ * That patch makes `rmSync(<bundle containing app.asar>, { recursive: true })`
+ * recurse into app.asar and end in rmdirSync(app.asar), which fails with ENOTDIR
+ * (the on-disk asar is a regular file). Electron's `original-fs` bypasses the
+ * asar patch. Plain Node (unit tests) has no `original-fs`; its fs is already
+ * unpatched, so fall back to `node:fs` there.
+ */
+function loadBundleFs(): typeof nodeFs {
+  try {
+    const requireFromApp = createRequire(process.execPath);
+    return requireFromApp("original-fs") as typeof nodeFs;
+  } catch {
+    return nodeFs;
+  }
+}
+
+const bundleFs = loadBundleFs();
+
+/**
+ * Best-effort removal of an app bundle that may contain `app.asar`. Never
+ * throws: callers decide whether a failed cleanup must block or only log.
+ * Returns false when the path could not be removed.
+ */
+export function removeAppBundleTree(path: string, log: (line: string) => void): boolean {
+  try {
+    bundleFs.rmSync(path, { recursive: true, force: true });
+    return true;
+  } catch (error) {
+    log(`update: could not remove ${path}: ${String(error)}`);
+    return false;
+  }
+}
+
+/** Async variant for startup recovery so deleting a large old bundle cannot
+ *  block the main process before the first window paints. */
+export async function removeAppBundleTreeAsync(path: string, log: (line: string) => void): Promise<boolean> {
+  try {
+    await bundleFs.promises.rm(path, { recursive: true, force: true });
+    return true;
+  } catch (error) {
+    log(`update: could not remove ${path}: ${String(error)}`);
+    return false;
+  }
+}
 
 export interface InstallContext {
   downloadedPath: string;
@@ -311,6 +359,46 @@ export function macAppBundlePath(execPath: string): string {
   return resolve(dirname(execPath), "../..");
 }
 
+/**
+ * Names beside the running app that an earlier macOS swap left behind:
+ * `<Name>.app.old-<pid>` (moved old bundle) and `<Name>.app.update-<pid>`
+ * (staged new bundle). Pure so the startup sweep is testable without Electron.
+ */
+export function staleMacUpdateBundleNames(appName: string, entries: readonly string[]): string[] {
+  const prefix = `${appName}.`;
+  return entries.filter((name) => name.startsWith(prefix) && /^(old|update)-\d+$/.test(name.slice(prefix.length)));
+}
+
+/**
+ * On macOS startup, sweep old/new bundles a crashed or aborted swap left in
+ * the Applications directory. Best-effort: a cleanup failure is logged and
+ * never blocks startup. Uses original-fs via removeAppBundleTree because the
+ * leftovers still contain app.asar, which patched fs.rmSync cannot remove.
+ * Returns the number of stale bundles removed.
+ */
+export async function cleanupStaleMacUpdateBundles(execPath: string, log: (line: string) => void): Promise<number> {
+  const targetApp = macAppBundlePath(execPath);
+  if (!targetApp.endsWith(".app")) return 0;
+  const parent = dirname(targetApp);
+  const appName = basename(targetApp);
+  let entries: string[];
+  try {
+    entries = readdirSync(parent);
+  } catch (error) {
+    log(`update: startup cleanup could not list ${parent}: ${String(error)}`);
+    return 0;
+  }
+  let removed = 0;
+  for (const name of staleMacUpdateBundleNames(appName, entries)) {
+    const stalePath = join(parent, name);
+    if (await removeAppBundleTreeAsync(stalePath, log)) {
+      removed += 1;
+      log(`update: removed stale update bundle ${stalePath}`);
+    }
+  }
+  return removed;
+}
+
 function installMac(context: InstallContext): void {
   const targetApp = macAppBundlePath(context.execPath);
   if (!targetApp.endsWith(".app")) {
@@ -328,9 +416,18 @@ function installMac(context: InstallContext): void {
       throw new ReleaseUpdateError(UPDATE_ERROR_CODES.installFailed, `update DMG must contain one .app bundle, found ${candidates.length}`);
     }
     const sourceApp = join(mountDir, candidates[0]!);
-    rmSync(stageApp, { recursive: true, force: true });
+    // ditto merges into an existing destination. If the stale staging bundle
+    // cannot be cleared, abort before ditto instead of risk mixing old files
+    // into the bundle that will replace the running app.
+    if (!removeAppBundleTree(stageApp, context.log)) {
+      throw new ReleaseUpdateError(UPDATE_ERROR_CODES.installFailed, `could not clear stale staging bundle ${stageApp}; refusing to stage over it`);
+    }
     runOrThrow("ditto", [sourceApp, stageApp], "stage update app");
-    rmSync(backupApp, { recursive: true, force: true });
+    // Same reasoning before moving the running app: a stale backup that cannot
+    // be cleared would break the swap, so fail clearly before touching targetApp.
+    if (!removeAppBundleTree(backupApp, context.log)) {
+      throw new ReleaseUpdateError(UPDATE_ERROR_CODES.installFailed, `could not clear stale backup bundle ${backupApp}; refusing to replace the running app`);
+    }
     try {
       renameSync(targetApp, backupApp);
       renameSync(stageApp, targetApp);
@@ -340,7 +437,14 @@ function installMac(context: InstallContext): void {
       }
       throw new ReleaseUpdateError(UPDATE_ERROR_CODES.installFailed, `could not replace ${targetApp}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    rmSync(backupApp, { recursive: true, force: true });
+    // The swap is complete. Removing the old bundle is best-effort cleanup:
+    // a leftover .old-<pid> must not stop the new app from relaunching (the
+    // startup sweep retries it next launch). Previously this rmSync ran
+    // through Electron's asar-patched fs, treated app.asar as a directory and
+    // threw ENOTDIR after the swap, leaving the app running without a relaunch.
+    if (!removeAppBundleTree(backupApp, context.log)) {
+      context.log(`update: old app backup left at ${backupApp}; startup cleanup will retry`);
+    }
     context.log(`update: replaced ${targetApp} and relaunching`);
     runOrThrow("open", ["-n", targetApp], "relaunch updated app");
     context.quitApp();
@@ -349,8 +453,11 @@ function installMac(context: InstallContext): void {
       const detach = spawnSync("hdiutil", ["detach", mountDir, "-quiet"], { encoding: "utf8" });
       if (detach.status !== 0) context.log(`update: hdiutil detach warning: ${(detach.stderr ?? "").trim()}`);
     }
-    rmSync(mountDir, { recursive: true, force: true });
-    rmSync(stageApp, { recursive: true, force: true });
+    // Never let cleanup in finally mask the original install error.
+    removeAppBundleTree(mountDir, context.log);
+    if (!removeAppBundleTree(stageApp, context.log)) {
+      context.log(`update: staging bundle left at ${stageApp}; startup cleanup will retry`);
+    }
   }
 }
 

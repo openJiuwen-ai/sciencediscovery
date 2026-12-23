@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { UPDATE_ERROR_CODES, type UpdateChannel } from "../src/release-manifest.ts";
-import { createReleaseUpdater, installDownloadedUpdate, macAppBundlePath, parseVersionJson, updateCachePath } from "../src/release-updater.ts";
+import { cleanupStaleMacUpdateBundles, createReleaseUpdater, installDownloadedUpdate, macAppBundlePath, parseVersionJson, staleMacUpdateBundleNames, updateCachePath } from "../src/release-updater.ts";
 
 const PAYLOAD = Buffer.from("ScienceDiscovery test payload bytes\n");
 const PAYLOAD_SHA = createHash("sha256").update(PAYLOAD).digest("hex");
@@ -202,4 +202,47 @@ test("macOS install with an in-bundle executable reaches the DMG step, not the .
       return true;
     },
   );
+});
+
+test("macOS startup cleanup targets only this app's stale .old-<pid>/.update-<pid> bundles", () => {
+  assert.deepEqual(
+    staleMacUpdateBundleNames("ScienceDiscovery.app", [
+      "ScienceDiscovery.app",
+      "ScienceDiscovery.app.old-123",
+      "ScienceDiscovery.app.update-456",
+      "ScienceDiscovery.app.old-notapid",
+      "ScienceDiscovery.app.old-123.bak",
+      "ScienceDiscovery.app.update-",
+      "Other.app.old-1",
+    ]),
+    ["ScienceDiscovery.app.old-123", "ScienceDiscovery.app.update-456"],
+  );
+});
+
+test("macOS startup cleanup removes stale bundles in place and keeps the target app", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sd-mac-cleanup-"));
+  try {
+    const apps = join(root, "Applications");
+    const target = join(apps, "ScienceDiscovery.app");
+    mkdirSync(join(target, "Contents", "MacOS"), { recursive: true });
+    writeFileSync(join(target, "Contents", "MacOS", "ScienceDiscovery"), "binary");
+    const oldBundle = join(apps, "ScienceDiscovery.app.old-123");
+    mkdirSync(join(oldBundle, "Contents"), { recursive: true });
+    writeFileSync(join(oldBundle, "Contents", "marker"), "old");
+    const updateBundle = join(apps, "ScienceDiscovery.app.update-456");
+    mkdirSync(join(updateBundle, "Contents"), { recursive: true });
+    writeFileSync(join(updateBundle, "Contents", "marker"), "new");
+    const otherApp = join(apps, "Other.app.old-9");
+    mkdirSync(otherApp, { recursive: true });
+    const logs: string[] = [];
+    const removed = await cleanupStaleMacUpdateBundles(join(target, "Contents", "MacOS", "ScienceDiscovery"), (line) => logs.push(line));
+    assert.equal(removed, 2);
+    assert.equal(existsSync(oldBundle), false, "the old backup bundle is removed");
+    assert.equal(existsSync(updateBundle), false, "the abandoned staging bundle is removed");
+    assert.equal(existsSync(otherApp), true, "another app's bundle is untouched");
+    assert.equal(existsSync(join(target, "Contents", "MacOS", "ScienceDiscovery")), true, "the running app bundle is untouched");
+    assert.equal(logs.filter((line) => line.includes("removed stale update bundle")).length, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

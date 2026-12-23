@@ -49,7 +49,7 @@ import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
 import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileChannelStore, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
 import { parseUpdateChannel, type UpdateChannel } from "./release-manifest.ts";
-import { createReleaseUpdater, parseVersionJson } from "./release-updater.ts";
+import { cleanupStaleMacUpdateBundles, createReleaseUpdater, parseVersionJson } from "./release-updater.ts";
 import { type AgentInfo } from "./agent-ready.ts";
 // Option A: the updater reads the OBS release.yaml manifest (fixed URL in
 // release-manifest.ts) instead of electron-updater's semver-only feed.
@@ -2879,6 +2879,16 @@ void app.whenReady().then(async () => {
   buildTray();
   createWindow();
   SD_PERF("window-created");
+  // macOS Option A updater recovery: a failed/interrupted swap can leave
+  // `<App>.app.old-<pid>` or `.update-<pid>` beside the bundle. Sweep them
+  // asynchronously through original-fs AFTER the first window exists so a
+  // multi-thousand-file deletion cannot block launch/paint; best-effort and
+  // logged, never fatal.
+  if (IS_DARWIN && app.isPackaged) {
+    void cleanupStaleMacUpdateBundles(process.execPath, log).catch((error) => {
+      log(`update: startup cleanup failed: ${String(error)}`);
+    });
+  }
 
   // Auto-update (Option A): armed only in packaged builds; the check reads
   // the OBS release.yaml manifest instead of electron-updater's frozen feed.
