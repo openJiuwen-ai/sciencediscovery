@@ -137,10 +137,13 @@ async function configureProvider(product: Product, sessionId: string, objective:
       return;
     }
     const receipt = input.messages.find(message => message.role === "tool" && message.tool_call_id === toolId);
-    // A completed background research/evolve run wakes the idle Agent once;
-    // that turn replays the same tool receipt from its history. Count each
-    // actual tool result once rather than once per wake replay.
-    if (receipt && !receipts.some((entry) => entry.tool_call_id === receipt.tool_call_id)) receipts.push(receipt);
+    // Count the follow-up request of the turn that made the tool call, where the
+    // tool result is the latest message. A completed research/evolve run wakes
+    // the idle Agent once; that wake turn replays the same tool receipt from its
+    // history, and its latest message is the completion notice rather than the
+    // tool result. Keep this independent of whether the wake lands before the
+    // view assertions run.
+    if (receipt && input.messages.at(-1) === receipt && !receipts.some((entry) => entry.tool_call_id === receipt.tool_call_id)) receipts.push(receipt);
     const invoke = !stage && !score && !rewrite && !toolOffered;
     const tool = evolve ? { name: "create_evolve_run", arguments: JSON.stringify(evolve.proposal) }
       : { name: "create_idea_research", arguments: JSON.stringify({ objective, materials: "Compare repeated reference readings." }) };
