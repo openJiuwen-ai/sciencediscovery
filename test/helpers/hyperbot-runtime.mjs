@@ -12,9 +12,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export function hyperbotChildEnvironment(processEnv = process.env) {
-  return processEnv.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS
-    ? { SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS: processEnv.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS }
-    : {};
+  const iterations = processEnv.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS?.trim();
+  return iterations ? { SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS: iterations } : {};
 }
 
 export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false, dynamicPort = false, dataDir } = {}) {

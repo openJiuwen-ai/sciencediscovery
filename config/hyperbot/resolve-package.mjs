@@ -1,3 +1,6 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { resolve } from "node:path";
@@ -16,6 +19,6 @@ export async function resolveHyperbotPackage(requireHyperbot, home, name) {
         return candidate;
       } catch { /* try next */ }
     }
-    throw new Error(`Could not resolve ${name} from HYPERBOT_HOME (needed for native Skills)`, { cause: error });
+    throw new Error(`Could not resolve ${name} from HYPERBOT_HOME`, { cause: error });
   }
 }

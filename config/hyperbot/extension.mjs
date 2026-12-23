@@ -12,6 +12,7 @@ import { formatNativeSkillOmissionWarning, nativeSkillReadLimits, stageNativeSki
 import { skillSwitchSource } from "./skill-switch-state.mjs";
 import { managedSkillSource } from "./managed-skills.mjs";
 import { resolveHyperbotPackage } from "./resolve-package.mjs";
+import { resolveNativeToolIterations } from "./tool-iterations.mjs";
 
 function setting(name) {
   const value = process.env[name]?.trim();
@@ -23,18 +24,18 @@ const hyperbotHome = setting("HYPERBOT_HOME");
 const requireHyperbot = createRequire(resolve(hyperbotHome, "server/package.json"));
 const { trustedHostExecutionPlugin } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/execution")).href);
 const { toolServices } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/core")).href);
-const nativeToolIterationLimit = process.env.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS?.trim();
-let nativeToolIterationPlugin;
-if (nativeToolIterationLimit) {
-  const iterations = Number(nativeToolIterationLimit);
-  if (!Number.isSafeInteger(iterations) || iterations < 1) {
-    throw new Error("SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS must be a positive safe integer");
-  }
-  const agentCoreEntry = await resolveHyperbotPackage(requireHyperbot, hyperbotHome, "@hyperbot/agent-core");
-  const { nativeToolIterationsPlugin } = await import(pathToFileURL(agentCoreEntry).href);
-  nativeToolIterationPlugin = nativeToolIterationsPlugin(iterations);
-  console.info(`Hyperbot native tool iteration limit: ${iterations}`);
+const agentCoreEntry = await resolveHyperbotPackage(requireHyperbot, hyperbotHome, "@hyperbot/agent-core");
+const { nativeToolIterationsPlugin } = await import(pathToFileURL(agentCoreEntry).href);
+// Default to "unlimited" so Hyperbot's 32-turn platform fallback does not
+// truncate long research runs or clamp per-execution budget.maxModelCalls
+// (such as ScienceDiscovery's 80-turn subagent default). Run-level deadlines
+// and hosted execution budgets remain authoritative unless overridden via
+// SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS.
+const nativeToolIterations = resolveNativeToolIterations();
+if (nativeToolIterations !== "unlimited") {
+  console.info(`Hyperbot native tool iteration limit: ${nativeToolIterations}`);
 }
+const nativeToolIterationPlugin = nativeToolIterationsPlugin(nativeToolIterations);
 const { deepSeekSearchPlugin, webSearchToolPlugin } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/web-search")).href);
 const skillsEntry = await resolveHyperbotPackage(requireHyperbot, hyperbotHome, "@hyperbot/skills");
 const { nativeSkillsPlugin, skillReadCapabilities } = await import(pathToFileURL(skillsEntry).href);
@@ -120,7 +121,7 @@ export default {
     botId,
     modelRoutes: [modelRoute],
     ...(toolCatalogId && { submittedToolCatalogs: [{ id: toolCatalogId, version: process.env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1" }] }),
-  }]), ...(nativeToolIterationPlugin ? [nativeToolIterationPlugin] : []), webSearch,
+  }]), nativeToolIterationPlugin, webSearch,
     searchFeedback(singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered, toolServices.scoped), toolServices.registered),
     nativeSkills],
 };
