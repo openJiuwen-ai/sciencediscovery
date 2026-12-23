@@ -33,7 +33,10 @@ export interface ExecutionRecoveryHandlers {
     status: "succeeded" | "failed" | "cancelled"): Promise<ShellExecutionResult>;
   finalizeFailure?(context: ShellExecutionContext, failure: AuthoritativeFailure): Promise<void>;
 }
-const publicRecord = ({ historical: _historical, originalExecutionContext: _, expectedRunnerInstanceId: __, catalogRevision: ___, submissionDigest: ______, candidateResultRef: ____, candidateFailure: _____, ...record }: Record) => record;
+const publicRecord = ({ historical: _historical, originalExecutionContext, expectedRunnerInstanceId: __, catalogRevision: ___, submissionDigest: ______, candidateResultRef: ____, candidateFailure: _____, ...record }: Record) => ({
+  ...record,
+  ...(typeof originalExecutionContext?.code === "string" ? { command: originalExecutionContext.code } : {}),
+});
 // PR 472 stored its private provenance context under the name later used by
 // explicit continuation. Upgrade that older shape without exposing it publicly.
 const readRecord = (json: string): Record => {

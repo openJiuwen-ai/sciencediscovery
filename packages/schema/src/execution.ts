@@ -140,6 +140,8 @@ export type AgentShellExecutionResult = Omit<ShellExecutionResult, "workspaceSna
 export interface AgentShellExecution extends ExecutionOwner {
   /** Explicit background intent. Older records and other execution tools may omit it. */
   background?: boolean;
+  /** The command text, for background task surfaces; absent on older records. */
+  command?: string;
   receipt?: ExecutionReceipt;
   evidence?: ExecutionEvidence;
   observation?: ExecutionObservation;
