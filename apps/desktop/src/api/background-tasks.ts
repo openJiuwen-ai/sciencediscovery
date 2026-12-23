@@ -49,6 +49,10 @@ export interface BackgroundTaskDetailRef {
 export interface BackgroundTaskView {
   id: string;
   kind: BackgroundTaskKind;
+  /** Command text for managed background executions. */
+  command?: string;
+  /** Bounded output/result text for a finished execution. */
+  output?: string;
   title: string;
   status: BackgroundTaskStatus;
   startedAt: string;
@@ -202,6 +206,8 @@ export function normalizeBackgroundTaskView(value: unknown): BackgroundTaskView 
   return {
     id,
     kind,
+    ...(typeof raw.command === "string" && raw.command.trim() !== "" ? { command: raw.command } : {}),
+    ...(typeof raw.output === "string" && raw.output.trim() !== "" ? { output: raw.output } : {}),
     title,
     status: normalizeStatus(raw.status),
     startedAt,

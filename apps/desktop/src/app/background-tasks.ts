@@ -162,8 +162,9 @@ export function taskTargetText(task: Pick<BackgroundTaskView, "target">): string
  *  block shows, in a plain text form that can be pasted elsewhere. */
 /** The row/detail title. A managed execution's server title repeats a long
  *  execution id; the popover names the kind and keeps the id short. */
-export function displayTaskTitle(task: Pick<BackgroundTaskView, "kind" | "title" | "id">): string {
+export function displayTaskTitle(task: Pick<BackgroundTaskView, "kind" | "title" | "id" | "command">): string {
   if (task.kind !== "execution") return task.title;
+  if (task.command !== undefined && task.command.trim() !== "") return task.command;
   const short = task.id.replace(/^shell:/u, "");
   return `${TEXT.backgroundTasks.kind.execution} ${short.length > 10 ? `${short.slice(0, 10)}…` : short}`;
 }
