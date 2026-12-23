@@ -357,6 +357,11 @@ export function updateCardModel(
    *  ShipIt aborts when the app is reopened during the swap). The ready card
    *  says so and invites a retry. Cleared on dismiss / new offer / next click. */
   installAborted = false,
+  /** The backend stopped, but dispatching/installing the update threw (bad
+   *  bundle path, failed swap, relaunch failure, ...). Kept separate from
+   *  stopFailed so the card does not blame the backend for an install-stage
+   *  failure. Cleared on dismiss / new offer / next click. */
+  installFailed = false,
 ): UpdateCardModel {
   const zh = locale === "zh-CN";
   if (phase === "idle") {
@@ -430,6 +435,10 @@ export function updateCardModel(
     note = zh
       ? "停止后端失败，更新尚未安装，请重试"
       : "Could not stop the backend, so the update was not installed. Please try again.";
+  } else if (installFailed) {
+    note = zh
+      ? "更新安装失败，更新尚未安装，请重试"
+      : "Could not install the update, so it was not installed. Please try again.";
   } else if (installAborted) {
     note = zh ? "上次更新未完成，请重试" : "The last update did not finish. Please try again.";
   }
@@ -842,6 +851,10 @@ export function setupAutoUpdate(opts: SetupOptions): void {
    *  carries a note saying the install did not happen. Cleared on the next
    *  click, on dismiss, and when a new offer replaces the current one. */
   let installStopFailed = false;
+  /** Issue #2780 follow-up: the stop succeeded but the install stage threw.
+   *  Tracked separately so the ready card says "install failed" instead of
+   *  the misleading "could not stop the backend" note. */
+  let installDispatchFailed = false;
   /** Issue #2610 (A): the previous session left a stale install marker on
    *  this same version. Show "the last update did not finish" on the ready
    *  card until the user acts (click / dismiss / new offer). */
@@ -871,7 +884,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   const pushCard = (): void => {
     opts.onCard(updateCardModel(
       phase, offeredVersion, downloadProgress, opts.locale(),
-      installing, installStopFailed, isMac, installAborted,
+      installing, installStopFailed, isMac, installAborted, installDispatchFailed,
     ));
   };
 
@@ -894,13 +907,16 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     if (installing) return;
     installing = true;
     installStopFailed = false;
+    installDispatchFailed = false;
     installDispatched = false;
     installAborted = false;
     // The card must say so the moment the stop starts, not when the app
     // quits: stopping the backend takes seconds, and a button that still
     // looks idle through them is what invites the second click.
     pushCard();
+    let stopCompleted = false;
     void opts.stopStack().then(() => {
+      stopCompleted = true;
       // Non-silent install: visible restart, per "never silent". The drain
       // gate already passed (or the user just chose to stop the backend);
       // stopStack resolves only after the child tree is confirmed gone,
@@ -927,7 +943,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
           // quitAndInstall threw synchronously (or the handoff failed before
           // it): nothing is installing after all, so the in-flight marker
           // must not survive to mislead the next launch. Rethrow into the
-          // catch below (installStopFailed path).
+          // catch below (install-stage failure path).
           if (markerWritten) opts.installMarkerStore?.clear();
           throw err;
         }
@@ -935,20 +951,22 @@ export function setupAutoUpdate(opts: SetupOptions): void {
         autoUpdater.quitAndInstall(false, true);
       }
     }).catch((err: unknown) => {
-      // The stop failed, so nothing installs. Put the card back the way it
-      // was: left busy, the button would read "installing" over an install
-      // that is not happening, and every later click would return at the
-      // guard above. The backend is still up, so the gate is consulted
-      // again on the next click.
+      // Either the stop rejected (nothing installs; backend still up) or the
+      // stop succeeded and the install dispatch threw (e.g. bundle swap or
+      // relaunch failed). Put the card back to ready either way, but record
+      // which stage failed so the note and the log tell the truth.
       installing = false;
       installDispatched = false;
       // The pending flag goes with it. It was set when the gate blocked the
       // card, and it means "an install is waiting for the backend to stop".
-      // Nothing is waiting now that the stop failed, so leaving it set
+      // Nothing is waiting now that the attempt failed, so leaving it set
       // would answer every later check "busy" until the app restarts.
       pendingInstall = false;
-      installStopFailed = true;
-      log(`update install aborted: ${String(err)}`);
+      installStopFailed = !stopCompleted;
+      installDispatchFailed = stopCompleted;
+      log(stopCompleted
+        ? `update install aborted (install stage failed after backend stopped): ${String(err)}`
+        : `update install aborted (backend stop failed): ${String(err)}`);
       setPhase("ready");
     });
   };
@@ -980,7 +998,9 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       // A previous failed stop / aborted install left a note on the card;
       // the user is trying again, so the stale note goes the moment the
       // click lands.
-      if (installStopFailed || installAborted) { installStopFailed = false; installAborted = false; pushCard(); }
+      if (installStopFailed || installDispatchFailed || installAborted) {
+        installStopFailed = false; installDispatchFailed = false; installAborted = false; pushCard();
+      }
       const facts = opts.stackFacts();
       const verdict = drainGateVerdict(stackStateFrom(facts.hasHandle, facts.stopInFlight));
       if (!verdict.ok) {
@@ -1016,6 +1036,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
         : `update ${offeredVersion}: card dismissed — the periodic check skips this version; a manual check offers it again`);
       offeredVersion = "";
       installStopFailed = false;
+      installDispatchFailed = false;
       installAborted = false;
       setPhase("idle");
     }
@@ -1228,6 +1249,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     // belonged to the previous version (never to this one — stopStack has not
     // been tried for it yet), so it must not carry over to its ready card.
     installStopFailed = false;
+    installDispatchFailed = false;
     // Issue #2610: a stale-marker note from the early startup gate belongs to
     // the version it was recorded for. On the first offer after startup the
     // card is idle — keep the note so the offered card can show it. Only a new
@@ -1285,6 +1307,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       // would classify it as `installing`, post the handoff notice and exit
       // early — a boot loop for an install that already failed.
       if (isMac) opts.installMarkerStore?.clear();
+      installDispatchFailed = true;
       log(`update install failed: ${String(err)}`);
       setPhase("ready");
     }
