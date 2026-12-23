@@ -1,0 +1,303 @@
+/* Scheduled tasks: a quiet full-page surface over the task shell, opened from
+ * the rail's 自动化 entry. */
+
+.automation-page {
+  position: fixed;
+  inset: 0 0 0 var(--d-rail, 72px);
+  z-index: 125;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+
+.automation-topbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  padding: 8px 22px;
+  border-bottom: 1px solid var(--border);
+}
+
+.automation-back {
+  padding: 5px 9px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.automation-back:hover { background: var(--surface-hover); color: var(--text-strong); }
+
+.automation-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.automation-heading h1 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.automation-session {
+  overflow: hidden;
+  color: var(--text-hint);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.automation-top-actions { display: flex; gap: 8px; flex: 0 0 auto; }
+
+.automation-primary,
+.automation-secondary {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius-s);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.automation-primary {
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.automation-primary:disabled { opacity: 0.55; cursor: default; }
+
+.automation-secondary {
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+
+.automation-secondary:hover:not(:disabled) { background: var(--surface-hover); }
+.automation-secondary:disabled { opacity: 0.55; cursor: default; }
+
+.automation-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 22px;
+}
+
+.automation-layout {
+  display: grid;
+  grid-template-columns: minmax(300px, 420px) minmax(0, 1fr);
+  gap: 18px;
+  max-width: 1320px;
+  margin: 0 auto;
+}
+
+.automation-list-pane,
+.automation-editor {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.automation-list-pane { align-self: start; }
+
+.automation-subtitle {
+  margin: 0 0 12px;
+  color: var(--text-hint);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.automation-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+
+.automation-card {
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.automation-card.is-selected { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary-soft); }
+
+.automation-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 10px 12px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.automation-card-main:hover { background: var(--surface-subtle); }
+
+.automation-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.automation-card-head strong { overflow: hidden; color: var(--text-strong); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+
+.automation-state {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  line-height: 17px;
+}
+.automation-state.is-active { background: var(--primary-soft); color: var(--primary); }
+.automation-state.is-paused { background: var(--surface-sunk); color: var(--text-hint); }
+.automation-state.is-ended { background: var(--surface-sunk); color: var(--text-hint); }
+
+.automation-card-prompt {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 17px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.automation-card-meta,
+.automation-card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-hint);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+.automation-card-foot { flex-direction: column; gap: 1px; }
+
+.automation-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 4px 8px 8px;
+}
+
+.automation-link {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.automation-link:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-strong); }
+.automation-link:disabled { opacity: 0.5; cursor: default; }
+.automation-link.is-danger { color: var(--danger); }
+.automation-link.is-danger.is-armed { background: var(--danger-soft); font-weight: 600; }
+
+.automation-empty,
+.automation-placeholder {
+  padding: 34px 12px;
+  color: var(--text-hint);
+  font-size: 12.5px;
+  line-height: 19px;
+  text-align: center;
+}
+.automation-empty h2 { margin: 0 0 6px; color: var(--text-secondary); font-size: 14px; font-weight: 600; }
+.automation-empty p { margin: 0; }
+
+.automation-error {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.automation-editor-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.automation-editor-head h2 { margin: 0; color: var(--text-strong); font-size: 14px; font-weight: 600; }
+
+.automation-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.automation-tabs button {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-hint);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.automation-tabs button.is-active { border-color: var(--border); background: var(--surface-subtle); color: var(--text-strong); font-weight: 600; }
+
+.automation-form { display: flex; flex-direction: column; gap: 12px; }
+
+.automation-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; color: var(--text-secondary); font-size: 12px; }
+.automation-field > span:first-child { color: var(--text-hint); }
+
+.automation-field input,
+.automation-field select,
+.automation-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 13px;
+  line-height: 19px;
+}
+.automation-field textarea { resize: vertical; }
+
+.automation-field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.automation-interval { display: flex; gap: 6px; }
+.automation-interval input { flex: 1; min-width: 0; }
+.automation-interval select { flex: 0 0 96px; }
+
+.automation-preview {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.automation-editor-meta { color: var(--text-hint); font-size: 12px; }
+
+.automation-form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+
+.automation-history-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.automation-history-table th,
+.automation-history-table td { padding: 7px 8px; border-bottom: 1px solid var(--border-soft); text-align: left; vertical-align: top; }
+.automation-history-table th { color: var(--text-hint); font-weight: 500; }
+.automation-history-table td { color: var(--text-secondary); }
+
+.automation-delivery { display: inline-block; padding: 1px 6px; border-radius: var(--radius-pill); font-size: 11px; }
+.automation-delivery.is-delivered { background: var(--success-soft); color: var(--success); }
+.automation-delivery.is-failed { background: var(--danger-soft); color: var(--danger); }
+.automation-delivery-error { display: block; margin-top: 3px; color: var(--danger); font-size: 11.5px; }
+
+@media (max-width: 900px) {
+  .automation-layout { grid-template-columns: 1fr; }
+  .automation-field-row { grid-template-columns: 1fr; }
+  .automation-topbar { flex-wrap: wrap; }
+}

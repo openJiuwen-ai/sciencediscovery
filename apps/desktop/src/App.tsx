@@ -33,6 +33,7 @@ import { ensureFreshAccountSession, subscribeSessionWake } from "./auth/session-
 import { sendWithFreshSession } from "./auth/run-session.js";
 import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
 import { AccountPage, SignedOutAccount } from "./views/AccountPage.js";
+import { AutomationPage } from "./views/AutomationPage.js";
 import { cancelRun, createSession, ensureInbox, getSubagent } from "./api/sessions.js";
 import { controlIdeaResearch } from "./api/idea-tree.js";
 import { listSpecialists } from "./api/settings.js";
@@ -168,6 +169,7 @@ export function App({ initialToken }: Props) {
   /** Opens on the panel for that return, so the workspace behind it is never
    *  replaced by the sign-in page while the ticket is being exchanged. */
   const [accountOpen, setAccountOpen] = useState(() => returnToAccount.current);
+  const [automationOpen, setAutomationOpen] = useState(false);
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
   /** Set once when the unknown-event card asks About to run its update check. */
   const [aboutUpdateCheckPending, setAboutUpdateCheckPending] = useState(false);
@@ -2224,14 +2226,24 @@ export function App({ initialToken }: Props) {
           accountOpen={accountOpen}
           onOpenAccount={() => {
             setSettingsOpen(false);
+            setAutomationOpen(false);
             setAccountOpen(true);
           }}
-          onOpenSettings={() => openSettings(["skills", "mcp", "specialists"].includes(settingsGroup) ? "general" : settingsGroup)}
+          onOpenAutomation={() => {
+            setSettingsOpen(false);
+            setAccountOpen(false);
+            setAutomationOpen(true);
+          }}
+          onOpenSettings={() => {
+            setAutomationOpen(false);
+            openSettings(["skills", "mcp", "specialists"].includes(settingsGroup) ? "general" : settingsGroup);
+          }}
           activeCapability={settingsGroup === "skills" || settingsGroup === "mcp" || settingsGroup === "specialists" ? settingsGroup : undefined}
-          onOpenCapability={openSettings}
+          onOpenCapability={(group) => { setAutomationOpen(false); openSettings(group); }}
           onSelectTask={() => {
             closeSettings();
             setAccountOpen(false);
+            setAutomationOpen(false);
             // 会话 is the entry named after the Session list, so selecting it
             // brings a folded column back instead of answering with the
             // surface behind it (#2188). Where the column is already up this
@@ -2239,6 +2251,7 @@ export function App({ initialToken }: Props) {
             // in `expandSidebar` applies.
             expandSidebar();
           }}
+          automationOpen={automationOpen}
           settingsOpen={settingsOpen}
         />
 
@@ -2499,6 +2512,15 @@ export function App({ initialToken }: Props) {
           tool={openTool}
         />
       </div>
+      {automationOpen ? (
+        <AutomationPage
+          client={client}
+          onClose={() => setAutomationOpen(false)}
+          sessionId={state.sessionId}
+          sessionTitle={state.detail?.title}
+        />
+      ) : null}
+
       {accountOpen && accountSession ? (
         <AccountPage
           account={accountSession}
