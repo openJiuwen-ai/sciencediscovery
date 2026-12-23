@@ -206,10 +206,13 @@ test("the popover groups active and ended rows, and expands one row in place", a
     assert.ok(body.includes(TEXT.backgroundTasks.endedGroup(2)));
     assert.ok(body.includes("提升催化剂稳定性"));
     assert.ok(body.includes("生成假设研究"));
-    assert.ok(body.includes(displayTaskTitle(completedExecution)));
-    assert.ok(body.includes(displayTaskTitle(failedExecution)));
+    assert.ok(!body.includes(displayTaskTitle(completedExecution)), "the settled group starts folded while a job is live");
+    await click(oneByClass(view, "background-tasks-group-toggle"));
+    const openedBody = text(oneByClass(view, "background-tasks-popover"));
+    assert.ok(openedBody.includes(displayTaskTitle(completedExecution)));
+    assert.ok(openedBody.includes(displayTaskTitle(failedExecution)));
     assert.ok(body.includes("5 秒"), "active rows show elapsed time");
-    assert.ok(body.includes("12 秒"));
+    assert.ok(openedBody.includes("12 秒"));
     assert.equal(text(oneByClass(view, "background-tasks-entry")), TEXT.backgroundTasks.entry(4));
 
     // Status marks and stop-only controls: active rows can stop, ended rows cannot.
@@ -217,6 +220,18 @@ test("the popover groups active and ended rows, and expands one row in place", a
       assert.ok(view.root.findAll((node) => String(node.props.className ?? "").includes(`background-task-status-mark is-${status}`)).length > 0);
     }
     assert.equal(byClass(view, "background-task-stop").length, 2);
+    // Screen readers get the kind, status and time without relying on hover.
+    const described = view.root.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("background-task-expand"));
+    assert.ok(described.length > 0);
+    for (const button of described) {
+      const id = String(button.props["aria-describedby"] ?? "");
+      assert.ok(id !== "", "the expand control points at a hidden summary");
+      const summary = view.root.findAll((node) => node.props.id === id);
+      assert.equal(summary.length, 1);
+      assert.ok(String(summary[0]!.props.className).includes("sr-only"));
+    }
+    const hoverCard = oneByClass(view, "background-task-hover-card");
+    assert.equal(hoverCard.props["aria-hidden"], "true");
     const endedRow = rowByKey(view, "execution:x1");
     assert.equal(endedRow.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("background-task-stop")).length, 0);
 
@@ -243,7 +258,7 @@ test("the popover groups active and ended rows, and expands one row in place", a
   }
 });
 
-test("stopping asks for confirmation first, then calls the API once", async () => {
+test("stopping uses a two-press confirmation and calls the API once", async () => {
   const calls: Array<[string, string]> = [];
   const view = await mountBar([runningEvolve], async (kind, id) => {
     calls.push([kind, id]);
@@ -254,23 +269,11 @@ test("stopping asks for confirmation first, then calls the API once", async () =
     const stopButton = () => rowByKey(view, "evolve:e1").findAll((node) =>
       node.type === "button" && String(node.props.className ?? "").includes("background-task-stop"))[0]!;
     await click(stopButton());
-    assert.deepEqual(calls, [], "the stop button only opens the confirmation");
-    const confirm = oneByClass(view, "background-task-confirm");
-    const confirmText = text(confirm);
-    assert.ok(confirmText.includes(TEXT.backgroundTasks.actions.confirmTitle("提升催化剂稳定性")));
-    assert.ok(confirmText.includes(TEXT.backgroundTasks.actions.confirmBody));
-    assert.ok(confirmText.includes(TEXT.backgroundTasks.actions.confirmStop));
-    assert.ok(confirmText.includes(TEXT.backgroundTasks.actions.cancel));
-
-    await click(confirm.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("background-task-cancel"))[0]!);
-    assert.equal(byClass(view, "background-task-confirm").length, 0);
-    assert.deepEqual(calls, []);
-
+    assert.deepEqual(calls, [], "the first press only arms the control");
+    assert.ok(String(stopButton().props.className).includes("is-armed"));
+    assert.ok(text(stopButton()).includes(TEXT.backgroundTasks.actions.confirmStop));
     await click(stopButton());
-    const confirmStop = oneByClass(view, "background-task-confirm-stop");
-    await click(confirmStop);
     assert.deepEqual(calls, [["evolve", "e1"]]);
-    assert.equal(byClass(view, "background-task-confirm").length, 0);
     assert.equal(byClass(view, "background-task-error").length, 0);
   } finally {
     await act(async () => { view.unmount(); });
@@ -284,7 +287,7 @@ test("a refused stop shows the server's explanation on the row", async () => {
     const stopButton = rowByKey(view, "evolve:e1").findAll((node) =>
       node.type === "button" && String(node.props.className ?? "").includes("background-task-stop"))[0]!;
     await click(stopButton);
-    await click(oneByClass(view, "background-task-confirm-stop"));
+    await click(stopButton);
     const error = oneByClass(view, "background-task-error");
     assert.ok(text(error).includes("服务拒绝停止"));
     assert.equal(error.props.role, "alert");
@@ -297,6 +300,7 @@ test("clearing ended rows hides them locally, keeps active rows, and shows the e
   const view = await mountBar([runningEvolve, completedExecution]);
   try {
     await openPopover(view);
+    await click(oneByClass(view, "background-tasks-group-toggle"));
     assert.ok(text(oneByClass(view, "background-tasks-popover")).includes(displayTaskTitle(completedExecution)));
     await click(oneByClass(view, "background-tasks-clear"));
     const afterClear = rowByKey(view, "evolve:e1");
@@ -478,5 +482,8 @@ test("the background task stylesheet is loaded and respects reduced motion", () 
   assert.ok(index.includes('@import "./background-tasks.css";'));
   assert.match(css, /\.background-tasks-anchor\s*\{[^}]*position:\s*relative;/u);
   assert.match(css, /\.background-tasks-popover\s*\{[\s\S]*?position:\s*absolute;/u);
+  assert.match(css, /\.background-task-stop\.is-armed\s*\{/u);
+  assert.match(css, /@keyframes background-task-marquee\s*\{/u);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?background-task-spinner[\s\S]*?animation:\s*none;/u);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?background-task-title\.is-overflowing:hover \.background-task-title-inner\s*\{[^}]*animation:\s*none;/u);
 });

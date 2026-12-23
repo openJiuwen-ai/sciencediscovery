@@ -3888,6 +3888,8 @@ export const EN: Text = {
     activeGroup: (count: number) => `Active · ${count}`,
     endedGroup: (count: number) => `Ended · ${count}`,
     clear: "Clear",
+    showMore: (count: number) => `Show ${count} more`,
+    showLess: "Show less",
     exitCode: (code: number) => `exit code: ${code}`,
     empty: "No background tasks",
     kind: {
