@@ -239,6 +239,53 @@ test("a second create after a succeeded search is refused by name when mode is m
   assert.equal(started.run?.id, "run-2");
 });
 
+test("the evolve probe pauses the run's idle deadline while it scores", async context => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "evolve-platform-wait-"));
+  const config = loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir });
+  const platform = createPlatformServices(config, repositoryRoot, { mcpTransport: offlineMcpTransport });
+  const { store, evolveAvailability, evolveOrchestrator, evolutionStore } = platform;
+  context.after(async () => {
+    store.close();
+    await rm(dataDir, { force: true, recursive: true });
+  });
+  await store.load();
+  await evolutionStore.initialize();
+  const model = await store.createModel({
+    apiToken: "test-token", baseUrl: "http://127.0.0.1:1/v1", model: "fixture", name: "Fixture",
+  });
+  const project = await store.createProject("Wait test");
+  const session = await store.createSession(project.id, "Tune policy", { modelId: model.id });
+  context.mock.getter(evolveAvailability, "ready", () => true);
+  context.mock.method(evolveAvailability, "connection", async () => config.evolve);
+  context.mock.method(evolveOrchestrator, "sandboxCapability", async () => ({
+    available: true, backend: "bwrap" as const,
+  }));
+  let waits = 0;
+  const probe = context.mock.method(evolveOrchestrator, "probe", async () => {
+    assert.equal(waits, 1);
+    return { baseline: 0.4, worsened: 0.1, flat: false, label: "Fixture" };
+  });
+  context.mock.method(evolveOrchestrator, "start", async () => ({ id: "wait-run", status: "running" as const }));
+  const runtime = platform.evolveRuntimeFactory({
+    sessionId: session.id, modelId: model.id, emit: async () => {},
+    beginExternalWait: () => { waits += 1; return () => { waits -= 1; }; },
+  });
+  assert.ok(runtime);
+  await store.appendMessage(session.id, "user", appendEvolveDirection("/evolve-design Tune policy", {
+    baseline: '{"weight":1}', editable: ["weight"],
+  }));
+  const result = await runtime.createEvolveRun({
+    statement: "Tune policy", howScored: "Fixture score", mode: "npu_job",
+    startingPointPath: "ignored-missing-file.json", editableFields: ["weight"],
+    evaluatorSource: "# SCIENCE_AGENT_SHARDS and SCIENCE_AGENT_RESULT",
+    split: { gateShards: 8, rolloutShards: 4, seed: 0, shardRows: 20, testShards: 2, trainRows: null },
+    expansions: 8, workers: 1,
+  });
+  assert.equal(result.refusedBecause, undefined);
+  assert.equal(probe.mock.callCount(), 1);
+  assert.equal(waits, 0);
+});
+
 test("CI Evolve budget preview and launch use the parent thinking settings", async context => {
   const dataDir = await mkdtemp(resolve(tmpdir(), "evolve-platform-thinking-"));
   const config = loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir });

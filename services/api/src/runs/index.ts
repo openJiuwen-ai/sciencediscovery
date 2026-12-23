@@ -235,7 +235,7 @@ import {
 } from "../agent-run/chat-timing.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
-import { createIdleDeadlineReporter } from "./idle-deadline.js";
+import { createIdleDeadlineReporter, lazyExternalWait } from "./idle-deadline.js";
 import { assertPlanningEvidence, deliveredReferences, evidenceConflict, researchProgress } from "../agent-run/research-progress.js";
 import { assertDeliveryCheck, implementationFiles, prepareAnalysisDelivery, researchRoleContext, sealAnalysisBundle } from "../agent-run/analysis-delivery.js";
 import { createAnalysisDispatcher, createDispatchFailureGuard } from "../agent-run/analysis-dispatch.js";
@@ -2469,13 +2469,14 @@ async function executeAgentRun(
     } : {}),
     ...(() => {
       // The capability decides for itself whether it exists this turn; the run
-      // loop neither knows its dependencies nor forwards them.
-      const turnExecution = mainExecution;
+      // loop neither knows its dependencies nor forwards them. `mainExecution`
+      // is assigned after these options are built, so the wait hook must read
+      // it lazily; a snapshot would leave the evolve probe unpaused (#1630).
       const runtime = evolve?.({
         thinkingMode: settingsSnapshot.thinkingMode,
         thinkingEffort: settingsSnapshot.thinkingEffort,
         approvalMode: session.approvalMode,
-        beginExternalWait: turnExecution ? () => turnExecution.beginExternalWait() : undefined,
+        beginExternalWait: lazyExternalWait(() => mainExecution),
         emit,
         modelId: selectedModel.id,
         sessionId,

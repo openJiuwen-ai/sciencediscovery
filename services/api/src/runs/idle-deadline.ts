@@ -29,3 +29,18 @@ export function createIdleDeadlineReporter(emit: (event: IdleDeadlineEvent) => v
     emit({ paused: next, type: "run.idle_deadline" });
   };
 }
+
+/** Read the active main AgentRun at call time, not when the options are built.
+ *
+ *  `mainExecution` is assigned after the evolve runtime factory and other tool
+ *  bindings are constructed; closing over the value at build time left those
+ *  waits unpaused. */
+export function lazyExternalWait(
+  read: () => { beginExternalWait(): () => void } | undefined,
+): () => () => void {
+  return () => {
+    const execution = read();
+    if (!execution) throw new Error("No main AgentRun is active");
+    return execution.beginExternalWait();
+  };
+}

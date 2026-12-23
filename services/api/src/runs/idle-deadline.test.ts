@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
-import { createIdleDeadlineReporter } from "./idle-deadline.js";
+import { createIdleDeadlineReporter, lazyExternalWait } from "./idle-deadline.js";
 
 test("the idle-deadline signal publishes transitions, not every nested wait", () => {
   const events: Array<{ paused: boolean; type: string }> = [];
@@ -30,4 +30,15 @@ test("the idle-deadline signal publishes transitions, not every nested wait", ()
     { paused: true, type: "run.idle_deadline" },
     { paused: false, type: "run.idle_deadline" },
   ]);
+});
+
+test("the external-wait hook resolves the run when the wait begins, not when the options are built", () => {
+  let execution: { beginExternalWait(): () => void } | undefined;
+  const begin = lazyExternalWait(() => execution);
+  assert.throws(begin, /No main AgentRun is active/);
+  let released = 0;
+  execution = { beginExternalWait: () => () => { released += 1; } };
+  const release = begin();
+  release();
+  assert.equal(released, 1);
 });
