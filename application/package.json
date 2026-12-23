@@ -1,6 +1,6 @@
 {
   "name": "sd-shell",
-  "version": "0.4.4",
+  "version": "0.4.6",
   "private": true,
   "author": "ScienceDiscovery",
   "description": "ScienceDiscovery Windows desktop shell (Electron). Loads the SD Desktop client, injects the local access token, and owns the backend stack lifecycle.",
