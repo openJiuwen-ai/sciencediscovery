@@ -4007,6 +4007,7 @@ export const ZH = {
     notice: {
       title: "后台任务通知",
       fallback: "后台任务已结束",
+      finished: "后台任务已完成，Agent 将向你汇报结果。",
     },
   },
 };

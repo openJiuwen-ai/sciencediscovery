@@ -251,7 +251,7 @@ function BackgroundNotice({ records }: { records: NonNullable<RuntimeNotice["rec
         </div>
         {backgrounds.map((record, index) => (
           <div className="status-strip" key={`${record.sourceId}-${index}`}>
-            {record.message?.trim() || TEXT.backgroundTasks.notice.fallback}
+            {TEXT.backgroundTasks.notice.finished}
           </div>
         ))}
       </div>
