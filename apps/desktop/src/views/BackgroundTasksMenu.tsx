@@ -58,6 +58,20 @@ export interface BackgroundTasksMenuProps {
   sessionId?: string;
 }
 
+/** Rows a group shows before its fold control holds the rest back. */
+const FOLD_LIMIT = 5;
+/** How long an armed stop waits for its confirming press. */
+const KILL_ARM_MS = 3_000;
+
+function storageKey(sessionId: string | undefined): string {
+  return `background-tasks:${sessionId ?? ""}`;
+}
+
+function readStored(sessionId: string | undefined): { dismissed?: string[]; endedOpen?: boolean | null; liveAll?: boolean; endedAll?: boolean } {
+  if (typeof localStorage === "undefined") return {};
+  try { return JSON.parse(localStorage.getItem(storageKey(sessionId)) ?? "{}") as { dismissed?: string[]; endedOpen?: boolean | null; liveAll?: boolean; endedAll?: boolean }; } catch { return {}; }
+}
+
 function KindIcon({ kind }: { kind: BackgroundTaskKind }) {
   if (kind === "evolve") {
     return (
@@ -83,6 +97,42 @@ function KindIcon({ kind }: { kind: BackgroundTaskKind }) {
   );
 }
 
+
+function TaskTitle({ task }: { task: BackgroundTaskView }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const label = displayTaskTitle(task);
+  useEffect(() => {
+    const element = ref.current;
+    if (element === null) return undefined;
+    const measure = () => {
+      const inner = element.querySelector<HTMLElement>(".background-task-title-inner");
+      if (inner === null) return;
+      const shift = Math.max(0, Math.ceil(inner.scrollWidth - element.clientWidth));
+      element.style.setProperty("--background-task-marquee-shift", `-${shift}px`);
+      element.style.setProperty("--background-task-marquee-duration", `${Math.max(2, Math.ceil(shift / 36))}s`);
+      setOverflow(shift > 1);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [label, task.shell]);
+  return (
+    <div
+      className={`background-task-title${task.kind === "execution" ? " is-command" : ""}${overflow ? " is-overflowing" : ""}`}
+      ref={ref}
+      title={label}
+    >
+      <span className="background-task-title-inner">
+        {task.shell === undefined ? null : <><span className="background-task-shell">{task.shell}</span>{" "}</>}
+        {label}
+      </span>
+    </div>
+  );
+}
+
 function Chevron() {
   return (
     <svg aria-hidden="true" className="background-task-chevron" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
@@ -98,22 +148,40 @@ export function BackgroundTasksMenu({
   sessionId,
 }: BackgroundTasksMenuProps) {
   const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [expandedKey, setExpandedKey] = useState<string>();
   const [confirming, setConfirming] = useState<string>();
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
-  const [endedOpen, setEndedOpen] = useState(true);
+  const [endedOpen, setEndedOpen] = useState<boolean | null>(null);
+  const [liveAll, setLiveAll] = useState(false);
+  const [endedAll, setEndedAll] = useState(false);
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
   const anchorRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
 
   useEffect(() => {
+    const stored = readStored(sessionId);
     setOpen(false);
-    setExpanded(new Set());
+    setExpandedKey(undefined);
     setConfirming(undefined);
-    setDismissed(new Set());
-    setEndedOpen(true);
+    setDismissed(new Set(stored.dismissed ?? []));
+    setEndedOpen(stored.endedOpen ?? null);
+    setLiveAll(stored.liveAll === true);
+    setEndedAll(stored.endedAll === true);
     setErrors({});
   }, [sessionId]);
+
+  useEffect(() => {
+    if (typeof localStorage === "undefined") return;
+    try {
+      localStorage.setItem(storageKey(sessionId), JSON.stringify({ dismissed: [...dismissed], endedOpen, liveAll, endedAll }));
+    } catch { /* storage is best effort */ }
+  }, [sessionId, dismissed, endedOpen, liveAll, endedAll]);
+
+  useEffect(() => {
+    if (confirming === undefined) return undefined;
+    const timer = setTimeout(() => setConfirming(undefined), KILL_ARM_MS);
+    return () => clearTimeout(timer);
+  }, [confirming]);
 
   const close = () => {
     setOpen(false);
@@ -135,6 +203,12 @@ export function BackgroundTasksMenu({
   const groups = splitBackgroundTasks(tasks);
   const visibleEnded = groups.ended.filter((task) => !dismissed.has(backgroundTaskKey(task)));
   const visibleCount = groups.active.length + visibleEnded.length;
+  const settledExpanded = endedOpen ?? groups.active.length === 0;
+  const liveFoldable = groups.active.length > FOLD_LIMIT + 1;
+  const shownLive = liveFoldable && !liveAll ? groups.active.slice(0, FOLD_LIMIT) : groups.active;
+  const endedFoldable = visibleEnded.length > FOLD_LIMIT + 1;
+  const shownEnded = settledExpanded && endedFoldable && !endedAll ? visibleEnded.slice(0, FOLD_LIMIT)
+    : settledExpanded ? visibleEnded : [];
   if (visibleCount === 0) return null;
 
   const toggleOpen = () => {
@@ -149,24 +223,20 @@ export function BackgroundTasksMenu({
       return next;
     });
     setConfirming(undefined);
-    setExpanded(new Set());
+    setExpandedKey(undefined);
+    setEndedAll(false);
     setErrors({});
     if (groups.active.length === 0) setOpen(false);
   };
 
   const toggleExpanded = (key: string) => {
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    setExpandedKey((current) => (current === key ? undefined : key));
   };
 
   const renderRow = (task: BackgroundTaskView) => {
     const key = backgroundTaskKey(task);
     const active = isActiveBackgroundStatus(task.status);
-    const expandedNow = expanded.has(key);
+    const expandedNow = expandedKey === key;
     const confirmingNow = confirming === key;
     const pendingNow = pending?.has(key) ?? false;
     const canStop = availableTaskActions(task).includes("stop");
@@ -213,8 +283,17 @@ export function BackgroundTasksMenu({
       });
     };
 
+    const summaryId = `${popoverId}-${key.replace(/[^a-zA-Z0-9_-]/gu, "-")}-summary`;
+    const accessibleSummary = [
+      task.shell ?? taskKindLabel(task.kind),
+      taskStatusLabel(task.status),
+      elapsed === undefined ? "" : formatTaskDuration(elapsed),
+      task.exitCode === undefined ? "" : TEXT.backgroundTasks.exitCode(task.exitCode),
+    ].filter((part) => part !== "").join(", ");
+
     return (
       <div className={`background-task-row is-${task.status}`} data-task-key={key} key={key}>
+        <span className="sr-only" id={summaryId}>{accessibleSummary}</span>
         <div className="background-task-main">
           <span
             aria-label={taskStatusLabel(task.status)}
@@ -222,12 +301,12 @@ export function BackgroundTasksMenu({
             role="img"
             title={taskStatusLabel(task.status)}
           >
-            {task.status === "running" ? <span aria-hidden="true" className="background-task-spinner" /> : null}
+            {task.status === "running" ? <span aria-hidden="true" className="background-task-dot" /> : null}
             {task.status === "blocked" ? <span aria-hidden="true">!</span> : null}
             {task.status === "paused" ? <span aria-hidden="true">Ⅱ</span> : null}
           </span>
           <div className="background-task-text">
-            <div className={`background-task-title${task.kind === "execution" ? " is-command" : ""}`}>{displayTaskTitle(task)}</div>
+            <TaskTitle task={task} />
             <div className="background-task-meta">
               {task.exitCode === undefined ? null : (
                 <span className="background-task-exit">{TEXT.backgroundTasks.exitCode(task.exitCode)}</span>
@@ -237,8 +316,14 @@ export function BackgroundTasksMenu({
               )}
             </div>
           </div>
+          <span className="background-task-hover-card" aria-hidden="true">
+            <strong>{task.shell ?? taskKindLabel(task.kind)}</strong>
+            <span>{taskStatusLabel(task.status)}</span>
+            {elapsed === undefined ? null : <span>{formatTaskDuration(elapsed)}</span>}
+          </span>
           <div className="background-task-controls">
             <button
+              aria-describedby={summaryId}
               aria-expanded={expandedNow}
               aria-label={detailLabel}
               className="background-task-icon-button background-task-expand"
@@ -248,52 +333,23 @@ export function BackgroundTasksMenu({
             >
               <Chevron />
             </button>
-            {canStop && !confirmingNow ? (
+            {canStop ? (
               <button
-                aria-label={TEXT.backgroundTasks.actions.stopAria(task.title)}
-                className="background-task-stop"
+                aria-label={confirmingNow
+                  ? TEXT.backgroundTasks.actions.confirmTitle(task.title)
+                  : TEXT.backgroundTasks.actions.stopAria(task.title)}
+                className={`background-task-stop${confirmingNow ? " is-armed" : ""}`}
                 disabled={pendingNow}
-                onClick={openConfirm}
-                type="button"
-              >
-                {TEXT.backgroundTasks.actions.stop}
-              </button>
-            ) : null}
-          </div>
-        </div>
-        {confirmingNow ? (
-          <div
-            aria-label={TEXT.backgroundTasks.actions.confirmAria(task.title)}
-            className="background-task-confirm"
-            role="group"
-          >
-            <div className="background-task-confirm-title">
-              {TEXT.backgroundTasks.actions.confirmTitle(task.title)}
-            </div>
-            <div className="background-task-confirm-body">
-              {TEXT.backgroundTasks.actions.confirmBody}
-            </div>
-            <div className="background-task-confirm-actions">
-              <button
-                className="background-task-cancel"
-                onClick={() => setConfirming(undefined)}
-                type="button"
-              >
-                {TEXT.backgroundTasks.actions.cancel}
-              </button>
-              <button
-                className="background-task-confirm-stop"
-                disabled={pendingNow}
-                onClick={() => { void confirmStop(); }}
+                onClick={() => { if (confirmingNow) void confirmStop(); else openConfirm(); }}
                 type="button"
               >
                 {pendingNow
                   ? TEXT.backgroundTasks.actions.stopping
-                  : TEXT.backgroundTasks.actions.confirmStop}
+                  : confirmingNow ? TEXT.backgroundTasks.actions.confirmStop : TEXT.backgroundTasks.actions.stop}
               </button>
-            </div>
+            ) : null}
           </div>
-        ) : null}
+        </div>
         {error === undefined ? null : (
           <div className="background-task-error" role="alert">{error}</div>
         )}
@@ -390,16 +446,21 @@ export function BackgroundTasksMenu({
                   <div className="background-tasks-group-title">
                     {TEXT.backgroundTasks.activeGroup(groups.active.length)}
                   </div>
-                  {groups.active.map((task) => renderRow(task))}
+                  {shownLive.map((task) => renderRow(task))}
+                  {liveFoldable ? (
+                    <button className="background-tasks-more" onClick={() => setLiveAll((value) => !value)} type="button">
+                      {liveAll ? TEXT.backgroundTasks.showLess : TEXT.backgroundTasks.showMore(groups.active.length - FOLD_LIMIT)}
+                    </button>
+                  ) : null}
                 </section>
               ) : null}
               {visibleEnded.length > 0 ? (
                 <section className="background-tasks-group">
                   <div className="background-tasks-group-head">
                     <button
-                      aria-expanded={endedOpen}
+                      aria-expanded={settledExpanded}
                       className="background-tasks-group-toggle"
-                      onClick={() => setEndedOpen((value) => !value)}
+                      onClick={() => setEndedOpen(!settledExpanded)}
                       type="button"
                     >
                       <span>{TEXT.backgroundTasks.endedGroup(visibleEnded.length)}</span>
@@ -413,7 +474,12 @@ export function BackgroundTasksMenu({
                       {TEXT.backgroundTasks.clear}
                     </button>
                   </div>
-                  {endedOpen ? visibleEnded.map((task) => renderRow(task)) : null}
+                  {shownEnded.map((task) => renderRow(task))}
+                  {settledExpanded && endedFoldable ? (
+                    <button className="background-tasks-more" onClick={() => setEndedAll((value) => !value)} type="button">
+                      {endedAll ? TEXT.backgroundTasks.showLess : TEXT.backgroundTasks.showMore(visibleEnded.length - FOLD_LIMIT)}
+                    </button>
+                  ) : null}
                 </section>
               ) : null}
             </>

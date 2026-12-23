@@ -159,6 +159,13 @@ test("views carry normalized fields, titles, summaries, progress and elapsed tim
   assert.match(exited.summary, /exit 0/);
 });
 
+test("execution views name the shell family from the command", () => {
+  assert.equal(executionTaskView(execution({ command: "/bin/bash -lc 'echo hi'" }), { now: NOW }).shell, "bash");
+  assert.equal(executionTaskView(execution({ command: "powershell -NoProfile -Command 'dir'" }), { now: NOW }).shell, "pwsh");
+  assert.equal(executionTaskView(execution({ command: "sleep 30" }), { now: NOW }).shell, "shell");
+  assert.equal(executionTaskView(execution({ command: undefined }), { now: NOW }).shell, undefined);
+});
+
 test("only executions that explicitly set background true are background tasks", () => {
   const built = buildBackgroundTasks({
     executions: [
