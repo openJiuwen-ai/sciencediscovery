@@ -30,7 +30,7 @@ import { createLlmWikiReadiness } from "../mcp/llm-wiki-readiness.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 import { reviewerLog } from "@sciencediscovery/provenance";
 import type {
-  EvolveGoal, EvolveRunProposal, ModelsDevPayload, ResolvedProxy,
+  EvolveGoal, EvolveRunProposal, ModelsDevPayload, ResolvedProxy, RuntimeSettingsOverrides,
 } from "@sciencediscovery/schema";
 import { isEvolveRunActive } from "@sciencediscovery/schema";
 
@@ -59,7 +59,7 @@ import { startProposedRun, summariseRun } from "../evolution/proposal.js";
 import { stopEvolveRunForSession } from "../evolution/stop-run.js";
 import { readEvolveDirection } from "@sciencediscovery/schema";
 import { isEvolveCommand, evolveCommandApprovesUnisolated } from "@sciencediscovery/evolve";
-import type { EvolveRuntimeFactory } from "../runs/index.js";
+import type { EvolveRuntimeFactory, ExecutionGovernance } from "../runs/index.js";
 import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, scheduleSessionRuns } from "../runs/index.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
@@ -191,7 +191,9 @@ export function createPlatformServices(
     onProviderDowngrade: async (event) => {
       // Provider downgrade hook (B/C -> A): every always_allow session is
       // forced down to ask_for_dangerous (reusing setApprovalMode's
-      // Permission Epoch semantics).
+      // Permission Epoch semantics), and saved always_allow defaults are
+      // cleared so new and first Sessions cannot inherit the bypass (F16,
+      // review F3).
       let forced = 0;
       for (const project of store.listProjects()) {
         for (const session of store.listSessions(project.id, "all")) {
@@ -210,14 +212,53 @@ export function createPlatformServices(
           forced += 1;
         }
       }
+      let clearedDefaults = 0;
+      const stripAlwaysAllow = (overrides: RuntimeSettingsOverrides | undefined): RuntimeSettingsOverrides => {
+        const next = { ...(overrides ?? {}) };
+        if (next.defaultApprovalMode === "always_allow") {
+          delete next.defaultApprovalMode;
+          clearedDefaults += 1;
+        }
+        return next;
+      };
+      if (store.getGlobalSettings().overrides?.defaultApprovalMode === "always_allow") {
+        await store.replaceGlobalSettings(stripAlwaysAllow(store.getGlobalSettings().overrides));
+      }
+      for (const project of store.listProjects()) {
+        const overrides = store.getProjectSettings(project.id).overrides;
+        if (overrides?.defaultApprovalMode === "always_allow") {
+          await store.replaceProjectSettings(project.id, stripAlwaysAllow(overrides));
+        }
+      }
       event.forcedSessions = forced;
       apiLog.warn("execution_provider_downgraded", {
+        clearedAlwaysAllowDefaults: clearedDefaults,
         forcedSessions: forced,
         from: event.from.provider,
         to: event.to.provider,
       });
     },
   });
+  // F16 / issue #1690: the execution governance the run loop reads to decide
+  // whether the current provider is a real sandbox. It answers from the same
+  // ExecutionRouter view the badge reads (/execution-capability + /health), and
+  // treats any probe error as unsandboxed (fail-closed): a provider that cannot
+  // prove its sandbox never unlocks `always_allow` or native subagents.
+  const executionGovernance: ExecutionGovernance = {
+    sandboxed: async () => {
+      try {
+        return (await executionRouter.capability()).sandboxed === true;
+      } catch {
+        return false;
+      }
+    },
+  };
+  // F16 inherited-default gate: the store consults the same probe when a
+  // Session resolves its approval mode from a saved global/project
+  // `defaultApprovalMode: always_allow` (review F3). The HTTP layer keeps its
+  // explicit-choice gate; this covers createSession paths the request body
+  // never spelled out, including the implicit first Session.
+  store.setApprovalModeGovernance(executionGovernance.sandboxed);
   const evolveAvailability = new EvolveAvailability(config.evolve);
   const ideaTreeAuthorities = createIdeaTreeAuthorityRegistry();
 
@@ -649,6 +690,7 @@ export function createPlatformServices(
     evolveOrchestrator,
     evolveRunTokens,
     evolveRuntimeFactory,
+    executionGovernance,
     executionRouter,
     ideaResearch,
     ideaTreeAuthorities,
@@ -722,6 +764,7 @@ export async function initializePlatformServices(
     evolutionStore,
     evolveOrchestrator,
     evolveRuntimeFactory,
+    executionGovernance,
     ideaResearch,
     ideaTreeAuthorities,
     ideaTreeRepository,
@@ -945,6 +988,7 @@ export async function initializePlatformServices(
         config,
         memoryGraphClient,
         evolveRuntimeFactory,
+        executionGovernance,
       );
     }
   }

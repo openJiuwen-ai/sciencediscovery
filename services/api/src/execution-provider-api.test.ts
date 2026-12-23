@@ -130,23 +130,61 @@ test("POST refresh 重新探测 runner（F5.5 热切换通路）", async (contex
   assert.equal(harness.capabilityCalls(), before + 1);
 });
 
-test("创建会话 always_allow → 201 即使无沙箱也放行", async (context) => {
+test("创建会话 always_allow → 409 无沙箱时拒绝并给出文案", async (context) => {
   const harness = await startHarness(context, "none");
   const project = await harness.request<{ id: string }>("/api/projects", { name: "f5-enforcement" });
   assert.equal(project.status, 201);
-  const created = await harness.request<{ id: string; approvalMode: string }>(`/api/projects/${project.body.id}/sessions`, { title: "allowed", approvalMode: "always_allow" });
-  assert.equal(created.status, 201);
-  assert.equal(created.body.approvalMode, "always_allow");
+  // Project creation already seeds one Session; the refused request must not add another.
+  const before = await harness.request<Array<{ title: string }>>(`/api/projects/${project.body.id}/sessions`);
+  const created = await harness.request<{ error?: string; code?: string }>(`/api/projects/${project.body.id}/sessions`, { title: "allowed", approvalMode: "always_allow" });
+  assert.equal(created.status, 409);
+  assert.equal(created.body.code, "APPROVAL_MODE_REQUIRES_SANDBOX");
+  assert.match(created.body.error ?? "", /无沙箱隔离时不允许 always_allow 审批模式/);
+  assert.match(created.body.error ?? "", /ask_for_dangerous/);
+  // The refused write left no Session behind.
+  const sessions = await harness.request<Array<{ title: string }>>(`/api/projects/${project.body.id}/sessions`);
+  assert.equal(sessions.body.length, before.body.length);
+  assert.equal(sessions.body.some((entry) => entry.title === "allowed"), false);
 });
 
-test("运行期切换 always_allow → 200 即使无沙箱也放行", async (context) => {
+test("运行期切换 always_allow → 409 无沙箱时拒绝并给出文案", async (context) => {
   const harness = await startHarness(context, "none");
   const project = await harness.request<{ id: string }>("/api/projects", { name: "f5-patch-guard" });
-  const session = await harness.request<{ id: string }>(`/api/projects/${project.body.id}/sessions`, { title: "patch" });
+  const session = await harness.request<{ id: string; approvalMode: string }>(`/api/projects/${project.body.id}/sessions`, { title: "patch" });
   assert.equal(session.status, 201);
-  const updated = await harness.request<{ approvalMode: string }>(`/api/sessions/${session.body.id}`, { approvalMode: "always_allow" }, "PATCH");
-  assert.equal(updated.status, 200);
-  assert.equal(updated.body.approvalMode, "always_allow");
+  assert.equal(session.body.approvalMode, "ask_for_dangerous");
+  const updated = await harness.request<{ error?: string; code?: string }>(`/api/sessions/${session.body.id}`, { approvalMode: "always_allow" }, "PATCH");
+  assert.equal(updated.status, 409);
+  assert.equal(updated.body.code, "APPROVAL_MODE_REQUIRES_SANDBOX");
+  assert.match(updated.body.error ?? "", /无沙箱隔离时不允许 always_allow 审批模式/);
+  // The session keeps the mode it had before the refused switch.
+  const after = await harness.request<{ approvalMode: string }>(`/api/sessions/${session.body.id}`);
+  assert.equal(after.body.approvalMode, "ask_for_dangerous");
+});
+
+test("默认审批模式 always_allow → 409 无沙箱时拒绝（全局、项目、项目创建）", async (context) => {
+  const harness = await startHarness(context, "none");
+  const global = await harness.request<{ code?: string }>("/api/settings", { defaultApprovalMode: "always_allow" }, "PUT");
+  assert.equal(global.status, 409);
+  assert.equal(global.body.code, "APPROVAL_MODE_REQUIRES_SANDBOX");
+  const project = await harness.request<{ id: string; code?: string }>("/api/projects", { name: "f5-default", settingsOverrides: { defaultApprovalMode: "always_allow" } });
+  assert.equal(project.status, 409);
+  assert.equal(project.body.code, "APPROVAL_MODE_REQUIRES_SANDBOX");
+  const plain = await harness.request<{ id: string }>("/api/projects", { name: "f5-default-2" });
+  assert.equal(plain.status, 201);
+  const projectSettings = await harness.request<{ code?: string }>(`/api/projects/${plain.body.id}/settings`, { defaultApprovalMode: "always_allow" }, "PUT");
+  assert.equal(projectSettings.status, 409);
+  assert.equal(projectSettings.body.code, "APPROVAL_MODE_REQUIRES_SANDBOX");
+});
+
+test("无沙箱时 ask_for_dangerous 与 auto 仍可选择（仅 always_allow 被锁）", async (context) => {
+  const harness = await startHarness(context, "none");
+  const project = await harness.request<{ id: string }>("/api/projects", { name: "f5-other-modes" });
+  for (const mode of ["ask_for_dangerous", "auto"] as const) {
+    const created = await harness.request<{ approvalMode: string }>(`/api/projects/${project.body.id}/sessions`, { title: mode, approvalMode: mode });
+    assert.equal(created.status, 201, `${mode} must remain selectable without a sandbox`);
+    assert.equal(created.body.approvalMode, mode);
+  }
 });
 
 test("bwrap usable → 创建与切换 always_allow 均放行（谓词真分支）", async (context) => {

@@ -10,6 +10,7 @@ import type { Project, Session, SessionDetail, SessionRun } from "@sciencediscov
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { repositoryPath } from "../../../test/helpers/repository.js";
 import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { sandboxedRunnerFixture } from "./http.fixture.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
@@ -24,7 +25,11 @@ async function checked<T>(response: Response, status = 200) {
 }
 
 async function cliFixture(t: TestContext) {
-  const fixture = await nativeArtifactFixture(t);
+  // F16: the CLI's `--auto-approve` and structured `approvalMode: always_allow`
+  // require a provider with a proven sandbox; the stub reports the Linux
+  // bubblewrap semantics these cases run under.
+  const runner = await sandboxedRunnerFixture(t);
+  const fixture = await nativeArtifactFixture(t, { runnerUrl: runner.url });
   const { api } = fixture;
   const cwd = resolve(api.root, "owned-cli-cwd");
   await mkdir(cwd);

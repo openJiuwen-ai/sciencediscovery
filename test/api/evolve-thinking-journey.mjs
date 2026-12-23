@@ -41,7 +41,7 @@ const python = resolve(repoRoot, pythonExecutable ?? 'services/evolve/.venv/bin/
 const root = resolve(repoRoot, '.tmp', `evolve-thinking-${randomUUID()}`), data = resolve(root, 'data');
 await mkdir(root, { recursive: true });
 const token = randomUUID(), internal = randomUUID(), providerKey = randomUUID();
-const children = [], steps = [], requests = [];
+const children = [], steps = [], requests = [], runnerStubs = [];
 let origin, model, project, scenario, outcome = 'FAIL', providerFailure;
 const redact = value => String(value).replaceAll(token, '[redacted]').replaceAll(internal, '[redacted]').replaceAll(providerKey, '[redacted]');
 async function until(check, timeout = 30000) {
@@ -205,9 +205,26 @@ try {
       }, /Uvicorn running on (http:\/\/127\.0\.0\.1:\d+)/, 'memory-graph');
     const reservation = createServer(); await new Promise(done => reservation.listen(0, '127.0.0.1', done));
     const port = reservation.address().port; await new Promise(done => reservation.close(done));
+    // A minimal sandboxed Runner stub: the F16 always_allow gate probes
+    // /execution-capability and refuses the mode without a usable sandbox,
+    // and this journey switches sessions to always_allow. Only the two probe
+    // endpoints are answered; no execution reaches the Runner.
+    const runnerStub = createServer((request, response) => {
+      const send = (body) => { response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)); };
+      if (request.url === '/execution-capability') {
+        return send({ checkedAt: new Date().toISOString(), dependencyAvailable: true, instanceId: 'evolve-thinking-runner-stub',
+          ready: true, reason: 'ready', sandbox: 'bubblewrap', sandboxUsable: true });
+      }
+      if (request.url === '/health') {
+        return send({ sandbox: 'bubblewrap', scientificEnvs: { available: false, enabled: false }, status: 'ok' });
+      }
+      response.writeHead(404, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: 'not found' }));
+    });
+    await new Promise(done => runnerStub.listen(0, '127.0.0.1', done));
+    runnerStubs.push(runnerStub);
     origin = await start(process.execPath, [resolve(repoRoot, 'services/api/dist/server.js')], { SCIENCE_AGENT_DATA_DIR: data, SCIENCE_AGENT_AUTH_TOKEN: token,
       SCIENCE_AGENT_PORT: String(port), SCIENCE_AGENT_HOST: '127.0.0.1', SCIENCE_AGENT_EVOLVE_URL: sidecar, SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: internal,
-      SCIENCE_AGENT_RUNNER_URL: 'http://127.0.0.1:1', SCIENCE_AGENT_MEMORY_GRAPH_URL: memory,
+      SCIENCE_AGENT_RUNNER_URL: `http://127.0.0.1:${runnerStub.address().port}`, SCIENCE_AGENT_MEMORY_GRAPH_URL: memory,
       SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN: internal, SCIENCE_AGENT_SAMPLE_SESSION: '0',
       SCIENCE_AGENT_MODEL_CATALOG_PATH: resolve(root, 'absent-catalog'), SCIENCE_AGENT_USAGE_EXCHANGE_RATES_ENABLED: '0', SCIENTIFIC_ENVS: '0',
     }, /listening on (http:\/\/127\.0\.0\.1:\d+)/, 'api');
@@ -282,6 +299,10 @@ try {
     await writeFile(resolve(root, `${state.name}.log`), state.log);
   }
   provider.closeAllConnections(); await new Promise(done => provider.close(done));
+  for (const runnerStub of runnerStubs) {
+    runnerStub.closeAllConnections();
+    await new Promise(done => runnerStub.close(done));
+  }
   await writeFile(resolve(root, 'report.md'), `# Evolution thinking API journey: ${outcome}\n\nSHA: ${sha}\nWorktree: ${repoRoot}\nDriver: node test/api/evolve-thinking-journey.mjs ${python}\n\n${steps.map(s => `${s.name}: ${s.status}\nExpected: ${s.expected}\nActual: ${s.actual}\n`).join('\n')}`);
   await writeFile(resolve(root, 'steps.json'), JSON.stringify({ sha, outcome, steps, requests }, null, 2));
   await rm(data, { recursive: true, force: true });

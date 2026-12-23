@@ -31,7 +31,20 @@ const execFileAsync = promisify(execFile);
 /** Probe budget. Generous: a cold bubblewrap on a loaded host is still fast. */
 export const SANDBOX_PROBE_TIMEOUT_MS = 15_000;
 
-export type SandboxProvider = "bubblewrap" | "seatbelt";
+export type SandboxProvider = "bubblewrap" | "seatbelt" | "appcontainer";
+
+export type AppContainerCapabilityReason =
+  /** The AppContainer profile, process creation and child exit all worked. */
+  | "supported"
+  /** sdbox.exe could not create or verify an AppContainer process here. */
+  | "sandbox-unusable";
+
+export interface AppContainerCapability {
+  sandboxUsable: boolean;
+  reason: AppContainerCapabilityReason;
+  /** sdbox's failure line or a spawn error, kept for operator diagnostics. */
+  detail?: string;
+}
 
 export type SeatbeltCapabilityReason = "supported" | "sandbox-unusable";
 
@@ -204,6 +217,7 @@ async function probeSandboxCapability(bwrapPath: string, timeoutMs: number): Pro
 
 const capabilityCache = new Map<string, Promise<SandboxCapability>>();
 const seatbeltCapabilityCache = new Map<string, Promise<SeatbeltCapability>>();
+const appContainerCapabilityCache = new Map<string, Promise<AppContainerCapability>>();
 
 /**
  * Cache per binary per process and share the promise. An explicit readiness
@@ -267,6 +281,61 @@ export function detectSeatbeltCapability(
 export function resetSandboxCapabilityCache(): void {
   capabilityCache.clear();
   seatbeltCapabilityCache.clear();
+  appContainerCapabilityCache.clear();
+}
+
+/**
+ * The AppContainer probe is the launcher's own `--probe`: it creates the
+ * profile, copies itself into a temp directory the container may read, starts
+ * that copy inside the container and asks it to confirm `TokenIsAppContainer`.
+ * The output line is the verdict; a missing or failing executable is unusable.
+ */
+export function appContainerProbeOutput(stdout: string): boolean {
+  // sdbox.exe is a Windows program: its stdout is CRLF, so the verdict line
+  // may end in "\r\n" and a plain \n boundary would miss it.
+  return /(?:^|\r?\n)appcontainer=ok(?:\r?\n|$)/.test(stdout);
+}
+
+async function probeAppContainerCapability(
+  sdboxPath: string,
+  timeoutMs: number,
+): Promise<AppContainerCapability> {
+  try {
+    const { stdout } = await execFileAsync(sdboxPath, ["--probe"], {
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024,
+      timeout: timeoutMs,
+    });
+    if (appContainerProbeOutput(stdout)) return { reason: "supported", sandboxUsable: true };
+    return { detail: probeFailureDetail(stdout || "appcontainer probe returned no verdict"), reason: "sandbox-unusable", sandboxUsable: false };
+  } catch (error) {
+    const stdout = (error as { stdout?: unknown } | null)?.stdout;
+    return {
+      detail: probeFailureDetail(typeof stdout === "string" && stdout.trim() ? stdout : error),
+      reason: "sandbox-unusable",
+      sandboxUsable: false,
+    };
+  }
+}
+
+/** Detect and cache whether sdbox.exe can start a real AppContainer process. */
+export function detectAppContainerCapability(
+  sdboxPath: string,
+  options: { timeoutMs?: number; refresh?: boolean } = {},
+): Promise<AppContainerCapability> {
+  if (options.refresh) appContainerCapabilityCache.delete(sdboxPath);
+  let pending = appContainerCapabilityCache.get(sdboxPath);
+  if (!pending) {
+    pending = probeAppContainerCapability(sdboxPath, options.timeoutMs ?? SANDBOX_PROBE_TIMEOUT_MS);
+    appContainerCapabilityCache.set(sdboxPath, pending);
+  }
+  return pending;
+}
+
+export function appContainerUnusableMessage(sdboxPath: string, capability: AppContainerCapability): string {
+  return `AppContainer launcher at "${sdboxPath}" could not verify an AppContainer process`
+    + `${capability.detail ? `: ${capability.detail}` : "."} `
+    + "The runner stays on the unsandboxed direct-execution path; run_shell and run_python are not isolated.";
 }
 
 export function seatbeltUnusableMessage(
@@ -305,10 +374,17 @@ export const SANDBOX_UNUSABLE_HINT = [
  * environment rather than an install.
  */
 export function missingSandboxExecutableMessage(
-  sandbox: "bubblewrap" | "seatbelt",
+  sandbox: "bubblewrap" | "seatbelt" | "appcontainer",
   executable: string,
   cause: string,
 ): string {
+  if (sandbox === "appcontainer") {
+    return [
+      `Windows AppContainer launcher sdbox.exe is not available: "${executable}" could not be started (${cause}).`,
+      "Build it with `node scripts/build-sdbox.mjs` or point SCIENCE_AGENT_SDBOX_PATH at the built sdbox.exe, then recheck the Runner.",
+      "Details: docs/en/design/windows-native-sandbox.md",
+    ].join("\n");
+  }
   if (sandbox === "bubblewrap") {
     return [
       `bubblewrap is not available: "${executable}" could not be started (${cause}).`,

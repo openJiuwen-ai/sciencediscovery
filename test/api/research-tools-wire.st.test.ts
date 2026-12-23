@@ -16,7 +16,7 @@ import type { EvolveEventRecord, EvolveRun, EvolveRunSummary, ScientificArtifact
 import { notificationPrompt } from "../../services/api/src/notification-dispatch.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
-import { ownedHttp } from "../../services/api/src/http.fixture.js";
+import { ownedHttp, sandboxedRunnerFixture } from "../../services/api/src/http.fixture.js";
 import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
@@ -194,7 +194,10 @@ async function setup(t: TestContext, transport?: SearchTransport) {
   assert.ok(origin);
   const boundary = transport ? await observeSearchTransport(t, origin, transport) : undefined;
   const engine = researchProvider();
-  const fixture = await swarmArtifactFixture(t, { dataDir: directory, evolve: { url: boundary?.url ?? origin, internalToken } },
+  // F16 (issue #1690): switching a Session to `always_allow` requires a provider
+  // with a proven sandbox, so point the API at a Runner that reports one.
+  const runner = await sandboxedRunnerFixture(t);
+  const fixture = await swarmArtifactFixture(t, { dataDir: directory, evolve: { url: boundary?.url ?? origin, internalToken }, runnerUrl: runner.url },
     engine.respond, undefined, { isolateBackgroundWakes: true });
   closeControl = fixture.api.stop;
   t.after(teardown);

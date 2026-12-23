@@ -989,12 +989,13 @@ export function sandboxWorkspacePaths(workspaceRoot: string, command: string, sa
 
 /**
  * Whether this backend mounts the workspace at `/workspace` and spells a host
- * path that way. Bubblewrap does. Seatbelt and direct execution (`none`) mount
- * nothing and keep the host path (#2071, #2283). An unknown answer keeps the
- * mounted-path assumption, because that is the common backend shape.
+ * path that way. Bubblewrap does. Seatbelt, AppContainer and direct execution
+ * (`none`) mount nothing and keep the host path (#2071, #2283). An unknown
+ * answer keeps the mounted-path assumption, because that is the common backend
+ * shape.
  */
 function sandboxMountsWorkspace(sandbox: SandboxKind | undefined): boolean {
-  return sandbox !== "seatbelt" && sandbox !== "none";
+  return sandbox !== "seatbelt" && sandbox !== "none" && sandbox !== "appcontainer";
 }
 
 function descendantPath(parent: string, child: string): string | undefined {

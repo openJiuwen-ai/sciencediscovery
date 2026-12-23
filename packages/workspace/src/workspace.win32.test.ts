@@ -28,6 +28,12 @@ test("a Windows direct-execution command keeps its host path spelling", () => {
   assert.equal(sandboxWorkspacePaths(root, command, "none"), command);
   assert.equal(sandboxWorkspacePaths(root, `ls ${root}`, "none"), `ls ${root}`);
 
+  // The AppContainer provider (sdbox.exe) isolates by ACL, not by a mount
+  // namespace: the container sees host paths, so a rewrite to /workspace
+  // would produce a path no command inside it could resolve (issue #1690).
+  assert.equal(sandboxWorkspacePaths(root, command, "appcontainer"), command);
+  assert.equal(sandboxWorkspacePaths(root, `ls ${root}`, "appcontainer"), `ls ${root}`);
+
   // Mounted-path backends and an unknown answer keep the `/workspace` rewrite.
   assert.equal(sandboxWorkspacePaths(root, `ls ${root}`, "bubblewrap"), "ls /workspace");
   assert.equal(sandboxWorkspacePaths(root, `ls ${root}`), "ls /workspace");

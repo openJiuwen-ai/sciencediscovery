@@ -192,6 +192,39 @@ test("sandbox loss downgrades existing always-allow sessions in separate project
   for (const row of [a, b, unchanged]) assert.equal((await f.session(row.id)).approvalMode, "ask_for_dangerous");
 });
 
+test("sandbox loss also clears saved always_allow defaults from global and project settings (F16 review F3)", async t => {
+  const f = await system(t);
+  assert.equal((await f.view()).sandboxed, true);
+  // Seed while sandboxed, where the HTTP layer allows always_allow defaults.
+  // semanticReviewEnabled rides along to prove the strip only removes
+  // defaultApprovalMode.
+  await json(await f.api.json("/api/settings", { defaultApprovalMode: "always_allow", semanticReviewEnabled: false }, "PUT"));
+  const project = await json<Project>(await f.api.json("/api/projects", { name: "Default cleared on downgrade" }, "POST"), 201);
+  await json(await f.api.json(`/api/projects/${project.id}/settings`, { defaultApprovalMode: "always_allow", semanticReviewEnabled: false }, "PUT"));
+  const readSettings = async () => {
+    const global = await json<{ overrides: { defaultApprovalMode?: string; semanticReviewEnabled?: boolean } }>(await f.api.request("/api/settings"));
+    const saved = await json<{ overrides: { defaultApprovalMode?: string; semanticReviewEnabled?: boolean } }>(await f.api.request(`/api/projects/${project.id}/settings`));
+    return {
+      globalMode: global.overrides.defaultApprovalMode,
+      projectMode: saved.overrides.defaultApprovalMode,
+      globalReview: global.overrides.semanticReviewEnabled,
+      projectReview: saved.overrides.semanticReviewEnabled,
+    };
+  };
+  assert.deepEqual(await readSettings(), {
+    globalMode: "always_allow", projectMode: "always_allow",
+    globalReview: false, projectReview: false,
+  });
+  f.capability.sandboxUsable = false;
+  assert.equal((await f.view(true)).sandboxed, false);
+  await f.api.stop();
+  await f.api.start();
+  assert.deepEqual(await readSettings(), {
+    globalMode: undefined, projectMode: undefined,
+    globalReview: false, projectReview: false,
+  });
+});
+
 test("restored sandbox availability preserves the narrower approval an earlier downgrade wrote", async t => {
   const f = await system(t);
   const a = await f.openSession("Approval stays scoped after service recovery", "always_allow");

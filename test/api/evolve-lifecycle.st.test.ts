@@ -240,6 +240,29 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
   await new Promise<void>((done) => provider.listen(0, "127.0.0.1", () => done()));
   const providerUrl = `http://127.0.0.1:${(provider.address() as import("node:net").AddressInfo).port}/v1`;
 
+  // F16 (issue #1690): switching a Session to `always_allow` requires a provider
+  // with a proven sandbox. Point the built API at a loopback Runner stub that
+  // reports the Linux bubblewrap capability this suite runs under; every other
+  // path is 404, the same as the unreachable default for the paths this suite
+  // does not use.
+  const runner = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://runner.test");
+    const send = (status: number, body: unknown) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(body));
+    };
+    if (url.pathname === "/execution-capability") {
+      return send(200, { checkedAt: new Date().toISOString(), dependencyAvailable: true, instanceId: "evolve-lifecycle-runner",
+        ready: true, reason: "ready", sandbox: "bubblewrap", sandboxUsable: true });
+    }
+    if (url.pathname === "/health") {
+      return send(200, { status: "ok", sandbox: "bubblewrap", scientificEnvs: { available: false, enabled: false } });
+    }
+    send(404, {});
+  });
+  await new Promise<void>((done) => runner.listen(0, "127.0.0.1", () => done()));
+  const runnerUrl = `http://127.0.0.1:${(runner.address() as import("node:net").AddressInfo).port}`;
+
   try {
     // 1. Built API and the real sidecar, plus a loopback model.
     const sidecarRun = sidecarCommand();
@@ -264,7 +287,7 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
       SCIENCE_AGENT_HOST: "127.0.0.1",
       SCIENCE_AGENT_EVOLVE_URL: sidecar,
       SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: internal,
-      SCIENCE_AGENT_RUNNER_URL: "http://127.0.0.1:1",
+      SCIENCE_AGENT_RUNNER_URL: runnerUrl,
       SCIENCE_AGENT_SAMPLE_SESSION: "0",
       SCIENCE_AGENT_MODEL_CATALOG_PATH: resolve(root, "absent-catalog"),
       SCIENCE_AGENT_USAGE_EXCHANGE_RATES_ENABLED: "0",
@@ -433,6 +456,8 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
       try {
         provider.closeAllConnections();
         await new Promise<void>((done) => provider.close(() => done()));
+        runner.closeAllConnections();
+        await new Promise<void>((done) => runner.close(() => done()));
       } finally {
         await cleanupTempDir(root, { label: "evolve-lifecycle dataDir" });
       }

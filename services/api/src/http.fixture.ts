@@ -15,6 +15,30 @@ export async function ownedHttp(handler: RequestListener) {
   } };
 }
 
+/** A Runner stub that reports a usable sandbox capability (the Linux bubblewrap
+ *  semantics these suites run under). approvalMode `always_allow` requires the
+ *  execution provider to prove a working sandbox (F16 / issue #1690), so a
+ *  fixture that creates or switches to `always_allow` points the API at this
+ *  Runner instead of the unreachable default `127.0.0.1:1`. */
+export async function sandboxedRunnerFixture(context: { after(fn: () => Promise<unknown>): void }) {
+  const capability = {
+    checkedAt: new Date().toISOString(), dependencyAvailable: true, instanceId: "sandboxed-runner-fixture",
+    ready: true, reason: "ready", sandbox: "bubblewrap", sandboxUsable: true,
+  };
+  const runner = await ownedHttp((request, response) => {
+    const url = new URL(request.url ?? "/", "http://runner.test");
+    const send = (status: number, body: unknown) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(body));
+    };
+    if (url.pathname === "/execution-capability") return send(200, capability);
+    if (url.pathname === "/health") return send(200, { status: "ok", sandbox: "bubblewrap", scientificEnvs: { available: false, enabled: false } });
+    send(404, {});
+  });
+  context.after(runner.close);
+  return runner;
+}
+
 export function ownedModelToolNames(request: Record<string, unknown>): string[] {
   return ((request.tools ?? []) as Array<{ function: { name: string } }>).map(tool => tool.function.name);
 }

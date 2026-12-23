@@ -1064,6 +1064,42 @@ export class SessionStore {
     if (!this.pluginControl) throw new Error("Plugin control is not initialized");
     return this.pluginControl;
   }
+  /**
+   * F16 / issue #1690: approval-mode governance the store consults when a
+   * resolved (not just explicit) approval mode is `always_allow`. Wired by the
+   * platform assembly which owns the execution router probe; the store itself
+   * stays free of router dependencies. Absent (tests, embedders) keeps the
+   * historical behaviour.
+   */
+  private approvalModeGovernance?: () => Promise<boolean>;
+  setApprovalModeGovernance(sandboxed: () => Promise<boolean>): void {
+    this.approvalModeGovernance = sandboxed;
+  }
+  /** Throws the F16 refusal unless a sandboxed provider backs `always_allow`. */
+  private async assertApprovalModeAllowed(approvalMode: Session["approvalMode"], explicit: boolean): Promise<void> {
+    if (approvalMode !== "always_allow") return;
+    if (this.approvalModeGovernance && !(await this.approvalModeGovernance().catch(() => false))) {
+      // Explicit choices already carry the router's refusal wording from the
+      // HTTP gate; inherited defaults fail closed here with the same code.
+      throw new SessionStoreHttpError(
+        explicit
+          ? "always_allow approval requires a sandboxed execution provider"
+          : "The saved default approval mode is always_allow, which is only allowed with a sandboxed execution provider",
+        409,
+        "APPROVAL_MODE_REQUIRES_SANDBOX",
+      );
+    }
+  }
+  /**
+   * F16 / issue #1690: settings writes (HTTP, plugin bridge, plugin commit)
+   * share one gate — a `defaultApprovalMode: always_allow` default is refused
+   * unless the provider proves a sandbox, so no write path can plant a default
+   * that later Sessions inherit unsandboxed (review F3).
+   */
+  private async assertDefaultApprovalModeAllowed(value: unknown): Promise<void> {
+    if (!isRecord(value)) return;
+    await this.assertApprovalModeAllowed(value.defaultApprovalMode as Session["approvalMode"], true);
+  }
   private notificationStore?: AgentNotifications;
   private scheduleStore?: ScheduleService;
   private shellExecutionStore?: ShellExecutions;
@@ -5393,6 +5429,10 @@ export class SessionStore {
   }
 
   async replaceGlobalSettings(value: unknown): Promise<RuntimeSettingsDetails> {
+    // Only await the governance probe when one is wired: without it the gate is
+    // synchronous, and keeping the write enqueued before any awaited tick is
+    // what orders queued settings mutations ahead of plugin-bridge CAS checks.
+    if (this.approvalModeGovernance !== undefined) await this.assertDefaultApprovalModeAllowed(value);
     return this.withSettingsMutation(async () => {
       this.replaceRuntimeOverridesSync({ kind: "global" }, value);
       await this.saveCatalog();
@@ -5415,6 +5455,7 @@ export class SessionStore {
   }
 
   async replaceProjectSettings(projectId: string, value: unknown, assertCurrent?: () => void): Promise<RuntimeSettingsDetails> {
+    if (this.approvalModeGovernance !== undefined) await this.assertDefaultApprovalModeAllowed(value);
     return this.withSettingsMutation(async () => {
       assertCurrent?.();
       const project = this.getProject(projectId);
@@ -5428,6 +5469,7 @@ export class SessionStore {
 
   /** ApplyPort: compare, mutate and persist the candidate receipt in one SQLite transaction. */
   async commitPluginSettings(projectId: string, value: unknown, assertCurrent: () => void, receipt: () => void): Promise<void> {
+    if (this.approvalModeGovernance !== undefined) await this.assertDefaultApprovalModeAllowed(value);
     return this.withSettingsMutation(async () => {
       const normalized = this.normalizeSettings(value);
       await this.saveQueue;
@@ -6624,9 +6666,15 @@ export class SessionStore {
       undefined,
       this.currentSandboxNetworkAccess(),
     );
+    // F16 / issue #1690: the gate also covers the inherited case — a saved
+    // global or project `defaultApprovalMode: always_allow` must not hand an
+    // unsandboxed Session the approval bypass just because the request never
+    // spelled the mode out (review F3).
+    const approvalMode = governance.approvalMode ?? resolved.effective.defaultApprovalMode ?? "ask_for_dangerous";
+    await this.assertApprovalModeAllowed(approvalMode, governance.approvalMode !== undefined);
     const session: Session = {
       ...(options.researchSnapshot ? { researchSnapshot: structuredClone(options.researchSnapshot) } : {}),
-      approvalMode: governance.approvalMode ?? resolved.effective.defaultApprovalMode ?? "ask_for_dangerous",
+      approvalMode,
       autoApplyLowRiskConfiguration: governance.autoApplyLowRiskConfiguration === true,
       ...(governance.runnerRecovery !== undefined ? { runnerRecovery: governance.runnerRecovery } : {}),
       createdAt: now,

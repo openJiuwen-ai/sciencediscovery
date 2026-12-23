@@ -381,18 +381,22 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
     throw new Error("SCIENCE_AGENT_MAX_CPU_CORES and SCIENCE_AGENT_CPU_CORE_IDS cannot both be set");
   }
   const requestedProvider = env.SCIENCE_AGENT_SANDBOX_PROVIDER?.trim() || "auto";
-  if (!["auto", "bubblewrap", "seatbelt", "none"].includes(requestedProvider)) {
-    throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, or none");
+  if (!["auto", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(requestedProvider)) {
+    throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none");
   }
-  // [windows-desktop] Windows resolves to the direct-execution
-  // provider; the WSL sandbox (Provider B) stays an optional plugin.
+  // [windows-desktop] `auto` stays on the direct provider on Windows until the
+  // packaging path stages the bundled sdbox.exe (review item 7): a packaged
+  // install does not carry the launcher yet, so defaulting to AppContainer
+  // would always probe a missing binary and silently fall back. AppContainer
+  // is opt-in with SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer.
   const sandboxProvider = requestedProvider === "auto"
     ? (process.platform === "darwin" ? "seatbelt" : process.platform === "win32" ? "none" : "bubblewrap")
-    : requestedProvider as "bubblewrap" | "seatbelt" | "none";
+    : requestedProvider as "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   return {
     authToken: env.SCIENCE_AGENT_RUNNER_TOKEN?.trim() || "sciencediscovery-runner-local",
     bwrapPath: env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
     sandboxProvider,
+    sdboxPath: env.SCIENCE_AGENT_SDBOX_PATH?.trim() || undefined,
     seatbeltPath: env.SCIENCE_AGENT_SEATBELT_PATH?.trim() || "/usr/bin/sandbox-exec",
     dataDir: resolve(cwd, env.SCIENCE_AGENT_DATA_DIR?.trim() || ".sciencediscovery-data"),
     // [windows-desktop] `;`-separated operator-authorized workspace roots
@@ -527,7 +531,14 @@ export function createRunnerServer(
     workloadConfigPath: config.npuWorkloadConfigPath,
   }),
   egressGateways?: EgressGatewayRegistry,
-  readiness = new RunnerReadiness(executorSandboxKind(config), executorSandboxKind(config) === "seatbelt" ? config.seatbeltPath ?? "/usr/bin/sandbox-exec" : config.bwrapPath),
+  readiness = new RunnerReadiness(
+    executorSandboxKind(config),
+    executorSandboxKind(config) === "seatbelt"
+      ? config.seatbeltPath ?? "/usr/bin/sandbox-exec"
+      : executorSandboxKind(config) === "appcontainer"
+        ? config.sdboxPath ?? "sdbox.exe"
+        : config.bwrapPath,
+  ),
 ): Server {
   const sandbox = executorSandboxKind(config);
   const skillPackages = new RunnerSkillPackages(config.dataDir);
@@ -539,6 +550,7 @@ export function createRunnerServer(
   const shellSessions = shellSessionManager ?? new ShellSessionManager({
     bwrapPath: config.bwrapPath,
     sandboxProvider: config.sandboxProvider,
+    sdboxPath: config.sdboxPath,
     seatbeltPath: config.seatbeltPath,
     dataDir: config.dataDir,
     execTimeoutMs: config.execTimeoutMs,
@@ -1360,6 +1372,18 @@ export async function sandboxNetworkCapability(
   sandbox: SandboxKind,
   gateways: Pick<EgressGatewayRegistry, "socketPath">,
 ): Promise<SandboxNetworkCapability> {
+  // AppContainer v1 always launches with zero network capabilities (`--no-network`),
+  // so the no-network boundary is enforced by the container itself and needs no
+  // host egress socket. domain-allowlist/open have no in-container broker yet.
+  if (sandbox === "appcontainer") {
+    return {
+      available: true,
+      modes: ["none"],
+      enforced: true,
+      enforcement: "appcontainer",
+      unavailableReason: "The AppContainer sandbox enforces only No network; domain-allowlist and open need an in-container egress broker that is not available yet",
+    };
+  }
   try {
     // Every egress-enabled execution needs this exact socket layout. Check it
     // before the interpreter probe so /health never advertises a mode whose
@@ -1405,6 +1429,30 @@ export async function sandboxNetworkCapability(
 }
 
 export async function startRunnerServer(config = loadRunnerConfig()): Promise<Server> {
+  // AppContainer is the Windows default, but sdbox.exe may be missing or the
+  // probe may fail on this host. Rather than locking every execution out with
+  // 503, fall back to the direct-execution provider (today's behaviour) and
+  // report the AppContainer verdict honestly on /health (`execution`).
+  let effectiveConfig = config;
+  // Issue #1690 review item 8: the attempted provider and its probe failure
+  // must survive the fallback in /health and /execution-capability, instead of
+  // the report silently replacing them with `sandbox: "none"`.
+  let attemptedSandbox: { provider: "appcontainer"; reason: string } | undefined;
+  if (executorSandboxKind(config) === "appcontainer") {
+    const probe = await new RunnerReadiness("appcontainer", config.sdboxPath ?? "sdbox.exe").get(true);
+    if (!probe.sandboxUsable) {
+      const reason = probe.detail ?? probe.reason;
+      createOperationalLogger({ category: "runner", dataDir: config.dataDir, service: "runner" })
+        .warn("sandbox_provider_fallback", { from: "appcontainer", to: "none", reason });
+      console.warn(
+        `AppContainer sandbox is not usable on this Runner (${reason}); falling back to direct execution (unsandboxed). `
+        + "Set SCIENCE_AGENT_SANDBOX_PROVIDER=none to choose this mode explicitly, or build sdbox.exe with `node scripts/build-sdbox.mjs` and point SCIENCE_AGENT_SDBOX_PATH at it.",
+      );
+      effectiveConfig = { ...config, sandboxProvider: "none" };
+      attemptedSandbox = { provider: "appcontainer", reason };
+    }
+  }
+  config = effectiveConfig;
   const sandbox = executorSandboxKind(config);
   const logger = createOperationalLogger({ category: "runner", dataDir: config.dataDir, service: "runner" });
   const environmentStore = new EnvironmentStore({
@@ -1422,16 +1470,22 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
   await environmentStore.initialize();
   const readiness = new RunnerReadiness(
     sandbox,
-    sandbox === "seatbelt" ? config.seatbeltPath ?? "/usr/bin/sandbox-exec" : config.bwrapPath,
+    sandbox === "seatbelt"
+      ? config.seatbeltPath ?? "/usr/bin/sandbox-exec"
+      : sandbox === "appcontainer"
+        ? config.sdboxPath ?? "sdbox.exe"
+        : config.bwrapPath,
     // The direct-execution provider still needs a Shell to run run_shell, and
     // which one differs by host: Windows manages m2-bash in its starter
     // environment, POSIX/darwin run the host's /bin/bash (executor's
-    // executeHostShell). Probing it keeps a dead Shell from being advertised as
-    // ready and then failing after dispatch (#1696).
-    sandbox === "none"
+    // executeHostShell). AppContainer also runs run_shell through that managed
+    // m2-bash, so it probes the same contract. Probing it keeps a dead Shell
+    // from being advertised as ready and then failing after dispatch (#1696).
+    sandbox === "none" || sandbox === "appcontainer"
       ? process.platform === "win32" ? () => environmentStore.shellCapability() : hostShellCapability
       : undefined,
   );
+  if (attemptedSandbox) readiness.setFallbackFrom(attemptedSandbox.provider, attemptedSandbox.reason);
   const capability = await readiness.get();
   if (!capability.ready) logger.warn("execution_unavailable", { ...capability });
   // A dead managed Shell is not "unavailable" for the Python channel, so the
@@ -1470,6 +1524,7 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
   const shellSessionManager = new ShellSessionManager({
     bwrapPath: config.bwrapPath,
     sandboxProvider: config.sandboxProvider,
+    sdboxPath: config.sdboxPath,
     seatbeltPath: config.seatbeltPath,
     dataDir: config.dataDir,
     execTimeoutMs: config.execTimeoutMs,
@@ -1482,6 +1537,7 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
   const kernelManager = new KernelManager({
     bwrapPath: config.bwrapPath,
     sandboxProvider: config.sandboxProvider,
+    sdboxPath: config.sdboxPath,
     seatbeltPath: config.seatbeltPath,
     dataDir: config.dataDir,
     execTimeoutMs: config.execTimeoutMs,

@@ -106,7 +106,8 @@ serve options:
   --env-file <path>        Load KEY=VALUE settings from this file before starting
   --bwrap <path>           bubblewrap executable (default: bwrap from PATH)
   --seatbelt <path>        macOS Seatbelt launcher (default: /usr/bin/sandbox-exec)
-  --sandbox-provider <p>   auto, bubblewrap, or seatbelt (default: auto)
+  --sdbox <path>           Windows AppContainer launcher (default: sdbox.exe from PATH)
+  --sandbox-provider <p>   auto, bubblewrap, seatbelt, appcontainer, or none (default: auto)
   --skip-sandbox-check     Start when the platform sandbox probe fails
   --no-scientific-envs     Do not provision the managed scientific environments
   --no-jiuwenswarm         Run agent turns on the ScienceDiscovery native loop
@@ -185,13 +186,14 @@ export function defaultSettings(
   onCompatibility?: CompatibilityLog,
 ): ServeSettings {
   const sandboxProvider = env.SCIENCE_AGENT_SANDBOX_PROVIDER?.trim() || "auto";
-  if (!["auto", "bubblewrap", "seatbelt", "none"].includes(sandboxProvider)) {
-    throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, or none");
+  if (!["auto", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(sandboxProvider)) {
+    throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none");
   }
   return {
     bwrapPath: env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
-    sandboxProvider: sandboxProvider as "auto" | "bubblewrap" | "seatbelt" | "none",
+    sandboxProvider: sandboxProvider as "auto" | "bubblewrap" | "seatbelt" | "appcontainer" | "none",
     seatbeltPath: env.SCIENCE_AGENT_SEATBELT_PATH?.trim() || "/usr/bin/sandbox-exec",
+    sdboxPath: env.SCIENCE_AGENT_SDBOX_PATH?.trim() || undefined,
     dataDir: resolve(
       cwd,
       renamedEnvironmentValue(
@@ -222,7 +224,7 @@ function parseExecutor(value: string | undefined): ServeSettings["executor"] {
 }
 
 const OPTIONS_WITH_VALUE = new Set([
-  "--bwrap", "--sandbox-provider", "--seatbelt", "--data-dir", "--env-file", "--gateway-port",
+  "--bwrap", "--sandbox-provider", "--seatbelt", "--sdbox", "--data-dir", "--env-file", "--gateway-port",
   "--host", "--port", "--runner-port", "--to", "--content", "--session", "--project", "--model",
   "--skills", "--connectors", "--approval", "--review", "--effort", "--thinking", "--token", "--output", "--timeout",
   "--channel",
@@ -285,13 +287,14 @@ export function parseInvocation(
       case "--bwrap": invocation.settings.bwrapPath = next(); break;
       case "--sandbox-provider": {
         const provider = next();
-        if (!["auto", "bubblewrap", "seatbelt", "none"].includes(provider)) {
-          throw new Error("--sandbox-provider must be auto, bubblewrap, seatbelt, or none");
+        if (!["auto", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(provider)) {
+          throw new Error("--sandbox-provider must be auto, bubblewrap, seatbelt, appcontainer, or none");
         }
-        invocation.settings.sandboxProvider = provider as "auto" | "bubblewrap" | "seatbelt" | "none";
+        invocation.settings.sandboxProvider = provider as "auto" | "bubblewrap" | "seatbelt" | "appcontainer" | "none";
         break;
       }
       case "--seatbelt": invocation.settings.seatbeltPath = next(); break;
+      case "--sdbox": invocation.settings.sdboxPath = next(); break;
       case "--data-dir": invocation.settings.dataDir = resolve(cwd, next()); break;
       case "--env-file": invocation.envFile = resolve(cwd, next()); break;
       // Accepted and ignored: a saved command line must not start failing just

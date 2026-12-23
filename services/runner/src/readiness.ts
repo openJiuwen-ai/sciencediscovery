@@ -4,8 +4,9 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants, access } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { promisify } from "node:util";
-import { detectSandboxCapability, detectSeatbeltCapability, sandboxUnusableMessage, procFallbackMessage, disableUsernsOmittedMessage, missingSandboxExecutableMessage } from "@sciencediscovery/sandbox-capability";
+import { detectAppContainerCapability, detectSandboxCapability, detectSeatbeltCapability, appContainerUnusableMessage, sandboxUnusableMessage, procFallbackMessage, disableUsernsOmittedMessage, missingSandboxExecutableMessage } from "@sciencediscovery/sandbox-capability";
 import type { RunnerExecutionCapability, SandboxKind } from "@sciencediscovery/schema";
 
 const execute = promisify(execFile);
@@ -37,22 +38,43 @@ export class RunnerReadiness {
   private readonly instanceId = randomUUID();
   private cached?: RunnerExecutionCapability;
   private pending?: Promise<RunnerExecutionCapability>;
+  /**
+   * Issue #1690 review item 8: set when the server wanted this sandbox kind but
+   * its startup probe failed and fell back to direct execution. Every probe
+   * result then carries the attempted provider and refusal reason, so /health
+   * and /execution-capability cannot misreport the fallback as an intentional
+   * `sandbox: "none"`.
+   */
+  private fallbackFrom?: { provider: SandboxKind; reason: string };
   constructor(
     private readonly sandbox: SandboxKind,
     private readonly executable: string,
     private readonly shellProbe?: () => Promise<NonNullable<RunnerExecutionCapability["shell"]>>,
   ) {}
 
+  /** Record the startup fallback so later `get()` results report it honestly. */
+  setFallbackFrom(provider: SandboxKind, reason: string): void {
+    this.fallbackFrom = { provider, reason };
+    this.cached = this.cached ? { ...this.cached, fallbackFrom: this.fallbackFrom } : undefined;
+  }
+
   async get(refresh = false): Promise<RunnerExecutionCapability> {
     if (this.pending) return this.pending;
     // The managed environment can finish setup after Runner startup. Its
     // lightweight file probe must therefore not stay cached as unavailable.
-    if (!refresh && this.cached && !(this.sandbox === "none" && this.shellProbe)) return this.cached;
-    this.pending = this.probe().then(value => (this.cached = value)).finally(() => { this.pending = undefined; });
+    // AppContainer re-evaluates the same cheap managed-Shell probe while the
+    // actual `sdbox --probe` verdict stays cached in sandbox-capability.
+    if (!refresh && this.cached && !((this.sandbox === "none" || this.sandbox === "appcontainer") && this.shellProbe)) return this.cached;
+    this.pending = this.probe(refresh).then(value => {
+      const decorated = this.fallbackFrom ? { ...value, fallbackFrom: this.fallbackFrom } : value;
+      this.cached = decorated;
+      return decorated;
+    }).finally(() => { this.pending = undefined; });
     return this.pending;
   }
 
-  private async probe(): Promise<RunnerExecutionCapability> {
+  private async probe(refresh = false): Promise<RunnerExecutionCapability> {
+    if (this.sandbox === "appcontainer") return await this.probeAppContainer(refresh);
     if (this.sandbox === "none") {
       // [windows-desktop] direct execution has no sandbox dependency to
       // probe. A missing managed shell must not block Python execution, but it
@@ -132,5 +154,56 @@ export class RunnerReadiness {
       if (!capability.disableUserns) console.warn(disableUsernsOmittedMessage(this.executable, capability));
     }
     return capability;
+  }
+
+  /**
+   * The AppContainer launcher has no `-h` mode to probe: its only verdict is
+   * `--probe`, which starts a real AppContainer child and prints
+   * `appcontainer=ok`. A missing executable is reported as a missing
+   * dependency (with build/point instructions) instead of a broken sandbox.
+   */
+  private async probeAppContainer(refresh = false): Promise<RunnerExecutionCapability> {
+    const report: RunnerExecutionCapability = {
+      instanceId: this.instanceId, checkedAt: new Date().toISOString(), sandbox: "appcontainer",
+      dependencyAvailable: false, sandboxUsable: false, ready: false, reason: "dependency-unavailable",
+      readyFor: { python: false, shell: false },
+      platform: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux",
+    };
+    try {
+      await access(this.executable, constants.X_OK);
+    } catch (error) {
+      // Only an explicit path can be checked directly; a bare command name is
+      // resolved by the spawn itself, so let the probe below decide.
+      if (isAbsolute(this.executable)) {
+        const message = error instanceof Error ? error.message : String(error);
+        return { ...report, detail: missingSandboxExecutableMessage("appcontainer", this.executable, message) };
+      }
+    }
+    if (process.platform !== "win32") {
+      return { ...report, dependencyAvailable: true, reason: "incompatible", detail: "AppContainer sandbox is available only on Windows" };
+    }
+    const capability = await detectAppContainerCapability(this.executable, { refresh });
+    if (!capability.sandboxUsable && capability.detail && /ENOENT|EACCES/.test(capability.detail)
+      && !capability.detail.startsWith("appcontainer=")) {
+      return { ...report, detail: missingSandboxExecutableMessage("appcontainer", this.executable, capability.detail) };
+    }
+    if (!capability.sandboxUsable) console.warn(appContainerUnusableMessage(this.executable, capability));
+    const shell = await this.shellProbe?.();
+    const shellUnavailable = shell?.available === false;
+    // `ready` stays the Python channel, exactly like the direct-execution
+    // provider: a dead managed Shell must not block Python, and `readyFor` /
+    // `reason` tell Shell routes apart.
+    return {
+      ...report, checkedAt: new Date().toISOString(), dependencyAvailable: true,
+      sandboxUsable: capability.sandboxUsable,
+      // Zero network capabilities deny outbound sockets in the container, so
+      // the host itself holds the no-network boundary.
+      networkIsolation: "enforced",
+      ready: capability.sandboxUsable,
+      reason: !capability.sandboxUsable ? "sandbox-unusable" : shellUnavailable ? "shell-unavailable" : "ready",
+      readyFor: { python: capability.sandboxUsable, shell: capability.sandboxUsable && !shellUnavailable },
+      ...(capability.detail ? { detail: capability.detail } : {}),
+      ...(shell ? { shell } : {}),
+    };
   }
 }

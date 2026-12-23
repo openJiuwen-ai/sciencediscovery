@@ -44,7 +44,49 @@ test("a missing sandbox executable says how to install it, in at most three line
   assert.equal(seatbelt.reason, "dependency-unavailable");
   assert.match(seatbelt.detail ?? "", /ships with macOS and is not installed separately/);
   assert.match(seatbelt.detail ?? "", /#macos-reports-seatbelt-is-unavailable/);
-  for (const detail of [bubblewrap.detail, seatbelt.detail]) assert.ok((detail ?? "").split("\n").length <= 3);
+  const appcontainer = await new RunnerReadiness("appcontainer", join(root, "sdbox.exe")).get();
+  assert.equal(appcontainer.reason, "dependency-unavailable");
+  assert.equal(appcontainer.dependencyAvailable, false);
+  assert.equal(appcontainer.sandboxUsable, false);
+  assert.equal(appcontainer.ready, false);
+  assert.deepEqual(appcontainer.readyFor, { python: false, shell: false });
+  assert.match(appcontainer.detail ?? "", /sdbox\.exe is not available/);
+  assert.match(appcontainer.detail ?? "", /node scripts\/build-sdbox\.mjs/);
+  assert.match(appcontainer.detail ?? "", /SCIENCE_AGENT_SDBOX_PATH/);
+  assert.match(appcontainer.detail ?? "", /docs\/en\/design\/windows-native-sandbox\.md/);
+  for (const detail of [bubblewrap.detail, seatbelt.detail, appcontainer.detail]) {
+    assert.ok((detail ?? "").split("\n").length <= 3);
+  }
+});
+
+test("AppContainer readiness reports a non-Windows host as incompatible", async () => {
+  // A bare command name is not checked on disk: the probe decides, and on
+  // anything but Windows the provider cannot exist at all.
+  const capability = await new RunnerReadiness("appcontainer", "sdbox.exe").get();
+  assert.equal(capability.sandbox, "appcontainer");
+  assert.equal(capability.reason, "incompatible");
+  assert.equal(capability.dependencyAvailable, true);
+  assert.equal(capability.sandboxUsable, false);
+  assert.equal(capability.ready, false);
+  assert.match(capability.detail ?? "", /AppContainer sandbox is available only on Windows/);
+});
+
+test("a startup fallback keeps reporting the attempted provider on later probes (review item 8)", async () => {
+  // The none-provider path is the one a fallen-back Runner serves; the
+  // attempted AppContainer probe and its reason must ride along on every
+  // capability read, cached or fresh, so /health and /execution-capability
+  // cannot misreport the fallback as an intentional `sandbox: "none"`.
+  const readiness = new RunnerReadiness("none", "unused");
+  const reason = "sdbox.exe is not available: build it with `node scripts/build-sdbox.mjs`";
+  readiness.setFallbackFrom("appcontainer", reason);
+  const first = await readiness.get();
+  assert.equal(first.sandbox, "none");
+  assert.deepEqual(first.fallbackFrom, { provider: "appcontainer", reason });
+  const refreshed = await readiness.get(true);
+  assert.deepEqual(refreshed.fallbackFrom, { provider: "appcontainer", reason });
+  // A readiness that never fell back stays free of the field.
+  const clean = await new RunnerReadiness("none", "unused").get();
+  assert.equal(clean.fallbackFrom, undefined);
 });
 
 test("none-provider readiness without a managed shell probe stays ready", async () => {

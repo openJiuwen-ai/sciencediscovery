@@ -288,6 +288,8 @@ export interface KernelManagerConfig {
   bwrapPath: string;
   sandboxProvider?: SandboxKind;
   seatbeltPath?: string;
+  /** Windows AppContainer launcher (sdbox.exe). */
+  sdboxPath?: string;
   dataDir: string;
   /** [windows-desktop] user-authorized extra workspace roots (validated alongside dataDir). */
   extraWorkspaceRoots?: string[];
@@ -586,8 +588,6 @@ export class KernelManager {
     const linuxInterpreter = `/opt/science-env/bin/${language === "python" ? "python" : "R"}`;
     const hostInterpreter = resolve(prefixPath, "bin", language === "python" ? "python" : "R");
     const worker = language === "python" ? PYTHON_KERNEL_WORKER : R_KERNEL_WORKER;
-    const hostInterpreterMasks = await hostInterpreterMaskArguments();
-    const hostRuntimeSupport = await resolveHostRuntimeSupport();
     const workspaceBinds = workspaceBindArguments(workspaceRoot, readOnlyWorkspaceRoot);
     const envProfile = this.profileProvider?.(
       request.permissionEpoch.sessionId,
@@ -600,6 +600,15 @@ export class KernelManager {
       // direct-execution provider; ephemeral execution stays available.
       throw new Error("Persistent kernels require a sandboxed runner; the direct-execution provider (Windows) supports ephemeral Python only");
     }
+    if (sandbox === "appcontainer") {
+      // AppContainer v1 launches one process per execution through sdbox.exe;
+      // a long-lived kernel worker has no supported launch yet.
+      throw new Error("Persistent kernels are not available in the AppContainer sandbox; use ephemeral Python execution");
+    }
+    // Linux-only host scans stay below the provider guards: on Windows the
+    // /usr/bin readdir would throw ENOENT and mask the guard's message.
+    const hostInterpreterMasks = await hostInterpreterMaskArguments();
+    const hostRuntimeSupport = await resolveHostRuntimeSupport();
     const launch = await prepareSandboxLaunch(this.config, {
       chdir: await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot),
       cpuAffinity: cpuAffinity?.cpuAffinity,

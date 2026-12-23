@@ -25,6 +25,7 @@ import { constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
 import {
+  detectAppContainerCapability,
   detectSandboxCapability,
   detectSeatbeltCapability,
   disableUsernsOmittedMessage,
@@ -113,6 +114,8 @@ export interface PreflightOptions {
   bwrapPath: string;
   sandboxProvider?: "auto" | SandboxProvider | "none";
   seatbeltPath?: string;
+  /** Windows AppContainer launcher (`sdbox.exe`); defaults to `sdbox.exe` on PATH. */
+  sdboxPath?: string;
   platform?: NodeJS.Platform;
   dataDir: string;
   skipSandboxCheck: boolean;
@@ -124,6 +127,8 @@ export interface PreflightResult {
   /** Absolute bubblewrap path, or undefined when the check was skipped. */
   bwrapPath?: string;
   seatbeltPath?: string;
+  /** Absolute AppContainer launcher path when that provider was selected. */
+  sdboxPath?: string;
   // [windows-desktop] F4.3: "none" = Windows direct execution, no sandbox to
   // probe. Launcher-local type; the sandbox-capability package stays frozen.
   sandboxProvider: SandboxProvider | "none";
@@ -162,6 +167,48 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
       procMode: "new",
       sandboxProvider: "none",
       sandboxUsable: false,
+    };
+  }
+  if (provider === "appcontainer") {
+    // Windows 原生沙箱（issue #1690）：由 sdbox.exe 启动 AppContainer 进程。
+    // 随包产物尚未携带 sdbox.exe，所以 auto 仍落到直跑、appcontainer 是显式
+    // 选项（review item 7）。与另外两个平台不同，这里不因探针失败而中止
+    // serve：管理界面仍要能启动，runner 自己会在启动时复核能力并在不可用时
+    // 诚实回退直跑（F16 会随即锁住 always_allow 等无沙箱审批模式），所以
+    // preflight 只负责把可用性如实报给 banner，与 bubblewrap 的
+    // `--skip-sandbox-check` 口径一致。
+    if ((options.platform ?? process.platform) !== "win32") {
+      throw new Error("AppContainer sandbox is available only on Windows");
+    }
+    const requested = options.sdboxPath ?? "sdbox.exe";
+    const resolvedSdbox = await findExecutable(requested, options.env);
+    if (!resolvedSdbox) {
+      warn(
+        "WARNING: Windows AppContainer launcher ("
+          + requested
+          + ") is missing; the Runner will fall back to unsandboxed direct execution. "
+          + "Build sdbox.exe with `node scripts/build-sdbox.mjs` and point SCIENCE_AGENT_SDBOX_PATH at it to get sandboxed execution.",
+      );
+      return {
+        disableUserns: false,
+        procFallback: false,
+        procMode: "new",
+        sandboxProvider: "appcontainer",
+        sandboxUsable: false,
+      };
+    }
+    const capability = await detectAppContainerCapability(resolvedSdbox);
+    if (!capability.sandboxUsable) {
+      const detail = capability.detail ? `: ${capability.detail}` : "";
+      warn(`WARNING: Windows AppContainer sandbox cannot start a process${detail}`);
+    }
+    return {
+      disableUserns: false,
+      procFallback: false,
+      procMode: "new",
+      sandboxProvider: "appcontainer",
+      sandboxUsable: capability.sandboxUsable,
+      sdboxPath: resolvedSdbox,
     };
   }
   if (provider === "seatbelt") {
