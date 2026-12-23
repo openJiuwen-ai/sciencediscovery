@@ -997,6 +997,12 @@ V01 联合回归在同一可写副本中同时挂载历史面板和继续面板�
 
 设计更新见 `docs/zh/design/evolve-protea.v2.79.md`。配套任务表见 `docs/zh/design/evolve-protea.v2.79.csv`。
 
+### 2026-12-23 Evolve-Protea P07（预览查询调用事实）
+
+预览 `POST research-history/query` 的每路结果按实际适配器分发返回 `called`。未配置为 false/closed；已调用成功无命中为 true/empty；抛错或超时为 true/unavailable。已调用适配器抛出同名错误 `channel closed` 时不再误判为未配置。继续面板预览在旧响应缺少 `called` 时只显示状态和命中数，不臆测调用事实。本机合成夹具对照了 HTTP 与继续面板预览。权限、撤权、引用和继续回执语义保持不变，也没有增加调用。生产引擎目前既不支持完整轮次继承，也不支持轮内恢复。`nativeVerified` 保持 false。原生通道仍未验收。
+
+设计更新见 `docs/zh/design/evolve-protea.v2.80.md`。配套任务表见 `docs/zh/design/evolve-protea.v2.80.csv`。
+
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 
 ## 只读快照与继续研究
