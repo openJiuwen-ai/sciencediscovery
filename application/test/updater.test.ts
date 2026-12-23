@@ -262,6 +262,25 @@ test("card model: a failed stop keeps the ready title but adds a retry note (sma
   }
 });
 
+test("card model: an install-stage failure gets its own note, not the stop-failure one", () => {
+  // ENOTDIR while removing the old bundle happened after a successful backend
+  // stop; the card must not tell the user the backend failed to stop.
+  const zh = updateCardModel("ready", "0.4.1", 100, "zh-CN", false, false, true, false, true);
+  assert.equal(zh.title, "更新已下载，可以安装");
+  assert.equal(zh.actionLabel, "重启并安装");
+  assert.equal(zh.note, "更新安装失败，更新尚未安装，请重试");
+  assert.ok(!zh.note.includes("停止后端失败"), "install failure must not blame the backend stop");
+
+  const en = updateCardModel("ready", "0.4.1", 100, "en", false, false, true, false, true);
+  assert.equal(en.note, "Could not install the update, so it was not installed. Please try again.");
+  assert.ok(!/[一-龥]/.test(en.title + en.note + en.actionLabel + en.dismissLabel), "en copy must carry no CJK");
+
+  // While an install is in progress the installing note wins; a failed stop
+  // and an install failure are distinct notes.
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", true, false, false, false, true).note, "");
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", false, true, false, false, true).note, "停止后端失败，更新尚未安装，请重试");
+});
+
 test("card model: downloading shows a percentage, button inert, close hidden", () => {
   const zh = updateCardModel("downloading", "0.4.1", 42.7, "zh-CN");
   assert.equal(zh.visible, true);
@@ -1833,7 +1852,10 @@ test("flow (issue #2610): a failed stop leaves no marker and no handoff; a synch
   await flush(2);
   assert.equal(h.markerStore.read(), null, "a throwing quitAndInstall clears the marker");
   assert.equal(h.card.busy, false, "the card goes back to ready (installStopFailed path)");
-  assert.ok(h.card.note.includes("停止后端失败"), "the failure note is shown");
+  assert.ok(h.card.note.includes("更新安装失败"), "the install-stage failure note is shown");
+  assert.ok(!h.card.note.includes("停止后端失败"), "the backend stop succeeded, so it must not be blamed");
+  assert.ok(h.logs.some((l) => l.includes("install stage failed after backend stopped") && l.includes("quitAndInstall blew up")),
+    "the log names the install stage and keeps the original error message");
 });
 
 test("flow (issue #2610): initialInstallAborted shows the note until the user acts", async () => {
@@ -1908,5 +1930,28 @@ test("flow (issue #2610, F1): a throwing handoff clears the marker and keeps the
   assert.equal(h.markerStore.read(), null, "a failed handoff does not leave a marker behind");
   assert.equal(h.updater.installs.length, 0, "quitAndInstall is never reached");
   assert.equal(h.card.busy, false, "the card returns to ready (installStopFailed path)");
-  assert.ok(h.card.note.includes("停止后端失败"));
+  assert.ok(h.card.note.includes("更新安装失败"));
+  assert.ok(!h.card.note.includes("停止后端失败"));
+});
+
+test("flow: an install-stage failure leaves a retry note that clears on the next click", async () => {
+  let attempts = 0;
+  const h = makeSetupHarness({ platform: "darwin" });
+  h.updater.quitAndInstall = () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error("ENOTDIR: could not remove old backup");
+  };
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  await flush(2);
+  assert.equal(attempts, 1);
+  assert.equal(h.card.busy, false);
+  assert.equal(h.card.note, "更新安装失败，更新尚未安装，请重试");
+  assert.ok(h.logs.some((l) => l.includes("update install aborted (install stage failed after backend stopped): Error: ENOTDIR")));
+  h.clickCard(); // retry: the stale note is cleared before the second attempt
+  await flush(2);
+  assert.equal(attempts, 2, "the retry reaches quitAndInstall again");
+  assert.equal(h.card.note, "更新即将安装，窗口将关闭，请稍候…", "a successful retry replaces the failure note with the installing note");
 });
