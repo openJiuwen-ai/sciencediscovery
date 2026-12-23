@@ -82,7 +82,7 @@ test('background completion and wake source changes select child-process scienti
     'services/api/src/shell-executions.ts',
     'services/api/src/store.ts',
   ]) {
-    const result = selectMainSt([smoke, paired, lifecycle], [path], sourceMap);
+    const result = selectMainSt([paired, lifecycle], [path], sourceMap);
     assert.equal(result.budget, 15, path);
     for (const expected of [paired, lifecycle]) {
       assert.ok(result.entries.includes(expected), `${path}: expected ${expected.source} selected; unrelated=${JSON.stringify(result.unrelated)}`);
