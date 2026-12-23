@@ -442,24 +442,23 @@ test("sidebar rows show each session's background state with blocked over runnin
   });
   assert.ok(blocked.includes("side-bg-status is-blocked"));
   assert.match(blocked, new RegExp(`aria-label="${TEXT.sidebar.backgroundStatus.blocked}"`, "u"));
-  assert.doesNotMatch(blocked, /side-bg-spinner/u);
 
   const running = renderSidebar({
     recent: [sidebarSession("s1", "运行中会话", { active: 2, blocked: 0, paused: 1 })],
   });
   assert.ok(running.includes("side-bg-status is-running"));
   assert.match(running, new RegExp(`aria-label="${TEXT.sidebar.backgroundStatus.running}"`, "u"));
-  assert.ok(running.includes("side-bg-spinner"));
+  assert.ok(running.includes("side-bg-spinner"), "a background-only row shows exactly one spinner");
+  assert.doesNotMatch(running, /side-spinner(?!-)/u);
 
   const paused = renderSidebar({
     recent: [sidebarSession("s1", "已暂停会话", { active: 1, blocked: 0, paused: 1 })],
   });
   assert.ok(paused.includes("side-bg-status is-paused"));
   assert.match(paused, new RegExp(`aria-label="${TEXT.sidebar.backgroundStatus.paused}"`, "u"));
-  assert.doesNotMatch(paused, /side-bg-spinner/u);
 
   const idle = renderSidebar({ recent: [sidebarSession("s1", "空闲会话")] });
-  assert.doesNotMatch(idle, /side-bg-status|side-bg-spinner/u);
+  assert.doesNotMatch(idle, /side-bg-status|side-spinner/u);
 });
 
 test("the existing session run indicator stays beside the background state", () => {

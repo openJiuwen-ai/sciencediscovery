@@ -543,22 +543,6 @@
   white-space: nowrap;
 }
 
-.side-bg-status.is-running {
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-
-.side-bg-status.is-blocked {
-  background: var(--warning-soft);
-  color: var(--warning);
-  font-weight: 600;
-}
-
-.side-bg-status.is-paused {
-  background: var(--surface-sunk);
-  color: var(--text-hint);
-}
-
 .side-bg-spinner {
   flex: 0 0 9px;
   width: 9px;
@@ -573,6 +557,22 @@
   to {
     transform: rotate(360deg);
   }
+}
+
+.side-bg-status.is-running {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.side-bg-status.is-blocked {
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.side-bg-status.is-paused {
+  background: var(--surface-sunk);
+  color: var(--text-hint);
 }
 
 @media (prefers-reduced-motion: reduce) {
