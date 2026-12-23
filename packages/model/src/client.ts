@@ -20,7 +20,7 @@
  * user turns can replay them without converting between incompatible shapes.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolveRoute } from "@sciencediscovery/network";
 import { Agent as UndiciAgent, ProxyAgent, request, type Dispatcher } from "undici";
 
@@ -308,6 +308,15 @@ function toolDeltaEmitter(callbacks: ModelStreamCallbacks) {
   };
 }
 
+export interface ModelPromptCacheOptions {
+  /** Deterministic routing key for OpenAI Chat Completions and Responses prompt caching. */
+  promptCacheKey?: string;
+  /** Emit Anthropic ephemeral cache_control breakpoints on system, last tool, and latest cacheable message. */
+  anthropicBreakpoints?: boolean;
+  /** Optional volatile text placed after the Anthropic system cache breakpoint. */
+  systemVolatileSuffix?: string;
+}
+
 export interface ModelClientPolicy {
   /** Optional transport injection; protocol assembly remains shared. */
   fetchImpl?: typeof fetch;
@@ -326,6 +335,8 @@ export interface ModelClientPolicy {
   temperature?: number;
   topP?: number;
   thinking?: { type: string };
+  /** Opt-in provider KV prompt caching controls. Omitted by non-streaming helpers and probes. */
+  promptCache?: ModelPromptCacheOptions;
 }
 
 /** Internal response handoff to the auxiliary completion normalizer, not a retryable failure. */
@@ -1053,8 +1064,12 @@ const thinkingControlFields = ["thinking", "reasoning_effort", "reasoning_split"
  * strip exactly what the 400 names and retry once.
  */
 const samplingFields = ["temperature", "top_p"];
+const cacheControlFields = ["prompt_cache_key"];
+const ANTHROPIC_CACHE_CONTROL_MARKER = "cache_control";
+const MAX_PROMPT_CACHE_KEY_LENGTH = 64;
+const EPHEMERAL_CACHE_CONTROL = Object.freeze({ type: "ephemeral" as const });
 /** Everything one 400 may make this sender drop and retry without. */
-const strippableFields = [...thinkingControlFields, ...samplingFields];
+const strippableFields = [...thinkingControlFields, ...samplingFields, ...cacheControlFields];
 interface ThinkingControlRequest { body: string; headers: Record<string, string>; url: string }
 /**
  * A 400 proves a control was *rejected* only when it says so next to the field
@@ -1217,38 +1232,184 @@ export function carriedRequestFields(body: string): Set<string> {
   return new Set(strippableFields.filter((field) => field in parsed));
 }
 
-function rejectedCarriedFields(request: Pick<ThinkingControlRequest, "body">, detail: string): Set<string> {
+function normalizePromptCacheKey(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= MAX_PROMPT_CACHE_KEY_LENGTH) return trimmed;
+  return `sd-pc-${createHash("sha256").update(trimmed).digest("hex").slice(0, MAX_PROMPT_CACHE_KEY_LENGTH - 6)}`;
+}
+
+function joinedSystemPrompt(systemPrompt: string, cache: ModelPromptCacheOptions | undefined): string {
+  const suffix = cache?.systemVolatileSuffix;
+  if (!suffix) return systemPrompt;
+  return systemPrompt ? `${systemPrompt}\n\n${suffix}` : suffix;
+}
+
+function isCacheableAnthropicBlock(block: AnthropicBlock): boolean {
+  const type = block.type;
+  if (typeof type !== "string" || !type || type === "thinking" || type === "redacted_thinking") return false;
+  if (type === "text") return typeof block.text === "string" && block.text.length > 0;
+  return true;
+}
+
+function withAnthropicHistoryBreakpoint(
+  messages: Array<{ content: AnthropicBlock[]; role: "assistant" | "user" }>,
+): Array<{ content: AnthropicBlock[]; role: "assistant" | "user" }> {
+  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    const message = messages[messageIndex]!;
+    for (let blockIndex = message.content.length - 1; blockIndex >= 0; blockIndex -= 1) {
+      const block = message.content[blockIndex]!;
+      if (!isCacheableAnthropicBlock(block)) continue;
+      const updatedMessages = messages.slice();
+      const updatedContent = message.content.slice();
+      updatedContent[blockIndex] = { ...block, cache_control: { ...EPHEMERAL_CACHE_CONTROL } };
+      updatedMessages[messageIndex] = { ...message, content: updatedContent };
+      return updatedMessages;
+    }
+  }
+  return messages;
+}
+
+function anthropicSystemField(systemPrompt: string, cache: ModelPromptCacheOptions | undefined): string | AnthropicBlock[] {
+  if (!cache?.anthropicBreakpoints) return joinedSystemPrompt(systemPrompt, cache);
+  const blocks: AnthropicBlock[] = [];
+  if (systemPrompt) {
+    blocks.push({ type: "text", text: systemPrompt, cache_control: { ...EPHEMERAL_CACHE_CONTROL } });
+  }
+  if (cache.systemVolatileSuffix) {
+    blocks.push({ type: "text", text: cache.systemVolatileSuffix });
+  }
+  return blocks.length ? blocks : "";
+}
+
+function stripCacheControlFromList(items: unknown): boolean {
+  if (!Array.isArray(items)) return false;
+  let removed = false;
+  for (const item of items) {
+    if (isRecord(item) && ANTHROPIC_CACHE_CONTROL_MARKER in item) {
+      delete item[ANTHROPIC_CACHE_CONTROL_MARKER];
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+function stripAnthropicCacheControl(request: ThinkingControlRequest): ThinkingControlRequest | undefined {
+  let body: Record<string, unknown>;
+  try { body = JSON.parse(request.body) as Record<string, unknown>; } catch { return undefined; }
+  let removed = false;
+  if (Array.isArray(body.system)) {
+    const hadBreakpoint = stripCacheControlFromList(body.system);
+    if (hadBreakpoint) removed = true;
+    if (body.system.every((block) => isRecord(block) && block.type === "text" && typeof block.text === "string")) {
+      body.system = body.system.map((block) => (block as { text: string }).text).filter(Boolean).join("\n\n");
+    }
+  }
+  if (stripCacheControlFromList(body.tools)) removed = true;
+  if (Array.isArray(body.messages)) {
+    for (const message of body.messages) {
+      if (isRecord(message) && stripCacheControlFromList(message.content)) removed = true;
+    }
+  }
+  return removed ? { ...request, body: JSON.stringify(body) } : undefined;
+}
+
+function retryWithoutAnthropicCacheControl(request: ThinkingControlRequest, error: unknown): ThinkingControlRequest | undefined {
+  if (!(error instanceof ModelRequestError) || error.statusCode !== 400) return undefined;
+  const lower = error.responseDetail.toLowerCase();
+  if (!lower.includes(ANTHROPIC_CACHE_CONTROL_MARKER)) return undefined;
+  if (valueComplaintWording.test(lower) || !detailRejectsField(lower, ANTHROPIC_CACHE_CONTROL_MARKER)) return undefined;
+  return stripAnthropicCacheControl(request);
+}
+
+function rejectedCarriedFields(
+  request: Pick<ThinkingControlRequest, "body">,
+  detail: string,
+  allowedFields: readonly string[] = strippableFields,
+): Set<string> {
+  const allowed = new Set(allowedFields);
   const carried = carriedRequestFields(request.body);
-  return new Set([...rejectedRequestFields(detail)].filter((field) => carried.has(field)));
+  return new Set([...rejectedRequestFields(detail)].filter((field) => allowed.has(field) && carried.has(field)));
 }
 
 function retryWithoutRejectedFields(
   request: ThinkingControlRequest,
   error: unknown,
+  allowedFields: readonly string[] = strippableFields,
 ) {
   if (!(error instanceof ModelRequestError)) return undefined;
-  return rejectedFieldsFallback(request, error.statusCode, error.responseDetail);
+  return rejectedFieldsFallback(request, error.statusCode, error.responseDetail, allowedFields);
 }
 
 /** The stripped request for a 400 that rejected controls it carried, or
  *  `undefined` when the 400 does not prove a rejection (a failed status, a value
  *  complaint, a body echo). */
-function rejectedFieldsFallback(request: ThinkingControlRequest, status: number | undefined, detail: string) {
-  if (status !== 400 || !/(thinking|reasoning|enable_thinking|chat_template_kwargs|temperature|top_p)/i.test(detail)) return undefined;
+function rejectedFieldsFallback(
+  request: ThinkingControlRequest,
+  status: number | undefined,
+  detail: string,
+  allowedFields: readonly string[] = strippableFields,
+) {
+  if (status !== 400 || !/(thinking|reasoning|enable_thinking|chat_template_kwargs|temperature|top_p|prompt_cache_key)/i.test(detail)) return undefined;
   // Strip exactly what this 400 named: a control it did not complain about is
-  // still wanted, and dropping all four would silently disable a mode the
+  // still wanted, and dropping all controls would silently disable a mode the
   // provider accepts.
-  const fields = rejectedCarriedFields(request, detail);
+  const fields = rejectedCarriedFields(request, detail, allowedFields);
   if (!fields.size) return undefined;
   const fallback = withoutFields(request, [...fields]);
   if (!fallback) return undefined;
   return { fallback, fields };
 }
 
-function withoutKnownRejectedFields(endpoint: ModelEndpoint, request: ThinkingControlRequest, preserveThinkingControl: boolean): ThinkingControlRequest {
+function withoutKnownRejectedFields(
+  endpoint: ModelEndpoint,
+  request: ThinkingControlRequest,
+  preserveThinkingControl: boolean,
+  allowedFields: readonly string[] = strippableFields,
+): ThinkingControlRequest {
+  const allowed = new Set(allowedFields);
   const known = rejectedFieldsByEndpoint.get(rejectedFieldEndpointKey(endpoint));
-  const fields = [...(known ?? [])].filter(field => !preserveThinkingControl || !thinkingControlFields.includes(field));
+  const fields = [...(known ?? [])].filter(field => allowed.has(field) && (!preserveThinkingControl || !thinkingControlFields.includes(field)));
   return (fields.length ? withoutFields(request, fields) : undefined) ?? request;
+}
+
+async function sendWithRejectedFieldsFallback(
+  endpoint: ModelEndpoint,
+  original: ThinkingControlRequest,
+  policy: ModelClientPolicy,
+  signal: AbortSignal,
+  recorder: ModelWireRecorder,
+  preserveThinkingControl: boolean,
+  allowedFields: readonly string[],
+): Promise<Awaited<ReturnType<typeof requestWithRetry>>> {
+  let request = withoutKnownRejectedFields(endpoint, original, preserveThinkingControl, allowedFields);
+  const originalFields = JSON.parse(original.body) as Record<string, unknown>;
+  const effectiveFields = JSON.parse(request.body) as Record<string, unknown>;
+  recorder.removed(allowedFields.filter(field => field in originalFields && !(field in effectiveFields)));
+  // A provider may report unknown fields one 400 at a time, so each 400 strips
+  // only the fields it names and the request is reissued. The memory is written
+  // once such a request actually succeeds: a fallback that itself fails (429,
+  // 5xx, 401, timeout) has proved nothing and must not downgrade the endpoint.
+  let streamed: Awaited<ReturnType<typeof requestWithRetry>> | undefined;
+  let lastError: unknown;
+  const rejectedHere = new Set<string>();
+  for (let attempt = 0; attempt <= allowedFields.length; attempt += 1) {
+    try {
+      streamed = await requestWithRetry({ ...request, policy, proxy: endpoint.proxy, signal }, recorder);
+      break;
+    } catch (error) {
+      lastError = error;
+      const retry = retryWithoutRejectedFields(request, error, allowedFields);
+      if (!retry || (preserveThinkingControl && [...retry.fields].some(field => thinkingControlFields.includes(field)))) throw error;
+      for (const field of retry.fields) rejectedHere.add(field);
+      recorder.removed(retry.fields);
+      recorder.retry("provider_http");
+      request = retry.fallback;
+    }
+  }
+  if (!streamed) throw lastError;
+  if (rejectedHere.size) rememberRejectedFields(endpoint, rejectedHere);
+  return streamed;
 }
 
 function rememberRejectedFields(endpoint: ModelEndpoint, fields: Iterable<string>): void {
@@ -1338,34 +1499,9 @@ async function streamOpenAiTurn(
   const variant = endpointVariant(endpoint);
   const preserveThinkingControl = policy.preserveThinkingControl === true;
   const original = createModelRequest(endpoint, systemPrompt, history, tools, policy, true);
-  let request = withoutKnownRejectedFields(endpoint, original, preserveThinkingControl);
-  const originalFields = JSON.parse(original.body);
-  const effectiveFields = JSON.parse(request.body);
-  recorder.removed(strippableFields.filter(field => field in originalFields && !(field in effectiveFields)));
-  // A provider may report unknown fields one 400 at a time, so each 400 strips
-  // only the fields it names and the request is reissued. The memory is written
-  // once such a request actually succeeds: a fallback that itself fails (429,
-  // 5xx, 401, timeout) has proved nothing and must not downgrade the endpoint.
-  let streamed: Awaited<ReturnType<typeof requestWithRetry>> | undefined;
-  let lastError: unknown;
-  const rejectedHere = new Set<string>();
-  for (let attempt = 0; attempt <= strippableFields.length; attempt += 1) {
-    try {
-      streamed = await requestWithRetry({ ...request, policy, proxy: endpoint.proxy, signal }, recorder);
-      break;
-    } catch (error) {
-      lastError = error;
-      const retry = retryWithoutRejectedFields(request, error);
-      if (!retry || (preserveThinkingControl && [...retry.fields].some(field => thinkingControlFields.includes(field)))) throw error;
-      for (const field of retry.fields) rejectedHere.add(field);
-      recorder.removed(retry.fields);
-      recorder.retry("provider_http");
-      request = retry.fallback;
-    }
-  }
-  if (!streamed) throw lastError;
-  if (rejectedHere.size) rememberRejectedFields(endpoint, rejectedHere);
-  const { body } = streamed;
+  const { body } = await sendWithRejectedFieldsFallback(
+    endpoint, original, policy, signal, recorder, preserveThinkingControl, strippableFields,
+  );
 
   let text = "";
   let deepseekReasoning = "";
@@ -1572,10 +1708,10 @@ async function streamResponsesTurn(
   recorder: ModelWireRecorder,
   grace?: SseGraceOptions,
 ): Promise<ModelTurn> {
-  const { body } = await requestWithRetry({
-    ...createModelRequest(endpoint, systemPrompt, history, tools, policy, true),
-    policy, proxy: endpoint.proxy, signal,
-  }, recorder);
+  const original = createModelRequest(endpoint, systemPrompt, history, tools, policy, true);
+  const { body } = await sendWithRejectedFieldsFallback(
+    endpoint, original, policy, signal, recorder, false, cacheControlFields,
+  );
 
   let text = "";
   let usage: AgentModelUsage | undefined;
@@ -1763,10 +1899,25 @@ async function streamAnthropicTurn(
   recorder: ModelWireRecorder,
   grace?: SseGraceOptions,
 ): Promise<ModelTurn> {
-  const { body } = await requestWithRetry({
-    ...createModelRequest(endpoint, systemPrompt, history, tools, policy, true),
-    policy, proxy: endpoint.proxy, signal,
-  }, recorder);
+  const original = createModelRequest(endpoint, systemPrompt, history, tools, policy, true);
+  const knownRejected = rejectedFieldsByEndpoint.get(rejectedFieldEndpointKey(endpoint))?.has(ANTHROPIC_CACHE_CONTROL_MARKER) ?? false;
+  let request = knownRejected ? (stripAnthropicCacheControl(original) ?? original) : original;
+  if (request !== original) recorder.removed([ANTHROPIC_CACHE_CONTROL_MARKER]);
+  let streamed: Awaited<ReturnType<typeof requestWithRetry>>;
+  let strippedOnRetry = false;
+  try {
+    streamed = await requestWithRetry({ ...request, policy, proxy: endpoint.proxy, signal }, recorder);
+  } catch (error) {
+    const fallback = retryWithoutAnthropicCacheControl(request, error);
+    if (!fallback) throw error;
+    strippedOnRetry = true;
+    request = fallback;
+    recorder.removed([ANTHROPIC_CACHE_CONTROL_MARKER]);
+    recorder.retry("provider_http");
+    streamed = await requestWithRetry({ ...request, policy, proxy: endpoint.proxy, signal }, recorder);
+  }
+  if (strippedOnRetry) rememberRejectedFields(endpoint, [ANTHROPIC_CACHE_CONTROL_MARKER]);
+  const { body } = streamed;
 
   let inputTokens: number | undefined;
   let outputTokens: number | undefined;
@@ -1906,8 +2057,11 @@ export function createModelRequest(
 ): { url: string; headers: Record<string, string>; body: string } {
   if (policy.topP !== undefined && (!Number.isFinite(policy.topP) || policy.topP < 0 || policy.topP > 1)) throw new Error("top_p must be between zero and one");
   const variant = endpointVariant(endpoint);
+  const promptCacheKey = normalizePromptCacheKey(policy.promptCache?.promptCacheKey);
+  const anthropicBreakpoints = policy.promptCache?.anthropicBreakpoints === true;
   switch (endpointProtocol(endpoint)) {
-    case "openai-chat-completions":
+    case "openai-chat-completions": {
+      const effectiveSystem = joinedSystemPrompt(systemPrompt, policy.promptCache);
       return {
         url: chatUrl(endpoint.baseUrl),
         headers: { "content-type": "application/json", authorization: `Bearer ${endpoint.apiToken || "dummy"}` },
@@ -1915,7 +2069,8 @@ export function createModelRequest(
           model: endpoint.model,
           ...(policy.temperature === undefined ? {} : { temperature: policy.temperature }),
           ...(policy.topP === undefined ? {} : { top_p: policy.topP }),
-          messages: [...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []), ...chatHistory(history, variant)],
+          ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+          messages: [...(effectiveSystem ? [{ role: "system", content: effectiveSystem }] : []), ...chatHistory(history, variant)],
           ...(tools.length ? { tools: tools.map((tool) => ({
             type: "function",
             function: { name: tool.name, description: tool.description, parameters: tool.parameters },
@@ -1927,6 +2082,7 @@ export function createModelRequest(
           ...(policy.thinking ? { thinking: policy.thinking } : {}),
         }),
       };
+    }
     case "openai-responses":
       return {
         url: responsesUrl(endpoint.baseUrl),
@@ -1935,7 +2091,8 @@ export function createModelRequest(
           model: endpoint.model,
           ...(policy.temperature === undefined ? {} : { temperature: policy.temperature }),
           ...(policy.topP === undefined ? {} : { top_p: policy.topP }),
-          instructions: systemPrompt,
+          ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+          instructions: joinedSystemPrompt(systemPrompt, policy.promptCache),
           input: responsesInput(history),
           ...(tools.length ? { tools: tools.map((tool) => ({
             type: "function", name: tool.name, description: tool.description, parameters: tool.parameters,
@@ -1947,7 +2104,8 @@ export function createModelRequest(
           ...responsesReasoning(endpoint),
         }),
       };
-    case "anthropic-messages":
+    case "anthropic-messages": {
+      const anthropicMessages = toAnthropicMessages(history);
       return {
         url: anthropicUrl(endpoint.baseUrl),
         headers: { "content-type": "application/json", "x-api-key": endpoint.apiToken || "dummy", "anthropic-version": "2023-06-01" },
@@ -1955,14 +2113,20 @@ export function createModelRequest(
           model: endpoint.model,
           ...(policy.temperature === undefined ? {} : { temperature: policy.temperature }),
           ...(policy.topP === undefined ? {} : { top_p: policy.topP }),
-          system: systemPrompt,
-          messages: toAnthropicMessages(history),
-          ...(tools.length ? { tools: tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.parameters })) } : {}),
+          system: anthropicSystemField(systemPrompt, policy.promptCache),
+          messages: anthropicBreakpoints ? withAnthropicHistoryBreakpoint(anthropicMessages) : anthropicMessages,
+          ...(tools.length ? { tools: tools.map((tool, index) => ({
+            name: tool.name,
+            description: tool.description,
+            input_schema: tool.parameters,
+            ...(anthropicBreakpoints && index === tools.length - 1 ? { cache_control: { ...EPHEMERAL_CACHE_CONTROL } } : {}),
+          })) } : {}),
           stream,
           max_tokens: policy.maxTokens,
           ...anthropicThinkingFields(endpoint, policy.maxTokens),
         }),
       };
+    }
   }
 }
 
