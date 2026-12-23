@@ -156,6 +156,27 @@ test("each AppContainer launch carries its own profile name (review item 1)", as
   assert.notEqual(appContainerProfileName(), appContainerProfileName());
 });
 
+test("AppContainer grants an approved directory mount and its resolved source read-only (review F18)", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const approved = resolve(dataDir, "approved-link");
+  const source = resolve(dataDir, "real-reports");
+  await mkdir(source, { recursive: true });
+  const launch = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot, {
+    language: "shell",
+    directoryBinds: [{ source, mountPath: approved }],
+  }));
+  try {
+    const ro = launch.args.flatMap((arg, index) => arg === "--ro" ? [launch.args[index + 1]] : []);
+    // An approved directory may be a symlink or junction: granting only the
+    // link path leaves the target tree's DACL unchanged, so the container
+    // could not read the directory the user approved.
+    assert.ok(ro.includes(approved), "the approved mount path is granted read-only");
+    assert.ok(ro.includes(source), "the resolved source directory is granted read-only");
+  } finally {
+    await launch.cleanup?.();
+  }
+});
+
 test("a real AppContainer launch cannot read another launch's granted root", async (context) => {
   const sdbox = resolve(import.meta.dirname, "..", "..", "..", "native", "sdbox", "sdbox.exe");
   const { access } = await import("node:fs/promises");
