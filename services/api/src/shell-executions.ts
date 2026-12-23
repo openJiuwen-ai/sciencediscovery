@@ -33,10 +33,7 @@ export interface ExecutionRecoveryHandlers {
     status: "succeeded" | "failed" | "cancelled"): Promise<ShellExecutionResult>;
   finalizeFailure?(context: ShellExecutionContext, failure: AuthoritativeFailure): Promise<void>;
 }
-const publicRecord = ({ historical: _historical, originalExecutionContext, expectedRunnerInstanceId: __, catalogRevision: ___, submissionDigest: ______, candidateResultRef: ____, candidateFailure: _____, ...record }: Record) => ({
-  ...record,
-  ...(typeof originalExecutionContext?.code === "string" ? { command: originalExecutionContext.code } : {}),
-});
+const publicRecord = ({ historical: _historical, originalExecutionContext: _, expectedRunnerInstanceId: __, catalogRevision: ___, submissionDigest: ______, candidateResultRef: ____, candidateFailure: _____, ...record }: Record) => record;
 // PR 472 stored its private provenance context under the name later used by
 // explicit continuation. Upgrade that older shape without exposing it publicly.
 const readRecord = (json: string): Record => {
@@ -921,6 +918,12 @@ export class ShellExecutions {
       ...(recoveryAttempt ? { recoveryContext: recoveryAttempt.context } : {}) };
     if (context) {
       execution.originalExecutionContext = context(execution.id);
+      // The command is public metadata for background task surfaces, but the
+      // private recovery context is not: store the command on the record at
+      // creation so legacy/private contexts are never projected into the public shape.
+      if (background === true && typeof execution.originalExecutionContext.code === "string") {
+        execution.command = execution.originalExecutionContext.code;
+      }
       if (execution.originalExecutionContext.toolCallId) {
         // A replay of one logical tool call has the same ID even after API restart.
         execution.id = `shell:${stableDigest({ ...owner, turnId: identity.turnId, toolCallId: execution.originalExecutionContext.toolCallId })}`;
