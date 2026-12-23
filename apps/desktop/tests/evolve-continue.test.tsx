@@ -43,6 +43,73 @@ async function flush(): Promise<void> {
   await act(async () => { await Promise.resolve(); });
 }
 
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((next) => { resolve = next; });
+  return { promise, resolve };
+}
+
+async function waitFor<T>(promise: Promise<T>, label: string, timeoutMs = 10_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function actWait<T>(promise: Promise<T>, label: string): Promise<T> {
+  let value!: T;
+  await act(async () => {
+    value = await waitFor(promise, label);
+    await Promise.resolve();
+  });
+  return value;
+}
+
+function counted(): { done: () => void; wait: (target: number) => Promise<void>; count: () => number } {
+  let n = 0;
+  const waits = new Map<number, ReturnType<typeof deferred<void>>>();
+  return {
+    done: () => {
+      n += 1;
+      waits.get(n)?.resolve();
+    },
+    wait: (target: number) => {
+      if (n >= target) return Promise.resolve();
+      const pending = deferred<void>();
+      waits.set(target, pending);
+      return pending.promise;
+    },
+    count: () => n,
+  };
+}
+
+function watchStub(stub: StubClient): {
+  client: { request: (path: string, init?: RequestInit) => Promise<unknown> };
+  reads: ReturnType<typeof counted>;
+} {
+  const reads = counted();
+  const inner = stub.asClient();
+  return {
+    reads,
+    client: {
+      request: async (path: string, init?: RequestInit) => {
+        try {
+          return await inner.request(path, init);
+        } finally {
+          reads.done();
+        }
+      },
+    },
+  };
+}
+
 function textOf(node: ReactTestInstance | string | null | undefined): string {
   if (node == null) return "";
   if (typeof node === "string") return node;
@@ -180,20 +247,22 @@ describe("the evolve continue panel", () => {
       requestId: "desktop-run-1-c1",
     });
     let view!: ReactTestRenderer;
+    const watched = watchStub(stub);
+    const posted = deferred<void>();
     await act(async () => {
       view = create(<EvolveContinuePanel
-        client={stub.asClient()}
+        client={watched.client as never}
         onError={() => {}}
-        onRunChanged={() => {}}
+        onRunChanged={() => { posted.resolve(); }}
         run={run()}
       />);
     });
     try {
-      await flush();
+      await actWait(watched.reads.wait(1), "stub continue plan did not load");
       const button = view.root.findAll((node) =>
         node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0];
       await act(async () => { button!.props.onClick(); });
-      await flush();
+      await actWait(posted.promise, "stub continue receipt did not arrive");
       const html = JSON.stringify(view.toJSON());
       assert.ok(html.includes(TEXT.evolve.continueRound.parent("run-1")));
       assert.ok(html.includes(TEXT.evolve.continueRound.child("run-2")));
@@ -217,24 +286,27 @@ describe("the evolve continue panel", () => {
         requestId: "desktop-run-1-c1",
       });
     let view!: ReactTestRenderer;
+    const watched = watchStub(stub);
+    const failed = deferred<void>();
+    const posted = deferred<void>();
     await act(async () => {
       view = create(<EvolveContinuePanel
-        client={stub.asClient()}
-        onError={() => {}}
-        onRunChanged={() => {}}
+        client={watched.client as never}
+        onError={() => { failed.resolve(); }}
+        onRunChanged={() => { posted.resolve(); }}
         run={run()}
       />);
     });
     try {
-      await flush();
+      await actWait(watched.reads.wait(1), "retry plan did not load");
       const button = view.root.findAll((node) =>
         node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0];
       await act(async () => { button!.props.onClick(); });
-      await flush();
+      await actWait(failed.promise, "retryable continue failure did not arrive");
       const retry = view.root.findAll((node) =>
         node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.retry)[0];
       await act(async () => { retry!.props.onClick(); });
-      await flush();
+      await actWait(posted.promise, "retried continue receipt did not arrive");
       const posts = stub.calls.filter((call) => call.path.endsWith("/continue"));
       assert.equal(posts.length, 2);
       assert.equal((json(posts[0]!) as { requestId: string }).requestId, (json(posts[1]!) as { requestId: string }).requestId);
@@ -328,8 +400,10 @@ describe("the evolve continue panel refreshes the committed round", () => {
       });
     let changes = 0;
     const errors: string[] = [];
+    const watched = watchStub(stub);
+    let posted = deferred<void>();
     const render = (lastSeq: number) => (
-      <EvolveContinuePanel client={stub.asClient()} run={run({ lastSeq })} onRunChanged={() => { changes++; }} onError={(e) => errors.push(e)} />
+      <EvolveContinuePanel client={watched.client as never} run={run({ lastSeq })} onRunChanged={() => { changes++; posted.resolve(); }} onError={(e) => errors.push(e)} />
     );
     let view!: ReactTestRenderer;
     const button = (label: string = TEXT.evolve.continueRound.continue) =>
@@ -337,22 +411,27 @@ describe("the evolve continue panel refreshes the committed round", () => {
     const posts = () => stub.calls.filter((call) => call.init.method === "POST");
     await act(async () => { view = create(render(4)); });
     try {
-      await flush();
+      await actWait(watched.reads.wait(1), "fast-success plan did not load");
       const click = button().props.onClick as () => void;
       await act(async () => { click(); });
+      await actWait(posted.promise, "fast-success receipt did not arrive");
       assert.ok(JSON.stringify(view.toJSON()).includes("child-1"));
       assert.equal(button().props.disabled, true);
       await act(async () => { click(); });
       await act(async () => { button(TEXT.evolve.continueRound.recheckCitations).props.onClick(); });
+      await actWait(watched.reads.wait(4), "fast-success receipt recheck did not finish");
       assert.ok(stub.calls.some((call) => call.path.endsWith("/child-1/continue") && (call.init.method ?? "GET") === "GET"));
       assert.equal(button().props.disabled, true);
       assert.equal(posts().length, 1);
       assert.equal(changes, 1);
       await act(async () => { view.update(render(5)); });
+      await actWait(watched.reads.wait(5), "fast-success next-round plan did not load");
       assert.equal(button().props.disabled, false);
+      posted = deferred<void>();
       await act(async () => { click(); });
       assert.equal(button().props.disabled, false);
       await act(async () => { button().props.onClick(); });
+      await actWait(posted.promise, "fast-success next-round receipt did not arrive");
       assert.deepEqual(posts().map((call) => (json(call) as { commitId: string }).commitId), ["c1", "c2"]);
       assert.equal(changes, 2);
       assert.deepEqual(errors, []);
@@ -577,6 +656,87 @@ describe("the evolve continue panel refreshes the committed round", () => {
       await act(async () => view.unmount());
     }
   });
+
+  for (const language of ["zh-CN", "en"] as const) {
+    it(`shows only reported history timing and channel calls across receipt rechecks (${language})`, async () => {
+      setLanguage(language);
+      const text = TEXT.evolve.continueRound;
+      const receipt = {
+        parentRunId: "run-1", requestId: "desktop-run-1-c1",
+        childRun: { id: "child-X", sessionId: "session-1", resumedFromRunId: "run-1" },
+        reused: ["A"], recomputed: ["n3"],
+      };
+      const sequence = { channel: "sequence", status: "unavailable", reason: "offline", hits: 0 };
+      const structure = { channel: "structure", status: "closed", hits: 0 };
+      const facts = {
+        enabled: true, called: true, hits: [], nativeVerified: false, elapsedMs: 37,
+        channels: [{ ...sequence, called: true }, { ...structure, called: false }],
+      };
+      const legacy = { enabled: false, hits: [], channels: [sequence, structure] };
+      const stub = new StubClient()
+        .reply(plan()).reply({ ...receipt, retrieval: facts })
+        .reply(plan()).reply({ ...receipt, retrieval: { ...facts, elapsedMs: 0 } })
+        .reply(plan()).reply({ ...receipt, retrieval: legacy })
+        .reply(plan()).reply({ ...receipt, retrieval: {
+          ...legacy, elapsedMs: -1, channels: [{ ...sequence, called: "false" }, { ...structure, called: null }],
+        } });
+      let view!: ReactTestRenderer;
+      let posted = deferred<void>();
+      const reads = counted();
+      const inner = stub.asClient();
+      const client = {
+        request: async (path: string, init?: RequestInit) => {
+          try {
+            return await inner.request(path, init);
+          } finally {
+            reads.done();
+          }
+        },
+      };
+      const click = (label: string) => act(async () => {
+        view.root.findAll((node) => node.type === "button" && node.props.children === label)[0]!.props.onClick();
+      });
+      const lines = () => view.root.findByProps({ className: "evolve-continue-retrieval" }).findAllByType("p").map(textOf);
+      await act(async () => {
+        view = create(<EvolveContinuePanel
+          client={client as never}
+          run={run()}
+          onError={assert.fail}
+          onRunChanged={() => { posted.resolve(); }}
+        />);
+      });
+      try {
+        await actWait(reads.wait(1), "timing plan did not load");
+        posted = deferred<void>();
+        await click(text.continue);
+        await actWait(posted.promise, "continue receipt did not arrive");
+        assert.ok(lines().includes(language === "zh-CN" ? "历史查询用时 37 毫秒" : "History query time · 37 ms"));
+        assert.ok(lines().includes(text.channelCalled(TEXT.researchHistory.sequence, text.calledYes, "unavailable", 0) + " offline"));
+        assert.ok(lines().includes(text.channelCalled(TEXT.researchHistory.structure, text.calledNo, "closed", 0)));
+        await click(text.recheckCitations);
+        await actWait(reads.wait(4), "elapsed 0 receipt recheck did not finish");
+        assert.ok(lines().includes(text.retrievalElapsed(0)));
+        assert.ok(!lines().includes(text.retrievalElapsed(37)));
+        await click(text.recheckCitations);
+        await actWait(reads.wait(6), "legacy receipt recheck did not finish");
+        const retrievalOff = language === "zh-CN" ? "历史查询已关闭。" : "History query is closed.";
+        assert.deepEqual(lines(), [
+          text.retrievalNative, retrievalOff,
+          text.channelStatus(TEXT.researchHistory.sequence, "unavailable", 0) + " offline",
+          text.channelStatus(TEXT.researchHistory.structure, "closed", 0),
+        ], "legacy");
+        await click(text.recheckCitations);
+        await actWait(reads.wait(8), "malformed receipt recheck did not finish");
+        assert.deepEqual(lines(), [
+          text.retrievalNative, retrievalOff,
+          text.channelStatus(TEXT.researchHistory.sequence, "unavailable", 0) + " offline",
+          text.channelStatus(TEXT.researchHistory.structure, "closed", 0),
+        ], "malformed");
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+  }
 
   it("previews authorised evidence before continue is submitted", async () => {
     setLanguage("zh-CN");
@@ -1168,20 +1328,28 @@ describe("the continue panel on a child run", () => {
     let revoked = false;
     let failRefresh = false;
     const queries: string[] = [];
+    const receiptReads = [deferred<void>(), deferred<void>(), deferred<void>()];
+    let receiptRead = 0;
     const client = {
       request: async (path: string) => {
         if (path.endsWith("/round")) return childPlan;
         if (path.endsWith("/continue")) {
-          if (failRefresh) throw new Error("receipt unavailable");
-          if (!revoked) return receipt;
-          return {
-            ...receipt,
-            retrieval: {
-              ...receipt.retrieval,
-              channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
-              hits: [],
-            },
-          };
+          const index = receiptRead;
+          receiptRead += 1;
+          try {
+            if (failRefresh) throw new Error("receipt unavailable");
+            if (!revoked) return receipt;
+            return {
+              ...receipt,
+              retrieval: {
+                ...receipt.retrieval,
+                channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
+                hits: [],
+              },
+            };
+          } finally {
+            receiptReads[index]?.resolve();
+          }
         }
         if (path.includes("/research-history/query")) {
           queries.push(path);
@@ -1202,10 +1370,7 @@ describe("the continue panel on a child run", () => {
       />);
     });
     try {
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        await flush();
-        if (view.root.findAll((node) => node.props.className === "evolve-continue-result").length) break;
-      }
+      await actWait(receiptReads[0]!.promise, "child receipt did not load");
       const panel = view.root.findAll((node) => String(node.props.className).includes("evolve-continue"))[0];
       assert.ok(panel, "continue panel missing");
       const result = panel!.findAll((node) => node.props.className === "evolve-continue-result")[0];
@@ -1225,11 +1390,7 @@ describe("the continue panel on a child run", () => {
           run={{ ...child, lastSeq: 7 }}
         />);
       });
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        await flush();
-        const current = textOf(view.root.findAll((node) => node.props.className === "evolve-continue-result")[0]);
-        if (current && !current.includes("hash-kept")) break;
-      }
+      await actWait(receiptReads[1]!.promise, "revoked child receipt did not reload");
       const after = view.root.findAll((node) => node.props.className === "evolve-continue-result")[0];
       const afterText = textOf(after);
       assert.equal(afterText.includes("hash-kept"), false, "revoked citation remained on the child receipt");
@@ -1244,11 +1405,7 @@ describe("the continue panel on a child run", () => {
           run={{ ...child, lastSeq: 8 }}
         />);
       });
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        await flush();
-        const current = view.root.findAll((node) => node.props.className === "evolve-continue-result")[0];
-        if (!current || !textOf(current).includes("hash-kept")) break;
-      }
+      await actWait(receiptReads[2]!.promise, "failed child receipt refresh did not finish");
       const failed = view.root.findAll((node) => node.props.className === "evolve-continue-result")[0];
       assert.equal(textOf(failed).includes("hash-kept"), false, "refresh failure kept an old citation");
       assert.deepEqual(queries, []);
@@ -1301,14 +1458,6 @@ describe("V01 child receipt writeback order and stale citations", () => {
     retrieval: { enabled: false, called: false, hits: [], channels: [] },
   };
 
-  async function settle(view: ReactTestRenderer, ready: () => boolean): Promise<void> {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      await flush();
-      if (ready()) return;
-    }
-    assert.fail("continue panel did not settle");
-  }
-
   function resultText(view: ReactTestRenderer): string {
     return textOf(view.root.findAll((node) => node.props.className === "evolve-continue-result")[0]);
   }
@@ -1318,21 +1467,34 @@ describe("V01 child receipt writeback order and stale citations", () => {
       setLanguage("zh-CN");
       let release!: () => void;
       const held = new Promise<void>((resolve) => { release = resolve; });
+      const planReady = deferred<void>();
+      const receiptStarted = deferred<void>();
+      const receiptFinished = deferred<void>();
+      const posted = deferred<void>();
       let gets = 0;
       let posts = 0;
       const client = {
         request: async (path: string, init?: { method?: string; body?: string }) => {
-          if (path.endsWith("/round")) return childPlan;
+          if (path.endsWith("/round")) {
+            planReady.resolve();
+            return childPlan;
+          }
           if (path.endsWith("/continue")) {
             if (init?.method === "POST") {
               posts += 1;
               const body = JSON.parse(init.body!) as { requestId: string };
+              posted.resolve();
               return { ...latestReceipt, requestId: body.requestId };
             }
             gets += 1;
-            await held;
-            if (mode === "late-failure") throw new Error("delayed GET failed");
-            return oldReceipt;
+            receiptStarted.resolve();
+            try {
+              await held;
+              if (mode === "late-failure") throw new Error("delayed GET failed");
+              return oldReceipt;
+            } finally {
+              receiptFinished.resolve();
+            }
           }
           if (path.endsWith("/artifacts")) return [];
           throw new Error(`unexpected ${path}`);
@@ -1348,17 +1510,19 @@ describe("V01 child receipt writeback order and stale citations", () => {
         />);
       });
       try {
-        await settle(view, () => Boolean(view.root.findAll((node) =>
-          node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue && !node.props.disabled)[0]));
+        await actWait(planReady.promise, `${mode} plan did not load`);
+        await actWait(receiptStarted.promise, `${mode} receipt GET did not start`);
         assert.equal(gets, 1);
         await act(async () => {
           view.root.findAll((node) =>
             node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
         });
-        await settle(view, () => resultText(view).includes("run-3") && resultText(view).includes("n4"));
+        await actWait(posted.promise, `${mode} continue POST did not finish`);
         assert.equal(posts, 1);
+        const postedView = resultText(view);
+        assert.ok(postedView.includes("run-3") && postedView.includes("n4"), `${mode} continue receipt was not rendered before the late GET finished`);
         await act(async () => { release(); });
-        for (let attempt = 0; attempt < 8; attempt += 1) await flush();
+        await actWait(receiptFinished.promise, `${mode} late receipt GET did not finish`);
         const after = resultText(view);
         assert.ok(after.includes("run-3") && after.includes("n4"), `${mode} overwrote the newer POST result`);
         assert.equal(after.includes("old-hash"), false, `${mode} restored an expired citation`);
@@ -1370,29 +1534,251 @@ describe("V01 child receipt writeback order and stale citations", () => {
     });
   }
 
+  for (const language of ["zh-CN", "en"] as const) {
+    for (const fault of ["receipt", "plan"] as const) {
+      it(`V01-recheck-fault drops stale calls and elapsed time after a failed ${fault} GET (${language})`, async () => {
+        setLanguage(language);
+        const text = TEXT.evolve.continueRound;
+        const seq = TEXT.researchHistory.sequence;
+        const stub = new StubClient().reply(childPlan).reply(oldReceipt);
+        if (fault === "receipt") stub.reply(childPlan);
+        stub.fail(new Error(`injected ${fault} read failure`));
+        const watched = watchStub(stub);
+        let view!: ReactTestRenderer;
+        const facts = () => {
+          const result = resultText(view);
+          const channel = view.root.findAll((node) => node.props.className === "evolve-continue-retrieval")[0]
+            ?.findAllByType("p").map(textOf).find((line) => line.startsWith(seq)) ?? "";
+          return {
+            execution: result.includes(text.recomputed("n3")) && result.includes(text.child(child.id)),
+            citation: result.includes("old-hash") || result.includes("case-old"),
+            elapsed: result.includes(language === "zh-CN" ? "历史查询用时 1 毫秒" : "History query time · 1 ms"),
+            called: channel.includes(language === "zh-CN" ? "已调用" : "called"),
+            status: [0, 1].some((hits) => [
+              language === "zh-CN" ? `序列通道状态 hits，已核验命中 ${hits}` : `Sequence channel status hits, verified hits ${hits}`,
+              language === "zh-CN" ? `序列通道已调用，状态 hits，已核验命中 ${hits}` : `Sequence channel called, status hits, verified hits ${hits}`,
+              language === "zh-CN" ? `序列通道未调用，状态 hits，已核验命中 ${hits}` : `Sequence channel not called, status hits, verified hits ${hits}`,
+            ].some((label) => channel.includes(label))),
+          };
+        };
+        const roundPath = `/api/evolve/runs/${child.id}/round`;
+        const receiptPath = `/api/evolve/runs/${child.id}/continue`;
+        await act(async () => {
+          view = create(<EvolveContinuePanel
+            client={watched.client as never} run={child} onError={() => {}} onRunChanged={assert.fail}
+          />);
+        });
+        try {
+          await actWait(watched.reads.wait(2), `${language} ${fault} initial receipt did not load`);
+          assert.deepEqual(facts(), { execution: true, citation: true, elapsed: true, called: true, status: true });
+          assert.ok(resultText(view).includes(
+            language === "zh-CN" ? "序列通道已调用，状态 hits，已核验命中 1" : "Sequence channel called, status hits, verified hits 1",
+          ));
+          const recheck = view.root.findAll((node) =>
+            node.type === "button" && node.props.children === text.recheckCitations)[0];
+          assert.ok(recheck && !recheck.props.disabled);
+          await act(async () => { recheck.props.onClick(); });
+          await actWait(watched.reads.wait(fault === "receipt" ? 4 : 3), `${language} ${fault} failed recheck did not finish`);
+          const paths = [roundPath, receiptPath, roundPath];
+          if (fault === "receipt") paths.push(receiptPath);
+          assert.deepEqual(stub.calls.map((call) => call.path), paths);
+          assert.ok(stub.calls.every((call) => (call.init.method ?? "GET") === "GET"));
+          if (fault === "plan") assert.ok(JSON.stringify(view.toJSON()).includes(text.readFailed));
+          assert.deepEqual(facts(), { execution: true, citation: false, elapsed: false, called: false, status: false });
+          const recovered = {
+            ...oldReceipt,
+            retrieval: {
+              ...oldReceipt.retrieval,
+              elapsedMs: 9,
+              channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
+              hits: [],
+            },
+          };
+          stub.reply(childPlan).reply(recovered);
+          if (fault === "plan") {
+            const reload = view.root.findAll((node) =>
+              node.type === "button" && node.props.children === text.reload)[0];
+            assert.ok(reload && !reload.props.disabled);
+            await act(async () => { reload.props.onClick(); });
+          } else {
+            await act(async () => { recheck.props.onClick(); });
+          }
+          await actWait(
+            watched.reads.wait(fault === "receipt" ? 6 : 5),
+            `${language} ${fault} recovery receipt did not load`,
+          );
+          const latest = resultText(view);
+          assert.equal(latest.includes(text.recomputed("n3")) && latest.includes(text.child(child.id)), true);
+          assert.equal(latest.includes("old-hash"), false, `${language} ${fault} recovery kept an expired citation`);
+          assert.equal(latest.includes(language === "zh-CN" ? "历史查询用时 9 毫秒" : "History query time · 9 ms"), true);
+          assert.equal(latest.includes(language === "zh-CN" ? "历史查询用时 1 毫秒" : "History query time · 1 ms"), false);
+          assert.ok(latest.includes(
+            language === "zh-CN" ? "序列通道已调用，状态 hits，已核验命中 0" : "Sequence channel called, status hits, verified hits 0",
+          ));
+        } finally {
+          await act(async () => view.unmount());
+        }
+      });
+    }
+  }
+
+  for (const completion of ["fresh", "failed"] as const) {
+    it(`V01-recheck-inflight hides unverified POST facts while child GET is pending (${completion})`, async () => {
+      setLanguage("zh-CN");
+      const text = TEXT.evolve.continueRound;
+      const seq = TEXT.researchHistory.sequence;
+      const postStarted = deferred<void>();
+      const allowPost = deferred<void>();
+      const readStarted = deferred<void>();
+      const allowRead = deferred<void>();
+      const readFinished = deferred<void>();
+      const plans = counted();
+      const artifacts = counted();
+      const versions = counted();
+      const calls: string[] = [];
+      const errors: string[] = [];
+      let changes = 0;
+      const posted = {
+        ...oldReceipt, requestId: "desktop-run-1-c1", parentEngineRound: 1, parentCommitId: "c1",
+        retrieval: {
+          ...oldReceipt.retrieval, elapsedMs: 37,
+          channels: [...oldReceipt.retrieval.channels,
+            { channel: "structure", called: true, status: "unavailable", hits: 0, reason: "post-only-error" }],
+        },
+      };
+      const client = {
+        request: async (path: string, init?: RequestInit) => {
+          calls.push((init?.method ?? "GET") + " " + path);
+          if (path.endsWith("/round")) {
+            try { return plan(); } finally { plans.done(); }
+          }
+          if (path.endsWith("/artifacts")) {
+            try { return [{ id: "one", logicalName: "input.txt" }]; } finally { artifacts.done(); }
+          }
+          if (path.endsWith("/versions")) {
+            try { return [{ id: "v1", artifactId: "one" }]; } finally { versions.done(); }
+          }
+          if (path === "/api/evolve/runs/run-1/continue" && init?.method === "POST") {
+            const body = JSON.parse(String(init.body));
+            assert.equal(body.requestId, posted.requestId);
+            assert.equal(body.retrievalEnabled, true);
+            assert.equal(body.retrievalObject?.versionId, "v1");
+            postStarted.resolve();
+            await allowPost.promise;
+            return posted;
+          }
+          if (path === "/api/evolve/runs/run-2/continue" && (init?.method ?? "GET") === "GET") {
+            readStarted.resolve();
+            try {
+              await allowRead.promise;
+              if (completion === "failed") throw new Error("injected child receipt failure");
+              return {
+                ...posted, retrieval: {
+                  ...posted.retrieval, elapsedMs: 9, hits: [],
+                  channels: [{ channel: "sequence", called: true, status: "empty", hits: 0 }],
+                },
+              };
+            } finally {
+              readFinished.resolve();
+            }
+          }
+          throw new Error("Unexpected request " + path);
+        },
+      };
+      let view!: ReactTestRenderer;
+      const click = (label: string) => act(async () => {
+        const button = view.root.findAll((node) => node.type === "button" && node.props.children === label)[0];
+        assert.ok(button && !button.props.disabled, label);
+        button.props.onClick();
+      });
+      const postFacts = () => {
+        const rendered = resultText(view);
+        return {
+          execution: rendered.includes(text.child(child.id)) && rendered.includes(text.recomputed("n3")),
+          citation: rendered.includes("case-old") || rendered.includes("old-hash"),
+          elapsed: rendered.includes("历史查询用时 37 毫秒"),
+          called: rendered.includes(seq + "已调用"),
+          status: rendered.includes("状态 hits") || rendered.includes("unavailable"),
+          reason: rendered.includes("post-only-error"),
+        };
+      };
+      await act(async () => {
+        view = create(<EvolveContinuePanel client={client as never} run={run()}
+          onError={(message) => errors.push(message)} onRunChanged={() => { changes += 1; }} />);
+      });
+      try {
+        await actWait(plans.wait(1), `${completion} parent plan did not load`);
+        await act(async () => {
+          view.root.findByType("input").props.onChange({ target: { checked: true } });
+        });
+        await actWait(artifacts.wait(1), `${completion} artifacts did not load`);
+        await actWait(versions.wait(1), `${completion} versions did not load`);
+        await click(text.continue);
+        await actWait(postStarted.promise, "the parent POST did not start");
+        await click(text.recheckCitations);
+        await actWait(plans.wait(2), `${completion} recheck plan did not reload`);
+        assert.equal(calls.filter((c) => c.endsWith("/round")).length, 2);
+        assert.equal(changes, 0);
+        await act(async () => { allowPost.resolve(); });
+        await actWait(readStarted.promise, "the posted child receipt was not requested");
+        assert.equal(changes, 1);
+        const waiting = postFacts();
+        assert.equal(waiting.execution, true, "pending child GET dropped execution facts");
+        assert.deepEqual(waiting, {
+          execution: true, citation: false, elapsed: false, called: false, status: false, reason: false,
+        }, "while the child GET is pending only execution facts are trustworthy");
+        await act(async () => { allowRead.resolve(); });
+        await actWait(readFinished.promise, `${completion} child GET did not finish`);
+        assert.equal(calls.filter((c) => c.startsWith("POST ")).length, 1);
+        assert.equal(calls.filter((c) => c === "GET /api/evolve/runs/run-2/continue").length, 1);
+        assert.equal(changes, 1);
+        assert.deepEqual(errors, []);
+        const final = resultText(view);
+        assert.ok(final.includes(text.child(child.id)) && final.includes(text.recomputed("n3")));
+        assert.ok(!final.includes("old-hash") && !final.includes("post-only-error") && !final.includes("历史查询用时 37 毫秒"));
+        assert.equal(final.includes("历史查询用时 9 毫秒"), completion === "fresh");
+        assert.equal(final.includes("序列通道已调用，状态 empty，已核验命中 0"), completion === "fresh");
+      } finally {
+        allowPost.resolve();
+        allowRead.resolve();
+        await act(async () => view.unmount());
+      }
+    });
+  }
+
   it("clears expired citations when the round read fails and rechecks after recovery", async () => {
     setLanguage("zh-CN");
     let current = child;
     let failPlan = false;
     let recovered = false;
     let gets = 0;
+    const plans = counted();
+    const receipts = counted();
     const client = {
       request: async (path: string) => {
         if (path.endsWith("/round")) {
-          if (failPlan) throw new Error("round read failed");
-          return childPlan;
+          try {
+            if (failPlan) throw new Error("round read failed");
+            return childPlan;
+          } finally {
+            plans.done();
+          }
         }
         if (path.endsWith("/continue")) {
           gets += 1;
-          if (!recovered) return oldReceipt;
-          return {
-            ...oldReceipt,
-            retrieval: {
-              ...oldReceipt.retrieval,
-              channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
-              hits: [],
-            },
-          };
+          try {
+            if (!recovered) return oldReceipt;
+            return {
+              ...oldReceipt,
+              retrieval: {
+                ...oldReceipt.retrieval,
+                channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
+                hits: [],
+              },
+            };
+          } finally {
+            receipts.done();
+          }
         }
         if (path.endsWith("/artifacts")) return [];
         throw new Error(`unexpected ${path}`);
@@ -1404,11 +1790,12 @@ describe("V01 child receipt writeback order and stale citations", () => {
     let view!: ReactTestRenderer;
     await act(async () => { view = create(render()); });
     try {
-      await settle(view, () => resultText(view).includes("old-hash"));
+      await actWait(receipts.wait(1), "recovery initial receipt did not load");
+      assert.equal(resultText(view).includes("old-hash"), true, "recovery started before the original citation was shown");
       failPlan = true;
       current = { ...child, lastSeq: 7 };
       await act(async () => { view.update(render()); });
-      await settle(view, () => JSON.stringify(view.toJSON()).includes(TEXT.evolve.continueRound.readFailed));
+      await actWait(plans.wait(2), "recovery failed plan read did not finish");
       const failed = resultText(view);
       assert.equal(failed.includes("old-hash"), false, "plan failure kept an expired citation");
       assert.ok(failed.includes(TEXT.evolve.continueRound.recomputed("n3")), "plan failure dropped still-confirmable counts");
@@ -1419,7 +1806,8 @@ describe("V01 child receipt writeback order and stale citations", () => {
         view.root.findAll((node) =>
           node.type === "button" && node.props.children === TEXT.evolve.continueRound.reload)[0]!.props.onClick();
       });
-      await settle(view, () => gets >= 2 && !resultText(view).includes("old-hash") && resultText(view).includes("n3"));
+      await actWait(receipts.wait(2), "recovery receipt recheck did not finish");
+      assert.equal(gets >= 2, true);
       assert.equal(resultText(view).includes("old-hash"), false, "recovery skipped receipt recheck");
       assert.ok(resultText(view).includes(TEXT.evolve.continueRound.recomputed("n3")));
     } finally {
@@ -1432,26 +1820,38 @@ describe("V01 child receipt writeback order and stale citations", () => {
     let current = child;
     let nextRound = false;
     let revoked = false;
+    const plans = counted();
+    const receipts = counted();
+    const posted = deferred<void>();
     const client = {
         request: async (path: string, init?: { method?: string; body?: string }) => {
           if (path.endsWith("/round")) {
-            if (!nextRound) return childPlan;
-          return { ...childPlan, lastRound: { ...childPlan.lastRound!, commitId: "c3", engineRound: 3 } };
-        }
+            try {
+              if (!nextRound) return childPlan;
+              return { ...childPlan, lastRound: { ...childPlan.lastRound!, commitId: "c3", engineRound: 3 } };
+            } finally {
+              plans.done();
+            }
+          }
         if (path.endsWith("/continue")) {
           if (init?.method === "POST") {
             const body = JSON.parse(init.body!) as { requestId: string };
+            posted.resolve();
             return { ...latestReceipt, requestId: body.requestId };
           }
-          if (!revoked) return oldReceipt;
-          return {
-            ...oldReceipt,
-            retrieval: {
-              ...oldReceipt.retrieval,
-              channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
-              hits: [],
-            },
-          };
+          try {
+            if (!revoked) return oldReceipt;
+            return {
+              ...oldReceipt,
+              retrieval: {
+                ...oldReceipt.retrieval,
+                channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 0 }],
+                hits: [],
+              },
+            };
+          } finally {
+            receipts.done();
+          }
         }
         if (path.endsWith("/artifacts")) return [];
         throw new Error(`unexpected ${path}`);
@@ -1463,24 +1863,28 @@ describe("V01 child receipt writeback order and stale citations", () => {
     let view!: ReactTestRenderer;
     await act(async () => { view = create(render()); });
     try {
-      await settle(view, () => resultText(view).includes("old-hash"));
+      await actWait(receipts.wait(1), "session-switch initial receipt did not load");
+      assert.equal(resultText(view).includes("old-hash"), true, "session switch started before the original citation was shown");
       current = { ...child, sessionId: "session-2" };
       await act(async () => { view.update(render()); });
-      await settle(view, () => !JSON.stringify(view.toJSON()).includes("old-hash"));
+      await actWait(receipts.wait(2), "session-switch receipt did not reload");
       assert.equal(JSON.stringify(view.toJSON()).includes("old-hash"), false, "session switch kept a past citation");
       current = child;
       await act(async () => { view.update(render()); });
-      await settle(view, () => resultText(view).includes("old-hash"));
+      await actWait(receipts.wait(3), "session-switch original receipt did not return");
+      assert.equal(resultText(view).includes("old-hash"), true);
       await act(async () => {
         view.root.findAll((node) =>
           node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
       });
-      await settle(view, () => resultText(view).includes("run-3"));
+      await actWait(posted.promise, "session-switch continue POST did not finish");
+      assert.equal(resultText(view).includes("run-3"), true);
       nextRound = true;
       revoked = true;
       current = { ...child, lastSeq: 8 };
       await act(async () => { view.update(render()); });
-      await settle(view, () => !JSON.stringify(view.toJSON()).includes("run-3") && !JSON.stringify(view.toJSON()).includes("old-hash"));
+      await actWait(plans.wait(4), "next-round plan did not reload");
+      await act(async () => { await Promise.resolve(); });
       const after = JSON.stringify(view.toJSON());
       assert.equal(after.includes("old-hash"), false, "next round kept a past citation");
       assert.equal(after.includes("run-3"), false, "next round kept the previous continue receipt");
@@ -1505,14 +1909,6 @@ describe("V01 posted receipt recheck after the same round refreshes", () => {
       channels: [],
     }],
   };
-
-  async function settle(view: ReactTestRenderer, ready: () => boolean): Promise<void> {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      await flush();
-      if (ready()) return;
-    }
-    assert.fail("continue panel did not settle");
-  }
 
   function resultText(view: ReactTestRenderer): string {
     return textOf(view.root.findAll((node) => node.props.className === "evolve-continue-result")[0]);
@@ -1546,6 +1942,11 @@ describe("V01 posted receipt recheck after the same round refreshes", () => {
         let posts = 0;
         let gets = 0;
         const reads: string[] = [];
+        const plans = counted();
+        const artifacts = counted();
+        const versions = counted();
+        const receipts = counted();
+        const postedDone = deferred<void>();
         const posted = {
           parentRunId: "run-2",
           childRun: { ...current, id: "run-3", resumedFromRunId: "run-2" },
@@ -1556,44 +1957,55 @@ describe("V01 posted receipt recheck after the same round refreshes", () => {
         };
         const client = {
           request: async (path: string, init?: { method?: string; body?: string }) => {
-            if (path.endsWith("/round")) return currentPlan;
-            if (path.endsWith("/artifacts")) return [{ id: "one", logicalName: "input.txt" }];
-            if (path.endsWith("/versions")) return [{ id: "e-v1", artifactId: "one" }];
+            if (path.endsWith("/round")) {
+              try { return currentPlan; } finally { plans.done(); }
+            }
+            if (path.endsWith("/artifacts")) {
+              try { return [{ id: "one", logicalName: "input.txt" }]; } finally { artifacts.done(); }
+            }
+            if (path.endsWith("/versions")) {
+              try { return [{ id: "e-v1", artifactId: "one" }]; } finally { versions.done(); }
+            }
             if (path.endsWith("/continue")) {
               if (init?.method === "POST") {
                 const body = JSON.parse(init.body!) as { requestId: string; retrievalEnabled?: boolean };
                 assert.equal(body.retrievalEnabled, true);
                 posts += 1;
                 requestId = body.requestId;
+                postedDone.resolve();
                 return { ...posted, requestId };
               }
               gets += 1;
               reads.push(path.split("/").at(-2) ?? "");
-              if (!posts) return originReceipt;
-              if (mode === "wrong-session") {
-                return {
-                  ...posted,
-                  requestId,
-                  childRun: { ...posted.childRun, sessionId: "session-elsewhere" },
-                  retrieval: {
-                    ...retrieval,
-                    hits: [{ caseId: "foreign-row", channels: [], citations: [{ name: "different.csv", version: 3, sha256: "other-hash", versionId: "v-other" }] }],
-                  },
-                };
+              try {
+                if (!posts) return originReceipt;
+                if (mode === "wrong-session") {
+                  return {
+                    ...posted,
+                    requestId,
+                    childRun: { ...posted.childRun, sessionId: "session-elsewhere" },
+                    retrieval: {
+                      ...retrieval,
+                      hits: [{ caseId: "foreign-row", channels: [], citations: [{ name: "different.csv", version: 3, sha256: "other-hash", versionId: "v-other" }] }],
+                    },
+                  };
+                }
+                if (mode === "wrong-child") {
+                  return {
+                    ...posted,
+                    requestId,
+                    childRun: { ...posted.childRun, id: "different-child" },
+                    retrieval: {
+                      ...retrieval,
+                      hits: [{ caseId: "foreign-row", channels: [], citations: [{ name: "different.csv", version: 3, sha256: "other-hash", versionId: "v-other" }] }],
+                    },
+                  };
+                }
+                if (mode === "fresh") return { ...posted, requestId };
+                return { ...posted, requestId, retrieval: { ...retrieval, hits: [], channels: [] } };
+              } finally {
+                receipts.done();
               }
-              if (mode === "wrong-child") {
-                return {
-                  ...posted,
-                  requestId,
-                  childRun: { ...posted.childRun, id: "different-child" },
-                  retrieval: {
-                    ...retrieval,
-                    hits: [{ caseId: "foreign-row", channels: [], citations: [{ name: "different.csv", version: 3, sha256: "other-hash", versionId: "v-other" }] }],
-                  },
-                };
-              }
-              if (mode === "fresh") return { ...posted, requestId };
-              return { ...posted, requestId, retrieval: { ...retrieval, hits: [], channels: [] } };
             }
             throw new Error(`unexpected ${path}`);
           },
@@ -1604,23 +2016,23 @@ describe("V01 posted receipt recheck after the same round refreshes", () => {
         );
         await act(async () => { view = create(render(6)); });
         try {
-          await settle(view, () => Boolean(view.root.findAll((node) =>
-            node.type === "input" && node.props.type === "checkbox")[0]));
+          await actWait(plans.wait(1), `${origin} ${mode} plan did not load`);
           await act(async () => {
             view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0]!
               .props.onChange({ target: { checked: true } });
           });
-          await settle(view, () => Boolean(view.root.findAll((node) =>
-            node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue && !node.props.disabled)[0]));
+          await actWait(artifacts.wait(1), `${origin} ${mode} artifacts did not load`);
+          await actWait(versions.wait(1), `${origin} ${mode} versions did not load`);
           await act(async () => {
             view.root.findAll((node) =>
               node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
           });
-          await settle(view, () => resultText(view).includes("old-hash") && resultText(view).includes("run-3"));
+          await actWait(postedDone.promise, `${origin} ${mode} continue POST did not finish`);
+          assert.equal(resultText(view).includes("old-hash") && resultText(view).includes("run-3"), true);
           assert.equal(posts, 1);
           const getsBeforeRefresh = gets;
           await act(async () => { view.update(render(7)); });
-          await settle(view, () => gets > getsBeforeRefresh);
+          await actWait(receipts.wait(getsBeforeRefresh + 1), `${origin} ${mode} posted receipt recheck did not finish`);
           const after = resultText(view);
           assert.equal(posts, 1, "refresh submitted continue again");
           assert.ok(reads.includes("run-3"), "refresh did not recheck the posted child receipt");
@@ -1639,6 +2051,148 @@ describe("V01 posted receipt recheck after the same round refreshes", () => {
   }
 });
 
+describe("V01-identity-stats", () => {
+  const item = plan().lastRound!.items;
+  const retrieval = {
+    enabled: true,
+    called: true,
+    elapsedMs: 1,
+    nativeVerified: false,
+    source: "synthetic-adapter" as const,
+    channels: [{ channel: "sequence" as const, called: true, status: "hits", hits: 1 }],
+    hits: [{
+      caseId: "case-old",
+      citations: [{ name: "old-row.csv", version: 1, sha256: "old-hash", versionId: "e-v1" }],
+      channels: [],
+    }],
+  };
+
+  function resultText(view: ReactTestRenderer): string {
+    return textOf(view.root.findAll((node) => node.props.className === "evolve-continue-result")[0]);
+  }
+
+  for (const origin of ["root", "child"] as const) {
+    it(`${origin} fresh`, async () => {
+      setLanguage("zh-CN");
+      const current = run({
+        id: "run-2",
+        sessionId: "session-1",
+        lastSeq: 6,
+        ...(origin === "child" ? { resumedFromRunId: "run-1" } : {}),
+      });
+      const currentPlan: EvolveContinuePlan = {
+        ...plan(),
+        runId: "run-2",
+        parentRunId: origin === "child" ? "run-1" : null,
+        lastRound: { engineRound: 2, commitId: "c2", items: item },
+      };
+      const originReceipt = {
+        parentRunId: "run-1",
+        childRun: current,
+        reused: ["A", "B"],
+        recomputed: ["n3"],
+        requestId: "q1",
+        retrieval: { ...retrieval, hits: [] },
+      };
+      let requestId = "";
+      let posts = 0;
+      let gets = 0;
+      const reads: string[] = [];
+      const plans = counted();
+      const artifacts = counted();
+      const versions = counted();
+      const receipts = counted();
+      const postedDone = deferred<void>();
+      const posted = {
+        parentRunId: "run-2",
+        childRun: { ...current, id: "run-3", resumedFromRunId: "run-2" },
+        reused: ["A", "B", "n3"],
+        recomputed: ["n4"],
+        requestId: "q2",
+        retrieval,
+      };
+      const client = {
+        request: async (path: string, init?: { method?: string; body?: string }) => {
+          if (path.endsWith("/round")) {
+            try { return currentPlan; } finally { plans.done(); }
+          }
+          if (path.endsWith("/artifacts")) {
+            try { return [{ id: "one", logicalName: "input.txt" }]; } finally { artifacts.done(); }
+          }
+          if (path.endsWith("/versions")) {
+            try { return [{ id: "e-v1", artifactId: "one" }]; } finally { versions.done(); }
+          }
+          if (path.endsWith("/continue")) {
+            if (init?.method === "POST") {
+              const body = JSON.parse(init.body!) as { requestId: string; retrievalEnabled?: boolean };
+              assert.equal(body.retrievalEnabled, true);
+              posts += 1;
+              requestId = body.requestId;
+              postedDone.resolve();
+              return { ...posted, requestId: undefined, retrieval: {
+                ...retrieval, elapsedMs: 79123, reason: "UNVERIFIED-POST-REASON",
+              } };
+            }
+            gets += 1;
+            reads.push(path.split("/").at(-2) ?? "");
+            try {
+              if (!posts) return originReceipt;
+              return { ...posted, requestId };
+            } finally {
+              receipts.done();
+            }
+          }
+          throw new Error(`unexpected ${path}`);
+        },
+      };
+      let view!: ReactTestRenderer;
+      const render = (seq: number) => (
+        <EvolveContinuePanel client={client as never} run={{ ...current, lastSeq: seq }} onRunChanged={() => {}} onError={() => {}} />
+      );
+      await act(async () => { view = create(render(6)); });
+      try {
+        await actWait(plans.wait(1), `${origin} identity plan did not load`);
+        if (origin === "child") {
+          await actWait(receipts.wait(1), `${origin} identity origin receipt did not load`);
+          assert.equal(resultText(view).includes("n3"), true);
+        }
+        await act(async () => {
+          view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0]!
+            .props.onChange({ target: { checked: true } });
+        });
+        await actWait(artifacts.wait(1), `${origin} identity artifacts did not load`);
+        await actWait(versions.wait(1), `${origin} identity versions did not load`);
+        await act(async () => {
+          view.root.findAll((node) =>
+            node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+        });
+        await actWait(postedDone.promise, `${origin} identity continue POST did not finish`);
+        const beforeRecovery = resultText(view);
+        assert.ok(beforeRecovery.includes("run-3") && beforeRecovery.includes("n4"));
+        assert.equal(beforeRecovery.includes("old-hash"), false);
+        const stale = {
+          reason: beforeRecovery.includes("UNVERIFIED-POST-REASON"),
+          elapsed: beforeRecovery.includes("历史查询用时 79123 毫秒"),
+          hiddenHitsShownAsZero: beforeRecovery.includes("序列通道已调用，状态 hits，已核验命中 0"),
+        };
+        assert.equal(posts, 1);
+        const getsBeforeRefresh = gets;
+        await act(async () => { view.update(render(7)); });
+        await actWait(receipts.wait(getsBeforeRefresh + 1), `${origin} identity posted receipt recheck did not finish`);
+        const after = resultText(view);
+        assert.equal(posts, 1, "refresh submitted continue again");
+        assert.ok(reads.includes("run-3"), "refresh did not recheck the posted child receipt");
+        assert.ok(after.includes("old-hash"), "fresh receipt dropped still-valid evidence");
+        assert.ok(after.includes("历史查询用时 1 毫秒"));
+        assert.ok(!after.includes("UNVERIFIED-POST-REASON"));
+        assert.deepEqual(stale, { reason: false, elapsed: false, hiddenHitsShownAsZero: false });
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+  }
+});
+
 describe("the evolve continue panel ignores a second click before the request id is ready", { concurrency: 1 }, () => {
   const longRunId = `run-${"x".repeat(120)}`;
   const realDigest = crypto.subtle.digest.bind(crypto.subtle);
@@ -1653,12 +2207,38 @@ describe("the evolve continue panel ignores a second click before the request id
 
   afterEach(() => { restoreDigest(); });
 
-  async function settle(ready: () => boolean): Promise<void> {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      await flush();
-      if (ready()) return;
-    }
-    assert.fail("continue panel did not settle");
+  function watchSubmit(handlers: {
+    onError?: (message: string) => void;
+    onRunChanged?: () => void;
+  } = {}): {
+    errors: string[];
+    changes: () => number;
+    onError: (message: string) => void;
+    onRunChanged: () => void;
+    wait: (label: string) => Promise<string>;
+  } {
+    const errors: string[] = [];
+    let changes = 0;
+    let pending = deferred<string>();
+    return {
+      errors,
+      changes: () => changes,
+      onError: (message) => {
+        errors.push(message);
+        handlers.onError?.(message);
+        pending.resolve(`onError: ${message}`);
+      },
+      onRunChanged: () => {
+        changes += 1;
+        handlers.onRunChanged?.();
+        pending.resolve("onRunChanged");
+      },
+      wait: async (label) => {
+        const outcome = await actWait(pending.promise, label);
+        pending = deferred<string>();
+        return outcome;
+      },
+    };
   }
 
   function planFor(runId: string, commitId = "c1", engineRound = 1, sessionId = "session-1"): EvolveContinuePlan {
@@ -1685,10 +2265,11 @@ describe("the evolve continue panel ignores a second click before the request id
   }
 
   async function withDigestGate<T>(
-    body: (gate: { release: () => void; digests: () => number }) => Promise<T>,
+    body: (gate: { release: () => void; digests: () => number; digestDone: Promise<void> }) => Promise<T>,
   ): Promise<T> {
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
+    const digestDone = deferred<void>();
     let count = 0;
     Object.defineProperty(crypto.subtle, "digest", {
       configurable: true,
@@ -1696,11 +2277,13 @@ describe("the evolve continue panel ignores a second click before the request id
       value: async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
         count += 1;
         await pending;
-        return realDigest(algorithm, data);
+        const value = await realDigest(algorithm, data);
+        digestDone.resolve();
+        return value;
       },
     });
     try {
-      return await body({ release, digests: () => count });
+      return await body({ release, digests: () => count, digestDone: digestDone.promise });
     } finally {
       release();
       restoreDigest();
@@ -1726,11 +2309,14 @@ describe("the evolve continue panel ignores a second click before the request id
     setLanguage("zh-CN");
     const requestId = await continueRequestId(longRunId, 1, "c1");
     const posts: Array<{ requestId: string }> = [];
-    let changes = 0;
-    const errors: string[] = [];
+    const watch = watchSubmit();
+    const planReady = deferred<void>();
     const client = {
       request: async (path: string, init?: { body?: string }) => {
-        if (path.endsWith("/round")) return planFor(longRunId);
+        if (path.endsWith("/round")) {
+          planReady.resolve();
+          return planFor(longRunId);
+        }
         posts.push(JSON.parse(init!.body!) as { requestId: string });
         return {
           parentRunId: longRunId,
@@ -1748,13 +2334,13 @@ describe("the evolve continue panel ignores a second click before the request id
       await act(async () => {
         view = create(<EvolveContinuePanel
           client={client as never}
-          onError={(message) => { errors.push(message); }}
-          onRunChanged={() => { changes += 1; }}
+          onError={watch.onError}
+          onRunChanged={watch.onRunChanged}
           run={run({ id: longRunId })}
         />);
       });
       try {
-        await flush();
+        await actWait(planReady.promise, "E03-same-frame plan did not load");
         const button = actionButton(view);
         assert.ok(button && !button.props.disabled);
         await act(async () => {
@@ -1762,12 +2348,13 @@ describe("the evolve continue panel ignores a second click before the request id
           button.props.onClick();
         });
         assert.equal(posts.length, 0);
+        const finished = watch.wait("E03-same-frame timed out waiting for the continue receipt");
         gate.release();
-        await settle(() => posts.length === 1 && changes === 1);
+        assert.equal(await finished, "onRunChanged");
         assert.equal(posts.length, 1);
         assert.equal(posts[0]?.requestId, requestId);
-        assert.equal(changes, 1);
-        assert.equal(errors.length, 0);
+        assert.equal(watch.changes(), 1);
+        assert.equal(watch.errors.length, 0);
         assert.ok(resultText(view).includes("run-child"));
       } finally {
         await act(async () => view.unmount());
@@ -1779,10 +2366,14 @@ describe("the evolve continue panel ignores a second click before the request id
     setLanguage("zh-CN");
     const requestId = await continueRequestId(longRunId, 1, "c1");
     const posts: Array<{ requestId: string }> = [];
-    let changes = 0;
+    const watch = watchSubmit();
+    const planReady = deferred<void>();
     const client = {
       request: async (path: string, init?: { body?: string }) => {
-        if (path.endsWith("/round")) return planFor(longRunId);
+        if (path.endsWith("/round")) {
+          planReady.resolve();
+          return planFor(longRunId);
+        }
         posts.push(JSON.parse(init!.body!) as { requestId: string });
         return {
           parentRunId: longRunId,
@@ -1798,13 +2389,13 @@ describe("the evolve continue panel ignores a second click before the request id
       await act(async () => {
         view = create(<EvolveContinuePanel
           client={client as never}
-          onError={() => {}}
-          onRunChanged={() => { changes += 1; }}
+          onError={watch.onError}
+          onRunChanged={watch.onRunChanged}
           run={run({ id: longRunId })}
         />);
       });
       try {
-        await flush();
+        await actWait(planReady.promise, "E03-two-acts plan did not load");
         const first = actionButton(view);
         assert.ok(first && !first.props.disabled);
         await act(async () => { first.props.onClick(); });
@@ -1812,11 +2403,12 @@ describe("the evolve continue panel ignores a second click before the request id
         const second = actionButton(view);
         assert.ok(second);
         await act(async () => { second.props.onClick(); });
+        const finished = watch.wait("E03-two-acts timed out waiting for the continue receipt");
         gate.release();
-        await settle(() => posts.length === 1 && changes === 1);
+        assert.equal(await finished, "onRunChanged");
         assert.equal(posts.length, 1);
         assert.equal(posts[0]?.requestId, requestId);
-        assert.equal(changes, 1);
+        assert.equal(watch.changes(), 1);
       } finally {
         await act(async () => view.unmount());
       }
@@ -1827,10 +2419,14 @@ describe("the evolve continue panel ignores a second click before the request id
     setLanguage("zh-CN");
     const requestId = await continueRequestId(longRunId, 1, "c1");
     const posts: Array<{ requestId: string }> = [];
-    const errors: string[] = [];
+    const watch = watchSubmit();
+    const planReady = deferred<void>();
     const client = {
       request: async (path: string, init?: { body?: string }) => {
-        if (path.endsWith("/round")) return planFor(longRunId);
+        if (path.endsWith("/round")) {
+          planReady.resolve();
+          return planFor(longRunId);
+        }
         posts.push(JSON.parse(init!.body!) as { requestId: string });
         return {
           parentRunId: longRunId,
@@ -1845,24 +2441,26 @@ describe("the evolve continue panel ignores a second click before the request id
     await act(async () => {
       view = create(<EvolveContinuePanel
         client={client as never}
-        onError={(message) => { errors.push(message); }}
-        onRunChanged={() => {}}
+        onError={watch.onError}
+        onRunChanged={watch.onRunChanged}
         run={run({ id: longRunId })}
       />);
     });
     try {
-      await flush();
+      await actWait(planReady.promise, "E03-digest-fail plan did not load");
       await withDigestFailure(async () => {
+        const failed = watch.wait("E03-digest-fail timed out waiting for the generation error");
         await act(async () => { actionButton(view)!.props.onClick(); });
-        await settle(() => errors.length >= 1);
+        assert.match(await failed, /^onError: /);
       });
       assert.equal(posts.length, 0);
-      assert.ok(errors.length >= 1);
+      assert.ok(watch.errors.length >= 1);
       const retry = view.root.findAll((node) =>
         node.type === "button" && node.props.children === TEXT.evolve.continueRound.retry)[0];
       assert.ok(retry && !retry.props.disabled);
+      const finished = watch.wait("E03-digest-fail timed out waiting for the retry receipt");
       await act(async () => { retry.props.onClick(); });
-      await settle(() => posts.length === 1);
+      assert.equal(await finished, "onRunChanged");
       assert.equal(posts.length, 1);
       assert.equal(posts[0]?.requestId, requestId);
     } finally {
@@ -1876,6 +2474,25 @@ describe("the evolve continue panel ignores a second click before the request id
     const requestId = await continueRequestId(longRunId, 1, "c1");
     const posts: Array<{ requestId: string }> = [];
     let digests = 0;
+    let notify: ((outcome: string) => void) | undefined;
+    // The real digest may outlive any fixed number of React flushes. Register
+    // the observer before each click and finish act only after its callback.
+    const clickAndWait = (button: ReactTestInstance, expected: string) => act(async () => {
+      let timer!: ReturnType<typeof setTimeout>;
+      const outcome = new Promise<string>((resolve, reject) => {
+        notify = resolve;
+        timer = setTimeout(() => reject(new Error(
+          `E03-submit-fail timed out waiting for ${expected} (digests=${digests}, posts=${posts.length})`,
+        )), 10_000);
+      });
+      try {
+        button.props.onClick();
+        assert.equal(await outcome, expected);
+      } finally {
+        clearTimeout(timer);
+        notify = undefined;
+      }
+    });
     Object.defineProperty(crypto.subtle, "digest", {
       configurable: true,
       writable: true,
@@ -1884,9 +2501,13 @@ describe("the evolve continue panel ignores a second click before the request id
         return realDigest(algorithm, data);
       },
     });
+    const planReady = deferred<void>();
     const client = {
       request: async (path: string, init?: { body?: string }) => {
-        if (path.endsWith("/round")) return planFor(longRunId);
+        if (path.endsWith("/round")) {
+          planReady.resolve();
+          return planFor(longRunId);
+        }
         posts.push(JSON.parse(init!.body!) as { requestId: string });
         if (posts.length === 1) throw new Error("offline");
         return {
@@ -1902,20 +2523,19 @@ describe("the evolve continue panel ignores a second click before the request id
     await act(async () => {
       view = create(<EvolveContinuePanel
         client={client as never}
-        onError={() => {}}
-        onRunChanged={() => {}}
+        onError={(message) => notify?.(`onError: ${message}`)}
+        onRunChanged={() => notify?.("onRunChanged")}
         run={run({ id: longRunId })}
       />);
     });
     try {
-      await flush();
-      await act(async () => { actionButton(view)!.props.onClick(); });
-      await settle(() => posts.length === 1);
+      await actWait(planReady.promise, "E03-submit-fail plan did not load");
+      await clickAndWait(actionButton(view)!, "onError: offline");
+      assert.equal(posts.length, 1);
       const retry = view.root.findAll((node) =>
         node.type === "button" && node.props.children === TEXT.evolve.continueRound.retry)[0];
-      assert.ok(retry);
-      await act(async () => { retry.props.onClick(); });
-      await settle(() => posts.length === 2);
+      assert.ok(retry && !retry.props.disabled);
+      await clickAndWait(retry, "onRunChanged");
       assert.equal(posts.length, 2);
       assert.equal(posts[0]?.requestId, requestId);
       assert.equal(posts[1]?.requestId, requestId);
@@ -1940,60 +2560,79 @@ describe("the evolve continue panel ignores a second click before the request id
       gates.set(runId, created);
       return created;
     };
-    let changes = 0;
+    const watch = watchSubmit();
+    const started = new Map<string, ReturnType<typeof deferred<void>>>();
+    const finished = new Map<string, ReturnType<typeof deferred<void>>>();
+    const mark = (store: Map<string, ReturnType<typeof deferred<void>>>, runId: string) => {
+      const existing = store.get(runId);
+      if (existing) return existing;
+      const created = deferred<void>();
+      store.set(runId, created);
+      return created;
+    };
+    const plans = counted();
     const client = {
       request: async (path: string, init?: { body?: string }) => {
         if (path.endsWith("/round")) {
           const runId = path.split("/")[4]!;
-          return planFor(runId, "c1", 1, current.sessionId);
+          try {
+            return planFor(runId, "c1", 1, current.sessionId);
+          } finally {
+            plans.done();
+          }
         }
         const runId = path.split("/")[4]!;
         const body = JSON.parse(init!.body!) as { requestId: string };
         posts.push({ runId, requestId: body.requestId });
-        await gateFor(runId).promise;
-        return {
-          parentRunId: runId,
-          childRun: { id: `${runId}-child` },
-          reused: ["A"],
-          recomputed: [],
-          requestId: body.requestId,
-        };
+        mark(started, runId).resolve();
+        try {
+          await gateFor(runId).promise;
+          return {
+            parentRunId: runId,
+            childRun: { id: `${runId}-child` },
+            reused: ["A"],
+            recomputed: [],
+            requestId: body.requestId,
+          };
+        } finally {
+          mark(finished, runId).resolve();
+        }
       },
     };
     const render = () => (
       <EvolveContinuePanel
         client={client as never}
         run={current}
-        onRunChanged={() => { changes += 1; }}
-        onError={() => {}}
+        onRunChanged={watch.onRunChanged}
+        onError={watch.onError}
       />
     );
     let view!: ReactTestRenderer;
     await act(async () => { view = create(render()); });
     try {
-      await flush();
+      await actWait(plans.wait(1), "E03-switch-run first plan did not load");
       await act(async () => { actionButton(view)!.props.onClick(); });
-      await settle(() => posts.length === 1);
+      await actWait(mark(started, longRunId).promise, "E03-switch-run first POST did not start");
       assert.equal(posts.length, 1);
       current = run({ id: "run-next", sessionId: "session-1" });
       await act(async () => { view.update(render()); });
-      await flush();
+      await actWait(plans.wait(2), "E03-switch-run second plan did not load");
       await act(async () => { actionButton(view)!.props.onClick(); });
-      await settle(() => posts.length === 2);
+      await actWait(mark(started, "run-next").promise, "E03-switch-run second POST did not start");
       assert.equal(posts.length, 2);
       gateFor(longRunId).release();
-      await flush();
-      await flush();
+      await actWait(mark(finished, longRunId).promise, "E03-switch-run late POST did not finish");
       assert.equal(resultText(view).includes(`${longRunId}-child`), false);
-      assert.equal(changes, 0);
+      assert.equal(watch.changes(), 0);
       const nextButton = actionButton(view);
       assert.ok(nextButton?.props.disabled, "old request cleared the newer continue protection");
       await act(async () => { nextButton!.props.onClick(); });
       assert.equal(posts.length, 2);
+      const finishedNew = watch.wait("E03-switch-run timed out waiting for the newer receipt");
       gateFor("run-next").release();
-      await settle(() => changes === 1);
+      assert.equal(await finishedNew, "onRunChanged");
       assert.equal(posts.length, 2);
-      assert.equal(changes, 1);
+      assert.equal(watch.changes(), 1);
       assert.ok(resultText(view).includes("run-next-child"));
       assert.equal(resultText(view).includes(`${longRunId}-child`), false);
     } finally {
@@ -2006,11 +2645,16 @@ describe("the evolve continue panel ignores a second click before the request id
     setLanguage("zh-CN");
     let current = run({ id: longRunId, lastSeq: 4 });
     const posts: Array<{ commitId: string; requestId: string }> = [];
-    let changes = 0;
+    const watch = watchSubmit();
+    const plans = counted();
     const client = {
       request: async (path: string, init?: { body?: string }) => {
         if (path.endsWith("/round")) {
-          return current.lastSeq === 7 ? planFor(longRunId, "c2", 2) : planFor(longRunId, "c1", 1);
+          try {
+            return current.lastSeq === 7 ? planFor(longRunId, "c2", 2) : planFor(longRunId, "c1", 1);
+          } finally {
+            plans.done();
+          }
         }
         const body = JSON.parse(init!.body!) as { commitId: string; requestId: string };
         posts.push(body);
@@ -2027,31 +2671,31 @@ describe("the evolve continue panel ignores a second click before the request id
       <EvolveContinuePanel
         client={client as never}
         run={current}
-        onRunChanged={() => { changes += 1; }}
-        onError={() => {}}
+        onRunChanged={watch.onRunChanged}
+        onError={watch.onError}
       />
     );
     let view!: ReactTestRenderer;
     await withDigestGate(async (gate) => {
       await act(async () => { view = create(render()); });
       try {
-        await flush();
+        await actWait(plans.wait(1), "E03-switch-round first plan did not load");
         await act(async () => { actionButton(view)!.props.onClick(); });
         current = { ...current, lastSeq: 7 };
         await act(async () => { view.update(render()); });
-        await flush();
+        await actWait(plans.wait(2), "E03-switch-round next plan did not load");
         gate.release();
-        await flush();
-        await flush();
+        await actWait(gate.digestDone, "E03-switch-round late digest did not finish");
         assert.equal(posts.length, 0);
-        assert.equal(changes, 0);
+        assert.equal(watch.changes(), 0);
         assert.equal(resultText(view).includes("run-child"), false);
+        const finished = watch.wait("E03-switch-round timed out waiting for the newer round receipt");
         await act(async () => { actionButton(view)!.props.onClick(); });
-        await settle(() => posts.length === 1 && changes === 1);
+        assert.equal(await finished, "onRunChanged");
         assert.equal(posts.length, 1);
         assert.equal(posts[0]?.commitId, "c2");
         assert.equal(posts[0]?.requestId, await continueRequestId(longRunId, 2, "c2"));
-        assert.equal(changes, 1);
+        assert.equal(watch.changes(), 1);
       } finally {
         await act(async () => view.unmount());
       }
@@ -2061,22 +2705,36 @@ describe("the evolve continue panel ignores a second click before the request id
   it("E03-unmount ignores a late digest and a late receipt after unmount", async () => {
     setLanguage("zh-CN");
     const posts: Array<{ requestId: string }> = [];
-    let changes = 0;
+    const watch = watchSubmit();
+    const postStarted = deferred<void>();
+    const postFinished = deferred<void>();
     let releasePost!: () => void;
     const postGate = new Promise<void>((resolve) => { releasePost = resolve; });
+    const plans = counted();
     const client = {
       request: async (path: string, init?: { body?: string }) => {
-        if (path.endsWith("/round")) return planFor(longRunId);
+        if (path.endsWith("/round")) {
+          try {
+            return planFor(longRunId);
+          } finally {
+            plans.done();
+          }
+        }
         const body = JSON.parse(init!.body!) as { requestId: string };
         posts.push(body);
-        await postGate;
-        return {
-          parentRunId: longRunId,
-          childRun: { id: "run-child" },
-          reused: ["A"],
-          recomputed: [],
-          requestId: body.requestId,
-        };
+        postStarted.resolve();
+        try {
+          await postGate;
+          return {
+            parentRunId: longRunId,
+            childRun: { id: "run-child" },
+            reused: ["A"],
+            recomputed: [],
+            requestId: body.requestId,
+          };
+        } finally {
+          postFinished.resolve();
+        }
       },
     };
     let view!: ReactTestRenderer;
@@ -2084,37 +2742,38 @@ describe("the evolve continue panel ignores a second click before the request id
       await act(async () => {
         view = create(<EvolveContinuePanel
           client={client as never}
-          onError={() => {}}
-          onRunChanged={() => { changes += 1; }}
+          onError={watch.onError}
+          onRunChanged={watch.onRunChanged}
           run={run({ id: longRunId })}
         />);
       });
-      await flush();
+      await actWait(plans.wait(1), "E03-unmount first plan did not load");
       await act(async () => { actionButton(view)!.props.onClick(); });
       await act(async () => view.unmount());
       gate.release();
-      await flush();
+      await actWait(gate.digestDone, "E03-unmount late digest did not finish");
       assert.equal(posts.length, 0);
-      assert.equal(changes, 0);
+      assert.equal(watch.changes(), 0);
     });
 
+    restoreDigest();
     await act(async () => {
       view = create(<EvolveContinuePanel
         client={client as never}
-        onError={() => {}}
-        onRunChanged={() => { changes += 1; }}
+        onError={watch.onError}
+        onRunChanged={watch.onRunChanged}
         run={run({ id: longRunId })}
       />);
     });
     try {
-      await flush();
+      await actWait(plans.wait(2), "E03-unmount second plan did not load");
       await act(async () => { actionButton(view)!.props.onClick(); });
-      await settle(() => posts.length === 1);
+      await actWait(postStarted.promise, "E03-unmount POST did not start");
       assert.equal(posts.length, 1);
       await act(async () => view.unmount());
       releasePost();
-      await flush();
-      assert.equal(changes, 0);
+      await actWait(postFinished.promise, "E03-unmount late receipt did not finish");
+      assert.equal(watch.changes(), 0);
     } finally {
       releasePost();
     }

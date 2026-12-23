@@ -77,6 +77,17 @@ function receiptHasCitations(receipt: EvolveContinueResult | undefined): boolean
   return Boolean(receipt?.retrieval?.hits.some((hit) => hit.citations.length > 0));
 }
 
+function channelSummary(channel: { channel: string; called?: unknown; status: string }, hits: number): string {
+  const text = TEXT.evolve.continueRound;
+  const name = channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure;
+  if (typeof channel.called !== "boolean") return text.channelStatus(name, channel.status, hits);
+  return text.channelCalled(name, channel.called ? text.calledYes : text.calledNo, channel.status, hits);
+}
+
+function visibleElapsedMs(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 function receiptIdentityMatches(
   receipt: EvolveContinueResult | undefined,
   expected: { parentRunId: string; childRunId: string; sessionId: string; requestId?: string },
@@ -126,6 +137,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [planFailed, setPlanFailed] = useState(false);
+  const [historyStatsStale, setHistoryStatsStale] = useState(false);
   const [reload, setReload] = useState(0);
   const [retrievalEnabled, setRetrievalEnabled] = useState(false);
   const [artifacts, setArtifacts] = useState<ScientificArtifact[]>([]);
@@ -199,6 +211,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
 
   const clearStaleCitations = useCallback((): void => {
     clearPreview();
+    setHistoryStatsStale(true);
     setResult((current) => {
       if (!current?.retrieval) return current;
       return {
@@ -281,6 +294,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       receiptEpoch.current += 1;
       setPlan(undefined);
       setResult(undefined);
+      setHistoryStatsStale(false);
       setFailed(false);
       setPlanFailed(false);
       clearPreview();
@@ -306,6 +320,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           postedRequestId.current = undefined;
           receiptEpoch.current += 1;
           setResult(undefined);
+          setHistoryStatsStale(false);
           clearPreview();
           invalidateSubmit();
         }
@@ -334,17 +349,20 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         if (cancelled || epoch !== planEpoch.current || readEpoch !== receiptEpoch.current) return;
         if (!receiptIdentityComplete(receipt, expected)) {
           if (receiptIdentityMatches(receipt, expected) && !receiptHasCitations(receipt) && receiptRequestMatches(receipt, expected.requestId)) {
+            setHistoryStatsStale(false);
             setResult(receipt);
             return;
           }
           if (!postedChildId.current) {
             setResult(undefined);
+            setHistoryStatsStale(false);
             clearPreview();
             return;
           }
           clearStaleCitations();
           return;
         }
+        setHistoryStatsStale(false);
         setResult(receipt);
       } catch {
         if (cancelled || epoch !== planEpoch.current || readEpoch !== receiptEpoch.current) return;
@@ -458,7 +476,10 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           : withoutCitations(next);
       // A recheck that started before the child id existed cannot trust the
       // POST body. Keep the legal child and execution facts, hide citations,
-      // then re-read the child receipt.
+      // then re-read the child receipt. POST stats stay unverified until that
+      // child GET succeeds, including when the POST identity is incomplete.
+      const statsUnverified = recheckedDuringSubmit || accepted !== next;
+      setHistoryStatsStale(statsUnverified);
       setResult(recheckedDuringSubmit ? withoutCitations(accepted) : accepted);
       // A continue receipt re-verifies evidence. Drop the earlier preview and
       // any in-flight preview so only the receipt rows remain on screen.
@@ -472,12 +493,14 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         if (!submitIsCurrent(seq, requestedSession, requestedRun, round) || readEpoch !== receiptEpoch.current) return;
         if (!receiptIdentityComplete(receipt, expected)) {
           if (receiptIdentityMatches(receipt, expected) && !receiptHasCitations(receipt) && receiptRequestMatches(receipt, expected.requestId)) {
+            setHistoryStatsStale(false);
             setResult(receipt);
             return;
           }
           clearStaleCitations();
           return;
         }
+        setHistoryStatsStale(false);
         setResult(receipt);
       } catch {
         if (!submitIsCurrent(seq, requestedSession, requestedRun, round) || readEpoch !== receiptEpoch.current) return;
@@ -498,6 +521,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const reason = blocked
     ?? (plan && !plan.canContinue ? (plan.reason ?? TEXT.evolve.continueRound.noRound) : undefined);
   const alreadyContinued = result?.parentRunId === run.id;
+  const receiptElapsedMs = visibleElapsedMs(result?.retrieval?.elapsedMs);
+  const receiptStatsCurrent = !historyStatsStale;
 
   return (
     <section className="evolve-section evolve-continue">
@@ -569,18 +594,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           <p>{TEXT.evolve.continueRound.retrievalNative}</p>
           {preview.channels.map((channel) => (
             <p key={channel.channel}>
-              {channel.called === true || channel.called === false
-                ? TEXT.evolve.continueRound.channelCalled(
-                  channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure,
-                  channel.called ? TEXT.evolve.continueRound.calledYes : TEXT.evolve.continueRound.calledNo,
-                  channel.status,
-                  channel.hits.length,
-                )
-                : TEXT.evolve.continueRound.channelStatus(
-                  channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure,
-                  channel.status,
-                  channel.hits.length,
-                )}
+              {channelSummary(channel, channel.hits.length)}
               {channel.reason ? ` ${channel.reason}` : ""}
             </p>
           ))}
@@ -627,26 +641,24 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           {result.retrieval ? (
             <div className="evolve-continue-retrieval">
               <p>{TEXT.evolve.continueRound.retrievalNative}</p>
-              {result.retrieval.enabled ? null : <p>{TEXT.evolve.continueRound.retrievalOff}</p>}
-              {result.retrieval.reason ? <p>{result.retrieval.reason}</p> : null}
-              {result.retrieval.channels.map((channel) => (
+              {receiptStatsCurrent && result.retrieval.enabled === false ? <p>{TEXT.evolve.continueRound.retrievalOff}</p> : null}
+              {receiptStatsCurrent && receiptElapsedMs !== undefined ? (
+                <p>{TEXT.evolve.continueRound.retrievalElapsed(receiptElapsedMs)}</p>
+              ) : null}
+              {receiptStatsCurrent && result.retrieval.reason ? <p>{result.retrieval.reason}</p> : null}
+              {receiptStatsCurrent ? result.retrieval.channels.map((channel) => (
                 <p key={channel.channel}>
-                  {TEXT.evolve.continueRound.channelCalled(
-                    channel.channel === "sequence" ? TEXT.researchHistory.sequence : TEXT.researchHistory.structure,
-                    channel.called ? TEXT.evolve.continueRound.calledYes : TEXT.evolve.continueRound.calledNo,
-                    channel.status,
-                    channel.hits,
-                  )}
+                  {channelSummary(channel, channel.hits)}
                   {channel.reason ? ` ${channel.reason}` : ""}
                 </p>
-              ))}
-              {result.retrieval.hits.map((hit) => (
+              )) : null}
+              {receiptStatsCurrent ? result.retrieval.hits.map((hit) => (
                 <p className="evolve-continue-id" key={hit.caseId}>
                   {hit.caseId}
                   {hit.channels.map((channel) => ` ${channel.basis.metric} ${channel.basis.value} ${channel.basis.unit}`).join("")}
                   {hit.citations.map((citation) => ` ${citation.name} ${citation.version} ${citation.sha256}`).join("")}
                 </p>
-              ))}
+              )) : null}
             </div>
           ) : null}
         </div>

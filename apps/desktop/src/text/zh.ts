@@ -3363,7 +3363,8 @@ export const ZH = {
       previewFailed: "授权证据预览失败。继续仍可单独提交。",
       retrieval: "继续时查询历史",
       retrievalObject: "查询对象",
-      retrievalOff: "历史查询已关闭，两路都没有调用。",
+      retrievalOff: "历史查询已关闭。",
+      retrievalElapsed: (ms: number) => `历史查询用时 ${ms} 毫秒`,
       retrievalNative: "原生 MMseqs2 与 Foldseek 尚未验证。当前结果来自测试适配器或明确降级。",
       channelCalled: (name: string, called: string, status: string, hits: number) =>
         `${name}${called}，状态 ${status}，已核验命中 ${hits}`,

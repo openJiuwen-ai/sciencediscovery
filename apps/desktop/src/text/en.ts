@@ -3313,7 +3313,8 @@ export const EN: Text = {
       previewFailed: "Authorised evidence could not be previewed. Continue can still be submitted separately.",
       retrieval: "Query history while continuing",
       retrievalObject: "Query object",
-      retrievalOff: "History query is closed. Neither channel was called.",
+      retrievalOff: "History query is closed.",
+      retrievalElapsed: (ms: number) => `History query time · ${ms} ms`,
       retrievalNative: "Native MMseqs2 and Foldseek are unverified. These results come from a test adapter or an explicit degradation.",
       channelCalled: (name: string, called: string, status: string, hits: number) =>
         `${name} ${called}, status ${status}, verified hits ${hits}`,
