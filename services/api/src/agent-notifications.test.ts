@@ -229,6 +229,8 @@ test("SessionStore archive closes the gate; restoring the Session retains record
   store.recordIdeaBackgroundTarget(session.id, "research-archived");
   await store.archiveSession(session.id);
   assert.equal(store.isIdeaBackgroundTarget(session.id, "research-archived"), false, "archiving drops the Idea Tree completion target");
+  store.notifications.background(owner, "run-archived", "Background task finished in an archived Session");
+  assert.equal(store.notifications.unread(owner).length, 0, "an archived Session records no background notice");
   store.notifications.complete(owner, "one", "Background result retained");
   await store.restoreSession(session.id);
   assert.equal(store.notifications.prepareDelivery(owner), undefined);
