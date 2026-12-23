@@ -409,8 +409,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Dispatcher honouring the profile's resolved proxy. "environment" keeps the
  *  process proxy environment; "direct" pins a plain agent; "url" pins one proxy.
- *  When the target is known, the profile's bypass rules are resolved against it,
- *  so a localhost endpoint is not sent through an outbound proxy.
+ *  When the target is known, the profile's bypass rules — including the
+ *  environment policy's NO_PROXY, loopback bypass, and ALL_PROXY fallback — are
+ *  resolved against it, so a localhost or profile-bypassed endpoint is not sent
+ *  through an outbound proxy.
  *
  *  Every dispatcher is HTTP/1.1-only. Node's bundled undici (and this
  *  workspace's undici 8) negotiates HTTP/2 by default; an idle HTTP/2 socket
@@ -419,7 +421,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  *  egress on HTTP/1.1, where idle timeouts are handled inside the request
  *  lifecycle instead (#2772). */
 export function proxyDispatcher(proxy: ResolvedProxy | undefined, target?: string): Dispatcher {
-  if (target && proxy) proxy = resolveRoute(target, proxy);
+  if (target) proxy = resolveRoute(target, proxy ?? { mode: "environment" });
   if (!proxy || proxy.mode === "environment") {
     return new EnvHttpProxyAgent({ allowH2: false });
   }

@@ -976,7 +976,10 @@ start_stack() {
     status=$?
   fi
   set -e
-  local exited_name="${pid_names[$exited_pid]:-unknown}"
+  local exited_name="unknown"
+  if [[ -n "$exited_pid" ]]; then
+    exited_name="${pid_names[$exited_pid]:-unknown}"
+  fi
   if (( status > 128 )); then
     local exited_signal
     exited_signal="$(kill -l $((status - 128)) 2>/dev/null || echo unknown)"

@@ -145,7 +145,7 @@ export async function completeChatRequest(
   }
   const probe = createModelRequest(selected, systemPrompt, body.messages.filter(m => m.role !== "system"), tools,
     { maxTokens: body.max_tokens ?? resolveModelClientPolicy().maxTokens, maxRetries: 0, requestTimeoutMs: 90_000, temperature: body.temperature, topP: body.top_p, thinking: body.thinking }, false);
-  const dispatcher = proxyDispatcher(endpoint.proxy);
+  const dispatcher = proxyDispatcher(endpoint.proxy, probe.url);
   try {
     let response: Response;
     if (fetchImpl) response = await fetchImpl(probe.url, { method: "POST", headers: probe.headers, body: probe.body, signal,
