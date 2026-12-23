@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import type { TestContext } from "node:test";
 import { tmpdir } from "node:os";
@@ -14,6 +14,7 @@ import { CasStore } from "../../packages/cas/src/index.js";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { ArtifactCandidate, McpInvocation, McpToolResult } from "../../packages/schema/src/index.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
+import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
@@ -60,9 +61,12 @@ async function setup(t: TestContext, reply: Provider) {
   const extensions = resolve(directory, "extensions.json");
   const prior = process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH;
   t.after(async () => {
-    if (prior === undefined) delete process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH;
-    else process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = prior;
-    await rm(directory, { recursive: true, force: true });
+    try {
+      if (prior === undefined) delete process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH;
+      else process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = prior;
+    } finally {
+      await cleanupTempDir(directory, { label: "swarm-literature-wire dataDir" });
+    }
   });
   await writeFile(configuration, JSON.stringify({ data_sources: {
     arxiv: { api_query: `${upstream.url}/arxiv`, article_template: "https://arxiv.org/abs/{identifier}",

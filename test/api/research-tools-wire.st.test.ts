@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { TestContext } from "node:test";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import type { EvolveEventRecord, EvolveRun, EvolveRunSummary, ScientificArtifact
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
+import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
@@ -163,16 +164,26 @@ async function setup(t: TestContext, transport?: SearchTransport) {
   let closeControl: (() => Promise<void>) | undefined;
   sidecar.on("error", error => { processError = error; });
   for (const stream of [sidecar.stdout, sidecar.stderr]) stream.on("data", chunk => processLogs.push(String(chunk)));
-  t.after(async () => {
-    await closeControl?.();
+  const stopSidecar = async () => {
     if (sidecar.pid && sidecar.exitCode === null && sidecar.signalCode === null) {
       const exited = new Promise<void>(done => sidecar.once("exit", () => done()));
       sidecar.kill("SIGTERM");
       const force = setTimeout(() => sidecar.kill("SIGKILL"), 5_000);
       try { await exited; } finally { clearTimeout(force); }
     }
-    await rm(directory, { recursive: true, force: true });
-  });
+  };
+  const teardown = async () => {
+    try { await closeControl?.(); }
+    finally {
+      try { await stopSidecar(); }
+      finally { await cleanupTempDir(directory, { label: "owned-research-wire dataDir" }); }
+    }
+  };
+  let finalCleanupRegistered = false;
+  // Registered before the fixture so a setup failure still stops the sidecar.
+  // A successful setup yields to the final hook below, which runs after the
+  // fixture's API/model close hooks because node:test runs after hooks FIFO.
+  t.after(async () => { if (!finalCleanupRegistered) await teardown(); });
   const origin = await waitFor(async () => {
     if (processError) throw processError;
     const log = processLogs.join("");
@@ -184,6 +195,8 @@ async function setup(t: TestContext, transport?: SearchTransport) {
   const engine = researchProvider();
   const fixture = await swarmArtifactFixture(t, { dataDir: directory, evolve: { url: boundary?.url ?? origin, internalToken } }, engine.respond);
   closeControl = fixture.api.stop;
+  t.after(teardown);
+  finalCleanupRegistered = true;
   const readiness = await fixture.api.request("/api/evolve/status");
   assert.equal(readiness.status, 200);
   assert.equal((await readiness.json() as { state: string }).state, "ready", processLogs.join(""));

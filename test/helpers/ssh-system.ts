@@ -11,6 +11,7 @@ import { dirname, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 import { RemoteComputeClient } from "../../packages/executor/src/remote-compute.js";
+import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { observe } from "./runner-process.js";
 
 const run = promisify(execFile);
@@ -56,7 +57,10 @@ export async function ownedSshd(t: TestContext) {
     if (!daemon || daemon.exitCode !== null || daemon.signalCode !== null) return;
     const end = once(daemon, "exit"); process.kill(-daemon.pid!, "SIGTERM"); await end;
   };
-  t.after(async () => { await stop(); await rm(root, { force: true, recursive: true }); });
+  t.after(async () => {
+    try { await stop(); }
+    finally { await cleanupTempDir(root, { label: "owned-sshd dataDir" }); }
+  });
   await start();
   const untrusted = { destination: "127.0.0.1", port, credentials: { username: "science-st", privateKey: await readFile(key, "utf8") } };
   const client = new RemoteComputeClient("/unused-owned-ssh-config"); t.after(() => client.close());

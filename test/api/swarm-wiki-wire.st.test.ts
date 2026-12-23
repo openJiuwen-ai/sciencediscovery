@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -13,6 +13,7 @@ import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.j
 import type { McpInvocation, McpToolResult } from "../../packages/schema/src/index.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
 import { nativeArtifactFixture } from "../../services/api/src/native-artifact.fixture.js";
+import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { prepareResearchPython } from "./research-python-runtime.mjs";
@@ -70,11 +71,14 @@ async function setup(t: TestContext, reply: (call: Call, response: ServerRespons
   const changed = { SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH: extensions, SCIENCE_AGENT_LLM_WIKI_URL: upstream.url };
   const before = Object.fromEntries(Object.keys(changed).map(key => [key, process.env[key]]));
   t.after(async () => {
-    for (const [key, value] of Object.entries(before)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+    try {
+      for (const [key, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    } finally {
+      await cleanupTempDir(dir, { label: "swarm-wiki-wire dataDir" });
     }
-    await rm(dir, { recursive: true, force: true });
   });
   Object.assign(process.env, changed);
   const f = await nativeArtifactFixture(t, {}, undefined, {

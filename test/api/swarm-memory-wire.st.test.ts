@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import type { TestContext } from "node:test";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -13,6 +13,7 @@ import type { MemoryGraphHit, ScientificArtifact, ScientificArtifactVersion, Ses
 import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
@@ -46,13 +47,16 @@ async function memoryFixture(t: TestContext) {
   child.on("error", error => { failure = error; });
   for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => processLogs.push(String(chunk)));
   t.after(async () => {
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
-      const closed = new Promise<void>(done => child.once("exit", () => done()));
-      child.kill("SIGTERM");
-      const force = setTimeout(() => child.kill("SIGKILL"), 5_000);
-      try { await closed; } finally { clearTimeout(force); }
+    try {
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        const closed = new Promise<void>(done => child.once("exit", () => done()));
+        child.kill("SIGTERM");
+        const force = setTimeout(() => child.kill("SIGKILL"), 5_000);
+        try { await closed; } finally { clearTimeout(force); }
+      }
+    } finally {
+      await cleanupTempDir(directory, { label: "swarm-memory-wire dataDir" });
     }
-    await rm(directory, { recursive: true, force: true });
   });
   const url = await waitFor(async () => {
     if (failure) throw failure;
