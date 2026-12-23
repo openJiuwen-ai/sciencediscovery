@@ -125,6 +125,7 @@ test("a rrule needs DTSTART plus RRULE, bounds COUNT and UNTIL, and respects tim
   expectCode(() => parseTiming({ kind: "rrule", rrule: "DTSTART:20260101T090000Z\nRRULE:FREQ=SECONDLY" }), "SCHEDULE_INVALID_TIMING", /not supported/);
   expectCode(() => parseTiming({ kind: "rrule", rrule: "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=2;UNTIL=20260102T090000Z" }), "SCHEDULE_INVALID_TIMING", /cannot be combined/);
   expectCode(() => parseTiming({ kind: "rrule", rrule: "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;BYDAY=1MO" }), "SCHEDULE_INVALID_TIMING", /ordinals/);
+  expectCode(() => parseTiming({ kind: "rrule", rrule: "DTSTART:20260101T090000Z\nRRULE:FREQ=WEEKLY;BYMONTHDAY=13" }), "SCHEDULE_INVALID_TIMING", /BYMONTHDAY.*WEEKLY/);
   expectCode(() => parseTiming({ kind: "rrule", rrule: "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;BYSECOND=0" }), "SCHEDULE_INVALID_TIMING", /not supported/);
   expectCode(() => parseTiming({ kind: "rrule", rrule: "DTSTART;TZID=Asia/Shanghai:20260230T090000\nRRULE:FREQ=DAILY" }), "SCHEDULE_INVALID_TIMING", /valid timestamp/);
   expectCode(() => parseTiming({ kind: "rrule", rrule: "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY", timezone: "Asia/Shanghai" }), "SCHEDULE_INVALID_TIMING", /conflicts/);
