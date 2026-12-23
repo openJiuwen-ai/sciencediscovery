@@ -73,6 +73,8 @@ async function install(page: import("@playwright/test").Page, locale: "zh-CN" | 
     title: "后台任务验收会话",
   } as never);
   await installMockApi(page, { sessions: [session] });
+  await page.route("**/api/sessions/*/idea-tree/research", (route) => route.fulfill({ json: { items: [] } }));
+  await page.route("**/api/sessions/*/idea-tree/graph*", (route) => route.fulfill({ json: { graph: null, hasIdeaTreeRun: false, treeIds: [] } }));
   await page.route("**/api/sessions/**/background-tasks**", async (route) => {
     const request = route.request();
     if (request.method() === "POST" && request.url().includes("/actions/stop")) {
@@ -133,6 +135,7 @@ test("header entry, popover grouping/fold/clear, long command, sidebar state, st
   await expect(notice).not.toContainText("get_idea_research");
   await expect(notice).not.toContainText("report to the user");
   await expect(page.locator("body")).not.toContainText("MODEL-ONLY-PROMPT");
+  await expect(page.locator("body")).not.toContainText("not mocked");
   await page.screenshot({ path: "test-results/background-tasks-zh-CN.png", fullPage: true });
 });
 
@@ -143,5 +146,6 @@ test("English locale renders the background task entry and notice", { tag: ["@ui
   await expect(page.locator(".is-background-notice")).toContainText("Background task notice");
   await expect(page.locator(".is-background-notice")).toContainText("A background task finished");
   await expect(page.locator(".is-background-notice")).not.toContainText("get_idea_research");
+  await expect(page.locator("body")).not.toContainText("not mocked");
   await page.screenshot({ path: "test-results/background-tasks-en.png", fullPage: true });
 });
