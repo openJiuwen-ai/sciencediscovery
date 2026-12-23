@@ -223,6 +223,9 @@ export class AgentNotifications {
   /** A background task reached its terminal condition. One notice per target
    *  id; callers that can fire more than once rely on that uniqueness. */
   background(owner: ExecutionOwner, sourceId: string, message: string): void {
+    // An archived Session is read-only and must not collect new background
+    // completion notices (they would otherwise survive a later restore).
+    if (this.archived(owner.sessionId)) return;
     this.insert(owner, "background", sourceId, message);
   }
 
