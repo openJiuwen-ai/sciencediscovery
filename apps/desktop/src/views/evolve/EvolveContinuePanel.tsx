@@ -17,6 +17,8 @@
  *
  * Production engines and snapshot runs stay read-only and say why. A second
  * click reuses the same request id so one continue cannot create two children.
+ * The submit lock is taken before the request id is generated, so a second
+ * click cannot start another continue while that identity is still pending.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -135,6 +137,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   const requestId = useRef<string | undefined>(undefined);
   const previewSeq = useRef(0);
   const submitSeq = useRef(0);
+  const submitLock = useRef<number | undefined>(undefined);
   const receiptEpoch = useRef(0);
   const postedChildId = useRef<string | undefined>(undefined);
   const postedRequestId = useRef<string | undefined>(undefined);
@@ -190,6 +193,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
 
   const invalidateSubmit = (): void => {
     submitSeq.current += 1;
+    submitLock.current = undefined;
     setBusy(false);
   };
 
@@ -387,8 +391,10 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   }, [artifactId, client, retrievalEnabled, run.id, run.sessionId, versionId, versions]);
 
   const submit = useCallback(async (): Promise<void> => {
-    if (busy || refreshing || planFailed || !plan?.canContinue || !plan.lastRound) return;
+    if (submitLock.current !== undefined || busy || refreshing || planFailed || !plan?.canContinue || !plan.lastRound) return;
     const seq = submitSeq.current;
+    submitLock.current = seq;
+    setBusy(true);
     const round = roundIdentity(plan);
     const requestedSession = run.sessionId;
     const requestedRun = run.id;
@@ -398,15 +404,22 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     const retrievalObject = retrievalEnabled && versionId && versions.some((version) => version.id === versionId && version.artifactId === artifactId)
       ? { versionId }
       : undefined;
-    if (!requestId.current) {
-      const generated = await continueRequestId(requestedRun, engineRound, commitId);
-      if (!submitIsCurrent(seq, requestedSession, requestedRun, round)) return;
-      if (!requestId.current) requestId.current = generated;
-    }
-    if (!submitIsCurrent(seq, requestedSession, requestedRun, round) || !requestId.current) return;
-    const startedReceiptEpoch = receiptEpoch.current;
-    setBusy(true);
     try {
+      if (!requestId.current) {
+        let generated: string;
+        try {
+          generated = await continueRequestId(requestedRun, engineRound, commitId);
+        } catch (reason: unknown) {
+          if (!submitIsCurrent(seq, requestedSession, requestedRun, round)) return;
+          setFailed(true);
+          onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
+          return;
+        }
+        if (!submitIsCurrent(seq, requestedSession, requestedRun, round)) return;
+        if (!requestId.current) requestId.current = generated;
+      }
+      if (!submitIsCurrent(seq, requestedSession, requestedRun, round) || !requestId.current) return;
+      const startedReceiptEpoch = receiptEpoch.current;
       const next = await continueEvolveRun(client, requestedRun, {
         requestId: requestId.current,
         sessionId: requestedSession,
@@ -468,7 +481,10 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       setFailed(true);
       onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      if (submitIsCurrent(seq, requestedSession, requestedRun, round)) setBusy(false);
+      if (submitLock.current === seq) {
+        submitLock.current = undefined;
+        if (submitIsCurrent(seq, requestedSession, requestedRun, round)) setBusy(false);
+      }
     }
   }, [artifactId, busy, clearPreview, client, plan, planFailed, refreshing, retrievalEnabled, run.id, run.sessionId, versionId, versions]);
 

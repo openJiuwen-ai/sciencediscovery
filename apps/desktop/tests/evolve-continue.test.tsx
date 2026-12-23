@@ -20,7 +20,7 @@
  */
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { describe, it } = createTest(import.meta.url, {
+const { afterEach, describe, it } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
@@ -1593,4 +1593,486 @@ describe("V01 posted receipt recheck after the same round refreshes", () => {
       });
     }
   }
+});
+
+describe("the evolve continue panel ignores a second click before the request id is ready", { concurrency: 1 }, () => {
+  const longRunId = `run-${"x".repeat(120)}`;
+  const realDigest = crypto.subtle.digest.bind(crypto.subtle);
+
+  function restoreDigest(): void {
+    Object.defineProperty(crypto.subtle, "digest", {
+      configurable: true,
+      writable: true,
+      value: realDigest,
+    });
+  }
+
+  afterEach(() => { restoreDigest(); });
+
+  async function settle(ready: () => boolean): Promise<void> {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await flush();
+      if (ready()) return;
+    }
+    assert.fail("continue panel did not settle");
+  }
+
+  function planFor(runId: string, commitId = "c1", engineRound = 1, sessionId = "session-1"): EvolveContinuePlan {
+    const base = plan();
+    return {
+      ...base,
+      runId,
+      sessionId,
+      lastRound: { ...base.lastRound!, commitId, engineRound },
+    };
+  }
+
+  function actionButton(view: ReactTestRenderer): ReactTestInstance | undefined {
+    return view.root.findAll((node) =>
+      node.type === "button" && (
+        node.props.children === TEXT.evolve.continueRound.continue
+        || node.props.children === TEXT.evolve.continueRound.continuing
+        || node.props.children === TEXT.evolve.continueRound.retry
+      ))[0];
+  }
+
+  function resultText(view: ReactTestRenderer): string {
+    return JSON.stringify(view.toJSON());
+  }
+
+  async function withDigestGate<T>(
+    body: (gate: { release: () => void; digests: () => number }) => Promise<T>,
+  ): Promise<T> {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let count = 0;
+    Object.defineProperty(crypto.subtle, "digest", {
+      configurable: true,
+      writable: true,
+      value: async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+        count += 1;
+        await pending;
+        return realDigest(algorithm, data);
+      },
+    });
+    try {
+      return await body({ release, digests: () => count });
+    } finally {
+      release();
+      restoreDigest();
+    }
+  }
+
+  async function withDigestFailure<T>(body: () => Promise<T>): Promise<T> {
+    Object.defineProperty(crypto.subtle, "digest", {
+      configurable: true,
+      writable: true,
+      value: async () => {
+        throw new Error("digest failed");
+      },
+    });
+    try {
+      return await body();
+    } finally {
+      restoreDigest();
+    }
+  }
+
+  it("E03-same-frame posts once when continue is clicked twice before digest resolves", async () => {
+    setLanguage("zh-CN");
+    const requestId = await continueRequestId(longRunId, 1, "c1");
+    const posts: Array<{ requestId: string }> = [];
+    let changes = 0;
+    const errors: string[] = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return planFor(longRunId);
+        posts.push(JSON.parse(init!.body!) as { requestId: string });
+        return {
+          parentRunId: longRunId,
+          parentEngineRound: 1,
+          parentCommitId: "c1",
+          childRun: { id: "run-child" },
+          reused: ["A"],
+          recomputed: [],
+          requestId,
+        };
+      },
+    };
+    let view!: ReactTestRenderer;
+    await withDigestGate(async (gate) => {
+      await act(async () => {
+        view = create(<EvolveContinuePanel
+          client={client as never}
+          onError={(message) => { errors.push(message); }}
+          onRunChanged={() => { changes += 1; }}
+          run={run({ id: longRunId })}
+        />);
+      });
+      try {
+        await flush();
+        const button = actionButton(view);
+        assert.ok(button && !button.props.disabled);
+        await act(async () => {
+          button.props.onClick();
+          button.props.onClick();
+        });
+        assert.equal(posts.length, 0);
+        gate.release();
+        await settle(() => posts.length === 1 && changes === 1);
+        assert.equal(posts.length, 1);
+        assert.equal(posts[0]?.requestId, requestId);
+        assert.equal(changes, 1);
+        assert.equal(errors.length, 0);
+        assert.ok(resultText(view).includes("run-child"));
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+  });
+
+  it("E03-two-acts posts once when continue is clicked again before digest resolves", async () => {
+    setLanguage("zh-CN");
+    const requestId = await continueRequestId(longRunId, 1, "c1");
+    const posts: Array<{ requestId: string }> = [];
+    let changes = 0;
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return planFor(longRunId);
+        posts.push(JSON.parse(init!.body!) as { requestId: string });
+        return {
+          parentRunId: longRunId,
+          childRun: { id: "run-child" },
+          reused: ["A"],
+          recomputed: [],
+          requestId,
+        };
+      },
+    };
+    let view!: ReactTestRenderer;
+    await withDigestGate(async (gate) => {
+      await act(async () => {
+        view = create(<EvolveContinuePanel
+          client={client as never}
+          onError={() => {}}
+          onRunChanged={() => { changes += 1; }}
+          run={run({ id: longRunId })}
+        />);
+      });
+      try {
+        await flush();
+        const first = actionButton(view);
+        assert.ok(first && !first.props.disabled);
+        await act(async () => { first.props.onClick(); });
+        assert.equal(posts.length, 0);
+        const second = actionButton(view);
+        assert.ok(second);
+        await act(async () => { second.props.onClick(); });
+        gate.release();
+        await settle(() => posts.length === 1 && changes === 1);
+        assert.equal(posts.length, 1);
+        assert.equal(posts[0]?.requestId, requestId);
+        assert.equal(changes, 1);
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+  });
+
+  it("E03-digest-fail retries after request id generation fails and then posts once", async () => {
+    setLanguage("zh-CN");
+    const requestId = await continueRequestId(longRunId, 1, "c1");
+    const posts: Array<{ requestId: string }> = [];
+    const errors: string[] = [];
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return planFor(longRunId);
+        posts.push(JSON.parse(init!.body!) as { requestId: string });
+        return {
+          parentRunId: longRunId,
+          childRun: { id: "run-child" },
+          reused: ["A"],
+          recomputed: [],
+          requestId,
+        };
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={client as never}
+        onError={(message) => { errors.push(message); }}
+        onRunChanged={() => {}}
+        run={run({ id: longRunId })}
+      />);
+    });
+    try {
+      await flush();
+      await withDigestFailure(async () => {
+        await act(async () => { actionButton(view)!.props.onClick(); });
+        await settle(() => errors.length >= 1);
+      });
+      assert.equal(posts.length, 0);
+      assert.ok(errors.length >= 1);
+      const retry = view.root.findAll((node) =>
+        node.type === "button" && node.props.children === TEXT.evolve.continueRound.retry)[0];
+      assert.ok(retry && !retry.props.disabled);
+      await act(async () => { retry.props.onClick(); });
+      await settle(() => posts.length === 1);
+      assert.equal(posts.length, 1);
+      assert.equal(posts[0]?.requestId, requestId);
+    } finally {
+      restoreDigest();
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("E03-submit-fail reuses the same hashed request id after a continue submit fails", async () => {
+    setLanguage("zh-CN");
+    const requestId = await continueRequestId(longRunId, 1, "c1");
+    const posts: Array<{ requestId: string }> = [];
+    let digests = 0;
+    Object.defineProperty(crypto.subtle, "digest", {
+      configurable: true,
+      writable: true,
+      value: async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+        digests += 1;
+        return realDigest(algorithm, data);
+      },
+    });
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return planFor(longRunId);
+        posts.push(JSON.parse(init!.body!) as { requestId: string });
+        if (posts.length === 1) throw new Error("offline");
+        return {
+          parentRunId: longRunId,
+          childRun: { id: "run-child" },
+          reused: ["A"],
+          recomputed: [],
+          requestId,
+        };
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={client as never}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run({ id: longRunId })}
+      />);
+    });
+    try {
+      await flush();
+      await act(async () => { actionButton(view)!.props.onClick(); });
+      await settle(() => posts.length === 1);
+      const retry = view.root.findAll((node) =>
+        node.type === "button" && node.props.children === TEXT.evolve.continueRound.retry)[0];
+      assert.ok(retry);
+      await act(async () => { retry.props.onClick(); });
+      await settle(() => posts.length === 2);
+      assert.equal(posts.length, 2);
+      assert.equal(posts[0]?.requestId, requestId);
+      assert.equal(posts[1]?.requestId, requestId);
+      assert.equal(digests, 1);
+    } finally {
+      restoreDigest();
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("E03-switch-run does not let a late request unlock a newer run or write the old receipt", async () => {
+    setLanguage("zh-CN");
+    let current = run({ id: longRunId });
+    const posts: Array<{ runId: string; requestId: string }> = [];
+    const gates = new Map<string, { promise: Promise<void>; release: () => void }>();
+    const gateFor = (runId: string) => {
+      const existing = gates.get(runId);
+      if (existing) return existing;
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => { release = resolve; });
+      const created = { promise, release };
+      gates.set(runId, created);
+      return created;
+    };
+    let changes = 0;
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) {
+          const runId = path.split("/")[4]!;
+          return planFor(runId, "c1", 1, current.sessionId);
+        }
+        const runId = path.split("/")[4]!;
+        const body = JSON.parse(init!.body!) as { requestId: string };
+        posts.push({ runId, requestId: body.requestId });
+        await gateFor(runId).promise;
+        return {
+          parentRunId: runId,
+          childRun: { id: `${runId}-child` },
+          reused: ["A"],
+          recomputed: [],
+          requestId: body.requestId,
+        };
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel
+        client={client as never}
+        run={current}
+        onRunChanged={() => { changes += 1; }}
+        onError={() => {}}
+      />
+    );
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(render()); });
+    try {
+      await flush();
+      await act(async () => { actionButton(view)!.props.onClick(); });
+      await settle(() => posts.length === 1);
+      assert.equal(posts.length, 1);
+      current = run({ id: "run-next", sessionId: "session-1" });
+      await act(async () => { view.update(render()); });
+      await flush();
+      await act(async () => { actionButton(view)!.props.onClick(); });
+      await settle(() => posts.length === 2);
+      assert.equal(posts.length, 2);
+      gateFor(longRunId).release();
+      await flush();
+      await flush();
+      assert.equal(resultText(view).includes(`${longRunId}-child`), false);
+      assert.equal(changes, 0);
+      const nextButton = actionButton(view);
+      assert.ok(nextButton?.props.disabled, "old request cleared the newer continue protection");
+      await act(async () => { nextButton!.props.onClick(); });
+      assert.equal(posts.length, 2);
+      gateFor("run-next").release();
+      await settle(() => changes === 1);
+      assert.equal(posts.length, 2);
+      assert.equal(changes, 1);
+      assert.ok(resultText(view).includes("run-next-child"));
+      assert.equal(resultText(view).includes(`${longRunId}-child`), false);
+    } finally {
+      for (const gate of gates.values()) gate.release();
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("E03-switch-round does not post the previous round after the committed round changes", async () => {
+    setLanguage("zh-CN");
+    let current = run({ id: longRunId, lastSeq: 4 });
+    const posts: Array<{ commitId: string; requestId: string }> = [];
+    let changes = 0;
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) {
+          return current.lastSeq === 7 ? planFor(longRunId, "c2", 2) : planFor(longRunId, "c1", 1);
+        }
+        const body = JSON.parse(init!.body!) as { commitId: string; requestId: string };
+        posts.push(body);
+        return {
+          parentRunId: longRunId,
+          childRun: { id: "run-child" },
+          reused: ["A"],
+          recomputed: [],
+          requestId: body.requestId,
+        };
+      },
+    };
+    const render = () => (
+      <EvolveContinuePanel
+        client={client as never}
+        run={current}
+        onRunChanged={() => { changes += 1; }}
+        onError={() => {}}
+      />
+    );
+    let view!: ReactTestRenderer;
+    await withDigestGate(async (gate) => {
+      await act(async () => { view = create(render()); });
+      try {
+        await flush();
+        await act(async () => { actionButton(view)!.props.onClick(); });
+        current = { ...current, lastSeq: 7 };
+        await act(async () => { view.update(render()); });
+        await flush();
+        gate.release();
+        await flush();
+        await flush();
+        assert.equal(posts.length, 0);
+        assert.equal(changes, 0);
+        assert.equal(resultText(view).includes("run-child"), false);
+        await act(async () => { actionButton(view)!.props.onClick(); });
+        await settle(() => posts.length === 1 && changes === 1);
+        assert.equal(posts.length, 1);
+        assert.equal(posts[0]?.commitId, "c2");
+        assert.equal(posts[0]?.requestId, await continueRequestId(longRunId, 2, "c2"));
+        assert.equal(changes, 1);
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+  });
+
+  it("E03-unmount ignores a late digest and a late receipt after unmount", async () => {
+    setLanguage("zh-CN");
+    const posts: Array<{ requestId: string }> = [];
+    let changes = 0;
+    let releasePost!: () => void;
+    const postGate = new Promise<void>((resolve) => { releasePost = resolve; });
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return planFor(longRunId);
+        const body = JSON.parse(init!.body!) as { requestId: string };
+        posts.push(body);
+        await postGate;
+        return {
+          parentRunId: longRunId,
+          childRun: { id: "run-child" },
+          reused: ["A"],
+          recomputed: [],
+          requestId: body.requestId,
+        };
+      },
+    };
+    let view!: ReactTestRenderer;
+    await withDigestGate(async (gate) => {
+      await act(async () => {
+        view = create(<EvolveContinuePanel
+          client={client as never}
+          onError={() => {}}
+          onRunChanged={() => { changes += 1; }}
+          run={run({ id: longRunId })}
+        />);
+      });
+      await flush();
+      await act(async () => { actionButton(view)!.props.onClick(); });
+      await act(async () => view.unmount());
+      gate.release();
+      await flush();
+      assert.equal(posts.length, 0);
+      assert.equal(changes, 0);
+    });
+
+    await act(async () => {
+      view = create(<EvolveContinuePanel
+        client={client as never}
+        onError={() => {}}
+        onRunChanged={() => { changes += 1; }}
+        run={run({ id: longRunId })}
+      />);
+    });
+    try {
+      await flush();
+      await act(async () => { actionButton(view)!.props.onClick(); });
+      await settle(() => posts.length === 1);
+      assert.equal(posts.length, 1);
+      await act(async () => view.unmount());
+      releasePost();
+      await flush();
+      assert.equal(changes, 0);
+    } finally {
+      releasePost();
+    }
+  });
 });
