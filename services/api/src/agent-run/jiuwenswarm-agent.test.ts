@@ -19,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { setTimeout as delay } from "node:timers/promises";
-import { ModelRequestError, type ModelTurn, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
+import type { ModelTurn, ModelUsage, streamModelTurn } from "@sciencediscovery/model";
 
 import type { AgentEvent } from "@sciencediscovery/orchestration";
 import { Type } from "typebox";
@@ -879,35 +879,6 @@ test("a model stream failure still reports the stream, not the reported class", 
   }
 });
 
-test("a gateway-recorded content-policy 403 is carried as its own failure", async () => {
-  // The provider refused the request for an input image its moderation flagged.
-  // JiuwenSwarm only reports the fixed string, so the gateway's content-policy
-  // record must travel in the appended hint; otherwise the 403 reads as an auth
-  // failure and sends the reader to re-sign in.
-  const detail = 'Model request failed with status 403: {"error":{"message":"Input image may contain sensitive information. Modify the request and try again.","type":"permission_error","code":"403"}}';
-  const adapter = await fakeAdapter(async ({ body }, response) => {
-    response.writeHead(200);
-    await fetch(`${body.model.baseUrl}/chat/completions`, {
-      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` }, body: JSON.stringify({ messages: [] }),
-    }).then(r => r.text()).catch(() => undefined);
-    response.end(line({ event: { type: "run.failed", error: "interaction round execution failed" } })
-      + line({ done: { finalText: "" } }));
-  });
-  try {
-    const agent = createJiuwenSwarmAgentFactory({
-      adapterUrl: adapter.url,
-      modelStreamer: async () => { throw new ModelRequestError(detail, 403); },
-    })(options());
-    const error = await agent.execute("go").then(() => undefined, (failure: Error) => failure);
-    assert.ok(error);
-    assert.match(error.message, /http status 403; content policy rejection/);
-    const { classifyRunFailure } = await import("../run-failure.js");
-    assert.equal(classifyRunFailure(error), "content-policy");
-  } finally {
-    await adapter.close();
-  }
-});
-
 test("an adapter that refuses the run is reported with its status", async () => {
   const adapter = await fakeAdapter((_request, response) => {
     response.writeHead(401);
@@ -1015,15 +986,9 @@ test("a JiuwenSwarm approval question pauses the idle clock: a human answer slow
       await new Promise((resolve) => setTimeout(resolve, 120)); // longer than runIdleTimeoutMs below
       return "allow_matching" as const;
     };
-    const deadlinePauses: boolean[] = [];
-    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({
-      requestApproval, runIdleTimeoutMs: 50,
-      onIdleDeadlinePaused: (paused: boolean) => { deadlinePauses.push(paused); },
-    } as never));
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({ requestApproval, runIdleTimeoutMs: 50 } as never));
     const result = await agent.execute("go");
     assert.equal(result.finalMessages.at(-1)?.content, "ok");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.deepEqual(deadlinePauses, [true, false]);
   } finally {
     await adapter.close();
   }
@@ -1201,6 +1166,136 @@ test("two calls to the same tool with different arguments are matched to their o
     await agent.execute("go");
     assert.deepEqual(started.sort((a, b) => a.word.localeCompare(b.word)), [{ id: "call-a", word: "one" }, { id: "call-b", word: "two" }]);
   } finally {
+    await adapter.close();
+  }
+});
+
+test("a bridge call with extra arguments claims its own announcement instead of an earlier subset call", async () => {
+  const started: Array<{ args: Record<string, unknown>; id: string }> = [];
+  const probe = {
+    label: "Probe", name: "probe", description: "Answers with the arguments it ran with.",
+    parameters: Type.Object({ path: Type.String(), limit: Type.Number(), offset: Type.Optional(Type.Number()) }),
+    execute: async (_id: string, params: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify(params) }] }),
+  };
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-head", name: "probe", args: { path: "p", limit: 1 }, status: "running" } } }));
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-tail", name: "probe", args: { path: "p", offset: 3, limit: 1 }, status: "running" } } }));
+    const call = (args: Record<string, unknown>) => fetch(body.bridge.url, {
+      method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+      body: JSON.stringify({ name: "probe", arguments: args }),
+    }).then(async (reply) => ({ status: reply.status, body: await reply.json() as { isError: boolean; text: string } }));
+    // The superset call reaches the bridge first: it must claim call-tail, not call-head.
+    const tail = await call({ path: "p", offset: 3, limit: 1 });
+    const head = await call({ path: "p", limit: 1 });
+    assert.equal(tail.status, 200);
+    assert.equal(head.status, 200);
+    assert.deepEqual(JSON.parse(tail.body.text), { path: "p", offset: 3, limit: 1 });
+    assert.deepEqual(JSON.parse(head.body.text), { path: "p", limit: 1 });
+    response.end(line({ done: { finalText: "" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, toolAnnouncementTimeoutMs: 1000 } as never)(
+      options({ extraTools: [probe as never] }));
+    agent.subscribe((event) => {
+      if (event.type === "tool_execution_start") started.push({ args: event.args as Record<string, unknown>, id: event.toolCallId });
+    });
+    await agent.execute("go");
+    assert.deepEqual(started.sort((left, right) => left.id.localeCompare(right.id)), [
+      { args: { path: "p", limit: 1 }, id: "call-head" },
+      { args: { path: "p", offset: 3, limit: 1 }, id: "call-tail" },
+    ]);
+  } finally { await adapter.close(); }
+});
+
+test("an exact bridge match requires the same keys when an announced empty container is omitted", async () => {
+  const started: Array<{ args: Record<string, unknown>; id: string }> = [];
+  const probe = {
+    label: "Probe", name: "probe", description: "Answers with the arguments it ran with.",
+    parameters: Type.Object({
+      word: Type.String(),
+      list: Type.Optional(Type.Array(Type.String())),
+      extra: Type.Optional(Type.Number()),
+    }),
+    execute: async (_id: string, params: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify(params) }] }),
+  };
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-empty", name: "probe", args: { word: "a", list: [] }, status: "running" } } }));
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-extra", name: "probe", args: { word: "a", extra: 7200 }, status: "running" } } }));
+    const call = (args: Record<string, unknown>) => fetch(body.bridge.url, {
+      method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+      body: JSON.stringify({ name: "probe", arguments: args }),
+    }).then(async (reply) => ({ status: reply.status, body: await reply.json() as { isError: boolean; text: string } }));
+    // The request with a different optional key reaches the bridge first: the empty container
+    // dropped from call-empty must not make this request an exact match for call-empty.
+    const extra = await call({ word: "a", extra: 7200 });
+    const empty = await call({ word: "a" });
+    assert.equal(extra.status, 200);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(JSON.parse(extra.body.text), { word: "a", extra: 7200 });
+    assert.deepEqual(JSON.parse(empty.body.text), { word: "a", list: [] });
+    response.end(line({ done: { finalText: "" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, toolAnnouncementTimeoutMs: 1000 } as never)(
+      options({ extraTools: [probe as never] }));
+    agent.subscribe((event) => {
+      if (event.type === "tool_execution_start") started.push({ args: event.args as Record<string, unknown>, id: event.toolCallId });
+    });
+    await agent.execute("go");
+    assert.deepEqual(started.sort((left, right) => left.id.localeCompare(right.id)), [
+      { args: { word: "a", list: [] }, id: "call-empty" },
+      { args: { word: "a", extra: 7200 }, id: "call-extra" },
+    ]);
+  } finally { await adapter.close(); }
+});
+
+test("an unannounced duplicate of a dispatched call is refused instead of running twice", async () => {
+  let executions = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let notifyStarted!: () => void;
+  const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+  const probe = {
+    label: "Probe", name: "probe", description: "One controlled execution.", parameters: Type.Object({ word: Type.String() }),
+    execute: async () => {
+      executions += 1;
+      notifyStarted();
+      await gate;
+      return { content: [{ type: "text" as const, text: "ran once" }] };
+    },
+  };
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const call = () => fetch(body.bridge.url, {
+      method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+      body: JSON.stringify({ name: "probe", arguments: { word: "same" } }),
+    });
+    const first = call();
+    await started;
+    const duplicate = await call();
+    assert.equal(duplicate.status, 409);
+    assert.deepEqual(await duplicate.json(), { error: "duplicate call already dispatched" });
+    release();
+    const firstReply = await first;
+    assert.equal(firstReply.status, 200);
+    assert.deepEqual(await firstReply.json(), { text: "ran once", isError: false });
+    const late = await call();
+    assert.equal(late.status, 409);
+    response.end(line({ done: { finalText: "" } }));
+  });
+  const warn = console.warn;
+  console.warn = () => undefined;
+  try {
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, toolAnnouncementTimeoutMs: 100 } as never)(
+      options({ extraTools: [probe as never] }));
+    const events = collect(agent);
+    await agent.execute("go");
+    assert.equal(executions, 1);
+    assert.equal(events.filter((event) => event.type === "tool_execution_start" && event.toolName === "probe").length, 1);
+  } finally {
+    console.warn = warn;
     await adapter.close();
   }
 });

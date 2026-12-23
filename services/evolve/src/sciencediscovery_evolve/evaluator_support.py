@@ -39,12 +39,16 @@ arguments over a process boundary, so the candidate only ever owns a copy;
 ``pristine``/``candidate_copy`` make the same split explicit for the data the
 evaluator keeps.
 
-Deadline accounting: the clock starts when the child interpreter is launched,
-so interpreter startup, the candidate's import and the call itself are all
-inside the budget. That makes a deadline an *end-to-end* bound rather than a
+Deadline accounting: by default the clock starts when the child interpreter is
+launched, so interpreter startup, the candidate's import and the call itself are
+all inside the budget. That makes a deadline an *end-to-end* bound rather than a
 bound on the call alone -- allow for a few hundred milliseconds of startup when
 the candidate is genuinely near its limit, and measure it once with a trivial
-call rather than guessing.
+call rather than guessing. A caller whose candidates are known to be slow to
+start (a large import, a loaded machine) can pass ``startup_timeout`` as well:
+the child then announces readiness once the candidate is imported, startup is
+bounded by that separate budget, and the call's own ``timeout`` starts at the
+announcement instead of at the spawn.
 
 Limits, stated rather than implied:
 
@@ -179,7 +183,17 @@ def candidate_copy(value: Any) -> Any:
     return copy.deepcopy(value)
 
 
-def call_with_deadline(func: Any, *args: Any, timeout: float, **kwargs: Any) -> Any:
+def _positive_seconds(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError(
+            f"call_with_deadline needs a positive {name} in seconds, not {value!r}: "
+            "a call with no limit is what lets one slow candidate hold the whole "
+            "evaluation open"
+        )
+    return float(value)
+
+
+def call_with_deadline(func: Any, *args: Any, timeout: float, startup_timeout: float | None = None, **kwargs: Any) -> Any:
     """Call ``func(*args, **kwargs)`` under a hard ``timeout`` in seconds.
 
     ``func`` is a module-level function -- ``candidate.solve`` and not the
@@ -191,21 +205,22 @@ def call_with_deadline(func: Any, *args: Any, timeout: float, **kwargs: Any) -> 
       child's traceback text) or when the arguments or the return value cannot
       cross the process boundary.
 
-    The deadline covers interpreter startup, the candidate's import and the call
-    itself, because the clock starts before the child is launched.
+    By default the deadline covers interpreter startup, the candidate's import
+    and the call itself, because the clock starts before the child is launched.
+    With ``startup_timeout`` the startup phase (spawn and import) gets its own
+    budget, and the ``timeout`` clock starts only once the child reports the
+    candidate ready.
     """
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
-        raise ValueError(
-            f"call_with_deadline needs a positive timeout in seconds, not {timeout!r}: "
-            "a call with no limit is what lets one slow candidate hold the whole "
-            "evaluation open"
-        )
+    timeout = _positive_seconds(timeout, "timeout")
+    if startup_timeout is not None:
+        startup_timeout = _positive_seconds(startup_timeout, "startup_timeout")
     module, qualname = _reference(func)
     target = f"{module}.{qualname}"
 
     work = tempfile.mkdtemp(prefix="sd-call-")
     job_path = os.path.join(work, "job.pkl")
     result_path = os.path.join(work, "result.pkl")
+    ready_path = os.path.join(work, "ready")
     try:
         try:
             with open(job_path, "wb") as handle:
@@ -225,6 +240,8 @@ def call_with_deadline(func: Any, *args: Any, timeout: float, **kwargs: Any) -> 
         # first instruction, the child has already been reparented and `getppid()`
         # answers with init or a subreaper, which is alive forever.
         argv = [sys.executable, _HELPER, job_path, result_path, str(os.getpid())]
+        if startup_timeout is not None:
+            argv.append(ready_path)
         options: Dict[str, Any] = {"cwd": os.getcwd(), "stdin": subprocess.DEVNULL}
         if os.name == "posix":
             # Its own session, so a kill reaches the child and anything the
@@ -234,13 +251,23 @@ def call_with_deadline(func: Any, *args: Any, timeout: float, **kwargs: Any) -> 
         started = time.monotonic()
         process = subprocess.Popen(argv, **options)
         try:
-            process.wait(timeout=max(0.0, started + float(timeout) - time.monotonic()))
+            bound = timeout
+            if startup_timeout is None:
+                process.wait(timeout=max(0.0, started + timeout - time.monotonic()))
+            else:
+                try:
+                    _await_ready(process, ready_path, started + startup_timeout)
+                except subprocess.TimeoutExpired:
+                    bound = startup_timeout
+                    raise
+                call_started = time.monotonic()
+                process.wait(timeout=max(0.0, call_started + timeout - time.monotonic()))
         except subprocess.TimeoutExpired:
             # Stopped and reaped first, observed second: a record saying the
             # deadline fired must never describe work that is still running.
             _stop(process)
-            _observe(target, "deadline", started, timeout=float(timeout))
-            raise DeadlineExceeded(float(timeout), target) from None
+            _observe(target, "deadline", started, timeout=bound)
+            raise DeadlineExceeded(bound, target) from None
         except BaseException:
             _stop(process)
             _observe(target, "failed", started)
@@ -321,6 +348,17 @@ def _stop(process: "subprocess.Popen[bytes]") -> None:
         "a timed-out candidate call could not be stopped or reaped, so the evaluation "
         "cannot safely continue; this is a framework fault rather than a candidate one"
     )
+
+
+def _await_ready(process: "subprocess.Popen[bytes]", ready_path: str, deadline: float) -> None:
+    """Wait until the child has imported the candidate, or it exited, or startup ran out."""
+    while not os.path.exists(ready_path):
+        if process.poll() is not None:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, 0)
+        time.sleep(min(0.002, remaining))
 
 
 def _result_of(process: "subprocess.Popen[bytes]", result_path: str, target: str) -> Tuple[Any, bool]:
@@ -527,7 +565,7 @@ def _end_the_call() -> None:
     os._exit(0)
 
 
-def _child(job_path: str, result_path: str, parent: int) -> None:
+def _child(job_path: str, result_path: str, parent: int, ready_path: str = "") -> None:
     """The child's whole life: import, call, send back, leave immediately."""
     if _evaluator_is_gone(parent):
         # Already orphaned: the evaluator died between the spawn and this
@@ -555,6 +593,13 @@ def _child(job_path: str, result_path: str, parent: int) -> None:
         _write(result_path, {"status": "error", "error": traceback.format_exc()})
         os._exit(0)
 
+    if ready_path:
+        try:
+            with open(ready_path, "w", encoding="utf-8") as handle:
+                handle.write("ready")
+        except OSError:
+            pass
+
     before = _snapshot((args, kwargs))
     try:
         value = target(*args, **kwargs)
@@ -574,4 +619,4 @@ def _child(job_path: str, result_path: str, parent: int) -> None:
 
 
 if __name__ == "__main__":
-    _child(sys.argv[1], sys.argv[2], int(sys.argv[3]))
+    _child(sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4] if len(sys.argv) > 4 else "")
