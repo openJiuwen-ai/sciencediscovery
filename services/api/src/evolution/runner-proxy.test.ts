@@ -191,6 +191,26 @@ test("a score uses the session's cards and a fresh shell, not the sidecar's devi
   assert.equal(shellForFixedProgram("print(1)\n").includes("print(1)"), false);
 });
 
+test("a remote score receives inferred D1 directory mounts but never local file or folder context", async () => {
+  const base = deps().sessions;
+  const context = deps({
+    sessions: {
+      ...base,
+      getSessionPermissionEpoch: () => ({
+        ...EPOCH,
+        directoryMounts: [
+          { kind: "file", path: "/home/user/context.txt" },
+          { kind: "directory", path: "/home/user/context-folder" },
+          { path: "/srv/approved-directory" },
+        ],
+      }),
+    },
+  });
+  const token = context.grants.issue("run-1", "session", 30);
+  assert.equal((await submit(context, token)).status, 202);
+  assert.deepEqual(context.started[0]!.permissionEpoch.directoryMounts, [{ path: "/srv/approved-directory" }]);
+});
+
 test("no ticked card refuses the score", async () => {
   const context = deps({
     sessions: {

@@ -29,6 +29,7 @@ import type { ExecutionOwner, PermissionEpoch, ShellExecutionRequest } from "@sc
 import { readJson } from "../http/body.js";
 import { sendError, sendJson } from "../http/response.js";
 import { decodePathParam } from "../http/path-params.js";
+import { permissionEpochForRunner } from "../agent-run/local-context-mounts.js";
 import { remoteWorkspaceKey } from "../remote-runner.js";
 
 interface RunnerGrant {
@@ -150,7 +151,9 @@ function placement(deps: EvolveRunnerDeps, grant: RunnerGrant): {
   const externalRoot = local ? deps.sessions.externalRootForSession(grant.sessionId) : undefined;
   return {
     cards,
-    epoch,
+    // Local file/folder context belongs to this machine only; an Evolve score
+    // running on a remote Runner must not receive those host paths.
+    epoch: permissionEpochForRunner(epoch, picked.runnerId),
     runnerId: picked.runnerId,
     ...(externalRoot ? { workspaceExternalRoot: externalRoot } : {}),
     ...(host ? { workspaceKey: remoteWorkspaceKey(session.projectId, grant.sessionId, host.workspaceNamespace) } : {}),

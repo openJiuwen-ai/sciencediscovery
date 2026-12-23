@@ -4541,6 +4541,23 @@
       ]
     },
     {
+      "source": "packages/schema/src/permission.ts",
+      "risk": "P1",
+      "owner": "schema",
+      "tests": [
+        {
+          "source": "services/runner/src/local-context-mounts.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/local-context.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "packages/schema/src/project.ts",
       "risk": "P2",
       "owner": "schema",
@@ -5324,6 +5341,18 @@
       ]
     },
     {
+      "source": "services/api/src/agent-run/local-context-mounts.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/local-context.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/agent-run/orchestrators.ts",
       "risk": "P2",
       "owner": "api",
@@ -5631,6 +5660,18 @@
           "source": "services/api/src/evolution/orchestrator.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/evolution/runner-proxy.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/evolution/runner-proxy.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -6945,6 +6986,11 @@
           "source": "services/runner/src/github-token-redaction.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "services/runner/src/local-context-mounts.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },

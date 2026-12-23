@@ -21,6 +21,7 @@ export { ApiStatusError };
 import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js";
 import { createNativeAgent } from "../native-agent/index.js";
 import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
+import { localContextMountsFromReferences } from "../agent-run/local-context-mounts.js";
 import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry, type SteerRefusal } from "./steer.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
@@ -149,6 +150,7 @@ import type {
   PlanSnapshot,
   PermissionAction,
   PermissionDescription,
+  PermissionDirectoryMount,
   PermissionRequest,
   RuntimeNotice,
   ReviewFeedback,
@@ -1437,7 +1439,7 @@ async function executeAgentRun(
   const enabledBuiltinSpecialists = store
     .listSpecialists()
     .filter((specialist) => specialist.builtIn && specialist.enabled !== false);
-  const initialPermissionEpoch = store.getSessionPermissionEpoch(sessionId);
+  let initialPermissionEpoch = store.getSessionPermissionEpoch(sessionId);
   if (!initialPermissionEpoch) {
     throw new ApiStatusError(500, "The session Permission Epoch is not available");
   }
@@ -1464,8 +1466,10 @@ async function executeAgentRun(
 
   const previousMessages = await store.readMessages(sessionId);
   let composerReferences: ComposerReference[];
+  let contextMounts: PermissionDirectoryMount[];
   try {
     composerReferences = await resolveComposerReferences(body.references, sessionId, store, skillCatalog);
+    contextMounts = await localContextMountsFromReferences(composerReferences);
   } catch (error) {
     throw new ApiStatusError(400, error instanceof Error ? error.message : "Composer references are invalid");
   }
@@ -1633,6 +1637,19 @@ async function executeAgentRun(
   const alreadyWritten = deliveredRowId !== undefined
     ? (await store.readMessages(sessionId)).find((message) => message.id === deliveredRowId)
     : undefined;
+  // Local context selected in this message becomes a standing read-only mount
+  // on the Session's Permission Epoch. Registered only after the run's own
+  // validation has passed and just before the user message is persisted, so a
+  // rejected message (including one over the 16-item cap) never widens the
+  // sandbox or leaves a stored chip with no mount. The returned epoch is the
+  // snapshot this run's permission runtime uses.
+  if (contextMounts.length) {
+    try {
+      initialPermissionEpoch = await store.extendSessionPermissionEpoch(sessionId, contextMounts, "Local context added to the Session");
+    } catch (error) {
+      throw new ApiStatusError(400, error instanceof Error ? error.message : "Local context could not be mounted");
+    }
+  }
   const userMessage = configurationResume
     ? { id: persistedRun!.userMessageId!, role: "user" as const, content: "", createdAt: new Date().toISOString(),
       kind: "configuration_notice" as const, runtimeNotice: deliveredNotice }
@@ -5095,6 +5112,7 @@ async function createQueuedRunInner(
   let references: ComposerReference[];
   try {
     references = await resolveComposerReferences(body.references, sessionId, store, skillCatalog);
+    await localContextMountsFromReferences(references);
   } catch (error) {
     throw new ApiStatusError(400, error instanceof Error ? error.message : "Composer references are invalid");
   }
