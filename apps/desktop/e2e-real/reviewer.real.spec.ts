@@ -286,7 +286,8 @@ test("a real Deep review reaches a terminal state with non-blank source verifica
       "Choose Deep and request the review now",
       "会话设置 persists the Deep level, 立即审查 queues a manual review at that level, and its toast confirms it started.",
       async () => {
-        await page.getByRole("button", { name: /会话设置|Session settings/u }).click();
+        const settings = page.getByRole("button", { name: /会话设置|Session settings/u });
+        await settings.click();
         const menu = page.locator(".session-menu");
         await menu.getByRole("button", { name: /审查档位|Review level/u }).click();
         await page.locator(".session-flyout-row")
@@ -298,11 +299,16 @@ test("a real Deep review reaches a terminal state with non-blank source verifica
         )).level).toBe("deep");
 
         // The flyout closes the menu; the action row is one press away again.
-        await page.getByRole("button", { name: /会话设置|Session settings/u }).click();
-        const run = page.locator(".session-menu").getByRole("button", { name: /立即审查|Review now/u });
+        await settings.click();
+        const run = menu.getByRole("button", { name: /立即审查|Review now/u });
         await expect(run).toBeEnabled();
         await run.click();
         await expect(page.locator(".toast.toast-info")).toContainText(/已开始审查|Review started/u);
+
+        // Review now keeps the stop action available over the review card.
+        // Use the keyboard so pointerdown outside the menu cannot toggle it back open.
+        if (await menu.isVisible()) await settings.press("Enter");
+        await expect(menu).toBeHidden();
       },
     );
 
