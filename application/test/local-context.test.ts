@@ -63,8 +63,8 @@ test("picking files uses the native multi-select dialog and returns real paths w
   assert.equal(result.canceled, false);
   assert.deepEqual(calls[0]?.options.properties, ["openFile", "multiSelections"]);
   assert.deepEqual(result.files.map((entry) => [entry.kind, entry.name, entry.path, entry.size]), [
-    ["file", "data.csv", realpathSync(data), 8],
-    ["file", "notes.txt", realpathSync(notes), 5],
+    ["file", "data.csv", realpathSync.native(data), 8],
+    ["file", "notes.txt", realpathSync.native(notes), 5],
   ]);
 });
 
@@ -91,14 +91,14 @@ test("picking a folder lists direct regular files with sizes and excludes subfol
   const service = serviceFor(join(root, "userdata"), dialog, revealed);
 
   const picked = await service.pickFolder();
-  assert.deepEqual(picked, { canceled: false, folder: { name: "folder", path: realpathSync(folder) } });
-  const listed = await service.listFolder(realpathSync(folder));
+  assert.deepEqual(picked, { canceled: false, folder: { name: "folder", path: realpathSync.native(folder) } });
+  const listed = await service.listFolder(realpathSync.native(folder));
   assert.equal(listed.ok, true);
   assert.equal(listed.name, "folder");
   assert.equal(listed.truncated, undefined);
   assert.deepEqual(listed.entries?.map((entry) => [entry.name, entry.size, entry.path]), [
-    ["a.csv", 1, join(realpathSync(folder), "a.csv")],
-    ["b.txt", 5, join(realpathSync(folder), "b.txt")],
+    ["a.csv", 1, join(realpathSync.native(folder), "a.csv")],
+    ["b.txt", 5, join(realpathSync.native(folder), "b.txt")],
   ]);
 });
 
@@ -135,9 +135,9 @@ test("reveal reports a missing selected path explicitly instead of calling the s
   const service = serviceFor(join(root, "userdata"), dialog, revealed);
   await service.pickFolder();
 
-  const ok = await service.reveal(realpathSync(file));
+  const ok = await service.reveal(realpathSync.native(file));
   assert.deepEqual(ok, { missing: false, ok: true });
-  assert.deepEqual(revealed, [join(realpathSync(folder), "file.txt")]);
+  assert.deepEqual(revealed, [join(realpathSync.native(folder), "file.txt")]);
 
   rmSync(file);
   const missing = await service.reveal(file);
@@ -165,7 +165,7 @@ test("the selection registry survives a restart so stored references can still b
   const revealed: string[] = [];
   const second = serviceFor(registry, fakeDialog([]).dialog, revealed);
   assert.deepEqual(await second.reveal(file), { missing: false, ok: true });
-  assert.deepEqual(revealed, [realpathSync(file)]);
+  assert.deepEqual(revealed, [realpathSync.native(file)]);
 });
 
 test("main registers the narrowed local-context channels and preload exposes them without fs", () => {
@@ -184,7 +184,7 @@ test("main registers the narrowed local-context channels and preload exposes the
   for (const method of ["pickFiles", "pickFolder", "listFolder", "reveal"]) {
     assert.match(preload, new RegExp(`${method}:`), `${method} is exposed by preload`);
   }
-  assert.match(preload, /localContext,\n/);
+  assert.match(preload.replace(/\r\n/g, "\n"), /localContext,\n/);
   assert.doesNotMatch(preload, /node:fs|from "fs"/);
 });
 
@@ -198,7 +198,7 @@ test("a folder with more than 500 files lists the first 500 and marks the result
   const { dialog } = fakeDialog([{ canceled: false, filePaths: [folder] }]);
   const service = serviceFor(join(root, "userdata"), dialog, []);
   await service.pickFolder();
-  const listed = await service.listFolder(realpathSync(folder));
+  const listed = await service.listFolder(realpathSync.native(folder));
   assert.equal(listed.ok, true);
   assert.equal(listed.truncated, true);
   assert.equal(listed.entries?.length, MAX_LOCAL_CONTEXT_FOLDER_ENTRIES);
@@ -228,13 +228,13 @@ test("a selected folder keeps ..data.csv inside, while a symlink escaping the fo
   const service = serviceFor(join(root, "userdata"), dialog, revealed);
   await service.pickFolder();
 
-  const listed = await service.listFolder(realpathSync(folder));
+  const listed = await service.listFolder(realpathSync.native(folder));
   assert.equal(listed.ok, true);
   const names = listed.entries?.map((entry) => entry.name) ?? [];
   assert.ok(names.includes("..data.csv"), "a file whose name starts with .. is still inside the selected folder");
   assert.equal(names.includes("escape.txt"), false, "a symlink is not listed or followed out of the folder");
   assert.deepEqual(await service.reveal(siblingish), { missing: false, ok: true });
-  assert.deepEqual(revealed, [realpathSync(siblingish)]);
+  assert.deepEqual(revealed, [realpathSync.native(siblingish)]);
   if (symlinkCreated) {
     assert.deepEqual(await service.reveal(join(folder, "escape.txt")),
       { missing: false, ok: false, reason: "not-authorized" });
