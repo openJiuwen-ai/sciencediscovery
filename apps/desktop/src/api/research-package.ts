@@ -60,11 +60,11 @@ export async function importPackage(client: ApiClient, project: string, file: Bl
     throw error;
   }
 }
-export function startCopy(client: ApiClient, session: string, requestId: string, messageId?: string) {
-  return client.request<CopyOperation>(`${sessionPath(session)}/${messageId ? "conversation-branches" : "research-continuations"}`, { method: "POST", body: JSON.stringify({ requestId, ...(messageId ? { messageId } : {}) }) });
+export function startCopy(client: ApiClient, session: string, requestId: string, messageId?: string, signal?: AbortSignal) {
+  return client.request<CopyOperation>(`${sessionPath(session)}/${messageId ? "conversation-branches" : "research-continuations"}`, { method: "POST", signal, body: JSON.stringify({ requestId, ...(messageId ? { messageId } : {}) }) });
 }
-export function readCopy(client: ApiClient, session: string, id: string) {
-  return client.request<CopyOperation>(`${sessionPath(session)}/research-continuations/${encodeURIComponent(id)}`);
+export function readCopy(client: ApiClient, session: string, id: string, signal?: AbortSignal) {
+  return client.request<CopyOperation>(`${sessionPath(session)}/research-continuations/${encodeURIComponent(id)}`, { signal });
 }
 export function startExport(client: ApiClient, project: string, options: { sessionId: string; revision: string; level: string; includeFullTrajectory: boolean; includeFullMemoryGraph: boolean; filePaths?: string[]; allowOverCap?: boolean }) {
   return client.request<ExportOperation>(`${projectPath(project)}/exports`, { method: "POST", body: JSON.stringify(options) });

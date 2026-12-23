@@ -136,6 +136,7 @@ function ExportProgressBar({ record }: { record: Pick<ExportRecord, "phase" | "t
 }
 
 const EXPORT_STATUS_REQUEST_TIMEOUT_MS = 15_000;
+const COPY_STEP_TIMEOUT_MS = 15_000;
 const EXPORT_DOWNLOAD_RETRY_DELAYS_MS = [500, 1_500] as const;
 /** How many `EXPORT_PREVIEW_PENDING` answers one preview waits through before it
  *  stops retrying. The selection's own preview and each profile card keep their
@@ -354,7 +355,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   // one task never replaces another task's timer or captures an old map.
   const [copies, setCopies] = useState(new Map<string, CopyTask>());
   const copyTasks = useRef(copies);
-  const copyTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const copyCancels = useRef(new Set<() => void>());
   const copyView = useRef({ sessionId: activeDetail?.id, request });
   useLayoutEffect(() => {
     const switched = copyView.current.sessionId !== activeDetail?.id;
@@ -364,9 +365,9 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   useLayoutEffect(() => {
     setCopies(copyTasks.current);
     return () => {
-      for (const timer of copyTimers.current) clearTimeout(timer);
-      copyTimers.current.clear();
       copyTasks.current = new Map();
+      for (const cancel of copyCancels.current) cancel();
+      copyCancels.current.clear();
     };
   }, [client]);
   const branchMessage = request?.kind === "branch" && request.sessionId === activeDetail?.id && !readOnly
@@ -740,6 +741,25 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     if (inspectAttempt.current === key) return;
     inspectSelected(file, projectId);
   }, [client, dialog, file, inspection, inspectNonce, projectId]);
+  // Bound one request (including JSON decoding) or the final list refresh.
+  // A caller that ignores the signal must not keep the button locked or let
+  // a late result navigate after a retry.
+  async function copyStep<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    const cancel = () => controller.abort(new Error(t.copyPollingFailed));
+    const timer = setTimeout(cancel, COPY_STEP_TIMEOUT_MS);
+    copyCancels.current.add(cancel);
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        controller.signal.onabort = () => reject(controller.signal.reason);
+        run(controller.signal).then(resolve, reject);
+      });
+    } finally {
+      clearTimeout(timer);
+      controller.signal.onabort = null;
+      copyCancels.current.delete(cancel);
+    }
+  }
   async function copyResearch(id?: string) {
     const source = id ? detail : activeDetail;
     const view = copyView.current;
@@ -765,7 +785,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       && value.sourceMessageId === id;
     publish(task);
     try {
-      let operation = await startCopy(client, source.id, task.requestId, id);
+      let operation = await copyStep(signal => startCopy(client, source.id, task.requestId, id, signal));
       if (!current()) return;
       if (!matches(operation)) return fail(t.failed);
       if (id && operation.state !== "failed" && copyView.current === view) setDialog(undefined);
@@ -773,13 +793,14 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       if (operation.state === "copying") publish({ ...task, copy: operation });
       while (operation.state === "copying") {
         await new Promise<void>(resolve => {
-          const timer = setTimeout(() => { copyTimers.current.delete(timer); resolve(); }, failures ? 3000 : 1000);
-          copyTimers.current.add(timer);
+          const done = () => { clearTimeout(timer); copyCancels.current.delete(done); resolve(); };
+          const timer = setTimeout(done, failures ? 3000 : 1000);
+          copyCancels.current.add(done);
         });
         if (!current()) return;
         let step: CopyPollStep;
         try {
-          const next = await readCopy(client, source.id, operation.id);
+          const next = await copyStep(signal => readCopy(client, source.id, operation.id, signal));
           if (!current()) return;
           if (next.id !== operation.id || !matches(next)) return fail(t.failed);
           step = copyPollStep(operation, failures, { ok: true, copy: next }, t);
@@ -795,7 +816,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       if (!operation.entrySessionId) return fail(t.failed);
       // Refresh the list for background successes as well. Only the initiating
       // view may navigate, even if the user switched away and back meanwhile.
-      await onRefresh();
+      await copyStep(() => onRefresh());
       if (!current()) return;
       publish();
       if (copyView.current === view) onOpen(operation.entrySessionId);
