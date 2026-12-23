@@ -381,7 +381,9 @@ export function Sidebar({
               role="img"
               title={TEXT.sidebar.backgroundStatus[backgroundState]}
             >
-              {backgroundState === "running" ? <span aria-hidden="true" className="side-bg-spinner" /> : null}
+              {backgroundState === "running" && activeRun === undefined ? (
+                <span aria-hidden="true" className="side-bg-spinner" />
+              ) : null}
               <span>{TEXT.sidebar.backgroundStatus[backgroundState]}</span>
             </span>
           )}
