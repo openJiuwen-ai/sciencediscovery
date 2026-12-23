@@ -52,12 +52,58 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
     await writeFile(temporary, JSON.stringify(operation));
     await rename(temporary, path);
   };
+  const RECEIPT_UNREADABLE = "Continuation receipt is unreadable";
+  const RECEIPT_UNREAD = "Continuation receipt could not be read";
+  const receiptBusy = (error: unknown) => {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "EBUSY" || code === "EAGAIN";
+  };
+  const pause = (ms: number) => new Promise<void>((resolvePause) => { setTimeout(resolvePause, ms); });
+  const readReceiptOnce = async (id: string): Promise<ResearchContinuationOperation> => {
+    const raw = await readFile(resolve(root, `${id}.json`), "utf8");
+    let operation: ResearchContinuationOperation;
+    try { operation = JSON.parse(raw) as ResearchContinuationOperation; }
+    catch { throw new Error(RECEIPT_UNREADABLE); }
+    // The file name is the durable identity. A swapped or truncated receipt must
+    // not be treated as missing, and must not be answered as another operation.
+    if (!operation || typeof operation !== "object" || operation.id !== id
+      || typeof operation.sourceSessionId !== "string" || !operation.sourceSessionId
+      || (operation.state !== "copying" && operation.state !== "ready" && operation.state !== "failed")
+      || (operation.state === "ready" && (typeof operation.entrySessionId !== "string" || !operation.entrySessionId))) {
+      throw new Error(RECEIPT_UNREADABLE);
+    }
+    // sessionIds is optional on older receipts. When the list is present it must
+    // be a string array, and a ready entry must belong to that list.
+    if (operation.sessionIds !== undefined) {
+      if (!Array.isArray(operation.sessionIds)
+        || operation.sessionIds.some((sessionId) => typeof sessionId !== "string" || !sessionId)
+        || (operation.state === "ready" && !operation.sessionIds.includes(operation.entrySessionId!))) {
+        throw new Error(RECEIPT_UNREADABLE);
+      }
+    }
+    return operation;
+  };
+  const readReceipt = async (id: string, retries = 0): Promise<ResearchContinuationOperation> => {
+    let last: unknown;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try { return await readReceiptOnce(id); }
+      catch (error) {
+        last = error;
+        if (!receiptBusy(error) || attempt === retries) throw error;
+        await pause(20);
+      }
+    }
+    throw last;
+  };
   const getContinuation = async (sourceSessionId: string, id: string): Promise<ResearchContinuationOperation> => {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new SessionStoreHttpError("Invalid operation id", 400);
     let operation: ResearchContinuationOperation;
-    try { operation = JSON.parse(await readFile(resolve(root, `${id}.json`), "utf8")) as ResearchContinuationOperation; }
+    try { operation = await readReceipt(id, 2); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw Object.assign(new SessionStoreHttpError("Operation not found", 404), { code: "ENOENT" });
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") throw Object.assign(new SessionStoreHttpError("Operation not found", 404), { code: "ENOENT" });
+      // Disk faults stay explicit and keep their errno, without echoing a path.
+      if (typeof code === "string" && code) throw Object.assign(new Error(RECEIPT_UNREAD), { code });
       throw error;
     }
     if (operation.sourceSessionId !== sourceSessionId) throw new SessionStoreHttpError("Operation not found", 404);
@@ -174,8 +220,26 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
   };
   const recoverContinuations = async () => {
     const files = await readdir(root).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return []; throw error; });
+    const unread = new Set<string>();
     for (const file of files.filter((name) => /^[a-f0-9]{64}\.json$/.test(name))) {
-      const operation = JSON.parse(await readFile(resolve(root, file), "utf8")) as ResearchContinuationOperation;
+      const fileId = file.slice(0, 64);
+      let operation: ResearchContinuationOperation;
+      try { operation = await readReceipt(fileId, 2); }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // A listed receipt that cannot be trusted keeps its filename operation
+        // out of the project sweep. Recovery continues with the other files.
+        unread.add(fileId);
+        if (code === "ENOENT") {
+          apiLog.warn("research_continuation_receipt_missing", { operationId: fileId });
+          continue;
+        }
+        apiLog.warn("research_continuation_receipt_unreadable", {
+          operationId: fileId,
+          errorMessage: typeof code === "string" && code ? RECEIPT_UNREAD : RECEIPT_UNREADABLE,
+        });
+        continue;
+      }
       if (active.has(operation.id) || operation.state === "ready") continue;
       if (operation.state === "failed") { await compensate(operation.id).catch(() => undefined); continue; }
       const sessions = store.researchOperationSessions(operation.id);
@@ -202,7 +266,8 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
       await write(operation);
     }
     for (const project of store.listProjects()) {
-      const interrupted = store.researchSessions(project.id).filter((session) => session.researchSnapshot?.state === "importing");
+      const interrupted = store.researchSessions(project.id).filter((session) =>
+        session.researchSnapshot?.state === "importing" && !unread.has(session.researchSnapshot.operationId));
       if (interrupted.length) await store.setResearchSnapshots(interrupted.map((session) => ({ sessionId: session.id, snapshot: { ...session.researchSnapshot!, state: "failed", continuationAvailable: false } })));
     }
   };
