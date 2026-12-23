@@ -78,7 +78,10 @@ async function delivery(client: PackagedClientHandle, prefix: string, rootId: st
       }
       if (outcome === "missing") {
         const missingPath = info.outputPath("delivery-missing.json");
-        writeFileSync(missingPath, JSON.stringify({ rootRunId: rootId, missing: required.missing, ...lastSnapshot }, null, 2));
+        const workspaceFiles = await api(client, `${prefix}/files`).catch((error: unknown) => ({
+          error: error instanceof Error ? error.message : String(error),
+        }));
+        writeFileSync(missingPath, JSON.stringify({ rootRunId: rootId, missing: required.missing, workspaceFiles, ...lastSnapshot }, null, 2));
         throw new Error(`Biomni task settled without required artifacts (${required.missing.join(", ")}); snapshot saved to ${missingPath}`);
       }
     } else { fingerprint = ""; quietSince = Date.now(); }
@@ -138,7 +141,8 @@ for (const id of ids) {
     // The selected task (`da-13-3`) has flat input paths; fail if the pinned corpus changes.
     expect(inputs.every(f => f.path === `environment/data/${basename(f.path)}`)).toBeTruthy();
     const prompt = `${await loadAnalysisPrompt(root, id)}`
-      + "\nThe files uploaded through this client are in the session workspace. Resolve each original data/ input by its uploaded filename; do not assume a host filesystem path.";
+      + "\nThe files uploaded through this client are in the session workspace. Resolve each original data/ input by its uploaded filename; do not assume a host filesystem path."
+      + " Before finishing, you must save both `trace.md` and `answer.txt` in the workspace and declare each of them as an artifact using `declare_artifact` with the exact logical names `trace.md` and `answer.txt`.";
     writeFileSync(info.outputPath("prompt.txt"), prompt);
     const workRoot = createPackagedTestDirectory(`bm-${id}-`);
     info.annotations.push({ type: "isolated-data", description: workRoot });
