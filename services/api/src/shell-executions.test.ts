@@ -582,6 +582,19 @@ test("cancelling an unconfirmed execution settles it instead of blocking the wor
   assert.equal(submissions, 1, "a cancelled unknown no longer blocks new work");
 });
 
+test("a suppressed cancel settles an unconfirmed execution without leaving a wake notice", async (context) => {
+  const f = await fixture(context);
+  const runner = {
+    startShellExecution: async () => { throw new TypeError("fetch failed"); },
+    cancelShellExecution: async () => { throw Object.assign(new Error("Execution not found"), { statusCode: 404 }); },
+  } as unknown as RunnerClient;
+  const job = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch(request(id)));
+  assert.equal(job.state, "unknown");
+  const settled = await f.service.cancel(job.id, owner, () => runner, { suppressNotice: true });
+  assert.equal(settled.state, "cancelled");
+  assert.deepEqual(f.notices.unread(owner), [], "no completion notice remains for an explicit stop");
+});
+
 test("a cancelled unconfirmed execution is not reopened by the recovery scan", async (context) => {
   // The settlement only holds if the scan leaves it alone: `scanPending` used to
   // select anything whose provenance was not `committed`, so the next tick

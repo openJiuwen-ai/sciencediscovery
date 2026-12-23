@@ -154,7 +154,7 @@ async function handleExecutionStop(
   if (!view.actions.includes("stop")) return sendError(response, 409, actionUnavailable("execution", id, view));
   try {
     const updated = await deps.store.shellExecutions.cancel(id, { sessionId, agentId: record.agentId },
-      deps.shellExecutionRunnerFor(sessionId));
+      deps.shellExecutionRunnerFor(sessionId), { suppressNotice: true });
     sendJson(response, 200, { task: executionTaskView(updated) });
   } catch (error) {
     sendError(response, 502, error instanceof Error ? error.message : String(error));
