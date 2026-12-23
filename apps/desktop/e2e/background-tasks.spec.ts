@@ -107,6 +107,8 @@ test("header entry, popover grouping/fold/clear, long command, sidebar state, st
   await expect(popover).not.toContainText("echo seven");
   await popover.locator(".background-tasks-group-toggle").click();
   await expect(popover).toContainText("echo five");
+  await expect(page.locator("body")).not.toContainText("not mocked");
+  await page.screenshot({ path: "test-results/background-tasks-zh-CN.png", fullPage: true });
   await expect(popover).not.toContainText("echo seven");
   await expect(popover).toContainText("显示其余 2 个");
   await popover.getByRole("button", { name: /显示其余 2 个/ }).click();
@@ -135,14 +137,17 @@ test("header entry, popover grouping/fold/clear, long command, sidebar state, st
   await expect(notice).not.toContainText("get_idea_research");
   await expect(notice).not.toContainText("report to the user");
   await expect(page.locator("body")).not.toContainText("MODEL-ONLY-PROMPT");
-  await expect(page.locator("body")).not.toContainText("not mocked");
-  await page.screenshot({ path: "test-results/background-tasks-zh-CN.png", fullPage: true });
 });
 
 test("English locale renders the background task entry and notice", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {
   await install(page, "en");
   await page.goto("/");
   await expect(page.locator(".background-tasks-entry")).toContainText("9 background tasks");
+  await page.locator(".background-tasks-entry").click();
+  const popover = page.locator(".background-tasks-popover");
+  await expect(popover).toContainText("Active · 2");
+  await popover.locator(".background-tasks-group-toggle").click();
+  await expect(popover).toContainText("echo five");
   await expect(page.locator(".is-background-notice")).toContainText("Background task notice");
   await expect(page.locator(".is-background-notice")).toContainText("A background task finished");
   await expect(page.locator(".is-background-notice")).not.toContainText("get_idea_research");
