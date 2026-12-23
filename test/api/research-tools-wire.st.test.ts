@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { TestContext } from "node:test";
 import { tmpdir } from "node:os";
@@ -13,9 +13,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { appendEvolveDirection, isEvolveRunActive } from "../../packages/schema/src/index.js";
 import type { EvolveEventRecord, EvolveRun, EvolveRunSummary, ScientificArtifact, ScientificArtifactVersion, Session, SessionDetail } from "../../packages/schema/src/index.js";
+import { notificationPrompt } from "../../services/api/src/notification-dispatch.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
+import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
@@ -163,16 +165,26 @@ async function setup(t: TestContext, transport?: SearchTransport) {
   let closeControl: (() => Promise<void>) | undefined;
   sidecar.on("error", error => { processError = error; });
   for (const stream of [sidecar.stdout, sidecar.stderr]) stream.on("data", chunk => processLogs.push(String(chunk)));
-  t.after(async () => {
-    await closeControl?.();
+  const stopSidecar = async () => {
     if (sidecar.pid && sidecar.exitCode === null && sidecar.signalCode === null) {
       const exited = new Promise<void>(done => sidecar.once("exit", () => done()));
       sidecar.kill("SIGTERM");
       const force = setTimeout(() => sidecar.kill("SIGKILL"), 5_000);
       try { await exited; } finally { clearTimeout(force); }
     }
-    await rm(directory, { recursive: true, force: true });
-  });
+  };
+  const teardown = async () => {
+    try { await closeControl?.(); }
+    finally {
+      try { await stopSidecar(); }
+      finally { await cleanupTempDir(directory, { label: "owned-research-wire dataDir" }); }
+    }
+  };
+  let finalCleanupRegistered = false;
+  // Registered before the fixture so a setup failure still stops the sidecar.
+  // A successful setup yields to the final hook below, which runs after the
+  // fixture's API/model close hooks because node:test runs after hooks FIFO.
+  t.after(async () => { if (!finalCleanupRegistered) await teardown(); });
   const origin = await waitFor(async () => {
     if (processError) throw processError;
     const log = processLogs.join("");
@@ -182,20 +194,24 @@ async function setup(t: TestContext, transport?: SearchTransport) {
   assert.ok(origin);
   const boundary = transport ? await observeSearchTransport(t, origin, transport) : undefined;
   const engine = researchProvider();
-  const fixture = await swarmArtifactFixture(t, { dataDir: directory, evolve: { url: boundary?.url ?? origin, internalToken } }, engine.respond);
+  const fixture = await swarmArtifactFixture(t, { dataDir: directory, evolve: { url: boundary?.url ?? origin, internalToken } },
+    engine.respond, undefined, { isolateBackgroundWakes: true });
   closeControl = fixture.api.stop;
+  t.after(teardown);
+  finalCleanupRegistered = true;
   const readiness = await fixture.api.request("/api/evolve/status");
   assert.equal(readiness.status, 200);
   assert.equal((await readiness.json() as { state: string }).state, "ready", processLogs.join(""));
 
   const tool = async (name: string, args: Record<string, unknown>, prompt: string) => {
-    const id = `owned-research-${fixture.modelRequests.length}`;
-    fixture.planned.push({ id, name, arguments: args });
+    const firstRequest = fixture.modelRequests.length;
+    const id = `owned-research-${firstRequest}`;
+    fixture.planned.push({ id, name, arguments: args, prompt });
     const run = await fixture.start(prompt);
     const terminal = await fixture.settle(run);
     assert.equal(terminal.status, "completed", terminal.error ?? "Research tool run did not complete");
-    const history = fixture.modelRequests.at(-1)?.messages as WireTool[];
-    const message = history?.findLast(message => message.role === "tool" && message.tool_call_id === id);
+    const message = fixture.modelRequests.slice(firstRequest).flatMap(request => request.messages as WireTool[])
+      .find(message => message.role === "tool" && message.tool_call_id === id);
     assert.ok(message, `The provider must see the result of ${name}`);
     const response = await fixture.api.request(`/api/sessions/${fixture.sessionId}/runs/${run.id}/events`);
     assert.equal(response.status, 200);
@@ -279,6 +295,35 @@ const evolveSeed = "Initial measurement: 17 units at the reference mark.";
 const evolveWinner = "Reference mark: 17 units. The three equal readings support this measurement.";
 const evolveRubric = "Award up to 10 for reporting the traceable calibration reading and its repeats.";
 const evolveGrade = (prompt: string) => prompt.includes(evolveWinner) ? "9" : prompt.includes(evolveSeed) ? "6" : "2";
+
+test("background wakes cannot take a research tool before or during discovery", async t => {
+  const f = await swarmArtifactFixture(t, {}, undefined, undefined, { isolateBackgroundWakes: true });
+  const owner = { sessionId: f.sessionId, agentId: "main" };
+  const notice = notificationPrompt({ ...owner, epoch: 1, agentEpoch: 1, notifications: [
+    { ...owner, kind: "background", id: "done", sourceId: "search", message: "Search finished.", createdAt: 1 },
+  ] });
+  const prompt = "Read the finished search.";
+  const request = async (content: string) => {
+    const messages = [{ role: "user", content: notice },
+      { role: "user", content: `Incoming message: ${JSON.stringify({ content })}` }];
+    const response = await fetch(`${f.modelUrl}/chat/completions`, {
+      method: "POST", body: JSON.stringify({ stream: true, messages, tools: [{ function: { name: "tool_search" } }] }),
+    });
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  f.planned.push({ name: "get_evolve_run", arguments: { runId: "search" }, prompt });
+  f.control.fail = true;
+  assert.doesNotMatch(await request(notice), /tool_calls/);
+  f.control.fail = false;
+  assert.doesNotMatch(await request("An unrelated request."), /tool_calls/);
+  assert.match(await request(prompt + "\n\n" + notice), /"name":"tool_search"/);
+  assert.doesNotMatch(await request(notice), /tool_calls/);
+  assert.match(await request(prompt), /"name":"get_evolve_run"/);
+  assert.equal(f.planned.length, 0);
+  assert.equal(f.backgroundWakes.length, 2);
+  assert.equal(f.modelRequests.length, 3);
+});
 
 test("an Agent reads the effective Evolve caps and both algorithm ceilings without allocating a search", async t => {
   const f = await setup(t);

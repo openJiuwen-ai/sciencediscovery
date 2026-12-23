@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { TestContext } from "node:test";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { resolve } from "node:path";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { CustomMcpServerDetails, McpInvocation, McpSourceManifest, SessionRun } from "../../packages/schema/src/index.js";
 import { apiFixture, discoverOwnedModelTool, ownedHttp } from "../../services/api/src/http.fixture.js";
+import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
@@ -62,9 +63,12 @@ async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
   const prior = process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH;
   process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = config;
   t.after(async () => {
-    if (prior === undefined) delete process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH;
-    else process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = prior;
-    await rm(location, { recursive: true, force: true });
+    try {
+      if (prior === undefined) delete process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH;
+      else process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = prior;
+    } finally {
+      await cleanupTempDir(location, { label: "swarm-mcp-wire dataDir" });
+    }
   });
 
   const calls: Call[] = [];

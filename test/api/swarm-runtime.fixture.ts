@@ -13,6 +13,7 @@ export function swarmArtifactFixture(
   overrides?: Parameters<typeof nativeArtifactFixture>[1],
   respondToModelRequest?: Parameters<typeof nativeArtifactFixture>[2],
   dependencies?: Parameters<typeof nativeArtifactFixture>[3],
+  { isolateBackgroundWakes = false } = {},
 ) {
-  return nativeArtifactFixture(context, overrides, respondToModelRequest, dependencies, { discoverDeferredTools: true });
+  return nativeArtifactFixture(context, overrides, respondToModelRequest, dependencies, { discoverDeferredTools: true, isolateBackgroundWakes });
 }
