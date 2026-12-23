@@ -31,6 +31,7 @@ import type {
 import {
   availableTaskActions,
   backgroundTaskKey,
+  displayTaskTitle,
   formatTaskDuration,
   formatTaskTime,
   isActiveBackgroundStatus,
@@ -218,7 +219,7 @@ export function BackgroundTasksMenu({
             <KindIcon kind={task.kind} />
           </span>
           <div className="background-task-text">
-            <div className="background-task-title">{task.title}</div>
+            <div className="background-task-title">{displayTaskTitle(task)}</div>
             <div className="background-task-meta">
               <span className="background-task-kind-label">{taskKindLabel(task.kind)}</span>
               <span className={`background-task-status is-${task.status}`}>
@@ -292,55 +293,10 @@ export function BackgroundTasksMenu({
         )}
         {expandedNow ? (
           <div className="background-task-detail">
-            <div className="background-task-detail-block">
-              <div className="background-task-detail-label">{TEXT.backgroundTasks.detail.title}</div>
-              <div className="background-task-detail-value background-task-detail-title">{task.title}</div>
-            </div>
-            <dl className="background-task-detail-list">
-              <div>
-                <dt>{TEXT.backgroundTasks.detail.kind}</dt>
-                <dd>{taskKindLabel(task.kind)}</dd>
-              </div>
-              <div>
-                <dt>{TEXT.backgroundTasks.detail.status}</dt>
-                <dd>{taskStatusLabel(task.status)}</dd>
-              </div>
-              <div>
-                <dt>{TEXT.backgroundTasks.detail.startedAt}</dt>
-                <dd>{formatTaskTime(task.startedAt) || TEXT.backgroundTasks.detail.valueMissing}</dd>
-              </div>
-              {task.finishedAt === undefined ? null : (
-                <div>
-                  <dt>{TEXT.backgroundTasks.detail.finishedAt}</dt>
-                  <dd>{formatTaskTime(task.finishedAt) || TEXT.backgroundTasks.detail.valueMissing}</dd>
-                </div>
-              )}
-              {elapsed === undefined ? null : (
-                <div>
-                  <dt>{TEXT.backgroundTasks.detail.elapsed}</dt>
-                  <dd>{formatTaskDuration(elapsed)}</dd>
-                </div>
-              )}
-              {target === "" ? null : (
-                <div>
-                  <dt>{TEXT.backgroundTasks.detail.target}</dt>
-                  <dd>{target}</dd>
-                </div>
-              )}
-              <div>
-                <dt>{TEXT.backgroundTasks.detail.id}</dt>
-                <dd>{task.id}</dd>
-              </div>
-            </dl>
-            <div className="background-task-detail-block">
-              <div className="background-task-detail-label">{TEXT.backgroundTasks.detail.summary}</div>
-              <div className="background-task-detail-value">
-                {summary || TEXT.backgroundTasks.detail.valueMissing}
-              </div>
-            </div>
+            <div className="background-task-detail-title">{displayTaskTitle(task)}</div>
+            {summary === "" ? null : <div className="background-task-detail-value">{summary}</div>}
             {progress === undefined ? null : (
               <div className="background-task-detail-block">
-                <div className="background-task-detail-label">{TEXT.backgroundTasks.detail.progress}</div>
                 <div className="background-task-progress" aria-hidden="true">
                   <i style={{ width: `${progress}%` }} />
                 </div>
@@ -352,6 +308,10 @@ export function BackgroundTasksMenu({
                 </div>
               </div>
             )}
+            <div className="background-task-detail-meta">
+              <span>{formatTaskTime(task.startedAt)}</span>
+              {elapsed === undefined ? null : <span>{formatTaskDuration(elapsed)}</span>}
+            </div>
             <div className="background-task-detail-actions">
               <CopyButton content={taskDetailCopyText(task)} label={TEXT.backgroundTasks.detail.copy} />
             </div>

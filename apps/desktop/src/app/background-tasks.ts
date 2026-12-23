@@ -160,6 +160,14 @@ export function taskTargetText(task: Pick<BackgroundTaskView, "target">): string
 
 /** What the expanded row's copy action writes: the same fields the detail
  *  block shows, in a plain text form that can be pasted elsewhere. */
+/** The row/detail title. A managed execution's server title repeats a long
+ *  execution id; the popover names the kind and keeps the id short. */
+export function displayTaskTitle(task: Pick<BackgroundTaskView, "kind" | "title" | "id">): string {
+  if (task.kind !== "execution") return task.title;
+  const short = task.id.replace(/^shell:/u, "");
+  return `${TEXT.backgroundTasks.kind.execution} ${short.length > 10 ? `${short.slice(0, 10)}…` : short}`;
+}
+
 export function taskDetailCopyText(task: BackgroundTaskView): string {
   const elapsed = taskElapsedMs(task);
   const lines: string[] = [
