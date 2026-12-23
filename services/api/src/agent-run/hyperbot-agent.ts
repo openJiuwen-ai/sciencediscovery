@@ -690,8 +690,10 @@ class HyperbotAgent implements NativeAgentHandle {
         // Hyperbot has no Swarm output-recovery boundary, so recoversWithheldCalls
         // stays false (a soft withhold would be taken as a final answer). Truncated
         // and malformed tool-arg turns are retried inside the gateway via recoverTruncatedTurns.
+        const promptCacheKey = `sd-${sha256([this.options.sessionId, identities.agentId, endpoint.model]).slice(0, 61)}`;
         unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint, modelPolicy,
           signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
+            promptCacheKey,
             toolPolicy: this.options.toolPolicy,
             recoverTruncatedTurns: true,
             // [SD-PERF] 7th metric — the shared gateway emits the prompt-size
@@ -712,7 +714,7 @@ class HyperbotAgent implements NativeAgentHandle {
               const continuation = tools?.nativeSkillReads.continuation();
               if (!continuation) return { tools: visible, systemPrompt };
               return { tools: visible.filter(tool => tools?.nativeSkillReads.allows(tool.name)),
-                systemPrompt: `${systemPrompt}\n\n${continuation}` };
+                systemPrompt, systemVolatileSuffix: continuation };
             },
             beforeTurn: () => {
               taskModelTurns += 1;

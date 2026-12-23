@@ -380,8 +380,10 @@ export interface ModelGatewayLifecycle {
   /** Previous conversation owned by the host, supplied separately from the active Worker conversation. */
   historyPrefix?: readonly HistoryMessage[];
   agentCoreCompaction?: boolean;
+  /** Deterministic prompt cache key for this run's task requests. Enables provider KV caching unless SCIENCE_AGENT_PROMPT_CACHE disables it. */
+  promptCacheKey?: string;
   /** Applied before recording and dispatch; executor registration remains unchanged. */
-  exposeTools?(tools: WireToolSpec[], systemPrompt: string, history: readonly HistoryMessage[]): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
+  exposeTools?(tools: WireToolSpec[], systemPrompt: string, history: readonly HistoryMessage[]): { tools: WireToolSpec[]; systemPrompt: string; systemVolatileSuffix?: string; deferredToolNames?: readonly string[] };
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
@@ -468,6 +470,11 @@ export function isSwarmCompaction(body: ChatRequest): boolean {
     && content.includes("Do NOT call any tools.")
     && content.includes("You are an Execution State Compression Assistant.")
     && content.includes("<coverage_check>") && content.includes("<state_snapshot>");
+}
+
+function promptCacheEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.SCIENCE_AGENT_PROMPT_CACHE?.trim().toLowerCase();
+  return value !== "0" && value !== "false" && value !== "off";
 }
 
 export function prepareModelGateway(
@@ -601,11 +608,28 @@ export function prepareModelGateway(
     translated.tools = filterTools(translated.tools, lifecycle?.toolPolicy);
     const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt, requestHistory);
     const systemPrompt = exposed?.systemPrompt ?? translated.systemPrompt;
+    const systemVolatileSuffix = exposed?.systemVolatileSuffix;
+    const effectiveSystemPrompt = systemVolatileSuffix
+      ? (systemPrompt ? `${systemPrompt}\n\n${systemVolatileSuffix}` : systemVolatileSuffix)
+      : systemPrompt;
     const tools = filterTools(exposed?.tools ?? translated.tools, lifecycle?.toolPolicy);
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body) ||
       (lifecycle?.agentCoreCompaction && request.headers["x-hyperbot-model-purpose"] === "context-compaction");
+    const usePromptCache = !auxiliary && promptCacheEnabled()
+      && Boolean(lifecycle?.promptCacheKey || systemVolatileSuffix);
+    const turnSystemPrompt = usePromptCache ? systemPrompt : effectiveSystemPrompt;
+    const turnPolicy: ModelClientPolicy = usePromptCache
+      ? {
+        ...requestPolicy,
+        promptCache: {
+          ...(lifecycle?.promptCacheKey ? { promptCacheKey: lifecycle.promptCacheKey } : {}),
+          anthropicBreakpoints: true,
+          ...(systemVolatileSuffix ? { systemVolatileSuffix } : {}),
+        },
+      }
+      : requestPolicy;
     // The Adapter sends the original prompt to the SDK. Add feedback on the
     // model wire only, so a consumed diagnostic cannot reappear in saved history.
     const feedback = auxiliary ? undefined : lifecycle?.turnReviewFeedback;
@@ -799,7 +823,7 @@ export function prepareModelGateway(
     const prepare = async () => {
       // The identity goes with the input, so the trajectory binds it to the turn this call opens
       // rather than to a field a later call could overwrite.
-      if (observed) await observe("input", () => observed.request({ history, systemPrompt, tools, ...(call ? { call } : {}) }));
+      if (observed) await observe("input", () => observed.request({ history, systemPrompt: effectiveSystemPrompt, tools, ...(call ? { call } : {}) }));
       controller.signal.throwIfAborted();
       phase = "upstream_dispatched";
       trace("upstream_dispatched", true);
@@ -842,9 +866,9 @@ export function prepareModelGateway(
       let authRenewals = 0;
       for (let attempt = 0; ; attempt += 1) {
         try {
-          if (!auxiliary) lifecycle?.onRequest?.({ tools, systemPrompt, responseId: call?.responseId, deferredToolNames: exposed?.deferredToolNames ?? [] });
+          if (!auxiliary) lifecycle?.onRequest?.({ tools, systemPrompt: effectiveSystemPrompt, responseId: call?.responseId, deferredToolNames: exposed?.deferredToolNames ?? [] });
           let thinking = "";
-          const turn = await streamer(requestEndpoint, systemPrompt, turnHistory, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, {
+          const turn = await streamer(requestEndpoint, turnSystemPrompt, turnHistory, tools, turnPolicy, controller.signal, replay.callbacksFor(attempt, {
             ...callbacks,
             onThinkingDelta: (delta) => {
               if (observed) thinking += delta;
@@ -1005,7 +1029,7 @@ export function prepareModelGateway(
       // line each. Opt-in via the lifecycle flag: only the hyperbot backend
       // turns it on; jiuwenswarm's shared gateway log stays untouched.
       if (!auxiliary && lifecycle?.promptSizeInstrumentation) {
-        const systemChars = systemPrompt.length;
+        const systemChars = effectiveSystemPrompt.length;
         const historyChars = JSON.stringify(history).length;
         const toolsChars = JSON.stringify(tools).length;
         sdPerfApiPromptSize({ chars: systemChars + historyChars + toolsChars, systemChars,

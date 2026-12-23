@@ -2348,3 +2348,66 @@ test("sd-perf ⑦: a retried stream writes one prompt-size mark, not one per att
     assert.equal((await promptSizeLines(dir)).length, 1, "the sample belongs to the request, not to each attempt");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("prompt caching forwards promptCacheKey and keeps systemVolatileSuffix separate from the cached prefix", async () => {
+  const seen: Array<{ systemPrompt: string; policy: ModelClientPolicy }> = [];
+  const requested: string[] = [];
+  const observed: string[] = [];
+  const streamer = (async (_endpoint, systemPrompt, _history, _tools, policy) => {
+    seen.push({ systemPrompt, policy });
+    return answer();
+  }) as typeof streamModelTurn;
+  const controller = new AbortController();
+  const g = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, {
+    request: async (input) => { observed.push(input.systemPrompt); },
+    completed: async () => {},
+  }, {
+    progress() {},
+    agentCoreCompaction: true,
+    promptCacheKey: "sd-session-cache-key",
+    exposeTools: (tools, systemPrompt) => ({ tools, systemPrompt, systemVolatileSuffix: "Pending reads: []" }),
+    onRequest: (input) => { requested.push(input.systemPrompt); },
+  });
+  try {
+    assert.equal((await post(g, { messages: [{ role: "system", content: "Stable prefix" }, { role: "user", content: "Go." }] })).status, 200);
+    const compaction = await fetch(`${g.url}/chat/completions`, { method: "POST", headers: {
+      authorization: `Bearer ${g.token}`, "content-type": "application/json",
+      "x-hyperbot-model-purpose": "context-compaction",
+    }, body: JSON.stringify({ messages: [{ role: "system", content: "Stable prefix" }, { role: "user", content: "Compact." }] }) });
+    assert.equal(compaction.status, 200);
+  } finally { await g.close(); }
+
+  assert.equal(seen[0]!.systemPrompt, "Stable prefix");
+  assert.deepEqual(seen[0]!.policy.promptCache, {
+    promptCacheKey: "sd-session-cache-key",
+    anthropicBreakpoints: true,
+    systemVolatileSuffix: "Pending reads: []",
+  });
+  assert.deepEqual(requested, ["Stable prefix\n\nPending reads: []"]);
+  assert.deepEqual(observed, ["Stable prefix\n\nPending reads: []"]);
+  assert.equal(seen[1]!.policy.promptCache, undefined, "compaction auxiliary calls do not attach task cache hints");
+});
+
+test("SCIENCE_AGENT_PROMPT_CACHE=0 disables cache hints while keeping systemVolatileSuffix in the prompt", async () => {
+  const previous = process.env.SCIENCE_AGENT_PROMPT_CACHE;
+  process.env.SCIENCE_AGENT_PROMPT_CACHE = "0";
+  const seen: Array<{ systemPrompt: string; policy: ModelClientPolicy }> = [];
+  const streamer = (async (_endpoint, systemPrompt, _history, _tools, policy) => {
+    seen.push({ systemPrompt, policy });
+    return answer();
+  }) as typeof streamModelTurn;
+  const g = await gatewayWithLifecycle(streamer, {
+    progress() {},
+    promptCacheKey: "sd-disabled-key",
+    exposeTools: (tools, systemPrompt) => ({ tools, systemPrompt, systemVolatileSuffix: "Pending reads: []" }),
+  });
+  try {
+    assert.equal((await post(g, { messages: [{ role: "system", content: "Stable prefix" }, { role: "user", content: "Go." }] })).status, 200);
+  } finally {
+    await g.close();
+    if (previous === undefined) delete process.env.SCIENCE_AGENT_PROMPT_CACHE;
+    else process.env.SCIENCE_AGENT_PROMPT_CACHE = previous;
+  }
+  assert.equal(seen[0]!.policy.promptCache, undefined);
+  assert.equal(seen[0]!.systemPrompt, "Stable prefix\n\nPending reads: []");
+});
