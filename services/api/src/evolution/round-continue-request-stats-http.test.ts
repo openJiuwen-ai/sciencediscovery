@@ -15,7 +15,8 @@
 /**
  * First continue POST queries history twice. The receipt sums this request's
  * adapter calls and retrieval time, while hits stay on the last authorised
- * check. GET and replay report only their own query. Synthetic adapters only.
+ * check. GET and replay report only their own query, including after the
+ * HTTP server reopens the same data directory. Synthetic adapters only.
  */
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
@@ -35,7 +36,7 @@ import { closeApiServer, createApiServer } from "../http/index.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { SessionStore } from "../store.js";
 import { RoundCommitLog, type RoundManifestItem } from "./round-commit.js";
-import { writeScopedRoundVersion, type ContinueItemSpec } from "./round-continue.js";
+import { CountingRoundExecutor, writeScopedRoundVersion, type ContinueItemSpec } from "./round-continue.js";
 import { publishRoundManifest } from "./round-manifest.js";
 import { EvolutionStore } from "./store.js";
 import { researchHistoryFixture } from "../../../../test/support/research-package.fixture.js";
@@ -163,7 +164,7 @@ test("first continue POST sums this request retrieval stats without merging old 
     memoryGraph: { url: `http://127.0.0.1:${(graph.address() as AddressInfo).port}`, internalToken: "test" },
     evolve: { url: `http://127.0.0.1:${(evolve.address() as AddressInfo).port}`, internalToken: "test" },
   };
-  const server = createApiServer(config, {
+  const makeServer = () => createApiServer(config, {
     mcpTransport: offlineMcpTransport,
     measureResearchPackageCapacity: async () => ({
       freeDiskBytes: Number.POSITIVE_INFINITY,
@@ -191,7 +192,14 @@ test("first continue POST sums this request retrieval stats without merging old 
       },
     },
   });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  let server = makeServer();
+  const listen = () => new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  await listen();
+  const restart = async () => {
+    await closeApiServer(server);
+    server = makeServer();
+    await listen();
+  };
   context.after(async () => {
     Date.now = realNow;
     await closeApiServer(server);
@@ -199,8 +207,8 @@ test("first continue POST sums this request retrieval stats without merging old 
     await new Promise<void>((done) => evolve.close(() => done()));
     await rm(root, { force: true, recursive: true });
   });
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const rawRequest = async (path: string, init: RequestInit = {}) => {
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     return await fetch(`${origin}${path}`, {
       ...init,
       headers: { authorization: "Bearer test-token", ...(init.headers ?? {}) },
@@ -262,6 +270,8 @@ test("first continue POST sums this request retrieval stats without merging old 
 
   const originalGet = SessionStore.prototype.getArtifactVersion;
   const originalFinish = EvolutionStore.prototype.finishRun;
+  const executions = context.mock.method(CountingRoundExecutor.prototype, "execute");
+  let authorised: { runId: string; body: string; first: ContinueBody } | undefined;
   Date.now = () => clockMs;
 
   for (const revoke of [false, true]) {
@@ -312,6 +322,7 @@ test("first continue POST sums this request retrieval stats without merging old 
       if (!revoke) {
         assert.equal(first.retrieval.hits[0]?.caseId, saved.caseId);
         assert.equal(channelOf(first, "sequence")?.status, "hits");
+        authorised = { runId, body: JSON.stringify(body), first };
       } else {
         assert.equal(channelOf(first, "sequence")?.status, "unavailable");
         assert.equal(channelOf(first, "sequence")?.hits, 0);
@@ -352,4 +363,45 @@ test("first continue POST sums this request retrieval stats without merging old 
       pendingDelayMs = 0;
     }
   }
+
+  // Reopen the HTTP service, not just the desktop client. The counters in a
+  // receipt are historical, so also observe calls to the actual stub executor.
+  assert.ok(authorised);
+  const { runId, body, first } = authorised;
+  const executedItems = () => executions.mock.calls.map((call) => call.arguments[0].itemId);
+  assert.deepEqual(executedItems(), ["n3", "n3"]); // One per distinct initial request above.
+  const checkAfterRestart = async (method: "GET" | "POST", delay: number, visible: boolean) => {
+    const before = counted();
+    pendingDelayMs = delay;
+    const receipt = (method === "GET"
+      ? await request(`/api/evolve/runs/${first.childRun.id}/continue`)
+      : await request(`/api/evolve/runs/${runId}/continue`, {
+        method, headers: { "content-type": "application/json" }, body,
+      })) as ContinueBody;
+    assert.equal(receipt.childRun.id, first.childRun.id);
+    assert.deepEqual(receipt.executionCounts, first.executionCounts);
+    assert.deepEqual(executedItems(), ["n3", "n3"]);
+    assert.deepEqual(delta(before, counted()), { sequence: 1, structure: 1 });
+    assert.equal(receipt.retrieval.elapsedMs, delay);
+    assert.equal(receipt.retrieval.called, true);
+    assert.equal(receipt.retrieval.nativeVerified, false);
+    assert.deepEqual(receipt.retrieval.hits, visible ? first.retrieval.hits : []);
+    for (const channel of ["sequence", "structure"] as const) {
+      const result = channelOf(receipt, channel);
+      const hit = visible && channel === "sequence";
+      assert.equal(result?.called, true);
+      assert.equal(result?.status, hit ? "hits" : "empty");
+      assert.equal(result?.hits, hit ? 1 : 0);
+    }
+  };
+  const control = await request(`/api/evolve/runs/${first.childRun.id}/continue`) as ContinueBody;
+  assert.deepEqual(control.retrieval.hits, first.retrieval.hits);
+  await restart();
+  await checkAfterRestart("GET", 13, true);
+  await checkAfterRestart("POST", 17, true);
+  const removed = await request(`/api/sessions/${sessionId}/research-history/sources/source-a`, { method: "DELETE" });
+  assert.equal(removed.removed, 1);
+  await restart();
+  await checkAfterRestart("POST", 19, false);
+  await checkAfterRestart("GET", 23, false);
 });

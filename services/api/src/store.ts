@@ -1827,15 +1827,17 @@ export class SessionStore {
       if (!projectId) return [];
       const deletedAt = typeof legacy.deletedAt === "string" && legacy.deletedAt ? legacy.deletedAt : undefined;
       const baseName = (legacy.name ?? legacy.logicalName).trim();
+      // Match artifactSharesResearchScope when resolving legacy duplicates.
+      // A snapshot and its copies can share a path without sharing an artifact.
+      // Renaming across these scopes would invalidate a saved citation on reload.
+      const nameKey = (value: string) => JSON.stringify([projectId, session?.researchSnapshot?.operationId ?? null, value]);
       let name = baseName;
-      let key = `${projectId}\0${name}`;
       if (!deletedAt) {
-        if (usedArtifactNames.has(key)) {
+        if (usedArtifactNames.has(nameKey(name))) {
           name = `${baseName} (s-${createdInSessionId.slice(0, 8)})`;
-          key = `${projectId}\0${name}`;
-          if (usedArtifactNames.has(key)) name = `${name}-${legacy.id.slice(0, 8)}`;
+          if (usedArtifactNames.has(nameKey(name))) name = `${name}-${legacy.id.slice(0, 8)}`;
         }
-        usedArtifactNames.add(`${projectId}\0${name}`);
+        usedArtifactNames.add(nameKey(name));
       }
       const firstVersion = savedVersionsByArtifactId.get(legacy.id)?.toSorted((left, right) => left.version - right.version)[0];
       const origin: ArtifactOrigin = legacy.origin
