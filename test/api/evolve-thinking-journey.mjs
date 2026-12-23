@@ -121,6 +121,12 @@ const provider = createServer(async (request, response) => {
     requests.push({ scenario: scenario.name, main, effort: body.reasoning_effort, streaming: body.stream });
     if (main) {
       const lastUser = body.messages.findLastIndex(m => m.role === 'user');
+      // A finished background task wakes the idle Agent with its completion
+      // notice; that turn reports the result and must not start another search.
+      if (JSON.stringify(body.messages.slice(Math.max(0, lastUser))).includes('Background task')) {
+        sse(response, { role: 'assistant', content: 'Background search finished.' });
+        return;
+      }
       const history = body.messages.slice(lastUser + 1);
       const results = history.filter(m => m.role === 'tool');
       assert.ok(!JSON.stringify(results).includes('refusedBecause'), JSON.stringify(results));

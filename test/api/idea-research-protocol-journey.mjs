@@ -53,9 +53,14 @@ export async function runIdeaResearchProtocolJourney({ pythonExecutable = resolv
     let raw = ''; for await (const b of req) raw += b;
     const body = JSON.parse(raw), protocol = req.url === '/v1/messages' ? 'anthropic-messages' : req.url === '/v1/responses' ? 'openai-responses' : 'openai-chat-completions';
     assert.equal(req.headers[protocol === 'anthropic-messages' ? 'x-api-key' : 'authorization'], protocol === 'anthropic-messages' ? providerKey : `Bearer ${providerKey}`);
-    requests.push({ protocol, path: req.url, model: body.model, stream: body.stream, responseFormat });
-    if (gate) { const held = gate; gate = undefined; await held; }
-    const system = protocol === 'anthropic-messages' ? body.system : protocol === 'openai-responses' ? body.instructions : body.messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+    // A finished background research wakes the idle Agent with its completion
+    // notice; that Agent turn is not a research-provider request and must not
+    // consume the hold gate used by the research protocol steps.
+    const agentTurn = Array.isArray(body.tools) && body.tools.length > 0;
+    if (!agentTurn) requests.push({ protocol, path: req.url, model: body.model, stream: body.stream, responseFormat });
+    if (!agentTurn && gate) { const held = gate; gate = undefined; await held; }
+    const rawSystem = protocol === 'anthropic-messages' ? body.system : protocol === 'openai-responses' ? body.instructions : body.messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+    const system = typeof rawSystem === 'string' ? rawSystem : JSON.stringify(rawSystem ?? '');
     const value = system.includes('matching: {"candidates"') ? { candidates: [{ parentId: 'ROOT', hypothesis: 'Synthetic hypothesis' }], reason: 'One bounded synthetic comparison' }
       : system.includes('"score":1.0') ? { text: 'Synthetic independent assessment', score: 8 }
       : system.includes('"strengths":[]') ? { text: 'Synthetic aggregation', strengths: [], failureModes: [], uncertainties: [], evidenceGaps: [], recommendedNextMoves: [], constraintFlags: [], confidence: 0.5 }
