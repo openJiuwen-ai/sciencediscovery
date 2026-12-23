@@ -334,7 +334,7 @@ def test_a_slow_import_does_not_consume_the_call_deadline(import_candidate):
         module.solve, [1, 2, 3], timeout=0.5, startup_timeout=30.0) == 6
 
 
-def test_the_startup_budget_still_bounds_a_child_that_is_slow_to_become_ready(import_candidate):
+def test_the_startup_budget_still_bounds_a_child_that_is_slow_to_become_ready(import_candidate, tmp_path):
     """A candidate whose import outlasts the startup budget is stopped before it runs."""
     module = import_candidate(
         "import time\n"
@@ -344,10 +344,20 @@ def test_the_startup_budget_still_bounds_a_child_that_is_slow_to_become_ready(im
     )
 
     started = time.monotonic()
-    with pytest.raises(evaluator_support.DeadlineExceeded):
+    with pytest.raises(evaluator_support.DeadlineExceeded) as caught:
         evaluator_support.call_with_deadline(
             module.solve, [1], timeout=30.0, startup_timeout=0.05)
+    assert caught.value.timeout == pytest.approx(0.05)
+    assert "0.05s" in str(caught.value)
     assert time.monotonic() - started < 10.0
+    records = [
+        json.loads(line)
+        for line in (tmp_path / evaluator_support.OBSERVATIONS).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(records) == 1
+    assert records[0]["outcome"] == "deadline"
+    assert records[0]["timeout"] == pytest.approx(0.05)
 
 
 def test_the_deadline_includes_process_startup(import_candidate):

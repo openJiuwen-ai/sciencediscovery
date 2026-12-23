@@ -1243,6 +1243,49 @@ test("a bridge call with extra arguments claims its own announcement instead of 
   } finally { await adapter.close(); }
 });
 
+test("an exact bridge match requires the same keys when an announced empty container is omitted", async () => {
+  const started: Array<{ args: Record<string, unknown>; id: string }> = [];
+  const probe = {
+    label: "Probe", name: "probe", description: "Answers with the arguments it ran with.",
+    parameters: Type.Object({
+      word: Type.String(),
+      list: Type.Optional(Type.Array(Type.String())),
+      extra: Type.Optional(Type.Number()),
+    }),
+    execute: async (_id: string, params: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify(params) }] }),
+  };
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-empty", name: "probe", args: { word: "a", list: [] }, status: "running" } } }));
+    response.write(line({ event: { type: "tool.started", trace: { id: "call-extra", name: "probe", args: { word: "a", extra: 7200 }, status: "running" } } }));
+    const call = (args: Record<string, unknown>) => fetch(body.bridge.url, {
+      method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+      body: JSON.stringify({ name: "probe", arguments: args }),
+    }).then(async (reply) => ({ status: reply.status, body: await reply.json() as { isError: boolean; text: string } }));
+    // The request with a different optional key reaches the bridge first: the empty container
+    // dropped from call-empty must not make this request an exact match for call-empty.
+    const extra = await call({ word: "a", extra: 7200 });
+    const empty = await call({ word: "a" });
+    assert.equal(extra.status, 200);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(JSON.parse(extra.body.text), { word: "a", extra: 7200 });
+    assert.deepEqual(JSON.parse(empty.body.text), { word: "a", list: [] });
+    response.end(line({ done: { finalText: "" } }));
+  });
+  try {
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, toolAnnouncementTimeoutMs: 1000 } as never)(
+      options({ extraTools: [probe as never] }));
+    agent.subscribe((event) => {
+      if (event.type === "tool_execution_start") started.push({ args: event.args as Record<string, unknown>, id: event.toolCallId });
+    });
+    await agent.execute("go");
+    assert.deepEqual(started.sort((left, right) => left.id.localeCompare(right.id)), [
+      { args: { word: "a", list: [] }, id: "call-empty" },
+      { args: { word: "a", extra: 7200 }, id: "call-extra" },
+    ]);
+  } finally { await adapter.close(); }
+});
+
 test("an unannounced duplicate of a dispatched call is refused instead of running twice", async () => {
   let executions = 0;
   let release!: () => void;

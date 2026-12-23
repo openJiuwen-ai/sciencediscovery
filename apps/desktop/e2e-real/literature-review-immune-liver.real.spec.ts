@@ -440,7 +440,7 @@ test("desktop literature review: adult vs pediatric liver immune pathways with a
       "Verify live PubMed and bioRxiv searches and the 14-pathway delivery",
       "PubMed returned records and the bioRxiv preprint search ran successfully; the CSV has 14 unique pathways with "
         + "two integer count columns that each hold a nonzero count; the declared chart is a real PNG or SVG; and the "
-        + "review has all four sections, names both databases in Methods and cites at least four distinct papers.",
+        + "review has all four sections, names both databases in Methods and cites at least one distinct cited work.",
       async () => {
         expect(budgetExceeded, `The run exceeded its ${runBudget}ms budget`).toBe(false);
         if (!finalDelivery) throw new Error("The run produced no delivery to verify");

@@ -44,3 +44,30 @@ test("DOIs are compared without case or trailing punctuation", () => {
 
   assert.deepEqual(citationSummary(review), { biorxivDois: 0, dois: 1, pmids: 1, total: 1 });
 });
+
+test("two works on one line are not collapsed into one", () => {
+  const review = [
+    "## References",
+    "- Paper A. PMID: 40123456. DOI: 10.1002/HEP.12345. "
+      + "Paper B. PMID: 39876543. DOI: 10.1002/HEP.67890.",
+  ].join("\n");
+
+  assert.deepEqual(citationSummary(review), { biorxivDois: 0, dois: 2, pmids: 2, total: 2 });
+});
+
+test("a reference whose PMID and DOI wrap onto separate lines counts as one work", () => {
+  const review = [
+    "## References",
+    "- Edgar et al. (2025). A single pediatric liver study.",
+    "  PMID: 40123456.",
+    "  DOI: 10.1002/hep.12345.",
+  ].join("\n");
+
+  assert.deepEqual(citationSummary(review), { biorxivDois: 0, dois: 1, pmids: 1, total: 1 });
+});
+
+test("two different works cited on one line of prose remain two works", () => {
+  const review = "Earlier work (PMID: 40123456) reported a finding, and a later cohort (PMID: 39876543) contradicted it.";
+
+  assert.deepEqual(citationSummary(review), { biorxivDois: 0, dois: 0, pmids: 2, total: 2 });
+});

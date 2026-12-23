@@ -1303,7 +1303,9 @@ function sameCall(announced: Record<string, unknown>, given: Record<string, unkn
 function exactCall(announced: Record<string, unknown>, given: Record<string, unknown>): boolean {
   const announcedKeys = Object.keys(announced ?? {});
   const givenKeys = Object.keys(given ?? {});
-  return announcedKeys.length === givenKeys.length && sameCall(announced, given);
+  return announcedKeys.length === givenKeys.length
+    && announcedKeys.every((key) => Object.prototype.hasOwnProperty.call(given, key))
+    && sameCall(announced, given);
 }
 
 /** A stable spelling of a call, independent of the wire order of its keys. */
