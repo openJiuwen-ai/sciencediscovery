@@ -771,6 +771,44 @@ async function startApi(
   };
 }
 
+/**
+ * Route the API's agent turns through the in-process fake adapter for this test.
+ *
+ * Queue semantics are executor-agnostic. With the real JiuwenSwarm, a run that
+ * finishes a Stop must wait out the adapter's cancel drain before the next run
+ * may bind the session (a hanging turn can outlast that ceiling under load),
+ * which turns an API queue assertion into a race against executor teardown.
+ * Real adapter cancellation is covered by the `swarm:required` cases.
+ */
+async function useFakeSwarmAdapter(context: TestContext): Promise<void> {
+  const previous = {
+    executor: process.env.SCIENCE_AGENT_EXECUTOR,
+    adapter: process.env.SCIENCE_AGENT_ADAPTER_URL,
+    tools: process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS,
+    skills: process.env.SCIENCE_AGENT_JIUWENSWARM_SKILLS,
+    subagents: process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS,
+  };
+  const fakeAdapter = await startFakeSwarmAdapter();
+  process.env.SCIENCE_AGENT_EXECUTOR = "jiuwenswarm";
+  process.env.SCIENCE_AGENT_ADAPTER_URL = fakeAdapter.url;
+  process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS = "ours";
+  process.env.SCIENCE_AGENT_JIUWENSWARM_SKILLS = "ours";
+  process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS = "task";
+  context.after(async () => {
+    await fakeAdapter.close();
+    for (const [name, value] of [
+      ["SCIENCE_AGENT_EXECUTOR", previous.executor],
+      ["SCIENCE_AGENT_ADAPTER_URL", previous.adapter],
+      ["SCIENCE_AGENT_JIUWENSWARM_TOOLS", previous.tools],
+      ["SCIENCE_AGENT_JIUWENSWARM_SKILLS", previous.skills],
+      ["SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS", previous.subagents],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+}
+
 function wakeStopped(api: TestApi, sessionId: string): boolean {
   const db = new DatabaseSync(resolve(api.dataDir, "catalog.sqlite"), { readOnly: true });
   try { return Boolean(db.prepare("SELECT stopped FROM agent_wake_gates WHERE session = ?").get(sessionId)?.stopped); }
@@ -1263,7 +1301,8 @@ test("an idle Stop on an empty queue still lets the next message run", { tags: [
   assert.equal(api.gatewayRunCount(), 1);
 });
 
-test("sending a message while the queue is paused runs it directly and leaves the queue held", { tags: ["swarm:required"] }, async (context) => {
+test("sending a message while the queue is paused runs it directly and leaves the queue held", async (context) => {
+  await useFakeSwarmAdapter(context);
   // #2622: a message sent while the queue is held is sent directly — it runs
   // on its own, it does not wait behind the old rows, and it does not reopen
   // the gate. The old waiting rows stay exactly where they are.
@@ -1329,7 +1368,8 @@ test("sending a message while the queue is paused runs it directly and leaves th
   assert.equal((await getSession(api, sessionId)).queuePaused, false);
 });
 
-test("sending a waiting row now runs it alone while the rest of the queue stays held", { tags: ["swarm:required"] }, async (context) => {
+test("sending a waiting row now runs it alone while the rest of the queue stays held", async (context) => {
+  await useFakeSwarmAdapter(context);
   const gateway = await startHoldFirstTurnGateway(context);
   const api = await startApi(context, "paused-queue-send-now", startHangingGateway, { gateway });
   const sessionId = await createSession(api, "Send one row now");
@@ -1408,32 +1448,7 @@ test("Stop keeps sent deliveries and answers them once", async (context) => {
   // API queue semantics are executor-agnostic: use the in-process fake adapter
   // so Stop does not race the real JiuwenSwarm cancel/drain ceiling. Real
   // adapter cancellation is covered by the swarm:required cases in this file.
-  const previous = {
-    executor: process.env.SCIENCE_AGENT_EXECUTOR,
-    adapter: process.env.SCIENCE_AGENT_ADAPTER_URL,
-    tools: process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS,
-    skills: process.env.SCIENCE_AGENT_JIUWENSWARM_SKILLS,
-    subagents: process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS,
-  };
-  const fakeAdapter = await startFakeSwarmAdapter();
-  process.env.SCIENCE_AGENT_EXECUTOR = "jiuwenswarm";
-  process.env.SCIENCE_AGENT_ADAPTER_URL = fakeAdapter.url;
-  process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS = "ours";
-  process.env.SCIENCE_AGENT_JIUWENSWARM_SKILLS = "ours";
-  process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS = "task";
-  context.after(async () => {
-    await fakeAdapter.close();
-    for (const [name, value] of [
-      ["SCIENCE_AGENT_EXECUTOR", previous.executor],
-      ["SCIENCE_AGENT_ADAPTER_URL", previous.adapter],
-      ["SCIENCE_AGENT_JIUWENSWARM_TOOLS", previous.tools],
-      ["SCIENCE_AGENT_JIUWENSWARM_SKILLS", previous.skills],
-      ["SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS", previous.subagents],
-    ] as const) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  });
+  await useFakeSwarmAdapter(context);
   for (const via of ["current", "run-id"] as const) {
     const gateway = await startHoldFirstTurnGateway(context);
     const api = await startApi(context, `stop-keeps-delivery-${via}`, startHangingGateway, { gateway });
@@ -1505,7 +1520,8 @@ test("Stop keeps sent deliveries and answers them once", async (context) => {
   }
 });
 
-test("a held queue stays held across a restart", { tags: ["swarm:required"] }, async (context) => {
+test("a held queue stays held across a restart", async (context) => {
+  await useFakeSwarmAdapter(context);
   const gateway = await startHoldFirstTurnGateway(context);
   const api = await startApi(context, "paused-queue-restart", startHangingGateway, { gateway });
   const sessionId = await createSession(api, "Held across restart");
