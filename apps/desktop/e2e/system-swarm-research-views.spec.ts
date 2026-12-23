@@ -137,7 +137,10 @@ async function configureProvider(product: Product, sessionId: string, objective:
       return;
     }
     const receipt = input.messages.find(message => message.role === "tool" && message.tool_call_id === toolId);
-    if (receipt) receipts.push(receipt);
+    // A completed background research/evolve run wakes the idle Agent once;
+    // that turn replays the same tool receipt from its history. Count each
+    // actual tool result once rather than once per wake replay.
+    if (receipt && !receipts.some((entry) => entry.tool_call_id === receipt.tool_call_id)) receipts.push(receipt);
     const invoke = !stage && !score && !rewrite && !toolOffered;
     const tool = evolve ? { name: "create_evolve_run", arguments: JSON.stringify(evolve.proposal) }
       : { name: "create_idea_research", arguments: JSON.stringify({ objective, materials: "Compare repeated reference readings." }) };
