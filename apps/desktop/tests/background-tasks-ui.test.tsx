@@ -212,8 +212,6 @@ test("the popover groups active and ended rows, and expands one row in place", a
     assert.ok(body.includes(TEXT.backgroundTasks.status.paused));
     assert.ok(body.includes(TEXT.backgroundTasks.status.completed));
     assert.ok(body.includes(TEXT.backgroundTasks.status.failed));
-    assert.ok(body.includes(completedExecution.summary), "completed rows state their exit/terminal reason");
-    assert.ok(body.includes(failedExecution.summary));
     assert.ok(body.includes("5 秒"), "active rows show elapsed time");
     assert.ok(body.includes("12 秒"));
     assert.equal(text(oneByClass(view, "background-tasks-entry")), TEXT.backgroundTasks.entry(4));

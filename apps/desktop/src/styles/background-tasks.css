@@ -192,6 +192,12 @@
   gap: 3px;
 }
 
+.background-task-title.is-command {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
 .background-task-title {
   overflow: hidden;
   color: var(--text-strong);
@@ -207,6 +213,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  justify-content: flex-end;
   color: var(--text-hint);
   font-size: 12px;
   line-height: 17px;
