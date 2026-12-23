@@ -6884,6 +6884,18 @@
           "complexity": "C2"
         }
       ]
+    },
+    {
+      "source": "services/api/src/runs/idle-deadline.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/idle-deadline.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
     }
   ]
 }
