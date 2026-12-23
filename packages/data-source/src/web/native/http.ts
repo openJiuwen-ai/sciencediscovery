@@ -112,7 +112,7 @@ export async function providerRequest(options: ProviderRequestOptions): Promise<
   options.signal?.addEventListener("abort", abortOuter, { once: true });
   const timer = setTimeout(() => controller.abort(), Math.max(1, options.timeoutMs));
   try {
-    const dispatcher = options.proxy ? proxyDispatcher(options.proxy, options.url) : undefined;
+    const dispatcher = proxyDispatcher(options.proxy ?? { mode: "environment" }, options.url);
     const response = await request(options.url, {
       method: options.method ?? "GET",
       ...(options.headers ? { headers: options.headers } : {}),
@@ -122,7 +122,7 @@ export async function providerRequest(options: ProviderRequestOptions): Promise<
       // would otherwise fire with a less specific error than the caller expects.
       bodyTimeout: 0,
       headersTimeout: Math.max(1, options.timeoutMs),
-      ...(dispatcher ? { dispatcher } : {}),
+      dispatcher,
     });
     return { body: await readBounded(response.body), statusCode: response.statusCode };
   } finally {

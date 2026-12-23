@@ -67,12 +67,12 @@ export interface SkillHubClientOptions {
 export class SkillHubClient {
   private readonly fetchImpl: typeof fetch;
   private readonly baseUrl: string;
-  private readonly resolveProxy: (() => ResolvedProxy) | undefined;
+  private readonly resolveProxy: () => ResolvedProxy;
   private readonly timeoutMs: number;
 
   constructor(options: SkillHubClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/u, "");
-    this.resolveProxy = options.resolveProxy;
+    this.resolveProxy = options.resolveProxy ?? (() => ({ mode: "environment" }));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchImpl = options.fetch ?? proxyFetch;
   }
@@ -122,9 +122,9 @@ export class SkillHubClient {
   private async read(path: string, maxBytes: number, accept: string, timeoutMs = this.timeoutMs): Promise<Buffer> {
     if (!this.baseUrl) throw new SkillHubRequestError("unavailable", "No Skill hub is configured");
     const url = `${this.baseUrl}${path}`;
-    let dispatcher: Dispatcher | undefined;
+    let dispatcher: Dispatcher;
     try {
-      dispatcher = this.resolveProxy ? proxyDispatcher(this.resolveProxy(), url) : undefined;
+      dispatcher = proxyDispatcher(this.resolveProxy(), url);
     } catch (error) {
       throw new SkillHubRequestError("unavailable", `Could not resolve the proxy for the Skill hub: ${describe(error)}`, { cause: error });
     }
@@ -136,7 +136,7 @@ export class SkillHubClient {
         redirect: "error",
         credentials: "omit",
         signal: AbortSignal.timeout(timeoutMs),
-        ...(dispatcher ? { dispatcher } : {}),
+        dispatcher,
       } as RequestInit & { dispatcher?: Dispatcher });
     } catch (error) {
       throw new SkillHubRequestError("unavailable", `Skill hub is unreachable: ${describe(error)}`, { cause: error });

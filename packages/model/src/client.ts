@@ -22,7 +22,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { resolveRoute } from "@sciencediscovery/network";
-import { Agent as UndiciAgent, ProxyAgent, request, type Dispatcher } from "undici";
+import { Agent as UndiciAgent, EnvHttpProxyAgent, ProxyAgent, request, type Dispatcher } from "undici";
 
 import type { RuntimeMessage as AgentHistoryMessage } from "@sciencediscovery/runtime-core";
 import {
@@ -408,17 +408,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Dispatcher honouring the profile's resolved proxy. "environment" keeps the
- *  process default dispatcher; "direct" pins a plain agent; "url" pins one proxy.
+ *  process proxy environment; "direct" pins a plain agent; "url" pins one proxy.
  *  When the target is known, the profile's bypass rules are resolved against it,
- *  so a localhost endpoint is not sent through an outbound proxy. */
-export function proxyDispatcher(proxy: ResolvedProxy | undefined, target?: string): Dispatcher | undefined {
+ *  so a localhost endpoint is not sent through an outbound proxy.
+ *
+ *  Every dispatcher is HTTP/1.1-only. Node's bundled undici (and this
+ *  workspace's undici 8) negotiates HTTP/2 by default; an idle HTTP/2 socket
+ *  then emits an undici `UND_ERR_INFO` InformationalError that no handler owns
+ *  and that terminates the API process. Pinning `allowH2: false` keeps model
+ *  egress on HTTP/1.1, where idle timeouts are handled inside the request
+ *  lifecycle instead (#2772). */
+export function proxyDispatcher(proxy: ResolvedProxy | undefined, target?: string): Dispatcher {
   if (target && proxy) proxy = resolveRoute(target, proxy);
-  if (!proxy || proxy.mode === "environment") return undefined;
+  if (!proxy || proxy.mode === "environment") {
+    return new EnvHttpProxyAgent({ allowH2: false });
+  }
   if (proxy.mode === "url") {
     if (!proxy.url) throw new Error("Model proxy mode 'url' requires a proxy URL");
-    return new ProxyAgent(proxy.url);
+    return new ProxyAgent({ uri: proxy.url, allowH2: false });
   }
-  return new UndiciAgent();
+  return new UndiciAgent({ allowH2: false });
 }
 
 function numberField(value: Record<string, unknown>, keys: string[]): number | undefined {
@@ -793,7 +802,7 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
         signal: options.signal,
         bodyTimeout: 0,
         headersTimeout: options.policy.requestTimeoutMs,
-        ...(dispatcher ? { dispatcher } : {}),
+        dispatcher,
       } as const;
       let headers: Record<string, string | string[] | undefined>;
       if (options.policy.fetchImpl) {

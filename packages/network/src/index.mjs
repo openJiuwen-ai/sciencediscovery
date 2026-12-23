@@ -113,7 +113,11 @@ export async function withProxyFetch(policy, action, env = process.env) {
       const key = route.mode === 'url' ? route.url : 'direct';
       if (!agents.has(key)) {
         if (!undici && route.mode === 'url') throw new Error('Proxy routing requires the undici package (value omitted)');
-        agents.set(key, undici ? (route.mode === 'url' ? new undici.ProxyAgent(route.url) : new undici.Agent()) : null);
+        // HTTP/1.1-only: undici's HTTP/2 default lets an idle socket raise an
+        // unowned UND_ERR_INFO error and tear down its host process (#2772).
+        agents.set(key, undici ? (route.mode === 'url'
+          ? new undici.ProxyAgent({ uri: route.url, allowH2: false })
+          : new undici.Agent({ allowH2: false })) : null);
       }
       const response = agents.get(key)
         ? await undici.fetch(target, { ...init, method, redirect: 'manual', dispatcher: agents.get(key) })
