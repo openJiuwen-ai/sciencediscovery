@@ -80,6 +80,8 @@ case "${CI_E2E_BACKEND:-jiuwenswarm}" in
     ;;
   hyperbot)
     export HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS="${HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS:-240}"
+    # Long research cases outgrow Hyperbot's 32 tool-iteration server default.
+    export SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS="${SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS:-256}"
     export SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1
     export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-${E2E_LLM_TOKEN:-}}"
     hyperbot_runtime="$root/hyperbot"

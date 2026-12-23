@@ -85,11 +85,13 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
     env,
     async start(scienceUrl, fixture) {
       const workerControlTimeout = process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS;
+      const toolIterations = process.env.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS?.trim();
       const child = spawn(process.execPath, [resolve(home, "server/dist/headless.js"), "serve"], {
         cwd: root,
         env: {
           PATH: process.env.PATH,
           ...(workerControlTimeout && { HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS: workerControlTimeout }),
+          ...(toolIterations && { SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS: toolIterations }),
           HYPERBOT_API_TOKEN: ownerToken,
           HYPERBOT_DB: database,
           HYPERBOT_HOME: home,

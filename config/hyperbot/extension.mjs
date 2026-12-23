@@ -115,6 +115,23 @@ const managedSkills = managedSkillSource({ grants, cacheDir, managedSkillsRoot, 
 // makes nativeSkillsPlugin treat every grant as non-matching.
 const nativeSkills = nativeSkillsPlugin(skillSwitchSource(stagedSkills, skillsStatePath, managedSkills));
 
+// Hyperbot's server default caps a native run at 32 tool iterations and then
+// forces a tool-free final answer. The host execution API rejects unknown
+// fields, so this server-side plugin is the only place a higher ceiling can
+// be set. Unset keeps Hyperbot's own default and this module's import graph;
+// a value raises the ceiling and keeps the graceful finalization that the
+// default pairs with it (the platform only adds it when no ceiling is set).
+const toolIterations = process.env.SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS?.trim();
+const iterationPlugins = [];
+if (toolIterations) {
+  const agentCoreEntry = await resolveHyperbotPackage(requireHyperbot, hyperbotHome, "@hyperbot/agent-core");
+  const { nativeFinalizationPlugin, nativeToolIterationsPlugin } = await import(pathToFileURL(agentCoreEntry).href);
+  if (toolIterations === "unlimited") iterationPlugins.push(nativeToolIterationsPlugin("unlimited"), nativeFinalizationPlugin);
+  else if (/^[1-9]\d*$/.test(toolIterations) && Number.isSafeInteger(Number(toolIterations))) {
+    iterationPlugins.push(nativeToolIterationsPlugin(Number(toolIterations)), nativeFinalizationPlugin);
+  } else throw new Error("SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS must be a positive integer or unlimited");
+}
+
 export default {
   apiVersion: 1,
   id: "sciencediscovery-host",
@@ -129,5 +146,6 @@ export default {
     ...(toolCatalogId && { submittedToolCatalogs: [{ id: toolCatalogId, version: process.env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1" }] }),
   }]), webSearch,
     searchFeedback(singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered, toolServices.scoped), toolServices.registered),
-    nativeSkills],
+    nativeSkills,
+    ...iterationPlugins],
 };
