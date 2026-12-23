@@ -786,7 +786,14 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     const key = copyKey(source.id, id);
     const prior = copyTasks.current.get(key);
     if (prior?.pending) return;
-    let task: CopyTask = { requestId: prior?.requestId ?? crypto.randomUUID(), pending: true };
+    // A same-id retry must keep the verified ready receipt. Dropping it would
+    // hide the destination from a later matching open, and a late failure
+    // could then restore the already consumed request id.
+    let task: CopyTask = {
+      requestId: prior?.requestId ?? crypto.randomUUID(),
+      pending: true,
+      ...(prior?.copy?.state === "ready" ? { copy: prior.copy } : {}),
+    };
     const current = () => copyTasks.current.get(key) === task;
     const publish = (next?: CopyTask) => {
       const all = new Map(copyTasks.current);
