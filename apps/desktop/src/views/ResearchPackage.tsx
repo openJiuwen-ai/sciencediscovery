@@ -1,6 +1,6 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { readResearchPackageBlob, ResearchPackageDownloadStalledError } from "../api/research-package-stream.js";
@@ -15,7 +15,7 @@ import { formatBytes } from "../app/format-bytes.js";
 import { TEXT } from "../text.js";
 import { untitled } from "../app/session-order.js";
 import { useTopmostEscapeWhileOpen } from "./use-dialog-escape.js";
-import { copyPollStep } from "./research-package-copy-poll.js";
+import { copyPollStep, type CopyPollStep } from "./research-package-copy-poll.js";
 import { exportPollStep } from "./research-package-poll.js";
 import { omissionRows } from "./research-package-omissions.js";
 import "../styles/research-package.css";
@@ -213,6 +213,16 @@ interface Props {
   projects: Project[];
   onOpen: (session: string) => void; onRefresh: () => Promise<void>;
 }
+// A lost response must retry the same server operation. A different session
+// or a different branch message has its own request id and polling lifetime.
+const copyKey = (sessionId: string, messageId?: string) => JSON.stringify([sessionId, messageId ?? null]);
+interface CopyTask {
+  requestId: string;
+  pending: boolean;
+  copy?: CopyOperation;
+  error?: string;
+}
+
 /** What the copy line says, if anything. A ready copy is reached through 继续聊天,
  *  which navigates on its own, so there is deliberately no text and no second
  *  "open" affordance for that state (#1057). */
@@ -302,7 +312,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const [inspectNonce, setInspectNonce] = useState(0);
   const inspectAttempt = useRef("");
   const inspectSeq = useRef(0);
-  const [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const [packageError, setError] = useState(""), [packageBusy, setBusy] = useState(false);
   /** Whether a dialog is on screen, for a callback that settles after it left. */
   const dialogRef = useRef(dialog);
   dialogRef.current = dialog;
@@ -320,7 +330,6 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   // The preview service's own sentence: shown under 技术细节/Technical details, never as
   // the visible lead, which stays localized (#1347 review).
   const [estimateError, setEstimateError] = useState("");
-  const [copy, setCopy] = useState<CopyOperation>();
   const [exports, setExports] = useState<ExportRecord[]>([]);
   const [progressExpanded, setProgressExpanded] = useState(false);
   const [flashQueue, setFlashQueue] = useState<ExportFlash[]>([]);
@@ -341,8 +350,34 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       .catch(() => {});
     return () => { active = false; };
   }, [client, branch?.sourceSessionId]);
-  const requestId = useRef(crypto.randomUUID());
-  const copying = useRef(false);
+  // Acquire synchronously (two clicks can precede the next render). Updating
+  // one task never replaces another task's timer or captures an old map.
+  const [copies, setCopies] = useState(new Map<string, CopyTask>());
+  const copyTasks = useRef(copies);
+  const copyTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const copyView = useRef({ sessionId: activeDetail?.id, request });
+  useLayoutEffect(() => {
+    const switched = copyView.current.sessionId !== activeDetail?.id;
+    copyView.current = { sessionId: activeDetail?.id, request };
+    if (switched && dialogRef.current === "branch") close();
+  }, [activeDetail?.id, request]);
+  useLayoutEffect(() => {
+    setCopies(copyTasks.current);
+    return () => {
+      for (const timer of copyTimers.current) clearTimeout(timer);
+      copyTimers.current.clear();
+      copyTasks.current = new Map();
+    };
+  }, [client]);
+  const branchMessage = request?.kind === "branch" && request.sessionId === activeDetail?.id && !readOnly
+    ? request.messageId : undefined;
+  const selectedCopy = activeDetail && (readOnly || branchMessage)
+    ? copies.get(copyKey(activeDetail.id, branchMessage)) : undefined;
+  const copy = selectedCopy?.copy;
+  const busy = packageBusy || (dialog === "branch" && !!selectedCopy?.pending && !copy);
+  const error = packageError || (!dialog || dialog === "branch" ? selectedCopy?.error : undefined);
+  const branchReady = !!detail && detail.id === activeDetail?.id && !readOnly
+    && !!messageId && messageId === branchMessage && !isEvidenceSessionReadOnly(detail);
   const busyRef = useRef(false);
   // Escape belongs to the dialog stack while this dialog is open: the surface
   // it is opened over — the panel's full screen — stands back, and the key
@@ -352,7 +387,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     // joined the stack yet — still owns the key.
     const panel = document.querySelector<HTMLElement>(".research-package-dialog");
     if ([...document.querySelectorAll('[role="dialog"]')].at(-1) !== panel) return;
-    if (!busyRef.current) close();
+    if (!busyRef.current && !busy) close();
   }, dialog !== undefined);
   const exportsRef = useRef<ExportRecord[]>([]);
   const flashTimers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
@@ -512,13 +547,16 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
 
   useEffect(() => {
     if (!request) return;
+    const view = copyView.current;
+    if (request.kind === "branch" && view.sessionId !== undefined && request.sessionId !== view.sessionId) return;
     let active = true;
+    const current = () => active && (request.kind !== "branch" || copyView.current === view);
     setImportProjectId(""); setInspectedProject(undefined);
     setDialog(request.kind); setDetail(undefined); setPreview(undefined); setPreviewSelection(undefined); setEstimating(false); previewScope.current = ""; setPair(undefined); setScopeGone(false); setError(""); setFiles(undefined); setFile(undefined); setInspection(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
     // Every open starts a fresh bounded wait: a stalled preview from the previous
     // open must not greet the user as already exhausted (#1235 review 2, F11).
     pendingTries.current = 0; pendingScope.current = ""; setPreviewStalled(false);
-    if (request.sessionId) void getSession(client, request.sessionId).then(value => { if (active) setDetail(value); }).catch(reason => { if (active) setError(reason?.status === 404 ? t.sourceUnavailable : String(reason.message ?? reason)); });
+    if (request.sessionId) void getSession(client, request.sessionId).then(value => { if (current()) setDetail(value); }).catch(reason => { if (current()) setError(reason?.status === 404 ? t.sourceUnavailable : String(reason.message ?? reason)); });
     return () => { active = false; };
   }, [client, request]);
 
@@ -656,25 +694,16 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     }); }; load();
     return () => { active = false; clearTimeout(timer); };
   }, [client, dialog, detail?.id, projectId, level, graph, files, previewNonce]);
-  useEffect(() => {
-    if (copy?.state !== "copying") return;
-    let active = true; let timer: ReturnType<typeof setTimeout>; let failures = 0;
-    const poll = () => { void readCopy(client, copy.sourceSessionId, copy.id).then(async next => {
-      if (!active) return;
-      const step = copyPollStep(copy, failures, { ok: true, copy: next }, t);
-      failures = step.failures; setCopy(step.copy);
-      if (!step.terminate) { timer = setTimeout(poll, 1000); return; }
-      requestId.current = crypto.randomUUID(); await onRefresh();
-      if (next.state === "ready" && next.entrySessionId) onOpen(next.entrySessionId);
-    }).catch(reason => {
-      if (!active) return;
-      const step = copyPollStep(copy, failures, { ok: false, reason }, t);
-      failures = step.failures; setCopy(step.copy);
-      if (step.error) setError(step.error);
-      if (!step.terminate) timer = setTimeout(poll, 3000);
-    }); };
-    timer = setTimeout(poll, 1000); return () => { active = false; clearTimeout(timer); };
-  }, [client, copy?.id, copy?.state]);
+  function packageFailure(reason: unknown): string {
+    // Both refusals carry a code. Fall back to the server sentence when the code was lost.
+    const code = (reason as { code?: string } | undefined)?.code;
+    const message = reason instanceof Error ? reason.message : String(reason);
+    const tooLarge = code === "RESEARCH_PACKAGE_TOO_LARGE" || code === "PAYLOAD_TOO_LARGE"
+      || message === "Research package exceeds the archive size limit";
+    const metadataTooLarge = code === "RESEARCH_PACKAGE_METADATA_TOO_LARGE"
+      || /one of its metadata entries is over the size limit|cannot carry records\.json larger than/i.test(message);
+    return metadataTooLarge ? t.packageMetadataTooLarge : tooLarge ? t.packageTooLarge : message;
+  }
   async function perform(action: () => Promise<void>, quietAfterClose = false) {
     busyRef.current = true; setBusy(true); setError("");
     try { await action(); }
@@ -682,17 +711,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       // A failure that lands after the dialog closed is one the user abandoned
       // with the dialog; it has no place on the page.
       if (quietAfterClose && !dialogRef.current) return;
-      // Both refusals carry a code; their server sentences are English and must not
-      // reach a localized dialog. This is the one path every refused action passes.
-      const code = (reason as { code?: string } | undefined)?.code;
-      const message = reason instanceof Error ? reason.message : String(reason);
-      const tooLarge = code === "RESEARCH_PACKAGE_TOO_LARGE" || code === "PAYLOAD_TOO_LARGE"
-        || message === "Research package exceeds the archive size limit";
-      // The code is the branch key for both reachable paths; the sentence test
-      // only covers a caller that lost the code on the way.
-      const metadataTooLarge = code === "RESEARCH_PACKAGE_METADATA_TOO_LARGE"
-        || /one of its metadata entries is over the size limit|cannot carry records\.json larger than/i.test(message);
-      setError(metadataTooLarge ? t.packageMetadataTooLarge : tooLarge ? t.packageTooLarge : message);
+      setError(packageFailure(reason));
     }
     finally { busyRef.current = false; setBusy(false); }
   }
@@ -723,15 +742,66 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   }, [client, dialog, file, inspection, inspectNonce, projectId]);
   async function copyResearch(id?: string) {
     const source = id ? detail : activeDetail;
-    if (!source || copying.current || copy?.state === "copying" || (id ? isEvidenceSessionReadOnly(source) : !canContinue)) return;
-    copying.current = true;
-    try { await perform(async () => {
-      const operation = await startCopy(client, source.id, requestId.current, id); setCopy(operation);
-      if (operation.state !== "copying") requestId.current = crypto.randomUUID();
-      if (operation.state === "ready" && operation.entrySessionId) { await onRefresh(); onOpen(operation.entrySessionId); }
-      if (operation.state !== "failed") setDialog(undefined);
-      else throw new Error(operation.error ?? t.failed);
-    }); } finally { copying.current = false; }
+    const view = copyView.current;
+    if (!source || source.id !== view.sessionId || busyRef.current) return;
+    if (id ? !branchReady || id !== messageId || dialogRef.current !== "branch" || request !== view.request : !canContinue) return;
+    const key = copyKey(source.id, id);
+    const prior = copyTasks.current.get(key);
+    if (prior?.pending) return;
+    let task: CopyTask = { requestId: prior?.requestId ?? crypto.randomUUID(), pending: true };
+    const current = () => copyTasks.current.get(key) === task;
+    const publish = (next?: CopyTask) => {
+      const all = new Map(copyTasks.current);
+      if (next) { task = next; all.set(key, task); }
+      else all.delete(key);
+      copyTasks.current = all;
+      setCopies(all);
+    };
+    const fail = (message: string, terminal = false) => {
+      // Ambiguous POST/GET failures must not allocate a second durable copy.
+      publish({ pending: false, error: message, requestId: terminal ? crypto.randomUUID() : task.requestId });
+    };
+    const matches = (value: CopyOperation) => value.sourceSessionId === source.id
+      && (value.sourceMessageId === undefined || value.sourceMessageId === id);
+    publish(task);
+    try {
+      let operation = await startCopy(client, source.id, task.requestId, id);
+      if (!current()) return;
+      if (!matches(operation)) return fail(t.failed);
+      if (id && operation.state !== "failed" && copyView.current === view) setDialog(undefined);
+      let failures = 0;
+      if (operation.state === "copying") publish({ ...task, copy: operation });
+      while (operation.state === "copying") {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(() => { copyTimers.current.delete(timer); resolve(); }, failures ? 3000 : 1000);
+          copyTimers.current.add(timer);
+        });
+        if (!current()) return;
+        let step: CopyPollStep;
+        try {
+          const next = await readCopy(client, source.id, operation.id);
+          if (!current()) return;
+          if (next.id !== operation.id || !matches(next)) return fail(t.failed);
+          step = copyPollStep(operation, failures, { ok: true, copy: next }, t);
+        } catch (reason) {
+          if (!current()) return;
+          step = copyPollStep(operation, failures, { ok: false, reason }, t);
+        }
+        if (!step.copy) return fail(step.error || t.failed);
+        failures = step.failures;
+        operation = step.copy;
+      }
+      if (operation.state === "failed") return fail(operation.error ?? t.failed, true);
+      if (!operation.entrySessionId) return fail(t.failed);
+      // Refresh the list for background successes as well. Only the initiating
+      // view may navigate, even if the user switched away and back meanwhile.
+      await onRefresh();
+      if (!current()) return;
+      publish();
+      if (copyView.current === view) onOpen(operation.entrySessionId);
+    } catch (reason) {
+      if (current()) fail(packageFailure(reason));
+    }
   }
   // Settle the record from what the server actually did. `cancel` returns a
   // terminal task unchanged, so a cancel that raced completion must not replace
@@ -833,7 +903,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     ? omissionRows(activeDetail.researchSnapshot.missingImmutableEvidence ?? [], t.omissionText)
     : [];
   return <>
-    {readOnly ? <div className="research-package-resume"><div><strong>{t.readOnlyTitle}</strong><p className="research-package-notice">{canContinue ? t.readOnly : t.continueUnavailable}</p>{missingEvidence.length ? <div className="research-package-degraded" role="status"><p className="research-package-notice">{t.continuationDowngraded(missingEvidence.length)}</p><ul aria-label={t.continuationDowngraded(missingEvidence.length)} className="research-package-degraded-list" tabIndex={0}>{missingEvidence.map((row) => <li key={row.key} title={row.hint}>{row.label}</li>)}</ul></div> : null}</div><button className="primary-button" disabled={!canContinue || busy || copy?.state === "copying"} onClick={() => void copyResearch()} type="button">{t.continue}</button></div> : null}
+    {readOnly ? <div className="research-package-resume"><div><strong>{t.readOnlyTitle}</strong><p className="research-package-notice">{canContinue ? t.readOnly : t.continueUnavailable}</p>{missingEvidence.length ? <div className="research-package-degraded" role="status"><p className="research-package-notice">{t.continuationDowngraded(missingEvidence.length)}</p><ul aria-label={t.continuationDowngraded(missingEvidence.length)} className="research-package-degraded-list" tabIndex={0}>{missingEvidence.map((row) => <li key={row.key} title={row.hint}>{row.label}</li>)}</ul></div> : null}</div><button className="primary-button" disabled={!canContinue || busy || !!selectedCopy?.pending} onClick={() => void copyResearch()} type="button">{t.continue}</button></div> : null}
     {branch ? <div className="research-package-source">{t.contextFrom} <button aria-label={t.source} onClick={() => onOpen(branch.sourceSessionId)} type="button">{sourceTitle ?? t.source}</button></div> : null}
     {copyStatusLine(copy, t) !== undefined ? <div className="research-package-status" role="status">{copyStatusLine(copy, t)}</div> : null}
     {activeExports.length > 0 || flashQueue.length ? <div className="research-toast-stack">
@@ -937,7 +1007,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
           {dialog === "import" && file && projectId && !inspection ? <button className="secondary-button" disabled={busy} onClick={() => { inspectAttempt.current = ""; setInspectNonce(value => value + 1); }} type="button">{t.retryInspect}</button> : null}
         </div> : null}
       </div>
-      <footer className="modal-footer"><button aria-label={dialog === "branch" ? t.closeBranch : undefined} className="secondary-button" disabled={busy} onClick={() => close()} type="button">{dialog === "branch" ? t.close : t.cancelAction}</button><button className="primary-button" disabled={busy || (dialog === "export" ? !preview?.revision || estimating || blockedByLimit || !previewMatchesSelection : dialog === "import" ? !inspection : !messageId || !detail || isEvidenceSessionReadOnly(detail) || copy?.state === "copying")} type="button" onClick={() => {
+      <footer className="modal-footer"><button aria-label={dialog === "branch" ? t.closeBranch : undefined} className="secondary-button" disabled={busy} onClick={() => close()} type="button">{dialog === "branch" ? t.close : t.cancelAction}</button><button className="primary-button" disabled={busy || (dialog === "export" ? !preview?.revision || estimating || blockedByLimit || !previewMatchesSelection : dialog === "import" ? !inspection : !branchReady || !!selectedCopy?.pending)} type="button" onClick={() => {
         if (dialog === "branch") void copyResearch(messageId);
         else if (dialog === "export" && detail && projectId && preview?.revision) void perform(async () => {
           // Choose the destination first; cancelling the dialog aborts the
