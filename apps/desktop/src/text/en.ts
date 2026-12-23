@@ -462,7 +462,7 @@ export const EN: Text = {
     folder: "Folder",
     folderHint: "Choose a local folder, list its files, and tick the entries to add.",
     noShell: "This surface cannot reach the local file manager. Use the desktop app.",
-    readOnlyNote: "Local paths are referenced in place and are not copied into the Session workspace; session-level read-only mount enforcement is still pending (#1767), so sandbox-enforced read-only is not claimed yet.",
+    readOnlyNote: "Local paths are referenced in place and are not copied into the Session workspace; on sandbox-capable local Runners they are mounted read-only for the Session and write attempts are denied; remote machines do not mount these local paths.",
     /** Windows (provider=none) cannot enforce read-only, so the UI says so. */
     windowsReadOnly: "Commands on Windows have no operating-system sandbox isolation, so read-only cannot be enforced; only reference files and folders you trust.",
     pickFailed: "The selected path could not be read. Try again.",
