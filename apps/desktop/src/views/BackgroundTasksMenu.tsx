@@ -221,9 +221,6 @@ export function BackgroundTasksMenu({
           <div className="background-task-text">
             <div className={`background-task-title${task.kind === "execution" ? " is-command" : ""}`}>{displayTaskTitle(task)}</div>
             <div className="background-task-meta">
-              <span className={`background-task-status is-${task.status}`}>
-                {taskStatusLabel(task.status)}
-              </span>
               {elapsed === undefined ? null : (
                 <span className="background-task-elapsed">{formatTaskDuration(elapsed)}</span>
               )}
