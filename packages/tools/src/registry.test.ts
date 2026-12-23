@@ -950,6 +950,25 @@ test("promoted tools leave the pending catalog and routing no longer requests re
   assert.ok(registry.deferredNames().has("mcp__pubmed__search"), "Classification is retained for executor schema filtering");
 });
 
+test("executor promptSections only require tool_search for tools actually deferred by the executor", () => {
+  const mountedMcp = {
+    name: "mcp__pubmed__search", label: "PubMed", description: "Search biomedical literature", deferred: true,
+    parameters: Type.Object({}), routing: { mode: "prefer" as const, keywords: ["PubMed"], priority: 2 },
+    async execute() { return { content: [] }; },
+  };
+  const deferredBuiltin = {
+    name: "timer_create", label: "Timer", description: "Create a reminder", deferred: true,
+    parameters: Type.Object({}), routing: { mode: "prefer" as const, keywords: ["reminder"], priority: 1 },
+    async execute() { return { content: [] }; },
+  };
+  const registry = new ToolRegistry([mountedMcp, deferredBuiltin], { createResultMessage: resultMessage });
+  const section = registry.promptSections("executor", new Set(["timer_create"])).join("\n");
+  assert.match(section, /prefer the `mcp__pubmed__search` tool\./);
+  assert.doesNotMatch(section, /use `tool_search` to fetch `mcp__pubmed__search`/);
+  assert.match(section, /if not already visible, use `tool_search` to fetch `timer_create`, then prefer that tool\./);
+  assert.doesNotMatch(section, /prefer that MCP tool/);
+});
+
 test("repeated search feedback survives executor catalog refresh without granting permissions", async () => {
   let executions = 0;
   const local = { name: "mcp__pubmed__search", label: "Search", description: "Search literature", deferred: true,

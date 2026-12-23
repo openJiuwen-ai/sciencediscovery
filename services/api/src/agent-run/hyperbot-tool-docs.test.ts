@@ -61,7 +61,7 @@ function fullOptions(workspaceRoot: string, web = true): NativeAgentOptions {
     npuBroker: { cancel: unused, get: unused, listWorkloads: unused, logs: unused, result: unused, submit: unused },
     queryGraph: unused, declareEvidence: unused, declareClaim: unused, reviewCheckpoint: unused,
     mcpReadiness: { summary: "", decide: unused, invoke: unused },
-    sandboxNetwork: { request: unused }, directExecution: { request: unused, start: unused },
+    sandboxNetwork: { request: unused }, directoryAccess: { request: unused }, directExecution: { request: unused, start: unused },
     runnerReadiness: { check: unused, wait: unused },
     timers: { create: unused, list: () => [], cancel: refuse },
     shellExecutions: { start: unused, wait: unused, list: () => [], get: unused, logs: unused, cancel: unused },
@@ -303,4 +303,36 @@ test("a gateway run's model input metrics can be read back from its persisted ru
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
+});
+
+test("live catalog keeps only core and prompt-named tools eager, and Hyperbot omits search hints for mounted MCP tools", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-tool-visibility-audit-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const options: NativeAgentOptions = {
+    ...fullOptions(root),
+    mcpTools: [{
+      name: "mcp__pubmed__search", displayName: "PubMed", sourceId: "pubmed", toolId: "search",
+      description: "Search biomedical literature.",
+      inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+      routing: { keywords: ["PubMed"], mode: "prefer", priority: 90 },
+      execute: unused,
+    }],
+  };
+  const signal = new AbortController().signal;
+  const native = await nativeNames(options, signal);
+  const allowedEager = new Set([
+    "declare_artifact", "edit_file", "list_artifacts", "list_files",
+    "read_artifact", "read_file", "read_tool_output", "run_shell",
+    "task", "tool_search", "update_plan", "web_fetch", "web_search", "write_file",
+  ]);
+  const unexpectedEager = native.visible.filter(name => !allowedEager.has(name)).sort();
+  assert.deepEqual(unexpectedEager, [], `unexpected eager non-core tools: ${unexpectedEager.join(", ")}`);
+  assert.ok(native.catalog.includes("request_directory_access"), "request_directory_access is registered in full catalog");
+  assert.equal(native.visible.includes("request_directory_access"), false, "request_directory_access stays deferred");
+  assert.equal(native.catalog.includes("idea_tree_finalize"), false, "legacy idea_tree_finalize is absent from live chat catalog");
+
+  const host = await hostCatalog(options, signal, []);
+  assert.match(host.prompt, /prefer the `mcp__pubmed__search` tool\./);
+  assert.doesNotMatch(host.prompt, /use `tool_search` to fetch `mcp__pubmed__search`/);
+  assert.doesNotMatch(host.prompt, /prefer that MCP tool/);
 });

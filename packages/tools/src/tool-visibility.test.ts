@@ -28,7 +28,7 @@ test("an Agent keeps the tools it names on its first turn while the shared polic
 test("the shared policy defers everyday-on-demand capabilities", () => {
   for (const name of [
     "read_skill", "read_skill_resource", "create_skill",
-    "request_sandbox_network", "request_direct_execution", "run_direct_shell",
+    "request_sandbox_network", "request_directory_access", "request_direct_execution", "run_direct_shell",
     "check_runner", "wait_for_runner", "materialize_artifact", "artifact_download",
     "workspace_transfer", "subagent_files", "get_file_provenance", "query_graph", "declare_claim",
     "declare_claims_batch",

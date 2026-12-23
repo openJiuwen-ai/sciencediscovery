@@ -432,10 +432,11 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     return this.availableDeferredState()?.catalog.names ?? new Set();
   }
 
-  promptSections(discovery: "registry" | "executor" = "registry"): string[] {
+  promptSections(discovery: "registry" | "executor" = "registry", executorDeferredNames?: ReadonlySet<string>): string[] {
     const tools = this.availableTools();
     if (discovery === "executor") {
-      return [routingHintsPromptSection(tools, new Set(tools.map(tool => tool.name)))].filter(Boolean);
+      const deferred = executorDeferredNames ?? hiddenDeferredNames(this.availableDeferredState());
+      return [routingHintsPromptSection(tools, deferred)].filter(Boolean);
     }
     const deferredState = this.availableDeferredState();
     return [

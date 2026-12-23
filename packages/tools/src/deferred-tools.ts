@@ -177,18 +177,30 @@ export function runToolSearchDetailed(state: DeferredToolState, query: string, v
   const promotedToolNames = discovered.map(tool => tool.name);
   const explicit = query.trim().startsWith("select:");
   const requestedNames = explicit ? [...new Set(query.trim().slice(7).split(",").map(name => name.trim()).filter(Boolean))] : [];
-  const visibleOnly = requestedNames.filter(name => visibleNames.has(name) && !state.catalog.names.has(name));
+  const visibleOnlySpecs: ToolSpec[] = explicit
+    ? []
+    : [...visibleNames]
+      .filter(name => name !== TOOL_SEARCH_NAME && !state.catalog.names.has(name))
+      .map(name => ({ name, description: "", parameters: {} }));
+  const matchedVisibleSpecs = explicit
+    ? []
+    : (visibleOnlySpecs.length ? new DeferredToolCatalog(visibleOnlySpecs).search(query) : []);
+  const visibleOnly = explicit
+    ? requestedNames.filter(name => visibleNames.has(name) && !state.catalog.names.has(name))
+    : matchedVisibleSpecs.map(tool => tool.name);
   const unmatchedToolNames = requestedNames.filter(name => !matched.some(tool => tool.name === name) && !visibleOnly.includes(name));
   alreadyVisibleToolNames.push(...visibleOnly);
   const returned = explicit ? matched : discovered;
+  const matchedForTerms = [...matched, ...matchedVisibleSpecs];
   const unmatchedQueryTerms = explicit || query.trim().startsWith("+") || isRegexQuery(query) ? []
-    : keywordTerms(query).filter(term => !matched.some(tool => keywordMatches(term, tool.name) || keywordMatches(term, tool.description)));
+    : keywordTerms(query).filter(term => !matchedForTerms.some(tool => keywordMatches(term, tool.name) || keywordMatches(term, tool.description)));
   for (const tool of matched) state.promoted.add(tool.name);
   const guidance =
     "This searches only the current run's allowed deferred tools; already visible tools do not need discovery. "
     + "Check <available-deferred-tools> and use select:<exact listed name> if a relevant tool exists. "
     + "If none is listed, do not keep broadening or rephrasing searches for the same missing integration. "
     + "Use an already visible, permitted alternative when it satisfies the task's source requirements; otherwise explain the capability gap. "
+    + "When an external or MCP capability may be disabled or awaiting authorization, check mcp_readiness if available instead of treating an empty catalog search as proof the integration does not exist. "
     + "Tool discovery cannot repair provider authentication, rate limits or network failures, and never authorizes changing configuration or bypassing permissions.";
   let recovery: ToolSearchRunResult["details"]["recovery"];
   if (!matched.length && !visibleOnly.length) recovery = { code: "NO_DEFERRED_TOOL_MATCH", guidance };
@@ -321,7 +333,7 @@ export function routingHintsPromptSection(tools: Iterable<AgentTool>, deferredNa
     const escapedName = escapeHtml(hint.name);
     lines.push(`When the user's request involves ${formatKeywordList(hint.keywords)}:`);
     lines.push(hint.name && deferredNames.has(hint.name)
-      ? `  use \`tool_search\` to fetch \`${escapedName}\`, then prefer that MCP tool.`
+      ? `  if not already visible, use \`tool_search\` to fetch \`${escapedName}\`, then prefer that tool.`
       : `  prefer the \`${escapedName}\` tool.`);
   }
   lines.push("</mcp_routing_hints>");
