@@ -1271,6 +1271,7 @@ async function recoverStartedContinue(
     authorizeItem?: ContinueAuthorizeItem;
     retrieveHistory?: ContinueHistoryLookup;
   },
+  priorRetrieval?: ContinueHistoryRetrieval,
 ): Promise<ContinueRoundResult> {
   const parent = await assertContinueAccess(store, parentRunId, request, options.sessions);
   if (options.authorizeItem) {
@@ -1294,9 +1295,13 @@ async function recoverStartedContinue(
       throw new ContinueRoundError("continue receipt is damaged", 409);
     }
     const stored = inspected.status === "ok" ? inspected.receipt.result : intent.commit;
-    const retrieval = stored?.retrieval
+    const currentRetrieval = stored?.retrieval
       ? await recheckStoredRetrieval(child.sessionId, stored, options.retrieveHistory, request.retrievalObject)
       : await resolveContinueRetrieval(request, options.retrieveHistory);
+    // Same-request recovery sums this POST's lookups. Later retries report only the current lookup.
+    const retrieval = priorRetrieval && currentRetrieval
+      ? mergeRequestRetrieval(priorRetrieval, currentRetrieval)
+      : currentRetrieval;
     await assertContinueAccess(store, parentRunId, request, options.sessions);
     const live = await liveChildForReceipt(store, child.id, parentRunId, options.sessions);
     if (!live) throw new ContinueRoundError("continue receipt points at a missing child run", 409);
@@ -1644,6 +1649,7 @@ export async function continueFromCommittedRound(
       );
       let child: EvolveRun | undefined;
       let childRunId: string | undefined;
+      let requestRetrieval: ContinueHistoryRetrieval | undefined = preflightRetrieval;
       try {
         childRunId = diagnosticRetry ? boundChildId : randomUUID();
         if (!childRunId) {
@@ -1848,6 +1854,7 @@ export async function continueFromCommittedRound(
           preflightRetrieval,
           await resolveContinueRetrieval(request, options.retrieveHistory),
         );
+        requestRetrieval = retrieval;
         await assertContinueAccess(store, parentRunId, request, options.sessions);
         const result: ContinueRoundResult = {
           ...provisional,
@@ -1870,7 +1877,7 @@ export async function continueFromCommittedRound(
           const started = await readIntent(dataDir, request.requestId);
           if (started?.commit) {
             try {
-              return await recoverStartedContinue(store, parentRunId, request, started, options);
+              return await recoverStartedContinue(store, parentRunId, request, started, options, requestRetrieval);
             } catch {
               // Keep the successful child. Retry can finish the receipt later.
             }
