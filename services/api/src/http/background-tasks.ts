@@ -77,7 +77,23 @@ export async function handleBackgroundTasksList(
 ): Promise<void> {
   if (!deps.store.getSession(sessionId)) return sendError(response, 404, `Session not found: ${sessionId}`);
   const sources = await loadSessionBackgroundSources(deps, sessionId);
-  sendJson(response, 200, buildBackgroundTasks(sources));
+  const result = buildBackgroundTasks(sources);
+  // Terminal executions keep their result in CAS; read the small set of
+  // background rows so the popover can show what the command produced.
+  for (const task of result.tasks) {
+    if (task.kind !== "execution") continue;
+    const execution = sources.executions.find((entry) => entry.id === task.id);
+    if (!execution || task.status === "running" || task.status === "paused" || task.status === "blocked") continue;
+    try {
+      const full = await deps.store.shellExecutions.get(task.id, { sessionId, agentId: execution.agentId });
+      const output = [full.result?.stdout, full.result?.stderr].filter((value): value is string => Boolean(value?.trim())).join("\n").trim();
+      if (output !== "") task.output = output.slice(-4_000);
+      else if (full.error) task.output = full.error;
+    } catch {
+      // The row still carries its state/summary if the stored result is unreadable.
+    }
+  }
+  sendJson(response, 200, result);
 }
 
 async function handleIdeaStop(

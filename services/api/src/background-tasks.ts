@@ -32,6 +32,10 @@ export interface BackgroundTaskTarget {
 export interface BackgroundTaskView {
   id: string;
   kind: BackgroundTaskKind;
+  /** The command text for managed background executions. */
+  command?: string;
+  /** Bounded stdout/stderr detail for completed executions. */
+  output?: string;
   title: string;
   status: BackgroundTaskStatus;
   startedAt: string;
@@ -209,7 +213,8 @@ export function executionTaskView(execution: AgentShellExecution, options: ViewO
   ].join(" · ");
   const elapsed = elapsedMs(startedAt, finishedAt, now);
   return {
-    id: execution.id, kind: "execution", title: `Execution ${execution.id}`, status, startedAt,
+    id: execution.id, kind: "execution", title: execution.command ?? `Execution ${execution.id}`,
+    ...(execution.command ? { command: execution.command } : {}), status, startedAt,
     ...(finishedAt === undefined ? {} : { finishedAt }),
     ...(elapsed === undefined ? {} : { elapsedMs: elapsed }),
     summary,
