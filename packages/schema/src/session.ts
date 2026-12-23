@@ -801,7 +801,15 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
       reasoningTokens?: number | null;
       totalTokens: number;
     }; contextBudget?: ModelUsageContextBudget }
-  | { model: ModelRunInfo; runId: string; settings: EffectiveRuntimeSettings; steerSupported?: boolean; type: "run.started" }
+  /**
+   * The run's effective no-progress bound, frozen when it started (#1630).
+   *
+   * This is the same value the executor arms its idle deadline with, so a
+   * client can say how much of the server's real budget is left without
+   * inventing an ETA. `0` means the bound is disabled; absent means the record
+   * predates the field and the bound is unknown.
+   */
+  | { idleTimeoutMs?: number; model: ModelRunInfo; runId: string; settings: EffectiveRuntimeSettings; steerSupported?: boolean; type: "run.started" }
   /** A user message injected into the running turn. It is persisted before the
    *  event, so a reload reads the message even if this frame is lost. */
   | { message: ChatMessage; type: "run.steered" }
