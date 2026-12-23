@@ -646,3 +646,62 @@ test("precheck throw keeps outer called and leaves undispatched channels false",
     await rm(dataDir, { force: true, recursive: true });
   }
 });
+
+// A completed lookup returns its own duration. Time passing between measuring
+// it and returning the result is observable only by the outer clock.
+for (const example of [
+  { label: "zero at preflight", measured: [0, 7, 0, 0], expected: [7, 0, 0] },
+  { label: "zero at final check", measured: [7, 0, 0, 0], expected: [7, 0, 0] },
+  { label: "positive control", measured: [3, 5, 7, 11], expected: [8, 7, 11] },
+  { label: "missing field control", measured: [undefined, undefined, undefined, undefined], expected: [40, 13, 17] },
+] as const) {
+  test("receipt clock " + example.label, async () => {
+    const dataDir = temporaryDataDir("receipt-clock");
+    const originalNow = Date.now;
+    try {
+      const store = new EvolutionStore(dataDir);
+      const parent = await seedParent(dataDir, store);
+      const empty = csvEmptyLookup([]);
+      const outer = [11, 29, 13, 17] as const;
+      const observed: Array<number | undefined> = [];
+      let clock = originalNow();
+      Date.now = () => clock;
+      const lookup: ContinueHistoryLookup = async (input) => {
+        const index = observed.length;
+        const advance = outer[index];
+        if (advance === undefined) throw new Error("unexpected lookup");
+        const result = await empty(input);
+        const measured = example.measured[index];
+        if (measured === undefined) {
+          // Negative control only. The typed API requires elapsedMs.
+          Reflect.deleteProperty(result, "elapsedMs");
+        } else {
+          result.elapsedMs = measured;
+        }
+        observed.push(result.elapsedMs);
+        clock += advance;
+        return result;
+      };
+
+      const id = "receipt-clock-test";
+      const first = await continueCsv(dataDir, store, parent, lookup, id);
+      assert.equal(observed.length, 2);
+      const replay = await replayCsv(store, parent, lookup, id);
+      assert.equal(observed.length, 3);
+      const reread = await readContinueReceiptForChild(store, first.childRun.id, lookup);
+      assert.ok(reread);
+      assert.deepEqual(observed, example.measured);
+      assertIdentity(replay, first);
+      assertIdentity(reread, first);
+      const actual = [first, replay, reread].map((record) => {
+        assertEmptyChannels(record.retrieval);
+        assert.equal(record.retrieval?.called, true);
+        return record.retrieval?.elapsedMs;
+      });
+      assert.deepEqual(actual, example.expected, "submit / same-ID replay / child receipt");
+    } finally {
+      Date.now = originalNow;
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+}

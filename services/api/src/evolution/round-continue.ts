@@ -808,7 +808,7 @@ async function resolveContinueRetrieval(
   const started = Date.now();
   try {
     const found = await lookup({ sessionId: request.sessionId, object: request.retrievalObject });
-    return { ...found, enabled: true, elapsedMs: found.elapsedMs || Date.now() - started };
+    return { ...found, enabled: true, elapsedMs: found.elapsedMs ?? Date.now() - started };
   } catch (error) {
     return {
       ...skippedRetrieval(true, error instanceof Error ? error.message : "history query unavailable"),
@@ -910,7 +910,7 @@ async function recheckStoredRetrieval(
   const started = Date.now();
   try {
     const found = await lookup({ sessionId, object });
-    return retainOriginalHits(retrieval, { ...found, elapsedMs: found.elapsedMs || Date.now() - started });
+    return retainOriginalHits(retrieval, { ...found, elapsedMs: found.elapsedMs ?? Date.now() - started });
   } catch (error) {
     return degradeRetrieval(
       retrieval,
