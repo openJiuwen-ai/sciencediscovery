@@ -1023,6 +1023,32 @@ test("visible-name feedback uses the current executor snapshot and preserves loc
     "A previous turn's executor visibility cannot leak into the current snapshot");
 });
 
+test("tool_search matches already-visible tool descriptions without disclosing unavailable tools", async () => {
+  const readFile = {
+    name: "read_file", label: "Read file", description: "Read text, PDF, and DOCX files from the workspace.",
+    deferred: false, parameters: Type.Object({}), async execute() { return { content: [] }; },
+  };
+  const deferredTool = {
+    name: "mcp__pubmed__search", label: "PubMed", description: "Search biomedical literature.",
+    deferred: true, parameters: Type.Object({}), async execute() { return { content: [] }; },
+  };
+  const unavailable = {
+    name: "private_pdf_reader", label: "Private PDF", description: "Read confidential PDF archives.",
+    deferred: true, parameters: Type.Object({}), async execute() { throw new Error("must not run"); },
+  };
+  const registry = new ToolRegistry([readFile, deferredTool, unavailable], {
+    createResultMessage: resultMessage,
+    isAvailable: tool => tool.name !== unavailable.name,
+  });
+  const result = await registry.execute({ id: "pdf-search", name: "tool_search", args: { query: "pdf" } }, new AbortController().signal);
+  assert.equal(result.isError, false);
+  const payload = JSON.parse(result.content);
+  assert.deepEqual(payload.tools, []);
+  assert.deepEqual(payload.alreadyVisibleToolNames, ["read_file"]);
+  assert.deepEqual(payload.unmatchedQueryTerms, []);
+  assert.doesNotMatch(result.content, /private_pdf_reader|confidential/);
+});
+
 test("equivalent deterministic validation failures converge after two, while a correction runs (#2468 A9-01)", async () => {
   let ran = 0;
   const registry = new ToolRegistry([{
