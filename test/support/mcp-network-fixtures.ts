@@ -11,12 +11,12 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 /** 生成只供本地 HTTPS 夹具使用的临时证书，不关闭客户端 TLS 校验。 */
-export async function createMcpTestTls() {
+export async function createMcpTestTls(hostname = "mcp-fixture.invalid") {
   const dir = await mkdtemp(join(tmpdir(), "mcp-tls-"));
   try {
     const key = join(dir, "key.pem"), cert = join(dir, "cert.pem");
     await promisify(execFile)("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-      "-subj", "/CN=mcp-fixture.invalid", "-addext", "subjectAltName=DNS:mcp-fixture.invalid", "-keyout", key, "-out", cert]);
+      "-subj", `/CN=${hostname}`, "-addext", `subjectAltName=DNS:${hostname}`, "-keyout", key, "-out", cert]);
     return { key: await readFile(key, "utf8"), cert: await readFile(cert, "utf8") };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }

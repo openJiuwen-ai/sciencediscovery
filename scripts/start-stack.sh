@@ -162,6 +162,7 @@ configure_backend() {
 }
 
 pids=()
+declare -A pid_names=()
 health_attempts=50
 gateway_python=""
 memory_graph_python=""
@@ -837,6 +838,7 @@ start_stack() {
   "${runner_command[@]}" &
   pids+=("$!")
   local runner_pid="$!"
+  pid_names["$runner_pid"]="runner"
   if ! wait_healthy "runner" "$runner_url/health"; then
     echo "WARNING: local compute is unavailable; the workbench will remain accessible. Configure a remote Runner or repair local execution." >&2
   fi
@@ -857,7 +859,9 @@ start_stack() {
     SCIENCE_AGENT_MEMORY_GRAPH_NEO4J_HTTP="${SCIENCE_AGENT_MEMORY_GRAPH_NEO4J_HTTP:-http://127.0.0.1:7474}" \
     SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN="${SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN:-sciencediscovery-memory-graph-local}" \
     "$memory_graph_python" -m sciencediscovery_memory_graph.server &
-    pids+=("$!")
+    local memory_pid="$!"
+    pids+=("$memory_pid")
+    pid_names["$memory_pid"]="memory-graph"
     wait_healthy "memory-graph" "http://127.0.0.1:${SCIENCE_AGENT_MEMORY_GRAPH_PORT:-17674}/health"
   fi
 
@@ -872,6 +876,7 @@ start_stack() {
     node services/launcher/dist/source-evolve.js "$evolve_python" "$data_dir" "$evolve_state" &
     evolve_pid="$!"
     pids+=("$evolve_pid")
+    pid_names["$evolve_pid"]="evolve"
     if [[ "${SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS:-}" =~ [^[:space:]] ]]; then
       evolve_attempts=$((SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS * 5))
     fi
@@ -934,7 +939,9 @@ start_stack() {
     SCIENCE_AGENT_LEGACY_PORT="$legacy_port" \
     SCIENCE_AGENT_JIUWENSWARM_OVERRIDES=1 \
     "$adapter_python" -m sciencediscovery_adapter.server &
-    pids+=("$!")
+    local adapter_pid="$!"
+    pids+=("$adapter_pid")
+    pid_names["$adapter_pid"]="adapter"
     # The legacy API binds the legacy port; the adapter owns the public one. The
     # API reaches the adapter here when SCIENCE_AGENT_EXECUTOR=jiuwenswarm.
     export SCIENCE_AGENT_ADAPTER_URL="${SCIENCE_AGENT_ADAPTER_URL:-http://127.0.0.1:$public_port}"
@@ -949,7 +956,9 @@ start_stack() {
   fi
 
   "${api_command[@]}" &
-  pids+=("$!")
+  local api_pid="$!"
+  pids+=("$api_pid")
+  pid_names["$api_pid"]="api"
 
   # Any Docker process exiting means the single-container stack is broken.
   set +e
@@ -958,10 +967,23 @@ start_stack() {
   for pid in "${pids[@]}"; do
     if [[ "$pid" != "$runner_pid" ]]; then essential_pids+=("$pid"); fi
   done
-  wait -n "${essential_pids[@]}"
-  local status=$?
+  local exited_pid="" status
+  if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    wait -n -p exited_pid "${essential_pids[@]}"
+    status=$?
+  else
+    wait -n "${essential_pids[@]}"
+    status=$?
+  fi
   set -e
-  echo "A ScienceDiscovery process exited with status $status; stopping the stack." >&2
+  local exited_name="${pid_names[$exited_pid]:-unknown}"
+  if (( status > 128 )); then
+    local exited_signal
+    exited_signal="$(kill -l $((status - 128)) 2>/dev/null || echo unknown)"
+    echo "ScienceDiscovery process '$exited_name' (pid ${exited_pid:-unknown}) exited with status $status (signal $exited_signal); stopping the stack." >&2
+  else
+    echo "ScienceDiscovery process '$exited_name' (pid ${exited_pid:-unknown}) exited with status $status; stopping the stack." >&2
+  fi
   return "$status"
 }
 

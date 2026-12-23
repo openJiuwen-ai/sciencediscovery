@@ -1283,13 +1283,17 @@ test("model client policy env parsing validates values", () => {
   assert.throws(() => resolveModelClientPolicy({ SCIENCE_AGENT_LLM_MAX_RETRIES: "-1" }));
 });
 
-test("model proxy policy selects the right dispatcher", () => {
-  // "environment" keeps the process default (undefined dispatcher); the other
-  // modes pin one, and an incomplete url policy fails loudly.
-  assert.equal(proxyDispatcher(undefined), undefined);
-  assert.equal(proxyDispatcher({ mode: "environment" }), undefined);
-  assert.notEqual(proxyDispatcher({ mode: "direct" }), undefined);
-  assert.notEqual(proxyDispatcher({ mode: "url", url: "http://pinned.test:3128" }), undefined);
+test("model proxy policy selects an HTTP/1.1 dispatching agent for every mode", () => {
+  // Every mode now pins an HTTP/1.1-only dispatcher (#2772): leaving
+  // "environment" on the process default would keep undici's HTTP/2 ALPN on,
+  // and an idle HTTP/2 socket raises an unowned UND_ERR_INFO error. An
+  // incomplete url policy still fails loudly.
+  for (const policy of [undefined, { mode: "environment" } as ResolvedProxy, { mode: "direct" } as ResolvedProxy,
+    { mode: "url", url: "http://pinned.test:3128" } as ResolvedProxy]) {
+    const dispatcher = proxyDispatcher(policy);
+    assert.notEqual(dispatcher, undefined);
+    assert.equal(typeof dispatcher.close, "function");
+  }
   assert.throws(() => proxyDispatcher({ mode: "url" } as ResolvedProxy), /requires a proxy URL/);
 });
 

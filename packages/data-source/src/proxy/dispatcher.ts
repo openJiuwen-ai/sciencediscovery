@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from "undici";
+import { Agent, fetch as undiciFetch, ProxyAgent, type Dispatcher } from "undici";
 
 import type { ResolvedProxy } from "@sciencediscovery/schema";
 
@@ -44,13 +44,21 @@ export const proxyFetch = undiciFetch as unknown as typeof fetch;
  * scheme branch here; `services/api/src/mcp/pdb-proxy.test.ts` pins the SOCKS5
  * path against a real loopback proxy.
  */
-export function proxyDispatcher(resolved: ResolvedProxy, target: string | URL): Dispatcher | undefined {
+export function proxyDispatcher(resolved: ResolvedProxy, target: string | URL): Dispatcher {
   const effective = resolveProxyForUrl(resolved, target);
-  if (effective.mode === "direct") return undefined;
+  // Both branches are HTTP/1.1-only. undici defaults allowH2 to true, and an
+  // idle HTTP/2 socket then emits an unowned UND_ERR_INFO error that terminates
+  // the API process; HTTP/1.1 keeps idle timeouts inside the request lifecycle
+  // (#2772).
+  if (effective.mode === "direct") return cachedDispatcher("direct", () => new Agent({ allowH2: false }));
   const key = `url:${effective.url}`;
+  return cachedDispatcher(key, () => new ProxyAgent({ uri: effective.url, allowH2: false }));
+}
+
+function cachedDispatcher(key: string, create: () => Dispatcher): Dispatcher {
   let dispatcher = dispatcherCache.get(key);
   if (!dispatcher) {
-    dispatcher = new ProxyAgent(effective.url);
+    dispatcher = create();
     dispatcherCache.set(key, dispatcher);
   }
   return dispatcher;

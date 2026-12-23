@@ -168,6 +168,8 @@ export async function listProviderModels(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new ModelDiscoveryError(`The provider model list is unreachable: ${message}`);
+  } finally {
+    await dispatcher.close();
   }
   if (statusCode < 200 || statusCode >= 300) {
     const detail = bodyText.slice(0, 500).trim();

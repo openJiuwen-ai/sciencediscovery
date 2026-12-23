@@ -62,6 +62,8 @@ export async function fetchModelsDevCatalog(options: ModelCatalogFetchOptions): 
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new ModelCatalogFetchError(`The model catalog is unreachable: ${message}`);
+  } finally {
+    await dispatcher.close();
   }
   if (statusCode < 200 || statusCode >= 300) {
     throw new ModelCatalogFetchError(

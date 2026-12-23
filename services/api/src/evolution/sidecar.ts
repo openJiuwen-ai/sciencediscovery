@@ -208,7 +208,7 @@ export class EvolveSidecarClient {
     // service that may be restarted in between.
     const dispatcher = this.options.fetch
       ? undefined
-      : new Agent({ bodyTimeout: bodyTimeoutMs, headersTimeout: timeoutMs });
+      : new Agent({ bodyTimeout: bodyTimeoutMs, headersTimeout: timeoutMs, allowH2: false });
     let response: Pick<Response, "json" | "ok" | "status" | "text"> | UndiciResponse;
     try {
       // Node's global fetch and the `undici` package can run different internal
