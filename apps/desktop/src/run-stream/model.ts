@@ -193,6 +193,12 @@ export interface RunStreamState {
    */
   idleTimeoutMs?: number;
   /**
+   * Whether the server has paused the run's no-progress idle deadline while it
+   * waits on something outside the run (#1630). The quiet-time note is hidden
+   * while this is true so a paused budget is never shown as overdue.
+   */
+  idleDeadlinePaused?: boolean;
+  /**
    * When this client last received a real progress event for the live run.
    *
    * Deliberately not set by `reduceRunStream`: a replay would then claim the

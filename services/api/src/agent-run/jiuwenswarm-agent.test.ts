@@ -1015,9 +1015,15 @@ test("a JiuwenSwarm approval question pauses the idle clock: a human answer slow
       await new Promise((resolve) => setTimeout(resolve, 120)); // longer than runIdleTimeoutMs below
       return "allow_matching" as const;
     };
-    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({ requestApproval, runIdleTimeoutMs: 50 } as never));
+    const deadlinePauses: boolean[] = [];
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({
+      requestApproval, runIdleTimeoutMs: 50,
+      onIdleDeadlinePaused: (paused: boolean) => { deadlinePauses.push(paused); },
+    } as never));
     const result = await agent.execute("go");
     assert.equal(result.finalMessages.at(-1)?.content, "ok");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(deadlinePauses, [true, false]);
   } finally {
     await adapter.close();
   }

@@ -147,3 +147,16 @@ test("a partly spent idle deadline also restarts from the resume", async () => {
     deadlines.stop();
   });
 });
+
+
+test("a waiting run reports when its deadlines pause and resume", () => {
+  const changes: boolean[] = [];
+  const deadlines = new RunDeadlines(1_000, 1_000, () => undefined, (paused) => { changes.push(paused); });
+  deadlines.start();
+  const first = deadlines.beginWait();
+  const second = deadlines.beginWait();
+  first();
+  second();
+  assert.deepEqual(changes, [true, false]);
+  deadlines.stop();
+});

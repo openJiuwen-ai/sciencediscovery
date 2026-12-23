@@ -911,6 +911,19 @@ test("beginExternalWait pauses both deadlines until released", async () => {
   }
 });
 
+test("beginExternalWait reports the idle deadline as paused until its last hold releases", () => {
+  const changes: boolean[] = [];
+  const agent = createNativeAgent({
+    ...workspace(), onIdleDeadlinePaused: (paused: boolean) => { changes.push(paused); },
+  } as NativeAgentOptions);
+  const first = agent.beginExternalWait();
+  const second = agent.beginExternalWait();
+  first();
+  assert.deepEqual(changes, [true]);
+  second();
+  assert.deepEqual(changes, [true, false]);
+});
+
 test("gateway progress cannot re-arm idle while an external wait is active", async () => {
   let finish!: () => void;
   let markProgress!: () => void;

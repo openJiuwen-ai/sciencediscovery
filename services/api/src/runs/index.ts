@@ -235,6 +235,7 @@ import {
 } from "../agent-run/chat-timing.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
+import { createIdleDeadlineReporter } from "./idle-deadline.js";
 import { assertPlanningEvidence, deliveredReferences, evidenceConflict, researchProgress } from "../agent-run/research-progress.js";
 import { assertDeliveryCheck, implementationFiles, prepareAnalysisDelivery, researchRoleContext, sealAnalysisBundle } from "../agent-run/analysis-delivery.js";
 import { createAnalysisDispatcher, createDispatchFailureGuard } from "../agent-run/analysis-dispatch.js";
@@ -1852,6 +1853,8 @@ async function executeAgentRun(
     },
   };
   let mainExecution: ReturnType<typeof runMainRequestExecution> | undefined;
+  /** Reports when the run's idle deadline is paused or resumed (#1630). */
+  const reportIdleDeadlinePaused = createIdleDeadlineReporter((event) => { void emit(event); });
   /** Queued runs the reader pressed ↑ on, already persisted as user messages
    *  and waiting for the loop's next turn boundary.
    *
@@ -3622,6 +3625,7 @@ async function executeAgentRun(
         sessionId, executionId: requestExecution.identity.executionId,
       }),
       runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
+      onIdleDeadlinePaused: reportIdleDeadlinePaused,
       suspendAfterTurn: () => listConfigurationInteractions(store, sessionId).some((request) =>
         request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)),
       ...(steerInbox !== undefined ? { steer: steerInbox } : {}),

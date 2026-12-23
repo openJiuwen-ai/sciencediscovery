@@ -375,11 +375,13 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   beginExternalWait(): () => void {
     if (this.deadlines) return this.deadlines.beginWait();
     this.pendingWaits += 1;
+    if (this.pendingWaits === 1) this.options.onIdleDeadlinePaused?.(true);
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.pendingWaits = Math.max(0, this.pendingWaits - 1);
+      if (this.pendingWaits === 0 && !this.deadlines) this.options.onIdleDeadlinePaused?.(false);
     };
   }
 
@@ -662,7 +664,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       this.options.runIdleTimeoutMs ?? DEFAULT_AGENT_IDLE_TIMEOUT_MS, () => {
         this.logGatewayProgress(`${deadlines.expired ?? "unknown"}_deadline_expired`, modelGateway);
         this.controller.abort();
-      });
+      }, (paused) => this.options.onIdleDeadlinePaused?.(paused));
     this.deadlines = deadlines;
     for (let wait = 0; wait < this.pendingWaits; wait += 1) deadlines.beginWait();
     deadlines.start();

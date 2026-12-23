@@ -46,6 +46,9 @@ export interface AgentRunBindings {
   recordEvent?: (event: import("@sciencediscovery/schema").RunStreamEvent) => Promise<void>;
   planStore?: PlanStore;
   runIdleTimeoutMs?: number;
+  /** Notified when the run's idle deadline pauses or resumes for an external
+   *  wait, so the run stream can hide its quiet-time budget note (#1630). */
+  onIdleDeadlinePaused?: (paused: boolean) => void;
   readVersioningAuthorities?: () => Promise<unknown>;
   suspendAfterTurn?: () => boolean | Promise<boolean>;
   /** The live turn's steer inbox, when its executor can carry one. */
@@ -203,6 +206,7 @@ export function createAgentRun(
     ...(bindings.runIdleTimeoutMs !== undefined
       ? { runIdleTimeoutMs: bindings.runIdleTimeoutMs }
       : {}),
+    ...(bindings.onIdleDeadlinePaused ? { onIdleDeadlinePaused: bindings.onIdleDeadlinePaused } : {}),
     // The child's declared budget now reaches the loop; the engine clamps it to
     // its own ceiling and reports the effective bound (#1106).
     maxModelTurns: profile.budget.maxModelTurns,

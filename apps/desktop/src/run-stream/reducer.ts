@@ -212,6 +212,13 @@ export function reduceRunStream(
         status: "running",
       };
 
+    case "run.idle_deadline":
+      // The server pauses its no-progress deadline for waits this stream has
+      // no other signal for (runner, MCP readiness, token renewal, internal
+      // maintenance). Keep the latest state so the note stays silent while the
+      // bound is not running (#1630).
+      return { ...advanced, idleDeadlinePaused: event.paused };
+
     case "agent.phase":
       // The server emits one per model turn. Keeping the newest is what lets a
       // model-only stretch visibly advance instead of repeating one sentence.

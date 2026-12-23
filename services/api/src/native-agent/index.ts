@@ -157,6 +157,9 @@ export interface NativeAgentOptions extends WorkspaceAgentOptions {
   runTimeoutMs?: number;
   /** Maximum time without model-stream progress (tool waits pause it via beginExternalWait). */
   runIdleTimeoutMs?: number;
+  /** Called when the run's idle deadline pauses or resumes for an external
+   *  wait (or internal work that must not count as a stall) (#1630). */
+  onIdleDeadlinePaused?: (paused: boolean) => void;
   /** Canonical wire-format transcript handed off by a preceding AgentRun. */
   gatewayHistory?: AgentHistoryMessage[];
   /** Runtime-pinned request/task contract preserved outside compactable history. */
@@ -478,6 +481,8 @@ class NativeAgent implements NativeAgentHandle {
   private runLoop?: AgentLoop<WireMessage, ModelInput<WireMessage>, ModelUsage>;
   private controller: AbortController | undefined;
   private externalWaitCount = 0;
+  private idleSuspensionCount = 0;
+  private idleDeadlinePaused = false;
   private pauseRunDeadline: (() => void) | undefined;
   private resumeRunDeadline: (() => void) | undefined;
   private suspendIdleDeadline: (() => () => void) | undefined;
@@ -597,6 +602,7 @@ class NativeAgent implements NativeAgentHandle {
     const wait = this.waitController.begin("agent-run");
     this.externalWaitCount += 1;
     if (this.externalWaitCount === 1) this.pauseRunDeadline?.();
+    this.reportIdleDeadlinePaused();
     let released = false;
     return () => {
       if (released) return;
@@ -604,7 +610,17 @@ class NativeAgent implements NativeAgentHandle {
       wait.release();
       this.externalWaitCount = Math.max(0, this.externalWaitCount - 1);
       if (this.externalWaitCount === 0) this.resumeRunDeadline?.();
+      this.reportIdleDeadlinePaused();
     };
+  }
+
+  /** Tell the run stream whether the idle deadline is paused for a wait or an
+   *  internal step, so the transcript never shows a paused budget as overdue. */
+  private reportIdleDeadlinePaused(): void {
+    const paused = this.externalWaitCount > 0 || this.idleSuspensionCount > 0;
+    if (paused === this.idleDeadlinePaused) return;
+    this.idleDeadlinePaused = paused;
+    this.options.onIdleDeadlinePaused?.(paused);
   }
 
   /**
@@ -656,7 +672,6 @@ class NativeAgent implements NativeAgentHandle {
     let activeSince = Date.now();
     let turnTimeoutId: ReturnType<typeof setTimeout> | undefined;
     let idleTimeoutId: ReturnType<typeof setTimeout> | undefined;
-    let idleSuspensions = 0;
     const abortForTimeout = (kind: "idle" | "turn") => {
       if (timeoutKind) return;
       timeoutKind = kind;
@@ -669,7 +684,7 @@ class NativeAgent implements NativeAgentHandle {
     };
     const markProgress = () => {
       if (idleTimeoutId) clearTimeout(idleTimeoutId);
-      if (this.externalWaitCount > 0 || idleSuspensions > 0) {
+      if (this.externalWaitCount > 0 || this.idleSuspensionCount > 0) {
         idleTimeoutId = undefined;
         return;
       }
@@ -694,19 +709,21 @@ class NativeAgent implements NativeAgentHandle {
       markProgress();
     };
     this.suspendIdleDeadline = () => {
-      idleSuspensions += 1;
+      this.idleSuspensionCount += 1;
       if (idleTimeoutId) {
         clearTimeout(idleTimeoutId);
         idleTimeoutId = undefined;
       }
+      this.reportIdleDeadlinePaused();
       let released = false;
       return () => {
         if (released) return;
         released = true;
-        idleSuspensions = Math.max(0, idleSuspensions - 1);
-        if (idleSuspensions === 0 && !controller.signal.aborted && this.externalWaitCount === 0) {
+        this.idleSuspensionCount = Math.max(0, this.idleSuspensionCount - 1);
+        if (this.idleSuspensionCount === 0 && !controller.signal.aborted && this.externalWaitCount === 0) {
           markProgress();
         }
+        this.reportIdleDeadlinePaused();
       };
     };
     armTurnDeadline();
@@ -1089,6 +1106,8 @@ class NativeAgent implements NativeAgentHandle {
       this.resumeRunDeadline = undefined;
       this.suspendIdleDeadline = undefined;
       this.externalWaitCount = 0;
+      this.idleSuspensionCount = 0;
+      this.reportIdleDeadlinePaused();
       await this.plugins?.dispose();
     }
   }
