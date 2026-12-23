@@ -22,6 +22,7 @@ export const hostArch = arch => ({ x64: 'amd64', arm64: 'arm64' })[arch] ?? arch
 const managedPythonSources = new Set([
   'apps/desktop/e2e-real/biomnibench-da.real.spec.ts',
   'apps/desktop/e2e-real/journey-real-request.real.spec.ts',
+  'apps/desktop/e2e-real/literature-review-immune-liver.real.spec.ts',
   'apps/desktop/e2e-real/research-team.real.spec.ts',
 ]);
 

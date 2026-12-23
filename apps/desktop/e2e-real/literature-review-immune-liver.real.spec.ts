@@ -16,10 +16,16 @@ import {
 } from "../../../test/helpers/desktop-evolve.ts";
 import {
   cancelActiveSessionRuns,
+  environmentSetup,
   RunChainTimeoutError,
   waitForRunChainTerminal,
   type JourneyRun,
 } from "../../../test/helpers/journeys.ts";
+import {
+  assertScientificEnvironmentReady,
+  J5_ENVIRONMENT_SETUP_TIMEOUT_MS,
+  waitForEnvironmentSetup,
+} from "../../../test/helpers/environment-setup.ts";
 import { realModelApiVariant, realModelThinking } from "../../../test/helpers/real-model-thinking.ts";
 import { collectFinalDelivery } from "../../../test/helpers/real-delivery.ts";
 import { deliveryFailureMessage, requiredArtifacts } from "../../../test/helpers/real-delivery.mjs";
@@ -43,7 +49,9 @@ const deliveryRequirements = [
   "  2. pathway_enrichment_counts.csv — the exact table behind the chart. Header: pathway,adult_gene_count,pediatric_gene_count. Exactly 14 data rows for the top 14 enriched pathways. Counts must be non-negative integers derived from the retrieved papers. Use 0 only when a source reports no count for that population, explain any 0 in the review, and never invent a nonzero count. Apply one counting rule to both columns: for each population, count the genes the cited studies report as enriched, differentially expressed or explicitly listed for that pathway in that population. Both columns must contain at least one nonzero count — the chart must compare the two populations, so a column of 14 zeros does not answer the question; keep retrieving from the 2023-2025 adult-comparator studies until the table stands for both populations.",
   "  3. pathway_enrichment_bar_chart.png — a grouped bar chart of the same 14 pathways with one bar per population, a legend naming adult and pediatric, and axis labels \"Pathway\" and \"Gene count\". If PNG rendering is impossible, declare pathway_enrichment_bar_chart.svg instead.",
   "- Under \"Contradictory findings\", compare the studies explicitly and name each contradiction (pathway, direction and studies). If none are found, state \"No contradictory findings were identified\" and explain which comparisons support that conclusion.",
-  "- Name the three artifacts exactly and mention them in the final answer. Do not claim an artifact or a finding you did not actually produce.",
+  "- Use the enrichment/GSEA pathway tables and supplementary material of the retrieved papers (download full texts through the literature tools) as the source for the 14 pathways, and render the chart with the scientific Python environment available to run_shell.",
+  "- Always write and declare all three artifacts, even when the retrieved evidence covers only part of the table: record 0 only where a source reports no count for that population, explain the limitation in Methods, and never withhold the deliverables or refuse the task. Do not claim an artifact or a finding you did not actually produce.",
+  "- Name the three artifacts exactly and mention them in the final answer.",
 ].join("\n");
 
 const prompt = `${researchQuestion}\n\n${deliveryRequirements}`;
@@ -225,9 +233,12 @@ function sourceStatusText(sources: McpSource[]): Array<{ id: string; status: str
  */
 test("desktop literature review: adult vs pediatric liver immune pathways with a 14-pathway chart", {
   tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
+  annotation: [
+    { type: "capability", description: "managed-python" },
+  ],
 }, async ({ journey, page }, info: TestInfo) => {
   const runBudget = positiveNumber("E2E_LIT_REVIEW_RUN_TIMEOUT_MS", 3_600_000);
-  test.setTimeout(runBudget + 300_000);
+  test.setTimeout(runBudget + J5_ENVIRONMENT_SETUP_TIMEOUT_MS + 300_000);
 
   // Gate credentials and the stack before the first outbound or API action.
   const existingModelId = process.env.E2E_LLM_MODEL_ID?.trim();
@@ -238,6 +249,13 @@ test("desktop literature review: adult vs pediatric liver immune pathways with a
   // Same origin the helper talks to: a health probe against a different port
   // would gate on one stack and then drive another.
   await requireRealStack(info, API_ORIGIN);
+  // The chart is rendered with the Runner's managed scientific Python
+  // (matplotlib); the managed-python capability above turns it on for this
+  // shard, and the run must not start before that base is ready.
+  const environment = await waitForEnvironmentSetup((timeoutMs) => environmentSetup(page, timeoutMs), {
+    timeoutMs: J5_ENVIRONMENT_SETUP_TIMEOUT_MS,
+  });
+  assertScientificEnvironmentReady(environment, "Scientific runner before literature review submission");
   // The desktop app reads its token from localStorage, not from the shared
   // storage state, so it has to be seeded before the first navigation.
   await seedDesktopOrigin(page);
