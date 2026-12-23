@@ -89,8 +89,10 @@ export function createIdeaResearchClient(options: {
   /** Give back the grant a command issued, if it issued one. */
   function withdraw(issued: string | undefined) {
     if (!issued) return;
+    const grant = grants.get(issued);
     options.tokens.revoke(issued);
     grants.delete(issued);
+    if (grant) options.store.clearIdeaBackgroundTarget?.(grant.sessionId, issued);
   }
   /**
    * What the research is doing now, and whether the engine answered at all.
@@ -147,6 +149,9 @@ export function createIdeaResearchClient(options: {
       const token = options.tokens.issue(researchId, sessionId, model.id);
       grants.set(researchId, { sessionId, token });
       issued = researchId;
+      // Record the target before sending: the engine may start the run even when
+      // its answer is lost, and a restart must still deliver the completion.
+      options.store.recordIdeaBackgroundTarget?.(sessionId, researchId);
       payload = { ...payload, researchId, modelId: model.id,
         // The Session's own parameters come first: this is where a research is
         // created, and the card promises the next research here uses them.
@@ -199,6 +204,8 @@ export function createIdeaResearchClient(options: {
             options.store.notifications?.background({ sessionId, agentId: "main" }, researchId,
               `Background task Idea Tree research ${researchId} finished with status ${status}. Read it with get_idea_research and report to the user.`);
             options.store.clearIdeaBackgroundTarget?.(sessionId, researchId);
+          } else if (terminal(status)) {
+            options.store.clearIdeaBackgroundTarget?.(sessionId, researchId);
           }
         } else if (operation === "end") {
           // A user stop is not a completion and must not wake the Agent.
@@ -207,9 +214,10 @@ export function createIdeaResearchClient(options: {
           options.store.notifications?.background({ sessionId, agentId: "main" }, researchId,
             `Background task Idea Tree research ${researchId} finished with status ${status}. Read it with get_idea_research and report to the user.`);
           options.store.clearIdeaBackgroundTarget?.(sessionId, researchId);
-        } else if (status === "ended" && options.store.isIdeaBackgroundTarget?.(sessionId, researchId)) {
-          // A user stop observed through another client is a resting state, not
-          // a completion; drop the target without a wake.
+        } else if (terminal(status) && options.store.isIdeaBackgroundTarget?.(sessionId, researchId)) {
+          // Paused, interrupted and user-ended research is resting, not finished;
+          // drop the tracked target without waking the Agent. `continue` records
+          // it again when the user resumes.
           options.store.clearIdeaBackgroundTarget?.(sessionId, researchId);
         }
         if (terminal(status) && grants.has(researchId) && grants.get(researchId) === observedGrants.get(researchId)) retire(researchId);
@@ -245,6 +253,8 @@ export function createIdeaResearchClient(options: {
           if (finalStatus(status)) {
             options.store.notifications?.background({ sessionId, agentId: "main" }, issued,
               `Background task Idea Tree research ${issued} finished with status ${status}. Read it with get_idea_research and report to the user.`);
+            options.store.clearIdeaBackgroundTarget?.(sessionId, issued);
+          } else if (terminal(status)) {
             options.store.clearIdeaBackgroundTarget?.(sessionId, issued);
           }
           retire(issued);
@@ -302,7 +312,11 @@ export function createIdeaResearchClient(options: {
       if (!options.store.getSession(target.sessionId)) { options.store.clearIdeaBackgroundTarget?.(target.sessionId, target.researchId); continue; }
       if (pending.has(target.sessionId)) continue;
       void command(target.sessionId, "get", { researchId: target.researchId }).catch((error: unknown) => {
-        if (error instanceof CommandRefused && error.status === 404) options.store.clearIdeaBackgroundTarget?.(target.sessionId, target.researchId);
+        if (error instanceof CommandRefused && error.status === 404) {
+          options.store.notifications?.background({ sessionId: target.sessionId, agentId: "main" }, target.researchId,
+            `Background task Idea Tree research ${target.researchId} no longer exists. Report this to the user; do not retry.`);
+          options.store.clearIdeaBackgroundTarget?.(target.sessionId, target.researchId);
+        }
       });
     }
   }, RETIRE_SWEEP_MS);
@@ -391,6 +405,8 @@ export function createIdeaResearchClient(options: {
               if (finalStatus(parsed.research?.status) && options.store.isIdeaBackgroundTarget?.(sessionId, researchId)) {
                 options.store.notifications?.background({ sessionId, agentId: "main" }, researchId,
                   `Background task Idea Tree research ${researchId} finished with status ${parsed.research.status}. Read it with get_idea_research and report to the user.`);
+                options.store.clearIdeaBackgroundTarget?.(sessionId, researchId);
+              } else if (options.store.isIdeaBackgroundTarget?.(sessionId, researchId)) {
                 options.store.clearIdeaBackgroundTarget?.(sessionId, researchId);
               }
               settle();

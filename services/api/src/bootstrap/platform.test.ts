@@ -490,6 +490,15 @@ test("platform MCP catalog exposes genuinely disabled custom servers by source i
   assert.deepEqual(platform.mcpCatalog.disabledSources([]), []);
 });
 
+test("an explicitly stopped evolve run does not wake the agent", async () => {
+  const calls: unknown[] = [];
+  const evolutionStore = { readRun: async (id: string) => ({ id, sessionId: "session-1" }) };
+  const store = { notifications: { background: (...args: unknown[]) => calls.push(args) } };
+  notifyEvolveSettled(evolutionStore as never, store as never, "run-1", "stopped");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, []);
+});
+
 test("a settled evolve run writes one background completion notice for its session", async () => {
   const calls: Array<{ owner: unknown; id: string; message: string }> = [];
   const evolutionStore = { readRun: async (id: string) => id === "run-1" ? { id, sessionId: "session-1" } : undefined };
