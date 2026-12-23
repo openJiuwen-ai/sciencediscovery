@@ -12,13 +12,29 @@ export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => 
   throw new Error(`Owned system wait timed out: ${JSON.stringify(last)}`);
 }
 
+// JiuwenSwarm wraps the user input in a localized JSON envelope. Observations
+// after tool discovery belong to the same turn and must not replace its prompt.
+function currentPrompt(body: Record<string, unknown>): string {
+  if (!Array.isArray(body.messages)) return "";
+  const content = body.messages.findLast(message => message?.role === "user" && typeof message.content === "string"
+    && !message.content.startsWith("<runtime_context_data ") && !message.content.startsWith("<system-reminder>"))?.content;
+  if (typeof content !== "string") return "";
+  const envelope = content.match(/^[^\n{]{0,40}[:：]\s*(\{[\s\S]*\})\s*$/)?.[1];
+  if (!envelope) return content;
+  try {
+    const input = JSON.parse(envelope);
+    return typeof input?.content === "string" ? input.content : content;
+  } catch { return content; }
+}
+
 export async function nativeArtifactFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {},
   respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies,
-  { discoverDeferredTools = false } = {}) {
-  type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string; discover?: boolean };
+  { discoverDeferredTools = false, isolateBackgroundWakes = false } = {}) {
+  type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string; discover?: boolean; prompt?: string };
   const planned: Array<PlannedTool | PlannedTool[]> = [];
   const discoveryAttempts = new WeakSet<object>();
   const modelRequests: Array<Record<string, unknown>> = [];
+  const backgroundWakes: Array<Record<string, unknown>> = [];
   const modelAuthorizations: Array<string | undefined> = [];
   const wireReplies = new Map<number, { text: string; finishReason?: string; status?: number }>();
   const pending: Array<() => void> = [];
@@ -31,6 +47,23 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
     if (body.stream === false) {
       response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: '{"title":"Owned lifecycle"}' }, finish_reason: "stop" }] })); return;
     }
+    const send = (delta: object, finishReason: string) => {
+      if (response.destroyed || response.writableEnded) return;
+      response.setHeader("content-type", "text/event-stream");
+      response.end(`data: ${JSON.stringify({ id: "owned-native", object: "chat.completion.chunk", model: "owned-native", choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}\n\ndata: [DONE]\n\n`);
+    };
+    const queued = planned[0];
+    const batch = Array.isArray(queued) ? queued : queued ? [queued] : [];
+    const prompt = isolateBackgroundWakes || batch.some(tool => tool.prompt) ? currentPrompt(body) : "";
+    // Unread notices can also be appended to a real user turn. Only a standalone
+    // completion should bypass the scripted replies, controls and discovery.
+    if (isolateBackgroundWakes && prompt.startsWith("[Execution notifications]\n")
+      && prompt.includes('"kind":"background"') && !prompt.includes("[Interruption notice]")
+      && !/"kind":"(?:execution|timer)"/.test(prompt)) {
+      backgroundWakes.push(body);
+      send({ role: "assistant", content: "Background task finished." }, "stop");
+      return;
+    }
     modelRequests.push(body);
     modelAuthorizations.push(request.headers.authorization);
     if (control.fail) { response.writeHead(401, { "content-type": "application/json" }); response.end('{"error":{"message":"owned credential refusal"}}'); return; }
@@ -40,15 +73,16 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
       response.end(JSON.stringify({ error: { message: reply.text } }));
       return;
     }
-    const queued = planned[0];
+    const matches = batch.every(tool => !tool.prompt || prompt === tool.prompt
+      || prompt.startsWith(tool.prompt + "\n\n[Execution notifications]"));
     let discovery: ReturnType<typeof discoverOwnedModelTool>;
-    if (!reply && queued) {
-      for (const tool of Array.isArray(queued) ? queued : [queued]) {
+    if (!reply && matches && queued) {
+      for (const tool of batch) {
         if (discoverDeferredTools || tool.discover) discovery = discoverOwnedModelTool(body, tool, discoveryAttempts);
         if (discovery) break;
       }
     }
-    const next: PlannedTool | PlannedTool[] | undefined = reply ? undefined : discovery ?? planned.shift();
+    const next: PlannedTool | PlannedTool[] | undefined = reply || !matches ? undefined : discovery ?? planned.shift();
     const tools = Array.isArray(next) ? next : next ? [next] : [];
     const delta = tools.length
       ? { role: "assistant", tool_calls: tools.map((tool, index) => ({
@@ -56,11 +90,7 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
           function: { name: tool.name, arguments: tool.rawArguments ?? JSON.stringify(tool.arguments) },
         })) }
       : { role: "assistant", content: reply?.text ?? "The owned task is complete." };
-    const finish = () => {
-      if (response.destroyed || response.writableEnded) return;
-      response.setHeader("content-type", "text/event-stream");
-      response.end(`data: ${JSON.stringify({ id: "owned-native", object: "chat.completion.chunk", model: "owned-native", choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: reply?.finishReason ?? (tools.length ? "tool_calls" : "stop") }] })}\n\ndata: [DONE]\n\n`);
-    };
+    const finish = () => send(delta, reply?.finishReason ?? (tools.length ? "tool_calls" : "stop"));
     if (control.hold) pending.push(finish); else finish();
   }); context.after(model.close);
   const api = await apiFixture(context, overrides, dependencies);
@@ -96,5 +126,5 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
   const publish = async (name: string, content = "# Owned report\nA preliminary observation for follow-up.\n") => declare(await upload(`input-${randomUUID()}.md`, content), name, true);
   const tasks = async () => await (await api.request(`/api/sessions/${sessionId}/reviewer-audit-tasks`)).json() as ReviewerAuditTask[];
   const feedback = async () => await (await api.request(`/api/sessions/${sessionId}/review-feedback`)).json() as ReviewFeedback[];
-  return { api, project, sessionId, control, planned, wireReplies, modelUrl: `${model.url}/v1`, modelRequests, modelAuthorizations, pending, release() { for (const finish of pending.splice(0)) finish(); }, start, settle, upload, declare, publish, tasks, feedback };
+  return { api, project, sessionId, control, planned, wireReplies, modelUrl: `${model.url}/v1`, modelRequests, backgroundWakes, modelAuthorizations, pending, release() { for (const finish of pending.splice(0)) finish(); }, start, settle, upload, declare, publish, tasks, feedback };
 }
