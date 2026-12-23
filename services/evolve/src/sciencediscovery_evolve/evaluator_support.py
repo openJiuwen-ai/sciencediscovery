@@ -249,18 +249,23 @@ def call_with_deadline(func: Any, *args: Any, timeout: float, startup_timeout: f
         started = time.monotonic()
         process = subprocess.Popen(argv, **options)
         try:
+            bound = timeout
             if startup_timeout is None:
                 process.wait(timeout=max(0.0, started + timeout - time.monotonic()))
             else:
-                _await_ready(process, ready_path, started + startup_timeout)
+                try:
+                    _await_ready(process, ready_path, started + startup_timeout)
+                except subprocess.TimeoutExpired:
+                    bound = startup_timeout
+                    raise
                 call_started = time.monotonic()
                 process.wait(timeout=max(0.0, call_started + timeout - time.monotonic()))
         except subprocess.TimeoutExpired:
             # Stopped and reaped first, observed second: a record saying the
             # deadline fired must never describe work that is still running.
             _stop(process)
-            _observe(target, "deadline", started, timeout=timeout)
-            raise DeadlineExceeded(timeout, target) from None
+            _observe(target, "deadline", started, timeout=bound)
+            raise DeadlineExceeded(bound, target) from None
         except BaseException:
             _stop(process)
             _observe(target, "failed", started)

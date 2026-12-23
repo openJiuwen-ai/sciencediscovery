@@ -22,13 +22,69 @@ export function normalizeDoi(raw: string): string {
     .toLocaleLowerCase();
 }
 
+interface Identifier {
+  key: string;
+  kind: "doi" | "pmid";
+  index: number;
+}
+
+const HEADING = /^\s{0,3}#{1,6}\s/u;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)]|\[\d+\])\s+/u;
+
+/**
+ * Break the markdown into blocks that can each describe a single cited work: a list item with its
+ * continuation lines, or one paragraph. Splitting around headings and blank lines keeps separate
+ * reference entries apart, while wrapped reference lines stay with the entry they belong to.
+ */
+function citationEntries(text: string): string[] {
+  const entries: string[] = [];
+  let current: string[] = [];
+  const flush = () => {
+    if (current.length) entries.push(current.join("\n"));
+    current = [];
+  };
+  for (const line of text.split(/\r?\n/u)) {
+    if (line.trim() === "" || HEADING.test(line)) {
+      flush();
+      continue;
+    }
+    if (LIST_ITEM.test(line)) flush();
+    current.push(line);
+  }
+  flush();
+  return entries;
+}
+
+function identifiersIn(entry: string): Identifier[] {
+  const found: Identifier[] = [];
+  for (const match of entry.matchAll(/\bPMID[:\s]*(\d{6,9})\b/giu)) {
+    found.push({ key: `pmid:${match[1]}`, kind: "pmid", index: match.index ?? 0 });
+  }
+  for (const match of entry.matchAll(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d{6,9})/giu)) {
+    found.push({ key: `pmid:${match[1]}`, kind: "pmid", index: match.index ?? 0 });
+  }
+  for (const match of entry.matchAll(/\b10\.\d{4,9}\/[^\s)\]"'<>]+/gu)) {
+    const doi = normalizeDoi(match[0]);
+    if (doi) found.push({ key: `doi:${doi}`, kind: "doi", index: match.index ?? 0 });
+  }
+  const seen = new Set<string>();
+  return found
+    .sort((left, right) => left.index - right.index)
+    .filter((identifier) => {
+      if (seen.has(identifier.key)) return false;
+      seen.add(identifier.key);
+      return true;
+    });
+}
+
 /**
  * What a literature review cites, counted by work rather than by identifier.
  *
  * A reference entry that names both the PMID and the DOI of the same paper is
- * one work, not two. Identifiers that occur on the same line belong to the
- * same entry and are merged, so the count follows the distinct papers the
- * review cites.
+ * one work, not two. Identifiers are paired only inside one entry (a list item
+ * with its continuation lines, or a paragraph): two works on one line keep two
+ * identifiers of each kind and pair in order, while a reference whose PMID and
+ * DOI wrap onto separate lines still pairs inside its entry.
  */
 export function citationSummary(text: string): { biorxivDois: number; dois: number; pmids: number; total: number } {
   const pmids = new Set<string>();
@@ -52,24 +108,32 @@ export function citationSummary(text: string): { biorxivDois: number; dois: numb
     if (a !== b) parent.set(b, a);
   };
 
-  for (const line of text.split(/\r?\n/u)) {
-    const identifiers: string[] = [];
-    for (const match of line.matchAll(/\bPMID[:\s]*(\d{6,9})\b/giu)) {
-      pmids.add(match[1]!);
-      identifiers.push(`pmid:${match[1]}`);
+  for (const entry of citationEntries(text)) {
+    const identifiers = identifiersIn(entry);
+    for (const identifier of identifiers) {
+      add(identifier.key);
+      if (identifier.kind === "pmid") pmids.add(identifier.key.slice("pmid:".length));
+      else dois.add(identifier.key.slice("doi:".length));
     }
-    for (const match of line.matchAll(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d{6,9})/giu)) {
-      pmids.add(match[1]!);
-      identifiers.push(`pmid:${match[1]}`);
+    const entryPmids = identifiers.filter((identifier) => identifier.kind === "pmid");
+    const entryDois = identifiers.filter((identifier) => identifier.kind === "doi");
+    if (entryPmids.length === 0 || entryDois.length === 0) continue;
+    if (entryPmids.length === entryDois.length) {
+      for (const [index, pmid] of entryPmids.entries()) merge(pmid.key, entryDois[index]!.key);
+      continue;
     }
-    for (const match of line.matchAll(/\b10\.\d{4,9}\/[^\s)\]"'<>]+/gu)) {
-      const doi = normalizeDoi(match[0]);
-      if (!doi) continue;
-      dois.add(doi);
-      identifiers.push(`doi:${doi}`);
+    // Unequal counts: match each DOI with its nearest PMID, one-to-one, so a
+    // single DOI still attaches to the right paper when an entry names two PMIDs.
+    const candidates = entryDois.flatMap((doi) =>
+      entryPmids.map((pmid) => ({ doi, pmid, distance: Math.abs(doi.index - pmid.index) })));
+    candidates.sort((left, right) => left.distance - right.distance || left.doi.index - right.doi.index);
+    const paired = new Set<string>();
+    for (const candidate of candidates) {
+      if (paired.has(candidate.doi.key) || paired.has(candidate.pmid.key)) continue;
+      merge(candidate.pmid.key, candidate.doi.key);
+      paired.add(candidate.doi.key);
+      paired.add(candidate.pmid.key);
     }
-    for (const id of identifiers) add(id);
-    for (const id of identifiers.slice(1)) merge(identifiers[0]!, id);
   }
 
   const works = new Set([...parent.keys()].map(find));
