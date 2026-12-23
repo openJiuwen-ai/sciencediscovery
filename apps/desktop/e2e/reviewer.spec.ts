@@ -1346,6 +1346,131 @@ test("turning automatic review off, then choosing Deep, still runs the manual re
   expect(queued.reviewLevel).toBe("deep");
 });
 
+test("a manual Deep review settles into a collapsed card that expands to its source verification", { tag: "@mocked" }, async ({ page }) => {
+  // Tall enough that the newly appended card settles at the foot of the
+  // conversation, under the still-open settings menu. With a short transcript
+  // the card sits above the menu and the normal click below would still reach
+  // it while the menu stayed open, hiding the obstruction this journey pins.
+  const transcript: JsonRecord[] = [];
+  for (let index = 0; index < 18; index += 1) {
+    transcript.push({
+      content: `问题 ${index}：请说明晶格常数与结构证据的来历，并补充一段稍长的说明让对话滚动起来。`,
+      createdAt: AT,
+      id: `message-user-${index}`,
+      role: "user",
+    });
+    transcript.push({
+      content: `回答 ${index}：晶格常数是 5.43 Å，这是从本次结构文件读取到的结果；这里再补充一些说明文字，让这条回答占据对话区域。`,
+      createdAt: AT,
+      id: `message-assistant-${index}`,
+      role: "assistant",
+    });
+  }
+  const mock = await installMockApi(page, {
+    reviewer: {
+      sessionSettings: { [SESSION]: { automaticReviewEnabled: false, level: "quick" } },
+    },
+    sessions: [makeSession({ messages: transcript })],
+  });
+  await page.goto("/");
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+
+  const settings = page.getByRole("button", { name: "会话设置" });
+  const menu = page.locator(".session-menu");
+  await settings.click();
+  await expect(menu.getByRole("switch", { name: "自动审阅" })).toHaveAttribute("aria-checked", "false");
+  await menu.getByRole("button", { name: "审查档位" }).click();
+  await expect(page.locator(".session-flyout-row .session-flyout-label")).toHaveText(["快速", "深度"]);
+  await page.locator(".session-flyout-row", { hasText: "深度" }).click();
+  await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.level).toBe("deep");
+  await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.automaticReviewEnabled).toBe(false);
+
+  // Choosing the level closes the menu, so reopen it for the action row.
+  await settings.click();
+  await expect(menu.getByRole("button", { name: "审查档位" })).toContainText("深度");
+  const run = menu.getByRole("button", { name: "立即审查" });
+  await expect(run).toBeEnabled();
+  await run.click();
+
+  await expect(page.locator(".toast.toast-info")).toContainText("已开始审查。");
+  await expect.poll(() => mock.state.reviewer.tasks.length).toBe(1);
+  const task = mock.state.reviewer.tasks[0] as {
+    checkpointMessageId?: string;
+    origin?: string;
+    reviewLevel?: string;
+    toolCallId?: string;
+  };
+  expect(task.origin).toBe("manual");
+  expect(task.reviewLevel).toBe("deep");
+  expect(task.checkpointMessageId).toMatch(/^[0-9a-f-]{36}$/u);
+  expect(task.toolCallId).toBe(`manual-review:${task.checkpointMessageId}`);
+
+  // 立即审查 leaves the menu open so 停止审查 stays reachable. A pointer click
+  // on 会话设置 would only reopen it (pointerdown clears the menu first), so
+  // dismiss it with Enter on the focused button.
+  if (await menu.isVisible()) await settings.press("Enter");
+  await expect(menu).toBeHidden();
+
+  mock.state.reviewer.reviews = [review({
+    artifactVersionId: "version-1",
+    checkpointId: String(task.checkpointMessageId),
+    checks: undefined,
+    completeness: {
+      required: [{ path: "output/report.md", state: "present" }],
+      source: "brief",
+      status: "complete",
+    },
+    id: "review-deep-manual",
+    reviewLevel: "deep",
+    smartStatus: "completed",
+    sourceAssessments: [{
+      assessment: {
+        assessment: "SUPPORTED",
+        claimId: "claim-supported",
+        locatorIds: ["locator-1"],
+        policyVersion: "1",
+        rationale: "原文给出 42% 的数值。",
+      },
+      claim: {
+        artifactVersionId: "version-1",
+        citationKeys: [],
+        id: "claim-supported",
+        kind: "computation",
+        requiredEvidenceLevel: "E4",
+        text: "Response was 42%.",
+      },
+      locators: [{ id: "locator-1" }],
+      snapshots: [],
+    }],
+    toolCallId: String(task.toolCallId),
+  })];
+
+  const card = page.getByTestId("review-card");
+  await expect(card).toHaveCount(1, { timeout: 15_000 });
+  await expect(page.getByTestId("review-card-running")).toHaveCount(0);
+  await expect(card).toHaveClass(/is-pass/u);
+  await expect(card.locator(".review-summary")).toHaveText("未发现问题");
+
+  const head = card.locator(".review-head");
+  await expect(head).toHaveAttribute("aria-expanded", "false");
+  await expect(card.locator(".review-body")).toHaveCount(0);
+  await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+
+  const artifact = card.locator(".review-artifact").filter({ hasText: "report.md" });
+  await expect(artifact).toHaveCount(1);
+  await expect(artifact.locator(".review-artifact-name")).toHaveText("report.md");
+  const rows = artifact.locator(".review-item");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.locator(".review-pill")).toHaveText(["深度", "深度"]);
+  const source = rows.filter({ hasText: "来源" });
+  await expect(source).toHaveCount(1);
+  await expect(source.locator(".review-item-label")).toHaveText("来源");
+  await expect(source.locator(".review-badge")).toHaveText("支持");
+  await expect(source.locator(".review-item-body")).toContainText("原文给出 42% 的数值。");
+  await expect(source.locator(".review-item-body")).toContainText("1 处来源材料");
+});
+
 test("a stop the coordinator refuses puts 立即审查 back and re-reads the queue", { tag: "@mocked" }, async ({ page }) => {
   const mock = await installMockApi(page, {
     fail: {
