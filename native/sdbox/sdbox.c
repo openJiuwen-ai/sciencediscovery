@@ -281,7 +281,12 @@ static wchar_t *build_environment_block(const Options *o) {
   size_t *owned = (size_t *)calloc(64, sizeof(size_t));
   int ownedCount = 0;
   size_t ownedCap = 64;
-  if (!entries) return NULL;
+  wchar_t *block = NULL;
+  if (!entries || !owned) { free(entries); free(owned); return NULL; }
+  /* Allocation failures fail closed: returning NULL here makes wmain refuse to
+   * spawn (CreateProcessW with a NULL environment block would inherit the
+   * Runner's own environment). Dropping one variable or a failed realloc must
+   * never narrow the block into something CreateProcessW accepts. */
   for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); i++) {
     if (env_overridden(o, keep[i])) continue;
     wchar_t tmp[1024];
@@ -289,10 +294,20 @@ static wchar_t *build_environment_block(const Options *o) {
     if (got > 0 && got < 1023) {
       size_t l = wcslen(keep[i]) + 1 + got + 1;
       wchar_t *e = (wchar_t *)malloc(l * sizeof(wchar_t));
-      if (!e) continue;
+      if (!e) goto fail;
       _snwprintf(e, l, L"%s=%s", keep[i], tmp);
-      if (n == cap) { cap *= 2; entries = (const wchar_t **)realloc(entries, cap * sizeof(wchar_t *)); }
-      if ((size_t)ownedCount >= ownedCap) { ownedCap *= 2; owned = (size_t *)realloc(owned, ownedCap * sizeof(size_t)); }
+      if (n == cap) {
+        cap *= 2;
+        const wchar_t **grown = (const wchar_t **)realloc(entries, cap * sizeof(wchar_t *));
+        if (!grown) { free(e); goto fail; }
+        entries = grown;
+      }
+      if ((size_t)ownedCount >= ownedCap) {
+        ownedCap *= 2;
+        size_t *grownOwned = (size_t *)realloc(owned, ownedCap * sizeof(size_t));
+        if (!grownOwned) { free(e); goto fail; }
+        owned = grownOwned;
+      }
       owned[ownedCount++] = (size_t)e;
       entries[n++] = e;
     }
@@ -304,14 +319,19 @@ static wchar_t *build_environment_block(const Options *o) {
       if (env_same_name(o->env[i], o->env[j])) { later = 1; break; }
     }
     if (later) continue;
-    if (n == cap) { cap *= 2; entries = (const wchar_t **)realloc(entries, cap * sizeof(wchar_t *)); }
+    if (n == cap) {
+      cap *= 2;
+      const wchar_t **grown = (const wchar_t **)realloc(entries, cap * sizeof(wchar_t *));
+      if (!grown) goto fail;
+      entries = grown;
+    }
     entries[n++] = o->env[i];
   }
   qsort(entries, n, sizeof(wchar_t *), env_cmp);
   size_t total = 1;
   for (size_t i = 0; i < n; i++) total += wcslen(entries[i]) + 1;
-  wchar_t *block = (wchar_t *)malloc((total + 1) * sizeof(wchar_t));
-  if (!block) return NULL;
+  block = (wchar_t *)malloc((total + 1) * sizeof(wchar_t));
+  if (!block) goto fail;
   wchar_t *p = block;
   for (size_t i = 0; i < n; i++) {
     size_t l = wcslen(entries[i]) + 1;
@@ -319,6 +339,7 @@ static wchar_t *build_environment_block(const Options *o) {
     p += l;
   }
   *p = L'\0';
+fail:
   for (int i = 0; i < ownedCount; i++) free((void *)owned[i]);
   free(owned);
   free(entries);
@@ -336,6 +357,12 @@ typedef struct {
 static HRESULT spawn_in_container(PSID appSid, const wchar_t *commandLine,
                                   const wchar_t *cwd, wchar_t *envBlock, HANDLE job,
                                   Child *out, wchar_t *why, size_t whyLen, int *mitigated) {
+  if (!envBlock) {
+    /* CreateProcessW treats NULL lpEnvironment as "inherit the caller's
+     * environment": never let a failed allocation fall through to that. */
+    _snwprintf(why, whyLen, L"environment block is missing; refusing to inherit the parent environment");
+    return E_INVALIDARG;
+  }
   SECURITY_CAPABILITIES sc;
   ZeroMemory(&sc, sizeof(sc));
   sc.AppContainerSid = appSid;
@@ -452,14 +479,26 @@ static int run_probe(void) {  const wchar_t *probeName = L"sciencediscovery.sdbo
     wprintf(L"appcontainer=fail:profile-create-0x%08lx\n", (unsigned long)hr);
     return 1;
   }
+  /* The probe prunes the environment exactly like a real launch: spawn never
+   * accepts a NULL block (it would inherit the caller's environment). */
+  Options probeOptions;
+  ZeroMemory(&probeOptions, sizeof(probeOptions));
+  wchar_t *probeEnv = build_environment_block(&probeOptions);
+  if (!probeEnv) {
+    wprintf(L"appcontainer=fail:environment\n");
+    if (created) DeleteAppContainerProfile(probeName);
+    FreeSid(sid);
+    return 1;
+  }
   /* A self-copy keeps the probe from adding an ACE to the installed sdbox.exe
    * (or anything in the repository); the copy is deleted afterwards. */
   wchar_t tempDir[MAX_PATH];
   wchar_t tempFile[MAX_PATH];
   if (!GetTempPathW(MAX_PATH, tempDir) || !GetTempFileNameW(tempDir, L"sdb", 0, tempFile)) {
     wprintf(L"appcontainer=fail:temp-copy\n");
+    free(probeEnv);
     if (created) DeleteAppContainerProfile(probeName);
-    LocalFree(sid);
+    FreeSid(sid);
     return 1;
   }
   wchar_t *self = self_path();
@@ -467,8 +506,9 @@ static int run_probe(void) {  const wchar_t *probeName = L"sciencediscovery.sdbo
     wprintf(L"appcontainer=fail:self-copy\n");
     DeleteFileW(tempFile);
     free(self);
+    free(probeEnv);
     if (created) DeleteAppContainerProfile(probeName);
-    LocalFree(sid);
+    FreeSid(sid);
     return 1;
   }
   hr = grant_path(tempFile, sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
@@ -476,8 +516,9 @@ static int run_probe(void) {  const wchar_t *probeName = L"sciencediscovery.sdbo
     wprintf(L"appcontainer=fail:acl-0x%08lx\n", (unsigned long)hr);
     DeleteFileW(tempFile);
     free(self);
+    free(probeEnv);
     if (created) DeleteAppContainerProfile(probeName);
-    LocalFree(sid);
+    FreeSid(sid);
     return 1;
   }
   const wchar_t *args[] = { L"--probe-child" };
@@ -493,9 +534,10 @@ static int run_probe(void) {  const wchar_t *probeName = L"sciencediscovery.sdbo
   ZeroMemory(&child, sizeof(child));
   wchar_t why[256] = L"";
   int mitigated = 0;
-  hr = spawn_in_container(sid, cmdline, NULL, NULL, job, &child, why, 256, &mitigated);
+  hr = spawn_in_container(sid, cmdline, NULL, probeEnv, job, &child, why, 256, &mitigated);
   free(cmdline);
   free(self);
+  free(probeEnv);
   int ok = 0;
   if (SUCCEEDED(hr)) {
     DWORD code = wait_child(child.process, job, 30000, 1);
@@ -508,7 +550,7 @@ static int run_probe(void) {  const wchar_t *probeName = L"sciencediscovery.sdbo
   DeleteFileW(tempFile);
   if (job) CloseHandle(job);
   if (created) DeleteAppContainerProfile(probeName);
-  LocalFree(sid);
+  FreeSid(sid);
   if (ok) {
     wprintf(L"appcontainer=ok\n");
     return 0;
@@ -618,7 +660,7 @@ int wmain(int argc, wchar_t **argv) {
       errln(L"--ro %ls failed: 0x%08lx", o.ro[k], (unsigned long)hr);
       revoke_grants(&o, sid, grantedRo, grantedRw);
       if (created) DeleteAppContainerProfile(o.profile);
-      LocalFree(sid);
+      FreeSid(sid);
       return SDBOX_EXIT_SPAWN;
     }
     grantedRo = k + 1;
@@ -629,7 +671,7 @@ int wmain(int argc, wchar_t **argv) {
       errln(L"--rw %ls failed: 0x%08lx", o.rw[k], (unsigned long)hr);
       revoke_grants(&o, sid, grantedRo, grantedRw);
       if (created) DeleteAppContainerProfile(o.profile);
-      LocalFree(sid);
+      FreeSid(sid);
       return SDBOX_EXIT_SPAWN;
     }
     grantedRw = k + 1;
@@ -637,6 +679,16 @@ int wmain(int argc, wchar_t **argv) {
 
   wchar_t *cmdline = build_command_line(o.command[0], o.command + 1, o.commandCount - 1);
   wchar_t *envBlock = build_environment_block(&o);
+  if (!envBlock) {
+    /* Fail closed: a NULL block would make CreateProcessW inherit the
+     * Runner's environment (review F17). */
+    errln(L"failed to build the sandbox environment block");
+    free(cmdline);
+    revoke_grants(&o, sid, grantedRo, grantedRw);
+    if (created) DeleteAppContainerProfile(o.profile);
+    FreeSid(sid);
+    return SDBOX_EXIT_SPAWN;
+  }
 
   HANDLE job = CreateJobObjectW(NULL, NULL);
   if (!job) {
@@ -644,7 +696,7 @@ int wmain(int argc, wchar_t **argv) {
     free(cmdline); free(envBlock);
     revoke_grants(&o, sid, grantedRo, grantedRw);
     if (created) DeleteAppContainerProfile(o.profile);
-    LocalFree(sid);
+    FreeSid(sid);
     return SDBOX_EXIT_SPAWN;
   }
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
@@ -656,7 +708,7 @@ int wmain(int argc, wchar_t **argv) {
     free(cmdline); free(envBlock);
     revoke_grants(&o, sid, grantedRo, grantedRw);
     if (created) DeleteAppContainerProfile(o.profile);
-    LocalFree(sid);
+    FreeSid(sid);
     return SDBOX_EXIT_SPAWN;
   }
 
@@ -672,7 +724,7 @@ int wmain(int argc, wchar_t **argv) {
     CloseHandle(job);
     revoke_grants(&o, sid, grantedRo, grantedRw);
     if (created) DeleteAppContainerProfile(o.profile);
-    LocalFree(sid);
+    FreeSid(sid);
     return SDBOX_EXIT_SPAWN;
   }
 
@@ -690,6 +742,6 @@ int wmain(int argc, wchar_t **argv) {
    * the SID loses its ACEs and its profile disappears before sdbox exits. */
   revoke_grants(&o, sid, grantedRo, grantedRw);
   if (created) DeleteAppContainerProfile(o.profile);
-  LocalFree(sid);
+  FreeSid(sid);
   return (int)code;
 }

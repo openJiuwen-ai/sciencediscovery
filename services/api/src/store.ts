@@ -9508,6 +9508,10 @@ export class SessionStore {
     if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous" && approvalMode !== "auto") {
       throw new Error("Invalid approval mode");
     }
+    // F16 / F20: the HTTP route and createSession already gate this, but the
+    // public store mutation is the shared boundary — an internal or plugin
+    // caller must not persist an unsandboxed always_allow session either.
+    await this.assertApprovalModeAllowed(approvalMode, true);
     if (session.approvalMode === approvalMode) {
       const permissionEpoch = this.getSessionPermissionEpoch(sessionId);
       if (!permissionEpoch) throw new Error("Permission Epoch not found");

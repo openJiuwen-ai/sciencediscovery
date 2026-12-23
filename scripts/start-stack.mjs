@@ -229,17 +229,19 @@ else if (isWindows) {
   process.env.SCIENCE_AGENT_SHELL_PATH ??= "/usr/bin/bash";
 }
 
-// Sandbox provider resolution: Windows resolves to the AppContainer sandbox
-// (issue #1690), launched by the bundled sdbox.exe; the runner probes its own
-// capability at startup and falls back to direct execution when the launcher
-// cannot start a container, so the startup chain never exits here. `none` is
-// the macOS direct-execution opt-in ([mac-direct]): the shell passes it only
-// for an installation that turned the switch on, and the evolve side still
-// enforces the per-run confirmation on top.
+// Sandbox provider resolution: `auto` follows the runner's default per host.
+// Windows resolves to direct execution (`none`) until the packaging path stages
+// sdbox.exe (design decision D6): the runner probes its own capability at
+// startup and falls back to direct execution when the launcher cannot start a
+// container, so the startup chain never exits here. AppContainer is opt-in with
+// SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer. `none` is also the macOS
+// direct-execution opt-in ([mac-direct]): the shell passes it only for an
+// installation that turned the switch on, and the evolve side still enforces
+// the per-run confirmation on top.
 let sandboxProvider = process.env.SCIENCE_AGENT_SANDBOX_PROVIDER ?? "auto";
 if (sandboxProvider === "auto") {
   if (isMac) sandboxProvider = "seatbelt";
-  else if (isWindows) sandboxProvider = "appcontainer";
+  else if (isWindows) sandboxProvider = "none";
   else sandboxProvider = "bubblewrap";
 }
 if (!["", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(sandboxProvider)) {

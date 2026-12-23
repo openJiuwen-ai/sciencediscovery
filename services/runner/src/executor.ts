@@ -2078,12 +2078,15 @@ async function buildAppContainerLaunch(
   // D1 read-only host directories join the ACL read grants, keeping the
   // cross-platform contract bubblewrap and Seatbelt already honor: the
   // approved directory is readable inside the sandbox, never writable. The
-  // validated mount path is granted exactly as approved (review F9).
+  // AppContainer sees host paths and has no bind remapping, so an approved
+  // path that is a symlink or junction (`mountPath`) still needs its resolved
+  // target (`source`) granted: SetNamedSecurityInfoW on the link path does not
+  // reach the target tree's DACL (review F9, F18).
   const readPaths = [...new Set([
     ...(options.readOnlyWorkspaceRoot ? [options.readOnlyWorkspaceRoot] : []),
     ...(options.skillRoots ? [options.skillRoots.packagesRoot] : []),
     ...options.environmentPaths,
-    ...(options.directoryBinds?.map(({ mountPath }) => mountPath) ?? []),
+    ...(options.directoryBinds?.flatMap(({ mountPath, source }) => [mountPath, source]) ?? []),
     ...(options.appContainerShellRoot ? [options.appContainerShellRoot] : []),
   ].filter((path): path is string => Boolean(path)))];
   const writePaths = [...new Set([
