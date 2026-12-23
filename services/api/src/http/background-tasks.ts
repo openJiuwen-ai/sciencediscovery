@@ -86,6 +86,7 @@ export async function handleBackgroundTasksList(
     if (!execution || task.status === "running" || task.status === "paused" || task.status === "blocked") continue;
     try {
       const full = await deps.store.shellExecutions.get(task.id, { sessionId, agentId: execution.agentId });
+      if (typeof full.result?.exitCode === "number") task.exitCode = full.result.exitCode;
       const output = [full.result?.stdout, full.result?.stderr].filter((value): value is string => Boolean(value?.trim())).join("\n").trim();
       if (output !== "") task.output = output.slice(-4_000);
       else if (full.error) task.output = full.error;

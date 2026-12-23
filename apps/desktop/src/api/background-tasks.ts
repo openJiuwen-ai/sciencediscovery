@@ -51,6 +51,8 @@ export interface BackgroundTaskView {
   kind: BackgroundTaskKind;
   /** Command text for managed background executions. */
   command?: string;
+  /** Exit code for a finished execution. */
+  exitCode?: number;
   /** Bounded output/result text for a finished execution. */
   output?: string;
   title: string;
@@ -207,6 +209,7 @@ export function normalizeBackgroundTaskView(value: unknown): BackgroundTaskView 
     id,
     kind,
     ...(typeof raw.command === "string" && raw.command.trim() !== "" ? { command: raw.command } : {}),
+    ...(typeof raw.exitCode === "number" ? { exitCode: raw.exitCode } : {}),
     ...(typeof raw.output === "string" && raw.output.trim() !== "" ? { output: raw.output } : {}),
     title,
     status: normalizeStatus(raw.status),
