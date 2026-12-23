@@ -49,6 +49,7 @@ function tasks() {
 }
 
 async function install(page: import("@playwright/test").Page, locale: "zh-CN" | "en") {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript((value) => localStorage.setItem("sciencediscovery-desktop:locale", value), locale);
   const session = makeSession({
     background: { active: 2, blocked: 0, paused: 0 } as never,
