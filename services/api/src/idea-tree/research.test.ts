@@ -1137,3 +1137,62 @@ test("a paused persisted target is cleared and not polled again", async (context
     globalThis.fetch = original;
   }
 });
+
+test("archiving while create awaits the engine does not record a background target", async () => {
+  const { store, calls } = trackedStore(false);
+  let session = { id: "s1", projectId: "p1", archivedAt: undefined as string | undefined };
+  store.getSession = () => session as never;
+  const original = globalThis.fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+    const payload = JSON.parse(init.body) as { researchId: string };
+    entered();
+    await gate;
+    return { ok: true, json: async () => researchView("running", payload.researchId) } as never;
+  }) as never;
+  const client = createIdeaResearchClient({
+    url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens: recordingTokens().api as never,
+  });
+  try {
+    const pending = client.command("s1", "create", { objective: "Compare treatments" });
+    await started;
+    session = { ...session, archivedAt: "2026-01-01T00:00:00.000Z" };
+    release();
+    const view = await pending;
+    assert.equal(view.research.status, "running");
+    assert.ok(calls.recorded.includes(view.research.id), "the target was recorded before the engine answered");
+    assert.ok(calls.cleared.includes(view.research.id), "archiving during the request clears the target");
+    assert.equal(store.isIdeaBackgroundTarget("s1", view.research.id), false);
+  } finally {
+    client.close();
+    globalThis.fetch = original;
+  }
+});
+
+test("the persisted-target sweep clears a target when the Session was archived", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const calls = { cleared: [] as string[] };
+  let reads = 0;
+  const store = {
+    ...storeWith({}),
+    getSession: () => ({ id: "s1", projectId: "p1", archivedAt: "2026-01-01T00:00:00.000Z" }),
+    listIdeaBackgroundTargets: () => [{ sessionId: "s1", researchId: "research-archived" }],
+    clearIdeaBackgroundTarget: (_session: string, id: string) => calls.cleared.push(id),
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => { reads += 1; return { ok: true, json: async () => researchView("running") } as never; }) as never;
+  const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens: recordingTokens().api as never });
+  try {
+    context.mock.timers.tick(5_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(reads, 0, "an archived Session is not polled");
+    assert.deepEqual(calls.cleared, ["research-archived"]);
+  } finally {
+    client.close();
+    context.mock.timers.reset();
+    globalThis.fetch = original;
+  }
+});
