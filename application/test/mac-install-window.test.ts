@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 const appDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const mainSrc = readFileSync(join(appDir, "src", "main.ts"), "utf8");
 const updaterSrc = readFileSync(join(appDir, "src", "updater.ts"), "utf8");
+const releaseUpdaterSrc = readFileSync(join(appDir, "src", "release-updater.ts"), "utf8");
 
 /** Comment-free source: the comments explain the old shape and must not decide. */
 const strip = (src: string): string => src
@@ -69,6 +70,9 @@ test("issue #2610: the early gate reads the marker only on packaged macOS", () =
     "dev builds and Windows/Linux never read a marker");
   assert.match(fn, /fileInstallMarkerStore\(app\.getPath\("userData"\)\)/u, "the marker lives in userData");
   assert.match(fn, /classifyInstallMarker\(/u, "the pure classifier decides");
+  assert.match(fn, /readInstalledIdentity\(\)/u, "the gate reads the running build identity from version.json");
+  assert.match(fn, /repoCommit:\s*installed\.repoCommit/u, "repoCommit is compared so a same-version rebuild is not in-flight");
+  assert.match(fn, /builtAt:\s*installed\.builtAt/u, "builtAt is compared as the second build-identity signal");
   assert.match(fn, /verdict\s*===\s*"installing"/u, "a fresh marker for this version means in flight");
   assert.match(fn, /notifyInstallInProgress\(\)/u, "the early relaunch notifies before exiting");
   assert.match(fn, /store\.clear\(\)/u, "a stale/completed marker is cleared");
@@ -92,6 +96,25 @@ test("issue #2610: main.ts passes the platform to the dialog and wires the hando
     "the marker store is the userData file");
   assert.match(setupBlock, /initialInstallAborted:\s*installAbortedThisSession/u,
     "the early gate's aborted flag reaches the updater");
+  assert.match(setupBlock, /readBuildIdentity:\s*\(\)\s*=>\s*\{/u,
+    "the running build identity is recorded in the in-flight marker");
+});
+
+test("issue #2610 follow-up: the swap clears the in-flight marker before relaunching", () => {
+  // The build-identity comparison cannot distinguish a reinstall of the exact
+  // same build (both appVersion and repoCommit/builtAt equal). Clearing the
+  // marker once both renames succeeded is the primary fix for that case.
+  const installMac = blockAfter(releaseUpdaterSrc, "function installMac(context: InstallContext): void {");
+  assert.ok(installMac.length > 0, "installMac must exist");
+  const clearAt = installMac.indexOf("context.clearInstallMarker()");
+  const relaunchAt = installMac.indexOf('runOrThrow("open", ["-n", targetApp], "relaunch updated app")');
+  assert.ok(clearAt > 0, "installMac clears the install marker after the swap");
+  assert.ok(relaunchAt > 0, "installMac still relaunches the updated app");
+  assert.ok(clearAt < relaunchAt, "the marker is cleared before `open -n` starts the new instance");
+  assert.match(mainCode, /clearInstallMarker:\s*\(\)\s*=>\s*fileInstallMarkerStore\(app\.getPath\("userData"\)\)\.clear\(\),/u,
+    "main passes the userData marker clear callback (returning its real result) to the release updater");
+  assert.match(installMac, /if \(cleared\) \{\s*context\.log\("update: install marker cleared after swap \(completed\)"\);\s*\} else \{/u,
+    "success is logged only when clear actually reported true");
 });
 
 test("issue #2610: the handoff notification follows the shell locale and is best-effort", () => {

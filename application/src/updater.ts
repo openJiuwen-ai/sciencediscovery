@@ -12,7 +12,7 @@
 // stays a thin IO layer behind setupAutoUpdate().
 
 import type { App } from "electron";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_UPDATE_CHANNEL, parseUpdateChannel, type UpdateChannel } from "./release-manifest.ts";
 
@@ -564,10 +564,15 @@ export function fileDismissStore(userDataDir: string): DismissStore {
  *    - same version + fresh timestamp → the swap is still running: notify and
  *      exit immediately, so Squirrel's ShipIt does not see a running instance
  *      of the old bundle and abort ("App Still Running Error");
+ *      The recorded build identity (version.json repoCommit/builtAt) must also
+ *      match the running build — a same-appVersion daily rebuild is completed,
+ *      not in flight. installMac clears this marker as soon as the swap's two
+ *      renames succeed, so even reinstalling the identical build is safe;
  *    - same version + stale timestamp → the install never completed (e.g. the
  *      user reopened the app during the swap and ShipIt aborted): clear the
  *      marker and tell the user on the ready card to try again;
- *    - a different version → the install completed: clear the marker.
+ *    - a different version or a different build identity → the install
+ *      completed: clear the marker.
  *  Only macOS writes it (Windows/Linux install via the NSIS installer, which
  *  shows its own UI and cannot be cancelled by a relaunch). Best-effort: a
  *  missing/corrupt file reads as "no marker" and a failed write never blocks
@@ -585,6 +590,19 @@ export interface InstallMarker {
   fromVersion: string;
   /** Epoch ms when quitAndInstall was dispatched. */
   startedAt: number;
+  /** Build identity of the running app when the install was dispatched
+   *  (version.json `repoCommit`). Optional: markers written before build
+   *  identity was recorded stay readable and keep the old version-only rule. */
+  fromRepoCommit?: string;
+  /** Build timestamp of the running app when the install was dispatched
+   *  (version.json `builtAt`). Also optional / backward compatible. */
+  fromBuiltAt?: string;
+}
+
+/** Build identity used to tell two builds of the same appVersion apart. */
+export interface InstallBuildIdentity {
+  repoCommit?: string;
+  builtAt?: string;
 }
 
 /** Pure parse: file contents → marker, or null for anything unusable
@@ -599,26 +617,62 @@ export function parseInstallMarker(raw: string | null): InstallMarker | null {
     return null;
   }
   if (!value || typeof value !== "object") return null;
-  const record = value as { fromVersion?: unknown; startedAt?: unknown };
+  const record = value as { fromVersion?: unknown; startedAt?: unknown; fromRepoCommit?: unknown; fromBuiltAt?: unknown };
   if (typeof record.fromVersion !== "string" || record.fromVersion.trim() === "") return null;
   if (typeof record.startedAt !== "number" || !Number.isFinite(record.startedAt)) return null;
-  return { fromVersion: record.fromVersion.trim(), startedAt: record.startedAt };
+  const fromRepoCommit = typeof record.fromRepoCommit === "string" && record.fromRepoCommit.trim() !== "" ? record.fromRepoCommit.trim() : undefined;
+  const fromBuiltAt = typeof record.fromBuiltAt === "string" && record.fromBuiltAt.trim() !== "" ? record.fromBuiltAt.trim() : undefined;
+  return {
+    fromVersion: record.fromVersion.trim(),
+    startedAt: record.startedAt,
+    ...(fromRepoCommit ? { fromRepoCommit } : {}),
+    ...(fromBuiltAt ? { fromBuiltAt } : {}),
+  };
 }
 
 /** Pure render: the marker → what the file holds. */
 export function renderInstallMarker(marker: InstallMarker): string {
-  return JSON.stringify({ fromVersion: marker.fromVersion, startedAt: marker.startedAt });
+  return JSON.stringify({
+    fromVersion: marker.fromVersion,
+    startedAt: marker.startedAt,
+    ...(marker.fromRepoCommit ? { fromRepoCommit: marker.fromRepoCommit } : {}),
+    ...(marker.fromBuiltAt ? { fromBuiltAt: marker.fromBuiltAt } : {}),
+  });
+}
+
+/** Compare the marker's build identity with the running build. Pure.
+ *  Returns false when a known field differs (different build even if the
+ *  appVersion is identical), true when at least one known field matches and
+ *  none differ, or null when nothing comparable is available (legacy marker
+ *  or unreadable current version.json) — callers then keep the old
+ *  version-only rule. */
+function sameInstallBuild(marker: InstallMarker, currentBuild?: InstallBuildIdentity): boolean | null {
+  if (!currentBuild) return null;
+  let compared = false;
+  for (const [from, current] of [
+    [marker.fromRepoCommit, currentBuild.repoCommit],
+    [marker.fromBuiltAt, currentBuild.builtAt],
+  ] as const) {
+    const a = from?.trim();
+    const b = current?.trim();
+    if (!a || !b) continue;
+    compared = true;
+    if (a !== b) return false;
+  }
+  return compared ? true : null;
 }
 
 /** What the next launch should do about an install marker. Pure.
  *  "none"       — no marker: a normal launch;
- *  "installing" — same version, marker fresh: the swap is in flight → notify
- *                 and exit immediately;
- *  "aborted"    — same version, marker stale: the install never completed →
- *                 clear the marker and show the "last update did not finish"
- *                 note on the ready card;
- *  "completed"  — the version changed: the install succeeded → clear the
- *                 marker (optionally confirm the new version);
+ *  "installing" — same version AND same build identity (or a legacy marker
+ *                 with no comparable build identity), marker fresh: the swap
+ *                 is in flight → notify and exit immediately;
+ *  "aborted"    — same version and same build, marker stale: the install never
+ *                 completed → clear the marker and show the "last update did
+ *                 not finish" note on the ready card;
+ *  "completed"  — the version changed OR the same appVersion now reports a
+ *                 different build identity (daily rebuild): the install
+ *                 succeeded → clear the marker;
  *  "stale"      — different version but the marker is stale: clear it, no
  *                 message. */
 export function classifyInstallMarker(
@@ -626,11 +680,16 @@ export function classifyInstallMarker(
   currentVersion: string,
   now: number,
   ttlMs: number = INSTALL_MARKER_TTL_MS,
+  currentBuild?: InstallBuildIdentity,
 ): "none" | "installing" | "aborted" | "completed" | "stale" {
   if (!marker) return "none";
   const fresh = now - marker.startedAt <= ttlMs;
-  if (marker.fromVersion === currentVersion) return fresh ? "installing" : "aborted";
-  return fresh ? "completed" : "stale";
+  if (marker.fromVersion !== currentVersion) return fresh ? "completed" : "stale";
+  // Same appVersion. A different build (daily rebuild / reinstall of another
+  // commit or rebuild) means the swap we are recovering from is over; do not
+  // exit early just because the version string stayed the same.
+  if (sameInstallBuild(marker, currentBuild) === false) return "completed";
+  return fresh ? "installing" : "aborted";
 }
 
 /** The on-disk marker store. Best-effort like fileDismissStore: an unreadable
@@ -638,7 +697,9 @@ export function classifyInstallMarker(
 export interface InstallMarkerStore {
   read(): InstallMarker | null;
   write(marker: InstallMarker): void;
-  clear(): void;
+  /** Remove the marker. Returns true only when no marker remains on disk;
+   *  false when removal failed (callers use it for honest logging / fallback). */
+  clear(): boolean;
 }
 
 export function fileInstallMarkerStore(userDataDir: string): InstallMarkerStore {
@@ -661,8 +722,10 @@ export function fileInstallMarkerStore(userDataDir: string): InstallMarkerStore 
     clear() {
       try {
         rmSync(file, { force: true });
+        return !existsSync(file);
       } catch {
-        // best effort: a leftover marker is classified stale next launch
+        // best effort: caller logs the failure; build identity is the fallback
+        return false;
       }
     },
   };
@@ -796,6 +859,10 @@ export interface SetupOptions {
   /** Issue #2610: where the in-flight install marker is kept between the quit
    *  and the next launch. macOS only; without one no marker is written. */
   installMarkerStore?: InstallMarkerStore;
+  /** Issue #2610 follow-up: build identity of the running app (version.json
+   *  repoCommit/builtAt), recorded in the marker so a same-appVersion daily
+   *  rebuild is not mistaken for an unfinished swap. */
+  readBuildIdentity?: () => InstallBuildIdentity;
   /** Issue #2610 (A): true when the early-startup check classified a stale
    *  marker on the old version — the ready card then shows "the last update
    *  did not finish" until the user acts on it. */
@@ -934,8 +1001,15 @@ export function setupAutoUpdate(opts: SetupOptions): void {
         // A marker written here must not survive a failed handoff, so the
         // write and the notification sit inside the same try as the dispatch.
         let markerWritten = false;
+        const buildIdentity = opts.readBuildIdentity?.() ?? {};
+        const marker: InstallMarker = {
+          fromVersion: app.getVersion(),
+          startedAt: now(),
+          ...(buildIdentity.repoCommit ? { fromRepoCommit: buildIdentity.repoCommit } : {}),
+          ...(buildIdentity.builtAt ? { fromBuiltAt: buildIdentity.builtAt } : {}),
+        };
         try {
-          opts.installMarkerStore?.write({ fromVersion: app.getVersion(), startedAt: now() });
+          opts.installMarkerStore?.write(marker);
           markerWritten = true;
           opts.onInstallHandoff?.();
           autoUpdater.quitAndInstall(false, true);

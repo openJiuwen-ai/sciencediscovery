@@ -42,6 +42,8 @@ export interface ReleaseManifest {
 
 export interface LocalReleaseIdentity {
   appVersion?: string;
+  /** Commit the installed build was produced from (version.json repoCommit). */
+  repoCommit?: string;
   builtAt?: string;
   platform?: string;
 }

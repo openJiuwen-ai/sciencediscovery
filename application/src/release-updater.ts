@@ -91,6 +91,8 @@ export interface InstallContext {
   execPath: string;
   log: (line: string) => void;
   quitApp: () => void;
+  /** macOS: clear the in-flight install marker once the bundle swap succeeded. */
+  clearInstallMarker?: () => boolean;
 }
 
 export interface ReleaseUpdaterOptions {
@@ -112,6 +114,8 @@ export interface ReleaseUpdaterOptions {
   quitApp: () => void;
   /** process.execPath; injectable for tests. */
   execPath?: string;
+  /** macOS: clear the in-flight install marker once the bundle swap succeeded. */
+  clearInstallMarker?: () => boolean;
   /** Injection point for macOS/Windows installer tests. */
   install?: (context: InstallContext) => void;
 }
@@ -134,6 +138,7 @@ export function parseVersionJson(text: string | null | undefined): LocalReleaseI
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
     return {
       ...(typeof raw.appVersion === "string" ? { appVersion: raw.appVersion } : {}),
+      ...(typeof raw.repoCommit === "string" ? { repoCommit: raw.repoCommit } : {}),
       ...(typeof raw.builtAt === "string" ? { builtAt: raw.builtAt } : {}),
       ...(typeof raw.platform === "string" ? { platform: raw.platform } : {}),
     };
@@ -300,6 +305,7 @@ export function createReleaseUpdater(options: ReleaseUpdaterOptions): ReleaseUpd
         execPath,
         log: options.log,
         quitApp: options.quitApp,
+        clearInstallMarker: options.clearInstallMarker,
       };
       if (options.install) { options.install(context); return; }
       installDownloadedUpdate(context);
@@ -436,6 +442,29 @@ function installMac(context: InstallContext): void {
         try { renameSync(backupApp, targetApp); } catch { /* keep the original error */ }
       }
       throw new ReleaseUpdateError(UPDATE_ERROR_CODES.installFailed, `could not replace ${targetApp}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // Both renames succeeded: the new bundle is in place. Clear the in-flight
+    // marker before relaunching so a same-version rebuild (daily) or even a
+    // reinstall of the identical build does not look like an unfinished swap
+    // to the new process. Best-effort: app/build identity checks remain the
+    // fallback on the next launch if clearing fails.
+    if (context.clearInstallMarker) {
+      let cleared = false;
+      let clearError: unknown = null;
+      try {
+        cleared = context.clearInstallMarker() === true;
+      } catch (error) {
+        clearError = error;
+      }
+      if (cleared) {
+        context.log("update: install marker cleared after swap (completed)");
+      } else {
+        context.log(clearError !== null
+          ? `update: install marker clear after swap failed: ${String(clearError)}`
+          : "update: install marker clear after swap failed; next launch falls back to build identity");
+      }
+    } else {
+      context.log("update: install marker clear skipped after swap (no marker hook)");
     }
     // The swap is complete. Removing the old bundle is best-effort cleanup:
     // a leftover .old-<pid> must not stop the new app from relaunching (the

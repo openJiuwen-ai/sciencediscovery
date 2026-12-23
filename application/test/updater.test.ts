@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -424,6 +424,8 @@ function makeSetupHarness(opts?: {
   now?: () => number;
   /** Issue #2610 (F1): extra handoff work that may throw. */
   onInstallHandoff?: () => void;
+  /** Issue #2610 follow-up: build identity recorded in the install marker. */
+  readBuildIdentity?: () => { repoCommit?: string; builtAt?: string };
 }) {
   const updater = makeFakeUpdater();
   const timers: ScheduledFn[] = [];
@@ -443,7 +445,7 @@ function makeSetupHarness(opts?: {
     marker: null,
     read() { return this.marker ? { ...this.marker } : null; },
     write(marker) { this.marker = { ...marker }; },
-    clear() { this.marker = null; },
+    clear() { this.marker = null; return true; },
   };
   const markerStore = opts?.installMarkerStore ?? memoryMarkerStore;
   let retryHook: (() => void) | null = null;
@@ -517,6 +519,7 @@ function makeSetupHarness(opts?: {
     platform: opts?.platform,
     onInstallHandoff: () => { handoffCalls++; opts?.onInstallHandoff?.(); },
     installMarkerStore: markerStore,
+    readBuildIdentity: opts?.readBuildIdentity,
     initialInstallAborted: opts?.initialInstallAborted,
     now: opts?.now,
   });
@@ -1733,6 +1736,20 @@ test("issue #2610: a stale marker puts 「上次更新未完成」 on the ready 
 test("issue #2610: install marker parse/render round-trip and rejects unusable input", () => {
   const marker: InstallMarker = { fromVersion: "0.4.4", startedAt: 1_700_000_000_000 };
   assert.deepEqual(parseInstallMarker(renderInstallMarker(marker)), marker);
+  // Build identity is optional and round-trips exactly; legacy markers without
+  // it still parse and render in the old shape.
+  const withBuild: InstallMarker = {
+    fromVersion: "0.4.5", startedAt: 1_700_000_000_000,
+    fromRepoCommit: "fddf368d454e496f8d1fcead85f38e23f809ea3e",
+    fromBuiltAt: "2026-12-23T13:42:18.739Z",
+  };
+  assert.deepEqual(parseInstallMarker(renderInstallMarker(withBuild)), withBuild);
+  assert.deepEqual(JSON.parse(renderInstallMarker(withBuild)), withBuild);
+  assert.equal(renderInstallMarker(marker), JSON.stringify({ fromVersion: "0.4.4", startedAt: 1_700_000_000_000 }));
+  assert.deepEqual(parseInstallMarker(JSON.stringify({ fromVersion: "0.4.5", startedAt: 5 })), { fromVersion: "0.4.5", startedAt: 5 });
+  // Non-string / blank build fields are ignored, not fatal.
+  assert.deepEqual(parseInstallMarker(JSON.stringify({ fromVersion: "0.4.5", startedAt: 5, fromRepoCommit: 7, fromBuiltAt: "  " })),
+    { fromVersion: "0.4.5", startedAt: 5 });
   // Anything unusable reads as "no marker" — a corrupt file must never brick startup.
   for (const raw of [null, "", "not json", "[]", "null", "123", "{}",
     JSON.stringify({ fromVersion: "0.4.4" }), JSON.stringify({ startedAt: 1 }),
@@ -1767,6 +1784,41 @@ test("issue #2610: marker classification — fresh/stale × same/new version", (
   assert.equal(classifyInstallMarker(edge, "0.4.4", now, ttl), "installing");
 });
 
+test("marker classification: same appVersion with a different build identity is completed", () => {
+  const now = 1_700_000_600_000;
+  const ttl = INSTALL_MARKER_TTL_MS;
+  const buildA = { repoCommit: "fddf368d454e496f8d1fcead85f38e23f809ea3e", builtAt: "2026-12-23T13:42:18.739Z" };
+  const buildB = { repoCommit: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", builtAt: "2026-12-24T09:10:11.000Z" };
+  const fresh: InstallMarker = { fromVersion: "0.4.5", startedAt: now - 30_000, fromRepoCommit: buildA.repoCommit, fromBuiltAt: buildA.builtAt };
+
+  // The reported bug: 0.4.5 -> daily rebuild 0.4.5. Same version, different build.
+  assert.equal(classifyInstallMarker(fresh, "0.4.5", now, ttl, buildB), "completed", "different repoCommit+builtAt → completed");
+  // Same version + same build, fresh: the swap really is still in flight.
+  assert.equal(classifyInstallMarker(fresh, "0.4.5", now, ttl, buildA), "installing");
+  // Same version + same build, stale: the install did not finish.
+  assert.equal(classifyInstallMarker({ ...fresh, startedAt: now - ttl - 1 }, "0.4.5", now, ttl, buildA), "aborted");
+  // A stale marker is still a completed install when the build changed.
+  assert.equal(classifyInstallMarker({ ...fresh, startedAt: now - ttl - 1 }, "0.4.5", now, ttl, buildB), "completed");
+  // A rebuild of the same commit (builtAt differs) and a different commit
+  // with the same timestamp both count as a different build.
+  assert.equal(classifyInstallMarker(fresh, "0.4.5", now, ttl, { repoCommit: buildA.repoCommit, builtAt: buildB.builtAt }), "completed");
+  assert.equal(classifyInstallMarker(fresh, "0.4.5", now, ttl, { repoCommit: buildB.repoCommit, builtAt: buildA.builtAt }), "completed");
+
+  // Backward compatibility: an old marker has no build identity, so the
+  // version-only rule applies (fresh → installing, stale → aborted).
+  const legacy: InstallMarker = { fromVersion: "0.4.5", startedAt: now - 30_000 };
+  assert.equal(classifyInstallMarker(legacy, "0.4.5", now, ttl, buildA), "installing", "legacy fresh marker keeps the old rule");
+  assert.equal(classifyInstallMarker({ ...legacy, startedAt: now - ttl - 1 }, "0.4.5", now, ttl, buildA), "aborted", "legacy stale marker keeps the old rule");
+  // Unknown current build (unreadable version.json) or no comparable pair
+  // falls back to the old rule rather than guessing.
+  assert.equal(classifyInstallMarker(fresh, "0.4.5", now, ttl), "installing");
+  assert.equal(classifyInstallMarker(fresh, "0.4.5", now, ttl, {}), "installing");
+  assert.equal(classifyInstallMarker({ fromVersion: "0.4.5", startedAt: now - 1000, fromRepoCommit: "abc" }, "0.4.5", now, ttl, { builtAt: "def" }), "installing");
+  // A changed appVersion keeps the original completed/stale split.
+  assert.equal(classifyInstallMarker(fresh, "0.4.6", now, ttl, buildA), "completed");
+  assert.equal(classifyInstallMarker({ ...fresh, startedAt: now - ttl - 1 }, "0.4.6", now, ttl, buildA), "stale");
+});
+
 test("issue #2610: file marker store is best-effort on both sides", () => {
   const dir = mkdtempSync(join(tmpdir(), "sd-install-marker-"));
   try {
@@ -1776,6 +1828,16 @@ test("issue #2610: file marker store is best-effort on both sides", () => {
     assert.equal(readFileSync(join(dir, INSTALL_MARKER_FILE), "utf8"),
       JSON.stringify({ fromVersion: "0.4.4", startedAt: 42 }));
     assert.deepEqual(store.read(), { fromVersion: "0.4.4", startedAt: 42 });
+    assert.equal(store.clear(), true, "clear reports success when the file is gone");
+    assert.equal(store.read(), null, "clear removes the marker");
+    assert.equal(store.clear(), true, "clearing an absent marker reports success");
+    // If the marker path cannot be removed (here: it is a directory), clear
+    // reports failure instead of pretending success; the caller can log it.
+    const blockedDir = join(dir, "blocked");
+    mkdirSync(join(blockedDir, INSTALL_MARKER_FILE), { recursive: true });
+    const blocked = fileInstallMarkerStore(blockedDir);
+    assert.equal(blocked.clear(), false, "a failed removal is reported as false");
+    assert.equal(existsSync(join(blockedDir, INSTALL_MARKER_FILE)), true, "the unremovable marker stays on disk");
     // A corrupt file reads as no marker, never throws.
     writeFileSync(join(dir, INSTALL_MARKER_FILE), "{not json", "utf8");
     assert.equal(store.read(), null);
@@ -1809,6 +1871,19 @@ test("flow (issue #2610): macOS handoff writes the marker and notifies before qu
   assert.deepEqual(h.markerStore.read(), { fromVersion: "0.3.0", startedAt: 123456 },
     "the marker records the version that started the install and when");
   assert.equal(h.handoffCalls, 1, "the handoff notification fires once");
+});
+
+test("flow: macOS handoff records the running build identity in the marker", async () => {
+  const build = { repoCommit: "fddf368d454e496f8d1fcead85f38e23f809ea3e", builtAt: "2026-12-23T13:42:18.739Z" };
+  const h = makeSetupHarness({ platform: "darwin", now: () => 123456, readBuildIdentity: () => build });
+  h.fire("update-available", { version: "0.4.5" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  await flush(2);
+  assert.deepEqual(h.markerStore.read(), {
+    fromVersion: "0.3.0", startedAt: 123456, fromRepoCommit: build.repoCommit, fromBuiltAt: build.builtAt,
+  }, "the marker records both the version and the build that started the swap");
 });
 
 test("flow (issue #2610): non-macOS writes no marker, posts no handoff, keeps the old copy", async () => {
