@@ -370,6 +370,24 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       copyCancels.current.clear();
     };
   }, [client]);
+  // A timed-out refresh can still leave a verified ready copy. Retire that
+  // retry id only after the user actually opens the matching ready detail.
+  useEffect(() => {
+    const snapshot = activeDetail?.researchSnapshot;
+    if (!activeDetail || snapshot?.role !== "research_copy" || snapshot.state !== "ready" || !snapshot.operationId) return;
+    let changed = false;
+    const all = new Map(copyTasks.current);
+    for (const [key, task] of all) {
+      const ready = task.copy;
+      if (ready?.state === "ready" && ready.entrySessionId === activeDetail.id && ready.id === snapshot.operationId) {
+        all.delete(key);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    copyTasks.current = all;
+    setCopies(all);
+  }, [activeDetail]);
   const branchMessage = request?.kind === "branch" && request.sessionId === activeDetail?.id && !readOnly
     ? request.messageId : undefined;
   const selectedCopy = activeDetail && (readOnly || branchMessage)
@@ -779,7 +797,14 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     };
     const fail = (message: string, terminal = false) => {
       // Ambiguous POST/GET failures must not allocate a second durable copy.
-      publish({ pending: false, error: message, requestId: terminal ? crypto.randomUUID() : task.requestId });
+      // A verified ready receipt stays on the task so a later matching open
+      // can retire this retry id without treating a list refresh as adoption.
+      publish({
+        pending: false,
+        error: message,
+        requestId: terminal ? crypto.randomUUID() : task.requestId,
+        ...(!terminal && task.copy?.state === "ready" ? { copy: task.copy } : {}),
+      });
     };
     const matches = (value: CopyOperation) => value.sourceSessionId === source.id
       && value.sourceMessageId === id;
@@ -814,6 +839,9 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       }
       if (operation.state === "failed") return fail(operation.error ?? t.failed, true);
       if (!operation.entrySessionId) return fail(t.failed);
+      // Keep the verified ready receipt while the list refresh is outstanding,
+      // including after that refresh times out.
+      publish({ ...task, pending: true, copy: operation });
       // Refresh the list for background successes as well. Only the initiating
       // view may navigate, even if the user switched away and back meanwhile.
       await copyStep(() => onRefresh());
