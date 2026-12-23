@@ -499,6 +499,7 @@ function parseRruleInput(input: string, timezoneOption?: unknown): ParsedRrule {
   const byMinute = parts.has("BYMINUTE") ? parseIntegerList(parts.get("BYMINUTE")!, "RRULE BYMINUTE", 0, 59, false) : undefined;
   const byMonthDay = parts.has("BYMONTHDAY") ? parseIntegerList(parts.get("BYMONTHDAY")!, "RRULE BYMONTHDAY", -31, 31, true) : undefined;
   if (byMonthDay?.includes(0)) timingError("RRULE BYMONTHDAY cannot contain 0");
+  if (freq === "WEEKLY" && byMonthDay) timingError("RRULE BYMONTHDAY is not supported with FREQ=WEEKLY");
   const byMonth = parts.has("BYMONTH") ? parseIntegerList(parts.get("BYMONTH")!, "RRULE BYMONTH", 1, 12, false) : undefined;
 
   const canonicalRule = [
