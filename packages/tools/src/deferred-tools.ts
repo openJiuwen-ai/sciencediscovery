@@ -170,23 +170,30 @@ export interface ToolSearchRunResult {
 }
 
 /** Discover new schemas; explicit selection can also reload already visible ones. */
-export function runToolSearchDetailed(state: DeferredToolState, query: string, visibleNames: ReadonlySet<string> = new Set()): ToolSearchRunResult {
+export function runToolSearchDetailed(
+  state: DeferredToolState,
+  query: string,
+  visibleNames: ReadonlySet<string> = new Set(),
+  visibleSpecs: readonly ToolSpec[] = [],
+): ToolSearchRunResult {
   const matched = state.catalog.search(query);
   const alreadyVisibleToolNames = matched.filter(tool => state.promoted.has(tool.name)).map(tool => tool.name);
   const discovered = matched.filter(tool => !state.promoted.has(tool.name));
   const promotedToolNames = discovered.map(tool => tool.name);
   const explicit = query.trim().startsWith("select:");
   const requestedNames = explicit ? [...new Set(query.trim().slice(7).split(",").map(name => name.trim()).filter(Boolean))] : [];
+  const visibleDescriptions = new Map(visibleSpecs.map(spec => [spec.name, spec.description]));
+  const allVisibleNames = new Set([...visibleNames, ...visibleSpecs.map(spec => spec.name)]);
   const visibleOnlySpecs: ToolSpec[] = explicit
     ? []
-    : [...visibleNames]
+    : [...allVisibleNames]
       .filter(name => name !== TOOL_SEARCH_NAME && !state.catalog.names.has(name))
-      .map(name => ({ name, description: "", parameters: {} }));
+      .map(name => ({ name, description: visibleDescriptions.get(name) ?? "", parameters: {} }));
   const matchedVisibleSpecs = explicit
     ? []
     : (visibleOnlySpecs.length ? new DeferredToolCatalog(visibleOnlySpecs).search(query) : []);
   const visibleOnly = explicit
-    ? requestedNames.filter(name => visibleNames.has(name) && !state.catalog.names.has(name))
+    ? requestedNames.filter(name => allVisibleNames.has(name) && !state.catalog.names.has(name))
     : matchedVisibleSpecs.map(tool => tool.name);
   const unmatchedToolNames = requestedNames.filter(name => !matched.some(tool => tool.name === name) && !visibleOnly.includes(name));
   alreadyVisibleToolNames.push(...visibleOnly);

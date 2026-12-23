@@ -221,6 +221,29 @@ test("mixed keyword queries return deferred schemas, note visible matches, and k
   assert.deepEqual(result.details.promotedToolNames, [papers.name]);
 });
 
+test("visible tool descriptions participate in keyword and regex matching", () => {
+  const readFile = spec("read_file", "Read text, PDF, and DOCX files from the workspace.");
+  for (const query of ["pdf", "pdf|docx"]) {
+    const state = { catalog: new DeferredToolCatalog([papers]), promoted: new Set<string>() };
+    const result = runToolSearchDetailed(state, query, new Set([readFile.name, TOOL_SEARCH_NAME]), [readFile]);
+    const payload = JSON.parse(result.content);
+    assert.deepEqual(payload.tools, [], query);
+    assert.deepEqual(payload.alreadyVisibleToolNames, ["read_file"], query);
+    assert.deepEqual(payload.unmatchedQueryTerms, [], query);
+    assert.equal(result.details.recovery, undefined, query);
+    assert.match(payload.guidance, /called directly/, query);
+  }
+  const mixed = runToolSearchDetailed(
+    { catalog: new DeferredToolCatalog([papers]), promoted: new Set<string>() },
+    "pdf uniprot",
+    new Set([readFile.name]),
+    [readFile],
+  );
+  const mixedPayload = JSON.parse(mixed.content);
+  assert.deepEqual(mixedPayload.alreadyVisibleToolNames, ["read_file"]);
+  assert.deepEqual(mixedPayload.unmatchedQueryTerms, ["uniprot"]);
+});
+
 test("deferred catalog stays names-only and routing hints use backend-neutral wording", () => {
   const state = { catalog: new DeferredToolCatalog([papers, europe]), promoted: new Set([europe.name]) };
   assert.equal(
@@ -228,7 +251,7 @@ test("deferred catalog stays names-only and routing hints use backend-neutral wo
     `<available-deferred-tools>\n${papers.name}\n</available-deferred-tools>`,
   );
   const hints = routingHintsPromptSection([
-    { ...papers, label: "PubMed", execute: async () => ({ content: [] }), routing: { mode: "prefer", keywords: ["PubMed"], priority: 2 } },
+    { name: papers.name, label: "PubMed", description: papers.description, parameters: Type.Object({ query: Type.String({ minLength: 1 }) }), execute: async () => ({ content: [] }), routing: { mode: "prefer", keywords: ["PubMed"], priority: 2 } },
     { name: "timer_create", label: "Timer", description: "Create a reminder timer.", parameters: Type.Object({}), execute: async () => ({ content: [] }), routing: { mode: "prefer", keywords: ["reminder"], priority: 1 } },
   ], new Set(["timer_create"]));
   assert.doesNotMatch(hints, /prefer that MCP tool/);

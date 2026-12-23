@@ -558,8 +558,9 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
       // tools were made eager so a minimal registry has nothing left to hide.
       // An empty catalog is still a successful search, not Unknown tool.
       const deferred = availableDeferred ?? { catalog: new DeferredToolCatalog([]), promoted: new Set<string>() };
-      const visibleNames = new Set([...this.visibleSpecs().map(tool => tool.name), ...this.executorVisibleNames]);
-      const result = runToolSearchDetailed(deferred, typeof call.args.query === "string" ? call.args.query : "", visibleNames);
+      const localVisibleSpecs = this.visibleSpecs();
+      const visibleNames = new Set([...localVisibleSpecs.map(tool => tool.name), ...this.executorVisibleNames]);
+      const result = runToolSearchDetailed(deferred, typeof call.args.query === "string" ? call.args.query : "", visibleNames, localVisibleSpecs);
       content = result.content;
       details = result.details;
       isError = false;
