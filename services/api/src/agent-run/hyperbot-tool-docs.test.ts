@@ -309,7 +309,7 @@ test("a gateway run's model input metrics can be read back from its persisted ru
 test("live catalog keeps only core and prompt-named tools eager, and Hyperbot omits search hints for mounted MCP tools", async context => {
   const root = await mkdtemp(join(tmpdir(), "sd-tool-visibility-audit-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const options: NativeAgentOptions = {
+  const options: AgentRuntimeOptions = {
     ...fullOptions(root),
     mcpTools: [{
       name: "mcp__pubmed__search", displayName: "PubMed", sourceId: "pubmed", toolId: "search",
