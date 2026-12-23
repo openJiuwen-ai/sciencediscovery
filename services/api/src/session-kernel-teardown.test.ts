@@ -88,6 +88,12 @@ async function startRunnerStub(
       if ((options.healthStatus ?? 200) !== 200) return send(options.healthStatus!, { error: "Runner is unavailable" });
       return send(200, { status: "ok", scientificEnvs: { available: true } });
     }
+    if (url.pathname === "/execution-capability") {
+      // F16: switching a Session to `always_allow` requires a provider with a
+      // proven sandbox; the stub reports the Linux bubblewrap semantics these
+      // teardown cases run under even when the health probe fails.
+      return send(200, { checkedAt: new Date().toISOString(), dependencyAvailable: true, instanceId: "test-runner", ready: true, reason: "ready", sandbox: "bubblewrap", sandboxUsable: true });
+    }
     if (url.pathname === "/kernels/teardown" && request.method === "POST") {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));

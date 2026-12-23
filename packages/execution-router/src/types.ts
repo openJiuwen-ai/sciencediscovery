@@ -47,6 +47,12 @@ export interface ExecutionCapability {
   wsl?: WslState;                        // Provider B 三态（§3）
   remote?: { host: string; reachable: boolean };
   scientificEnvs: { available: boolean; provisioner: "micromamba" | null; languages: string[] };
+  /**
+   * Runner 启动时想用沙箱 provider 但探测失败、回落 direct 的记录
+   * （#1690 review item 8）：尝试过的 provider 与拒绝原因。与
+   * RunnerExecutionCapability.fallbackFrom 同构，探针原样透传；无回落则缺省。
+   */
+  fallbackFrom?: { provider: string; reason: string };
 }
 
 /** WSL 三态检测（0.8c 结论：取代"启用内置组件"单一假设） */

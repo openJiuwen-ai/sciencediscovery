@@ -166,7 +166,9 @@ function commandNotFound(
   const command = /(?:^|\n)(?:[^\r\n]*?: )?(?:line \d+: )?([A-Za-z0-9._+-]+): command not found(?:\r?\n|$)/u
     .exec(stderr)?.[1];
   if (!command) return undefined;
-  const available = sandbox === "none"
+  // AppContainer runs on Windows with host paths too, so it gets the same
+  // wording as direct execution: there is no `/workspace` mount to point at.
+  const available = sandbox === "none" || sandbox === "appcontainer"
     ? "Use an available command or a Python equivalent instead of retrying the same command unchanged"
     : `Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH${sandbox === "seatbelt" ? ", and on macOS /sbin tools such as md5 resolve by name" : ""}`;
   return {
@@ -389,8 +391,29 @@ function curlOutput(command: string, cwd: string | undefined): CurlOutput | unde
   return { target: output, unresolved: /[$`~]/u.test(output), stdout: false, multipleCurls: false };
 }
 
+/** A Windows drive path (`C:/x` or `C:\x`): absolute under win32 semantics
+ *  whatever this host is, while POSIX `resolve` would splice it into the host
+ *  cwd and produce a meaningless comparison (the AppContainer host-path case). */
+const WINDOWS_DRIVE_PATH = /^[a-zA-Z]:[\\/]/u;
+
 function isInsideWritableRoot(target: string, cwd: string | undefined, roots: string[]): boolean | undefined {
   if (cwd === undefined) return undefined;
+  if (WINDOWS_DRIVE_PATH.test(target)) {
+    // Resolve every path with drive letters under win32 semantics and compare
+    // case-insensitively; roots that are not drive paths cannot be compared
+    // with a drive-path target, so they do not count as knowledge.
+    let known = false;
+    for (const root of roots) {
+      if (!WINDOWS_DRIVE_PATH.test(root)) continue;
+      known = true;
+      const absolute = win32.resolve(target).toLowerCase();
+      const normalizedRoot = win32.resolve(root).toLowerCase();
+      if (absolute === normalizedRoot || absolute.startsWith(`${normalizedRoot}\\`)) {
+        return true;
+      }
+    }
+    return known ? false : undefined;
+  }
   const absolute = isAbsolute(target) ? resolve(target) : resolve(cwd, target);
   let known = false;
   for (const root of roots) {
@@ -422,14 +445,16 @@ function sandboxCurlWriteDenied(
 ): ShellExecutionDiagnostic | undefined {
   if (exitCode !== 56 && exitCode !== 23) return undefined;
   if (!/curl: \((?:23|56)\) (?:Failure writing output to destination|Failed writing body|client returned ERROR on write)/u.test(stderr)) return undefined;
-  const location = sandbox === "seatbelt"
+  const location = sandbox === "seatbelt" || sandbox === "appcontainer"
     ? "the directory the shell already starts in"
     : "the agent sees it as /workspace";
   const localWrite = (detail: string): ShellExecutionDiagnostic => ({
     code: "CURL_WRITE_FAILED",
     instruction: `curl could not write its output (${detail}). This is a local write failure in the command, not a sandbox path denial: the download itself may have succeeded, and the cause is usually a closed pipe or a destination that is a directory, read-only or full. Write the output to a file under the workspace (${location}), for example curl -o ./download.out <url>, and check the destination before retrying.`,
   });
-  if (sandbox !== "seatbelt" && sandbox !== "bubblewrap") return undefined;
+  // AppContainer also replaces the user's ACL with the container's: a write
+  // outside the granted roots (workspace, private temp) fails the same way.
+  if (sandbox !== "seatbelt" && sandbox !== "bubblewrap" && sandbox !== "appcontainer") return undefined;
   const output = context?.command === undefined ? undefined : curlOutput(context.command, context.cwd);
   if (output === undefined || output.stdout) {
     return localWrite("standard output had no file target, for example a pipe reader closed early");

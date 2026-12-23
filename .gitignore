@@ -139,3 +139,8 @@ application/build/freeze-work/
 test-results/
 
 /.e2e
+# [issue#1690] Windows AppContainer launcher build output: the source of
+# truth is native/sdbox/sdbox.c + scripts/build-sdbox.mjs (readiness tells
+# the user to run it); local .exe/.pdb artifacts never travel through git.
+native/sdbox/*.exe
+native/sdbox/*.pdb

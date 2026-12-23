@@ -539,6 +539,10 @@ function startManagedShellRunner(context: TestContext): Promise<{
         ready: true,
         readyFor: { python: true, shell: true },
         sandbox: "bubblewrap",
+        // The F16 always_allow gate requires a usable sandbox
+        // (sandbox !== "none" && sandboxUsable); these cases create
+        // always_allow sessions, so the stub must prove one.
+        sandboxUsable: true,
         shell: { available: true },
       });
     }

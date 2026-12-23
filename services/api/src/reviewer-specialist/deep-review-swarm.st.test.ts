@@ -216,7 +216,9 @@ test("R-ST-SWARM-01 Deep review runs its sub-agent on JiuwenSwarm and records a 
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(request.url === "/health"
         ? { npuBroker: { enabled: false }, scientificEnvs: { available: false, enabled: false }, sandbox: { available: false } }
-        : {}));
+        : request.url === "/execution-capability"
+          ? { checkedAt: new Date().toISOString(), dependencyAvailable: true, instanceId: "test-runner", ready: true, reason: "ready", sandbox: "bubblewrap", sandboxUsable: true }
+          : {}));
     });
     const runnerOrigin = await listen(runner);
 

@@ -48,5 +48,5 @@ export function providerBadgeLabel(badge: ExecutionBadge): string {
  */
 export function unsandboxedApprovalModeMessage(badge: ExecutionBadge): string {
   return `当前执行为「${providerBadgeLabel(badge)}」，无沙箱隔离时不允许 always_allow 审批模式。`
-    + "请安装「本地沙箱引擎」插件获得 🔒 沙箱执行，或改用 ask_for_dangerous（危险操作需审批）。";
+    + "Windows 请构建 sdbox.exe（node scripts/build-sdbox.mjs，详见 docs/zh/design/windows-native-sandbox.md）获得 🔒 AppContainer 沙箱执行，或改用 ask_for_dangerous（危险操作需审批）。";
 }

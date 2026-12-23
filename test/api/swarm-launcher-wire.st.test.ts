@@ -8,7 +8,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { TestContext } from "node:test";
 import type { ComposerReference, Project, ScientificArtifact, SessionDetail, SessionRun, SessionRunEvent } from "../../packages/schema/src/index.js";
 import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
-import { ownedHttp } from "../../services/api/src/http.fixture.js";
+import { ownedHttp, sandboxedRunnerFixture } from "../../services/api/src/http.fixture.js";
 import { repositoryPath } from "../helpers/repository.js";
 import { createTest } from "../support/tagged/compat.mjs";
 import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
@@ -50,7 +50,10 @@ async function setup(t: TestContext, boundary?: {
   refuseAfterCompletion?: boolean;
   refuseUsage?: boolean;
 }) {
-  const f = await nativeArtifactFixture(t);
+  // F16 (issue #1690): the CLI's `--auto-approve` switches the Session to
+  // `always_allow`, which requires a provider with a proven sandbox.
+  const runner = await sandboxedRunnerFixture(t);
+  const f = await nativeArtifactFixture(t, { runnerUrl: runner.url });
   const session = `/api/sessions/${f.sessionId}`;
   const runPath = `${session}/runs`;
   const selected = await f.api.json(session, { enabledSkillIds: [], skillSelectionMode: "selected" }, "PATCH");

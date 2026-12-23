@@ -16,7 +16,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, existsSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { access, readdir, realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, posix, resolve, sep, win32 } from "node:path";
+import { basename, dirname, isAbsolute, posix, resolve, sep, win32 } from "node:path";
 import { promisify } from "node:util";
 
 import {
@@ -152,7 +152,7 @@ export function externalRuntimeRoot(interpreterPath: string, prefixPath: string)
 export function externalRuntimeRoots(interpreterPath: string, prefixPath: string): string[] {
   const roots = new Set<string>();
   try {
-    const resolved = runtimeRootFrom(dirname(dirname(realpathSync(interpreterPath))), prefixPath);
+    const resolved = runtimeRootFrom(hostInterpreterRoot(realpathSync(interpreterPath)), prefixPath);
     if (resolved) roots.add(resolved);
   } catch {
     // A missing or unreadable interpreter is reported by the probe itself.
@@ -161,6 +161,24 @@ export function externalRuntimeRoots(interpreterPath: string, prefixPath: string
     if (linked && !coveredRuntimeRoot(linked, prefixPath)) roots.add(linked);
   }
   return [...roots];
+}
+
+/**
+ * The tree an interpreter needs beyond its prefix. A POSIX venv keeps the
+ * binary at `<prefix>/bin/python` so the tree is the parent of `bin`; a
+ * Windows interpreter (conda `...\envs\foo\python.exe`, a plain
+ * `C:\Python311\python.exe`) sits directly inside its tree, so granting the
+ * parent would hand the sandbox the whole drive (review F2: on Windows
+ * `dirname(dirname("C:\Python311\python.exe"))` is `C:\`).
+ */
+export function hostInterpreterRoot(interpreterPath: string): string {
+  const binaryDirectory = dirname(interpreterPath);
+  if (/^[a-zA-Z]:[\\/]/u.test(interpreterPath)) {
+    // Windows layout: python.exe sits in the prefix root itself (envs/foo,
+    // Python311). The binary's own directory is the tree to grant.
+    return binaryDirectory;
+  }
+  return dirname(binaryDirectory);
 }
 
 /**
@@ -179,10 +197,21 @@ function pyvenvRuntimeRoots(prefixPath: string): string[] {
   const value = (name: string) => config.match(new RegExp(`^${name}\\s*=\\s*(.+)$`, "mu"))?.[1]?.trim();
   const roots: string[] = [];
   const home = value("home");
-  if (home) roots.push(dirname(home));
+  if (home) roots.push(pyvenvHomeRoot(resolve(home)));
   const executable = value("executable");
-  if (executable) roots.push(dirname(dirname(executable)));
+  if (executable) roots.push(hostInterpreterRoot(resolve(executable)));
   return roots;
+}
+
+/**
+ * The base tree named by pyvenv.cfg `home`. Unlike `executable` (the base
+ * interpreter file), `home` is a directory: `<base>/bin` on POSIX and the base
+ * install root on Windows. Passing it to `hostInterpreterRoot` would strip one
+ * level too many on POSIX and mount the parent of the base tree.
+ */
+function pyvenvHomeRoot(home: string): string {
+  if (/^[a-zA-Z]:[\\/]/u.test(home)) return home;
+  return basename(home) === "bin" ? dirname(home) : home;
 }
 
 function linkedRuntimeRoot(interpreterPath: string): string | undefined {
@@ -194,7 +223,7 @@ function linkedRuntimeRoot(interpreterPath: string): string | undefined {
     } catch {
       return undefined;
     }
-    if (isAbsolute(target)) return dirname(dirname(target));
+    if (isAbsolute(target)) return hostInterpreterRoot(target);
     current = resolve(dirname(current), target);
   }
   return undefined;
@@ -205,7 +234,7 @@ function runtimeRootFrom(root: string, prefixPath: string): string | undefined {
 }
 
 function coveredRuntimeRoot(root: string, prefixPath: string): boolean {
-  if (!root || root === "/") return true;
+  if (!root || root === "/" || /^[a-zA-Z]:[\\/]$/u.test(root)) return true;
   // A root that merely contains the prefix is not covered: the ancestors of a
   // pyenv-virtualenv prefix are exactly the tree its link points into.
   if (root === prefixPath || root.startsWith(prefixPath + sep)) return true;

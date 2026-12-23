@@ -1,0 +1,376 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:windows", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { TestContext } from "node:test";
+
+import type { PermissionEpoch, SandboxNetworkAccess } from "@sciencediscovery/schema";
+
+import {
+  APP_CONTAINER_PROFILE_PREFIX,
+  appContainerProfileName,
+  executePython,
+  executeShell,
+  prepareSandboxEgress,
+  prepareSandboxLaunch,
+  type PreparedSandboxOptions,
+} from "./executor.js";
+import { EgressGatewayRegistry } from "./egress-gateway.js";
+import type { EnvironmentStore } from "./environment-store.js";
+import { KernelManager } from "./kernel-manager.js";
+import { ShellSessionManager } from "./shell-session-manager.js";
+import { loadRunnerConfig, sandboxNetworkBanner, sandboxNetworkCapability } from "./server.js";
+
+function epoch(id = "epoch-appcontainer"): PermissionEpoch {
+  return {
+    createdAt: new Date().toISOString(),
+    environmentRevisionId: "rev-python",
+    id,
+    mounts: [{ mode: "read-write", source: "workspace" }],
+    networkPolicy: "none",
+    reason: "appcontainer launch tests",
+    secretRefs: [],
+    sessionId: "session-appcontainer",
+  };
+}
+
+function runtimeConfig(dataDir: string, sdboxPath?: string) {
+  return { bwrapPath: "unused", dataDir, sandboxProvider: "appcontainer" as const, sdboxPath };
+}
+
+async function workspace(context: TestContext): Promise<{ dataDir: string; workspaceRoot: string }> {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-appcontainer-"));
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const workspaceRoot = resolve(dataDir, "projects", "project", "sessions", "session", "workspace");
+  await mkdir(workspaceRoot, { recursive: true });
+  return { dataDir, workspaceRoot };
+}
+
+function launchOptions(workspaceRoot: string, extra: Partial<PreparedSandboxOptions> = {}): PreparedSandboxOptions {
+  return {
+    chdir: "/workspace",
+    environmentBinds: [],
+    environmentPaths: [],
+    hostInterpreterMasks: [],
+    hostRuntimeSupport: { bindArgs: [], env: {} },
+    language: "python",
+    pathEnv: "C:\\managed-env;C:\\Windows\\System32",
+    workspaceBindArgs: [],
+    workspaceRoot,
+    ...extra,
+  };
+}
+
+function pythonEnvironmentStore(interpreterPath: string, prefixPath: string): EnvironmentStore {
+  return {
+    capability: { available: true },
+    resolveRuntime: () => ({ interpreterPath, prefixPath, revision: { id: "rev-python" } }),
+  } as unknown as EnvironmentStore;
+}
+
+test("buildAppContainerLaunch composes the sdbox argument list from granted roots", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const readOnly = resolve(dataDir, "shared-readonly");
+  await mkdir(readOnly);
+  const skillPackages = resolve(dataDir, "skills", "packages");
+  const skillExtensions = resolve(dataDir, "skills", "extensions");
+  await mkdir(skillPackages, { recursive: true });
+  await mkdir(skillExtensions, { recursive: true });
+  const launch = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot, {
+    language: "shell",
+    readOnlyWorkspaceRoot: readOnly,
+    pathEnv: "C:\\managed-env\\Library\\usr\\bin;C:\\managed-env;C:\\Windows\\System32",
+    pythonPathEnv: "C:\\managed-env\\Lib\\site-packages",
+    skillRoots: { packagesRoot: skillPackages, extensionsRoot: skillExtensions },
+  }));
+
+  assert.equal(launch.sandbox, "appcontainer");
+  assert.equal(launch.executable, "sdbox.exe");
+  assert.equal(launch.commandPrefix.length, 0);
+  // The container sees host paths (ACL isolation, no mount namespace), so the
+  // chdir is the host workspace directory, not a /workspace mount point.
+  assert.equal(launch.hostCwd, workspaceRoot);
+  assert.equal(launch.chdir, workspaceRoot);
+  assert.deepEqual(launch.writableRoots, [workspaceRoot]);
+
+  const flags = launch.args.join(" ");
+  const profileIndex = launch.args.indexOf("--profile");
+  assert.ok(profileIndex >= 0, "launch must pass --profile to sdbox.exe");
+  assert.match(launch.args[profileIndex + 1] ?? "", new RegExp(`^${APP_CONTAINER_PROFILE_PREFIX}-[0-9a-f]{24}$`));
+  assert.match(flags, new RegExp(`--cwd ${workspaceRoot.replaceAll("\\", "\\\\")}`));
+  // Read roots bind read-only, the workspace and private temp read-write.
+  assert.match(flags, new RegExp(`--ro ${readOnly.replaceAll("\\", "\\\\")}`));
+  assert.match(flags, new RegExp(`--ro ${skillPackages.replaceAll("\\", "\\\\")}`));
+  assert.match(flags, new RegExp(`--rw ${workspaceRoot.replaceAll("\\", "\\\\")}`));
+  // Private temp and the persistent shell user site are granted writable.
+  const privateTemp = launch.env.TEMP ?? "";
+  assert.match(privateTemp, /appcontainer-/);
+  assert.match(flags, new RegExp(`--rw ${privateTemp.replaceAll("\\", "\\\\")}`));
+  const pythonUserBase = launch.env.PYTHONUSERBASE ?? "";
+  assert.match(pythonUserBase, /pyuser/);
+  assert.match(flags, new RegExp(`--rw ${pythonUserBase.replaceAll("\\", "\\\\")}`));
+  // v1 always starts with zero network capabilities.
+  assert.match(flags, /--no-network/);
+  assert.match(flags, /--$/);
+  // The env block travels inside the launcher arguments, not the process env:
+  // the runner's own credentials never enter the container command line.
+  assert.match(flags, /--env HOME=/);
+  assert.match(flags, /--env PATH=C:\\managed-env\\Library\\usr\\bin/);
+  assert.match(flags, /--env PYTHONUSERBASE=/);
+  assert.equal(launch.env.PATH, "C:\\managed-env\\Library\\usr\\bin;C:\\managed-env;C:\\Windows\\System32");
+  assert.equal(launch.env.PYTHONPATH, "C:\\managed-env\\Lib\\site-packages");
+  // The cleanup removes the private temp directory.
+  assert.ok(launch.cleanup);
+  await launch.cleanup?.();
+  const { access } = await import("node:fs/promises");
+  await assert.rejects(access(privateTemp), /ENOENT|EACCES/);
+});
+
+test("each AppContainer launch carries its own profile name (review item 1)", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const first = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot));
+  const second = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot));
+  await first.cleanup?.();
+  await second.cleanup?.();
+  const profileOf = (args: string[]) => args[args.indexOf("--profile") + 1];
+  const a = profileOf(first.args), b = profileOf(second.args);
+  assert.match(a ?? "", new RegExp(`^${APP_CONTAINER_PROFILE_PREFIX}-[0-9a-f]{24}$`));
+  assert.match(b ?? "", new RegExp(`^${APP_CONTAINER_PROFILE_PREFIX}-[0-9a-f]{24}$`));
+  assert.notEqual(a, b, "two launches must not share an AppContainer SID");
+  assert.notEqual(appContainerProfileName(), appContainerProfileName());
+});
+
+test("a real AppContainer launch cannot read another launch's granted root", async (context) => {
+  const sdbox = resolve(import.meta.dirname, "..", "..", "..", "native", "sdbox", "sdbox.exe");
+  const { access } = await import("node:fs/promises");
+  try {
+    await access(sdbox);
+  } catch {
+    context.skip("sdbox.exe not built locally; run node scripts/build-sdbox.mjs first");
+    return;
+  }
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-appcontainer-isolation-"));
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const workspaceA = resolve(dataDir, "workspace-a");
+  const workspaceB = resolve(dataDir, "workspace-b");
+  await mkdir(workspaceA, { recursive: true });
+  await mkdir(workspaceB, { recursive: true });
+  const secretPath = resolve(workspaceB, "secret.txt");
+  await writeFile(secretPath, "second-workspace-secret\n");
+  const cmd = "C:\\Windows\\System32\\cmd.exe";
+  const run = async (workspaceRoot: string, command: string[]) => {
+    const launch = await prepareSandboxLaunch(
+      runtimeConfig(dataDir, sdbox),
+      launchOptions(workspaceRoot, { pathEnv: "C:\\Windows\\System32" }),
+    );
+    try {
+      return spawnSync(sdbox, [...launch.args, cmd, "/c", ...command], { encoding: "utf8", timeout: 30_000 });
+    } finally {
+      await launch.cleanup?.();
+    }
+  };
+  // Launch 1 is granted only workspaceA; it must not read workspaceB even
+  // after launch 2 has granted workspaceB to its own (different) SID.
+  const grantedB = await run(workspaceB, [`type ${secretPath}`]);
+  assert.equal(grantedB.status, 0, grantedB.stderr);
+  assert.match(grantedB.stdout, /second-workspace-secret/);
+  const deniedB = await run(workspaceA, [`type ${secretPath}`]);
+  assert.notEqual(deniedB.status, 0, "a launch granted only A read B");
+  assert.doesNotMatch(deniedB.stdout, /second-workspace-secret/);
+  const deniedA = await run(workspaceB, [`type ${resolve(workspaceA, "absent.txt")}`]);
+  assert.notEqual(deniedA.status, 0);
+});
+
+test("sdbox revokes its ACEs and deletes its profile when the launch exits", async (context) => {
+  const sdbox = resolve(import.meta.dirname, "..", "..", "..", "native", "sdbox", "sdbox.exe");
+  const { access } = await import("node:fs/promises");
+  try {
+    await access(sdbox);
+  } catch {
+    context.skip("sdbox.exe not built locally; run node scripts/build-sdbox.mjs first");
+    return;
+  }
+  const root = await mkdtemp(join(tmpdir(), "sd-appcontainer-cleanup-"));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const granted = resolve(root, "granted");
+  const other = resolve(root, "other");
+  const childRoot = resolve(granted, "child");
+  await mkdir(childRoot, { recursive: true });
+  await mkdir(other, { recursive: true });
+  const marker = resolve(childRoot, "marker.txt");
+  const cmd = "C:\\Windows\\System32\\cmd.exe";
+  // Same explicit profile name on purpose: the derived SID is identical, so a
+  // second launch can read the first launch's root only if its ACE survived.
+  const profile = `sdbox-cleanup-test-${process.pid}`;
+  const launch = (cwd: string, rw: string, command: string[]) => spawnSync(sdbox, [
+    "--profile", profile, "--cwd", cwd, "--rw", rw, "--no-network", "--", cmd, "/c", ...command,
+  ], { encoding: "utf8", timeout: 30_000 });
+  const wrote = launch(granted, granted, [`echo sealed>${marker}`]);
+  assert.equal(wrote.status, 0, wrote.stderr);
+  assert.match(await readFile(marker, "utf8"), /sealed/);
+  const reread = launch(other, other, [`type ${marker}`]);
+  assert.notEqual(reread.status, 0, "the revoked ACE still let the same profile read the earlier root");
+  assert.doesNotMatch(reread.stdout, /sealed/);
+  // Granting the root again works: cleanup only removed this launch's ACE.
+  const regranted = launch(granted, granted, [`type ${marker}`]);
+  assert.equal(regranted.status, 0, regranted.stderr);
+  assert.match(regranted.stdout, /sealed/);
+});
+
+test("buildAppContainerLaunch keeps the env block to Windows system variables and turns TEMP private", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  process.env.SD_APPCONTAINER_SECRET = "runner-credential";
+  context.after(() => { delete process.env.SD_APPCONTAINER_SECRET; });
+  const launch = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot, {
+    envProfile: { variables: { SD_PROFILE_VALUE: "allowed", PATH: "reserved" } } as never,
+  }));
+  // Unrelated runner variables never enter the container.
+  assert.equal(launch.env.SD_APPCONTAINER_SECRET, undefined);
+  // Profile variables ride on profileKeyAllowed: reserved keys stay out.
+  assert.equal(launch.env.SD_PROFILE_VALUE, "allowed");
+  assert.equal(launch.env.PATH, "C:\\managed-env;C:\\Windows\\System32");
+  // Shell user site only appears for the shell language; Python opts out.
+  assert.equal(launch.env.PYTHONUSERBASE, undefined);
+  assert.equal(launch.env.PYTHONNOUSERSITE, "1");
+  assert.equal(launch.env.PYTHONUNBUFFERED, "1");
+  await launch.cleanup?.();
+});
+
+test("executePython and executeShell refuse the routes AppContainer v1 does not carry", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const gateways = new EgressGatewayRegistry(dataDir, () => undefined);
+  context.after(() => gateways.close());
+  const config = {
+    bwrapPath: "unused", dataDir, sandboxProvider: "appcontainer" as const,
+    execTimeoutMs: 5_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0,
+  };
+  // R is refused on the AppContainer route regardless of the environment
+  // store: without one the capability line fires first, with one the
+  // provider-specific refusal names Python as the only supported language.
+  await assert.rejects(
+    executePython(config, {
+      agentId: "main", code: "print(1)", executionId: "r-refused", language: "r",
+      permissionEpoch: epoch(), workspaceRoot,
+    }, undefined, undefined, undefined, gateways),
+    /R execution requires/,
+  );
+  const store = pythonEnvironmentStore(resolve(dataDir, "managed-env", "python.exe"), resolve(dataDir, "managed-env"));
+  // The store's interpreter must exist: the access check runs before the
+  // provider refusal, so a real (stub) file stands in for it.
+  await mkdir(resolve(dataDir, "managed-env"), { recursive: true });
+  await writeFile(resolve(dataDir, "managed-env", "python.exe"), "");
+  await assert.rejects(
+    executePython(config, {
+      agentId: "main", code: "print(1)", executionId: "r-refused-store", language: "r",
+      permissionEpoch: epoch(), workspaceRoot,
+    }, undefined, store, undefined, gateways),
+    /R execution requires a sandboxed runner; the AppContainer provider supports Python only/,
+  );
+  await assert.rejects(
+    executePython(config, {
+      agentId: "main", code: "print(1)", executionId: "npu-refused",
+      npuDevices: [0], permissionEpoch: epoch(), workspaceRoot,
+    }, undefined, undefined, undefined, gateways),
+    /NPU devices are not available inside the AppContainer sandbox/,
+  );
+  await assert.rejects(
+    executeShell(config, {
+      agentId: "main", code: "echo hi", executionId: "shell-refused", permissionEpoch: epoch(), workspaceRoot,
+    }, undefined, undefined, gateways),
+    /requires the scientific environment capability|requires m2-bash/,
+  );
+});
+
+test("prepareSandboxEgress fails closed for allowlist and open modes on AppContainer", async (context) => {
+  const { dataDir } = await workspace(context);
+  const gateways = new EgressGatewayRegistry(dataDir, () => undefined);
+  context.after(() => gateways.close());
+  const access: SandboxNetworkAccess = {
+    allowPrivateNetwork: false, allowedDomains: [], egressProxyPolicy: "inherit", mode: "none", revision: "revision",
+  };
+  // No-network needs no host bridge: the container itself denies sockets.
+  assert.equal(await prepareSandboxEgress(dataDir, access, gateways, "appcontainer"), undefined);
+  await assert.rejects(
+    prepareSandboxEgress(dataDir, { ...access, mode: "domain-allowlist" }, gateways, "appcontainer"),
+    /the AppContainer sandbox enforces only the no-network mode; domain-allowlist and open are not supported on it yet/,
+  );
+});
+
+test("sandboxNetworkCapability reports the AppContainer boundary without a host socket", async () => {
+  const gateways = { socketPath: () => "C:\\too\\long\\for\\a\\unix\\socket" };
+  const capability = await sandboxNetworkCapability("appcontainer", gateways);
+  assert.equal(capability.available, true);
+  assert.deepEqual(capability.modes, ["none"]);
+  assert.equal(capability.enforced, true);
+  assert.equal(capability.enforcement, "appcontainer");
+  assert.match(capability.unavailableReason ?? "", /AppContainer sandbox enforces only No network/);
+  const banner = sandboxNetworkBanner(capability);
+  assert.match(banner, /domain-allowlist unavailable/);
+});
+
+test("loadRunnerConfig accepts appcontainer as opt-in, resolves auto to direct on Windows, and honours SDBOX path", async () => {
+  const cwd = resolve(tmpdir(), "sd-load-config-appcontainer");
+  const auto = loadRunnerConfig({ SCIENCE_AGENT_DATA_DIR: "data" }, cwd);
+  // Auto stays direct until packaging stages sdbox.exe (review item 7).
+  assert.equal(auto.sandboxProvider, "none");
+  assert.equal(auto.sdboxPath, undefined);
+  const explicit = loadRunnerConfig({
+    SCIENCE_AGENT_DATA_DIR: "data",
+    SCIENCE_AGENT_SANDBOX_PROVIDER: "appcontainer",
+    SCIENCE_AGENT_SDBOX_PATH: "C:\\build\\sdbox.exe",
+  }, cwd);
+  assert.equal(explicit.sandboxProvider, "appcontainer");
+  assert.equal(explicit.sdboxPath, "C:\\build\\sdbox.exe");
+  await assert.rejects(
+    async () => loadRunnerConfig({ SCIENCE_AGENT_SANDBOX_PROVIDER: "hyper-v" }, cwd),
+    /must be auto, bubblewrap, seatbelt, appcontainer, or none/,
+  );
+});
+
+test("persistent managers refuse to start sessions inside AppContainer", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const config = {
+    bwrapPath: "unused", dataDir, sandboxProvider: "appcontainer" as const, execTimeoutMs: 5_000,
+    maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0, sdboxPath: "sdbox.exe",
+  };
+  const store = {
+    capability: { available: true },
+    resolveRuntime: () => ({
+      interpreterPath: resolve(dataDir, "managed-env", "python.exe"),
+      prefixPath: resolve(dataDir, "managed-env"),
+      revision: { id: "rev-python" },
+    }),
+  } as unknown as EnvironmentStore;
+  const kernels = new KernelManager(config, store);
+  await assert.rejects(
+    kernels.execute({
+      agentId: "main", code: "print(1)", executionId: "kernel-refused", kernelMode: "persistent",
+      permissionEpoch: epoch(), workspaceRoot,
+    }),
+    /Persistent kernels are not available in the AppContainer sandbox; use ephemeral Python execution/,
+  );
+  const sessions = new ShellSessionManager({ ...config, idleTimeoutMs: 0 }, { capability: { available: true } } as never);
+  await assert.rejects(
+    sessions.execute({
+      agentId: "main", code: "echo hi", executionId: "session-refused", kernelMode: "persistent",
+      permissionEpoch: epoch(), workspaceRoot,
+    }),
+    /Persistent shell sessions are not available in the AppContainer sandbox; use ephemeral shell execution/,
+  );
+});

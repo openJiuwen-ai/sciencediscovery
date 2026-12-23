@@ -239,7 +239,12 @@ export interface ProducedArtifactInfo {
 // conda activation paths on PATH . Additive: existing providers keep
 // their semantics, and F6 compensates the weaker isolation with stricter
 // permission enforcement.
-export type SandboxKind = "bubblewrap" | "seatbelt" | "none";
+//
+// "appcontainer" is the Windows native sandbox (issue #1690): the process runs
+// inside a per-user AppContainer profile with zero network capabilities by
+// default, explicit ACL grants on the workspace/environment roots and a
+// kill-on-close Job Object. Additive; Linux and macOS keep their semantics.
+export type SandboxKind = "bubblewrap" | "seatbelt" | "appcontainer" | "none";
 
 export const SYSTEM_PYTHON_ENVIRONMENT_REVISION_ID = "system-python3-bwrap-v1";
 export const SYSTEM_PYTHON_SEATBELT_ENVIRONMENT_REVISION_ID = "system-python3-seatbelt-v1";
@@ -743,7 +748,7 @@ export interface ScientificEnvsCapability {
  * runner reports why here and fails such executions instead of running them
  * unfiltered.
  */
-export type SandboxNetworkEnforcement = "namespace" | "seatbelt" | "proxy";
+export type SandboxNetworkEnforcement = "namespace" | "seatbelt" | "appcontainer" | "proxy";
 
 export interface SandboxNetworkCapability {
   available: boolean;
@@ -786,6 +791,17 @@ export interface RunnerExecutionCapability {
    * `ready`: `ready` is the execution channel, not evidence of isolation.
    */
   networkIsolation?: "enforced" | "proxy-only";
+  /**
+   * Set when this Runner wanted a sandboxed provider but its probe failed at
+   * startup, so the server fell back to direct execution: which provider was
+   * attempted and why it was refused (issue #1690 review item 8). The active
+   * `sandbox` field stays the provider actually in effect; absent means no
+   * fallback happened.
+   */
+  fallbackFrom?: {
+    provider: SandboxKind;
+    reason: string;
+  };
   detail?: string;
   platform?: "linux" | "macos" | "windows";
   shell?: {
