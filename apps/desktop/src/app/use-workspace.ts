@@ -842,6 +842,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  A create still in flight may only adopt its Session while this matches, so
    *  a slow write cannot pull the view back from one the user has since opened. */
   const viewEpoch = useRef(0);
+  // Only a failed initial read with no detail can reopen the selected row.
+  const failedOpen = useRef<{ id: string; view: number } | undefined>(undefined);
   /** Bumped by every send. A run's `settle` issues its reads when the turn
    *  ends and writes what they return once they land — a whole round trip
    *  later, and with the composer already usable again (`running` is cleared
@@ -2824,30 +2826,40 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // real adoption and the next start may begin there.
         writeRememberedProject(modelStorage(), projectId);
       }
-      if (id === sessionRef.current) return;
-      // Leaving a draft page for a Session: that page is not in the column and
-      // no gesture returns to it, so its saved sentence goes with it.
-      if (sessionRef.current === undefined) removeDraft(draftKey());
-      viewEpoch.current += 1;
-      clearSession();
-      setSessionId(id);
-      sessionRef.current = id;
-      readExecutionRuns(id);
-      // A Session this window has already shown paints at once; the read below
-      // replaces it as soon as the server answers. The cached copy is only a
-      // head start, never the last word — `settle` writes back a coarse one.
       const cached = detailsBySession.current.get(id);
-      if (cached) setDetail(cached);
-      const cachedReplays = replaysBySession.current.get(id);
-      if (cachedReplays) setReplays(cachedReplays);
-      const cachedFiles = panelFilesBySession.current.get(id);
-      if (cachedFiles) {
-        // Seed the comparison baseline as well: the refresh below then only
-        // reloads documents whose file actually moved.
-        panelListing.current = { files: cachedFiles, sessionId: id };
-        setPanelFiles(cachedFiles);
-        setMediaListings((current) => (current[id] === cachedFiles ? current : { ...current, [id]: cachedFiles }));
+      const retry = sessionRef.current === id;
+      const failed = failedOpen.current;
+      if (retry && (!failed || failed.id !== id || failed.view !== viewEpoch.current || cached)) return;
+      // Consume the failure before awaiting anything. A retry reads into the
+      // existing view and leaves its draft, tabs and attachments alone.
+      failedOpen.current = undefined;
+      if (!retry) {
+        // Leaving a draft page for a Session: that page is not in the column and
+        // no gesture returns to it, so its saved sentence goes with it.
+        if (sessionRef.current === undefined) removeDraft(draftKey());
+        viewEpoch.current += 1;
+        clearSession();
+        setSessionId(id);
+        sessionRef.current = id;
+        readExecutionRuns(id);
+        // A Session this window has already shown paints at once; the read below
+        // replaces it as soon as the server answers. The cached copy is only a
+        // head start, never the last word — `settle` writes back a coarse one.
+        if (cached) setDetail(cached);
+        const cachedReplays = replaysBySession.current.get(id);
+        if (cachedReplays) setReplays(cachedReplays);
+        const cachedFiles = panelFilesBySession.current.get(id);
+        if (cachedFiles) {
+          // Seed the comparison baseline as well: the refresh below then only
+          // reloads documents whose file actually moved.
+          panelListing.current = { files: cachedFiles, sessionId: id };
+          setPanelFiles(cachedFiles);
+          setMediaListings((current) => (current[id] === cachedFiles ? current : { ...current, [id]: cachedFiles }));
+        }
       }
+      const view = viewEpoch.current;
+      const current = () => sessionRef.current === id && viewEpoch.current === view;
+      let awaitingDetail = !cached;
       setLoadingSession(true);
       try {
         const [fresh, runs, reviewer, reviewerMaster] = await Promise.all([
@@ -2864,7 +2876,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // The user may have opened another Session — or started a new one —
         // while these were in flight. The reads are then wasted, and writing
         // them would show one Session's transcript under another's name.
-        if (sessionRef.current !== id) return;
+        if (!current()) return;
+        awaitingDetail = false;
         rememberBounded(detailsBySession.current, id, fresh);
         setDetail(fresh);
         // Search may discover a Session created after the sidebar's last read.
@@ -2914,7 +2927,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       } catch (reason) {
         // A failure for a Session the user has already left is not theirs to
         // see: the one they are on reports its own.
-        if (sessionRef.current !== id) return;
+        if (!current()) return;
+        if (awaitingDetail && !detailsBySession.current.has(id)) failedOpen.current = { id, view };
         setLoadingSession(false);
         report(reason);
       }
@@ -2954,8 +2968,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       const reusable = reusableDraft(sessionsByProjectRef.current[target] ?? []);
       if (reusable !== undefined) {
         // The listing is a mirror, so the row may be the one already open; the
-        // open costs one read, and `openSession` returns before doing even that
-        // when the ids match.
+        // selected row needs no read unless its initial load failed.
         // An untouched draft is a new conversation too: give it the remembered
         // mode before its read lands, and open it even if that write fails.
         void (async () => {
