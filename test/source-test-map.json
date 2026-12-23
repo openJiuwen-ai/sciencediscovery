@@ -167,6 +167,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/api/schedules.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/automation-ui.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/api/sessions.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -424,6 +436,18 @@
           "source": "apps/desktop/e2e/panel-fullscreen.spec.ts",
           "layer": "e2e",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/schedules.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/automation-ui.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -928,6 +952,18 @@
       "tests": [
         {
           "source": "apps/desktop/tests/boot-screens.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/AutomationPage.tsx",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/automation-ui.test.tsx",
           "layer": "ut",
           "complexity": "C2"
         }
