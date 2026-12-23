@@ -239,7 +239,9 @@ def call_with_deadline(func: Any, *args: Any, timeout: float, startup_timeout: f
         # `getppid()`: if this process dies between the spawn and the child's
         # first instruction, the child has already been reparented and `getppid()`
         # answers with init or a subreaper, which is alive forever.
-        argv = [sys.executable, _HELPER, job_path, result_path, str(os.getpid()), ready_path]
+        argv = [sys.executable, _HELPER, job_path, result_path, str(os.getpid())]
+        if startup_timeout is not None:
+            argv.append(ready_path)
         options: Dict[str, Any] = {"cwd": os.getcwd(), "stdin": subprocess.DEVNULL}
         if os.name == "posix":
             # Its own session, so a kill reaches the child and anything the
