@@ -4987,6 +4987,23 @@
       ]
     },
     {
+      "source": "services/api/src/agent-notifications.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-notifications.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": ".ci/scientific-paired.test.mjs",
+          "layer": "st",
+          "complexity": "C4"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/agent-run/analysis-delivery.ts",
       "risk": "P2",
       "owner": "api",
@@ -5435,6 +5452,23 @@
           "source": "services/api/src/background-tasks.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/bootstrap/platform.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/bootstrap/platform.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": ".ci/scientific-paired.test.mjs",
+          "layer": "st",
+          "complexity": "C4"
         }
       ]
     },
@@ -5982,6 +6016,11 @@
           "source": "services/api/src/notification-dispatch.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": ".ci/scientific-paired.test.mjs",
+          "layer": "st",
+          "complexity": "C4"
         }
       ]
     },

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createTest } from '../test/support/tagged/compat.mjs';
 import { planGroups } from '../test/support/tagged/scheduler.mjs';
 import { filterStIds, selectDesktopSt, selectMainSt } from './st-selection.mjs';
+import { loadSourceTestMap } from './source-test-map.mjs';
 import { buildDependencyGraph } from './dependency-graph.mjs';
 import { gate, route } from './tier-policy.mjs';
 
@@ -63,6 +64,20 @@ test('source maps select cross-module regressions and Python uses the actual sch
   });
   assert.equal(result.groupCount, 3);
   assert.deepEqual(result.entries, [smoke, mapped, ...python]);
+});
+
+test('background completion and wake source changes select the paired scientific journey at default budget', async () => {
+  const paired = entry('.ci/scientific-paired.test.mjs', '.ci/scientific-paired.test.mjs::R2-BPY-013');
+  const sourceMap = await loadSourceTestMap(fileURLToPath(new URL('..', import.meta.url)));
+  for (const path of [
+    'services/api/src/bootstrap/platform.ts',
+    'services/api/src/agent-notifications.ts',
+    'services/api/src/notification-dispatch.ts',
+  ]) {
+    const result = selectMainSt([smoke, paired], [path], sourceMap);
+    assert.equal(result.budget, 15, path);
+    assert.ok(result.entries.includes(paired), `${path}: expected ${paired.source} selected; unrelated=${JSON.stringify(result.unrelated)}`);
+  }
 });
 
 test('PR and merge select the same Desktop slice and verify only affected service ST identities', () => {
