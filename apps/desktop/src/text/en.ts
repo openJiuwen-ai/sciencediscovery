@@ -3946,6 +3946,7 @@ export const EN: Text = {
     notice: {
       title: "Background task notice",
       fallback: "Background task finished",
+      finished: "A background task finished; the Agent will report the result.",
     },
   },
 };

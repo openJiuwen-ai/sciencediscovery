@@ -351,7 +351,7 @@ test("a wake notice carrying background records renders the 后台任务通知 s
   const record = {
     agentId: "main",
     kind: "background" as const,
-    message: "Background task Idea Tree research i1 finished with status completed.",
+    message: "Background task Idea Tree research i1 finished with status completed. Read it with get_idea_research and report to the user.",
     sourceId: "i1",
   };
   const message = wakeMessage({
@@ -365,8 +365,12 @@ test("a wake notice carrying background records renders the 后台任务通知 s
   });
   const markup = renderConversation([message]);
   assert.ok(markup.includes(TEXT.backgroundTasks.notice.title));
-  assert.ok(markup.includes(record.message));
+  assert.ok(markup.includes(TEXT.backgroundTasks.notice.finished));
   assert.ok(markup.includes("is-background-notice"));
+  assert.ok(!markup.includes("get_idea_research"), "the internal tool instruction stays hidden");
+  assert.ok(!markup.includes("get_evolve_run"), "the internal tool instruction stays hidden");
+  assert.ok(!markup.includes("report to the user"), "the model-facing instruction stays hidden");
+  assert.ok(!markup.includes(record.message), "the background record's model text is not rendered");
   assert.ok(!markup.includes("MODEL-ONLY-PROMPT"), "the model-facing prompt stays hidden");
 
   const fallback = renderConversation([wakeMessage({
@@ -378,7 +382,7 @@ test("a wake notice carrying background records renders the 后台任务通知 s
       timers: 0,
     },
   })]);
-  assert.ok(fallback.includes(TEXT.backgroundTasks.notice.fallback));
+  assert.ok(fallback.includes(TEXT.backgroundTasks.notice.finished));
 });
 
 test("interruption notices keep their behavior, and generic wakes stay hidden", () => {
@@ -398,7 +402,7 @@ test("interruption notices keep their behavior, and generic wakes stay hidden", 
   assert.ok(both.includes(TEXT.conversation.interruptedResume(2)));
   assert.ok(both.includes(TEXT.conversation.interruptedRun("run-a")));
   assert.ok(both.includes(TEXT.backgroundTasks.notice.title));
-  assert.ok(both.includes("后台任务已结束。"));
+  assert.ok(both.includes(TEXT.backgroundTasks.notice.finished));
   assert.ok(!both.includes("MODEL-PROMPT"));
 
   const interruptionOnly = renderConversation([wakeMessage({
