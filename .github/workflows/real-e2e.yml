@@ -123,9 +123,6 @@ jobs:
       CI_RUNTIME_DIR: ${{ github.workspace }}/.ci-runtime/real-e2e
       SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime/real-e2e/hyperbot-home
       SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime/real-e2e/hyperbot-home/.venv/bin/python
-      # Literature and benchmark research may need more than Hyperbot's default
-      # native tool-iteration window. The run-level timeout remains authoritative.
-      SCIENCE_AGENT_HYPERBOT_TOOL_ITERATIONS: ${{ inputs.backend == 'hyperbot' && startsWith(matrix.shard, 'research-') && '192' || '' }}
       # Real Hyperbot web_search uses Hyperbot's DeepSeek plugin; run-real-e2e.mjs maps
       # E2E_LLM_TOKEN → DEEPSEEK_API_KEY when SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1.
       # Optional dedicated secret overrides that mapping when present.
