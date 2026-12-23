@@ -1001,7 +1001,7 @@ function trackedStore(initialTracked = true) {
       background: (_owner: unknown, id: string, message: string) => calls.background.push({ id, message }),
       markRead: (_owner: unknown, _kind: string, id: string) => { calls.markRead.push(id); return true; },
     },
-    isIdeaBackgroundTarget: () => tracked,
+    isIdeaBackgroundTarget: (_session: string, _id: string) => tracked,
     clearIdeaBackgroundTarget: (_session: string, id: string) => { tracked = false; calls.cleared.push(id); },
     recordIdeaBackgroundTarget: (_session: string, id: string) => { tracked = true; calls.recorded.push(id); },
   };
