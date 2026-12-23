@@ -400,6 +400,30 @@
   background: var(--surface-subtle);
 }
 
+.background-task-command {
+  color: var(--text-strong);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.background-task-output {
+  max-height: 160px;
+  margin: 0;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 17px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .background-task-detail-meta {
   display: flex;
   gap: 8px;

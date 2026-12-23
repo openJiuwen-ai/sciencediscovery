@@ -293,7 +293,12 @@ export function BackgroundTasksMenu({
         )}
         {expandedNow ? (
           <div className="background-task-detail">
-            <div className="background-task-detail-title">{displayTaskTitle(task)}</div>
+            {task.command === undefined ? (
+              <div className="background-task-detail-title">{displayTaskTitle(task)}</div>
+            ) : (
+              <div className="background-task-command"><span aria-hidden="true">$ </span>{task.command}</div>
+            )}
+            {task.output === undefined ? null : <pre className="background-task-output">{task.output}</pre>}
             {summary === "" ? null : <div className="background-task-detail-value">{summary}</div>}
             {progress === undefined ? null : (
               <div className="background-task-detail-block">
