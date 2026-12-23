@@ -1094,7 +1094,7 @@ test("a persisted target the engine no longer knows emits one notice and clears"
   };
   const original = globalThis.fetch;
   globalThis.fetch = (async () => ({ ok: false, status: 404, json: async () => ({ detail: "no such research" }) })) as never;
-  const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens: recordingTokens() });
+  const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens: recordingTokens().api as never });
   try {
     context.mock.timers.tick(5_000);
     await new Promise((resolve) => setImmediate(resolve));
@@ -1122,7 +1122,7 @@ test("a paused persisted target is cleared and not polled again", async (context
   };
   const original = globalThis.fetch;
   globalThis.fetch = (async () => { reads += 1; return { ok: true, json: async () => researchView("paused") } as never; }) as never;
-  const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens: recordingTokens() });
+  const client = createIdeaResearchClient({ url: "http://127.0.0.1:1", apiOrigin: "http://127.0.0.1:2", store: store as never, tokens: recordingTokens().api as never });
   try {
     context.mock.timers.tick(5_000);
     await new Promise((resolve) => setImmediate(resolve));
