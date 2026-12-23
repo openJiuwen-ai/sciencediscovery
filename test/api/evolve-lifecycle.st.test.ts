@@ -81,7 +81,13 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w') as output:
 `;
 
 type ScenarioKind = "success" | "cancel" | "capped";
-interface Scenario { algorithm: string; calls: number; closed?: boolean; kind: ScenarioKind; name: string }
+interface Scenario {
+  algorithm: string;
+  calls: number;
+  held?: import("node:http").ServerResponse;
+  kind: ScenarioKind;
+  name: string;
+}
 interface Service { child: ReturnType<typeof spawn>; closed: boolean; error: Error | null; log: string; name: string; url: string }
 
 function sse(response: import("node:http").ServerResponse, delta: object, finish = "stop", completion = 20): void {
@@ -165,7 +171,9 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
     });
   };
 
-  let scenario: Scenario = { algorithm: "puct", calls: 0, kind: "success", name: "success" };
+  // Both Agent turns and candidate requests carry the session's model name.
+  // A late request from an earlier search must never satisfy another stop check.
+  const scenarios = new Map<string, Scenario>();
   const provider = createServer(async (request, response) => {
     try {
       let raw = "";
@@ -173,9 +181,16 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
       const body = JSON.parse(raw);
       assert.equal(request.headers.authorization, `Bearer ${providerKey}`);
       assert.equal(body.stream, true);
+      const scenario = scenarios.get(body.model);
+      assert.ok(scenario, `Unexpected lifecycle model: ${body.model}`);
       const main = Boolean(body.tools?.length);
       if (main) {
         const lastUser = body.messages.findLastIndex((message: { role: string }) => message.role === "user");
+        // A completion wake reports the previous search without submitting another.
+        if (JSON.stringify(body.messages.slice(lastUser)).includes("[Execution notifications]")) {
+          sse(response, { role: "assistant", content: "Background search finished." });
+          return;
+        }
         const results = body.messages.slice(lastUser + 1).filter((message: { role: string }) => message.role === "tool");
         const intent = results.length === 0
           ? { name: "get_evolve_budget", arguments: {} }
@@ -202,8 +217,8 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
       }
       scenario.calls += 1;
       if (scenario.kind === "cancel") {
-        const current = scenario;
-        response.on("close", () => { current.closed = true; });
+        assert.ok(!scenario.held, `Duplicate held request for ${scenario.name}`);
+        scenario.held = response;
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.flushHeaders();
         response.write(": waiting for a candidate\n\n");
@@ -264,17 +279,6 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
       return true;
     });
 
-    const model = await api("/api/models", {
-      name: "Synthetic DeepSeek",
-      model: "synthetic",
-      baseUrl: providerUrl,
-      apiProtocol: "openai-chat-completions",
-      apiVariant: "deepseek",
-      apiToken: providerKey,
-      proxyPolicy: "none",
-      thinkingMode: "enabled",
-      thinkingEffort: "low",
-    });
     const project = await api("/api/projects", { name: "Evolve lifecycle ST" });
 
     const settled = async (sessionId: string, runId: string, timeout = 90000): Promise<any> =>
@@ -285,8 +289,20 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
         return ["pending", "running"].includes(run.status) ? null : run;
       }, timeout);
 
-    const submit = async (current: Scenario): Promise<{ run: any; session: any }> => {
-      scenario = current;
+    const submit = async (current: Scenario) => {
+      const modelName = `synthetic-${current.name}`;
+      scenarios.set(modelName, current);
+      const model = await api("/api/models", {
+        name: `Synthetic DeepSeek ${current.name}`,
+        model: modelName,
+        baseUrl: providerUrl,
+        apiProtocol: "openai-chat-completions",
+        apiVariant: "deepseek",
+        apiToken: providerKey,
+        proxyPolicy: "none",
+        thinkingMode: "enabled",
+        thinkingEffort: "low",
+      });
       const created = await api(`/api/projects/${project.id}/sessions`, { title: current.name });
       const session = await api(`/api/sessions/${created.id}`, {
         modelId: model.id,
@@ -335,7 +351,7 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
           .join("\n\n");
         throw new Error(`no evolve run after the turn: ${(relevant || stream).slice(-8000)}`);
       }
-      return { run, session };
+      return { run, session, scenario: current };
     };
 
     // 2. A short real search, followed over SSE.
@@ -349,13 +365,14 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
 
     // 3. Stop a run that is holding a model call, then stop it again.
     const running = await submit({ algorithm: "puct", calls: 0, kind: "cancel", name: "held-search" });
-    await until(() => running.run && scenario.calls > 0, 60000);
+    const held = await until(() => running.scenario.held, 60000);
+    assert.equal(held.closed, false);
     const stopAccepted = await call(`/api/evolve/runs/${running.run.id}/stop`, {}, "POST");
     assert.equal(stopAccepted.status, 202);
     assert.equal(stopAccepted.body.stopping, true);
     const stoppedRecord = await settled(running.session.id, running.run.id);
     assert.equal(stoppedRecord.status, "stopped", JSON.stringify(stoppedRecord));
-    await until(() => scenario.closed === true, 15000);
+    await until(() => held.closed, 15000);
     const stopAgain = await call(`/api/evolve/runs/${running.run.id}/stop`, {}, "POST");
     assert.equal(stopAgain.status, 200);
     assert.equal(stopAgain.body.id, running.run.id);
@@ -365,12 +382,13 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
     // only knows conversation runs, so this is the path that used to leave the
     // sidecar expanding against a Session nobody could open.
     const owned = await submit({ algorithm: "puct", calls: 0, kind: "cancel", name: "delete-owned-search" });
-    await until(() => scenario.calls > 0, 60000);
+    const ownedHeld = await until(() => owned.scenario.held, 60000);
+    assert.equal(ownedHeld.closed, false);
     const removed = await call(`/api/sessions/${owned.session.id}`, { confirmationId: owned.session.id }, "DELETE");
     assert.equal(removed.status, 200, removed.text);
     const removedRecord = await settled(owned.session.id, owned.run.id);
     assert.equal(removedRecord.status, "stopped", JSON.stringify(removedRecord));
-    await until(() => scenario.closed === true, 15000);
+    await until(() => ownedHeld.closed, 15000);
 
     // 4. Resume the stream from a sequence number; malformed cursors are 400.
     const all = await api(`/api/evolve/runs/${success.run.id}/events`) as Array<{ event: { type: string }; sequence: number }>;
@@ -389,13 +407,16 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
     const failed = await submit({ algorithm: "openevolve", calls: 0, kind: "capped", name: "capped-search" });
     const failedRecord = await settled(failed.session.id, failed.run.id);
     assert.equal(failedRecord.status, "failed", JSON.stringify(failedRecord));
-    scenario = { algorithm: "openevolve", calls: 0, kind: "success", name: "retry-search" };
+    failed.scenario.kind = "success";
+    failed.scenario.calls = 0;
     const retry = await call(`/api/evolve/runs/${failed.run.id}/retry`, {}, "POST");
     assert.equal(retry.status, 201);
     const retried = retry.body;
     assert.notEqual(retried.id, failed.run.id);
     assert.equal(retried.retryOfRunId, failed.run.id);
     assert.equal((await settled(failed.session.id, retried.id)).status, "succeeded");
+    const searches = await api(`/api/evolve/runs?sessionId=${success.session.id}`);
+    assert.deepEqual(searches.map((run: { id: string }) => run.id), [success.run.id], "Completion must not start another search");
   } catch (error) {
     const detail = error instanceof Error ? error.stack ?? error.message : String(error);
     throw new Error(`${detail}\n${logs()}`);
