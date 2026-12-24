@@ -420,3 +420,67 @@ test("opening a new task tab keeps the original task tab", async () => {
     await act(async () => { view.unmount(); });
   }
 });
+
+test("editing only the title preserves an after or bounded RRULE timing", async () => {
+  for (const timing of [
+    { kind: "after" as const, expression: "300" },
+    { kind: "rrule" as const, expression: "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=1" },
+  ]) {
+    const task = sampleTask({ id: `task-${timing.kind}`, timing, title: "一次性任务" });
+    const { client, calls } = fakeClient({ tasks: [task] });
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<AutomationPage client={client} initialTask={task} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+    try {
+      await change(view, fieldInput(view, TEXT.automation.fields.titlePlaceholder), "只改标题");
+      await click(view, button(view, TEXT.automation.actions.save));
+      const patch = calls.find((call) => call.method === "PATCH");
+      assert.ok(patch);
+      assert.equal(patch.body?.title, "只改标题");
+      assert.equal(patch.body?.timing, undefined, `${timing.kind} timing must not be rewritten`);
+    } finally {
+      await act(async () => { view.unmount(); });
+    }
+  }
+});
+
+test("a cached created-task card stays openable before the schedule read resolves", async () => {
+  const storage = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+    removeItem: (key: string) => { storage.delete(key); },
+  } });
+  const task = sampleTask();
+  storage.set("schedule-create-cards:s1", JSON.stringify([{
+    id: task.id, title: task.title, timing: task.timing, createdAt: task.createdAt,
+    deleted: false, anchorMessageId: "m2", task,
+  }]));
+  const client = { request: () => new Promise(() => {}) } as unknown as ApiClient;
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<ScheduleTaskCards client={client} onOpen={() => {}} sessionId="s1" />); await flush(); });
+  try {
+    assert.equal(nodeText(view.root).includes(TEXT.automation.card.deleted), false);
+    assert.ok(view.root.findAll((node) => node.type === "button").length > 0, "the cached card is openable");
+  } finally {
+    await act(async () => { view.unmount(); });
+    delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
+test("discarding a new tab closes only that tab", async () => {
+  const { client } = fakeClient({ tasks: [sampleTask()] });
+  let closed = 0;
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} initialTask={sampleTask()} onClose={() => { closed += 1; }} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    await click(view, button(view, TEXT.automation.newTask));
+    assert.equal(view.root.findAll((node) => typeof node.props.className === "string" && node.props.className.includes("automation-window-tab")).length, 2);
+    await click(view, button(view, TEXT.automation.actions.cancel));
+    assert.equal(closed, 0, "the detail panel stays open");
+    const tabs = view.root.findAll((node) => typeof node.props.className === "string" && node.props.className.includes("automation-window-tab"));
+    assert.equal(tabs.length, 1);
+    assert.ok(nodeText(tabs[0]!).includes("每天 8:30 检查最新文献并推送"));
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});

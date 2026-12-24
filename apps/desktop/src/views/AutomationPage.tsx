@@ -245,6 +245,14 @@ function errorMessage(reason: unknown, fallback: string): string {
   return reason instanceof Error && reason.message.trim() ? reason.message : fallback;
 }
 
+function timingFields(form: FormState): string {
+  return JSON.stringify({
+    kind: form.kind, intervalValue: form.intervalValue, intervalUnit: form.intervalUnit,
+    dailyTime: form.dailyTime, weeklyDay: form.weeklyDay, weeklyTime: form.weeklyTime,
+    cron: form.cron, timezone: form.timezone,
+  });
+}
+
 function targetOf(form: FormState): ScheduleTarget {
   return form.targetMode === "related" ? "this_session" : form.independentTarget;
 }
@@ -420,8 +428,14 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
         setMode("edit");
         setForm(formFromTask(created));
       } else if (selected) {
+        const baseline = formFromTask(selected);
+        const target = targetOf(form);
         const updated = await updateSchedule(client, sessionId, selected.id, {
-          title, prompt, timing, target: targetOf(form), action: "update", expectedUpdatedAt: selected.updatedAt,
+          title, prompt,
+          ...(target === selected.target ? {} : { target }),
+          ...(timingFields(form) === timingFields(baseline) ? {} : { timing }),
+          action: "update",
+          expectedUpdatedAt: selected.updatedAt,
         });
         setSchedules((current) => current.map((task) => task.id === updated.id ? updated : task));
         setSelectedId(updated.id);
@@ -810,7 +824,7 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
           </div>
           {tab === "rules" ? (
             <footer className="automation-panel-foot">
-              <button className="automation-discard" disabled={saving} onClick={onClose} type="button">{TEXT.automation.actions.cancel}</button>
+              <button className="automation-discard" disabled={saving} onClick={() => closeTab(activeTabKey)} type="button">{TEXT.automation.actions.cancel}</button>
               <button className="automation-save" disabled={saving || !dirty} onClick={() => void save()} type="button">
                 {saving ? TEXT.automation.actions.saving : mode === "new" ? TEXT.automation.actions.create : TEXT.automation.actions.save}
               </button>
