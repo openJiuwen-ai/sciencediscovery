@@ -289,6 +289,9 @@ test("Chinese trailing positive clauses and subject-prefixed coordinated claims 
     "本论文共同检索到两篇 PubMed 和 bioRxiv 论文。",
     "课题组共同检索到两篇 PubMed 和 bioRxiv 论文。",
     "该团队共同获取到两篇 PubMed 和 bioRxiv 预印本。",
+    "不同团队共同检索到两篇 PubMed 和 bioRxiv 论文。",
+    "研究团队非常成功地检索到两篇 PubMed 和 bioRxiv 论文。",
+    "研究团队非常顺利地检索到两篇 PubMed 和 bioRxiv 论文。",
     "研究人员检索到两篇 bioRxiv 论文。",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
@@ -347,6 +350,7 @@ test("truthful Chinese negative bioRxiv wording is accepted while double negatio
     "研究人员没有共同检索到两篇 bioRxiv 和 PubMed 论文。",
     "研究人员没有共同检索到两篇 PubMed 和 bioRxiv 论文。",
     "研究人员并未共同检索到两篇 PubMed 和 bioRxiv 论文。",
+    "团队难以共同检索到两篇 PubMed 和 bioRxiv 论文。",
     "研究人员没有分别从 PubMed 和 bioRxiv 检索到两篇论文。",
     "本文没有分别从 PubMed 和 bioRxiv 检索到两篇论文。",
     "研究人员没有从 PubMed 和 bioRxiv 检索到两篇论文。",

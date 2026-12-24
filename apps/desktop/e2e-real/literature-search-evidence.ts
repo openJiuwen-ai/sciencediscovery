@@ -184,7 +184,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
   const leadingYearCitation = /\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
-  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以|分别|共同|一起|已经|已|均|都)\s*)*(?:(?:成功|顺利)\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?(?:\s*(?:和|与|及|以及|、)\s*(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?)*\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:获取到|获得|得到|到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
+  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|难以|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以|分别|共同|一起|已经|已|均|都)\s*)*(?:(?:成功|顺利)\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?(?:\s*(?:和|与|及|以及|、)\s*(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?)*\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:所|共同|分别|一起|成功地?|顺利地?)\s*)*(?:(?:检索|查询)(?:获取到|获得|得到|到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
@@ -235,10 +235,14 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const coordinatedSources = new RegExp(`\\b${sourcePhrase}(?:\\s*${sourceSeparator}${sourcePhrase})+`, "iu");
   // Only a bounded Chinese count/subject/attributive/focus or verb-first prefix
   // belongs with a following coordinated source list. Keep independent English/PubMed clauses separate.
-  // Bounded positive leading subject before a coordinated source claim.
-  // Negation characters are excluded, or truthful negated claims such as
-  // 没有共同检索到两篇 PubMed 和 bioRxiv 论文。 would be attributed to bioRxiv.
-  const chineseLeadingSubject = "[^\\s，,。！？；;.!?\\n未不没无非]{1,10}\\s*";
+  // Targeted Chinese negation tokens. Legitimate compounds such as 不同/不仅/
+  // 非常 are not negations; 难以 is a hedged negative.
+  const chineseNegationToken = "(?:并未|并没有|没有|没能|未能|不能|不会|不得|不可|无法|尚未|还未|未曾|不曾|不是|并非|难以|未|不(?![同仅但断过少久])|没|无|非(?![常]))";
+  // Bounded positive subject/modifier text before a coordinated source claim.
+  // It may contain 不/非 inside positive words (不同/非常) but not negation tokens,
+  // or truthful negated claims such as 没有共同检索到两篇 PubMed 和 bioRxiv 论文。
+  // would be attributed to bioRxiv.
+  const chineseLeadingSubject = `(?:(?![^\\s，,。！？；;.!?\\n]*${chineseNegationToken})[^\\s，,。！？；;.!?\\n]{1,12})\\s*`;
   const chineseCoordinatedCountPrefix = new RegExp(
     `^\\s*(?:${chineseLeadingSubject})?${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:${chineseResultNoun}\\s*)?${chineseAdverbs}(?:(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*)?${chineseAdverbs}(?:被\\s*)?(?:是\\s*)?${chineseAdverbs}(?:(?:${chineseOriginConnector}|自|${chineseConnector})\\s*)?(?:被\\s*)?(?:${chineseConnector}\\s*)?${chineseAdverbs}$`,
     "iu",
@@ -249,10 +253,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   );
   // Keep a negated subject/adverb prefix with the coordinated source list so a
   // truthful negative sentence is not split into a positive bioRxiv claim tail.
-  const chineseNegatedCoordinatedPrefix = new RegExp(
-    `^\\s*(?:${chineseLeadingSubject})?(?:并未|没有?|未|没能|不能|不会|不得|不可|无法|不曾|未曾)\\s*(?:${chineseAdverbs}\\s*)*(?:${chineseConnector}\\s*)?$`,
-    "iu",
-  );
+  const chineseNegatedCoordinatedPrefix = new RegExp(chineseNegationToken, "iu");
   const chineseCoordinatedPrefix = (text: string) => chineseCoordinatedCountPrefix.test(text)
     || chineseCoordinatedVerbPrefix.test(text) || chineseNegatedCoordinatedPrefix.test(text);
 
