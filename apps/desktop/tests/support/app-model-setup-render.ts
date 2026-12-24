@@ -515,6 +515,13 @@ function sidebarToggle(open: boolean) {
   assert.ok(toggle);
   return toggle;
 }
+function railItem(title: string) {
+  const found = root().findAllByType("button")
+    .filter(node => String(node.props.className).split(" ").includes("rail-item"))
+    .find(node => node.props.title === title);
+  assert.ok(found, `the rail has no ${title} entry`);
+  return found;
+}
 function assertSetup() {
   // With no account and no model the entry page is the sign-in step; the
   // bring-your-own-model route sits beside it as a button rather than as a
@@ -734,6 +741,34 @@ try {
     await act(async () => { renderer?.unmount(); });
     await act(async () => { renderer = create(React.createElement(App, { initialToken: randomUUID() })); });
     assert.ok(shellClasses().includes("sidebar-hidden"), "a reload must not bring the folded column back");
+    // #2188: 会话 is the entry named after the Session list, so pressing it
+    // restores the folded column instead of leaving the page without a list.
+    await click(railItem(TEXT.rail.task));
+    assert.ok(!shellClasses().includes("sidebar-hidden"), "the rail's 会话 must restore the folded column");
+    assert.equal(root().findAllByProps({ className: "side-new" }).length, 1);
+    assert.equal(storage.get(SIDEBAR_STORAGE_KEY), "1");
+    // And the return from 设置 ends on that same list: the dialog closes and
+    // the column is there, rather than the page the reader was left with.
+    await click(sidebarToggle(true));
+    await click(railItem(TEXT.rail.settings));
+    assert.equal(root().findAllByProps({ role: "dialog" }).length, 1, "设置 opens over the page");
+    assert.ok(shellClasses().includes("sidebar-hidden"));
+    await click(railItem(TEXT.rail.task));
+    assert.equal(root().findAllByProps({ role: "dialog" }).length, 0, "会话 leaves 设置");
+    assert.ok(!shellClasses().includes("sidebar-hidden"), "returning from 设置 must show the list");
+    assert.equal(root().findAllByProps({ className: "side-new" }).length, 1);
+    // 设置's own directory folds like the session column, and the rail's 设置
+    // entry brings it back the same way (#2188).
+    await click(railItem(TEXT.rail.settings));
+    const dialog = () => root().findByType(SystemSettingsDialog);
+    const directoryFolded = () => dialog().findAllByProps({ className: "settings-main-fold" }).length;
+    assert.equal(directoryFolded(), 0, "设置 opens with its directory");
+    const collapseDirectory = dialog().findAllByProps({ className: "settings-nav-head" })[0]!
+      .findAllByType("button")[0]!;
+    await click(collapseDirectory);
+    assert.equal(directoryFolded(), 1, "the settings directory folds away");
+    await click(railItem(TEXT.rail.settings));
+    assert.equal(directoryFolded(), 0, "the rail's 设置 must restore the folded directory");
   } else if (scenario === "credits-refresh-send") {
     // The startup effect syncs the provider with the stored token first.
     await act(async () => {

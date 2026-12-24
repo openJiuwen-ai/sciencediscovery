@@ -68,9 +68,10 @@ function UserGlyph() {
  *
  * It is the one element every surface shares. Scientific memory is not a
  * surface of its own: it is a capsule in the task header and a card behind a
- * report's citation, so there is no rail entry to return to. The way back to a
- * collapsed left column sits at the left edge of the page itself, not in this
- * rail: the expand control is part of the surface that lost its column.
+ * report's citation, so there is no rail entry to return to. 会话 and 设置 are
+ * the entries named after their surfaces' left columns, so selecting either
+ * also brings its folded column back (#2188); the page-edge expand control
+ * stays as the way back inside the surface that lost its column.
  */
 export function Rail({ account, accountOpen, onOpenAccount, onOpenSettings, onSelectTask, settingsOpen, activeCapability, onOpenCapability }: Props) {
   const onSettings = settingsOpen && !activeCapability;
