@@ -14,6 +14,8 @@
 // and nested virtualization can break one or both; those users get the
 // error page instead of a mid-run surprise.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 /** Minimal profile: version header + allow default (no deny rules). */
 export const SEATBELT_PROBE_PROFILE = "(version 1)(allow default)";
@@ -217,6 +219,45 @@ export async function runSeatbeltProbe(
 export const APPCONTAINER_PROBE_OK = "appcontainer=ok";
 /** The launcher's failure line prefix; the rest is its own reason. */
 export const APPCONTAINER_PROBE_FAIL = "appcontainer=fail:";
+
+/** Where the installer puts the launcher, relative to the packaged backend. */
+export const BUNDLED_SDBOX_RELATIVE = join("native", "sdbox", "sdbox.exe");
+
+/**
+ * Which launcher the desktop probe should run — the same choice the stack
+ * launch script makes (`scripts/lib/stack-platform.mjs`), so that the two
+ * cannot disagree about whether this machine has a sandbox.
+ *
+ * An explicit `SCIENCE_AGENT_SDBOX_PATH` wins: operators point it at a
+ * differently built launcher, and the preflight's recovery message tells them
+ * to. It is honoured only when it names an existing file, though. A path that
+ * is set but wrong is a configuration mistake, and probing it would report the
+ * sandbox as broken and put the session in direct mode for the wrong reason;
+ * falling through to the bundled launcher is the honest reading. Without an
+ * explicit path, a packaged install uses the launcher the installer carried,
+ * when it is there.
+ *
+ * Pure: the packaged backend, the platform and the file check are all
+ * arguments, so the choice is testable off Windows.
+ */
+export function appContainerLauncherToProbe({
+  explicit,
+  packagedBackend,
+  platform = process.platform,
+  exists = existsSync,
+}: {
+  explicit?: string | undefined;
+  packagedBackend?: string | undefined;
+  platform?: NodeJS.Platform;
+  exists?: (path: string) => boolean;
+} = {}): string | undefined {
+  if (platform !== "win32") return undefined;
+  const requested = typeof explicit === "string" ? explicit.trim() : "";
+  if (requested && exists(requested)) return requested;
+  if (!packagedBackend) return undefined;
+  const bundled = join(packagedBackend, BUNDLED_SDBOX_RELATIVE);
+  return exists(bundled) ? bundled : undefined;
+}
 
 /**
  * Pure decision over the Windows launcher's probe. Mirrors the Seatbelt

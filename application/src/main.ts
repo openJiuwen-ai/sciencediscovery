@@ -44,7 +44,7 @@ import { createLocalContextService, type LocalContextService } from "./local-con
 import {
   runSelfCheck,
 } from "./wizard-api.ts";
-import { runAppContainerProbe, runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
+import { appContainerLauncherToProbe, runAppContainerProbe, runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
 import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileChannelStore, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
@@ -471,7 +471,12 @@ async function probeSeatbeltOnce(): Promise<void> {
   // shared, so everything downstream (the direct-mode spawn env, the settings
   // row) is the same code on both platforms.
   if (process.platform === "win32") {
-    const launcher = bundledSdboxLauncher();
+    // The launcher the stack launch script would use, so that an explicit
+    // SCIENCE_AGENT_SDBOX_PATH reaches the probe as well as the Runner.
+    const launcher = appContainerLauncherToProbe({
+      explicit: process.env.SCIENCE_AGENT_SDBOX_PATH,
+      packagedBackend: packaged?.backend,
+    });
     if (launcher) {
       seatbeltVerdictThisSession = await runAppContainerProbe(launcher, process.platform, (cmd, args) => spawn(cmd, args));
     } else {
@@ -493,13 +498,6 @@ async function probeSeatbeltOnce(): Promise<void> {
   if (seatbeltVerdictThisSession.kind === "failed") {
     log(`[U5c] sandbox probe FAILED (${seatbeltVerdictThisSession.platform}): ${seatbeltVerdictThisSession.reason} — continuing unsandboxed (status row in 设置 › 连接 › 沙箱网络); per-run confirmation stays armed.`);
   }
-}
-/** The AppContainer launcher the installed payload carries, or undefined when
- *  this is a source checkout or the payload lacks it. */
-function bundledSdboxLauncher(): string | undefined {
-  if (!packaged) return undefined;
-  const candidate = join(packaged.backend, "native", "sdbox", "sdbox.exe");
-  return existsSync(candidate) ? candidate : undefined;
 }
 // [F18] The mode the running stack was actually spawned with — set at the
 // spawn env construction, before any SPA loads. The settings status row
