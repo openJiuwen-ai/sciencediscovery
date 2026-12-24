@@ -53,6 +53,29 @@ test("a verified bioRxiv outage is reported separately from successful invocatio
     attempts: [{ ...attempt, status: "rate-limited", failure: { ...http, statusCode: 429, failureKind: "rate-limited" } }] }]).status, "degraded");
 });
 
+test("bioRxiv connection failures and timeouts require provider evidence and disclosure", () => {
+  for (const [status, failureKind, code, description] of [
+    ["transport-error", "unreachable", "UPSTREAM_UNAVAILABLE", "was unreachable"],
+    ["timeout", "timeout", "TIMEOUT", "timed out"],
+  ] as const) {
+    const transport: McpFailureEnvelope = {
+      ok: false, kind: "transport", failureKind, failureScope: "unknown", phase: "request",
+      endpoint: "https://example.test", records: [], untrusted: true,
+    };
+    const search = (failure?: McpFailureEnvelope): Search => ({
+      ...outage, error: { code, retryable: true, message: description },
+      attempts: [{ ...attempt, status, errorCode: status === "timeout" ? "TIMEOUT" : "TRANSPORT_ERROR", failure }],
+    });
+    const methods = `bioRxiv ${description} and returned no usable records.`;
+    assert.deepEqual(verify([pubmed, search(transport)], methods), { status: "degraded", reasons: [status] });
+    assert.throws(() => verify([pubmed, search(transport)], "bioRxiv was searched."), /disclose/);
+    assert.throws(() => verify([pubmed, search()], methods), /Unclassified/);
+    assert.throws(() => verify([pubmed, search({ ...transport, endpoint: undefined })], methods), /Unclassified/);
+    assert.throws(() => verify([pubmed, search({ ...transport, failureScope: "request" })], methods), /Unclassified/);
+    assert.throws(() => verify([pubmed, search({ ...transport, kind: "http" })], methods), /Unclassified/);
+  }
+});
+
 test("missing searches, non-search calls and zero PubMed results cannot satisfy the task", () => {
   assert.throws(() => verify([pubmed]), /Missing bioRxiv/);
   assert.throws(() => verify([pubmed, { ...outage, toolId: "get_preprint" }]), /Missing bioRxiv/);
