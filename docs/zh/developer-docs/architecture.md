@@ -8,8 +8,8 @@ ScienceDiscovery 的 Project、Session、权限、工具实现、Artifact、溯�
 
 | Executor | 选择方式 | Agent loop 在哪里 | 公共入口 |
 | --- | --- | --- | --- |
-| Hyperbot | `--mode local` 与默认发行包的默认值；`--hyperbot` 或 `SCIENCE_AGENT_EXECUTOR=hyperbot` | Hyperbot headless 服务；发行包内嵌，本地源码连接外部服务 | API 直接监听 `:4310` |
-| JiuwenSwarm | Docker 的默认值；`--jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` | JiuwenSwarm；ScienceDiscovery adapter 负责协议适配 | adapter `:4310`，API 退到 `:4410` |
+| Hyperbot | `--mode local`、Docker 与发行包的默认值；`--hyperbot` 或 `SCIENCE_AGENT_EXECUTOR=hyperbot` | Hyperbot headless 服务；Docker 和发行包内嵌，本地源码连接外部服务 | API 直接监听 `:4310` |
+| JiuwenSwarm | `--jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` | JiuwenSwarm；ScienceDiscovery adapter 负责协议适配 | adapter `:4310`，API 退到 `:4410` |
 | Native | `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native` | `services/api/src/native-agent/` | API 直接监听 `:4310` |
 
 关键点：**切换 executor 不会把业务权威状态迁出 API。** `createAgentRun()` 通过 `configuredAgentExecutor()` 在 `createHyperbotAgentFactory`、`createJiuwenSwarmAgentFactory` 与 `createNativeAgent` 之间选择。
@@ -85,7 +85,7 @@ Hyperbot headless service
    └─ host tool calls ──▶ API tool bridge ──▶ Runner / MCP / workspace / etc.
 ```
 
-默认发行包内嵌 Hyperbot 运行时，并由 launcher 作为受监管子进程启动；本地源码栈连接已配置的 Hyperbot headless 服务。Hyperbot 拥有模型/工具循环，工具执行、权限、Artifact 与运行事件仍归 API。连接变量与 profile 见 [Agent 后端参考](../reference/agent-backends.md)。
+Docker 和默认发行包内嵌 Hyperbot 运行时，并由启动器作为受监管的子进程启动。本地源码栈连接已配置的 Hyperbot headless 服务。Hyperbot 拥有模型/工具循环，工具执行、权限、Artifact 与运行事件仍归 API。连接变量与 profile 见 [Agent 后端参考](../reference/agent-backends.md)。
 
 ## 3. 启动模式矩阵
 
@@ -96,10 +96,11 @@ Hyperbot headless service
 | `--mode local` | Hyperbot | 不启动 | 4310 |
 | `--mode local --jiuwenswarm` | JiuwenSwarm | 4310 | 4410 |
 | `--mode local --no-jiuwenswarm` | native | 不启动 | 4310 |
-| `--mode docker` | JiuwenSwarm | 4310 | 4410 |
+| `--mode docker` | Hyperbot | 不启动 | 4310 |
+| `--mode docker --jiuwenswarm` | JiuwenSwarm | 4310 | 4410 |
 | `--mode docker --no-jiuwenswarm` | native | 不启动 | 4310 |
 
-发行单文件启动器运行其 payload 打包时选定的后端：默认的 `--backend hyperbot` 包运行 Hyperbot，`--backend jiuwenswarm` 包运行 JiuwenSwarm。`--hyperbot`、`--jiuwenswarm` 与 `--no-jiuwenswarm` 可覆盖打包或启动栈的默认值；`--hyperbot` 仅用于本地（`--mode local` 或单文件二进制），Docker 会拒绝它。
+发行单文件启动器运行其 payload 打包时选定的后端：默认的 `--backend hyperbot` 包运行 Hyperbot，`--backend jiuwenswarm` 包运行 JiuwenSwarm。`--hyperbot`、`--jiuwenswarm` 与 `--no-jiuwenswarm` 可覆盖打包或启动栈的默认值。使用 Docker Compose 时，设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 可选择 JiuwenSwarm。
 
 无论选择哪种 executor，Runner 默认只监听回环 `:4311`。
 
@@ -115,7 +116,7 @@ Hyperbot headless service
 | `services/paper` | 按需 Python worker | 有界 PDF 抽取 |
 | `services/gateway` | **不是 HTTP 服务** | 随包 Python MCP server 代码与解释器环境 |
 | JiuwenSwarm | 外部/随包运行时 | JiuwenSwarm executor 的会话与循环实现 |
-| Hyperbot | 外部/随包运行时 | Hyperbot executor 的模型与工具循环；默认发行包内嵌并由 launcher 监管 |
+| Hyperbot | 外部/随包运行时 | Hyperbot executor 的模型与工具循环；Docker 和默认发行包内嵌并由启动器监管 |
 
 不要再把 `services/gateway` 当成 Agent gateway 服务；也不要把 `deer-flow` 当成当前依赖。
 

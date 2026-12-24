@@ -128,6 +128,8 @@ against the service started by `start-stack.sh`. Address and data-directory rule
 
 ### Docker
 
+`docker compose up` starts the bundled Hyperbot, and the API listens directly on container port `4310`. To use JiuwenSwarm, set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` in the Compose `.env`. The client still connects through the published port, which then reaches the adapter on `4310` and the API behind it on `4410`.
+
 There is normally no reason to run `run` inside the container. A host-side client can connect to the published port and use the bind-mounted data directory or an explicit token.
 
 ## `extract`

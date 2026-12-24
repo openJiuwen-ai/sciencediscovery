@@ -2770,6 +2770,7 @@ export const EN: Text = {
       },
       hyperbot: {
         heading: "Hyperbot connection",
+        managed: "Docker starts the bundled Hyperbot and manages its connection automatically.",
         intro:
           "This build runs on Hyperbot, a headless service you deploy separately. These settings are saved on this machine and read by the local stack; you do not need to set environment variables.",
         unsupported: "These settings apply only when the Hyperbot backend is selected.",

@@ -88,13 +88,27 @@ export function HyperbotSettings({ client }: { client: ApiClient }) {
   const [draft, setDraft] = useState<Draft>();
   const text = TEXT.settings.system.hyperbot;
   useEffect(() => {
-    if (loaded.value) setDraft(draftFrom(loaded.value));
+    if (loaded.value && !loaded.value.managed) setDraft(draftFrom(loaded.value));
   }, [loaded.value]);
   return <LoadGate loaded={loaded}>{status => {
     if (!status.enabled) return <Group><p className="settings-note">{text.unsupported}</p></Group>;
+    const source = hyperbotSourceLabel(status.source);
+    const connectionStatus = (
+        <Group heading={text.heading}>
+          <p className="settings-note">{status.managed ? text.managed : text.intro}</p>
+          <Row title={text.heading} tone="status">
+            <Tag tone={status.error ? "warn" : status.configured ? "ok" : undefined}>
+              {status.error ? text.statusError : status.configured ? text.statusConnected : text.statusMissing}
+            </Tag>
+          </Row>
+          {source && !status.managed ? <p className="settings-note">{text.source(source)}</p> : null}
+          {status.missing.length ? <p className="settings-note is-error">{hyperbotMissingSummary(status.missing)}</p> : null}
+          {status.error ? <p className="settings-note is-error" role="alert">{status.error}</p> : null}
+        </Group>
+    );
+    if (status.managed) return connectionStatus;
     if (!draft) return <Group><p className="settings-note">{TEXT.settings.system.migrated.common.working}</p></Group>;
     const disabled = write.busy || loaded.loading;
-    const source = hyperbotSourceLabel(status.source);
     const update = (patch: Partial<Draft>) => setDraft(current => current ? { ...current, ...patch } : current);
     const save = () => write.run(async () => {
       const saved = await updateHyperbotConnection(client, patchFrom(draft, status));
@@ -102,17 +116,7 @@ export function HyperbotSettings({ client }: { client: ApiClient }) {
       loaded.reload();
     });
     return <>
-      <Group heading={text.heading}>
-        <p className="settings-note">{text.intro}</p>
-        <Row title={text.heading} tone="status">
-          <Tag tone={status.error ? "warn" : status.configured ? "ok" : undefined}>
-            {status.error ? text.statusError : status.configured ? text.statusConnected : text.statusMissing}
-          </Tag>
-        </Row>
-        {source ? <p className="settings-note">{text.source(source)}</p> : null}
-        {status.missing.length ? <p className="settings-note is-error">{hyperbotMissingSummary(status.missing)}</p> : null}
-        {status.error ? <p className="settings-note is-error" role="alert">{status.error}</p> : null}
-      </Group>
+      {connectionStatus}
       <Group heading={text.heading}>
         <Row title={text.url} hint={text.urlHint} tone="stack">
           <input aria-label={text.url} className="field-input" disabled={disabled} spellCheck={false}

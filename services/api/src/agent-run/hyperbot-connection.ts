@@ -66,6 +66,7 @@ export interface HyperbotConnectionPatch {
 
 export interface HyperbotConnectionStatus {
   configured: boolean;
+  managed?: boolean;
   /** Stable field identifiers still absent. `model` stands for "MODEL or GATEWAY_TOKEN". */
   missing: string[];
   source: HyperbotConnectionSource | null;
@@ -220,6 +221,11 @@ function isEmpty(value: string | undefined): boolean {
   return value === undefined || value.trim() === "";
 }
 
+/** The Docker launcher provides a complete, read-only bundled connection. */
+export function isManagedHyperbotConnection(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.SCIENCE_AGENT_HYPERBOT_CONNECTION_MANAGED === "1";
+}
+
 /**
  * Resolve the effective environment: process environment first, then the
  * writable file, then the preset. A malformed file is reported in `error` and
@@ -232,6 +238,7 @@ export function resolveHyperbotConnection(options: {
   configPath?: string;
 }): ResolvedHyperbotConnection {
   const environment = { ...(options.env ?? process.env) };
+  if (isManagedHyperbotConnection(environment)) return { env: environment, source: "env" };
   const repositoryRoot = options.repositoryRoot ?? defaultRepositoryRoot;
   const writable = hyperbotConnectionPath({ dataDir: options.dataDir, env: environment, configPath: options.configPath });
   const preset = hyperbotConnectionPresetPath(repositoryRoot);
@@ -300,6 +307,7 @@ export function hyperbotConnectionStatus(
   return {
     enabled,
     configured: config !== undefined,
+    ...(isManagedHyperbotConnection(env) ? { managed: true } : {}),
     missing: hyperbotConnectionMissing(env),
     source: resolved.source,
     hasToken: Boolean(token),

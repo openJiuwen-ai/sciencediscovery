@@ -1,12 +1,12 @@
 # Agent backends
 
-Hyperbot is the default Agent backend for local source and new desktop and binary packages. Local source mode connects to a configured Hyperbot Headless deployment. The existing Docker image uses its bundled JiuwenSwarm runtime. For local JiuwenSwarm, run `scripts/jiuwenswarm.sh setup` once and pass `--jiuwenswarm`. Use `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native` to select the Node loop. A direct API process without a launcher still selects native when `SCIENCE_AGENT_EXECUTOR` is unset.
+Hyperbot is the default Agent backend for local source and new desktop and binary packages. Local source mode connects to a configured Hyperbot Headless deployment. The Docker image starts its bundled Hyperbot runtime by default. For local JiuwenSwarm, run `scripts/jiuwenswarm.sh setup` once and pass `--jiuwenswarm`. Use `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native` to select the Node loop. A direct API process without a launcher still selects native when `SCIENCE_AGENT_EXECUTOR` is unset.
 
 | Startup | Agent executor | Public `:4310` | API |
 | --- | --- | --- | --- |
 | `./scripts/start-stack.sh --mode local` | Hyperbot | API | `:4310` |
 | `./scripts/start-stack.sh --mode local --jiuwenswarm` | JiuwenSwarm | adapter | `:4410` |
-| `./scripts/start-stack.sh --mode docker` | JiuwenSwarm | adapter | `:4410` |
+| `docker compose up` | Hyperbot | API | `:4310` |
 | `./scripts/start-stack.sh --mode local --no-jiuwenswarm` | native | API | `:4310` |
 
 The adapter bridges runs to JiuwenSwarm and proxies remaining HTTP routes to the API. The API still owns Projects, Sessions, permissions, workspace tools, Runner execution, Artifacts, provenance, and run events. JiuwenSwarm holds its own model conversation and context; editing or rolling back the API's visible history does not rewrite that conversation. Model calls pass through the adapter and API model gateway. Check the active public front door with authenticated `GET /agent/info` in JiuwenSwarm mode.
@@ -16,6 +16,12 @@ The adapter bridges runs to JiuwenSwarm and proxies remaining HTTP routes to the
 ### Windows x64, macOS ARM64, and Linux packages
 
 Install the Windows installer (`ScienceDiscovery-<version>-win-x64-setup.exe`), the macOS DMG (`ScienceDiscovery-<version>-mac-arm64.dmg`), or the Linux `ScienceDiscovery-<version>-linux-{x86_64|aarch64}` binary, then start ScienceDiscovery (`serve` on Linux). The official 0.4.x Windows, macOS, and Linux packages use Hyperbot by default. It starts the bundled Hyperbot headless service and Python Worker automatically. On first launch, it provisions a dedicated Bot and stores its binding under `hyperbot/` in the selected data directory. Later launches reuse that state. Quitting ScienceDiscovery (or Ctrl-C on Linux `serve`) stops the services it started. Configure your model in **Settings → Models**.
+
+### Docker Compose
+
+Run `docker compose up` from the repository root and open <http://127.0.0.1:4310>. The container starts Hyperbot Headless and the Python Worker automatically and stores the Bot and its credentials in the mounted data directory. Configure a model in the model registry before starting a conversation. Use `docker compose up --build` to update an existing image. To use JiuwenSwarm, set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` in `.env` and recreate the container.
+
+The bundled connection is read-only in Settings. To use an external Hyperbot instead, give the service a complete connection in `./data/hyperbot/connection.json` or set the corresponding `SCIENCE_AGENT_HYPERBOT_*` environment variables in a Compose override.
 
 ### Source builds
 

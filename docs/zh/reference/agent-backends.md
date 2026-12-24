@@ -1,12 +1,12 @@
 # Agent 后端
 
-本地源码和新版桌面安装包、Linux 二进制包默认使用 Hyperbot。源码模式连接已配置的 Hyperbot Headless 服务。现有 Docker 镜像使用随镜像提供的 JiuwenSwarm 运行时。源码模式如需切到 JiuwenSwarm，先运行一次 `scripts/jiuwenswarm.sh setup`，启动时加 `--jiuwenswarm`。使用 `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native` 可选择 Node 原生循环。绕过启动器直接启动 API 时，未设置 `SCIENCE_AGENT_EXECUTOR` 会选择 native。
+本地源码和新版桌面安装包、Linux 二进制包默认使用 Hyperbot。源码模式连接已配置的 Hyperbot Headless 服务。Docker 镜像默认自动启动内置的 Hyperbot。源码模式如需切到 JiuwenSwarm，先运行一次 `scripts/jiuwenswarm.sh setup`，启动时加 `--jiuwenswarm`。使用 `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native` 可选择 Node 原生循环。绕过启动器直接启动 API 时，未设置 `SCIENCE_AGENT_EXECUTOR` 会选择 native。
 
 | 启动方式 | Agent executor | 对外 `:4310` | API |
 | --- | --- | --- | --- |
 | `./scripts/start-stack.sh --mode local` | Hyperbot | API | `:4310` |
 | `./scripts/start-stack.sh --mode local --jiuwenswarm` | JiuwenSwarm | adapter | `:4410` |
-| `./scripts/start-stack.sh --mode docker` | JiuwenSwarm | adapter | `:4410` |
+| `docker compose up` | Hyperbot | API | `:4310` |
 | `./scripts/start-stack.sh --mode local --no-jiuwenswarm` | native | API | `:4310` |
 
 adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Project、Session、权限、工作区工具、Runner 执行、Artifact、溯源和运行事件仍由 API 管理。JiuwenSwarm 保存自己的模型对话与上下文；在 API 可见历史里编辑或回退消息，不会重写它的对话。模型调用经 adapter 和 API 模型网关转发。JiuwenSwarm 模式下可用带访问令牌的 `GET /agent/info` 检查对外入口。
@@ -16,6 +16,12 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 ### Windows x64、macOS ARM64 与 Linux 安装包
 
 安装 Windows 安装包（`ScienceDiscovery-<version>-win-x64-setup.exe`）、macOS DMG（`ScienceDiscovery-<version>-mac-arm64.dmg`），或 Linux 的 `ScienceDiscovery-<version>-linux-{x86_64|aarch64}` 二进制后启动 ScienceDiscovery（Linux 上执行 `serve`）。官方 0.4.x 的 Windows、macOS 与 Linux 发行包默认使用 Hyperbot。应用会自动启动随包提供的 Hyperbot headless 和 Python Worker；首次启动会在所选数据目录的 `hyperbot/` 下创建专用 Bot 及绑定，之后启动复用该数据。退出应用（Linux 上对 `serve` 按 Ctrl-C）会关闭本次启动的服务。模型在 **设置 → 模型** 中配置，正常使用无需设置 Hyperbot 环境变量。
+
+### Docker Compose
+
+在仓库根目录执行 `docker compose up`，然后打开 <http://127.0.0.1:4310>。Hyperbot Headless 和 Python Worker 在容器内自动启动，Bot 和凭据保存在挂载的数据目录中。首次对话前请在模型注册表配置模型。已有旧镜像的部署可用 `docker compose up --build` 更新。需要 JiuwenSwarm 时，在 `.env` 设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 后重建容器。
+
+内置 Hyperbot 的连接在设置中为只读。如需接入外部 Hyperbot，可在 `./data/hyperbot/connection.json` 中提供完整的连接配置，或通过 Compose override 为服务设置对应的 `SCIENCE_AGENT_HYPERBOT_*` 环境变量。
 
 ### 源码构建
 

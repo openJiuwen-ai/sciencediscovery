@@ -80,7 +80,7 @@ test('test backend honors the repository override without selecting the package 
   for (const profile of ['pr', 'daily', 'release']) {
     assert.equal(runnable('docker', results(profile)), true, profile);
   }
-  assert.match(jobs.docker, /\.agentExecutor == "jiuwenswarm"/);
+  assert.match(jobs.docker, /\.agentExecutor == "hyperbot" and \.hyperbotConfigured == true/);
   assert.equal(runnable('docker', results('merge')), false);
 });
 

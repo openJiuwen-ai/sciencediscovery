@@ -2,7 +2,7 @@
 
 **Status: Current native executor implementation**
 
-This page describes only the **native executor** under `services/api/src/native-agent/`. Local source (`--mode local`) and default release packages use Hyperbot; the Docker image defaults to JiuwenSwarm; select native with `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native`. See [Runtime architecture](architecture.md) for executor selection and the shared control plane.
+This page describes only the **native executor** under `services/api/src/native-agent/`. Local source (`--mode local`), Docker, and default release packages use Hyperbot. Select native with `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native`. See [Runtime architecture](architecture.md) for executor selection and the shared control plane.
 
 For the JiuwenSwarm path, use these sources of truth:
 

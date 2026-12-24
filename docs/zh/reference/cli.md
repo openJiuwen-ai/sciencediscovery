@@ -130,6 +130,8 @@ node services/launcher/dist/main.js run ...
 
 ### Docker
 
+`docker compose up` 启动内置 Hyperbot，API 直接监听容器端口 `4310`。在 Compose 的 `.env` 中设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 可切换到 JiuwenSwarm。客户端仍连接发布端口，由 adapter 在容器内的 `4310` 接收请求并转发给 `4410` 上的 API。
+
 容器内不需要运行 `run`。若希望从宿主 CLI 连接 Docker 中的服务，可让客户端指向相同发布端口，并使用 Docker bind mount 对应的数据目录或显式 token。
 
 ## `extract`
