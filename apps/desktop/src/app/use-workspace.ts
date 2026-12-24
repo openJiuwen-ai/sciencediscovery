@@ -617,6 +617,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [artifactTicket, setArtifactTicket] = useState(0);
   /** The newest list read, so a superseded one cannot paint over it. */
   const refreshTicket = useRef(0);
+  // A client swap or unmount retires the in-flight listing immediately. The
+  // older callback must not start the next read, write state, or report.
+  useLayoutEffect(() => () => {
+    refreshTicket.current += 1;
+  }, [client]);
   /** Every Session a read has seen, archived ones included. Pruning runs against
    *  this: the sidebar shows the active set, but a Session that was archived —
    *  or deleted elsewhere — has to be judged on whether the server still has it,
@@ -1346,17 +1351,20 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // paint the list under the newer pill, so every read takes a ticket and only
     // the newest one is allowed to write.
     const ticket = ++refreshTicket.current;
+    const current = () => ticket === refreshTicket.current;
     // Captured before the first await: `sessionRuns` is shared by every
     // Project's read, so an event that lands after this point must survive the
     // answer, even though the answer was computed before it.
     const runsVersion = sessionRunsVersion.current;
     try {
       const inbox = inboxRef.current ?? (await ensureInbox(client));
+      if (!current()) return undefined;
       if (inboxRef.current === undefined) {
         inboxRef.current = inbox;
         setInboxProject(inbox);
       }
       const known = await listProjects(client);
+      if (!current()) return undefined;
       const entries = await Promise.all(
         [...known, inbox].map(async (project) =>
           // Every Session the Project holds, archived included. The sidebar draws
@@ -1366,7 +1374,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // the snapshot forever, and its 产物 group would survive it.
           [project.id, await listSessions(client, project.id, "all")] as const),
       );
-      if (ticket !== refreshTicket.current) return undefined;
+      if (!current()) return undefined;
       setProjects(known);
       const sessions = entries.flatMap(([, list]) => list);
       // Archived Sessions are read for membership, not for the list — and for the
@@ -1401,6 +1409,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // one the reader cannot see.
       return drawn;
     } catch (reason) {
+      if (!current()) return undefined;
       report(reason);
       return undefined;
     }
