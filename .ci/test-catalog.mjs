@@ -167,7 +167,7 @@ export const testCases = [
   },
   {
     id: "st.agent-loop-mocked",
-    description: "Node-native agent loop through a deterministic local model stub",
+    description: "Hermetic ST suite through deterministic local model and adapter stubs, including JiuwenSwarm agent-loop and service-layer coverage",
     command: ["pnpm", "ci:st"],
     resultPath: "st",
     tags: [
