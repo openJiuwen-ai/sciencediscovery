@@ -2006,3 +2006,52 @@ for (const machine of ["local", "remote-1"]) {
   });
   }
 }
+
+test("run_shell pins the environment's current revision at dispatch (W18, F-D)", async t => {
+  const root = await mkdtemp(resolve(tmpdir(), "shell-revision-pin-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dispatches: Array<Record<string, unknown>> = [];
+  const bindings = createWorkspaceExecutionBindings({
+    agentId: "main", executionId: "run-rev", permission: {
+      getEpoch: () => ({ id: "epoch" }),
+      requirePrivilege: async () => undefined,
+    } as unknown as AgentPermissionRuntime,
+    permissionScopeLabel: "in test",
+    provenanceRecorder: {
+      executeShell: async (input: Record<string, unknown>) => { dispatches.push(input); return { createdFiles: [], exitCode: 0, networkDeniedHosts: [], stderr: "", stdout: "" }; },
+    } as unknown as ProvenanceRecorder,
+    rootRunId: "run-rev", runnerClient: { executionCapability: async () => ({ ready: true }) } as unknown as RunnerClient,
+    sessionId: "session-rev",
+    store: {
+      assertSessionWritable() {}, assertSessionAllowsRemoteRunner() {},
+      notifications: { markRead() {} }, npuDeviceSelection: () => [],
+      resolveSandboxEgressProxy: () => undefined, shellExecutions: { list: () => [] },
+      getSessionSettings: () => ({ effective: {}, overrides: {}, sources: {} }),
+      listEnvironments: () => [
+        { id: "env-1", kind: "task", status: "ready", currentRevisionId: "rev-latest" },
+        { id: "env-2", kind: "task", status: "ready", currentRevisionId: "rev-2-latest" },
+      ],
+    } as unknown as SessionStore,
+    workspaceRoot: root,
+  });
+
+  // A named environment dispatches with the catalog's current revision, so the
+  // Runner can detect queue drift instead of silently running a moved one.
+  await bindings.executeShell!("echo pinned", "ephemeral", undefined, undefined, "local", { environmentId: "env-1" });
+  assert.equal(dispatches.at(-1)?.environmentRevisionId, "rev-latest",
+    "the dispatch carries the environment current revision from the local catalog");
+  assert.equal(dispatches.at(-1)?.environmentId, "env-1");
+  // A second environment resolves its own revision, not a cached one.
+  await bindings.executeShell!("echo pinned-2", "ephemeral", undefined, undefined, "local", { environmentId: "env-2" });
+  assert.equal(dispatches.at(-1)?.environmentRevisionId, "rev-2-latest");
+  // An environment the catalog has not mirrored yet leaves the field absent:
+  // the Runner keeps its legacy lease-only resolution.
+  await bindings.executeShell!("echo unsynced", "ephemeral", undefined, undefined, "local", { environmentId: "env-unknown" });
+  assert.equal(dispatches.at(-1)?.environmentId, "env-unknown");
+  assert.equal(dispatches.at(-1)?.environmentRevisionId, undefined,
+    "an unsynced environment must not pin a stale revision");
+  // No environment at all: no field, exactly like before F-D.
+  await bindings.executeShell!("echo bare", "ephemeral");
+  assert.equal(dispatches.at(-1)?.environmentId, undefined);
+  assert.equal(dispatches.at(-1)?.environmentRevisionId, undefined);
+});

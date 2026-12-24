@@ -371,6 +371,17 @@ export interface ShellExecutionRequest extends ShellRecoveryOptions {
   code: string;
   /** Managed environment on this Runner; resolved to the latest revision under a read lease. */
   environmentId?: string;
+  /**
+   * The environment revision the API resolved when it dispatched this shell
+   * request (W18, D3 F-D). The Runner re-resolves the environment under the
+   * read lease and rejects the execution when the revision moved — a queued
+   * request must not silently run on an older or newer prefix than the one
+   * the dispatch intended. Absent (legacy dispatch, or the API catalog has
+   * not synced the environment yet) keeps the existing lease-only behavior.
+   * This is a dispatch-time intent, unlike the permission epoch, which
+   * freezes the audit revision; recovery compares against the epoch instead.
+   */
+  environmentRevisionId?: string;
   /** Relative directory inside the writable workspace. */
   cwd?: string;
   /** Per-run product timeout snapshot; 0 disables the timeout. */
