@@ -26,6 +26,7 @@
 }
 
 .automation-panel-title {
+  margin: 0;
   padding: 0;
   border: 0;
   background: transparent;
@@ -33,7 +34,6 @@
   font: inherit;
   font-size: 14px;
   font-weight: 600;
-  cursor: pointer;
 }
 
 .automation-add {

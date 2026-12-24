@@ -352,3 +352,24 @@ test("load and save failures stay visible and the form is preserved", async () =
 
 export type _ScheduleTask = ScheduleTask;
 export type _ScheduleDelivery = ScheduleDelivery;
+
+test("the rail automation button calls the toggle and the list title is not a dead button", async () => {
+  let opened = 0;
+  let rail!: ReactTestRenderer;
+  await act(async () => { rail = create(<Rail onOpenAutomation={() => { opened += 1; }} onOpenSettings={() => {}} onSelectTask={() => {}} settingsOpen={false} />); });
+  try {
+    await click(rail, button(rail, TEXT.automation.rail));
+    assert.equal(opened, 1);
+  } finally {
+    await act(async () => { rail.unmount(); });
+  }
+  const { client } = fakeClient({ tasks: [] });
+  let page!: ReactTestRenderer;
+  await act(async () => { page = create(<AutomationPage client={client} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    const titleButton = page.root.findAll((node) => node.type === "button" && nodeText(node).trim() === TEXT.automation.title);
+    assert.equal(titleButton.length, 0, "the list title is a heading, not a no-op button");
+  } finally {
+    await act(async () => { page.unmount(); });
+  }
+});

@@ -2232,7 +2232,7 @@ export function App({ initialToken }: Props) {
           onOpenAutomation={() => {
             setSettingsOpen(false);
             setAccountOpen(false);
-            setAutomationOpen(true);
+            setAutomationOpen((open) => !open);
           }}
           onOpenSettings={() => {
             setAutomationOpen(false);
