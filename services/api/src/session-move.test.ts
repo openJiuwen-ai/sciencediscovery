@@ -387,19 +387,63 @@ test("a failing move transaction restores workspace provenance and pending side-
   }
 });
 
-test("a run or workspace write admitted while a move is in flight is refused or aborts the move", async (t) => {
+test("a delivered queued run still refuses a move before teardown", async (t) => {
+  const { store } = await fixture(t);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  const session = await store.createSession(source.id, "Delivered", {}, {}, { allowUnconfiguredModel: true });
+  const run = await store.createSessionRun({
+    prompt: "Waiting",
+    sessionId: session.id,
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+  });
+  await store.updateSessionRun(session.id, run.id, { userMessageId: "message-1" });
+  let teardown = false;
+  await assert.rejects(store.moveSession(session.id, target.id, {
+    beforeStage: async () => { teardown = true; },
+  }), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.statusCode === 409 && error.code === "SESSION_MOVE_ACTIVE_RUN");
+  assert.equal(teardown, false);
+  assert.equal(store.getSession(session.id)?.projectId, source.id);
+});
+
+test("a refusal at the final admission check leaves persistent kernels untouched", async (t) => {
+  const { store } = await fixture(t);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  const session = await store.createSession(source.id, "Final check", {}, {}, { allowUnconfiguredModel: true });
+  const internal = store as unknown as { assertMoveStillAdmitted: (...args: unknown[]) => Promise<void> };
+  const original = internal.assertMoveStillAdmitted;
+  internal.assertMoveStillAdmitted = async () => {
+    throw new SessionStoreHttpError("injected race refusal", 409, "SESSION_MOVE_ACTIVE_RUN");
+  };
+  let teardown = false;
+  try {
+    await assert.rejects(store.moveSession(session.id, target.id, {
+      beforeStage: async () => { teardown = true; },
+    }), (error: unknown) =>
+      error instanceof SessionStoreHttpError && error.statusCode === 409 && error.code === "SESSION_MOVE_ACTIVE_RUN");
+  } finally {
+    internal.assertMoveStillAdmitted = original;
+  }
+  assert.equal(teardown, false);
+  assert.equal(store.getSession(session.id)?.projectId, source.id);
+});
+
+test("active work and starts admitted while a move is in flight are fenced", async (t) => {
   const { data, store } = await fixture(t);
   const source = await store.createProject("Source");
   const target = await store.createProject("Target");
   const session = await store.createSession(source.id, "Race", {}, {}, { allowUnconfiguredModel: true });
   const workspace = store.workspacePath(session.id);
   await writeFile(join(workspace, "input"), "keep", "utf8");
-
+  const runsPath = join(data, "session-runs", `${session.id}.json`);
   // Escape the retirement's AsyncLocalStorage context to act as an external
   // workspace writer would.
   const outside = AsyncLocalStorage.snapshot();
+
   let hookRan = false;
-  await assert.rejects(store.moveSession(session.id, target.id, {
+  const moved = await store.moveSession(session.id, target.id, {
     beforeStage: async () => {
       hookRan = true;
       await assert.rejects(store.createSessionRun({
@@ -412,9 +456,11 @@ test("a run or workspace write admitted while a move is in flight is refused or 
       }), (error: unknown) => error instanceof SessionStoreHttpError && error.code === "SESSION_MOVE_IN_PROGRESS");
       await assert.rejects(outside(() => store.mutateWorkspace(workspace, "race", async () => {})),
         /deleted|admitted/i);
-      // Simulate a run admitted after the first guard check, as another process
-      // or an in-flight writer could do.
-      await writeFile(join(data, "session-runs", `${session.id}.json`), JSON.stringify([{
+      assert.throws(() => store.recordIdeaBackgroundTarget(session.id, "research-race"),
+        (error: unknown) => error instanceof SessionStoreHttpError && error.code === "SESSION_MOVE_IN_PROGRESS");
+      // A delivered queued run that was present at the directory write level
+      // cannot be started while the move holds the fence.
+      await writeFile(runsPath, JSON.stringify([{
         createdAt: new Date().toISOString(),
         id: "race-run",
         prompt: "Race",
@@ -422,17 +468,18 @@ test("a run or workspace write admitted while a move is in flight is refused or 
         sessionId: session.id,
         settingsSnapshot: {},
         status: "queued",
+        userMessageId: "already-delivered",
       }]), "utf8");
+      const started = await store.updateSessionRunStatusIfCurrent(session.id, "race-run", "queued", "running");
+      assert.equal(started, undefined, "a delivered queued run must not start during a move");
     },
-  }), (error: unknown) =>
-    error instanceof SessionStoreHttpError && error.statusCode === 409 && error.code === "SESSION_MOVE_ACTIVE_RUN");
+  });
   assert.equal(hookRan, true);
-  assert.equal(store.getSession(session.id)?.projectId, source.id);
-  await assert.rejects(stat(join(data, "projects", target.id, "sessions", session.id)), { code: "ENOENT" });
-  assert.equal(await readFile(join(workspace, "input"), "utf8"), "keep");
-  // The fence is released after the refused move.
-  await store.mutateWorkspace(workspace, "after-abort", async () => {});
+  assert.equal(moved.session.projectId, target.id);
+  assert.equal(await readFile(join(store.workspacePath(session.id), "input"), "utf8"), "keep");
+  await store.mutateWorkspace(store.workspacePath(session.id), "after-move", async () => {});
 });
+
 
 test("unreadable Idea Tree research refuses the move before anything is staged", async (t) => {
   const { data, store } = await fixture(t);
