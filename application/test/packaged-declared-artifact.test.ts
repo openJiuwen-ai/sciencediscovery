@@ -405,6 +405,125 @@ test("declare_artifact event analysis distinguishes unavailable, error, permissi
   assert.equal(declaredOther.calls[0]?.outcome, "completed");
 });
 
+test("partial declare_artifact batch failure fails immediately with cited path instead of repair", () => {
+  const partial = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: {
+            artifacts: [
+              {
+                artifact_id: "artifact-trace",
+                name: "trace.md",
+                ok: true,
+                origin: "produced",
+                path: "trace.md",
+                version: 1,
+                version_id: "version-trace-1",
+              },
+              {
+                error: "Artifact declaration failed: citation required",
+                errorDetails: {
+                  code: "ARTIFACT_CITATION_REQUIRED",
+                  guidance: "Call declare_claim before declare_artifact.",
+                  message: "Artifact citation is required before publication",
+                  retryable: true,
+                },
+                ok: false,
+                path: "answer.txt",
+              },
+            ],
+          },
+          id: "call-batch",
+          name: "declare_artifact",
+          output: JSON.stringify({ artifacts: [{ ok: true, path: "trace.md" }, { ok: false, path: "answer.txt" }] }),
+          status: "completed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+
+  assert.equal(partial.classification, "tool-error");
+  assert.equal(partial.invoked, true);
+  assert.equal(partial.toolAvailable, true);
+  assert.equal(partial.calls.length, 1);
+  assert.equal(partial.calls[0]?.outcome, "tool-error");
+  assert.equal(partial.primaryFailure?.id, "call-batch");
+  assert.equal(partial.primaryFailure?.name, "declare_artifact");
+  assert.deepEqual(partial.primaryFailure?.failedPaths, ["answer.txt"]);
+  assert.deepEqual(partial.primaryFailure?.failedItems, [{
+    code: "ARTIFACT_CITATION_REQUIRED",
+    error: "Artifact citation is required before publication",
+    path: "answer.txt",
+  }]);
+  assert.match(partial.primaryFailure?.error ?? "", /answer\.txt/u);
+  assert.match(partial.primaryFailure?.error ?? "", /Artifact citation is required/u);
+
+  const decision = decideDeliveryRecovery({
+    diagnostics: partial,
+    missing: ["answer.txt"],
+    repairAttempts: 0,
+  });
+  assert.equal(decision.action, "fail");
+  assert.equal(decision.call?.id, "call-batch");
+  assert.match(decision.reason, /call-batch/u);
+  assert.match(decision.reason, /answer\.txt/u);
+  assert.match(decision.reason, /Artifact citation is required/u);
+
+  const partialPermission = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: {
+            artifacts: [
+              { name: "trace.md", ok: true, path: "trace.md" },
+              { error: { code: "PERMISSION_DENIED", message: "Denied by the user." }, ok: false, path: "answer.txt" },
+            ],
+          },
+          id: "call-batch-denied",
+          name: "declare_artifact",
+          status: "completed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+  assert.equal(partialPermission.classification, "permission-denied");
+  assert.equal(partialPermission.primaryFailure?.id, "call-batch-denied");
+  assert.deepEqual(partialPermission.primaryFailure?.failedPaths, ["answer.txt"]);
+  assert.equal(decideDeliveryRecovery({
+    diagnostics: partialPermission,
+    missing: ["answer.txt"],
+  }).action, "fail");
+
+  const partialUnavailable = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: {
+            artifacts: [
+              { name: "trace.md", ok: true, path: "trace.md" },
+              { error: "Error: Tool 'declare_artifact' is not available under the current run capability policy.", ok: false, path: "answer.txt" },
+            ],
+          },
+          id: "call-batch-unavailable",
+          name: "declare_artifact",
+          status: "completed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+  assert.equal(partialUnavailable.classification, "tool-unavailable");
+  assert.equal(partialUnavailable.primaryFailure?.id, "call-batch-unavailable");
+  assert.deepEqual(partialUnavailable.primaryFailure?.failedPaths, ["answer.txt"]);
+  assert.equal(decideDeliveryRecovery({
+    diagnostics: partialUnavailable,
+    missing: ["answer.txt"],
+  }).action, "fail");
+});
+
 test("delivery recovery fails on recorded tool failure and sends at most one bounded repair otherwise", () => {
   const unavailable = analyzeDeclareArtifactEvents({
     "run-1": [{

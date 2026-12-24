@@ -99,9 +99,17 @@ export interface PermissionDenialRecord {
   toolName?: string;
 }
 
+export interface DeclareArtifactFailedItem {
+  code?: string;
+  error?: string;
+  path?: string;
+}
+
 export interface DeclareArtifactCall {
   details?: unknown;
   error?: string;
+  failedItems?: DeclareArtifactFailedItem[];
+  failedPaths?: string[];
   id: string;
   name: string;
   outcome: DeclareArtifactCallOutcome;
@@ -134,11 +142,21 @@ interface MutableCall {
   stream: string;
 }
 
+interface DetailsIssue {
+  code?: string;
+  disposition?: string;
+  errorText?: string;
+  message?: string;
+  path?: string;
+  phase?: string;
+}
+
 interface DetailsInfo {
   code?: string;
   disposition?: string;
   errorText?: string;
   hasError: boolean;
+  issues: DetailsIssue[];
   message?: string;
   phase?: string;
 }
@@ -167,32 +185,87 @@ function unwrapEvent(record: unknown): Record<string, unknown> | undefined {
   return asObject(carrier.event) ?? carrier;
 }
 
-function analyzeDetails(details: unknown): DetailsInfo {
-  const object = asObject(details);
+function readIssue(source: unknown, inheritedPath?: string, depth = 0): DetailsIssue | undefined {
+  const object = asObject(source);
   if (!object) {
-    const text = stringOf(details);
-    return { hasError: false, ...(text ? { errorText: text } : {}) };
+    const text = stringOf(source);
+    if (!text) return undefined;
+    return { ...(inheritedPath ? { path: inheritedPath } : {}), errorText: text };
   }
-  const errorValue = object.error;
-  const errorObject = asObject(errorValue);
-  const errorFieldPresent = errorValue !== undefined && errorValue !== null && errorValue !== false && errorValue !== "";
-  const errorText = typeof errorValue === "string" ? stringOf(errorValue) : undefined;
-  const code = firstString(errorObject?.code, object.code);
-  const message = firstString(
-    errorObject?.message,
-    errorObject ? undefined : errorText,
-    object.message,
-  );
-  const phase = firstString(errorObject?.phase, object.phase);
-  const disposition = firstString(object.disposition);
+  if (depth > 3) return undefined;
+  const path = firstString(object.path) ?? inheritedPath;
+  const directCode = firstString(object.code);
+  const directMessage = firstString(object.message);
+  const directErrorText = typeof object.error === "string"
+    ? stringOf(object.error)
+    : typeof object.errorDetails === "string"
+      ? stringOf(object.errorDetails)
+      : typeof object.failure === "string"
+        ? stringOf(object.failure)
+        : undefined;
+  const directPhase = firstString(object.phase);
+  const directDisposition = firstString(object.disposition);
+  let nested: DetailsIssue | undefined;
+  for (const candidateSource of [object.error, object.errorDetails, object.failure, object.cause]) {
+    if (!candidateSource || typeof candidateSource !== "object") continue;
+    const candidate = readIssue(candidateSource, path, depth + 1);
+    if (candidate && (candidate.code || candidate.message || candidate.errorText
+      || candidate.phase || candidate.disposition)) {
+      nested = candidate;
+      break;
+    }
+  }
+  const code = directCode ?? nested?.code;
+  const message = directMessage ?? nested?.message;
+  const errorText = directErrorText ?? nested?.errorText;
+  const phase = directPhase ?? nested?.phase;
+  const disposition = directDisposition ?? nested?.disposition;
+  if (!code && !message && !errorText && !phase && !disposition) return undefined;
   return {
     ...(code ? { code } : {}),
     ...(disposition ? { disposition } : {}),
     ...(errorText ? { errorText } : {}),
-    hasError: object.ok === false || errorFieldPresent || code !== undefined || message !== undefined
-      || phase === "validation" || phase === "permission",
     ...(message ? { message } : {}),
+    ...(path ? { path } : {}),
     ...(phase ? { phase } : {}),
+  };
+}
+
+function analyzeDetails(details: unknown): DetailsInfo {
+  const object = asObject(details);
+  if (!object) {
+    const text = stringOf(details);
+    return { hasError: false, issues: [], ...(text ? { errorText: text } : {}) };
+  }
+  const topIssue = readIssue(object);
+  const issues: DetailsIssue[] = [];
+  if (Array.isArray(object.artifacts)) {
+    for (const entry of object.artifacts) {
+      const item = asObject(entry);
+      if (!item) continue;
+      const explicitFailure = item.ok === false || firstString(item.status) === "failed";
+      const issue = readIssue(item);
+      const hasFailureField = item.error !== undefined || item.errorDetails !== undefined
+        || item.failure !== undefined || item.code !== undefined || item.message !== undefined;
+      if (explicitFailure || (item.ok !== true && (issue !== undefined || hasFailureField))) {
+        const path = firstString(item.path) ?? issue?.path;
+        issues.push(issue ?? {
+          ...(path ? { path } : {}),
+          message: "declare_artifact batch item failed",
+        });
+      }
+    }
+  }
+  const errorFieldPresent = object.error !== undefined && object.error !== null
+    && object.error !== false && object.error !== "";
+  return {
+    ...(topIssue?.code ? { code: topIssue.code } : {}),
+    ...(topIssue?.disposition ? { disposition: topIssue.disposition } : {}),
+    ...(topIssue?.errorText ? { errorText: topIssue.errorText } : {}),
+    hasError: object.ok === false || errorFieldPresent || topIssue !== undefined || issues.length > 0,
+    issues,
+    ...(topIssue?.message ? { message: topIssue.message } : {}),
+    ...(topIssue?.phase ? { phase: topIssue.phase } : {}),
   };
 }
 
@@ -219,17 +292,44 @@ const UNAVAILABLE_PATTERN = new RegExp(
 
 const PERMISSION_DENIED_PATTERN = /denied by (?:the )?user|user (?:has )?denied|user denied|permission (?:request )?(?:was )?denied|approval denied|the user declined/iu;
 
+function issueList(details: DetailsInfo): DetailsIssue[] {
+  const top: DetailsIssue | undefined = details.code || details.message || details.errorText
+    || details.phase || details.disposition
+    ? {
+      ...(details.code ? { code: details.code } : {}),
+      ...(details.disposition ? { disposition: details.disposition } : {}),
+      ...(details.errorText ? { errorText: details.errorText } : {}),
+      ...(details.message ? { message: details.message } : {}),
+      ...(details.phase ? { phase: details.phase } : {}),
+    }
+    : undefined;
+  return top ? [top, ...details.issues] : details.issues;
+}
+
 function isUnavailable(details: DetailsInfo, text: string | undefined): boolean {
-  if (details.code && UNAVAILABLE_CODES.has(details.code)) return true;
-  const haystack = [details.message, details.errorText, text].filter(Boolean).join("\n");
+  const issues = issueList(details);
+  if (issues.some(issue => issue.code !== undefined && UNAVAILABLE_CODES.has(issue.code))) return true;
+  const haystack = [
+    details.message,
+    details.errorText,
+    text,
+    ...issues.flatMap(issue => [issue.message, issue.errorText, issue.code]),
+  ].filter(Boolean).join("\n");
   return UNAVAILABLE_PATTERN.test(haystack);
 }
 
 function isPermissionDenied(details: DetailsInfo, text: string | undefined): boolean {
-  if (details.code === "PERMISSION_DENIED" || details.phase === "permission" || details.disposition === "permission_rejected") {
+  const issues = issueList(details);
+  if (issues.some(issue => issue.code === "PERMISSION_DENIED" || issue.phase === "permission"
+    || issue.disposition === "permission_rejected")) {
     return true;
   }
-  return PERMISSION_DENIED_PATTERN.test([details.message, details.errorText, text].filter(Boolean).join("\n"));
+  return PERMISSION_DENIED_PATTERN.test([
+    details.message,
+    details.errorText,
+    text,
+    ...issues.flatMap(issue => [issue.message, issue.errorText]),
+  ].filter(Boolean).join("\n"));
 }
 
 function permissionDenialRecord(request: Record<string, unknown>): PermissionDenialRecord | undefined {
@@ -395,12 +495,37 @@ export function analyzeDeclareArtifactEvents(
     const fallbackPermission = denial
       ? firstString(denial.summary, denial.resource, denial.action, denial.state)
       : undefined;
+    const failedItems: DeclareArtifactFailedItem[] = details.issues.map((issue) => {
+      const errorText = firstString(issue.message, issue.errorText, issue.code);
+      return {
+        ...(issue.code ? { code: issue.code } : {}),
+        ...(errorText ? { error: errorText } : {}),
+        ...(issue.path ? { path: issue.path } : {}),
+      };
+    });
+    const failedPaths = [...new Set(failedItems
+      .map(item => item.path)
+      .filter((path): path is string => typeof path === "string" && path.length > 0))];
+    const failedItemText = details.issues.map((issue) => {
+      const errorText = firstString(issue.message, issue.errorText, issue.code, "declare_artifact item failed");
+      return issue.path ? `${issue.path}: ${errorText}` : errorText;
+    }).join("; ");
     const error = outcome === "completed" || outcome === "running"
       ? undefined
-      : firstString(details.message, details.errorText, text, fallbackPermission, details.code, outcome);
+      : firstString(
+        failedItemText,
+        details.message,
+        details.errorText,
+        text,
+        fallbackPermission,
+        details.code,
+        outcome,
+      );
     return {
       ...(call.details !== undefined ? { details: call.details } : {}),
       ...(error ? { error } : {}),
+      ...(failedItems.length ? { failedItems } : {}),
+      ...(failedPaths.length ? { failedPaths } : {}),
       id: call.id,
       name: call.name,
       outcome,
