@@ -18,11 +18,12 @@
 | 系统目录与其他用户数据 | 低完整性令牌 + AppContainer 默认拒绝；只有授权根被写入 ACE。 |
 | 默认网络出站 | 零 capability（不含 `internetClient`、`privateNetworkClientServer`、`internetClientServer`）→ Winsock 初始化/`connect` 失败。没有 proxy-only 回落：进程自身打不开套接字。 |
 | 运行取消后的孤儿进程 | Job Object 配 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`；后代进程自动归入同一个 Job。 |
-| 借提权/签名程序逃逸 | 进程缓解策略：支持的平台上关闭 win32k 系统调用过滤、禁远程镜像加载（`WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON` / `IMAGE_LOAD_NO_REMOTE_ALWAYS_ON`）。**未启用**「仅微软签名镜像」策略：沙箱内要运行用户安装的 micromamba `python.exe` 等非微软签名程序，启用会让执行直接失败。AppContainer 本身已挡住管理员级操作；受限令牌去掉 `BUILTIN\Administrators` 与强权限。 |
+| 借提权/签名程序逃逸 | 进程缓解策略：禁远程镜像加载（`IMAGE_LOAD_NO_REMOTE_ALWAYS_ON`）。**未启用**「仅微软签名镜像」策略：沙箱内要运行用户安装的 micromamba `python.exe` 等非微软签名程序，启用会让执行直接失败。AppContainer 本身已挡住管理员级操作；受限令牌去掉 `BUILTIN\Administrators` 与强权限。 |
 
 不防护（用户文档须如实写明）：
 
 - 内核或虚拟机漏洞、硬件侧信道、rowhammer 类攻击。
+- 依赖图形与窗口系统调用的攻击。「禁 win32k 系统调用」这项缓解策略**没有启用**：实测它会让自带初始化例程的扩展库在容器内启动失败（`0xC0000142`），Python 的 `_ssl`、`_hashlib`、`_ctypes` 均受影响，而程序演进需要加载它们。该策略在另外两项缓解措施（禁远程镜像加载、AppContainer 边界）之外本可再收窄一层攻击面，此处在攻击面与可用性之间选择了可用性。`native/sdbox/escape-check.mjs` 第 8 项固定了这一取舍。
 - 利用 `ALL APPLICATION PACKAGES` 可读面（系统程序、显式 `--ro` 的共享目录、全局可读数据）的攻击——任何 Windows AppContainer 应用都有同等暴露面。
 - 通过计时、CPU/磁盘占用或全局可读命名对象形成的隐蔽信道。
 - 超出 Job 生命周期的后台进程；关闭 Job 即终止。
@@ -33,7 +34,7 @@
 | 属性 | Linux bubblewrap + seccomp | macOS Seatbelt | Windows AppContainer（本设计） |
 | --- | --- | --- | --- |
 | 路径可见性 | 挂载命名空间重映射视图，被拒路径不存在 | 按路径规则拒绝 | 基于 ACL：被拒路径**仍然可见**（父目录可列举即可枚举），打开时拒绝 |
-| 系统调用粒度 | seccomp-bpf 过滤 | Seatbelt 策略操作 | 无系统调用过滤，只有缓解策略（win32k 过滤、禁远程镜像加载） |
+| 系统调用粒度 | seccomp-bpf 过滤 | Seatbelt 策略操作 | 无系统调用过滤，只有缓解策略（禁远程镜像加载） |
 | 关闭网络 | 无网卡的命名空间 | 拒绝 network* 操作 | 零 capability；Winsock 初始化/连接失败 |
 | 写入限制 | 只读绑定挂载 | file-write* 拒绝规则 | 只对 `--rw` 根授予 ACE |
 | 逃逸面 | 内核命名空间缺陷 | Seatbelt 缺陷 | AppContainer 边界缺陷；弱于独立虚拟机 |
@@ -66,7 +67,7 @@ sdbox --profile <name> [--ro DIR]... [--rw DIR]... [--env K=V]... [--cwd DIR]
 
 - 为本次启动唯一的 `--profile` 名创建 AppContainer 配置文件（派生 SID），把请求的根授权给该 SID，并在退出时撤销这些 ACE、删除它创建的配置文件；未传 `--profile` 的启动会自行生成唯一名字。`--probe` 路径使用自己的固定配置文件并在探针后删除。
 - 构造带 AppContainer SID 的低完整性受限令牌；在 Job Object（kill-on-close）里以挂起状态创建进程；恢复前把进程加入 Job。
-- 创建进程前设置缓解策略（`STARTUPINFOEX` + `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`，外加 Job 限制）。
+- 创建进程前设置缓解策略（`STARTUPINFOEX` + `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`，外加 Job 限制）。目前只启用「禁远程镜像加载」；**不启用**「禁 win32k 系统调用」，原因见「不防护」一节。
 - `--probe` 输出机器可读能力行（`appcontainer=ok|fail;<原因>`）并以 0/1 退出；`sandbox-capability` 探针消费它。
 - 透传子进程退出码；诊断只写 stderr。
 
@@ -79,7 +80,7 @@ sdbox --profile <name> [--ro DIR]... [--rw DIR]... [--env K=V]... [--cwd DIR]
 | D3 | CI 通道 | 新增 `os: windows` tagged profile 与路径过滤 PR job；全量放 daily/release | PR profile 目前固定 linux（F19） |
 | D4 | 设计文档 | 本文（en + zh）随实现 PR 落 `docs/*/design/` | 旧设计提交 `2c3ee942` 不可达（F23） |
 | D5 | ACE 回收 | 每次执行使用唯一的 AppContainer profile/SID；`sdbox.exe` 在启动退出时回收本次添加的 ACE 并删除它创建的 profile；只有 `--probe` 保留固定 profile（同样删除） | 解决评审问题：授权不再在单次执行结束后残留，也不会泄漏给共享同一 SID 的并发或后续启动 |
-| D6 | Windows 默认提供器 | `auto` 在 Windows 上解析为 `appcontainer`，与 macOS（Seatbelt）、Linux（Bubblewrap）一致——三个桌面平台的安装包都默认启用各自的原生沙箱（负责人决定 2026-11-26）。启动器不可用时的降级沿用 macOS 的既定做法：启动探测（`sdbox.exe --probe`，10 秒上限）失败不拦截、不弹窗，本次会话直跑，唯一展示处是「设置 › 连接 › 沙箱网络」的沙箱状态行；Runner 启动时还会再探测一次，失败则回退 `none` 并记入 `/health.sandbox.attempted`。安装包已携带 `sdbox.exe`，无需另配路径（源码运行时可用 `--sdbox <路径>` 或 `SCIENCE_AGENT_SDBOX_PATH` 指定）；显式的 `SCIENCE_AGENT_SANDBOX_PROVIDER=none` 仍然可选 | 交付行为要与 macOS/Linux 一致：Windows 安装包默认带沙箱。此前「`auto` 走直跑」的理由是探针失败的机器会静默回退、把交付行为说错——该顾虑由状态行消除（回退不再静默），且 Runner 侧的探测回退让缺失启动器不至于锁死用户。安装包由 `scripts/package-sd-windows.sh`（dist 阶段编译）与 `assemble-backend.mjs`（`--expect-sdbox` 门禁）携带 `sdbox.exe`。范围说明：程序演进的 Python 边车目前只有 Bubblewrap/Seatbelt 后端、没有 AppContainer 后端，因此在 Windows 上仍逐次确认后直跑，状态行如实说明 |
+| D6 | Windows 默认提供器 | `auto` 在 Windows 上解析为 `appcontainer`，与 macOS（Seatbelt）、Linux（Bubblewrap）一致——三个桌面平台的安装包都默认启用各自的原生沙箱（负责人决定 2026-11-26）。启动器不可用时的降级沿用 macOS 的既定做法：启动探测（`sdbox.exe --probe`，10 秒上限）失败不拦截、不弹窗，本次会话直跑，唯一展示处是「设置 › 连接 › 沙箱网络」的沙箱状态行；Runner 启动时还会再探测一次，失败则回退 `none` 并记入 `/health.sandbox.attempted`。安装包已携带 `sdbox.exe`，无需另配路径（源码运行时可用 `--sdbox <路径>` 或 `SCIENCE_AGENT_SDBOX_PATH` 指定）；显式的 `SCIENCE_AGENT_SANDBOX_PROVIDER=none` 仍然可选 | 交付行为要与 macOS/Linux 一致：Windows 安装包默认带沙箱。此前「`auto` 走直跑」的理由是探针失败的机器会静默回退、把交付行为说错——该顾虑由状态行消除（回退不再静默），且 Runner 侧的探测回退让缺失启动器不至于锁死用户。安装包由 `scripts/package-sd-windows.sh`（dist 阶段编译）与 `assemble-backend.mjs`（`--expect-sdbox` 门禁）携带 `sdbox.exe`。范围说明：程序演进在 Windows 上同样经 `sdbox.exe` 隔离（Python 边车的 `appcontainer` 后端），与 macOS 一致——启动器探测失败时才逐次确认后直跑，状态行如实说明。它的授权范围比 Agent 运行更窄：候选代码只在本次运行的临时目录里工作，因此只读解释器目录、可写该临时目录，不涉及用户的工作目录 |
 
 ## 验收标准
 

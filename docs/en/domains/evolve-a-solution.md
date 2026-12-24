@@ -14,7 +14,7 @@ By the end, you will have the starting code, an evaluator, the search result, an
 
 Complete the [quick start](../getting-started/quick-start.md), start the service, and configure an available task model. The model designs the solution and generates candidate code, so the run incurs model usage costs.
 
-In **Settings → Runtime environments**, confirm that the Python scientific environment is ready. Evolution runs candidate code in the sandbox, so do not bypass the startup sandbox check with `--skip-sandbox-check`. If this machine has no usable sandbox for evolution (for example Windows, where Program evolution has no sandbox backend yet), the **New evolution run** dialog warns that candidates run without a sandbox and asks you to confirm before continuing. Scientific memory is optional and is not required for this tutorial.
+In **Settings → Runtime environments**, confirm that the Python scientific environment is ready. Evolution runs candidate code in the sandbox, so do not bypass the startup sandbox check with `--skip-sandbox-check`. If this machine has no usable sandbox for evolution (for example when the sandbox launcher bundled with the installer is unavailable), the **New evolution run** dialog warns that candidates run without a sandbox and asks you to confirm before continuing. Scientific memory is optional and is not required for this tutorial.
 
 You do not need to upload data. The Agent will write an evaluator that generates test texts. Allow roughly fifteen minutes for a first attempt; actual duration depends on the model, search size, and candidate execution time.
 
