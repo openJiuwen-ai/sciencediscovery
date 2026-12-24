@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import React from "react";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import type { ApiClient } from "../src/api/client.js";
+import { ApiRequestError, type ApiClient } from "../src/api/client.js";
 import { useWorkspace } from "../src/app/use-workspace.js";
 import { TEXT } from "../src/text.js";
 import { ResearchPackage } from "../src/views/ResearchPackage.js";
@@ -53,7 +53,18 @@ async function settle(change: () => void | Promise<void>) {
 }
 
 const scenarios = [
-  ["unopened", "retry from the source after both listing and opening the ready copy failed"],
+  ["unopened", "a failed refresh must keep the source selected and retry the same request"],
+  ["deleted", "a missing row with a transport error preserves the operation"],
+  ["404", "only a fresh click replaces the request after the destination reports 404"],
+  ["410", "only a fresh click replaces the request after the destination reports 410"],
+  ["403", "a destination permission failure preserves the operation"],
+  ["503", "a destination read failure preserves the operation"],
+  ["conflict", "a successful detail cannot overrule a list missing the entry"],
+  ["reused", "a new import at the same id is not the destination"],
+  ["moved", "the destination must still belong to the original project"],
+  ["foreign", "a different operation cannot claim the same entry"],
+  ["archived", "a hidden archived copy is not automatically opened"],
+  ["ordinary", "an ordinary session at the same id is not a copy"],
   ["list", "control: a list refresh after a lost acknowledgement retains the request"],
   ["remount", "same-login remount and explicit retry recover the copy after a lost acknowledgement"],
 ] as const;
@@ -66,6 +77,8 @@ for (const [mode, label] of scenarios) {
     const posts: string[] = [], opened: string[] = [], errors: string[] = [];
     let listingFailures = 0, detailFailures = 0;
     let outage = false;
+    const confirmedGone = mode === "404" || mode === "410";
+    const detailFault = confirmedGone || mode === "403" || mode === "503";
     let view!: ReactTestRenderer;
     let workspace!: ReturnType<typeof useWorkspace>;
     const rejectAuth = () => { errors.push("unexpected auth failure"); };
@@ -81,11 +94,25 @@ for (const [mode, label] of scenarios) {
         posts.push(id);
         if (!operations.has(id)) operations.set(id, "copy-" + (operations.size + 1));
         const destination = operations.get(id)!;
-        if (mode !== "unopened" && posts.length === 1) {
+        if ((mode === "list" || mode === "remount") && posts.length === 1) {
           // Accepted and still copying. No visible destination row at retry time.
           throw new Error("synthetic lost response");
         }
-        for (const target of operations.values()) catalog.remember(target);
+        const row = catalog.remember(destination);
+        row.projectId = "p";
+        delete row.archivedAt;
+        row.researchSnapshot = {
+          role: "research_copy", operationId: "op-" + destination, state: "ready",
+          sessionIds: [destination], packageChecksum: "demo", createdAt,
+        };
+        if (posts.length === 1) {
+          if (mode === "deleted" || confirmedGone) catalog.sessions.delete(destination);
+          if (mode === "reused") row.researchSnapshot.role = "imported_snapshot";
+          if (mode === "moved") row.projectId = "other";
+          if (mode === "foreign") row.researchSnapshot.operationId = "another-operation";
+          if (mode === "archived") row.archivedAt = createdAt;
+          if (mode === "ordinary") delete row.researchSnapshot;
+        }
         outage = mode === "unopened" && posts.length === 1;
         return { state: "ready", id: "op-" + destination, sourceSessionId: source,
           entrySessionId: destination, createdAt };
@@ -93,6 +120,9 @@ for (const [mode, label] of scenarios) {
       if (outage && path === "/api/projects") {
         listingFailures++;
         throw new Error("synthetic list failure");
+      }
+      if (path === "/api/projects/p/sessions?state=all" && posts.length === 1 && (detailFault || mode === "conflict")) {
+        return [catalog.remember(source)];
       }
       const listed = catalog.reply(path, method);
       if (listed !== undefined) return listed;
@@ -102,6 +132,10 @@ for (const [mode, label] of scenarios) {
       }
       const id = /^\/api\/sessions\/([^/]+)$/.exec(path)?.[1];
       if (id) {
+        if (detailFault && id === first && posts.length === 1) {
+          detailFailures++;
+          throw new ApiRequestError("synthetic destination error", Number(mode));
+        }
         if (outage && id === first) {
           detailFailures++;
           throw new Error("synthetic target failure");
@@ -140,13 +174,12 @@ for (const [mode, label] of scenarios) {
     await click();
     assert.equal(posts.length, 1);
     assert.equal(operations.get(posts[0]!), first);
-    if (mode === "unopened") {
-      assert.ok(listingFailures > 0);
-      assert.equal(detailFailures, 1);
-      assert.deepEqual(opened, [first]);
-      assert.equal(workspace.state.detail, undefined);
+    if (mode !== "list" && mode !== "remount") {
+      if (mode === "unopened") assert.ok(listingFailures > 0);
+      assert.deepEqual(opened, [], "an unverified destination must not replace the source");
+      assert.equal(detailFailures, mode === "unopened" || detailFault ? 1 : 0);
+      assert.equal(workspace.state.detail?.id, source);
       assert.equal(workspace.state.loadingSession, false);
-      await selectSource();
       outage = false;
     } else {
       assert.deepEqual(opened, []);
@@ -158,10 +191,19 @@ for (const [mode, label] of scenarios) {
     }
     assert.equal(workspace.state.detail?.id, source);
     assert.ok(workspace.state.sessionsByProject.p?.some(row => row.id === source));
-    assert.equal(workspace.state.sessionsByProject.p?.some(row => row.id === first), false);
+    if (mode === "list" || mode === "remount" || mode === "deleted" || mode === "unopened" || mode === "archived") {
+      assert.equal(workspace.state.sessionsByProject.p?.some(row => row.id === first), false);
+    }
     assert.equal(posts.length, 1, "refresh or remount must not submit automatically");
     await click();
     assert.deepEqual(errors, []);
+    if (confirmedGone) {
+      assert.equal(new Set(posts).size, 2);
+      assert.equal(operations.size, 2);
+      assert.deepEqual(opened, ["copy-2"]);
+      assert.equal(workspace.state.detail?.id, "copy-2");
+      return;
+    }
     assert.deepEqual({ requests: new Set(posts).size, copies: operations.size, detail: workspace.state.detail?.id },
       { requests: 1, copies: 1, detail: first }, "retry must recover the unopened copy");
     if (mode === "remount") {

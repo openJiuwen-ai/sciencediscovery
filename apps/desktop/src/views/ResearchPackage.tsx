@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import { readResearchPackageBlob, ResearchPackageDownloadStalledError } from "../api/research-package-stream.js";
 import { ApiRequestError, isAbortError, type ApiClient } from "../api/client.js";
-import type { Project, SessionDetail } from "../api/types.js";
+import type { Project, Session, SessionDetail } from "../api/types.js";
 import { cancelExport, importPackage, inspectPackage, openExportStream, packagePreview, packagePreviewPair, readCopy, readExport, ResearchPackageDownloadStartTimeoutError, startCopy, startExport, type CopyOperation, type ExportOperation, type PackageInspection, type PackagePreview, type PackagePreviewPair } from "../api/research-package.js";
 import { canStreamExport, exportHistoryBridge, exportShellBridge, writeExportStream, type ExportHistoryRow } from "../app/export-bridge.js";
 import { exportTimestamp, scrubExportName } from "../app/export-name.js";
@@ -219,7 +219,8 @@ interface Props {
   copyGeneration?: number;
   copyResumed?: boolean;
   projects: Project[];
-  onOpen: (session: string) => void; onRefresh: () => Promise<void>;
+  onOpen: (session: string) => void;
+  onRefresh: (verify?: (visible: readonly Session[] | undefined) => Promise<void>) => Promise<void>;
 }
 // A lost response must retry the same server operation. A different session
 // or a different branch message has its own request id and polling lifetime.
@@ -233,7 +234,7 @@ interface CopyTask {
   error?: string;
 }
 
-function matchesReadyCopy(copy: CopyOperation | undefined, detail: SessionDetail): boolean {
+function matchesReadyCopy(copy: CopyOperation | undefined, detail: Session): boolean {
   const snapshot = detail.researchSnapshot;
   return copy?.state === "ready" && copy.entrySessionId === detail.id
     && snapshot?.role === "research_copy" && snapshot.state === "ready"
@@ -934,7 +935,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
           return fail(packageFailure(reason));
         }
         if (!current()) return;
-        if (!matchesReadyCopy(unopened, destination) || (destination.projectId && destination.projectId !== source.projectId)) return fail(t.failed);
+        if (destination.archivedAt !== undefined || destination.conversationBranch || !matchesReadyCopy(unopened, destination) || (destination.projectId && destination.projectId !== source.projectId)) return fail(t.failed);
         publish({ ...task, pending: false, awaitingOpen: true });
         if (copyView.current === view) onOpen(target);
         return;
@@ -978,8 +979,36 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
       publish(alreadyOpened ? undefined : { ...task, pending: true, copy: operation });
       // Refresh the list for background successes as well. Only the initiating
       // view may navigate, even if the user switched away and back meanwhile.
-      await copyStep(() => onRefresh());
+      // A historical receipt outlives its destination. A missing list row
+      // alone cannot retire the request id. Only the destination's own
+      // 404/410 may do that, and only on a later click may we create again.
+      const entry = operation.entrySessionId;
+      let removed = false;
+      await copyStep(signal => onRefresh(async visible => {
+        if (signal.aborted || !current() || copyView.current !== view) return;
+        const listed = visible?.find(row => row.id === entry);
+        let destination = listed;
+        if (!destination) {
+          try { destination = await getSession(client, entry); }
+          catch (reason) {
+            if (reason instanceof ApiRequestError && (reason.status === 404 || reason.status === 410)) {
+              removed = true;
+              return;
+            }
+            throw reason;
+          }
+        }
+        // If the list succeeded but disagrees with the detail, keep the
+        // source selected until both agree on an explicit retry.
+        if ((visible && !listed) || destination.archivedAt !== undefined
+          || destination.projectId !== source.projectId || !matchesReadyCopy(operation, destination)
+          || (id ? destination.conversationBranch?.sourceSessionId !== source.id
+            || destination.conversationBranch?.sourceMessageId !== id : !!destination.conversationBranch)) {
+          throw new Error(t.copyPollingFailed);
+        }
+      }));
       if (!current()) return;
+      if (removed) return copyView.current === view ? fail(t.copyMissing, true) : fail(t.copyPollingFailed);
       publish(id ? undefined : { ...task, pending: false, awaitingOpen: true });
       if (copyView.current === view) onOpen(operation.entrySessionId);
     } catch (reason) {

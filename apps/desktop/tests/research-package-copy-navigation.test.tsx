@@ -102,7 +102,10 @@ async function mount(context: TestContext, options: { failFirstRead?: boolean; f
         posts.push(requestId);
         if (!operationIds.has(requestId)) operationIds.set(requestId, "copy-" + (operationIds.size + 1));
         const destination = operationIds.get(requestId)!;
-        catalog.remember(destination);
+        catalog.remember(destination).researchSnapshot = {
+          role: "research_copy", operationId: "operation-" + destination, state: "ready",
+          sessionIds: [destination], packageChecksum: "fixture", createdAt: timestamp,
+        };
         return { state: "ready", id: "operation-" + destination, sourceSessionId: source,
           entrySessionId: destination, createdAt: timestamp };
       }
@@ -170,6 +173,15 @@ async function mount(context: TestContext, options: { failFirstRead?: boolean; f
     assert.deepEqual(opened, []);
     assert.equal(posts.length, 1);
     await settle(refresh.release);
+    if (options.failRefresh) {
+      // The list failed. Do not leave the source until a separate detail
+      // read has proved which operation owns the destination.
+      await until(() => reads.includes(first), "verification GET did not start");
+      assert.equal(handle.state.detail?.id, source);
+      assert.equal(button()?.props.disabled, true);
+      assert.deepEqual(opened, []);
+      return;
+    }
     await until(() => reads.includes(first) && handle.state.sessionId === first, "destination GET did not start");
     assert.equal(handle.state.loadingSession, true);
     assert.equal(handle.state.detail, undefined, "clearSession must drop source detail before waiting for GET");
@@ -181,6 +193,7 @@ async function mount(context: TestContext, options: { failFirstRead?: boolean; f
   }
   async function finishNavigation() {
     await settle(target.release);
+    if (options.failRefresh) await until(() => handle.state.detail?.id === first, "verified copy was not opened");
     await until(() => !handle.state.loadingSession, "destination did not settle");
     assert.equal(posts.length, 1);
     assert.equal(operationIds.size, 1);
@@ -197,7 +210,7 @@ test("refresh disables the source and a pending destination GET removes it befor
   await ui.finishNavigation();
   assert.equal(ui.state.detail?.id, first);
   assert.deepEqual(ui.opened, [first]);
-  assert.deepEqual(ui.state.toasts, []);
+  assert.deepEqual([...ui.state.toasts], []);
 });
 
 test("repeated taps on the loading destination reuse the in-flight detail GET and never copy again", async (context) => {
@@ -216,7 +229,7 @@ test("repeated taps on the loading destination reuse the in-flight detail GET an
   await ui.finishNavigation();
   assert.equal(ui.state.detail?.id, first);
   assert.deepEqual(ui.reads, before);
-  assert.deepEqual(ui.state.toasts, []);
+  assert.deepEqual([...ui.state.toasts], []);
 });
 
 test("reselecting an already loaded copy does not read or create it again", async (context) => {
@@ -276,7 +289,7 @@ test("a stale failed GET after leaving and re-entering the same row cannot poiso
   assert.equal(ui.state.sessionId, first);
   assert.equal(ui.state.detail?.id, first);
   assert.equal(ui.state.loadingSession, false);
-  assert.deepEqual(ui.state.toasts, []);
+  assert.deepEqual([...ui.state.toasts], []);
   await ui.releaseFirstRead();
   assert.ok(!ui.state.toasts.some((toast) => toast.message === "synthetic target failure"),
     "a stale failure for the same ID must not be reported after a newer success");

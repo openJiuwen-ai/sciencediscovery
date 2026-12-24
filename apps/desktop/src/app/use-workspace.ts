@@ -413,7 +413,7 @@ export interface WorkspaceActions {
   /** Reconcile a saved card and follow its server-created continuation. */
   refreshConfiguration: (request: DesktopConfigurationRequest) => void;
   /** Re-read session rows after research import, continuation or branching. */
-  refreshSessions: () => Promise<void>;
+  refreshSessions: (verify?: (visible: readonly Session[] | undefined) => Promise<void>) => Promise<void>;
   /** Take one card out of the composer. The file stays in the workspace: the
    *  upload has already happened, and this is the tray, not the workspace. */
   removeAttachment: (id: string) => void;
@@ -4196,7 +4196,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       refreshCatalog,
       applyQuotaSettings: (settings) => setUploadLimit(settings.uploadMaxFileBytes),
       refreshConfiguration,
-      refreshSessions: async () => { await refreshSessionLists(); },
+      refreshSessions: async (verify) => {
+        const visible = await refreshSessionLists();
+        await verify?.(visible);
+      },
       removeAttachment,
       reviewCheckpoint,
       runReview,

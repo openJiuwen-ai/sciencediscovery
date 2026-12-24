@@ -419,44 +419,57 @@ test("the branch dialog is a separate entry: switching away must not open A's br
   }
 });
 
-test("the branch dialog still opens the new branch once when the user stays on A", async (context) => {
-  setLanguage("zh-CN");
-  context.mock.timers.enable({ apis: ["setTimeout"] });
-  const restoreDocument = stubDocument();
-  const opened: string[] = [];
-  const starts: string[] = [];
-  const client = {
-    request: async (path: string, init?: { method?: string }) => {
-      if (init?.method === "POST" && path.includes("/conversation-branches")) {
-        starts.push(path);
-        return readyBranch();
-      }
-      if (path.startsWith("/api/sessions/")) return liveDetail("A");
-      return {};
-    },
-  } as never;
+for (const mode of ["valid", "missing-link", "wrong-session", "wrong-message", "wrong-operation"] as const) {
+  test("open a branch only for the original reply and current owner: " + mode, async (context) => {
+    setLanguage("zh-CN");
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const restoreDocument = stubDocument();
+    const opened: string[] = [];
+    const starts: string[] = [];
+    const client = {
+      request: async (path: string, init?: { method?: string }) => {
+        if (init?.method === "POST" && path.includes("/conversation-branches")) {
+          starts.push(path);
+          return readyBranch();
+        }
+        if (path.startsWith("/api/sessions/")) return liveDetail("A");
+        return {};
+      },
+    } as never;
 
-  let view!: ReturnType<typeof create>;
-  act(() => {
-    view = create(React.createElement(ResearchPackage, {
-      client,
-      detail: liveDetail("A") as never,
-      onOpen: (id: string) => { opened.push(id); },
-      onRefresh: async () => undefined,
-      projects,
-      request: { kind: "branch", projectId: "p1", sessionId: "A", messageId: "m1" },
-    }));
+    let view!: ReturnType<typeof create>;
+    act(() => {
+      view = create(React.createElement(ResearchPackage, {
+        client,
+        detail: liveDetail("A") as never,
+        onOpen: (id: string) => { opened.push(id); },
+        onRefresh: async verify => {
+          const target = {
+            ...liveDetail("branch-A"),
+            researchSnapshot: { ...snapshot, role: "research_copy", sessionIds: ["branch-A"],
+              operationId: mode === "wrong-operation" ? "other" : readyBranch().id },
+            conversationBranch: mode === "missing-link" ? undefined : {
+              sourceSessionId: mode === "wrong-session" ? "B" : "A",
+              sourceMessageId: mode === "wrong-message" ? "m2" : "m1",
+            },
+          };
+          await verify?.([target as never]);
+        },
+        projects,
+        request: { kind: "branch", projectId: "p1", sessionId: "A", messageId: "m1" },
+      }));
+    });
+    try {
+      await settle();
+      const branch = view.root.findAll((node) => node.type === "button" && String(node.props.children) === t.branch)[0]!;
+      await act(async () => { (branch.props.onClick as () => void)(); });
+      await settle();
+      assert.equal(starts.length, 1);
+      assert.deepEqual(opened, mode === "valid" ? ["branch-A"] : []);
+    } finally {
+      act(() => { view.unmount(); });
+      restoreDocument();
+      context.mock.timers.reset();
+    }
   });
-  try {
-    await settle();
-    const branch = view.root.findAll((node) => node.type === "button" && String(node.props.children) === t.branch)[0]!;
-    await act(async () => { (branch.props.onClick as () => void)(); });
-    await settle();
-    assert.equal(starts.length, 1);
-    assert.deepEqual(opened, ["branch-A"]);
-  } finally {
-    act(() => { view.unmount(); });
-    restoreDocument();
-    context.mock.timers.reset();
-  }
-});
+}

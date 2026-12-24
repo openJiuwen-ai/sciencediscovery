@@ -116,7 +116,10 @@ async function mount(context: TestContext, mode: typeof scenarios[number][0]) {
       if (method === "GET" && poll) {
         const destination = poll[1]!;
         assert.ok([...operationIds.values()].includes(destination));
-        catalog.remember(destination);
+        catalog.remember(destination).researchSnapshot = {
+          role: "research_copy", operationId: "operation-" + destination, state: "ready",
+          sessionIds: [destination], packageChecksum: "fixture", createdAt: timestamp,
+        };
         return { state: "ready", id: "operation-" + destination, sourceSessionId: source,
           entrySessionId: destination, sessionIds: [destination], createdAt: timestamp };
       }
