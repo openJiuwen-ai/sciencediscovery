@@ -50,6 +50,10 @@ _REAP_SECONDS = 5.0
 #: cannot hold a stop hostage.
 _LAUNCHER_CLEANUP_SECONDS = 10.0
 
+#: The image name of the Windows AppContainer launcher. A process running this
+#: image is the one that must outlive its candidate; see `_is_appcontainer_launcher`.
+_APPCONTAINER_LAUNCHER = "sdbox.exe"
+
 StopCheck = Optional[Callable[[], bool]]
 
 
@@ -80,8 +84,9 @@ def run_killable(
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         # Its own group, so a kill reaches the sandbox and everything under it
         # without touching this service. Windows has no process groups to
-        # signal; `end_confined_run` ends the candidate and lets the launcher
-        # clean up there instead, forcing the tree only if it will not exit.
+        # signal; a run confined by the AppContainer launcher there lets the
+        # launcher clean up (`end_confined_run`), forcing the tree only if it
+        # will not exit.
         start_new_session=True,
     )
     deadline = time.monotonic() + timeout
@@ -140,12 +145,68 @@ def _kill_tree_windows(process: "subprocess.Popen[str]") -> None:
         process.kill()
 
 
+def end_run(process: "subprocess.Popen[str]") -> None:
+    """End a run started outside ``run_killable``.
+
+    The same decision ``run_killable`` makes, for an engine that manages its
+    own process: a run the AppContainer launcher confines lets the launcher
+    clean up, and every other run is ended with the whole tree.
+    """
+    _end_run(process)
+
+
 def _end_run(process: "subprocess.Popen[str]") -> None:
-    """End a run on any platform: the launcher gets to clean up where it has one."""
-    if os.name == "nt":
+    """End a run on any platform.
+
+    A run the AppContainer launcher confines is ended so the launcher still
+    cleans up after itself. Every other run — a direct one on Windows
+    included — is ended with the whole tree at once: waiting for a launcher
+    that is not there would keep a stopped candidate running for the whole
+    cleanup window and log a launcher warning that is not true.
+    """
+    if _is_appcontainer_launcher(process):
         end_confined_run(process)
         return
     _kill(process)
+
+
+def _is_appcontainer_launcher(process: "subprocess.Popen[str]") -> bool:
+    """Whether ``process`` is the Windows AppContainer launcher itself.
+
+    Known from the image the process runs, not from the platform: on Windows a
+    run may be confined by the launcher or executed directly, and the two are
+    ended differently. Anything that keeps the answer from being read — another
+    platform, a process that could not be opened — is "no", which ends the
+    tree at once: the launcher's cleanup is worth having, but a candidate that
+    outlives its call is the failure this module exists to prevent.
+    """
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    handle = kernel32.OpenProcess(0x1000, False, process.pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        size = wintypes.DWORD(1024)
+        image = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(size)):
+            return False
+    finally:
+        kernel32.CloseHandle(handle)
+    # The last path component, so a launcher found through PATH, a relative
+    # path or an installed copy is recognised the same way.
+    return os.path.basename(image.value).casefold() == _APPCONTAINER_LAUNCHER.casefold()
 
 
 def end_confined_run(process: "subprocess.Popen[str]") -> None:
