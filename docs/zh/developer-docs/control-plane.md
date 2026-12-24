@@ -40,7 +40,7 @@ AgentFactory    AgentFactory
 
 `create-agent-run.ts` 的 `configuredAgentExecutor()` 读取 `SCIENCE_AGENT_EXECUTOR`（`hyperbot`、`jiuwenswarm` 或 `native`）并解析对应配置；Hyperbot 连接也可以来自数据目录中保存的设置。
 
-- 官方桌面安装包、Linux 二进制与 `scripts/start-stack.sh` 默认使用 Hyperbot；Docker 镜像默认使用 JiuwenSwarm；直接启动 API 且未设置 `SCIENCE_AGENT_EXECUTOR` 时使用 native；
+- 官方桌面安装包、Linux 二进制、Docker 与 `scripts/start-stack.sh` 默认使用 Hyperbot。直接启动 API 且未设置 `SCIENCE_AGENT_EXECUTOR` 时使用 native。
 - `--jiuwenswarm` / `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 使用 JiuwenSwarm；`--hyperbot` / `hyperbot` 使用 Hyperbot；`--no-jiuwenswarm` / `native` 使用 native；
 - 测试也可以通过 `bindings.createAgent` 注入替身。
 

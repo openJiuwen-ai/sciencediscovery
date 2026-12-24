@@ -48,13 +48,13 @@ Using an external executor (JiuwenSwarm or Hyperbot) does not transfer this auth
 
 Current executors:
 
-- **Hyperbot**: `services/api/src/agent-run/hyperbot-agent.ts` (default for local source and default release packages)
-- **JiuwenSwarm**: `services/api/src/agent-run/jiuwenswarm-agent.ts` + `services/adapter/` (default for the Docker image)
+- **Hyperbot**: `services/api/src/agent-run/hyperbot-agent.ts` (default for local source, Docker, and release packages)
+- **JiuwenSwarm**: `services/api/src/agent-run/jiuwenswarm-agent.ts` + `services/adapter/`
 - **native**: `services/api/src/native-agent/`
 
 The shared seam is `services/api/src/agent-run/create-agent-run.ts`.
 
-Local source (`--mode local`) and default release packages use Hyperbot; the Docker image uses JiuwenSwarm. `--jiuwenswarm` and `--no-jiuwenswarm` override the default; `SCIENCE_AGENT_EXECUTOR` selects `hyperbot`, `jiuwenswarm`, or `native` directly.
+Local source (`--mode local`), Docker, and default release packages use Hyperbot. Docker and the release packages start the bundled runtime. Local source connects to a configured service. Use `--jiuwenswarm` with the stack launcher or set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` in the Compose `.env` to select JiuwenSwarm. `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native` selects the native loop.
 
 ### 2.3 Runner only owns execution
 

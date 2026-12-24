@@ -61,8 +61,9 @@ logs/
 # committed.
 /resources/
 
-# Local runtime state (catalog, sessions, credentials, environments, and logs)
-/data/
+# Keep the default Docker bind mount present in a fresh checkout. Ignore state.
+/data/*
+!/data/.gitkeep
 /science-discovery-data/
 /science-agent-data/
 
@@ -73,9 +74,6 @@ logs/
 /apps/desktop/e2e/node_modules
 /apps/desktop/e2e-real/node_modules
 /apps/desktop/e2e-stack/node_modules
-# The stack's default data dir (`SCIENCE_AGENT_DATA_DIR`): envs, logs, CAS,
-# run state, staged datasets. Running anything locally creates it.
-/data/
 .e2e-data/
 
 # Editors and operating systems

@@ -8,8 +8,8 @@ ScienceDiscovery keeps Project, Session, permission, tool implementation, Artifa
 
 | Executor | Selection | Where the loop runs | Public entry |
 | --- | --- | --- | --- |
-| Hyperbot | default for `--mode local` and default release packages; `--hyperbot` or `SCIENCE_AGENT_EXECUTOR=hyperbot` | Hyperbot headless service, bundled in release packages or external for local source | API directly on `:4310` |
-| JiuwenSwarm | default for Docker; `--jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` | JiuwenSwarm, bridged by the ScienceDiscovery adapter | adapter `:4310`, API moves to `:4410` |
+| Hyperbot | default for `--mode local`, Docker, and release packages; `--hyperbot` or `SCIENCE_AGENT_EXECUTOR=hyperbot` | Hyperbot headless service, bundled in Docker and release packages, external for local source | API directly on `:4310` |
+| JiuwenSwarm | `--jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` | JiuwenSwarm, bridged by the ScienceDiscovery adapter | adapter `:4310`, API moves to `:4410` |
 | Native | `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native` | `services/api/src/native-agent/` | API directly on `:4310` |
 
 The important invariant is that **changing executor does not move authoritative product state out of the API**. `createAgentRun()` selects among `createHyperbotAgentFactory`, `createJiuwenSwarmAgentFactory`, and `createNativeAgent` through `configuredAgentExecutor()`.
@@ -85,7 +85,7 @@ Hyperbot headless service
    └─ host tool calls ──▶ API tool bridge ──▶ Runner / MCP / workspace / etc.
 ```
 
-Default release packages embed the Hyperbot runtime and start it as a supervised launcher child; a local source stack connects to the configured Hyperbot headless service. Hyperbot owns the model/tool loop, while tool execution, permissions, Artifacts, and run events stay with the API. See [Agent backends](../reference/agent-backends.md) for connection variables and the profile.
+Docker and default release packages embed the Hyperbot runtime and start it as a supervised launcher child. A local source stack connects to the configured Hyperbot headless service. Hyperbot owns the model/tool loop, while tool execution, permissions, Artifacts, and run events stay with the API. See [Agent backends](../reference/agent-backends.md) for connection variables and the profile.
 
 ## 3. Startup-mode matrix
 
@@ -96,10 +96,11 @@ Default release packages embed the Hyperbot runtime and start it as a supervised
 | `--mode local` | Hyperbot | not started | 4310 |
 | `--mode local --jiuwenswarm` | JiuwenSwarm | 4310 | 4410 |
 | `--mode local --no-jiuwenswarm` | native | not started | 4310 |
-| `--mode docker` | JiuwenSwarm | 4310 | 4410 |
+| `--mode docker` | Hyperbot | not started | 4310 |
+| `--mode docker --jiuwenswarm` | JiuwenSwarm | 4310 | 4410 |
 | `--mode docker --no-jiuwenswarm` | native | not started | 4310 |
 
-The packaged single-file launcher runs the backend its payload was built with: the default `--backend hyperbot` package runs Hyperbot, and `--backend jiuwenswarm` runs JiuwenSwarm. `--hyperbot`, `--jiuwenswarm`, and `--no-jiuwenswarm` override the packaged or stack default; `--hyperbot` is local-only (`--mode local` or a binary), and Docker rejects it.
+The packaged single-file launcher runs the backend its payload was built with: the default `--backend hyperbot` package runs Hyperbot, and `--backend jiuwenswarm` runs JiuwenSwarm. `--hyperbot`, `--jiuwenswarm`, and `--no-jiuwenswarm` override the packaged or stack default. In Docker Compose, set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` to opt in to JiuwenSwarm.
 
 Runner remains loopback-only on `:4311` by default in any executor.
 
@@ -115,7 +116,7 @@ Runner remains loopback-only on `:4311` by default in any executor.
 | `services/paper` | on-demand Python worker | bounded PDF extraction |
 | `services/gateway` | **not an HTTP service** | bundled Python MCP server code and interpreter environment |
 | JiuwenSwarm | external/bundled runtime | conversation/loop implementation for the JiuwenSwarm executor |
-| Hyperbot | external/bundled runtime | model and tool loop for the Hyperbot executor; embedded and supervised by default release packages |
+| Hyperbot | external/bundled runtime | model and tool loop for the Hyperbot executor; embedded and supervised in Docker and default release packages |
 
 Do not treat `services/gateway` as the current Agent gateway service, and do not treat deer-flow as a current runtime dependency.
 

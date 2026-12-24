@@ -14,7 +14,7 @@
 
 # ScienceDiscovery — single-user local deployment.
 #
-# One service runs the whole stack (runner + control API/UI), mirroring the
+# One service runs the whole stack (Hyperbot + runner + control API/UI), mirroring the
 # process topology of scripts/start-stack.sh.
 #
 # Persistence is a plain host bind mount of ./data. There is deliberately NO
@@ -67,9 +67,9 @@ services:
       SCIENCE_AGENT_LOG_DIR: "${SCIENCE_AGENT_LOG_DIR:-}"
       SCIENCE_AGENT_LOG_MAX_BYTES: "${SCIENCE_AGENT_LOG_MAX_BYTES:-10485760}"
       SCIENCE_AGENT_LOG_BACKUP_COUNT: "${SCIENCE_AGENT_LOG_BACKUP_COUNT:-5}"
-      # The stack defaults to JiuwenSwarm; these settings are forwarded
-      # explicitly because Compose does not pass .env into the container.
-      SCIENCE_AGENT_EXECUTOR: "${SCIENCE_AGENT_EXECUTOR:-}"
+      # The image starts its bundled Hyperbot by default. Explicit backend
+      # selections from .env still reach the stack.
+      SCIENCE_AGENT_EXECUTOR: "${SCIENCE_AGENT_EXECUTOR:-hyperbot}"
       SCIENCE_AGENT_JIUWENSWARM_OVERRIDES: "${SCIENCE_AGENT_JIUWENSWARM_OVERRIDES:-0}"
       JIUWENSWARM_HOME: "${JIUWENSWARM_HOME:-}"
       SCIENCE_AGENT_JIUWENSWARM_PROMPT: "${SCIENCE_AGENT_JIUWENSWARM_PROMPT:-}"

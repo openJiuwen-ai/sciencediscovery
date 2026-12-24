@@ -23,10 +23,9 @@
 # only. Creating the managed starter Python environment remains a separate,
 # channel-dependent step unless an offline package cache is supplied.
 #
-# JiuwenSwarm and the adapter are baked in the same way (also under
-# /opt/sciencediscovery, read-only) and run agent turns by default. JiuwenSwarm's
-# own instance state still lives under the bind-mounted data directory — see
-# scripts/jiuwenswarm.sh and docs/en/getting-started/deployment.md.
+# Hyperbot is bundled under /opt/sciencediscovery and starts on container
+# loopback. JiuwenSwarm and its adapter remain available as a backend option.
+# Both backends keep their writable state in the bind-mounted data directory.
 
 ARG NODE_BUILD_IMAGE=node:22-bookworm
 ARG NODE_RUNTIME_IMAGE=node:22-bookworm-slim
@@ -104,6 +103,7 @@ RUN node scripts/fetch-model-catalog.mjs \
 
 # ---------------------------------------------------------------- builder ---
 FROM ${NODE_BUILD_IMAGE} AS builder
+ARG TARGETARCH
 ARG PNPM_VERSION
 ARG PYTHON_VERSION
 ARG JIUWENSWARM_TAG
@@ -237,6 +237,16 @@ RUN --mount=type=cache,target=/root/.cache/uv \
  && UV_PROJECT_ENVIRONMENT=/opt/sciencediscovery/envs/evolve \
       uv sync --project services/evolve --locked --extra candidates --python "${PYTHON_VERSION}"
 
+# Use the same pinned runtime and Worker dependencies as the Linux release binary.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv venv --python "${PYTHON_VERSION}" --managed-python /opt/sciencediscovery/envs/hyperbot \
+ && node scripts/binary-release/bundle-payload-hyperbot.mjs \
+      --arch "$TARGETARCH" \
+      --python /opt/sciencediscovery/envs/hyperbot/bin/python \
+      --destination /opt/sciencediscovery/hyperbot \
+      --cache /tmp/hyperbot-build \
+ && rm -rf /tmp/hyperbot-build
+
 # ---------------------------------------------------------------- runtime ---
 FROM ${NODE_RUNTIME_IMAGE} AS runtime
 
@@ -270,6 +280,8 @@ ENV NODE_ENV=production \
     SCIENCE_AGENT_PROVISIONER_SEED_PATH=/opt/sciencediscovery/provisioner/micromamba \
     SCIENCE_AGENT_MODEL_CATALOG_PATH=/opt/sciencediscovery/resources/model-catalog/models-dev.json \
     SCIENCE_AGENT_ENVS_ROOT=/opt/sciencediscovery/envs \
+    SCIENCE_AGENT_BUNDLED_HYPERBOT_HOME=/opt/sciencediscovery/hyperbot \
+    SCIENCE_AGENT_BUNDLED_HYPERBOT_PYTHON=/opt/sciencediscovery/envs/hyperbot/bin/python \
     SCIENCE_AGENT_PAPER_PYTHON_PATH=/opt/sciencediscovery/envs/paper/bin/python \
     SCIENCE_AGENT_GATEWAY_PYTHON_PATH=/opt/sciencediscovery/envs/gateway/bin/python \
     SCIENCE_AGENT_ADAPTER_PYTHON_PATH=/opt/sciencediscovery/envs/adapter/bin/python \

@@ -41,7 +41,7 @@ import { sessionTrajectory, trajectoryMaxEvents } from "../trajectory.js";
 import { jiuwenSwarmConfigFromEnv, jiuwenSwarmWebBackend, webSettingsBackends, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
 import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
 import { hyperbotConfigFromEnv } from "../agent-run/hyperbot-agent.js";
-import { currentHyperbotConnection, resolveHyperbotConnection, writeHyperbotConnection } from "../agent-run/hyperbot-connection.js";
+import { currentHyperbotConnection, isManagedHyperbotConnection, resolveHyperbotConnection, writeHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { recoverHyperbotRuns } from "../agent-run/hyperbot-run-recovery.js";
 import { handleHyperbotModelGateway } from "../agent-run/hyperbot-model-gateway.js";
 import { handleHyperbotSearchGateway } from "./hyperbot-search.js";
@@ -2721,6 +2721,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (url.pathname === "/api/hyperbot/connection" && request.method === "PUT") {
         if (agentExecutor !== "hyperbot") {
           throw new ApiStatusError(409, "Hyperbot connection settings apply only when the Hyperbot backend is selected");
+        }
+        if (isManagedHyperbotConnection()) {
+          throw new ApiStatusError(409, "The bundled Hyperbot connection is managed by the Docker container");
         }
         const body = await readJson<Record<string, unknown>>(request);
         if (body === null || typeof body !== "object" || Array.isArray(body)) {

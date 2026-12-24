@@ -50,13 +50,13 @@
 
 当前有三条 executor：
 
-- **Hyperbot**：`services/api/src/agent-run/hyperbot-agent.ts`（本地源码与默认发行包的默认后端）
-- **JiuwenSwarm**：`services/api/src/agent-run/jiuwenswarm-agent.ts` + `services/adapter/`（Docker 镜像的默认后端）
+- **Hyperbot**：`services/api/src/agent-run/hyperbot-agent.ts`（本地源码、Docker 与发行包的默认后端）
+- **JiuwenSwarm**：`services/api/src/agent-run/jiuwenswarm-agent.ts` + `services/adapter/`
 - **native**：`services/api/src/native-agent/`
 
 `services/api/src/agent-run/create-agent-run.ts` 是公共 seam。
 
-本地源码（`--mode local`）与默认发行包使用 Hyperbot；Docker 镜像使用 JiuwenSwarm。`--jiuwenswarm` 与 `--no-jiuwenswarm` 可覆盖默认值；`SCIENCE_AGENT_EXECUTOR` 可直接选择 `hyperbot`、`jiuwenswarm` 或 `native`。
+本地源码（`--mode local`）、Docker 与默认发行包使用 Hyperbot。Docker 和发行包启动内置服务，本地源码连接已配置的服务。启动脚本支持 `--jiuwenswarm`，Docker Compose 可在 `.env` 中设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm`。使用 `--no-jiuwenswarm` 或设置 `SCIENCE_AGENT_EXECUTOR=native` 可切换为原生循环。
 
 ### 2.3 Runner 只负责执行
 

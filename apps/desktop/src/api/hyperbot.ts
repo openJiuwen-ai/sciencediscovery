@@ -28,6 +28,8 @@ export interface HyperbotConnectionStatus {
   /** Whether this installation actually runs the Hyperbot executor. */
   enabled: boolean;
   configured: boolean;
+  /** Whether the launcher manages the connection and settings are read-only. */
+  managed?: boolean;
   /** Stable field identifiers still absent; `model` means "MODEL or GATEWAY_TOKEN". */
   missing: string[];
   source: HyperbotConnectionSource | null;

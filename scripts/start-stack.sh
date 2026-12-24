@@ -18,20 +18,18 @@
 # its prebuilt image and bind-mounted runtime paths. Both modes reuse the same
 # process ordering, health waits, and shutdown handling.
 #
-# Local mode defaults to Hyperbot. The existing Docker image defaults to
-# its bundled JiuwenSwarm runtime.
+# Both modes default to Hyperbot. Docker starts the runtime baked into its image.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
 Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm | --hyperbot] [--no-build] [--no-node-build]
-       ./scripts/start-stack.sh --mode docker [--no-jiuwenswarm] [--no-build]
+       ./scripts/start-stack.sh --mode docker [--jiuwenswarm | --no-jiuwenswarm | --hyperbot] [--no-build]
 
   --mode local    read .env, optionally install/build, and use data/envs
                   (Hyperbot by default)
   --mode docker   use the prebuilt image environments and container checks
-                  (JiuwenSwarm by default, since the image always bakes it
-                  in; --no-jiuwenswarm opts out)
+                  (bundled Hyperbot by default)
   --no-build      skip install/build work (implicit in docker mode)
   --no-node-build skip only the Node install/build; still provision the Python
                   service environments, whose editable installs record absolute
@@ -48,7 +46,7 @@ Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm |
   --no-jiuwenswarm
                   run agent turns on the native loop instead in either mode.
                   Also settable as SCIENCE_AGENT_EXECUTOR=native.
-  --hyperbot      use an external Hyperbot headless service (local default).
+  --hyperbot      use Hyperbot (default); Docker can start the bundled runtime.
 
 Environment:
   SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS
@@ -126,11 +124,6 @@ if [[ "$mode" != "local" && "$mode" != "docker" ]]; then
   usage >&2
   exit 2
 fi
-if [[ "$mode" == "docker" && "$backend_option" == "hyperbot" ]]; then
-  echo "--hyperbot requires --mode local." >&2
-  exit 2
-fi
-
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repository_root="$(cd -- "$script_dir/.." && pwd)"
 source "$script_dir/swarm-env.sh"
@@ -138,11 +131,7 @@ cd "$repository_root"
 
 configure_backend() {
   configure_swarm_environment
-  local default_backend=hyperbot
-  if [[ "$mode" == "docker" ]]; then
-    default_backend=jiuwenswarm
-  fi
-  local selected="${backend_option:-${SCIENCE_AGENT_EXECUTOR:-$default_backend}}"
+  local selected="${backend_option:-${SCIENCE_AGENT_EXECUTOR:-hyperbot}}"
   case "$selected" in
     jiuwenswarm)
       use_jiuwenswarm=1
@@ -705,7 +694,7 @@ prepare_docker() {
   data_dir="$(absolute_from_repository "$data_dir")"
   export SCIENCE_AGENT_DATA_DIR="$data_dir"
 
-  # JiuwenSwarm front door (SCIENCE_AGENT_ADAPTER=1 by default):
+  # The optional JiuwenSwarm front door:
   # same baked-environment convention as gateway_python, the adapter's own
   # venv the Dockerfile syncs into $envs_root/adapter.
   if [[ "${SCIENCE_AGENT_ADAPTER:-0}" == "1" ]]; then
@@ -949,6 +938,9 @@ start_stack() {
     api_command=(env "SCIENCE_AGENT_PORT=$legacy_port" "SCIENCE_AGENT_PUBLIC_PORT=$public_port" "${api_command[@]}")
   fi
 
+  if [[ "$mode" == "docker" && "${SCIENCE_AGENT_EXECUTOR:-}" == "hyperbot" ]]; then
+    api_command=(node "$script_dir/docker-hyperbot.mjs" "$repository_root" "$data_dir" "${api_command[@]}")
+  fi
   echo "Starting the control API..." >&2
   if [[ "$api_foreground" -eq 1 ]]; then
     "${api_command[@]}"

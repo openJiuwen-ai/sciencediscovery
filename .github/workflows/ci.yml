@@ -1425,7 +1425,8 @@ jobs:
           # and report the bubblewrap sandbox.
           health_json="${RUNNER_TEMP}/health.json"
           jq -e '.status == "ok"' "$health_json" >/dev/null || fail "API status is not ok"
-          jq -e '.agentExecutor == "jiuwenswarm"' "$health_json" >/dev/null || fail "Docker did not start its default JiuwenSwarm backend"
+          jq -e '.agentExecutor == "hyperbot" and .hyperbotConfigured == true' "$health_json" >/dev/null \
+            || fail "Docker did not start and configure its bundled Hyperbot backend"
           jq -e '.runner.status == "ok"' "$health_json" >/dev/null || fail "runner status is not ok"
           jq -e '.runner.sandbox == "bubblewrap"' "$health_json" >/dev/null || fail "runner does not report the bubblewrap sandbox"
 
@@ -1474,6 +1475,65 @@ jobs:
             || fail "the bubblewrap probe failed inside the container"
 
           echo "deployment contract OK"
+
+      - name: Keep the bundled Hyperbot connection configured after restart
+        run: |
+          origin="http://127.0.0.1:${SD_PORT}"
+          auth="Authorization: Bearer ${SD_AUTH_TOKEN}"
+          connection=$(curl -fsS -H "$auth" "$origin/api/hyperbot/connection")
+          jq -e '.managed == true and .configured == true' <<< "$connection" >/dev/null
+
+          # Replay the prefilled form, including its non-secret fields only.
+          patch=$(jq -c '{url, modelRoute, model, botId, toolCatalog,
+            unlimitedModelTurns: (.unlimitedModelTurns // false)}' <<< "$connection")
+          status=$(curl -sS -o "${RUNNER_TEMP}/hyperbot-write.json" -w '%{http_code}' \
+            -H "$auth" -H 'Content-Type: application/json' -X PUT \
+            --data "$patch" "$origin/api/hyperbot/connection")
+          if [ "$status" != "409" ]; then
+            echo "::error::Writing the bundled connection returned HTTP ${status}, expected 409"
+            exit 1
+          fi
+          test ! -e data/hyperbot/connection.json
+
+          # Simulate a file left by Save in an older image. Its ephemeral URL
+          # must not suppress the bundled runtime on the next boot.
+          jq . <<< "$patch" > data/hyperbot/connection.json
+          docker compose restart sciencediscovery
+          for _ in $(seq 1 60); do
+            curl -fsS "$origin/health" >/dev/null 2>&1 && break
+            sleep 5
+          done
+          curl -fsS -H "$auth" "$origin/health" \
+            | jq -e '.agentExecutor == "hyperbot" and .hyperbotConfigured == true' >/dev/null
+          curl -fsS -H "$auth" "$origin/api/hyperbot/connection" \
+            | jq -e '.managed == true and .configured == true' >/dev/null
+
+      - name: Apply external Hyperbot connection settings without restarting
+        run: |
+          origin="http://127.0.0.1:${SD_PORT}"
+          auth="Authorization: Bearer ${SD_AUTH_TOKEN}"
+
+          # A complete saved connection selects external mode. Health and
+          # settings only need its configuration, without a model server.
+          printf '%s\n' '{"url":"http://127.0.0.1:18080","token":"compose-fixture-hyperbot-token","modelRoute":"fixture-route","model":"before"}' \
+            > data/hyperbot/connection.json
+          docker compose restart sciencediscovery
+          for _ in $(seq 1 60); do
+            curl -fsS "$origin/health" >/dev/null 2>&1 && break
+            sleep 5
+          done
+          curl -fsS -H "$auth" "$origin/health" \
+            | jq -e '.hyperbotConfigured == true and .steerSupported == false' >/dev/null
+          curl -fsS -H "$auth" "$origin/api/hyperbot/connection" \
+            | jq -e '(.managed != true) and .configured and .source == "file" and .model == "before"' >/dev/null
+
+          curl -fsS -H "$auth" -H 'Content-Type: application/json' -X PUT \
+            --data '{"url":"http://127.0.0.1:18081","model":"after","gatewayToken":"compose-fixture-gateway-token"}' "$origin/api/hyperbot/connection" \
+            | jq -e '.configured and .source == "file" and .model == "after"' >/dev/null
+          curl -fsS -H "$auth" "$origin/api/hyperbot/connection" \
+            | jq -e '.url == "http://127.0.0.1:18081" and .model == "after"' >/dev/null
+          curl -fsS -H "$auth" "$origin/health" \
+            | jq -e '.hyperbotConfigured == true and .steerSupported == true' >/dev/null
 
       - name: Report the image
         if: always()

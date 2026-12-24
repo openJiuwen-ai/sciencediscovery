@@ -79,6 +79,27 @@ async function mount(element: React.ReactElement): Promise<ReactTestRenderer> {
   return view;
 }
 
+test("the settings page displays a managed connection without an editable form", async () => {
+  const client = new Client(() => ({
+    ...unconfigured,
+    configured: true,
+    managed: true,
+    missing: [],
+    source: "env",
+    url: "http://127.0.0.1:30857",
+    hasToken: true,
+    hasGatewayToken: true,
+  }));
+  const view = await mount(<HyperbotSettings client={client} />);
+
+  assert.ok(markup(view).includes(TEXT.settings.system.hyperbot.managed));
+  assert.ok(markup(view).includes(TEXT.settings.system.hyperbot.statusConnected));
+  assert.equal(view.root.findAllByType("input").length, 0);
+  assert.equal(view.root.findAllByType("button").length, 0);
+  assert.deepEqual(client.calls, [{ method: "GET", path: "/api/hyperbot/connection" }]);
+  await act(async () => view.unmount());
+});
+
 test("the settings page lists the missing fields and saves the connection", async () => {
   setLanguage("zh-CN");
   let status: HyperbotConnectionStatus = { ...unconfigured };

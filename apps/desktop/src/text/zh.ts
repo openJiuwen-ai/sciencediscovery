@@ -2797,6 +2797,7 @@ export const ZH = {
       },
       hyperbot: {
         heading: "Hyperbot 连接",
+        managed: "Docker 会自动启动内置的 Hyperbot 并管理连接。",
         intro:
           "当前版本运行在 Hyperbot 后端上，它连接一个需要单独部署的 Hyperbot 服务。这里的设置保存在本机，由本地服务栈读取，不需要再手工设置环境变量。",
         unsupported: "只有在选中 Hyperbot 后端时，这些设置才会生效。",
