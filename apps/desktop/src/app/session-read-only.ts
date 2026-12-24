@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
-import type { SessionDetail } from "../api/types.js";
+import type { Session, SessionDetail } from "../api/types.js";
 
 /** Why a Session's composer is inert. */
 export type SessionReadOnly = "archived" | "evidence";
@@ -33,11 +33,34 @@ export type SessionReadOnly = "archived" | "evidence";
  * Archived is answered first: an archived evidence import is still archived,
  * and that is the state the reader can undo from the sidebar.
  */
-export function sessionReadOnly(detail: SessionDetail | undefined): SessionReadOnly | undefined {
+export function sessionReadOnly(
+  detail: Pick<Session, "archivedAt" | "researchSnapshot"> | undefined,
+): SessionReadOnly | undefined {
   if (detail === undefined) return undefined;
   if (detail.archivedAt !== undefined) return "archived";
   if (isEvidenceSessionReadOnly(detail)) return "evidence";
   return undefined;
+}
+
+/** The sidebar row for the open Session, available before its detail GET. */
+export function listedSession(
+  sessionsByProject: Record<string, Session[]>,
+  sessionId: string | undefined,
+): Session | undefined {
+  if (sessionId === undefined) return undefined;
+  for (const sessions of Object.values(sessionsByProject)) {
+    const found = sessions.find((session) => session.id === sessionId);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** Prefer the loaded detail; while it is missing, the listed row still counts. */
+export function openSessionRecord(
+  detail: SessionDetail | undefined,
+  listed: Session | undefined,
+): SessionDetail | Session | undefined {
+  return detail ?? listed;
 }
 
 /**
@@ -50,7 +73,7 @@ export function sessionReadOnly(detail: SessionDetail | undefined): SessionReadO
  * one decision instead of repeating `sessionReadOnly(...) === undefined`.
  */
 export function writableAction<Action>(
-  detail: SessionDetail | undefined,
+  detail: Pick<Session, "archivedAt" | "researchSnapshot"> | undefined,
   action: Action,
 ): Action | undefined {
   return sessionReadOnly(detail) === undefined ? action : undefined;

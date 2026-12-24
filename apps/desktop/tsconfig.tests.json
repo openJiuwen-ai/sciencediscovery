@@ -11,6 +11,8 @@
     "tests/research-package-copy-client-swap.test.tsx",
     "tests/research-package-copy-leave-back.test.tsx",
     "tests/research-package-copy-multi.test.tsx",
+    "tests/research-package-snapshot-listed.test.tsx",
+    "tests/session-read-only.test.ts",
     "tests/support/dom-renderer.ts",
     "tests/support/react-test-renderer.d.ts",
     "vite.config.ts"

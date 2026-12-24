@@ -62,7 +62,7 @@ import { saveTrajectoryExport } from "./app/trajectory-export.js";
 import { exportShellBridge } from "./app/export-bridge.js";
 import { openTrajectoryExport } from "./api/trajectory.js";
 import { retryBlockedReason } from "./app/send-gate.js";
-import { sessionReadOnly, writableAction } from "./app/session-read-only.js";
+import { listedSession, openSessionRecord, sessionReadOnly, writableAction } from "./app/session-read-only.js";
 import { useIdeaResearches } from "./app/use-idea-researches.js";
 import { useJiuwenReadiness, jwReadyFromBridge, reportUiPainted, wizardIntroHandled } from "./app/shell-bridge.js";
 import type { ToolDetail } from "./app/tool-io.js";
@@ -1036,7 +1036,10 @@ export function App({ initialToken }: Props) {
   // closed gate has three causes and only two of them are read-only. The
   // listeners are installed regardless of that: a file dropped on a page that
   // ignores it would otherwise navigate away from the app entirely.
-  const readOnly = sessionReadOnly(state.detail);
+  const listedOpen = listedSession(state.sessionsByProject, state.sessionId);
+  const openRecord = openSessionRecord(state.detail, listedOpen);
+  const readOnly = sessionReadOnly(state.detail) ?? sessionReadOnly(listedOpen);
+  const evidenceReadOnly = isEvidenceSessionReadOnly(state.detail) || isEvidenceSessionReadOnly(listedOpen);
   const bootReady = boot === "ready";
   const canUpload = bootReady && readOnly === undefined && !state.copyWriteBlocked;
   /** The same reason the upload refusal gives, so the plus, a paste and the drop
@@ -1358,12 +1361,12 @@ export function App({ initialToken }: Props) {
     // Keep the draft. Returning false leaves the composer text in place, and
     // this press is not held to fire after the copy GET lands.
     if (state.copyWriteBlocked || actions.copyWritesBlocked()) return false;
-    if (isEvidenceSessionReadOnly(state.detail)) { actions.toast(TEXT.researchPackage.readOnly, "error"); return true; }
+    if (evidenceReadOnly) { actions.toast(TEXT.researchPackage.readOnly, "error"); return true; }
     // An archived Session is read-only on the server, and the composer alone is
     // not enough: a Session with no transcript opens on the welcome page, whose
     // composer had no reason to show. The refusal belongs at the send, where it
     // is one rule for both surfaces.
-    if (state.detail?.archivedAt !== undefined) { actions.toast(TEXT.errors.archivedComposer, "error"); return true; }
+    if (openRecord?.archivedAt !== undefined) { actions.toast(TEXT.errors.archivedComposer, "error"); return true; }
     // The Idea Tree token the parameters card seeded. The composer will not send
     // it without a task, so a task is always here; composing rather than
     // deferring is what keeps the card out of the send path.
@@ -2134,7 +2137,8 @@ export function App({ initialToken }: Props) {
     // transcript *and* in the middle of the welcome page, and an archived
     // Session with an empty transcript takes the second path. Passing the reason
     // only where the transcript is non-empty left that Session looking writable.
-    readOnlyReason: state.detail?.archivedAt !== undefined ? TEXT.errors.archivedComposer : undefined,
+    readOnlyReason: readOnly === "archived" ? TEXT.errors.archivedComposer
+      : readOnly === "evidence" ? TEXT.researchPackage.readOnly : undefined,
     onApprovalMode: (mode) => {
     // The choice is remembered before it is applied: a new conversation started
     // from this instance inherits it, and the selector on the landing page has
@@ -2339,7 +2343,7 @@ export function App({ initialToken }: Props) {
             // An archived Session or an imported evidence snapshot keeps its bar
             // even with an empty transcript: that bar is where its read-only
             // state is named (#2217 review).
-            readOnly: sessionReadOnly(state.detail) !== undefined,
+            readOnly: readOnly !== undefined,
             sessionId: state.sessionId,
             view: sessionView,
           }) ? (
@@ -2372,7 +2376,7 @@ export function App({ initialToken }: Props) {
               running={state.running}
               sessionId={state.sessionId}
             />
-          ) : landing ? (
+          ) : landing && !evidenceReadOnly ? (
             /* The page's category and its open topic row belong to one
                session; the key is what ends them when the session does. */
             <Landing
@@ -2480,7 +2484,7 @@ export function App({ initialToken }: Props) {
                 />
               </CheckpointRefusedProvider>
               {archivedBanner}
-          {isEvidenceSessionReadOnly(state.detail) ? null : (
+          {evidenceReadOnly ? null : (
             /* The design's seat (F15): the queue card and the composer are two
                 boxes stacked in one column — the card lists the queued rows
                 above, and the input's top edge sits over the card's bottom
@@ -2494,10 +2498,10 @@ export function App({ initialToken }: Props) {
               <div className="permission-seat" ref={setPermissionHost} />
               {state.queuedRuns.length > 0 ? (
                 <QueueCard
-                  onCancel={sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined}
-                  onEdit={sessionReadOnly(state.detail) === undefined ? editQueuedRun : undefined}
-                  onReorder={sessionReadOnly(state.detail) === undefined ? actions.reorderQueue : undefined}
-                  onSendNow={sessionReadOnly(state.detail) === undefined ? actions.sendQueuedRunNow : undefined}
+                  onCancel={sessionReadOnly(openRecord) === undefined ? actions.cancelQueuedRun : undefined}
+                  onEdit={sessionReadOnly(openRecord) === undefined ? editQueuedRun : undefined}
+                  onReorder={sessionReadOnly(openRecord) === undefined ? actions.reorderQueue : undefined}
+                  onSendNow={sessionReadOnly(openRecord) === undefined ? actions.sendQueuedRunNow : undefined}
                   queuedRuns={state.queuedRuns}
                 />
               ) : null}

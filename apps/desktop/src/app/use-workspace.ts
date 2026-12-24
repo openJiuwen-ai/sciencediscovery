@@ -37,6 +37,7 @@ import {
   artifactHitPlan, isSearchable, pendingArtifactHit, SEARCH_DEBOUNCE_MS, withoutArchivedHits, type PendingArtifact,
 } from "./session-search.js";
 
+import { listedSession, sessionReadOnly } from "./session-read-only.js";
 import { sessionTitle } from "./session-title.js";
 import { pushToast } from "./toast-stack.js";
 import { formatByteLimit, splitBySize } from "./upload.js";
@@ -883,6 +884,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const holdCopyWrite = () => {
     setCopyWriteBlocked(writesBlocked());
   };
+  const openSessionReadOnly = () => {
+    const id = sessionRef.current;
+    if (id === undefined) return false;
+    return sessionReadOnly(detailsBySession.current.get(id)) !== undefined
+      || sessionReadOnly(listedSession(sessionsByProjectRef.current, id)) !== undefined;
+  };
+  const writesRefused = () => writesBlocked() || openSessionReadOnly();
   /** Bumped by every send. A run's `settle` issues its reads when the turn
    *  ends and writes what they return once they land — a whole round trip
    *  later, and with the composer already usable again (`running` is cleared
@@ -1606,7 +1614,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const ensureSession = useCallback(async (carryDraft = true): Promise<string | undefined> => {
     const open = sessionRef.current;
-    if (open !== undefined) return writesBlocked() ? undefined : open;
+    if (open !== undefined) return writesRefused() ? undefined : open;
     return createOpenSession(carryDraft);
   }, [createOpenSession]);
 
@@ -1842,7 +1850,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const sendAttachments = useCallback(
     async (sent: readonly Attachment[]): Promise<boolean> => {
       if (sent.length === 0) return false;
-      if (writesBlocked()) return false;
+      if (writesRefused()) return false;
       const ids = sent.map((item) => item.id);
       const view = viewEpoch.current;
       setUploading(true);
@@ -1895,7 +1903,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const uploadFiles = useCallback(
     async (files: File[]): Promise<boolean> => {
       if (files.length === 0) return false;
-      if (writesBlocked()) return false;
+      if (writesRefused()) return false;
       // Both limits are local decisions, made before anything is drawn: a file
       // the route would refuse must not appear as a card that is uploading.
       const { accepted, oversized } = uploadLimit === undefined
@@ -2252,7 +2260,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const sendQueuedRunNow = useCallback(
     async (runId: string) => {
       const target = sessionRef.current;
-      if (!target || writesBlocked()) return;
+      if (!target || writesRefused()) return;
       const run = queuedRunsRef.current.find((entry) => entry.id === runId);
       if (!run || run.status !== "queued") return;
       // The bubble is drawn from this, and the row leaves the queue with it:
@@ -2553,7 +2561,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (text === "") return;
       // Do not queue this send for after verification: an auto-continue that
       // arrived too early must be dropped, not delayed onto the copy.
-      if (writesBlocked()) return;
+      if (writesRefused()) return;
       // A run in flight does not swallow this message: the server queues it
       // behind the active run and executes it when the turn ends. The queue
       // branch sends the same request but owns none of the live-run state —
