@@ -16,6 +16,13 @@
 
 import { test, expect } from "./system-fixture.js";
 
+// [windows-desktop, issue #1690] This case switches a session to Full access
+// (always_allow), which the API now refuses unless a sandboxed provider backs
+// it (F16). Without a Runner the route reads as unsandboxed and the switch
+// never lands (409 APPROVAL_MODE_REQUIRES_SANDBOX), so the real bubblewrap
+// Runner is started for this spec like the other Runner-backed system specs.
+test.use({ productEnvironment: { ROUND2_REAL_RUNNER: "1" } });
+
 test("R2-APPC-099 explicit model and approval choices survive opening an older session while new session overrides preserve review model and tolerate blocked storage", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APPC-099" }, { type: "boundary_fixture", description: "Creation fixture adds only a unique title to the real POST; preference fields are unchanged. Second phase blocks only the two preference Storage keys; real Desktop/API/Store remain active" }] }, async ({ page, product, workspace }) => {
   const modelB = await product.api("/api/models", { name: "Explicit preferred B", model: "round2-other", baseUrl: product.model.baseUrl, apiVariant: "openai", apiToken: "owned-preference-key" });
   const previous = await product.api("/api/settings");
