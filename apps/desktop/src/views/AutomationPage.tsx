@@ -249,7 +249,7 @@ function timingFields(form: FormState): string {
   return JSON.stringify({
     kind: form.kind, intervalValue: form.intervalValue, intervalUnit: form.intervalUnit,
     dailyTime: form.dailyTime, weeklyDay: form.weeklyDay, weeklyTime: form.weeklyTime,
-    cron: form.cron, timezone: form.timezone,
+    cron: form.cron, timezone: form.kind === "interval" ? null : form.timezone,
   });
 }
 

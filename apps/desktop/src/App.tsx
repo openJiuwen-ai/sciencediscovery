@@ -282,7 +282,11 @@ export function App({ initialToken }: Props) {
   // a mutable header through every call site.
   const client = useMemo(() => new ApiClient(token, onAuthRejected), [onAuthRejected, token]);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
-  const scheduleCards = useScheduleCards(client, state.sessionId, state.detail?.messages ?? [], setScheduleActive);
+  const scheduleCards = useScheduleCards(client, state.sessionId, state.detail?.messages ?? [], {
+    detailReady: state.detail !== undefined && !state.loadingSession,
+    turnActive: state.running,
+    onScheduleActive: setScheduleActive,
+  });
   useEffect(() => {
     if (!scheduleActive || state.sessionId === undefined) return undefined;
     const timer = setInterval(() => { void actions.refreshOpenSession(); }, 3_000);
