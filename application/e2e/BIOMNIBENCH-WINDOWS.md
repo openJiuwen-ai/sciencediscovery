@@ -1,10 +1,11 @@
 # Windows BiomniBench L5
 
-In this PR (4/8), one packaged-client case (`da-13-3`) copies the scientific
-task from the pinned BiomniBench-DA corpus. Original Linux specs are
-unchanged. Run from the repository root on Windows with an installer built with
-the bundled HyperBot backend. (`da-14-1` and `da-5-1` follow in PRs 5/8 and
-6/8.)
+`da-13-3` is temporarily disabled in Windows L5 due to unstable artifact
+delivery (`trace.md` / `answer.txt` missing after run completion). The harness
+remains in place for `da-14-1` and `da-5-1` (PRs 5/8 and 6/8) and for
+re-enabling `da-13-3` once stabilized. Original Linux specs are unchanged. Run
+from the repository root on Windows with an installer built with the bundled
+HyperBot backend.
 
 Prepare authorized data using `test/benchmarks/biomnibench-da/prepare.py download`
 for `da-13-3` (Hugging Face access conditions apply). Set `BIOMNI_DATA_ROOT` to
@@ -27,9 +28,10 @@ Set these environment variables through your local secret mechanism:
 node application/e2e/run-packaged-smoke.mjs --biomni --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"
 ```
 
-`--biomni` selects only this BiomniBench L5 case (expected count: `1`); `--l5`
-selects all packaged L5 cases (expected count: `4` on Windows), running with
-`--workers=2`. Missing credentials are BLOCKED, not a passing run.
+`--biomni` currently returns `BLOCKED` (exit `2`) without running Playwright
+while `da-13-3` is disabled; `--l5` selects all enabled packaged L5 cases
+(expected count: `3` on Windows), running with `--workers=2`. Missing
+credentials are BLOCKED, not a passing run.
 Playwright must resolve `@playwright/test` from this checkout, with its CLI at
 `.e2e/node_modules/playwright/cli.js`, as required by the packaged runner.
 
