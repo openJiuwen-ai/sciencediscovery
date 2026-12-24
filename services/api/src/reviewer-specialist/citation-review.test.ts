@@ -163,14 +163,56 @@ test("Quick citation review ignores numbered findings lists and ASCII equation l
     "见公式（1）。",
     "见图（1）。",
     "（1）均值上升。（2）方差下降。",
+    "结果如下：（1）均值上升。",
+    "结果（1）、（2）均上升。",
     "The regularization term (L2) is added.",
     "L01: control sample.",
     "The distance² term dominates.",
     "The radius<sup>2</sup> term dominates.",
+    "The time² term dominates.",
+    "The sum² term dominates.",
+    "The difference² term dominates.",
+    "The product² term dominates.",
+    "The field² term dominates.",
+    "The voltage² term dominates.",
+    "The current² term dominates.",
+    "The resistance² term dominates.",
+    "The dose² term dominates.",
+    "The time<sup>2</sup> term dominates.",
   ]) {
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "SKIPPED", body);
     assert.deepEqual(result.findings, [], body);
+  }
+});
+
+test("Quick citation review reports Chinese sentence-final full-width citation markers", () => {
+  for (const body of [
+    "我们使用了该方法（1）。",
+    "我们采用本研究方案（1）。",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "REVISE_AND_RETRY", body);
+    assert.ok(result.findings.some((finding) => finding.code === "CITATION_REFERENCE_MISSING"), body);
+  }
+});
+
+test("Quick citation review recognizes parenthesized domain labels without a reference heading", () => {
+  for (const body of [
+    "A claim （L01）.\n\nL01：一项研究。",
+    "A claim (L01).\n\nL01: A study.",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "ACCEPT_AND_PROCEED", body);
+    assert.deepEqual(result.findings, [], body);
+  }
+  for (const body of [
+    "A claim （L01）.",
+    "A claim (L01).",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "REVISE_AND_RETRY", body);
+    assert.equal(result.findings[0]?.code, "CITATION_REFERENCE_MISSING", body);
   }
 });
 

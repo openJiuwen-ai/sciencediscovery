@@ -89,6 +89,19 @@ test("full-width and numbered markers plus Sources/文献 reference lists are bl
     ], true));
 });
 
+test("parenthesized domain labels require platform aliases without a reference heading", () => {
+  for (const body of [
+    "A claim （L01）.\n\nL01：一项研究。",
+    "A claim (L01).\n\nL01: A study.",
+  ]) {
+    assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
+      assert.ok(error instanceof ArtifactPublicationError);
+      assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+      return true;
+    });
+  }
+});
+
 test("units, exponents, ordinary years, version numbers and numeric vectors are not citation structure", () => {
   for (const body of [
     "The area is 25 cm² and the volume is 12 cm³.",
@@ -105,6 +118,16 @@ test("units, exponents, ordinary years, version numbers and numeric vectors are 
     "L01: control sample.",
     "The distance² term dominates.",
     "The radius<sup>2</sup> term dominates.",
+    "The time² term dominates.",
+    "The sum² term dominates.",
+    "The difference² term dominates.",
+    "The product² term dominates.",
+    "The field² term dominates.",
+    "The voltage² term dominates.",
+    "The current² term dominates.",
+    "The resistance² term dominates.",
+    "The dose² term dominates.",
+    "The time<sup>2</sup> term dominates.",
   ]) {
     assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
   }
@@ -116,6 +139,8 @@ test("Chinese equation labels and numbered lists are not citation markers", () =
     "见图（1）和图（2）。",
     "（1）均值上升。（2）方差下降。",
     "（1）均值上升。\n（2）方差下降。",
+    "结果如下：（1）均值上升。",
+    "结果（1）、（2）均上升。",
     "The conversion rate is 63%（1）.",
   ]) {
     if (body.startsWith("The conversion")) {
@@ -123,6 +148,19 @@ test("Chinese equation labels and numbered lists are not citation markers", () =
     } else {
       assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
     }
+  }
+});
+
+test("Chinese sentence-final citation markers are not hidden by label or list heuristics", () => {
+  for (const body of [
+    "我们使用了该方法（1）。",
+    "我们采用本研究方案（1）。",
+  ]) {
+    assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
+      assert.ok(error instanceof ArtifactPublicationError);
+      assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+      return true;
+    });
   }
 });
 

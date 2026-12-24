@@ -39,6 +39,8 @@ export interface CitationStructure {
   hasReferenceEntry: boolean;
   numericMarkers: string[];
   numericDefinitions: Set<string>;
+  domainLabelMarkers: string[];
+  domainDefinitions: Set<string>;
   footnoteMarkers: string[];
   footnoteDefinitions: Set<string>;
   hasDomainLabelMarker: boolean;
@@ -71,7 +73,7 @@ export function isReferenceHeading(line: string): boolean {
   return /^\s*(?:#{1,6}\s*)?(?:\d+(?:\.\d+)*[.)、]?\s*)?(?:references|bibliography|sources|literature cited|works cited|参考文献|引用依据|引用文献|参考资料|参考来源|文献|来源)(?:\s*[（(][^）)]*[）)])?\s*[:：]?\s*$/iu.test(line.trim());
 }
 
-function parseReferenceEntry(line: string, inReferenceSection = false): { numericId?: string; footnoteId?: string } | undefined {
+function parseReferenceEntry(line: string, inReferenceSection = false): { numericId?: string; footnoteId?: string; domainId?: string } | undefined {
   const trimmed = line.trim();
   if (!trimmed) return undefined;
   const bullet = trimmed.match(/^[-*]\s+(.*)$/u);
@@ -81,8 +83,19 @@ function parseReferenceEntry(line: string, inReferenceSection = false): { numeri
   const numeric = candidate.match(/^\[(\d+)\]\s*[:：]?\s*\S/u)
     ?? (inReferenceSection ? candidate.match(/^(\d{1,3})(?:\.(?!\d)\s+|[)）、]\s*)\S/u) : undefined);
   if (numeric) return { numericId: numeric[1] ?? numeric[2]! };
-  if (inReferenceSection && /^\[?L\d{1,4}\]?\s*[:：]\s*\S/iu.test(candidate)) return {};
+  if (inReferenceSection) {
+    const domain = candidate.match(/^\[?(L\d{1,4})\]?\s*[:：]\s*\S/iu);
+    if (domain) return { domainId: domain[1]!.toUpperCase() };
+  }
   return undefined;
+}
+
+const DOMAIN_LABEL_ENTRY_PATTERN = /^(?:[-*]\s+)?\[?(L\d{1,4})\]?\s*[:：]\s*\S/iu;
+const DOMAIN_LABEL_MARKER_PATTERN = /\[(L\d{1,4})\]|（(L\d{1,4})）|\((L\d{2,4})\)/giu;
+
+function parseDomainEntry(line: string): string | undefined {
+  const id = line.trim().match(DOMAIN_LABEL_ENTRY_PATTERN)?.[1];
+  return id?.toUpperCase();
 }
 
 const SUPERSCRIPT_PATTERN = /<sup>\s*(\d+(?:\s*[-–—,]\s*\d+)*)\s*<\/sup>|([¹²³⁴⁵⁶⁷⁸⁹⁰]+)/gu;
@@ -105,7 +118,18 @@ const SUPERSCRIPT_QUANTITY_TOKENS = new Set([
   "force", "energy", "power", "pressure", "temperature", "concentration", "density",
   "intensity", "frequency", "wavelength", "angle", "slope", "ratio", "variance",
   "deviation", "error", "coefficient", "score", "count", "size", "rate",
+  "time", "sum", "difference", "product", "field", "voltage", "current",
+  "resistance", "dose", "flux", "charge", "potential", "gradient", "derivative",
+  "integral", "mean", "median", "sample", "population", "signal", "noise",
+  "amplitude", "phase", "quantum", "yield", "load", "stress", "strain",
+  "moment", "inertia", "momentum", "entropy", "enthalpy", "capacity",
+  "conductance", "reactance", "impedance", "activity",
 ]);
+// A word-attached superscript is a citation only when it sits in a citation
+// position (sentence punctuation, line end, or a following connective), so a
+// novel quantity noun followed by a noun ("time² term") is not guessed from an
+// incomplete quantity list.
+const SUPERSCRIPT_CITATION_FOLLOW = /^(?:[ \t]*(?:$|\r?\n|[.,;:!?)\]}'"»”’，。；：！？、]|\b(?:and|or|but|as|which|that|who|whose|when|while|whereas|after|before|during|respectively|also|however|therefore|thus|then|et\s+al)\b))/iu;
 
 function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
   const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
@@ -114,7 +138,20 @@ function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
   if (!token) return true;
   if (/\d/u.test(token) || token.includes("_")) return false;
   if (token.length === 1) return false;
-  return !SUPERSCRIPT_UNIT_TOKENS.has(token) && !SUPERSCRIPT_QUANTITY_TOKENS.has(token.toLowerCase());
+  if (SUPERSCRIPT_UNIT_TOKENS.has(token) || SUPERSCRIPT_QUANTITY_TOKENS.has(token.toLowerCase())) return false;
+  const after = prose.slice(match.index + match[0].length);
+  return SUPERSCRIPT_CITATION_FOLLOW.test(after);
+}
+
+const CHINESE_LABEL_CONTEXT = /(?:^|[\s，,、；;：:。！？!?（(]|见|如|参看|参见|参考|和|与|及|或|在|是|为|按|根据|依据|对于|由|从|到|至)\s*(?:公式|图|表|式|步骤|方法|第|方案|阶段|部分|章节|附录)\s*[:：]?\s*$/u;
+
+function isChineseLabelReference(before: string): boolean {
+  return CHINESE_LABEL_CONTEXT.test(before);
+}
+
+function isInlineChineseEnumeration(prose: string, match: RegExpExecArray): boolean {
+  const after = prose.slice(match.index + match[0].length);
+  return /^\s*[、，,;；]\s*（\s*\d{1,3}\s*）/u.test(after);
 }
 
 /**
@@ -128,6 +165,7 @@ export function citationStructure(content: string): CitationStructure {
   const lines = normalized.split(/\r?\n/u);
   const bodyLines: string[] = [];
   const numericDefinitions = new Set<string>();
+  const domainDefinitions = new Set<string>();
   const footnoteDefinitions = new Set<string>();
   let hasReferenceHeading = false;
   let hasReferenceEntry = false;
@@ -135,6 +173,7 @@ export function citationStructure(content: string): CitationStructure {
   const collectDefinitions = (line: string, inReferenceSection = false): void => {
     const entry = parseReferenceEntry(line, inReferenceSection);
     if (entry?.numericId) numericDefinitions.add(entry.numericId);
+    if (entry?.domainId) domainDefinitions.add(entry.domainId);
     if (entry?.footnoteId) footnoteDefinitions.add(entry.footnoteId);
   };
   for (const rawLine of lines) {
@@ -162,8 +201,24 @@ export function citationStructure(content: string): CitationStructure {
     bodyLines.push(rawLine);
   }
   const prose = bodyLines.join("\n");
+  const domainLabelMarkers: string[] = [];
+  for (const match of prose.matchAll(DOMAIN_LABEL_MARKER_PATTERN)) {
+    const id = (match[1] ?? match[2] ?? match[3] ?? "").toUpperCase();
+    if (id && !domainLabelMarkers.includes(id)) domainLabelMarkers.push(id);
+  }
+  const domainMarkerSet = new Set(domainLabelMarkers);
+  if (domainMarkerSet.size > 0) {
+    for (const rawLine of bodyLines) {
+      const id = parseDomainEntry(rawLine);
+      if (id && domainMarkerSet.has(id)) {
+        domainDefinitions.add(id);
+        hasReferenceEntry = true;
+      }
+    }
+  }
   const hasReferenceStructure = hasReferenceHeading || hasReferenceEntry
-    || numericDefinitions.size > 0 || footnoteDefinitions.size > 0;
+    || numericDefinitions.size > 0 || footnoteDefinitions.size > 0
+    || domainDefinitions.size > 0;
   const numericMarkers = [...prose.matchAll(/(?:\[|（)\s*(\d{1,3}(?:\s*[-–—]\s*\d{1,3})?(?:\s*[,，]\s*\d{1,3})*)\s*(?:\]|）)/gu)]
     .filter((match) => {
       // Full-width parentheses are citation markers in Chinese prose, but an
@@ -171,10 +226,14 @@ export function citationStructure(content: string): CitationStructure {
       if (match[0].startsWith("（")) {
         const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
         if (/[A-Za-z0-9_]$/u.test(before)) return false;
-        if (/(?:公式|图|表|式|步骤|方法|第|方案|阶段|部分|章节|附录)\s*[:：]?\s*$/u.test(before)) return false;
-        // `（1）...` at a line start or after sentence punctuation is a
-        // numbered list unless the report actually has reference structure.
-        if (!hasReferenceStructure && (before.trim() === "" || /[。！？；;，,.]\s*$/u.test(before))) return false;
+        if (isChineseLabelReference(before)) return false;
+        // `（1）...`, `结果如下：（1）...` and `（1）、（2）...` are numbered
+        // lists unless the report actually has reference structure.
+        if (!hasReferenceStructure && (
+          before.trim() === "" ||
+          /[。！？；;，,.:：、]\s*$/u.test(before) ||
+          isInlineChineseEnumeration(prose, match)
+        )) return false;
       }
       const numbers = match[1]!.split(/\s*[-–—,，]\s*/u);
       if (numbers.length < 2) return true;
@@ -185,7 +244,7 @@ export function citationStructure(content: string): CitationStructure {
     })
     .flatMap((match) => match[1]!.split(/\s*[-–—,，]\s*/u));
   const footnoteMarkers = [...prose.matchAll(/\[\^([^\]]+)\]/gu)].map((match) => match[1]!);
-  const hasDomainLabelMarker = /\[L\d{1,4}\]/iu.test(prose);
+  const hasDomainLabelMarker = domainLabelMarkers.length > 0;
   const hasAuthorYearMarker = /[（(]\s*(?!(?:Version|Release|Revision|Copyright|Updated|Published|Since|Year|Figure|Table|Chapter|Section|Model|No\.|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|Census)\b)[A-Z][A-Za-z'’.-]+(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'’.-]+|&\s*[A-Z][A-Za-z'’.-]+))?[,\s，]+(?:19|20)\d{2}[a-z]?(?:\s*[,;，；][^()\n]*)?\s*[）)]/u.test(prose)
     || /\b(?!(?:Published|Updated|Created|Revised|Retrieved|Accessed|Available|Released|Version|Release|Revision|Copyright|Figure|Table|Section|Chapter|Model|Since|Year|No|In|On|At|By|As|The|This|That|These|Those|We|Our|It|Data|Study|Report|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|Census)\b)[A-Z][A-Za-z'’.-]+(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'’.-]+|&\s*[A-Z][A-Za-z'’.-]+))?\s*[（(]\s*(?:19|20)\d{2}[a-z]?\s*[）)]/u.test(prose)
     || /\b[A-Z][A-Za-z'’.-]+\s+et\s+al\.?[,\s]+(?:19|20)\d{2}[a-z]?\b/u.test(prose);
@@ -200,6 +259,8 @@ export function citationStructure(content: string): CitationStructure {
     hasReferenceEntry,
     numericMarkers,
     numericDefinitions,
+    domainLabelMarkers,
+    domainDefinitions,
     footnoteMarkers,
     footnoteDefinitions,
     hasDomainLabelMarker,
@@ -354,13 +415,16 @@ export function offlineCitationPrecheck(content: Buffer, versionId: string): {
   const hasReferenceHeading = structure.hasReferenceHeading;
   const hasReferenceEntry = structure.hasReferenceEntry;
   const definitionNumbers = structure.numericDefinitions;
+  const domainDefinitions = structure.domainDefinitions;
   const footnoteDefinitions = structure.footnoteDefinitions;
   const numericMarkers = structure.numericMarkers;
+  const domainMarkers = structure.domainLabelMarkers;
   const footnoteMarkers = structure.footnoteMarkers;
   const hasAuthorYearMarker = structure.hasAuthorYearMarker;
   const hasSuperscriptMarker = structure.hasSuperscriptMarker;
   const hasInlineSourceLink = structure.hasInlineSourceLink;
   const hasInlineMarker = numericMarkers.length > 0
+    || domainMarkers.length > 0
     || footnoteMarkers.length > 0
     || hasAuthorYearMarker
     || hasSuperscriptMarker
@@ -374,6 +438,7 @@ export function offlineCitationPrecheck(content: Buffer, versionId: string): {
   if (!hasCitation) return { decision: "SKIPPED", findings: [] };
   const findings: ArtifactReviewFinding[] = [];
   const missingFootnotes = [...new Set(footnoteMarkers.filter((id) => !footnoteDefinitions.has(id)))];
+  const missingDomainReferences = [...new Set(domainMarkers.filter((id) => !domainDefinitions.has(id)))];
   const missingNumericReferences = [...new Set(numericMarkers.filter((id) => !definitionNumbers.has(id)))]
     .filter(() => !hasReferenceHeading && identifiers.length === 0);
   if (obviousMissingIdentifier) {
@@ -386,8 +451,9 @@ export function offlineCitationPrecheck(content: Buffer, versionId: string): {
       status: "open",
     });
   }
-  if (missingFootnotes.length || missingNumericReferences.length || (hasReferenceHeading && !hasReferenceEntry)) {
-    const missing = [...missingFootnotes, ...missingNumericReferences];
+  if (missingFootnotes.length || missingNumericReferences.length || missingDomainReferences.length
+    || (hasReferenceHeading && !hasReferenceEntry)) {
+    const missing = [...missingFootnotes, ...missingDomainReferences, ...missingNumericReferences];
     findings.push({
       code: "CITATION_REFERENCE_MISSING",
       evidenceRefs: [`artifact:${versionId}`],
