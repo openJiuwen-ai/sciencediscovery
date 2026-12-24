@@ -20,12 +20,23 @@ function contractMetadata(contract: WorkflowContract) {
     ...(contract.analysisPreflight ? { analysis_preflight: { engineer_id: contract.analysisPreflight.engineerId, reviewer_id: contract.analysisPreflight.reviewerId } } : {}) };
 }
 
+export interface WorkflowProfileInspection {
+  available: WorkflowProfiles[];
+  missingProfiles: string[];
+  invalidProfiles: string[];
+}
+
 /** Availability exposes choices; it never activates their work. Unselected broken packages remain isolated. */
-export function availableWorkflowProfiles(skills: readonly Skill[], explicit: ReadonlySet<string>): WorkflowProfiles[] {
+export function inspectWorkflowProfiles(skills: readonly Skill[], explicit: ReadonlySet<string>): WorkflowProfileInspection {
   const result: WorkflowProfiles[] = [];
+  const missingProfiles: string[] = [];
+  const invalidProfiles: string[] = [];
   for (const skill of skills) {
     const raw = skill.metadata?.execution_profiles;
-    if (raw === undefined) continue;
+    if (raw === undefined) {
+      missingProfiles.push(skill.id);
+      continue;
+    }
     try {
       if (!record(raw) || raw.version !== 1 || Object.keys(raw).some(key => !["version", "profiles", "after"].includes(key))
         || !record(raw.profiles) || !Object.keys(raw.profiles).length || Object.keys(raw.profiles).length > 8) throw new Error("Invalid execution_profiles");
@@ -49,9 +60,34 @@ export function availableWorkflowProfiles(skills: readonly Skill[], explicit: Re
       result.push({ skillId: skill.id, skillHash: skill.hash, profiles, after: Object.fromEntries(after) });
     } catch (error) {
       if (explicit.has(skill.id)) throw error;
+      invalidProfiles.push(skill.id);
     }
   }
-  return result;
+  return {
+    available: result,
+    missingProfiles: missingProfiles.sort(),
+    invalidProfiles: invalidProfiles.sort(),
+  };
+}
+
+export function availableWorkflowProfiles(skills: readonly Skill[], explicit: ReadonlySet<string>): WorkflowProfiles[] {
+  return inspectWorkflowProfiles(skills, explicit).available;
+}
+
+export function workflowProfileDiagnostics(
+  inspection: WorkflowProfileInspection,
+  requestedSkillIds: readonly string[],
+): NonNullable<SessionRun["workflowDiagnostics"]> {
+  return {
+    profilesAvailable: inspection.available.reduce((total, workflow) => total + workflow.profiles.length, 0),
+    workflowSkills: inspection.available.map(workflow => ({
+      skillId: workflow.skillId,
+      profiles: workflow.profiles.map(profile => profile.id),
+    })),
+    missingProfiles: [...inspection.missingProfiles],
+    invalidProfiles: [...inspection.invalidProfiles],
+    requestedSkillIds: [...new Set(requestedSkillIds)].sort(),
+  };
 }
 
 export function resolveWorkflowProfiles(available: readonly WorkflowProfiles[], requested: SubagentInput["workflow"], base?: WorkflowContract): { selection: Selection; contract: WorkflowContract } {

@@ -33,6 +33,14 @@ graph TD
     I2 --> H[Step 6: Final delivery]
 ```
 
+### Request-scoped workflow stages
+
+When supported, set `task.workflow` on the first dispatch with `skillId: "science-research-team"` and a `profiles` array. Repeat the same declaration for every task in an initial parallel batch. The host retains these stages across continuations.
+
+- Select `knowledge` for literature discovery and extraction.
+- Select `data` for ordinary computation or `comparative-data` for study estimates requiring independent grouping review. Never select both. Supplied comparative data needs evidence inspection only before planning, without added retrieval.
+- Select `report` only for requested reporting.
+
 ## Detailed Steps
 
 ### Step 1 — Coarse-grained intent parsing

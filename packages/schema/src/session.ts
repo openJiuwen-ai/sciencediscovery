@@ -594,9 +594,29 @@ export interface SessionRunEndedOn {
   waitTimeoutMs?: number;
 }
 
+/**
+ * What the runtime actually saw when it resolved the Skill workflow profiles
+ * for a run (#2803). Recorded so a missing or skipped profile declaration is
+ * visible on the run instead of silently changing the requested workflow.
+ */
+export interface SessionRunWorkflowDiagnostics {
+  /** Total profiles declared across the resolved workflow-capable Skills. */
+  profilesAvailable: number;
+  /** Skills that declared valid profiles, with the profile ids they offer. */
+  workflowSkills: Array<{ skillId: string; profiles: string[] }>;
+  /** Resolved Skills whose package declares no metadata.execution_profiles. */
+  missingProfiles: string[];
+  /** Resolved Skills with malformed profiles that were skipped as unrequested. */
+  invalidProfiles: string[];
+  /** Skills requested explicitly by `/` references or recalled from Skill Libraries. */
+  requestedSkillIds: string[];
+}
+
 export interface SessionRun {
   /** Host-validated, request-scoped workflow stages, retained across continuations. */
   workflowSelection?: { skillId: string; skillHash: string; profiles: string[] };
+  /** Snapshot of available, missing, invalid and requested workflow profiles. */
+  workflowDiagnostics?: SessionRunWorkflowDiagnostics;
   /** Trusted notification context, never accepted from SendMessageRequest. */
   notificationDelivery?: {
     sessionId: string; agentId: string; epoch: number; agentEpoch: number;

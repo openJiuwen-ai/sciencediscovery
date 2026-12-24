@@ -242,7 +242,7 @@ import { createAnalysisDispatcher, createDispatchFailureGuard } from "../agent-r
 import { selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "../agent-run/workflow-contract.js";
 import { finalizeStructuredResult } from "../agent-run/structured-finalization.js";
 import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs } from "../agent-run/analysis-preflight.js";
-import { availableWorkflowProfiles, createWorkflowActivation, type WorkflowProfiles } from "../agent-run/workflow-profiles.js";
+import { createWorkflowActivation, inspectWorkflowProfiles, workflowProfileDiagnostics, type WorkflowProfiles } from "../agent-run/workflow-profiles.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { EvolveRunProposal } from "@sciencediscovery/schema";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
@@ -632,6 +632,41 @@ async function recallSkillLibrarySkills(
     throw new Error(result.conflicts.map((conflict) => conflict.message).join(" "));
   }
   return await skillLibraryCatalog.resolveSkills(result.candidates);
+}
+
+async function resolveActiveLeadSkills(
+  skillCatalog: SkillCatalog,
+  skillLibraryCatalog: SkillLibraryCatalog,
+  settingsSnapshot: SessionRun["settingsSnapshot"],
+  skillLibraryRefs: readonly PromptSkillLibraryRef[],
+  query: string,
+): Promise<{ activeSkills: RuntimeSkillSnapshot[]; librarySkillIds: Set<string> }> {
+  const resolvedSkills = skillCatalog.resolve([...new Set(settingsSnapshot.enabledSkillIds)]);
+  if (settingsSnapshot.ideaTreeExecutor) {
+    const frozenWorkflow = await skillCatalog.resolveRevision(settingsSnapshot.ideaTreeExecutor.workflowSkill);
+    const currentIndex = resolvedSkills.findIndex((skill) => skill.id === frozenWorkflow.id);
+    if (currentIndex < 0) throw new Error(`Frozen Idea Tree Workflow Skill is not enabled: ${frozenWorkflow.id}`);
+    resolvedSkills[currentIndex] = frozenWorkflow;
+  }
+  const manualSkills = scopeRuntimeSkills(resolvedSkills, "lead");
+  const librarySkills = skillLibraryRefs.length
+    ? scopeRuntimeSkills(
+        await recallSkillLibrarySkills(skillLibraryCatalog, settingsSnapshot, skillLibraryRefs, query),
+        "lead",
+      )
+    : [];
+  const manualSkillIds = new Set(manualSkills.map((skill) => skill.id));
+  const librarySkillIds = new Set<string>();
+  for (const skill of librarySkills) {
+    if (!manualSkillIds.has(skill.id)) librarySkillIds.add(skill.id);
+  }
+  return {
+    activeSkills: [
+      ...manualSkills,
+      ...librarySkills.filter((skill) => !manualSkillIds.has(skill.id)),
+    ],
+    librarySkillIds,
+  };
 }
 
 function resolveSubagentSpecialist(store: SessionStore, sessionSpecialistId: string | undefined, input: SubagentInput): Specialist | undefined {
@@ -1377,36 +1412,30 @@ async function executeAgentRun(
     if (blockedSkillIds.length) {
       throw new Error(`These skills are not enabled for this Session: ${blockedSkillIds.join(", ")}`);
     }
-    const resolvedSkills = skillCatalog.resolve([...effectiveSkillIds]);
-    if (settingsSnapshot.ideaTreeExecutor) {
-      const frozenWorkflow = await skillCatalog.resolveRevision(settingsSnapshot.ideaTreeExecutor.workflowSkill);
-      const currentIndex = resolvedSkills.findIndex((skill) => skill.id === frozenWorkflow.id);
-      if (currentIndex < 0) throw new Error(`Frozen Idea Tree Workflow Skill is not enabled: ${frozenWorkflow.id}`);
-      resolvedSkills[currentIndex] = frozenWorkflow;
-    }
-    const manualSkills = scopeRuntimeSkills(resolvedSkills, "lead");
-    const librarySkills = body.skillLibraryRefs?.length
-      ? scopeRuntimeSkills(
-          await recallSkillLibrarySkills(skillLibraryCatalog, settingsSnapshot, body.skillLibraryRefs, modelContent),
-          "lead",
-        )
-      : [];
-    const manualSkillIds = new Set(manualSkills.map((skill) => skill.id));
-    for (const skill of librarySkills) {
-      if (!manualSkillIds.has(skill.id)) librarySkillIds.add(skill.id);
-    }
-    activeSkills = [
-      ...manualSkills,
-      ...librarySkills.filter((skill) => !manualSkillIds.has(skill.id)),
-    ];
+    const resolved = await resolveActiveLeadSkills(
+      skillCatalog,
+      skillLibraryCatalog,
+      settingsSnapshot,
+      body.skillLibraryRefs ?? [],
+      modelContent,
+    );
+    activeSkills = resolved.activeSkills;
+    for (const id of resolved.librarySkillIds) librarySkillIds.add(id);
+    const requestedWorkflowIds = new Set([
+      ...composerReferences.filter(reference => reference.kind === "skill").map(reference => reference.id),
+      ...librarySkillIds,
+    ]);
     const contractSkillIds = new Set(settingsSnapshot.skillSelectionMode === "selected" ? activeSkills.map(skill => skill.id)
-      : [...composerReferences.filter(reference => reference.kind === "skill").map(reference => reference.id), ...librarySkillIds]);
+      : [...requestedWorkflowIds]);
     selectedContract = selectedWorkflowContract(activeSkills, contractSkillIds);
-    workflowProfiles = availableWorkflowProfiles(activeSkills, contractSkillIds);
+    const profileInspection = inspectWorkflowProfiles(activeSkills, contractSkillIds);
+    workflowProfiles = profileInspection.available;
     // Session whitelists describe availability, not the intent of every future user turn.
-    const requestedWorkflowIds = new Set([...composerReferences.filter(reference => reference.kind === "skill").map(reference => reference.id), ...librarySkillIds]);
     requiresWorkflowSelection = workflowProfiles.some(workflow => requestedWorkflowIds.has(workflow.skillId));
     if (selectedContract) validateWorkflow(selectedContract);
+    await store.updateSessionRun(sessionId, runId, {
+      workflowDiagnostics: workflowProfileDiagnostics(profileInspection, [...requestedWorkflowIds]),
+    });
   } catch (error) {
     throw new ApiStatusError(400, error instanceof Error ? error.message : "The selected skills are not available");
   }
@@ -4883,6 +4912,30 @@ async function createQueuedRunInner(
   if (skillAuthoringCommandPrompt(prompt)) {
     settingsSnapshot.enabledSkillIds = [...new Set([...settingsSnapshot.enabledSkillIds, "skill-creator"])];
   }
+  let workflowDiagnostics: SessionRun["workflowDiagnostics"];
+  try {
+    const resolved = await resolveActiveLeadSkills(
+      skillCatalog,
+      skillLibraryCatalog,
+      settingsSnapshot,
+      skillLibraryRefs,
+      prompt,
+    );
+    const requestedSkillIds = [
+      ...references.filter(reference => reference.kind === "skill").map(reference => reference.id),
+      ...resolved.librarySkillIds,
+    ];
+    const contractSkillIds = new Set(settingsSnapshot.skillSelectionMode === "selected"
+      ? resolved.activeSkills.map(skill => skill.id)
+      : requestedSkillIds);
+    workflowDiagnostics = workflowProfileDiagnostics(
+      inspectWorkflowProfiles(resolved.activeSkills, contractSkillIds),
+      requestedSkillIds,
+    );
+  } catch {
+    // A run that cannot resolve its skills must still enqueue and report the
+    // same validation error at execution; execution writes diagnostics then.
+  }
   const queuedOrigin = clientTurnOrigin(body);
   const uiLocale = reportUiLocale(body.uiLocale);
   // While the queue is held (Stop closed the wake gate and waiting rows
@@ -4901,6 +4954,7 @@ async function createQueuedRunInner(
     sessionId,
     settingsSnapshot,
     ...(skillLibraryRefs.length ? { skillLibraryRefs } : {}),
+    ...(workflowDiagnostics ? { workflowDiagnostics } : {}),
     ...(uiLocale ? { uiLocale } : {}),
     webForceRefresh: body.webForceRefresh === true || slashRefresh,
   });
