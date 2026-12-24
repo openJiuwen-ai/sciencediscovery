@@ -1657,7 +1657,7 @@ export function App({ initialToken }: Props) {
     resize.viewport,
     sidebar.width,
   );
-  const panelVisible = panelOpen && !accountOpen && !searchPaletteOpen;
+  const panelRequested = workspaceOpen && !accountOpen && !searchPaletteOpen;
 
   /** The ceiling as a phrase, for the two places that state it: the attach
    *  button's tooltip and the drop overlay. `undefined` means the service never
@@ -1810,6 +1810,7 @@ export function App({ initialToken }: Props) {
   const ideaResearch = idea.views.find((view) => view.research.id === ideaResearchId);
 
   const showEvolveRun = (id: string) => {
+    closePanelDetail();
     setEvolveRunId(id);
     // 任务 shows one thing: a research or a legacy tree left selected would keep
     // drawing over the run the reader just asked for, and #1169 requires Evolve
@@ -2512,7 +2513,7 @@ export function App({ initialToken }: Props) {
           // The account page and the search palette are drawn below the
           // panel's full-screen layer, so the reading mode ends when either
           // opens rather than leaving them hidden under the panel.
-          open={panelVisible}
+          open={panelRequested && panelOpen}
           outputs={state.outputs}
           resize={resize}
           sessionId={state.sessionId}
@@ -2537,7 +2538,8 @@ export function App({ initialToken }: Props) {
                 key={evolveRun.id}
                 // The right panel stays mounted when hidden. Drop the card and
                 // its polling then, and while the session or task is changing.
-                memory={panelVisible && state.sessionId && state.detail?.id === state.sessionId &&
+                columnVisible={panelOpen}
+                memory={panelRequested && state.sessionId && state.detail?.id === state.sessionId &&
                   evolveRun.sessionId === state.sessionId ? (
                     <EvolveMemoryCard
                       client={client}

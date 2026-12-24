@@ -61,6 +61,8 @@ const REPLAY_POLL_MS = 2_000;
 
 export interface EvolveDetailProps {
   client: ApiClient;
+  /** The task can stay visible in full screen when the column is hidden by its breakpoint. */
+  columnVisible?: boolean;
   memory?: ReactNode;
   /** Panel-level failures — a lost stream, a refused stop. */
   onError: (message: string) => void;
@@ -69,7 +71,7 @@ export interface EvolveDetailProps {
   run: EvolveRun;
 }
 
-export function EvolveDetail({ client, memory, onError, onRunChanged, run }: EvolveDetailProps) {
+export function EvolveDetail({ client, columnVisible = true, memory, onError, onRunChanged, run }: EvolveDetailProps) {
   const [eventView, setView] = useState<EvolveRunView>(() => ({
     ...emptyRunView(),
     algorithm: run.algorithm,
@@ -389,7 +391,7 @@ export function EvolveDetail({ client, memory, onError, onRunChanged, run }: Evo
 
       {stage || view.roundStartedAt ? <RoundProgress since={view.roundStartedAt} stage={stage} /> : null}
 
-      {memory}
+      {columnVisible || fullscreen ? memory : null}
 
       <section className="evolve-section">
         <h3 className="evolve-section-title">{TEXT.evolve.detail.chartTitle}</h3>

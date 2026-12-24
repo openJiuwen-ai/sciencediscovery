@@ -250,7 +250,28 @@ try {
     await click(root().findByProps({ className: "evolve-run-open" }));
     const collapsed = checkMemory(false, before);
     assert.deepEqual(memoryReads(), [], "opening task detail alone must not read Memory");
-    await click(collapsed);
+    assert.equal(collapsed.props["aria-expanded"], false);
+    // Open a synthetic result through the callback App gives Conversation.
+    // The task must take the right panel back without a separate Back click.
+    const { Conversation } = await import("../../src/views/Conversation.js");
+    const openTool = root().findByType(Conversation).props.onOpenTool;
+    assert.ok(typeof openTool === "function");
+    await act(async () => {
+      openTool({
+        toolId: "sample-count", id: "result", label: "Result", name: "Count files",
+        status: "completed", content: "Fixture count: 3",
+      });
+    });
+    const toolPanel = root().findByProps({ "data-guide": "panel" });
+    assert.equal(toolPanel.type, "aside");
+    const detail = toolPanel.findByProps({ className: "tool-detail" });
+    assert.equal(nodeToText(detail.findByProps({ className: "tool-io-code-text" })), "Fixture count: 3");
+    assert.equal(byClass(root(), "evolve-memory-card").length, 0);
+    assert.deepEqual(memoryReads(), [], "the tool detail must not read Memory");
+    await click(root().findByProps({ className: "evolve-run-open" }));
+    assert.equal(byClass(root(), "tool-detail").length, 0, "opening the task must replace the tool detail");
+    assert.deepEqual(memoryReads(), [], "returning from the tool must leave Memory collapsed");
+    await click(checkMemory(false, before));
     const expanded = checkMemory(true, before);
     const expected = ["GET " + indexPath, "GET " + historyPath].sort();
     assert.deepEqual(memoryReads().sort(), expected, "the first expansion reads each status once");
@@ -271,6 +292,34 @@ try {
     await click(root().findByProps({ className: "evolve-run-open" }));
     checkMemory(false, before, edited);
     assert.deepEqual(memoryReads().sort(), [...expected, ...expected].sort(), "the panel reopens without reading Memory");
+    // The full-screen task sheet is visible below the column's breakpoint.
+    // Crossing it must not discard expanded content or start duplicate reads.
+    const resizeTo = async (width: number) => {
+      await act(async () => {
+        fakeWindow.innerWidth = width;
+        fakeWindow.dispatchEvent(new Event("resize"));
+      });
+    };
+    const fullScreenButton = () => root().findByProps({ className: "evolve-task-fullscreen" });
+    const openCard = checkMemory(false, before, edited);
+    await click(openCard);
+    const started = memoryReads();
+    await click(fullScreenButton());
+    for (const width of [1101, 1100, 980, 1101, 1440, 1100]) {
+      await resizeTo(width);
+      assert.equal(fullScreenButton().props["aria-pressed"], true);
+      assert.equal(byClass(root(), "evolve-memory-card").length, 1, "Memory must stay in full screen at " + width);
+      checkMemory(true, before, edited);
+      assert.deepEqual(memoryReads(), started);
+    }
+    await click(fullScreenButton());
+    assert.equal(byClass(root(), "evolve-memory-card").length, 0, "normal task column hides at 1100px");
+    await resizeTo(1101);
+    checkMemory(false, before, edited);
+    await resizeTo(1440);
+    checkMemory(false, before, edited);
+    assert.deepEqual(memoryReads(), started);
+
   } else {
     assert.equal(byClass(root(), "evolve-memory-card").length, 0, "ordinary chat has no Memory card");
     assert.equal(byClass(root(), "evolve-memory-toggle").length, 0);
