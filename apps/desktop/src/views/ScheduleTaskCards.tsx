@@ -35,15 +35,16 @@ export interface ScheduleCreateCardModel {
 
 interface MessageRef { id: string; role: string; createdAt: string }
 
-function anchorFor(messages: readonly MessageRef[], createdAt: string): string | undefined {
+/** Resolve a created-task card's transcript anchor.
+ *  While the transcript is unsettled, a missing assistant turn keeps the card
+ *  unresolved instead of pinning it to the current last message; the
+ *  last-message fallback for panel-created tasks is only valid once settled. */
+export function scheduleAnchorFor(messages: readonly MessageRef[], createdAt: string, settled: boolean): string | undefined {
   const at = Date.parse(createdAt);
   if (!Number.isFinite(at)) return undefined;
   const atOrAfter = messages.find((message) => message.role === "assistant" && Date.parse(message.createdAt) >= at);
   if (atOrAfter) return atOrAfter.id;
-  // A task made from the automation panel has no creating assistant turn.
-  // Anchor it once to the last message present when it is first observed, so it
-  // is reachable after the panel closes and later turns cannot move it.
-  return messages.at(-1)?.id;
+  return settled ? messages.at(-1)?.id : undefined;
 }
 
 export interface ScheduleCardsOptions {
@@ -106,12 +107,13 @@ export function useScheduleCards(
           for (const card of current) next.set(card.id, { ...card, deleted: true, task: undefined });
           for (const task of result.schedules) {
             const old = previous.get(task.id);
+            const settled = options.detailReady !== false && options.turnActive !== true;
             const anchor = old?.anchorMessageId !== undefined
               ? { anchorMessageId: old.anchorMessageId, anchorResolved: old.anchorResolved ?? true }
               : (() => {
-                const found = anchorFor(messagesRef.current, task.createdAt);
+                const found = scheduleAnchorFor(messagesRef.current, task.createdAt, settled);
                 if (found !== undefined) return { anchorMessageId: found, anchorResolved: true };
-                if (options.detailReady !== false && options.turnActive !== true) return { anchorMessageId: null, anchorResolved: true };
+                if (settled) return { anchorMessageId: null, anchorResolved: true };
                 return {};
               })();
             next.set(task.id, {

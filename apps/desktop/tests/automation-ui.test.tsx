@@ -42,7 +42,7 @@ import {
 import { TEXT } from "../src/text.js";
 import { AutomationPage } from "../src/views/AutomationPage.js";
 import { Rail } from "../src/views/Rail.js";
-import { ScheduleTaskCards } from "../src/views/ScheduleTaskCards.js";
+import { ScheduleTaskCards, scheduleAnchorFor } from "../src/views/ScheduleTaskCards.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -491,7 +491,7 @@ test("changing only the timezone of an after task does not rewrite its timing", 
   let view!: ReactTestRenderer;
   await act(async () => { view = create(<AutomationPage client={client} initialTask={task} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
   try {
-    await change(view, input(view, TEXT.automation.fields.timezone), "UTC");
+    await change(view, input(view, TEXT.automation.fields.timezone), "Asia/Tokyo");
     await click(view, button(view, TEXT.automation.actions.save));
     const patch = calls.find((call) => call.method === "PATCH");
     assert.ok(patch);
@@ -499,4 +499,14 @@ test("changing only the timezone of an after task does not rewrite its timing", 
   } finally {
     await act(async () => { view.unmount(); });
   }
+});
+
+test("an active turn keeps the created-task anchor unresolved until its assistant reply exists", () => {
+  const createdAt = "2026-01-01T00:01:00.000Z";
+  const user = { id: "u1", role: "user", createdAt: "2026-01-01T00:00:00.000Z" };
+  const assistant = { id: "a1", role: "assistant", createdAt: "2026-01-01T00:02:00.000Z" };
+  assert.equal(scheduleAnchorFor([user], createdAt, false), undefined);
+  assert.equal(scheduleAnchorFor([user, assistant], createdAt, false), "a1");
+  assert.equal(scheduleAnchorFor([user], "2026-01-01T00:03:00.000Z", false), undefined);
+  assert.equal(scheduleAnchorFor([user], "2026-01-01T00:03:00.000Z", true), "u1");
 });
