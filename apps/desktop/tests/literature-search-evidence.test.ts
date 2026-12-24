@@ -178,6 +178,8 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## References\n\nMcDonald, 2025, bioRxiv.",
     "\n## References\n\nLeCun 2025 bioRxiv.",
     "\n## References\n\nSmith JA, 2025, bioRxiv.",
+    "\n## References\n\nSmith-Jones, 2025, bioRxiv.",
+    "\n## References\n\nO'Connor 2025 bioRxiv.",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
   }
@@ -254,6 +256,11 @@ test("truthful negative bioRxiv wording outside Methods is not mistaken for a re
     "\n## Results\n\nOn Jan. 15, 2025, bioRxiv was not successful.",
     "\n## Results\n\nIn January, 2025, bioRxiv was not successful.",
     "\n## Limitations\n\nAs of January, 2025, bioRxiv was unavailable.",
+    "\n## Results\n\nMid-2025, bioRxiv was not successful.",
+    "\n## Results\n\nEarly-2025, bioRxiv was not successful.",
+    "\n## Results\n\nLate-2025, bioRxiv was not successful.",
+    "\n## Results\n\nPre-2025, bioRxiv was not successful.",
+    "\n## Results\n\nPost-2025, bioRxiv was not successful.",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });
