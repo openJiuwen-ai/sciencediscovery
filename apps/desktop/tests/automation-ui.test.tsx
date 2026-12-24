@@ -221,8 +221,9 @@ test("the automation surface stylesheet is loaded", () => {
 test("the list opens the editor, returns to the list, and exposes the task tabs", async () => {
   const { client } = fakeClient({ deliveries: [{ id: "d1", scheduleId: "task-1", dueAt: "2026-01-01T00:30:00.000Z", deliveredAt: "2026-01-01T00:30:01.000Z", state: "delivered", target: "this_session" }] });
   let closed = 0;
+  const opened: string[] = [];
   let view!: ReactTestRenderer;
-  await act(async () => { view = create(<AutomationPage client={client} onClose={() => { closed += 1; }} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  await act(async () => { view = create(<AutomationPage client={client} onClose={() => { closed += 1; }} onOpenSession={(id) => { opened.push(id); }} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
   try {
     assert.ok(nodeText(view.root).includes("每天 8:30 检查最新文献并推送"));
     await click(view, button(view, TEXT.automation.actions.edit));
@@ -240,7 +241,8 @@ test("the list opens the editor, returns to the list, and exposes the task tabs"
     assert.ok(linked, "linked-session button missing");
     assert.equal(closed, 0);
     await click(view, linked);
-    assert.equal(closed, 1);
+    assert.deepEqual(opened, ["s1"], "the linked-session button opens its session");
+    assert.equal(closed, 0, "opening a linked session is not the generic close action");
     await click(view, button(view, TEXT.automation.actions.close));
     assert.ok(nodeText(view.root).includes(TEXT.automation.actions.edit));
   } finally {

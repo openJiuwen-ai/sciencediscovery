@@ -2516,6 +2516,10 @@ export function App({ initialToken }: Props) {
         <AutomationPage
           client={client}
           onClose={() => setAutomationOpen(false)}
+          onOpenSession={(sessionId) => {
+            setAutomationOpen(false);
+            void actions.openSession(sessionId);
+          }}
           sessionId={state.sessionId}
           sessionTitle={state.detail?.title}
         />
