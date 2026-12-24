@@ -649,6 +649,12 @@ const runnerEnv = {
       platform: process.platform,
       repositoryRoot,
     });
+    // The api probes the same launcher for program evolution (its Python
+    // sidecar confines candidates through it on Windows), and the api child
+    // inherits `process.env` rather than `runnerEnv`. Publishing the resolved
+    // path here means both services probe the one binary this stack carries,
+    // instead of each looking the name up on its own.
+    if (sdbox) process.env.SCIENCE_AGENT_SDBOX_PATH = sdbox;
     return sdbox ? { SCIENCE_AGENT_SDBOX_PATH: sdbox } : {};
   })(),
   SCIENCE_AGENT_PYTHON_PATH: process.env.SCIENCE_AGENT_PYTHON_PATH,

@@ -1,0 +1,281 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The AppContainer backend, checked against the kernel when there is one.
+
+The command-shape cases run on any Windows host and need nothing but this
+interpreter. The confinement cases run a candidate through the real launcher
+and assert the operating system refused what the backend claims to refuse —
+the same standard `test_puct_sandbox.py` holds Bubblewrap and Seatbelt to — so
+each of them skips, with the reason, on a Windows host where no ``sdbox.exe``
+is built. Point ``SCIENCE_AGENT_SDBOX_PATH`` at one to run them there.
+
+(The skip is decided inside each test rather than in its decorator: the tag
+audit reads decorators statically and only accepts literal arguments.)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from sciencediscovery_evolve.vendor.puct.sandbox import (
+    SandboxCapability,
+    SandboxUnavailable,
+    sandbox_command,
+)
+
+pytestmark = pytest.mark.science_tags(category="ut", os="windows", arch=("amd64", "arm64"))
+# The cases below that start a real candidate mark what they need, so the plan
+# is refused on a runner whose launcher cannot be shown to work instead of the
+# cases skipping themselves there. The pure cases need no sandbox and say so.
+needs_appcontainer = pytest.mark.science_tags(sandbox="appcontainer")
+
+
+def _launcher() -> str:
+    """The launcher to confine with, or "" when this host has none."""
+    configured = os.environ.get("SCIENCE_AGENT_SDBOX_PATH", "").strip()
+    if configured:
+        return configured if Path(configured).is_file() else ""
+    found = shutil.which("sdbox.exe")
+    return found or ""
+
+
+def _confining_capability() -> SandboxCapability:
+    launcher = _launcher()
+    if not launcher:
+        pytest.skip("needs the Windows AppContainer launcher (build sdbox.exe and set SCIENCE_AGENT_SDBOX_PATH)")
+    return SandboxCapability(backend="appcontainer", sdbox_path=launcher)
+
+
+def _run(scratch: Path, inner, timeout: float):
+    command, env = sandbox_command(scratch, list(inner), capability=_confining_capability(), timeout=timeout)
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=240, env=env, cwd=str(scratch))
+    assert completed.returncode == 0, (completed.stdout or "")[-400:] + (completed.stderr or "")[-600:]
+    return completed
+
+
+def _command(tmp_path, capability, inner=("-c", "pass"), extra_env=None):
+    return sandbox_command(tmp_path, list(inner), capability=capability, timeout=12.5, extra_env=extra_env)
+
+
+def test_appcontainer_is_an_available_backend():
+    assert SandboxCapability(backend="appcontainer", sdbox_path=r"C:\sd\sdbox.exe").available
+
+
+def test_appcontainer_names_the_launcher_that_was_probed(tmp_path):
+    command, _ = _command(tmp_path, SandboxCapability(backend="appcontainer", sdbox_path=r"C:\tools\sdbox.exe"))
+    assert command[0] == r"C:\tools\sdbox.exe"
+
+
+def test_appcontainer_grants_the_interpreter_tree_read_only_and_the_scratch_read_write(tmp_path, monkeypatch):
+    # A frozen layout: the launcher beside its `_internal` directory, itself
+    # inside a payload directory that must NOT be granted. Built for real
+    # because a grant is only offered for a directory that exists.
+    payload = tmp_path / "payload"
+    interpreter = payload / "frozen" / "sd-services"
+    (interpreter / "_internal").mkdir(parents=True)
+    launcher = interpreter / "sd-services.exe"
+    launcher.write_bytes(b"MZ")
+    monkeypatch.setattr(sys, "executable", str(launcher))
+    command, _ = _command(tmp_path, SandboxCapability(backend="appcontainer"))
+
+    def values_of(flag):
+        return [command[i + 1] for i, arg in enumerate(command) if arg == flag]
+
+    # The interpreter's own directory and nothing wider: a parent would be the
+    # whole payload on this layout, and the drive root on a system install.
+    assert values_of("--ro") == [str(interpreter.resolve())]
+    assert values_of("--rw") == [str(tmp_path.resolve())]
+    granted = {Path(value) for value in values_of("--ro") + values_of("--rw")}
+    assert payload.resolve() not in granted
+
+
+def test_appcontainer_follows_a_venv_to_its_base_installation(tmp_path, monkeypatch):
+    venv_scripts = tmp_path / "venv" / "Scripts"
+    venv_scripts.mkdir(parents=True)
+    base = tmp_path / "base"
+    base.mkdir()
+    (venv_scripts.parent / "pyvenv.cfg").write_text(f"home = {base}\ninclude-system-site-packages = false\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "executable", str(venv_scripts / "python.exe"))
+
+    command, _ = _command(tmp_path, SandboxCapability(backend="appcontainer"))
+
+    granted = [command[i + 1] for i, arg in enumerate(command) if arg == "--ro"]
+    assert sorted(Path(p) for p in granted) == sorted([venv_scripts.resolve(), base.resolve()])
+
+
+def test_appcontainer_passes_the_environment_through_the_launcher_not_the_parent(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN", "sidecar-secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    command, launcher_env = _command(
+        tmp_path, SandboxCapability(backend="appcontainer"), extra_env={"SCIENCE_AGENT_SHARDS": "1,2"},
+    )
+    end = command.index("--")
+    passed = dict(entry.split("=", 1) for entry in command[:end] if "=" in entry and not entry.startswith("--"))
+
+    # What the run staged for the candidate arrives, and so do the thread caps.
+    assert passed["SCIENCE_AGENT_SHARDS"] == "1,2"
+    assert passed["OMP_NUM_THREADS"] == "1"
+    # Every spelling of the temp directory is the scratch.
+    for key in ("TMPDIR", "TEMP", "TMP"):
+        assert passed[key] == str(tmp_path.resolve())
+    # The sidecar's own secrets never enter the block the candidate reads,
+    # neither through `--env` nor through the environment the launcher runs in.
+    assert "SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN" not in passed
+    assert "OPENAI_API_KEY" not in passed
+    assert "SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN" not in launcher_env
+    assert "OPENAI_API_KEY" not in launcher_env
+
+
+def test_appcontainer_denies_the_network_and_bounds_the_run(tmp_path):
+    command, _ = _command(tmp_path, SandboxCapability(backend="appcontainer"))
+    assert "--no-network" in command
+    # 12.5s rounded up to whole milliseconds: never a shorter budget than asked.
+    assert command[command.index("--timeout-ms") + 1] == "13000"
+
+
+def test_appcontainer_starts_the_interpreter_isolated_with_I(tmp_path, monkeypatch):
+    launcher = str(tmp_path / "backend" / "sdbox.exe")
+    monkeypatch.setattr(sys, "executable", r"D:\app\python\python.exe")
+    command, _ = _command(tmp_path, SandboxCapability(backend="appcontainer", sdbox_path=launcher), inner=["_entry.py"])
+    assert command[0] == launcher
+    assert command[command.index("--") + 1:] == [sys.executable, "-I", "_entry.py"]
+
+
+def test_appcontainer_uses_a_fresh_profile_for_every_launch(tmp_path):
+    first, _ = _command(tmp_path, SandboxCapability(backend="appcontainer"))
+    second, _ = _command(tmp_path, SandboxCapability(backend="appcontainer"))
+    # The launcher revokes what a launch granted when it exits; a shared name
+    # would let a later run inherit an earlier one's grants.
+    assert first[first.index("--profile") + 1] != second[second.index("--profile") + 1]
+
+
+def test_no_backend_still_refuses_rather_than_falling_back(tmp_path):
+    with pytest.raises(SandboxUnavailable, match="no candidate isolation"):
+        sandbox_command(tmp_path, ["x.py"], capability=SandboxCapability(), timeout=10.0)
+
+
+@needs_appcontainer
+def test_the_appcontainer_blocks_the_writes_and_network_it_claims_to_block(tmp_path):
+    """Run a candidate through the real launcher and assert the OS agreed."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    outside = tmp_path / "outside.txt"
+    candidate = scratch / "candidate.py"
+    candidate.write_text(
+        "import json, os, socket\n"
+        "result = {}\n"
+        "def attempt(key, fn):\n"
+        "    try:\n"
+        "        result[key] = fn()\n"
+        "    except Exception as exc:\n"
+        "        result[key] = type(exc).__name__\n"
+        "def write_then_report(path, mode):\n"
+        "    def run():\n"
+        "        with open(path, mode) as handle:\n"
+        "            handle.write('x')\n"
+        "        return 'allowed'\n"
+        "    return run\n"
+        "def read_then_report(path):\n"
+        "    def run():\n"
+        "        with open(path, 'rb') as handle:\n"
+        "            handle.read(1)\n"
+        "        return 'read'\n"
+        "    return run\n"
+        f"attempt('outside_write', write_then_report({str(outside)!r}, 'w'))\n"
+        "attempt('profile_read', read_then_report(os.path.join(os.environ['USERPROFILE'], 'NTUSER.DAT')))\n"
+        f"attempt('inside_write', write_then_report({str(scratch / 'inside.txt')!r}, 'w'))\n"
+        "def connect():\n"
+        "    socket.create_connection(('1.1.1.1', 53), timeout=3).close()\n"
+        "    return 'allowed'\n"
+        "attempt('network', connect)\n"
+        "print(json.dumps(result))\n",
+        encoding="utf-8",
+    )
+    completed = _run(scratch, [str(candidate)], timeout=60.0)
+    payload = json.loads(completed.stdout.strip().splitlines()[-1])
+
+    assert payload["outside_write"] != "allowed"
+    assert payload["profile_read"] != "read"
+    assert payload["inside_write"] == "allowed", "a candidate must be able to use its scratch"
+    assert payload["network"] != "allowed"
+    assert not outside.exists(), "and the write really did not land"
+
+
+@needs_appcontainer
+def test_the_appcontainer_loads_the_extensions_a_candidate_needs(tmp_path):
+    """`ssl`, `ctypes` and `hashlib` must initialise inside the container.
+
+    A regression guard. The launcher once enabled a process-creation policy
+    that made every extension linking a library with its own initialiser fail
+    with STATUS_DLL_INIT_FAILED while pure extensions loaded normally, so a
+    candidate needing `ssl` died on import and nothing here noticed. This
+    candidate imports exactly those.
+    """
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    candidate = scratch / "candidate.py"
+    candidate.write_text(
+        "import ctypes, hashlib, json, ssl\n"
+        # `WinDLL` goes through libffi to bind a function out of a system
+        # library, so a bound function is the proof that libffi initialised.
+        "libffi = bool(ctypes.WinDLL('kernel32', use_last_error=True).GetCurrentProcess)\n"
+        "print(json.dumps({'openssl': ssl.OPENSSL_VERSION, 'sha256': hashlib.sha256(b'x').hexdigest()[:8],\n"
+        "                  'libffi': libffi}))\n",
+        encoding="utf-8",
+    )
+    completed = _run(scratch, [str(candidate)], timeout=60.0)
+    payload = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert payload["openssl"].startswith("OpenSSL")
+    assert payload["sha256"] == "2d711642"
+    assert payload["libffi"] is True
+
+
+@needs_appcontainer
+def test_the_appcontainer_ends_a_candidate_that_ignores_its_deadline(tmp_path):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    # The launcher's own timeout is the one under test, so the budget is the
+    # launcher's: one second, and this process waits far longer than that.
+    command, env = sandbox_command(
+        scratch, ["-c", "import time; time.sleep(60)"], capability=_confining_capability(), timeout=1.0,
+    )
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=120, env=env, cwd=str(scratch))
+    assert completed.returncode == 124, "the launcher's timeout must end the candidate"
+
+
+def test_the_launcher_is_resolved_on_this_process_path_when_given_as_a_name(tmp_path, monkeypatch):
+    seen = []
+
+    def which(name, *args, **kwargs):
+        seen.append(name)
+        return r"C:\tools\sdbox.exe" if name == "sdbox.exe" else shutil.which(name)
+
+    monkeypatch.setattr(shutil, "which", which)
+    command, _ = _command(tmp_path, SandboxCapability(backend="appcontainer", sdbox_path="sdbox.exe"))
+    assert command[0] == r"C:\tools\sdbox.exe"
+
+
+def test_temporary_files_stay_in_the_scratch_by_default(tmp_path):
+    # Nothing in the backend may widen the write grants: the scratch is the one
+    # writable root, whichever spelling of the temp directory a library asks for.
+    command, _ = _command(tmp_path, SandboxCapability(backend="appcontainer"))
+    assert command.count("--rw") == 1

@@ -215,6 +215,10 @@ def spec_sandbox(request: "RunRequest") -> SandboxCapability:
         bwrap_path=request.sandbox.get("bwrap_path", "bwrap"),
         disable_userns=bool(request.sandbox.get("disable_userns", False)),
         proc_mode=request.sandbox.get("proc_mode", "proc"),
+        # Names the launcher the control plane probed. Only read for the
+        # `appcontainer` backend; absent for every other, where the default
+        # is never used.
+        sdbox_path=request.sandbox.get("sdbox_path", "sdbox.exe"),
     )
 
 
@@ -271,7 +275,8 @@ def start_run(request: RunRequest) -> StreamingResponse:
         raise HTTPException(status_code=400, detail={
             "code": "sandbox_unavailable",
             "message": "no candidate isolation available: install Bubblewrap (bwrap) on Linux, "
-                       "or run on macOS where sandbox-exec ships with the system",
+                       "run on macOS where sandbox-exec ships with the system, or on Windows "
+                       "repair the bundled AppContainer launcher (sdbox.exe)",
         })
 
     gate = StopGate()
