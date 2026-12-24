@@ -246,6 +246,26 @@ test("Quick citation review ignores full-width English labels and three-item Chi
     "Exhibit（1） lists the specimens.",
     "Note（1） explains the step.",
     "Ref（1） covers the method.",
+    "Figures（1） plot the residuals.",
+    "Figs.（1） plot the residuals.",
+    "Figs.（1）、（2） plot the residuals.",
+    "Tables（1）、（2） list the samples.",
+    "Tabs.（1） list the samples.",
+    "Equations（1） describe the fit.",
+    "Eqns.（1） define the relation.",
+    "Eqs.（1）、（2） relate the terms.",
+    "Sections（1） cover the method.",
+    "Sections（1）、（2） cover this.",
+    "Theorems（1） state the result.",
+    "Theorems（1）、（2） state the result.",
+    "Lemmas（1） give the bound.",
+    "Lemmas（1）、（2） give the bound.",
+    "Lemmas（1）、（2） give bounds.",
+    "Corollaries（1） follow.",
+    "Boxes（1） highlight the result.",
+    "Appendices（1） list the data.",
+    "Panels（1）、（2） show the data.",
+    "Charts（1）、（2） plot the trend.",
     "结果（1）、（2）和（3）均上升。",
     "结果（1）、（2）与（3）均上升。",
     "结果（1）、（2）及（3）均上升。",
@@ -268,6 +288,46 @@ test("Quick citation review ignores full-width English labels and three-item Chi
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "SKIPPED", body);
     assert.deepEqual(result.findings, [], body);
+  }
+});
+
+test("Quick citation review ignores label and list ranges", () => {
+  for (const body of [
+    "图（1）～（2）显示。",
+    "图（1）~（2）显示。",
+    "图（1）—（2）显示。",
+    "图（1）–（2）显示。",
+    "图（1）-（2）显示。",
+    "表（1）至（2）列出。",
+    "表（1）到（2）列出。",
+    "Table（1）～（2） lists them.",
+    "Figure（1）-（2） plot the residuals.",
+    "结果（1）～（2）均上升。",
+    "结果（1）～（3）均上升。",
+    "如下：（1）～（2）均上升。",
+    "（1）～（2）均上升。",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "SKIPPED", body);
+    assert.deepEqual(result.findings, [], body);
+  }
+});
+
+test("Quick citation review reports citation ranges without a label or list context", () => {
+  for (const [body, expected] of [
+    ["研究（1）～（2）表明。", ["1", "2"]],
+    ["研究（1）~（2）表明。", ["1", "2"]],
+    ["研究（1）—（2）表明。", ["1", "2"]],
+    ["研究（1）–（2）表明。", ["1", "2"]],
+    ["研究（1）-（2）表明。", ["1", "2"]],
+    ["研究（1）至（2）表明。", ["1", "2"]],
+    ["研究（1）到（2）表明。", ["1", "2"]],
+    ["已有研究（1）-（2）表明该结论。", ["1", "2"]],
+  ] as const) {
+    assert.deepEqual(citationStructure(body).numericMarkers, expected, body);
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "REVISE_AND_RETRY", body);
+    assert.ok(result.findings.some((finding) => finding.code === "CITATION_REFERENCE_MISSING"), body);
   }
 });
 
