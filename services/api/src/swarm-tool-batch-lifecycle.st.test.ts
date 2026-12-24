@@ -6,6 +6,7 @@ import type { ScientificArtifact, SessionRun, SessionRunEvent } from "@sciencedi
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { nativeArtifactFixture } from "./native-artifact.fixture.js";
 import { modelToolText } from "../../../test/helpers/swarm-model-result.fixture.js";
+import { selectLoopGuardReceipts } from "../../../test/helpers/swarm-loop-guard-receipts.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
@@ -145,7 +146,8 @@ test("repeated-file guidance progresses from a warning to an explicit stop while
   const { admitted, messages } = await batch(f, [...repeats, call("read_file", { path, offset: 3, limit: 1 }, "different-page")]);
   // Parallel bridge calls can reach the guard in a different order than the
   // provider's ordered receipts. The attempt counts still cover the same set.
-  const repeated = messages.slice(0, -1);
+  const { differentPage, repeated } = selectLoopGuardReceipts(messages);
+  assert.ok(differentPage);
   assert.equal(repeated.filter(row => /Header/u.test(row.content)).length, 9);
   assert.deepEqual(warningCounts(repeated), [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
   const stops = repeated.filter(row => row.content.includes('"TOOL_LOOP_DETECTED"'));
@@ -159,7 +161,7 @@ test("repeated-file guidance progresses from a warning to an explicit stop while
     return details?.error?.code === "TOOL_LOOP_DETECTED" ? [details.error.attempts] : [];
   });
   assert.deepEqual(stopAttempts, [20]);
-  assert.match(messages[20]!.content, /Tail/);
+  assert.match(differentPage.content, /Tail/);
 });
 
 test("the loop guard recognizes equivalent argument objects received in different wire key order", async t => {
