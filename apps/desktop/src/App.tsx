@@ -171,9 +171,7 @@ export function App({ initialToken }: Props) {
   /** Opens on the panel for that return, so the workspace behind it is never
    *  replaced by the sign-in page while the ticket is being exchanged. */
   const [accountOpen, setAccountOpen] = useState(() => returnToAccount.current);
-  const [automationOpen, setAutomationOpen] = useState(false);
   const [automationTask, setAutomationTask] = useState<ScheduleTask>();
-  const [automationScheduleId, setAutomationScheduleId] = useState<string>();
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
   /** Set once when the unknown-event card asks About to run its update check. */
   const [aboutUpdateCheckPending, setAboutUpdateCheckPending] = useState(false);
@@ -602,11 +600,11 @@ export function App({ initialToken }: Props) {
   // thing the tab shows, so a selected one keeps the tab: without it, opening
   // a research's card landed on 产物 and the panel never appeared.
   useEffect(() => {
-    if (panelGroup !== "task") return;
+    if (panelGroup !== "task" || automationTask !== undefined) return;
     const selected = idea.views.some((view) => view.research.id === ideaResearchId);
     if (taskTabKept(evolve.runs.length, selected)) return;
     setPanelGroup("artifacts");
-  }, [evolve.runs.length, idea.views, ideaResearchId, panelGroup]);
+  }, [automationTask, evolve.runs.length, idea.views, ideaResearchId, panelGroup]);
 
   // A search is created by the server while the agent's turn is running, and
   // the list is not polled until one is active. The created event is therefore
@@ -2225,10 +2223,16 @@ export function App({ initialToken }: Props) {
   const scheduleCards = state.sessionId === undefined ? undefined : (
     <ScheduleTaskCards
       client={client}
-      onOpen={(task) => { setAutomationTask(task); setAutomationScheduleId(undefined); setAutomationOpen(true); }}
+      onOpen={(task) => { setAutomationTask(task); setPanelGroup("task"); setWorkspaceOpen(true); }}
       sessionId={state.sessionId}
     />
   );
+  const closeAutomationTask = () => {
+    setAutomationTask(undefined);
+    if (panelGroup === "task" && !(legacyOpen && legacy.graph !== undefined) && ideaResearch === undefined && evolveRun === undefined) {
+      setPanelGroup("artifacts");
+    }
+  };
 
   return (
     <CheckpointReplyProvider value={checkpointReply}>
@@ -2493,46 +2497,42 @@ export function App({ initialToken }: Props) {
           subagent={openSubagent}
           subagentLoading={subagentLoading && (openSubagent?.steps.length ?? 0) === 0}
           subagentStale={subagentStale}
-          task={legacyOpen && legacy.graph !== undefined
-            ? <LegacyIdeaTreePanel graph={legacy.graph} onClose={() => setLegacyOpen(false)} />
-            : ideaResearch !== undefined
-              ? <IdeaResearchPanel
-                client={client}
-                evolveReady={evolveReady}
-                key={ideaResearch.research.id}
-                onClose={() => setIdeaResearchId(undefined)}
-                onResearchChanged={idea.apply}
-                researchId={ideaResearch.research.id}
-                sessionId={state.sessionId!}
-              />
-              : evolveRun === undefined ? undefined : <EvolveDetail
-                client={client}
-                key={evolveRun.id}
-                onError={(message) => actions.toast(message, "error")}
-                onRunChanged={() => void refreshEvolve()}
-                run={evolveRun}
-              />}
+          task={automationTask !== undefined
+            ? <AutomationPage
+              client={client}
+              initialTask={automationTask}
+              key={`${state.sessionId}:${automationTask.id}`}
+              onClose={closeAutomationTask}
+              onOpenSession={(sessionId) => {
+                closeAutomationTask();
+                void actions.openSession(sessionId);
+              }}
+              sessionId={state.sessionId}
+              sessionTitle={state.detail?.title}
+            />
+            : legacyOpen && legacy.graph !== undefined
+              ? <LegacyIdeaTreePanel graph={legacy.graph} onClose={() => setLegacyOpen(false)} />
+              : ideaResearch !== undefined
+                ? <IdeaResearchPanel
+                  client={client}
+                  evolveReady={evolveReady}
+                  key={ideaResearch.research.id}
+                  onClose={() => setIdeaResearchId(undefined)}
+                  onResearchChanged={idea.apply}
+                  researchId={ideaResearch.research.id}
+                  sessionId={state.sessionId!}
+                />
+                : evolveRun === undefined ? undefined : <EvolveDetail
+                  client={client}
+                  key={evolveRun.id}
+                  onError={(message) => actions.toast(message, "error")}
+                  onRunChanged={() => void refreshEvolve()}
+                  run={evolveRun}
+                />}
           tabs={state.tabs}
           tool={openTool}
         />
       </div>
-      {automationOpen && (automationTask || automationScheduleId) ? (
-        <AutomationPage
-          client={client}
-          initialScheduleId={automationScheduleId}
-          initialTask={automationTask}
-          key={`${state.sessionId}:${automationTask?.id ?? automationScheduleId ?? ""}`}
-          onClose={() => { setAutomationOpen(false); setAutomationTask(undefined); setAutomationScheduleId(undefined); }}
-          onOpenSession={(sessionId) => {
-            setAutomationOpen(false);
-            setAutomationTask(undefined);
-            setAutomationScheduleId(undefined);
-            void actions.openSession(sessionId);
-          }}
-          sessionId={state.sessionId}
-          sessionTitle={state.detail?.title}
-        />
-      ) : null}
 
       {accountOpen && accountSession ? (
         <AccountPage
