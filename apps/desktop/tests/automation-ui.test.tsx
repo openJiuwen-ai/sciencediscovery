@@ -218,6 +218,15 @@ test("the automation surface stylesheet is loaded", () => {
   assert.match(css, /\.automation-segment\s*\{/u);
 });
 
+test("session header controls stay on one line at panel width", () => {
+  const design = readFileSync(new URL("../src/styles/design.css", import.meta.url), "utf8");
+  const trajectory = readFileSync(new URL("../src/styles/trajectory.css", import.meta.url), "utf8");
+  assert.match(design, /\.task-head-meta\s*\{[\s\S]*?white-space:\s*nowrap;/u);
+  assert.match(design, /\.task-head-actions\s*\{[\s\S]*?flex:\s*0 0 auto;/u);
+  assert.match(trajectory, /\.view-toggle\s*\{[\s\S]*?white-space:\s*nowrap;/u);
+  assert.match(trajectory, /\.view-toggle button\s*\{[\s\S]*?white-space:\s*nowrap;/u);
+});
+
 test("the list opens the editor, returns to the list, and exposes the task tabs", async () => {
   const { client } = fakeClient({ deliveries: [{ id: "d1", scheduleId: "task-1", dueAt: "2026-01-01T00:30:00.000Z", deliveredAt: "2026-01-01T00:30:01.000Z", state: "delivered", target: "this_session" }] });
   let closed = 0;

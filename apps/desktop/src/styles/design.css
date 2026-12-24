@@ -814,6 +814,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 }
 
 .task-head-title {
+  min-width: 0;
   max-width: 46%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -832,6 +833,9 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
   color: #8c8c8c;
   font-size: 13px;
 }
@@ -850,6 +854,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 }
 
 .task-head-meta .sep {
+  flex: 0 0 1px;
   width: 1px;
   height: 10px;
   background: #dcdcdc;
@@ -859,6 +864,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   margin-left: auto;
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 2px;
 }
 

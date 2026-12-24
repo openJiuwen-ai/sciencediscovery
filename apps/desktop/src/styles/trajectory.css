@@ -631,6 +631,8 @@
 /* The 对话 / 轨迹 switch in the session header. */
 .view-toggle {
   display: inline-flex;
+  flex: 0 0 auto;
+  white-space: nowrap;
   margin-right: 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -638,6 +640,8 @@
 }
 
 .view-toggle button {
+  flex: 0 0 auto;
+  white-space: nowrap;
   border: 0;
   padding: 4px 10px;
   background: var(--surface);
