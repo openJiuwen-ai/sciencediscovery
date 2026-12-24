@@ -128,7 +128,7 @@ const SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS = new Set([
   "enthalpy", "entropy", "power", "pressure", "density", "temperature",
   "charge", "current", "voltage", "resistance", "conductance", "capacitance",
   "inductance", "impedance", "admittance", "reactance", "reluctance",
-  "permittivity", "permeability", "resistivity",
+  "permittivity", "permeability", "resistivity", "conductivity", "viscosity",
   "diffusivity", "mobility", "field", "dose", "error", "residual", "variance",
   "deviation", "uncertainty", "sum", "difference", "product", "quotient",
   "ratio", "rate", "concentration", "intensity", "coefficient", "slope",
@@ -137,10 +137,9 @@ const SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS = new Set([
   "absorptivity", "compressibility", "expansivity", "elasticity", "molarity",
   "molality", "solubility", "polarity", "acidity", "turbidity", "luminosity",
 ]);
-// English physical-property families such as conductivity/viscosity and
-// resistivity/diffusivity share these productive suffixes. `accuracy` (ends in
-// -acy) and ordinary words such as `model` or `folds` remain citations.
-const SUPERSCRIPT_EXPONENT_QUANTITY_SUFFIX = /(?:ivity|osity)$/u;
+// Keep this an explicit list instead of a productive `-ivity`/`-osity` suffix:
+// metric words such as `sensitivity`, `activity`, `selectivity`, and
+// `productivity` are not unambiguous exponents and must remain citations.
 // Standalone or parenthesized mass-energy expressions such as `mc²` are
 // formula notation even though `mc` is not a quantity noun.
 const SUPERSCRIPT_KNOWN_EXPRESSIONS = new Set(["mc"]);
@@ -187,7 +186,6 @@ function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
     const loweredToken = token.toLowerCase();
     if (SUPERSCRIPT_MATH_FUNCTIONS.has(loweredToken)) return false;
     if (SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS.has(loweredToken)) return false;
-    if (SUPERSCRIPT_EXPONENT_QUANTITY_SUFFIX.test(loweredToken)) return false;
     if (SUPERSCRIPT_KNOWN_EXPRESSIONS.has(loweredToken)) return false;
     if (SUPERSCRIPT_CHINESE_EXPONENT_SUFFIX.test(token)) return false;
     if (/\p{Script=Greek}/u.test(token)) return false;
@@ -211,22 +209,44 @@ const ENGLISH_LABEL_CONTEXT = /(?<![A-Za-z0-9_])(?:Figure|Fig|Table|Tab|Equation
 // Conjunction-separated markers (`（1）和（2）`) are only a numbered list when
 // they follow a real list lead-in; otherwise they are citation pairs. `或`
 // joins alternatives, not list items, so it is deliberately excluded.
-const CHINESE_LIST_LEAD_IN = /(?:结果|数据|指标|数值|样本|组别|类别|项目|步骤|条目|条件|因素|包括|如下|分别|依次|以下|下列)\s*$/u;
+const CHINESE_LIST_LEAD_IN = /(?:结果|数据|指标|数值|样本|组别|类别|项目|步骤|条目|条件|因素|包括|如下|分别是|分别为|依次为|依次是|具体为|具体是|分别|依次|以下|下列)\s*$/u;
 
-function hasChineseListContext(prefix: string): boolean {
-  // A three-item list reaches this check with the earlier markers still in the
-  // prefix (`结果（1）、（2）和（3）`); remove those marker+separator tokens so
-  // the real lead-in is tested, instead of treating any `、` as list context
-  // and letting mid-sentence citation chains through.
+function stripTrailingMarkerChain(prefix: string): string {
   let trimmed = prefix.trimEnd();
   for (;;) {
     const next = trimmed.replace(/（\s*\d{1,3}\s*）(?:以及|和|与|及|[、，,;；])?\s*$/u, "").trimEnd();
     if (next === trimmed) break;
     trimmed = next;
   }
+  return trimmed;
+}
+
+function hasLabelChainContext(prefix: string): boolean {
+  const trimmed = prefix.trimEnd();
+  const stripped = stripTrailingMarkerChain(prefix);
+  if (stripped === trimmed || stripped === "") return false;
+  return isChineseLabelReference(stripped) || ENGLISH_LABEL_CONTEXT.test(stripped);
+}
+
+function hasLabelContext(before: string): boolean {
+  return ENGLISH_LABEL_CONTEXT.test(before)
+    || isChineseLabelReference(before)
+    || hasLabelChainContext(before);
+}
+
+function hasChineseListContext(prefix: string): boolean {
+  // A three-item list reaches this check with the earlier markers still in the
+  // prefix (`结果（1）、（2）和（3）`); remove those marker+separator tokens so
+  // the real lead-in is tested, instead of treating any `、` as list context
+  // and letting mid-sentence citation chains through.
+  const trimmed = stripTrailingMarkerChain(prefix);
   if (trimmed === "") return true;
   if (/[。！？；;：:，,、\n]$/u.test(trimmed)) return true;
   return CHINESE_LIST_LEAD_IN.test(trimmed);
+}
+
+function hasMarkerChainContext(prefix: string): boolean {
+  return hasChineseListContext(prefix) || hasLabelChainContext(prefix);
 }
 
 function isInlineChineseEnumeration(prose: string, match: RegExpExecArray): boolean {
@@ -234,16 +254,14 @@ function isInlineChineseEnumeration(prose: string, match: RegExpExecArray): bool
   const before = prose.slice(lineStart, match.index);
   const after = prose.slice(match.index + match[0].length);
   if (/^\s*[、，,;；]\s*（\s*\d{1,3}\s*）/u.test(after)
-    && hasChineseListContext(before)) return true;
+    && hasMarkerChainContext(before)) return true;
   if (/(?:[、，,;；])\s*$/u.test(before)
     && /（\s*\d{1,3}\s*）[^（\n]*$/u.test(before)
-    && hasChineseListContext(before)) return true;
+    && hasMarkerChainContext(before)) return true;
   if (/^\s*(?:以及|和|与|及)\s*（\s*\d{1,3}\s*）/u.test(after)
-    && hasChineseListContext(before)) return true;
-  if (/(?:以及|和|与|及)\s*$/u.test(before)) {
-    const previous = before.match(/^(.*)（\s*\d{1,3}\s*）[^（\n]*$/u);
-    if (previous && hasChineseListContext(previous[1] ?? "")) return true;
-  }
+    && hasMarkerChainContext(before)) return true;
+  if (/(?:以及|和|与|及)\s*$/u.test(before)
+    && hasMarkerChainContext(before)) return true;
   return false;
 }
 
@@ -327,8 +345,7 @@ export function citationStructure(content: string): CitationStructure {
       // ASCII parenthesized number is an equation/figure/step reference.
       if (match[0].startsWith("（")) {
         const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
-        if (ENGLISH_LABEL_CONTEXT.test(before)) return false;
-        if (isChineseLabelReference(before)) return false;
+        if (hasLabelContext(before)) return false;
         // `（1）...`, `结果如下：（1）...` and `（1）、（2）...` are numbered
         // lists when the marker has no numeric definition, regardless of
         // unrelated reference structure elsewhere in the report.

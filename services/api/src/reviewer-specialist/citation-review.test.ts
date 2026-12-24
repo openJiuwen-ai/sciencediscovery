@@ -176,6 +176,10 @@ test("Quick citation review ignores numbered findings lists and ASCII equation l
     "结果如下：（1）均值上升。",
     "结果（1）、（2）均上升。",
     "结果（1）和（2）均上升。",
+    "两项指标分别是（1）、（2）。",
+    "两项指标分别为（1）、（2）。",
+    "结果依次为（1）、（2）。",
+    "具体为（1）、（2）。",
     "The regularization term (L2) is added.",
     "The layer (L10) uses 128 units.",
     "L01: control sample.",
@@ -253,6 +257,13 @@ test("Quick citation review ignores full-width English labels and three-item Chi
     "如下：（1）、（2）和（3）均上升。",
     "指标（1）、（2）和（3）均上升。",
     "结果（1），（2）和（3）均上升。",
+    "图（1）、（2）显示了结果。",
+    "表（1）、（2）列出了样本。",
+    "式（1）、（2）描述了关系。",
+    "见附图（1）、（2）。",
+    "Table（1）、（2） list the samples.",
+    "Figure（1）、（2） plot the residuals.",
+    "Eq.（1）、（2） define the relation.",
   ]) {
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "SKIPPED", body);
@@ -298,7 +309,22 @@ test("Quick citation review keeps every separator-only Chinese marker without a 
   ] as const) {
     assert.deepEqual(citationStructure(body).numericMarkers, expected, body);
   }
-  for (const body of ["结果（1）、（2）均上升。", "如下：（1）、（2）均上升。", "（1）、（2）均上升。"]) {
+  for (const body of [
+    "结果（1）、（2）均上升。",
+    "如下：（1）、（2）均上升。",
+    "（1）、（2）均上升。",
+    "两项指标分别是（1）、（2）。",
+    "两项指标分别为（1）、（2）。",
+    "结果依次为（1）、（2）。",
+    "具体为（1）、（2）。",
+    "图（1）、（2）显示了结果。",
+    "表（1）、（2）列出了样本。",
+    "式（1）、（2）描述了关系。",
+    "见附图（1）、（2）。",
+    "Table（1）、（2） list the samples.",
+    "Figure（1）、（2） plot the residuals.",
+    "Eq.（1）、（2） define the relation.",
+  ]) {
     assert.deepEqual(citationStructure(body).numericMarkers, [], body);
   }
 });
@@ -411,6 +437,10 @@ test("Quick citation review detects superscript citations on quantity nouns", ()
     "The temperature¹ increased.",
     "The mass¹ decreased.",
     "The accuracy² improved.",
+    "The sensitivity² improved.",
+    "The activity² increased.",
+    "The selectivity² improved.",
+    "The productivity² increased.",
   ]) {
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "ACCEPT_AND_PROCEED", body);
