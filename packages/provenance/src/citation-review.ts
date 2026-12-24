@@ -121,15 +121,26 @@ const SUPERSCRIPT_MATH_FUNCTIONS = new Set([
   "deg", "max", "min", "gcd", "lcm",
 ]);
 const SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS = new Set([
-  "distance", "radius", "diameter", "area", "volume", "length", "width", "height",
-  "depth", "thickness", "time", "duration", "period", "frequency", "wavelength",
-  "amplitude", "speed", "velocity", "acceleration", "mass", "force", "energy",
-  "power", "pressure", "density", "temperature", "charge", "current", "voltage",
-  "resistance", "field", "dose", "error", "residual", "variance", "deviation",
-  "uncertainty", "sum", "difference", "product", "quotient", "ratio", "rate",
-  "concentration", "intensity", "coefficient", "slope", "angle", "mean",
-  "intercept", "magnitude", "norm", "correlation", "probability",
+  "distance", "radius", "diameter", "circumference", "area", "volume",
+  "length", "width", "height", "depth", "thickness", "time", "duration",
+  "period", "frequency", "wavelength", "amplitude", "speed", "velocity",
+  "acceleration", "mass", "momentum", "inertia", "force", "torque", "energy",
+  "enthalpy", "entropy", "power", "pressure", "density", "temperature",
+  "charge", "current", "voltage", "resistance", "conductance", "capacitance",
+  "inductance", "impedance", "admittance", "reactance", "reluctance",
+  "permittivity", "permeability", "resistivity",
+  "diffusivity", "mobility", "field", "dose", "error", "residual", "variance",
+  "deviation", "uncertainty", "sum", "difference", "product", "quotient",
+  "ratio", "rate", "concentration", "intensity", "coefficient", "slope",
+  "angle", "mean", "intercept", "magnitude", "norm", "correlation",
+  "probability", "reflectance", "transmittance", "absorbance", "emissivity",
+  "absorptivity", "compressibility", "expansivity", "elasticity", "molarity",
+  "molality", "solubility", "polarity", "acidity", "turbidity", "luminosity",
 ]);
+// English physical-property families such as conductivity/viscosity and
+// resistivity/diffusivity share these productive suffixes. `accuracy` (ends in
+// -acy) and ordinary words such as `model` or `folds` remain citations.
+const SUPERSCRIPT_EXPONENT_QUANTITY_SUFFIX = /(?:ivity|osity)$/u;
 // Standalone or parenthesized mass-energy expressions such as `mc²` are
 // formula notation even though `mc` is not a quantity noun.
 const SUPERSCRIPT_KNOWN_EXPRESSIONS = new Set(["mc"]);
@@ -176,6 +187,7 @@ function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
     const loweredToken = token.toLowerCase();
     if (SUPERSCRIPT_MATH_FUNCTIONS.has(loweredToken)) return false;
     if (SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS.has(loweredToken)) return false;
+    if (SUPERSCRIPT_EXPONENT_QUANTITY_SUFFIX.test(loweredToken)) return false;
     if (SUPERSCRIPT_KNOWN_EXPRESSIONS.has(loweredToken)) return false;
     if (SUPERSCRIPT_CHINESE_EXPONENT_SUFFIX.test(token)) return false;
     if (/\p{Script=Greek}/u.test(token)) return false;
@@ -194,7 +206,7 @@ function isChineseLabelReference(before: string): boolean {
 // Full-width parentheses after an explicit English label word (`Table（1）`,
 // `Figure（1）`, `Eq.（1）`) are labels, not citations. Other ASCII tokens
 // (`ResNet（1）`, `BERT（1）`) must remain citation markers.
-const ENGLISH_LABEL_CONTEXT = /(?<![A-Za-z0-9_])(?:Figure|Fig|Table|Tab|Equation|Eq|Section|Sec|Step|Chapter|Ch|Appendix|App|Algorithm|Alg)\.?\s*[:：]?\s*$/iu;
+const ENGLISH_LABEL_CONTEXT = /(?<![A-Za-z0-9_])(?:Figure|Fig|Table|Tab|Equation|Eqn|Eq|Section|Sec|Step|Chapter|Ch|Appendix|App|Algorithm|Alg|Theorem|Thm|Lemma|Corollary|Cor|Proposition|Prop|Definition|Def|Remark|Rem|Panel|Chart|Scheme|Box|Exhibit|Note|Reference|Ref|Example|Listing|Condition|Case|Part|Volume|Line)\.?\s*[:：]?\s*$/iu;
 
 // Conjunction-separated markers (`（1）和（2）`) are only a numbered list when
 // they follow a real list lead-in; otherwise they are citation pairs. `或`
@@ -221,9 +233,11 @@ function isInlineChineseEnumeration(prose: string, match: RegExpExecArray): bool
   const lineStart = prose.lastIndexOf("\n", match.index) + 1;
   const before = prose.slice(lineStart, match.index);
   const after = prose.slice(match.index + match[0].length);
-  if (/^\s*[、，,;；]\s*（\s*\d{1,3}\s*）/u.test(after)) return true;
+  if (/^\s*[、，,;；]\s*（\s*\d{1,3}\s*）/u.test(after)
+    && hasChineseListContext(before)) return true;
   if (/(?:[、，,;；])\s*$/u.test(before)
-    && /（\s*\d{1,3}\s*）[^（\n]*$/u.test(before)) return true;
+    && /（\s*\d{1,3}\s*）[^（\n]*$/u.test(before)
+    && hasChineseListContext(before)) return true;
   if (/^\s*(?:以及|和|与|及)\s*（\s*\d{1,3}\s*）/u.test(after)
     && hasChineseListContext(before)) return true;
   if (/(?:以及|和|与|及)\s*$/u.test(before)) {
@@ -319,8 +333,12 @@ export function citationStructure(content: string): CitationStructure {
         // lists when the marker has no numeric definition, regardless of
         // unrelated reference structure elsewhere in the report.
         const undefinedMarker = numbers.every((number) => !numericDefinitions.has(number));
+        // A separator immediately after an earlier marker is only list
+        // punctuation when the stripped preceding chain has a real lead-in;
+        // otherwise `研究（1）、（2）` would hide its second citation marker.
+        const markerChainSeparator = /（\s*\d{1,3}\s*）\s*[、，,;；]\s*$/u.test(before);
         const enumerationContext = before.trim() === ""
-          || /[。！？；;，,.:：、]\s*$/u.test(before)
+          || (/[。！？；;，,.:：、]\s*$/u.test(before) && !markerChainSeparator)
           || isInlineChineseEnumeration(prose, match);
         if (undefinedMarker && enumerationContext) return false;
       }

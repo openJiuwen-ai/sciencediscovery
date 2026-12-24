@@ -23,6 +23,7 @@ import {
   SMART_CITATION_REVIEW_INSTRUCTIONS,
   citationSourceSnapshot,
   citationSourceUrl,
+  citationStructure,
   offlineCitationPrecheck,
   hasExplicitLiteratureCitation,
   parseSmartCitationReview,
@@ -225,8 +226,22 @@ test("Quick citation review ignores full-width English labels and three-item Chi
     "Table（1） lists the samples.",
     "Figure（1） plots the residuals.",
     "Equation（1） describes the fit.",
+    "Eqn（1） defines the relation.",
     "Section（1） covers the method.",
     "Step（1） prepares the data.",
+    "Theorem（1） states the result.",
+    "Lemma（1） gives the bound.",
+    "Corollary（1） follows.",
+    "Proposition（1） holds.",
+    "Definition（1） introduces the term.",
+    "Remark（1） notes the limitation.",
+    "Panel（1） shows the data.",
+    "Chart（1） plots the trend.",
+    "Scheme（1） outlines the synthesis.",
+    "Box（1） highlights the result.",
+    "Exhibit（1） lists the specimens.",
+    "Note（1） explains the step.",
+    "Ref（1） covers the method.",
     "结果（1）、（2）和（3）均上升。",
     "结果（1）、（2）与（3）均上升。",
     "结果（1）、（2）及（3）均上升。",
@@ -260,6 +275,10 @@ test("Quick citation review reports full-width markers after Latin technical ter
 
 test("Quick citation review reports multi-item Chinese citation chains without list lead-ins", () => {
   for (const body of [
+    "我们使用了该方法（1）、（2）。",
+    "我们使用了该方法（1）、（2）、（3）。",
+    "研究（1）、（2）表明。",
+    "研究（1）、（2）、（3）表明。",
     "我们使用了该方法（1）、（2）和（3）。",
     "研究（1）、（2）和（3）表明。",
     "我们使用了该方法（1）、（2）、（3）和（4）。",
@@ -267,6 +286,20 @@ test("Quick citation review reports multi-item Chinese citation chains without l
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "REVISE_AND_RETRY", body);
     assert.ok(result.findings.some((finding) => finding.code === "CITATION_REFERENCE_MISSING"), body);
+  }
+});
+
+test("Quick citation review keeps every separator-only Chinese marker without a list lead-in", () => {
+  for (const [body, expected] of [
+    ["我们使用了该方法（1）、（2）。", ["1", "2"]],
+    ["我们使用了该方法（1）、（2）、（3）。", ["1", "2", "3"]],
+    ["研究（1）、（2）表明。", ["1", "2"]],
+    ["研究（1）、（2）、（3）表明。", ["1", "2", "3"]],
+  ] as const) {
+    assert.deepEqual(citationStructure(body).numericMarkers, expected, body);
+  }
+  for (const body of ["结果（1）、（2）均上升。", "如下：（1）、（2）均上升。", "（1）、（2）均上升。"]) {
+    assert.deepEqual(citationStructure(body).numericMarkers, [], body);
   }
 });
 
@@ -308,6 +341,11 @@ test("Quick citation review ignores case-insensitive quantity exponents, mc² an
     "The ratio² is fixed.",
     "The angle² is 90 degrees.",
     "The mean² is 25.",
+    "Entropy² is positive.",
+    "Momentum² is conserved.",
+    "The conductivity² increases.",
+    "The viscosity² decreases.",
+    "The capacitance² equals zero.",
     "浓度² 与样本量有关。",
     "强度² 与样本量有关。",
     "速率² 与样本量有关。",
@@ -322,6 +360,23 @@ test("Quick citation review ignores case-insensitive quantity exponents, mc² an
     assert.equal(result.decision, "ACCEPT_AND_PROCEED", body);
     assert.deepEqual(result.findings, [], body);
   }
+});
+
+test("Quick citation review ignores common physical quantity superscript exponents", () => {
+  for (const body of [
+    "Entropy² is positive.",
+    "Momentum² is conserved.",
+    "The conductivity² increases.",
+    "The viscosity² decreases.",
+    "The capacitance² equals zero.",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "SKIPPED", body);
+    assert.deepEqual(result.findings, [], body);
+  }
+  const accuracy = offlineCitationPrecheck(Buffer.from("The accuracy² improved."), "version-1");
+  assert.equal(accuracy.decision, "ACCEPT_AND_PROCEED");
+  assert.deepEqual(accuracy.findings, []);
 });
 
 test("Quick citation review detects English superscript citations and ranges", () => {

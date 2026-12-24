@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ArtifactPublicationError } from "@sciencediscovery/workspace";
+import { citationStructure } from "@sciencediscovery/provenance";
 import { assertReportCitationContract, unverifiedReportCitations } from "./report-citations.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -200,8 +201,22 @@ test("full-width English labels and multi-item Chinese enumerations are not cita
     "Table（1） lists the samples.",
     "Figure（1） plots the residuals.",
     "Equation（1） describes the fit.",
+    "Eqn（1） defines the relation.",
     "Section（1） covers the method.",
     "Step（1） prepares the data.",
+    "Theorem（1） states the result.",
+    "Lemma（1） gives the bound.",
+    "Corollary（1） follows.",
+    "Proposition（1） holds.",
+    "Definition（1） introduces the term.",
+    "Remark（1） notes the limitation.",
+    "Panel（1） shows the data.",
+    "Chart（1） plots the trend.",
+    "Scheme（1） outlines the synthesis.",
+    "Box（1） highlights the result.",
+    "Exhibit（1） lists the specimens.",
+    "Note（1） explains the step.",
+    "Ref（1） covers the method.",
     "结果（1）、（2）和（3）均上升。",
     "结果（1）、（2）与（3）均上升。",
     "结果（1）、（2）及（3）均上升。",
@@ -235,6 +250,10 @@ test("full-width markers after Latin technical terms require platform aliases", 
 
 test("multi-item Chinese citation markers without list lead-ins require aliases", () => {
   for (const body of [
+    "我们使用了该方法（1）、（2）。",
+    "我们使用了该方法（1）、（2）、（3）。",
+    "研究（1）、（2）表明。",
+    "研究（1）、（2）、（3）表明。",
     "我们使用了该方法（1）、（2）和（3）。",
     "研究（1）、（2）和（3）表明。",
     "我们使用了该方法（1）、（2）、（3）和（4）。",
@@ -244,6 +263,20 @@ test("multi-item Chinese citation markers without list lead-ins require aliases"
       assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
       return true;
     });
+  }
+});
+
+test("separator-only Chinese citation chains keep every marker without a list lead-in", () => {
+  for (const [body, expected] of [
+    ["我们使用了该方法（1）、（2）。", ["1", "2"]],
+    ["我们使用了该方法（1）、（2）、（3）。", ["1", "2", "3"]],
+    ["研究（1）、（2）表明。", ["1", "2"]],
+    ["研究（1）、（2）、（3）表明。", ["1", "2", "3"]],
+  ] as const) {
+    assert.deepEqual(citationStructure(body).numericMarkers, expected, body);
+  }
+  for (const body of ["结果（1）、（2）均上升。", "如下：（1）、（2）均上升。", "（1）、（2）均上升。"]) {
+    assert.deepEqual(citationStructure(body).numericMarkers, [], body);
   }
 });
 
@@ -367,6 +400,11 @@ test("case-insensitive quantity exponents, mc² and CJK quantity suffixes are no
     "The ratio² is fixed.",
     "The angle² is 90 degrees.",
     "The mean² is 25.",
+    "Entropy² is positive.",
+    "Momentum² is conserved.",
+    "The conductivity² increases.",
+    "The viscosity² decreases.",
+    "The capacitance² equals zero.",
     "浓度² 与样本量有关。",
     "强度² 与样本量有关。",
     "速率² 与样本量有关。",
@@ -381,6 +419,23 @@ test("case-insensitive quantity exponents, mc² and CJK quantity suffixes are no
       return true;
     });
   }
+});
+
+test("common physical quantity exponents are not superscript citations", () => {
+  for (const body of [
+    "Entropy² is positive.",
+    "Momentum² is conserved.",
+    "The conductivity² increases.",
+    "The viscosity² decreases.",
+    "The capacitance² equals zero.",
+  ]) {
+    assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
+  }
+  assert.throws(() => assertReportCitationContract("markdown", "The accuracy² improved.", [], true), error => {
+    assert.ok(error instanceof ArtifactPublicationError);
+    assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+    return true;
+  });
 });
 
 test("English superscript citations and superscript ranges require platform aliases", () => {
