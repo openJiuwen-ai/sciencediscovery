@@ -121,7 +121,41 @@ def test_appcontainer_follows_a_venv_to_its_base_installation(tmp_path, monkeypa
     command, _ = _command(tmp_path, SandboxCapability(backend="appcontainer"))
 
     granted = [command[i + 1] for i, arg in enumerate(command) if arg == "--ro"]
-    assert sorted(Path(p) for p in granted) == sorted([venv_scripts.resolve(), base.resolve()])
+    # Three roots: the launcher's own directory, the venv's root — read at
+    # startup to find the venv's packages — and the base installation the
+    # standard library lives in.
+    assert sorted(Path(p) for p in granted) == sorted(
+        [venv_scripts.resolve(), venv_scripts.parent.resolve(), base.resolve()]
+    )
+
+
+@needs_appcontainer
+def test_the_appcontainer_imports_the_venv_packages_a_candidate_needs(tmp_path):
+    """A candidate on a venv interpreter finds the venv's own packages.
+
+    Python locates a venv's ``site-packages`` by reading ``pyvenv.cfg`` from the
+    venv's root at startup. Denied that file, the interpreter comes up as the
+    bare base installation and every third-party import fails with
+    ``ModuleNotFoundError`` — which reads as a bad candidate, not as a missing
+    grant. This candidate imports a package that exists only in the venv.
+    """
+    import importlib.util
+
+    # A package that is in the venv and not in the base installation: whichever
+    # third-party package this test's own environment happens to carry.
+    installed = [
+        name for name in ("numpy", "pandas", "scipy", "pytest", "httpx")
+        if importlib.util.find_spec(name) is not None
+    ]
+    if not installed:
+        pytest.skip("no third-party package in this environment to look for")
+    name = installed[0]
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    candidate = scratch / "candidate.py"
+    candidate.write_text(f"import {name}\nprint({name}.__name__)\n", encoding="utf-8")
+    completed = _run(scratch, [str(candidate)], timeout=60.0)
+    assert completed.stdout.strip().splitlines()[-1] == name
 
 
 def test_appcontainer_passes_the_environment_through_the_launcher_not_the_parent(tmp_path, monkeypatch):
