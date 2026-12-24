@@ -132,7 +132,9 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // or 虽然检索失败但未纳入综述. A positive clause that merely contains a negation
   // character such as 可用于不同实验 or 并用于分析，不过需要进一步验证 still throws.
   const chineseOriginQualifier = "(?:(?:尚未|还未|并未|未|没有?)(?:正式)?(?:发表|经过?同行评审|被引用|被纳入(?:综述)?|纳入(?:综述)?)|(?:无|没有?)异常|并非新发现|虽然[^，,。]{0,16}但未(?:被)?(?:纳入(?:综述)?|引用))";
-  const chineseOriginTrailing = `(?:\\s*[。.!?！？]*\\s*$|[，,]\\s*(?!${chineseOriginQualifier}[。.!?！？]*\\s*$)[^。！？；;.!?\\n]+[。.!?！？]*)`;
+  const chineseOriginQualifierJoin = "(?:\\s*[，,、]\\s*(?:(?:且|并且|以及|也|并|还|又)\\s*)?|\\s*(?:且|并且|以及|也|并|还|又)\\s*)";
+  const chineseOriginQualifierSequence = `${chineseOriginQualifier}(?:${chineseOriginQualifierJoin}${chineseOriginQualifier}){0,3}`;
+  const chineseOriginTrailing = `(?:\\s*[。.!?！？]*\\s*$|[，,]\\s*(?!${chineseOriginQualifierSequence}[。.!?！？]*\\s*$)[^。！？；;.!?\\n]+[。.!?！？]*)`;
   const chineseOriginPredicateClaim = new RegExp(
     `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?:是\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}(?:于)?\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:的)?${chineseOriginTrailing}`,
     "iu",
@@ -184,7 +186,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
   const leadingYearCitation = /\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
-  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|难以|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以|分别|共同|一起|已经|已|均|都)\s*)*(?:(?:成功|顺利)\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?(?:\s*(?:和|与|及|以及|、)\s*(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?)*\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:所|共同|分别|一起|成功地?|顺利地?)\s*)*(?:(?:检索|查询)(?:获取到|获得|得到|到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
+  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|难以|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以|分别|共同|一起|已经|已|均|都|再次|再)\s*)*(?:(?:成功|顺利)\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?(?:\s*(?:和|与|及|以及|、)\s*(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?)*\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:所|共同|分别|一起|再次|再|成功地?|顺利地?)\s*)*(?:(?:检索|查询)(?:获取到|获得|得到|到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
