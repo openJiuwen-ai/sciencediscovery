@@ -66,20 +66,42 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
 
   // Keep the disclosure local to the source. An unrelated outage elsewhere
   // in Methods cannot explain an unsuccessful bioRxiv search.
-  const segments = methods.split(/\n\s*\n|\b(?:pubmed|europe pmc|medrxiv|arxiv)\b/iu)
+  const failureTerm = /\b(?:failed|(?<!heart\s+)failure|error|unavailable|unreachable|unsuccessful|not\s+successful|timed out|timeout|rate[- ]limited|429)\b|HTTP\s*(?:5\d\d|5xx)\b|\bserver[-_ ]?error\b|(?:失败|错误|故障|不可用|异常|限流|超时|无法访问|未成功)/iu;
+  const noRecordsTerm = /\b(?:no|zero|0)\s+(?:biorxiv\s+)?(?:usable\s+|valid\s+|matching\s+|[\d\u2013-]+\s+)?(?:preprints?|records?|results?|citations?|evidence)\b|(?:未|没有?|无)(?:返回|获取|检索到|找到|发现|获得|产生|产出)?(?:任何)?(?:\s*biorxiv\s*)?(?:可用|有效|匹配)?的?\s*(?:预印本|记录|结果|文献|引文|引用|证据)|(?:零|0)\s*(?:条|篇)?(?:预印本|记录|结果)/iu;
+  const coverageGapMention = new RegExp(
+    `${failureTerm.source}|${noRecordsTerm.source}|\\b(?:coverage gap|limit(?:ed|s)? coverage|not (?:used|cited))\\b|(?:覆盖缺口|未(?:使用|引用))`,
+    "iu",
+  );
+
+  const segments = methods.split(/\n\s*\n|[;；]|\b(?:pubmed|europe pmc|medrxiv|arxiv)\b/iu)
     .flatMap(part => {
       const source = part.search(/\bbiorxiv\b/iu);
-      return source < 0 ? [] : [part.slice(source)];
+      return source < 0 ? [] : [part];
     });
-  const disclosed = segments.some(text => {
-    return /\b(?:failed|failure|error|unavailable|unreachable|timed out|timeout|rate[- ]limited|429)\b/iu.test(text)
-      && /\bno (?:usable |valid |matching )?(?:preprints?|records?|results?|citations?)\b/iu.test(text);
+  const disclosed = segments.some(part => {
+    const text = part.slice(part.search(/\bbiorxiv\b/iu));
+    return failureTerm.test(text) && noRecordsTerm.test(text);
   });
   if (!disclosed) throw new Error("Methods must disclose the bioRxiv failure and lack of usable records");
 
-  const claimsResults = /\b(?:succeeded|successfully|(?:returned|yielded|found|retrieved|identified) (?:[1-9]\d*|one|two|several|a)\s+(?:matching |usable )?(?:records?|results?|papers?|preprints?))\b/iu;
-  if (/\bbiorxiv\b/iu.test(report.replace(methods, ""))
-    || segments.some(text => claimsResults.test(text))) {
+  const claimsResults = /\b(?:succeeded|(?<!not\s+|wasn't\s+|never\s+|un)successful(?:ly)?|(?:returned|yielded|found|retrieved|identified|provided|supplied|produced|delivered)\s+(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten|several|many|multiple|a|an)\s+(?:matching\s+|usable\s+|relevant\s+|additional\s+)?(?:records?|results?|papers?|preprints?|articles?|studies))\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|(?:返回|检索到|找到|发现|获取到|获得)了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
+  const preposedClaim = /\b(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten|several|many|multiple)\s+(?:matching\s+|usable\s+|relevant\s+|additional\s+)?biorxiv\s+(?:records?|results?|papers?|preprints?|articles?|studies)\s+(?:were|was|are|have been)\s+(?:found|returned|retrieved|identified|supplied|provided|yielded)\b/iu;
+  const nameOnlyCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?(?:\(?\s*)?(?:19|20)\d{2}\b/iu;
+  const outsideSentences = (report.replace(methods, "").match(/[^.!?。！？;；\n]+[.!?。！？;；]*/gu) ?? [])
+    .flatMap(sentence => sentence.split(/\b(?:pubmed|europe pmc|medrxiv|arxiv)\b/iu))
+    .flatMap(part => {
+      const source = part.search(/\bbiorxiv\b/iu);
+      return source < 0 ? [] : [{ full: part, scoped: part.slice(source) }];
+    });
+  if (outsideSentences.some(({ scoped }) => nameOnlyCitation.test(scoped))) {
+    throw new Error("No bioRxiv records support a preprint citation");
+  }
+  const badOutsideMention = outsideSentences.some(({ full, scoped }) =>
+    claimsResults.test(scoped) || preposedClaim.test(full) || !coverageGapMention.test(full));
+  if (badOutsideMention || segments.some(part => {
+    const scoped = part.slice(part.search(/\bbiorxiv\b/iu));
+    return claimsResults.test(scoped) || preposedClaim.test(part);
+  })) {
     throw new Error("A failed bioRxiv search cannot supply results or citations");
   }
   return { status: "degraded", reasons: [...reasons] };

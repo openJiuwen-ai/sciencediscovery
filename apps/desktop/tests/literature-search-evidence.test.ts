@@ -111,3 +111,65 @@ test("a PubMed success in the same paragraph does not contradict a bioRxiv outag
   }
   assert.throws(() => verify([pubmed, outage], `${disclosure} ${success} bioRxiv yielded 2 papers.`), /cannot supply/);
 });
+
+test("Chinese disclosure and non-Methods limitation mentions of a failed bioRxiv search are accepted", () => {
+  const zhDisclosure = "bioRxiv 检索失败。bioRxiv 服务返回 HTTP 500，未返回任何可用记录。因此本综述不引用任何 bioRxiv 预印本。";
+  assert.deepEqual(verify([pubmed, outage], zhDisclosure), { status: "degraded", reasons: ["invalid-json"] });
+
+  // HTTP-5xx-only and server-error disclosures are accepted when paired with no usable records.
+  for (const methods of [
+    "bioRxiv 返回 HTTP 500，未返回任何可用记录。",
+    "The bioRxiv API returned HTTP 500 and no usable records.",
+    "bioRxiv search failed with HTTP 5xx and returned no usable records.",
+    "bioRxiv server-error left no usable records.",
+  ]) {
+    assert.deepEqual(verify([pubmed, outage], methods), { status: "degraded", reasons: ["invalid-json"] });
+  }
+  assert.throws(() => verify([pubmed, outage], "bioRxiv 检索。PubMed 检索失败，未返回任何可用记录。"), /disclose/);
+
+  const limitations = "\n## Limitations\nPubMed HTTP 429 failures and the bioRxiv provider failure further limit coverage.\n";
+  assert.deepEqual(verify([pubmed, outage], disclosure, limitations), { status: "degraded", reasons: ["invalid-json"] });
+
+  const noSecondDataset = "\n## Results\nNo 2023–2025 record retrieved by the attempted bioRxiv search supplied a second dataset.\n";
+  assert.deepEqual(verify([pubmed, outage], disclosure, noSecondDataset), { status: "degraded", reasons: ["invalid-json"] });
+
+  for (const extra of [
+    "\n## Limitations\nNo bioRxiv preprints were cited.\n",
+    "\n## Limitations\nThe bioRxiv search produced zero usable records.\n",
+  ]) {
+    assert.deepEqual(verify([pubmed, outage], disclosure, extra), { status: "degraded", reasons: ["invalid-json"] });
+  }
+});
+
+test("outside-Methods bioRxiv claims and name-year citations are rejected even beside gap keywords", () => {
+  for (const extra of [
+    "\n## Results\nbioRxiv supplied 2 papers on error correction.\n",
+    "\n## Results\nThe bioRxiv search returned two papers.\n",
+    "\n## Results\nThe bioRxiv search succeeded.\n",
+    "\n## Results\nbioRxiv 检索成功，返回了两篇预印本。\n",
+  ]) {
+    assert.throws(() => verify([pubmed, outage], disclosure, extra), /cannot supply/);
+  }
+  for (const extra of [
+    "\n## References\n1. Smith J. Heart failure outcomes. bioRxiv (2024).\n",
+    "\n## Results\nSmith et al. bioRxiv (2025).\n",
+  ]) {
+    assert.throws(() => verify([pubmed, outage], disclosure, extra), /citation/);
+  }
+  assert.throws(() => verify([pubmed, outage], disclosure, "\n## References\nSmith J. bioRxiv preprint study of heart failure. Nature.\n"), /cannot supply/);
+  assert.throws(() => verify([pubmed, outage], disclosure + " Two bioRxiv papers were found."), /cannot supply/);
+  assert.throws(() => verify([pubmed, outage], disclosure, "\n## Results\nbioRxiv failed; two bioRxiv papers were found.\n"), /cannot supply/);
+});
+
+test("negated bioRxiv success and no-evidence phrasings are accepted as disclosures", () => {
+  assert.deepEqual(
+    verify([pubmed, outage], "The bioRxiv search was unsuccessful and returned no usable records."),
+    { status: "degraded", reasons: ["invalid-json"] },
+  );
+  for (const extra of [
+    "\n## Limitations\nThe bioRxiv search was not successful.\n",
+    "\n## Limitations\nThe attempted bioRxiv search supplied no evidence.\n",
+  ]) {
+    assert.deepEqual(verify([pubmed, outage], disclosure, extra), { status: "degraded", reasons: ["invalid-json"] });
+  }
+});
