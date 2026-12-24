@@ -2915,3 +2915,214 @@ describe("preview ownership of query version and scope", () => {
     });
   }
 });
+
+describe("preview invalidation after plan or task scope refresh", () => {
+  const scopeId = "project:inbox";
+  const versionId = "note-v1";
+  const settle = async () => { await flush(); await flush(); await flush(); await flush(); };
+
+  function previewButton(view: ReactTestRenderer) {
+    return view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.preview)[0];
+  }
+  function retrievalToggle(view: ReactTestRenderer) {
+    return view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0];
+  }
+
+  async function openPreview(options: {
+    planScope?: string | null;
+    runScope?: string;
+    holdFirst?: boolean;
+    nextPlan?: () => EvolveContinuePlan | Promise<EvolveContinuePlan>;
+  } = {}) {
+    setLanguage("zh-CN");
+    const queries: string[] = [];
+    const held = deferred<void>();
+    let currentPlan: EvolveContinuePlan = { ...plan(), researchScopeId: options.planScope === undefined ? scopeId : options.planScope };
+    let currentRun = run(options.runScope ? { researchScopeId: options.runScope } : {});
+    let planReads = 0;
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) {
+          planReads += 1;
+          if (planReads > 1 && options.nextPlan) return await options.nextPlan();
+          return currentPlan;
+        }
+        if (path.endsWith("/artifacts")) return [{ id: "note", logicalName: "note.txt" }];
+        if (path.includes("/versions")) return [{ id: versionId, artifactId: "note" }];
+        if (path.endsWith("/research-history/query")) {
+          queries.push(JSON.parse(init!.body!).object.versionId as string);
+          if (options.holdFirst && queries.length === 1) await held.promise;
+          const tag = queries.length === 1 ? "first" : "ok";
+          return {
+            scopeId: currentPlan.researchScopeId ?? currentRun.researchScopeId ?? scopeId,
+            object: { versionId },
+            nativeVerified: false,
+            elapsedMs: tag === "ok" ? 4 : 389,
+            channels: [{ channel: "sequence", status: "hits", called: true, callCount: 1, rejected: 0, hits: [] }],
+            hits: [{
+              caseId: `proof-${tag}`,
+              channels: [],
+              citations: [{ name: `citation-${tag}.txt`, versionId: "historical-version", version: 8, sha256: "a".repeat(64) }],
+            }],
+          };
+        }
+        throw new Error(`Unexpected path ${path}`);
+      },
+    };
+    let view!: ReactTestRenderer;
+    const render = () => (
+      <EvolveContinuePanel client={client as never} run={currentRun} onRunChanged={() => {}} onError={() => {}} />
+    );
+    await act(async () => { view = create(render()); });
+    await settle();
+    await act(async () => { retrievalToggle(view)!.props.onChange({ target: { checked: true } }); });
+    await settle();
+    await act(async () => { previewButton(view)!.props.onClick(); });
+    if (!options.holdFirst) await settle();
+    return {
+      view,
+      queries,
+      held,
+      html: () => JSON.stringify(view.toJSON()),
+      planReads: () => planReads,
+      refresh: async (nextRun = currentRun) => {
+        currentRun = { ...nextRun, lastSeq: nextRun.lastSeq + 1 };
+        await act(async () => { view.update(render()); });
+        await settle();
+      },
+      setPlan: (next: EvolveContinuePlan) => { currentPlan = next; },
+    };
+  }
+
+  it("hides a displayed preview when the plan scope changes and does not revive it on restore", async () => {
+    let planned = scopeId;
+    const box = await openPreview({
+      nextPlan: () => ({ ...plan(), researchScopeId: planned }),
+    });
+    try {
+      assert.equal(box.html().includes("citation-first.txt"), true);
+      planned = "project:different";
+      await box.refresh();
+      assert.equal(box.html().includes("evolve-continue-preview"), false);
+      assert.equal(box.html().includes("citation-first.txt"), false);
+      assert.equal(box.html().includes(TEXT.evolve.continueRound.retrievalElapsed(389)), false);
+      planned = scopeId;
+      await box.refresh();
+      assert.equal(box.html().includes("citation-first.txt"), false);
+      assert.equal(box.queries.length, 1);
+      await act(async () => { previewButton(box.view)!.props.onClick(); });
+      await settle();
+      assert.deepEqual(box.queries, [versionId, versionId]);
+      assert.equal(box.html().includes("citation-ok.txt"), true);
+    } finally {
+      await act(async () => box.view.unmount());
+    }
+  });
+
+  it("drops a late preview after the plan scope changes", async () => {
+    let planned = scopeId;
+    const box = await openPreview({
+      holdFirst: true,
+      nextPlan: () => ({ ...plan(), researchScopeId: planned }),
+    });
+    try {
+      planned = "project:different";
+      await box.refresh();
+      box.held.resolve();
+      await settle();
+      assert.equal(box.html().includes("citation-first.txt"), false);
+      assert.equal(box.html().includes("proof-first"), false);
+      assert.equal(box.html().includes(TEXT.evolve.continueRound.retrievalElapsed(389)), false);
+      assert.equal(box.queries.length, 1);
+    } finally {
+      box.held.resolve();
+      await act(async () => box.view.unmount());
+    }
+  });
+
+  it("keeps a valid preview across a same-scope refresh", async () => {
+    const box = await openPreview({
+      nextPlan: () => ({ ...plan(), researchScopeId: scopeId }),
+    });
+    try {
+      assert.equal(box.html().includes("citation-first.txt"), true);
+      await box.refresh();
+      assert.equal(box.html().includes("citation-first.txt"), true);
+      assert.equal(box.html().includes(TEXT.evolve.continueRound.retrievalElapsed(389)), true);
+      assert.equal(box.queries.length, 1);
+      assert.ok(previewButton(box.view));
+    } finally {
+      await act(async () => box.view.unmount());
+    }
+  });
+
+  it("hides a displayed preview when the task scope changes", async () => {
+    const box = await openPreview({
+      planScope: null,
+      runScope: scopeId,
+      nextPlan: () => ({ ...plan(), researchScopeId: null }),
+    });
+    try {
+      assert.equal(box.html().includes("citation-first.txt"), true);
+      await box.refresh(run({ researchScopeId: "project:different", lastSeq: 4 }));
+      assert.equal(box.html().includes("citation-first.txt"), false);
+      assert.equal(box.html().includes("evolve-continue-preview"), false);
+      assert.equal(box.queries.length, 1);
+    } finally {
+      await act(async () => box.view.unmount());
+    }
+  });
+
+  for (const mode of ["missing", "denied"] as const) {
+    it(`removes the preview button after a ${mode} plan refresh`, async () => {
+      const box = await openPreview({
+        holdFirst: true,
+        nextPlan: async () => {
+          if (mode === "denied") throw new Error("fixture no longer available");
+          return { ...plan(), researchScopeId: scopeId, canContinue: false, lastRound: null, reason: "no saved round" };
+        },
+      });
+      try {
+        await box.refresh();
+        box.held.resolve();
+        await settle();
+        assert.equal(previewButton(box.view), undefined);
+        assert.equal(retrievalToggle(box.view), undefined);
+        assert.equal(box.html().includes("citation-first.txt"), false);
+        assert.equal(box.queries.length, 1);
+        if (mode === "denied") assert.equal(box.html().includes(TEXT.evolve.continueRound.readFailed), true);
+        else assert.equal(box.html().includes("no saved round"), true);
+      } finally {
+        box.held.resolve();
+        await act(async () => box.view.unmount());
+      }
+    });
+  }
+
+  it("allows a manual preview after availability is restored", async () => {
+    let available = true;
+    const box = await openPreview({
+      nextPlan: () => available
+        ? { ...plan(), researchScopeId: scopeId }
+        : { ...plan(), researchScopeId: scopeId, canContinue: false, lastRound: null, reason: "no saved round" },
+    });
+    try {
+      available = false;
+      await box.refresh();
+      assert.equal(previewButton(box.view), undefined);
+      available = true;
+      await box.refresh();
+      assert.equal(box.queries.length, 1);
+      if (!retrievalToggle(box.view)?.props.checked) {
+        await act(async () => { retrievalToggle(box.view)!.props.onChange({ target: { checked: true } }); });
+        await settle();
+      }
+      await act(async () => { previewButton(box.view)!.props.onClick(); });
+      await settle();
+      assert.equal(box.queries.length, 2);
+      assert.equal(box.html().includes("citation-ok.txt"), true);
+    } finally {
+      await act(async () => box.view.unmount());
+    }
+  });
+});

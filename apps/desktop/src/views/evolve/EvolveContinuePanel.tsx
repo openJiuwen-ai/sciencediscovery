@@ -21,7 +21,7 @@
  * click cannot start another continue while that identity is still pending.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { EvolveRun } from "@sciencediscovery/schema";
 
 import type { ApiClient } from "../../api/client.js";
@@ -161,6 +161,10 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   liveRun.current = run.id;
   liveArtifact.current = artifactId;
   liveVersion.current = versionId;
+  const livePlanScope = useRef(plan?.researchScopeId);
+  const liveRunScope = useRef(run.researchScopeId);
+  livePlanScope.current = plan?.researchScopeId;
+  liveRunScope.current = run.researchScopeId;
   const planEpoch = useRef(0);
   const shownRun = useRef(run.id);
   const shownSession = useRef(run.sessionId);
@@ -177,6 +181,14 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     setPreviewFailed(false);
   }, []);
 
+  // The same round may have a new owner after a plan refresh.
+  // Keep the independent history card separate from these plan controls.
+  const previewAvailable = !blocked && !planFailed && Boolean(plan?.canContinue && plan.lastRound);
+  useLayoutEffect(() => {
+    clearPreview();
+    if (!previewAvailable) setRetrievalEnabled(false);
+  }, [clearPreview, plan?.researchScopeId, previewAvailable, run.researchScopeId]);
+
   const previewIsCurrent = (
     seq: number,
     sessionId: string,
@@ -184,12 +196,16 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     round: string | undefined,
     artifact: string,
     version: string,
+    planScope: string | null | undefined,
+    runScope: string | undefined,
   ): boolean => seq === previewSeq.current
     && liveSession.current === sessionId
     && liveRun.current === runId
     && shownRound.current === round
     && liveArtifact.current === artifact
-    && liveVersion.current === version;
+    && liveVersion.current === version
+    && livePlanScope.current === planScope
+    && liveRunScope.current === runScope;
 
   const submitIsCurrent = (
     seq: number,
@@ -378,7 +394,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
   }, [blocked, clearPreview, clearStaleCitations, client, reload, run.id, run.lastSeq, run.sessionId, run.status]);
 
   const previewEvidence = useCallback(async (): Promise<void> => {
-    if (!retrievalEnabled || !versionId || !versions.some((version) => version.id === versionId && version.artifactId === artifactId)) {
+    if (!previewAvailable || refreshing || !retrievalEnabled || !versionId || !versions.some((version) => version.id === versionId && version.artifactId === artifactId)) {
       return;
     }
     const seq = ++previewSeq.current;
@@ -387,6 +403,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
     const requestedRound = shownRound.current;
     const requestedArtifact = artifactId;
     const requestedVersion = versionId;
+    const requestedPlanScope = plan?.researchScopeId;
+    const requestedRunScope = run.researchScopeId;
     setPreview(undefined);
     setPreviewFailed(false);
     try {
@@ -394,7 +412,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
         object: { versionId },
         channels: ["sequence", "structure"],
       });
-      if (!previewIsCurrent(seq, requestedSession, requestedRun, requestedRound, requestedArtifact, requestedVersion)) {
+      if (!previewIsCurrent(seq, requestedSession, requestedRun, requestedRound, requestedArtifact, requestedVersion, requestedPlanScope, requestedRunScope)) {
         return;
       }
       // Bind the preview to the queried version and the known plan/task scope.
@@ -408,13 +426,13 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       }
       setPreview(next);
     } catch (reason: unknown) {
-      if (!previewIsCurrent(seq, requestedSession, requestedRun, requestedRound, requestedArtifact, requestedVersion)) {
+      if (!previewIsCurrent(seq, requestedSession, requestedRun, requestedRound, requestedArtifact, requestedVersion, requestedPlanScope, requestedRunScope)) {
         return;
       }
       setPreviewFailed(true);
       onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     }
-  }, [artifactId, client, plan?.researchScopeId, retrievalEnabled, run.id, run.researchScopeId, run.sessionId, versionId, versions]);
+  }, [artifactId, client, plan?.researchScopeId, previewAvailable, refreshing, retrievalEnabled, run.id, run.researchScopeId, run.sessionId, versionId, versions]);
 
   const submit = useCallback(async (): Promise<void> => {
     // Only a successful POST sets this ref. Reading a parent's receipt on a
@@ -555,10 +573,11 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           </button>
         </>
       ) : null}
-      {!reason && plan?.canContinue ? (
+      {previewAvailable ? (
         <label className="evolve-continue-hint">
           <input
             checked={retrievalEnabled}
+            disabled={refreshing}
             onChange={(event) => {
               setRetrievalEnabled(event.target.checked);
               if (!event.target.checked) clearPreview();
@@ -568,7 +587,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           {TEXT.evolve.continueRound.retrieval}
         </label>
       ) : null}
-      {retrievalEnabled && artifacts.length ? (
+      {previewAvailable && retrievalEnabled && artifacts.length ? (
         <label className="evolve-continue-hint">
           {TEXT.evolve.continueRound.retrievalObject}
           <select value={artifactId} onChange={(event) => {
@@ -592,8 +611,8 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           </select>
         </label>
       ) : null}
-      {retrievalEnabled && versionId ? (
-        <button className="evolve-continue-button" onClick={() => void previewEvidence()} type="button">
+      {previewAvailable && retrievalEnabled && versionId ? (
+        <button className="evolve-continue-button" disabled={refreshing} onClick={() => void previewEvidence()} type="button">
           {TEXT.evolve.continueRound.preview}
         </button>
       ) : null}
