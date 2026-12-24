@@ -85,7 +85,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
   const leadingYearCitation = /\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
-  const negatedSuccess = /\b(?:not|never|without|cannot)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?:未|没有?|不|未能|并未|无法)\s*(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:成功|返回|获取)|(?:找到|发现|获得|产生|产出))/giu;
+  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?:未|没有?|不|未能|并未|无法)\s*(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:成功|返回|获取)|(?:找到|发现|获得|产生|产出))/giu;
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
@@ -97,16 +97,21 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     const match = leadingYearCitation.exec(text);
     if (!match) return false;
     const before = text.slice(0, match.index).trim();
-    return before === "" || /[,;:]\s*$/u.test(before) || /\bet\s+al\.?\s*[,;:]?\s*$/iu.test(before)
-      || /\b(?:paper|preprint|review|study|article|reference)\s*[,;:]?\s*$/iu.test(before);
+    const core = before.replace(/[\s,;:(\[]+$/u, "");
+    const authorLike = /\b(?:[A-Z][a-z]+(?:\s+[A-Z]\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
+      && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our)$/iu.test(core);
+    return core === "" || /[,;:]\s*$/u.test(before) || authorLike
+      || /\b(?:paper|preprint|review|study|article|reference)\s*[,;:]?\s*$/iu.test(core);
   };
   const hasCitation = (text: string) => explicitCitation.test(text)
     || (bareAfterSourceCitation.test(text) && !negativeClause(text))
     || yearBeforeSourceCitation(text);
 
   const sourceToken = "(?:bioRxiv|pubmed|europe pmc|medrxiv|arxiv)";
-  const sourceSeparator = "(?:(?:\\s*,\\s*(?:and\\s+)?)|\\s+(?:and|&|or)\\s+)";
-  const coordinatedSources = new RegExp(`\\b${sourceToken}(?:${sourceSeparator}${sourceToken})+\\b`, "iu");
+  const sourceSuffix = "(?:\\s+(?:search(?:es)?|quer(?:y|ies)|provider(?:s)?|api(?:s)?|service(?:s)?|database(?:s)?|index(?:es)?|results?))?";
+  const sourcePhrase = `(?:(?:both\\s+)?(?:the\\s+)?)${sourceToken}${sourceSuffix}`;
+  const sourceSeparator = "(?:\\s*[,，、]\\s*(?:and\\s+)?|\\s+(?:and|&|or|together\\s+with|along\\s+with)\\s+|\\s*(?:和|与|及|以及)\\s*)";
+  const coordinatedSources = new RegExp(`\\b${sourcePhrase}(?:\\s*${sourceSeparator}${sourcePhrase})+`, "iu");
 
   // Attribute sentences/clauses to their sources, keeping coordinated source
   // lists together and preserving the whole bioRxiv clause so positive claims
@@ -122,7 +127,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       }
       let inheritedSource: string | undefined;
       let sentenceSource: string | undefined;
-      const parts = sentence.split(/[;；]|,?\s+\b(?:but|whereas|while|although|though|however)\b\s+/iu).filter(Boolean);
+      const parts = sentence.split(/[;；]|,?\s+\b(?:but|whereas|while|although|though|however)\b\s+|,\s*and\s+/iu).filter(Boolean);
       for (const clause of parts) {
         const coordinated = coordinatedSources.exec(clause);
         if (coordinated && /\bbiorxiv\b/iu.test(coordinated[0])) {

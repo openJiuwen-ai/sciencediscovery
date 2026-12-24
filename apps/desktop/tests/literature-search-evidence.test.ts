@@ -170,8 +170,42 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## Results\n\nThe failed search still cites bioRxiv (2025).",
     "\n## Limitations\n\nThe bioRxiv provider failed, see Paper, 2025, bioRxiv.",
     "\n## Results\n\nThe bioRxiv search failed, Paper 2025 bioRxiv.",
+    "\n## References\n\nSmith 2025, bioRxiv.",
+    "\n## References\n\nSmith 2025 bioRxiv.",
+    "\n## Results\n\nThe bioRxiv search failed, see Smith 2025, bioRxiv.",
+    "\n## Results\n\nThe bioRxiv search failed, see Smith et al. (2025) bioRxiv.",
+    "\n## Results\n\nThe bioRxiv search failed, citing Smith 2025 bioRxiv.",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
+  }
+});
+
+test("coordinated source searches do not attribute separate PubMed results to bioRxiv", () => {
+  const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
+  for (const extra of [
+    "\n## Results\n\nBoth bioRxiv and PubMed were searched, and PubMed returned 25 papers.",
+    "\n## Results\n\nThe bioRxiv and PubMed searches were conducted, and PubMed returned 25 papers.",
+  ]) {
+    assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
+      { status: "degraded", reasons: ["server-error"] });
+  }
+});
+
+test("coordinated bioRxiv and PubMed claims are rejected in Methods and outside Methods", () => {
+  const claims = [
+    "The bioRxiv search and the PubMed search returned two papers.",
+    "The bioRxiv and the PubMed searches returned two papers.",
+    "bioRxiv and the PubMed search returned two papers.",
+    "Both the bioRxiv search and the PubMed search returned two papers.",
+    "Both bioRxiv and the PubMed search returned two papers.",
+    "The bioRxiv search together with the PubMed search returned two papers.",
+    "The bioRxiv search along with PubMed returned two papers.",
+    "bioRxiv 和 PubMed 检索成功，返回了两篇预印本。",
+  ];
+  for (const claim of claims) {
+    assert.throws(() => verify([pubmed, outage], `${disclosure} ${claim}`), /cannot supply/);
+    const report = `## Methods\n\n${chineseDisclosure}\n\n## Results\n\n${claim}\n\n## References\n\nPMID: 12345678\n`;
+    assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, report), /cannot supply/);
   }
 });
 
@@ -190,6 +224,8 @@ test("truthful negative bioRxiv wording outside Methods is not mistaken for a re
     "\n## Results\n\nThe bioRxiv search couldn't succeed.",
     "\n## Limitations\n\nThe bioRxiv search did not complete successfully.",
     "\n## Limitations\n\nThe bioRxiv search did not achieve success.",
+    "\n## Results\n\nThe bioRxiv search failed to return any successful results.",
+    "\n## Limitations\n\nThe bioRxiv search failed to achieve success.",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });
