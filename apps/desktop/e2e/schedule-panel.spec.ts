@@ -215,4 +215,11 @@ test("a scheduled delivery refreshes into an open conversation without reload", 
   }];
   await expect(page.locator(".schedule-trigger-card")).toHaveCount(1, { timeout: 8_000 });
   await expect(page.locator(".schedule-trigger-card")).toContainText("自动化任务");
+  // The creation card stays anchored to the original assistant turn, above the new delivery.
+  const creationStays = await page.evaluate(() => {
+    const card = document.querySelector(".schedule-task-card");
+    const trigger = document.querySelector(".schedule-trigger-card");
+    return Boolean(card && trigger && (card.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING));
+  });
+  expect(creationStays).toBe(true);
 });

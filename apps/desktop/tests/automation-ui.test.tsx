@@ -401,3 +401,22 @@ test("a created-task card opens the task and keeps a deleted marker after it dis
     delete (globalThis as { localStorage?: unknown }).localStorage;
   }
 });
+
+test("opening a new task tab keeps the original task tab", async () => {
+  const { client } = fakeClient({ tasks: [sampleTask()] });
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} initialTask={sampleTask()} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    await click(view, button(view, TEXT.automation.newTask));
+    const tabs = view.root.findAll((node) => typeof node.props.className === "string" && node.props.className.includes("automation-window-tab"));
+    assert.equal(tabs.length, 2, "the existing task tab stays beside the new one");
+    const originalTab = tabs.find((tab) => nodeText(tab).includes("每天 8:30 检查最新文献并推送"));
+    assert.ok(originalTab, "the original task tab is gone");
+    const label = originalTab.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("automation-tab-label"))[0];
+    await click(view, label!);
+    assert.ok(nodeText(view.root).includes("2026") || nodeText(view.root).includes(TEXT.automation.fields.title));
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "每天 8:30 检查最新文献并推送");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});

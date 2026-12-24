@@ -34,7 +34,7 @@ import { sendWithFreshSession } from "./auth/run-session.js";
 import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
 import { AccountPage, SignedOutAccount } from "./views/AccountPage.js";
 import { AutomationPage } from "./views/AutomationPage.js";
-import { ScheduleTaskCards } from "./views/ScheduleTaskCards.js";
+import { useScheduleCards } from "./views/ScheduleTaskCards.js";
 import type { ScheduleTask } from "./api/schedules.js";
 import { cancelRun, createSession, ensureInbox, getSubagent } from "./api/sessions.js";
 import { controlIdeaResearch } from "./api/idea-tree.js";
@@ -282,6 +282,7 @@ export function App({ initialToken }: Props) {
   // a mutable header through every call site.
   const client = useMemo(() => new ApiClient(token, onAuthRejected), [onAuthRejected, token]);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
+  const scheduleCards = useScheduleCards(client, state.sessionId, setScheduleActive);
   useEffect(() => {
     if (!scheduleActive || state.sessionId === undefined) return undefined;
     const timer = setInterval(() => { void actions.refreshOpenSession(); }, 3_000);
@@ -2226,14 +2227,6 @@ export function App({ initialToken }: Props) {
     accountOpen ? "account-open" : "",
   ].filter(Boolean).join(" ");
 
-  const scheduleCards = state.sessionId === undefined ? undefined : (
-    <ScheduleTaskCards
-      client={client}
-      onOpen={(task) => { setAutomationTask(task); setPanelGroup("task"); setWorkspaceOpen(true); }}
-      onScheduleActive={setScheduleActive}
-      sessionId={state.sessionId}
-    />
-  );
   const closeAutomationTask = () => {
     setAutomationTask(undefined);
     if (panelGroup === "task" && !(legacyOpen && legacy.graph !== undefined) && ideaResearch === undefined && evolveRun === undefined) {
@@ -2427,6 +2420,7 @@ export function App({ initialToken }: Props) {
                     />
                   </>}
                   scheduleCards={scheduleCards}
+                  onOpenScheduleTask={(task) => { setAutomationTask(task); setPanelGroup("task"); setWorkspaceOpen(true); }}
                   loading={state.loadingSession}
                   onDecidePermission={decidePermission}
                   permissionHost={permissionHost}
@@ -2511,8 +2505,10 @@ export function App({ initialToken }: Props) {
               key={`${state.sessionId}:${automationTask.id}`}
               onClose={closeAutomationTask}
               onOpenSession={(sessionId) => {
-                closeAutomationTask();
-                void actions.openSession(sessionId);
+                if (sessionId !== state.sessionId) {
+                  closeAutomationTask();
+                  void actions.openSession(sessionId);
+                }
               }}
               sessionId={state.sessionId}
               sessionTitle={state.detail?.title}

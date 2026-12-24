@@ -52,6 +52,9 @@ import type { RunStreamState } from "../run-stream/model.js";
 import { hasReplayContent, placeReplays, type RunReplay } from "../run-stream/replay.js";
 import { allSubagents } from "../run-stream/model.js";
 import { formatClock, TEXT } from "../text.js";
+import { scheduleTimingLabel } from "../app/schedules.js";
+import type { ScheduleTask } from "../api/schedules.js";
+import type { ScheduleCreateCardModel } from "./ScheduleTaskCards.js";
 import { coalesceTimeoutNotices, type RunFailureSettings } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { retryAnchorContent } from "./retry-prompt.js";
@@ -156,8 +159,9 @@ interface Props {
   /** What the conversation produced that outlives it: the session's searches,
    *  drawn after the last turn and after the Idea Tree surfaces. */
   evolve?: ReactNode;
-  /** The session's created scheduled-task cards, drawn in the conversation flow. */
-  scheduleCards?: ReactNode;
+  /** The session's created scheduled-task cards, anchored beside the turn that created each. */
+  scheduleCards?: readonly ScheduleCreateCardModel[];
+  onOpenScheduleTask?: (task: ScheduleTask) => void;
 }
 
 const NO_OUTPUTS: readonly SessionArtifactOutput[] = [];
@@ -359,6 +363,51 @@ export function UserRow({ content, files, onReferenceClick, references, workspac
         <div className="answer-tools user-answer-tools">
           <CopyButton content={shown} label={TEXT.conversation.copyPrompt} />
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** A task created in a turn: distinct from the delivery turn-trigger card. */
+function ScheduleCreateCard({ card, onOpen }: {
+  card: ScheduleCreateCardModel;
+  onOpen?: (task: ScheduleTask) => void;
+}) {
+  const openable = card.task !== undefined && !card.deleted;
+  return (
+    <div className="schedule-create-card-row">
+      <div className="schedule-task-card" data-schedule-id={card.id}>
+        {openable ? (
+          <button
+            aria-label={TEXT.automation.card.openLabel(card.title)}
+            className="schedule-task-card-open"
+            onClick={() => onOpen?.(card.task!)}
+            type="button"
+          >
+            <span aria-hidden="true" className="schedule-task-card-icon">
+              <svg fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="17">
+                <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+              </svg>
+            </span>
+            <span className="schedule-task-card-body">
+              <span className="schedule-task-card-title">{card.title}</span>
+              <span className="schedule-task-card-frequency">{scheduleTimingLabel(card.timing)}</span>
+            </span>
+            <span className="schedule-task-card-action">{TEXT.automation.card.open}</span>
+          </button>
+        ) : (
+          <div className="schedule-task-card-open is-deleted">
+            <span aria-hidden="true" className="schedule-task-card-icon">
+              <svg fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="17">
+                <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+              </svg>
+            </span>
+            <span className="schedule-task-card-body">
+              <span className="schedule-task-card-title">{card.title}</span>
+              <span className="schedule-task-card-frequency">{TEXT.automation.card.deleted}</span>
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -787,6 +836,7 @@ export function Conversation({
   ideaNotice,
   evolve,
   scheduleCards,
+  onOpenScheduleTask,
   workspaceFiles,
 }: Props) {
   const language = useLanguage();
@@ -868,6 +918,24 @@ export function Conversation({
   const sessionId = detail?.id;
 
   const messages = detail?.messages ?? [];
+  const scheduleCardsByMessage = new Map<string, ScheduleCreateCardModel[]>();
+  if (scheduleCards !== undefined && scheduleCards.length > 0) {
+    const assistants = messages.filter((message) => message.role === "assistant");
+    for (const card of scheduleCards) {
+      const at = Date.parse(card.createdAt);
+      let anchor: ChatMessage | undefined;
+      let best = Number.POSITIVE_INFINITY;
+      for (const assistant of assistants) {
+        const distance = Math.abs(Date.parse(assistant.createdAt) - at);
+        if (distance < best) { best = distance; anchor = assistant; }
+      }
+      if (anchor !== undefined) {
+        const list = scheduleCardsByMessage.get(anchor.id) ?? [];
+        list.push(card);
+        scheduleCardsByMessage.set(anchor.id, list);
+      }
+    }
+  }
   const failures = coalesceTimeoutNotices(messages, replays, run);
   /** A review records the tool call that asked for it, and the checkpoint
    *  message carries the same id. That join is what puts each review under the
@@ -1258,6 +1326,9 @@ export function Conversation({
                   sessionId={detail?.id}
                 />
               )}
+              {(scheduleCardsByMessage.get(message.id) ?? []).map((card) => (
+                <ScheduleCreateCard card={card} key={card.id} onOpen={onOpenScheduleTask} />
+              ))}
               {/* A run that never wrote an answer still belongs here, after
                   the message that started it, rather than at the end of a
                   conversation it did not come last in. */}
@@ -1428,7 +1499,6 @@ export function Conversation({
           </div>
         ) : null}
         {evolve}
-        {scheduleCards}
         {loading ? <div className="status-strip">{TEXT.boot.checking}</div> : null}
         </div>
       </section>

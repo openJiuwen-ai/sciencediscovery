@@ -253,8 +253,12 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
   const [schedules, setSchedules] = useState<ScheduleTask[]>(initialTask ? [initialTask] : []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
+  const initialKey = initialTask?.id ?? initialScheduleId ?? "";
   const [selectedId, setSelectedId] = useState<string | undefined>(initialTask?.id);
-  const [mode, setMode] = useState<ViewMode>(initialTask ? "edit" : "list");
+  const [mode, setMode] = useState<ViewMode>(initialTask || initialScheduleId ? "edit" : "list");
+  const [openTabs, setOpenTabs] = useState<Array<{ key: string; isNew?: boolean }>>(() => initialKey ? [{ key: initialKey }] : []);
+  const [activeTabKey, setActiveTabKey] = useState(initialKey);
+  const newTabSeq = useRef(1);
   const [tab, setTab] = useState<EditorTab>("rules");
   const [form, setForm] = useState<FormState>(initialTask ? formFromTask(initialTask) : emptyForm);
   const [saving, setSaving] = useState(false);
@@ -335,7 +339,29 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
     setTab("rules");
   };
 
+  const activateTab = (tab: { key: string; isNew?: boolean }) => {
+    setActionsOpen(false);
+    setActiveTabKey(tab.key);
+    setTab("rules");
+    setError(undefined);
+    setDeliveries([]);
+    if (tab.isNew) {
+      setMode("new");
+      setSelectedId(undefined);
+      setForm(emptyForm());
+      return;
+    }
+    const task = schedules.find((entry) => entry.id === tab.key)
+      ?? (initialTask !== undefined && initialTask.id === tab.key ? initialTask : undefined);
+    setMode("edit");
+    setSelectedId(tab.key);
+    if (task) setForm(formFromTask(task));
+  };
+
   const openNew = () => {
+    const key = `new:${newTabSeq.current++}`;
+    setOpenTabs((current) => [...current, { key, isNew: true }]);
+    setActiveTabKey(key);
     setActionsOpen(false);
     setMode("new");
     setSelectedId(undefined);
@@ -346,6 +372,8 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
   };
 
   const openTask = (task: ScheduleTask) => {
+    setOpenTabs((current) => current.some((tab) => tab.key === task.id) ? current : [...current, { key: task.id }]);
+    setActiveTabKey(task.id);
     setActionsOpen(false);
     setMode("edit");
     setSelectedId(task.id);
@@ -353,6 +381,19 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
     setTab("rules");
     setError(undefined);
     setDeliveries([]);
+  };
+
+  const closeTab = (key: string) => {
+    const index = openTabs.findIndex((tab) => tab.key === key);
+    const remaining = openTabs.filter((tab) => tab.key !== key);
+    setOpenTabs(remaining);
+    if (activeTabKey !== key) return;
+    const next = remaining[Math.min(index, remaining.length - 1)];
+    if (next) {
+      activateTab(next);
+    } else {
+      onClose();
+    }
   };
 
   const updateForm = <K extends keyof FormState>(key: K, value: FormState[K]) => {
@@ -373,6 +414,8 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
       if (mode === "new") {
         const created = await createSchedule(client, sessionId, { title, prompt, timing, target: targetOf(form) });
         setSchedules((current) => [created, ...current.filter((task) => task.id !== created.id)]);
+        setOpenTabs((current) => current.map((tab) => tab.key === activeTabKey ? { key: created.id } : tab));
+        setActiveTabKey(created.id);
         setSelectedId(created.id);
         setMode("edit");
         setForm(formFromTask(created));
@@ -417,7 +460,7 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
     try {
       await deleteSchedule(client, sessionId, task.id, task.updatedAt);
       setSchedules((current) => current.filter((entry) => entry.id !== task.id));
-      if (selectedId === task.id) onClose();
+      if (selectedId === task.id) closeTab(task.id);
     } catch (reason) {
       setError(errorMessage(reason, TEXT.automation.errors.delete));
     } finally {
@@ -455,13 +498,24 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
     <aside aria-label={TEXT.automation.title} className="automation-panel" role="complementary">
       {editing ? (
         <div className="automation-tabstrip">
-          <div className="automation-window-tab">
-            <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="14">
-              <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
-            </svg>
-            <span>{form.title.trim() || selected?.title || TEXT.automation.editorTitleNew}</span>
-            <button aria-label={TEXT.automation.actions.close} className="automation-tab-close" onClick={onClose} type="button">×</button>
-          </div>
+          {openTabs.map((tab) => {
+            const task = schedules.find((entry) => entry.id === tab.key)
+              ?? (initialTask !== undefined && initialTask.id === tab.key ? initialTask : undefined);
+            const label = tab.isNew
+              ? TEXT.automation.editorTitleNew
+              : tab.key === activeTabKey ? (form.title.trim() || task?.title || TEXT.automation.editorTitleNew) : (task?.title ?? tab.key);
+            return (
+              <div className={`automation-window-tab${tab.key === activeTabKey ? " is-active" : ""}`} key={tab.key}>
+                <button className="automation-tab-label" onClick={() => activateTab(tab)} type="button">
+                  <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="14">
+                    <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+                  </svg>
+                  <span>{label}</span>
+                </button>
+                <button aria-label={TEXT.automation.actions.close} className="automation-tab-close" onClick={() => closeTab(tab.key)} type="button">×</button>
+              </div>
+            );
+          })}
           <button aria-label={TEXT.automation.newTask} className="automation-add" disabled={!sessionId} onClick={openNew} title={TEXT.automation.newTask} type="button">
             <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
               <path d="M12 5v14M5 12h14" />
