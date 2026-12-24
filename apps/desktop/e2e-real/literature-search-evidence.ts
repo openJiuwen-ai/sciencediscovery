@@ -133,7 +133,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // character such as 可用于不同实验 or 并用于分析，不过需要进一步验证 still throws.
   const chineseOriginQualifier = "(?:(?:尚未|还未|并未|未|没有?)(?:正式)?(?:发表|经过?同行评审|被引用|被纳入(?:综述)?|纳入(?:综述)?)|(?:无|没有?)异常|并非新发现|虽然[^，,。]{0,16}但未(?:被)?(?:纳入(?:综述)?|引用))";
   const chineseOriginQualifierJoin = "(?:\\s*[，,、]\\s*(?:(?:且|并且|以及|也|并|还|又)\\s*)?|\\s*(?:且|并且|以及|也|并|还|又)\\s*)";
-  const chineseOriginQualifierSequence = `${chineseOriginQualifier}(?:${chineseOriginQualifierJoin}${chineseOriginQualifier}){0,3}`;
+  const chineseOriginQualifierSequence = `${chineseOriginQualifier}(?:${chineseOriginQualifierJoin}${chineseOriginQualifier})*`;
   const chineseOriginTrailing = `(?:\\s*[。.!?！？]*\\s*$|[，,]\\s*(?!${chineseOriginQualifierSequence}[。.!?！？]*\\s*$)[^。！？；;.!?\\n]+[。.!?！？]*)`;
   const chineseOriginPredicateClaim = new RegExp(
     `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?:是\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}(?:于)?\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:的)?${chineseOriginTrailing}`,
