@@ -421,6 +421,7 @@ import {
   getActiveSessionRun,
   publishApprovalModeChange,
   publishResolvedPermissions,
+  retireSessionSchedulers,
   scheduleSessionRuns,
   sessionHasActiveRun,
   sessionHasActiveRunExceptConfigurationWait,
@@ -6572,6 +6573,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolveClose) => { resolveClosed = resolveClose; });
   const cleanup = () => cleanupPromise ??= (async () => {
+    await retireSessionSchedulers(store);
     reviewerAuditCoordinator.close();
     bootWorkAbort.abort();
     jiuwenSwarmWebSyncAbort.abort();
