@@ -87,16 +87,18 @@ export function historyElapsedMs(value: unknown): number | undefined {
 const historyPath = (sessionId: string) =>
   `/api/sessions/${encodeURIComponent(sessionId)}/research-history`;
 
-export function readResearchHistoryStatus(client: ApiClient, sessionId: string): Promise<ResearchHistoryStatus> {
-  return client.request<ResearchHistoryStatus>(historyPath(sessionId));
+export function readResearchHistoryStatus(client: ApiClient, sessionId: string, signal?: AbortSignal): Promise<ResearchHistoryStatus> {
+  return client.request<ResearchHistoryStatus>(historyPath(sessionId), signal ? { signal } : undefined);
 }
 
 export function queryResearchHistory(
   client: ApiClient,
   sessionId: string,
   input: { object: { versionId: string }; channels: HistoryChannelName[]; limit?: number },
+  signal?: AbortSignal,
 ): Promise<ResearchHistoryQuery> {
   return client.request<ResearchHistoryQuery>(`${historyPath(sessionId)}/query`, {
+    ...(signal ? { signal } : {}),
     body: JSON.stringify(input),
     method: "POST",
   });

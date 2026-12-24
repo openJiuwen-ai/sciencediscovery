@@ -31,8 +31,9 @@ import type { EvolveRun } from "@sciencediscovery/schema";
 import type { EvolveContinuePlan } from "../src/api/evolve.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { HistoryChannelStatus } from "../src/views/HistoryChannelStatus.js";
+import { EvolveMemoryCard } from "../src/views/evolve/EvolveMemoryCard.js";
 import { EvolveContinuePanel } from "../src/views/evolve/EvolveContinuePanel.js";
-import { requestSessionCitationRecheck } from "../src/views/session-citation-recheck.js";
+import { requestSessionCitationRecheck, subscribeSessionCitationRecheck } from "../src/views/session-citation-recheck.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
@@ -182,6 +183,12 @@ function resultText(view: ReactTestRenderer): string {
   return textOf(view.root.findAll((node) => node.props?.className === "evolve-continue-result")[0]);
 }
 
+function clickControl(control: ReactTestInstance | undefined): void {
+  const click = control?.props.onClick;
+  assert.ok(typeof click === "function");
+  click();
+}
+
 function retryButton(view: ReactTestRenderer) {
   return view.root.findAll((node) =>
     node.type === "button" && String(node.props.children) === TEXT.researchHistory.retry)[0];
@@ -222,7 +229,7 @@ describe("session citation recheck from history Check again", () => {
       await settle(view, () => resultText(view).includes("old-hash") && Boolean(retryButton(view)));
       revoked = true;
       const getsBefore = reads.length;
-      await act(async () => { retryButton(view)!.props.onClick(); });
+      await act(async () => { clickControl(retryButton(view)); });
       await settle(view, () => reads.length > getsBefore && !resultText(view).includes("old-hash"));
       const after = resultText(view);
       assert.equal(after.includes("old-hash"), false, "recheck kept a revoked citation");
@@ -278,14 +285,14 @@ describe("session citation recheck from history Check again", () => {
       await settle(view, () => Boolean(view.root.findAll((node) =>
         node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue && !node.props.disabled)[0]));
       await act(async () => {
-        view.root.findAll((node) =>
-          node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
+        clickControl(view.root.findAll((node) =>
+          node.type === "button" && node.props.children === TEXT.evolve.continueRound.continue)[0]);
       });
       await settle(view, () => resultText(view).includes("old-hash") && resultText(view).includes("run-2"));
       assert.equal(posts, 1);
       revoked = true;
       const getsBefore = reads.length;
-      await act(async () => { retryButton(view)!.props.onClick(); });
+      await act(async () => { clickControl(retryButton(view)); });
       await settle(view, () => reads.length > getsBefore && !resultText(view).includes("old-hash"));
       const after = resultText(view);
       assert.equal(posts, 1, "parent recheck submitted continue again");
@@ -328,7 +335,7 @@ describe("session citation recheck from history Check again", () => {
     try {
       await settle(view, () => resultText(view).includes("old-hash"));
       hold = new Promise<void>((resolve) => { release = resolve; });
-      await act(async () => { retryButton(view)!.props.onClick(); });
+      await act(async () => { clickControl(retryButton(view)); });
       await flush();
       const during = resultText(view);
       assert.equal(during.includes("old-hash"), false, "in-flight recheck still showed old citations as verified");
@@ -382,7 +389,7 @@ describe("session citation recheck from history Check again", () => {
     });
     try {
       await settle(view, () => gets === 1);
-      await act(async () => { retryButton(view)!.props.onClick(); });
+      await act(async () => { clickControl(retryButton(view)); });
       await settle(view, () => gets >= 2);
       await act(async () => { release(); });
       for (let attempt = 0; attempt < 8; attempt += 1) await flush();
@@ -477,17 +484,18 @@ describe("session citation recheck from history Check again", () => {
       await settle(view, () => Boolean(view.root.findAll((node) =>
         node.type === "input" && node.props.type === "checkbox")[0]));
       await act(async () => {
-        view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0]!
-          .props.onChange({ target: { checked: true } });
+        const change = view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0]?.props.onChange;
+        assert.ok(typeof change === "function");
+        change({ target: { checked: true } });
       });
       await settle(view, () => Boolean(view.root.findAll((node) =>
         node.type === "button" && node.props.children === TEXT.evolve.continueRound.preview)[0]));
       await act(async () => {
-        view.root.findAll((node) =>
-          node.type === "button" && node.props.children === TEXT.evolve.continueRound.preview)[0]!.props.onClick();
+        clickControl(view.root.findAll((node) =>
+          node.type === "button" && node.props.children === TEXT.evolve.continueRound.preview)[0]);
       });
       await settle(view, () => JSON.stringify(view.toJSON()).includes("preview-hash"));
-      await act(async () => { retryButton(view)!.props.onClick(); });
+      await act(async () => { clickControl(retryButton(view)); });
       await settle(view, () => !JSON.stringify(view.toJSON()).includes("preview-hash"));
       assert.equal(JSON.stringify(view.toJSON()).includes("preview-hash"), false, "recheck kept the old preview");
     } finally {
@@ -564,11 +572,11 @@ describe("in-flight continue POST overlapping citation recheck", () => {
         };
         const view = await mountParent(client);
         try {
-          await act(async () => { continueButton(view)!.props.onClick(); });
+          await act(async () => { clickControl(continueButton(view)); });
           await settle(view, () => posts === 1);
           await act(async () => {
-            if (entry === "history") retryButton(view)!.props.onClick();
-            else panelRecheckButton(view)!.props.onClick();
+            if (entry === "history") clickControl(retryButton(view));
+            else clickControl(panelRecheckButton(view));
           });
           holdGet = true;
           await act(async () => { releasePost(); });
@@ -628,10 +636,10 @@ describe("in-flight continue POST overlapping citation recheck", () => {
     };
     const view = await mountParent(client);
     try {
-      await act(async () => { continueButton(view)!.props.onClick(); });
+      await act(async () => { clickControl(continueButton(view)); });
       await settle(view, () => posts === 1);
-      await act(async () => { retryButton(view)!.props.onClick(); });
-      await act(async () => { panelRecheckButton(view)!.props.onClick(); });
+      await act(async () => { clickControl(retryButton(view)); });
+      await act(async () => { clickControl(panelRecheckButton(view)); });
       await act(async () => { releasePost(); });
       await settle(view, () => reads.some((path) => path.includes("/run-2/continue")) && resultText(view).includes("n3"));
       const after = resultText(view);
@@ -679,9 +687,9 @@ describe("in-flight continue POST overlapping citation recheck", () => {
     });
     try {
       await settle(view, () => Boolean(continueButton(view)));
-      await act(async () => { continueButton(view)!.props.onClick(); });
+      await act(async () => { clickControl(continueButton(view)); });
       await settle(view, () => posts === 1);
-      await act(async () => { retryButton(view)!.props.onClick(); });
+      await act(async () => { clickControl(retryButton(view)); });
       await act(async () => {
         view.update(
           <>
@@ -704,6 +712,67 @@ describe("in-flight continue POST overlapping citation recheck", () => {
     } finally {
       releasePost();
       await act(async () => view.unmount());
+    }
+  });
+});
+
+describe("right card and mounted child receipt", () => {
+  it("revocation during a pending recheck retains execution counts, without submitting or replaying a stale action", async () => {
+    setLanguage("zh-CN");
+    const late = Promise.withResolvers<typeof emptyChildReceipt>();
+    let receipts = 0;
+    let statusReads = 0;
+    let posts = 0;
+    const events: string[] = [];
+    const stop = subscribeSessionCitationRecheck(id => events.push(id));
+    const client = {
+      async request(path: string, init?: RequestInit) {
+        if (init?.method === "POST") { posts++; throw new Error("unexpected write"); }
+        if (path.endsWith("/research-cases/index")) return {
+          scopeId: historyStatus.scopeId, counts: { pending: 0, building: 0, failed: 0, ready: 1 }, entries: [],
+        };
+        if (path.endsWith("/research-history")) { statusReads++; return historyStatus; }
+        if (path.endsWith("/artifacts")) return [];
+        if (path.endsWith("/round")) return childPlan;
+        if (path.endsWith("/continue")) return ++receipts === 1 ? childReceipt : late.promise;
+        throw new Error("unexpected " + path);
+      },
+    };
+    let view!: ReactTestRenderer;
+    const toggle = async () => {
+      const click = view.root.findByProps({ className: "evolve-memory-toggle" }).props.onClick;
+      assert.ok(typeof click === "function");
+      await act(async () => { click(); });
+    };
+    try {
+      await act(async () => { view = create(<>
+        <EvolveMemoryCard client={client as never} readOnly sessionId="session-1" refreshToken={0} />
+        <EvolveContinuePanel client={client as never} onError={() => {}} onRunChanged={() => {}} run={child} />
+      </>); });
+      await settle(view, () => resultText(view).includes("old-hash"));
+      assert.equal(statusReads, 0);
+      await toggle();
+      const recheck = retryButton(view)?.props.onClick;
+      assert.ok(typeof recheck === "function");
+      await act(async () => { recheck(); recheck(); });
+      await settle(view, () => receipts > 1);
+      assert.deepEqual(events, ["session-1"]);
+      assert.equal(statusReads, 2);
+      assert.ok(!resultText(view).includes("old-hash"));
+      assert.ok(resultText(view).includes("n3"));
+      await toggle();
+      await act(async () => { recheck(); });
+      assert.deepEqual(events, ["session-1"]);
+      assert.equal(statusReads, 2);
+      await act(async () => { late.resolve(emptyChildReceipt); });
+      assert.equal(receipts, 2);
+      assert.equal(posts, 0);
+      assert.ok(resultText(view).includes("n3"));
+      assert.ok(!resultText(view).includes("old-hash"));
+      assert.equal(view.root.findAllByProps({ className: "evolve-memory-body" }).length, 0);
+    } finally {
+      stop();
+      await act(async () => { view?.unmount(); });
     }
   });
 });

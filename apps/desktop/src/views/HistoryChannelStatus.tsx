@@ -40,33 +40,13 @@ import {
 import { listArtifacts, listArtifactVersions } from "../api/sessions.js";
 import type { ScientificArtifact, ScientificArtifactVersion } from "../api/types.js";
 import { TEXT } from "../text.js";
+import { readMemoryMetadata } from "./memory-metadata.js";
 import { historyQueryArtifacts } from "./history-query-artifacts.js";
 import { requestSessionCitationRecheck } from "./session-citation-recheck.js";
 
 interface Props {
   client: ApiClient;
   sessionId: string;
-}
-
-/** Retry while the API is still starting after a process restart. */
-async function readUntilReady<T>(load: () => Promise<T>, isCurrent: () => boolean): Promise<T> {
-  let last: unknown;
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    if (!isCurrent()) throw new Error("history channel request expired");
-    try {
-      return await load();
-    } catch (error) {
-      last = error;
-      if (!isCurrent()) throw error;
-      const status = typeof error === "object" && error && "status" in error
-        ? Number((error as { status: unknown }).status)
-        : 0;
-      if (status !== 503) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      if (!isCurrent()) throw error;
-    }
-  }
-  throw last instanceof Error ? last : new Error("history channel did not become ready");
 }
 
 export function historyChannelLabel(channel: HistoryChannelState): string {
@@ -89,19 +69,33 @@ function historyQueryChannelLabel(channel: HistoryChannelQueryResult): string {
 export function HistoryChannelStatus({ client, sessionId }: Props) {
   const [status, setStatus] = useState<ResearchHistoryStatus | undefined>();
   const [failed, setFailed] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const activeRecheck = useRef<(() => Promise<void>) | null>(null);
   // A changed client can present the same session ID. Until its own list
   // arrives, no version request may use the previous selection.
-  const [listing, setListing] = useState<Props & { items: ScientificArtifact[] }>();
+  const [listing, setListing] = useState<Props & { items: ScientificArtifact[]; failed?: boolean }>();
   const ownsList = listing?.client === client && listing.sessionId === sessionId;
   const artifacts = ownsList ? listing.items : [];
   const [versions, setVersions] = useState<ScientificArtifactVersion[]>([]);
   const [selectedId, setArtifactId] = useState("");
   const artifactId = ownsList ? selectedId : "";
   const [versionId, setVersionId] = useState("");
-  const [versionsReady, setVersionsReady] = useState(false);
+  const [versionState, setVersionState] = useState<"loading" | "ready" | "failed">("loading");
+  const [versionAttempt, setVersionAttempt] = useState(0);
+  const versionsReady = versionState === "ready" && versions.length > 0;
+  const retryLoad = useRef<(() => void) | null>(null);
   const [query, setQuery] = useState<ResearchHistoryQuery | undefined>();
   const [queryFailed, setQueryFailed] = useState(false);
   const [querying, setQuerying] = useState(false);
+  // Only the currently committed selection can start a read. Clear the
+  // callback synchronously so a second click cannot dispatch before React
+  // disables the button, or after the card is gone.
+  const activeQuery = useRef<(() => Promise<void>) | null>(null);
+  // A client can ignore AbortSignal, so keep checking request identities.
+  const statusRead = useRef<AbortController | null>(null);
+  const fileRead = useRef<AbortController | null>(null);
+  const versionRead = useRef<AbortController | null>(null);
+  const queryRead = useRef<AbortController | null>(null);
   const statusSeq = useRef(0);
   const artifactSeq = useRef(0);
   const versionSeq = useRef(0);
@@ -114,7 +108,9 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
   liveVersion.current = versionId;
 
   const clearQuery = useCallback((): void => {
+    activeQuery.current = null;
     querySeq.current += 1;
+    queryRead.current?.abort();
     setQuery(undefined);
     setQueryFailed(false);
     setQuerying(false);
@@ -122,30 +118,41 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
 
   const read = useCallback(async (): Promise<void> => {
     const seq = ++statusSeq.current;
-    const current = (): boolean => seq === statusSeq.current && liveSession.current === sessionId;
+    statusRead.current?.abort();
+    const controller = new AbortController();
+    statusRead.current = controller;
+    const current = (): boolean => seq === statusSeq.current && liveSession.current === sessionId && !controller.signal.aborted;
     try {
-      const next = await readUntilReady(() => readResearchHistoryStatus(client, sessionId), current);
+      const next = await readMemoryMetadata(controller.signal,
+        signal => readResearchHistoryStatus(client, sessionId, signal), { retryStartup: true });
       if (!current()) return;
       setStatus(next);
       setFailed(false);
     } catch {
-      if (seq !== statusSeq.current || liveSession.current !== sessionId) return;
+      if (!current()) return;
+      setStatus(undefined);
       setFailed(true);
+    } finally {
+      if (current()) setChecking(false);
     }
   }, [client, sessionId]);
 
   const loadArtifacts = useCallback(async (): Promise<void> => {
     const seq = ++artifactSeq.current;
-    const current = (): boolean => seq === artifactSeq.current && liveSession.current === sessionId;
+    fileRead.current?.abort();
+    const controller = new AbortController();
+    fileRead.current = controller;
+    const current = (): boolean => seq === artifactSeq.current && liveSession.current === sessionId && !controller.signal.aborted;
     try {
-      const next = historyQueryArtifacts(await readUntilReady(() => listArtifacts(client, sessionId), current));
+      const next = historyQueryArtifacts(await readMemoryMetadata(controller.signal,
+        signal => listArtifacts(client, sessionId, signal), { retryStartup: true }));
       if (!current()) return;
       setListing({ client, sessionId, items: next });
       const first = next[0];
       setArtifactId(first?.id ?? "");
     } catch {
-      if (seq !== artifactSeq.current || liveSession.current !== sessionId) return;
-      setListing(undefined);
+      if (!current()) return;
+      setListing({ client, sessionId, items: [], failed: true });
       setArtifactId("");
     }
   }, [client, sessionId]);
@@ -157,6 +164,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
     querySeq.current += 1;
     setStatus(undefined);
     setListing(undefined);
+    setChecking(false);
     setFailed(false);
     setQuery(undefined);
     setQueryFailed(false);
@@ -164,7 +172,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
     setVersions([]);
     setArtifactId("");
     setVersionId("");
-    setVersionsReady(false);
+    setVersionState("loading");
     void read();
     void loadArtifacts();
     return () => {
@@ -172,40 +180,69 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
       artifactSeq.current += 1;
       versionSeq.current += 1;
       querySeq.current += 1;
+      statusRead.current?.abort();
+      fileRead.current?.abort();
+      versionRead.current?.abort();
+      queryRead.current?.abort();
     };
   }, [loadArtifacts, read, sessionId]);
 
   useEffect(() => {
+    // A new list can contain the same file with different versions.
     clearQuery();
     setVersions([]);
     setVersionId("");
-    setVersionsReady(false);
+    setVersionState("loading");
     if (!artifactId) return;
     const seq = ++versionSeq.current;
     const requestedArtifact = artifactId;
-    void listArtifactVersions(client, sessionId, artifactId).then((next) => {
-      if (seq !== versionSeq.current || liveSession.current !== sessionId || liveArtifact.current !== requestedArtifact) {
+    const controller = new AbortController();
+    versionRead.current = controller;
+    void readMemoryMetadata(controller.signal, signal =>
+      listArtifactVersions(client, sessionId, artifactId, signal)).then((next) => {
+      if (controller.signal.aborted || seq !== versionSeq.current || liveSession.current !== sessionId || liveArtifact.current !== requestedArtifact) {
         return;
       }
-      const owned = next.filter((version) => version.artifactId === requestedArtifact);
+      const owned = next.filter((version) => version.artifactId === requestedArtifact && version.id);
+      if (next.length && !owned.length) throw new Error("No version belongs to this file");
       setVersions(owned);
       setVersionId(owned[owned.length - 1]?.id ?? "");
-      setVersionsReady(owned.length > 0);
+      setVersionState("ready");
     }).catch(() => {
-      if (seq !== versionSeq.current || liveSession.current !== sessionId || liveArtifact.current !== requestedArtifact) {
+      if (controller.signal.aborted || seq !== versionSeq.current || liveSession.current !== sessionId || liveArtifact.current !== requestedArtifact) {
         return;
       }
       setVersions([]);
       setVersionId("");
-      setVersionsReady(false);
+      setVersionState("failed");
       clearQuery();
     });
-  }, [artifactId, clearQuery, client, sessionId]);
+    return () => controller.abort();
+  }, [artifactId, clearQuery, client, listing, sessionId, versionAttempt]);
 
-  const runQuery = useCallback(async (): Promise<void> => {
+  const listFailed = ownsList && (listing.failed || (Boolean(artifactId) && versionState === "failed"));
+  // A local list retry must not revoke a receipt or run a history query.
+  const retryListing = useCallback(function retry(): void {
+    if (retryLoad.current !== retry) return;
+    retryLoad.current = null;
+    if (listing?.failed) {
+      setListing(undefined);
+      void loadArtifacts();
+    } else if (artifactId) {
+      setVersionState("loading");
+      setVersionAttempt(n => n + 1);
+    }
+  }, [artifactId, listing, loadArtifacts, versionAttempt]);
+
+  const canQuery = Boolean(status?.scopeId) && !checking && !failed && versionsReady && Boolean(versionId);
+  const runQuery = useCallback(async function submit(): Promise<void> {
+    if (activeQuery.current !== submit || !status?.scopeId) return;
     const selected = versions.find((version) => version.id === versionId);
     if (!versionsReady || !versionId || !selected || selected.artifactId !== artifactId) return;
+    activeQuery.current = null;
     const seq = ++querySeq.current;
+    const controller = new AbortController();
+    queryRead.current = controller;
     const requestedSession = sessionId;
     const requestedArtifact = artifactId;
     const requestedVersion = versionId;
@@ -216,11 +253,17 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
       const next = await queryResearchHistory(client, sessionId, {
         object: { versionId },
         channels: ["sequence", "structure"],
-      });
+      }, controller.signal);
       if (seq !== querySeq.current
         || liveSession.current !== requestedSession
         || liveArtifact.current !== requestedArtifact
         || liveVersion.current !== requestedVersion) {
+        return;
+      }
+      // Bind the response to the query object. A returned hit may itself
+      // refer to another file, so its citations are not the query identity.
+      if (next.scopeId !== status.scopeId || next.object?.versionId !== requestedVersion) {
+        setQueryFailed(true);
         return;
       }
       setQuery({ ...next, hits: mergeHistoryHits(next.hits) });
@@ -237,7 +280,18 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
     } finally {
       if (seq === querySeq.current && liveSession.current === requestedSession) setQuerying(false);
     }
-  }, [artifactId, client, sessionId, versionId, versions, versionsReady]);
+  }, [artifactId, client, sessionId, status, versionId, versions, versionsReady]);
+
+  useLayoutEffect(() => {
+    retryLoad.current = listFailed && !checking ? retryListing : null;
+    activeQuery.current = canQuery && !querying ? runQuery : null;
+    activeRecheck.current = !checking && (status || failed) ? read : null;
+    return () => {
+      activeQuery.current = null;
+      activeRecheck.current = null;
+      retryLoad.current = null;
+    };
+  });
 
   if (!status && !failed) return null;
 
@@ -246,7 +300,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
   const rejected = query?.channels.reduce((sum, channel) => sum + channel.rejected, 0) ?? 0;
 
   return (
-    <section className="history-channel-status" aria-live="polite">
+    <section className="history-channel-status" aria-live="polite" aria-busy={checking}>
       <div className="history-channel-heading">
         <span>{TEXT.researchHistory.title}</span>
         {status ? <span className="history-channel-scope">{TEXT.researchHistory.scope(status.scopeId)}</span> : null}
@@ -265,8 +319,21 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
       ) : null}
       <button
         className="history-channel-retry"
+        disabled={checking}
         onClick={() => {
+          if (activeRecheck.current !== read) return;
+          activeRecheck.current = null;
+          retryLoad.current = null;
+          setChecking(true);
           clearQuery();
+          // Invalidate both the displayed choice and any earlier version
+          // response before requesting a fresh list for this session.
+          versionSeq.current += 1;
+          versionRead.current?.abort();
+          setListing(undefined);
+          setVersionState("loading");
+          setVersionId("");
+          setVersions([]);
           requestSessionCitationRecheck(sessionId);
           void read();
           void loadArtifacts();
@@ -282,7 +349,11 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
           <span>{TEXT.researchHistory.queryTitle}</span>
         </div>
         <p className="history-channel-line is-degraded">{TEXT.researchHistory.queryHint}</p>
-        {artifacts.length === 0 ? (
+        {!ownsList ? (
+          <p className="history-channel-line">{TEXT.researchHistory.loadingArtifacts}</p>
+        ) : listing.failed ? (
+          <p className="history-channel-line is-degraded">{TEXT.researchHistory.artifactsFailed}</p>
+        ) : artifacts.length === 0 ? (
           <p className="history-channel-line">{TEXT.researchHistory.noArtifact}</p>
         ) : (
           <div className="history-query-controls">
@@ -294,7 +365,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
                   clearQuery();
                   setVersions([]);
                   setVersionId("");
-                  setVersionsReady(false);
+                  setVersionState("loading");
                   setArtifactId(event.target.value);
                 }}
                 value={artifactId}
@@ -307,6 +378,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
             <label>
               {TEXT.researchHistory.version}
               <select
+                disabled={!versionsReady}
                 onChange={(event) => {
                   clearQuery();
                   setVersionId(event.target.value);
@@ -320,7 +392,7 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
             </label>
             <button
               className="history-channel-retry"
-              disabled={!versionsReady || !versionId || querying}
+              disabled={!canQuery || querying}
               onClick={() => void runQuery()}
               type="button"
             >
@@ -328,11 +400,22 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
             </button>
           </div>
         )}
+        {artifactId && !versionsReady ? (
+          <p className={versionState === "failed" ? "history-channel-line is-degraded" : "history-channel-line"}>
+            {versionState === "failed" ? TEXT.researchHistory.versionsFailed
+              : versionState === "loading" ? TEXT.researchHistory.loadingVersions : TEXT.researchHistory.noVersions}
+          </p>
+        ) : null}
+        {listFailed ? (
+          <button className="history-channel-retry" disabled={checking} onClick={retryListing} type="button">
+            {TEXT.researchHistory.retryLoading}
+          </button>
+        ) : null}
         {queryFailed ? (
           <p className="history-channel-line is-degraded">{TEXT.researchHistory.queryFailed}</p>
         ) : null}
         {queryFailed ? (
-          <button className="history-channel-retry" disabled={!versionsReady || !versionId || querying} onClick={() => void runQuery()} type="button">
+          <button className="history-channel-retry" disabled={!canQuery || querying} onClick={() => void runQuery()} type="button">
             {TEXT.researchHistory.queryRetry}
           </button>
         ) : null}
