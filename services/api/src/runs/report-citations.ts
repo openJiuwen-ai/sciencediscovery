@@ -24,8 +24,8 @@ function reportProse(body: string): string {
  * while ignoring code examples and numeric data vectors.
  */
 function reportHasCitationStructure(prose: string): boolean {
-  const referenceHeading = /^(?:#{1,6}\s*)?(?:references|bibliography|参考文献|引用依据)\s*[:：]?\s*$/iu;
-  const referenceEntry = /^\s*(?:\[\d+\]\s+\S|\[\^[^\]]+\]:\s*\S)/u;
+  const referenceHeading = /^(?:#{1,6}\s*)?(?:references|bibliography|sources|literature cited|works cited|参考文献|引用依据|引用文献|参考资料|参考来源|文献|来源)\s*[:：]?\s*$/iu;
+  const referenceEntry = /^\s*(?:[-*]\s*)?(?:\[\d+\]\s+\S|\[\^[^\]]+\]:\s*\S|\d{1,3}(?:\.(?!\d)|[)）、])\s+\S|L\d{1,4}\s*[:：]\s*\S)/iu;
   const lines = prose.split(/\r?\n/u);
   const bodyLines: string[] = [];
   let hasReferenceBlock = false;
@@ -48,18 +48,28 @@ function reportHasCitationStructure(prose: string): boolean {
     bodyLines.push(line);
   }
   const text = bodyLines.join("\n");
-  const numericMarkers = [...text.matchAll(/(?:\[|【)(\d+(?:\s*[-,，]\s*\d+)*)(?:\]|】)/gu)]
+  // Single numbers and ranges are citation markers; comma-separated numeric
+  // lists remain data vectors. Restrict bare parenthesized markers to 1-3
+  // digits so ordinary years such as (2024) do not count.
+  const numericMarkers = [...text.matchAll(/[\[【（(]\s*(\d{1,3}(?:\s*[-–—]\s*\d{1,3})?)\s*[\]】）)]/gu)]
     .filter((match) => {
-      const numbers = match[1]!.split(/\s*[-,，]\s*/u);
+      const numbers = match[1]!.split(/\s*[-–—]\s*/u);
       if (numbers.length < 2) return true;
       const prefix = text.slice(text.lastIndexOf("\n", match.index) + 1, match.index);
       return !/(?:[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|[=:])\s*(?:\|\s*)?$/u.test(prefix);
     });
+  const hasDomainLabelMarker = /[\[【（(]\s*L\d{1,4}\s*[\]】）)]/iu.test(text);
   const hasFootnoteMarker = /\[\^[^\]]+\]/u.test(text);
-  const hasAuthorYearMarker = /\([^()\n]*(?:19|20)\d{2}[a-z]?[^()\n]*\)|\bet al\.,?\s*(?:\(|,)?\s*(?:19|20)\d{2}\b/iu.test(text);
-  const hasSuperscriptMarker = /<sup>\s*\d+(?:\s*[-,]\s*\d+)*\s*<\/sup>|[¹²³⁴⁵⁶⁷⁸⁹⁰]+/iu.test(text);
+  const hasAuthorYearMarker = /\(\s*(?!(?:Version|Release|Revision|Copyright|Updated|Since|Year|Figure|Table|Chapter|Section|Model|No\.)\b)[A-Z][A-Za-z'’.-]+(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'’.-]+|&\s*[A-Z][A-Za-z'’.-]+))?[,\s]+(?:19|20)\d{2}[a-z]?(?:\s*[,;][^()\n]*)?\s*\)|\b[A-Z][A-Za-z'’.-]+\s+et\s+al\.?\s*\(\s*(?:19|20)\d{2}[a-z]?\s*\)|\b[A-Z][A-Za-z'’.-]+\s+(?:and|&)\s+[A-Z][A-Za-z'’.-]+\s*\(\s*(?:19|20)\d{2}[a-z]?\s*\)|\b[A-Z][A-Za-z'’.-]+\s+et\s+al\.?[,\s]+(?:19|20)\d{2}[a-z]?\b/u.test(text);
+  // A superscript citation follows punctuation or whitespace; a marker glued
+  // to a letter/digit is an exponent/unit (cm², x<sup>2</sup>).
+  const hasSuperscriptMarker = new RegExp(
+    `(?:^|[\\s.,;:!?。；：！？)）\\]])(?:<sup>\\s*\\d+(?:\\s*[-–—,]\\s*\\d+)*\\s*<\\/sup>|[¹²³⁴⁵⁶⁷⁸⁹⁰]+)`,
+    "u",
+  ).test(text);
   return hasReferenceBlock
     || numericMarkers.length > 0
+    || hasDomainLabelMarker
     || hasFootnoteMarker
     || hasAuthorYearMarker
     || hasSuperscriptMarker;
