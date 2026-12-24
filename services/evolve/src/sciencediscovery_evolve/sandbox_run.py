@@ -96,10 +96,10 @@ def run_killable(
             stdout, stderr = process.communicate(timeout=max(0.0, min(_POLL_SECONDS, remaining)))
         except subprocess.TimeoutExpired:
             if should_stop is not None and should_stop():
-                _kill(process)
+                _end_run(process)
                 raise RunStopped("the search was stopped") from None
             if time.monotonic() >= deadline:
-                _kill(process)
+                _end_run(process)
                 raise subprocess.TimeoutExpired(list(argv), timeout) from None
             continue
         return subprocess.CompletedProcess(list(argv), process.returncode, stdout, stderr)

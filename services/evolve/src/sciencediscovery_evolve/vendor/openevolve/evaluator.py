@@ -90,15 +90,8 @@ def _kill_tree(process: "subprocess.Popen[str]") -> None:
         end_run(process)
         return
     try:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=10, check=False,
-            )
-        else:
-            os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, OSError, subprocess.SubprocessError):
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, OSError):
         pass
 
 
