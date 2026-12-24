@@ -358,6 +358,27 @@ class PreprintMetadataProcessTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("no preprints published", result["warnings"][0])
             self.assertEqual([query for _, query, _ in calls], [{"category": ["unsupported"]}, {}])
 
+    async def test_preprint_empty_response_retries_the_same_page_and_recovers(self):
+        record = preprint("10.1101/owned.recovered")
+        async with literature(Response(b"", "application/json"), preprints(record, total=1)) as (client, _, calls):
+            result = await invoke(client, "biorxiv_search_preprints", {"query": "calibration"})
+            self.assertEqual([row["identifier"] for row in result["records"]], [record["doi"]])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0], calls[1])
+
+    async def test_preprint_invalid_json_stays_a_typed_failure_after_one_retry(self):
+        invalid = Response(b"<html>private diagnostic</html>", "text/html")
+        async with literature(invalid, invalid) as (client, _, calls):
+            result = await client.call_tool("biorxiv_search_preprints", {"query": "calibration"})
+            self.assertTrue(result.isError)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0], calls[1])
+            self.assertEqual(result.structuredContent["kind"], "provider")
+            self.assertEqual(result.structuredContent["failureKind"], "invalid-json")
+            self.assertEqual(result.structuredContent["toolId"], "biorxiv_search_preprints")
+            self.assertEqual(result.structuredContent["phase"], "response")
+            self.assertNotIn("private diagnostic", str(result))
+
     async def test_preprint_disconnected_probe_reconnects_once_using_the_same_range_and_returns_its_records(self):
         incomplete = Response(b'{"messages":', "application/json", declared_bytes=100)
         recovered = preprint("10.1101/owned.reconnected")
