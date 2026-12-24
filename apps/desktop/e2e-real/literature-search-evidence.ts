@@ -81,6 +81,14 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const countPhrase = new RegExp(`\\b${resultCount}\\s+(?:(?!(?:no|not|zero|without|failed|returned|yielded|found)\\b)[\\w-]+\\s+){0,3}?${resultNoun}\\b`, "iu");
   const activeResultClaim = new RegExp(`\\b(?:returned|yielded|found|retrieved|identified|provided|supplied|produced|delivered|located|obtained|reported|recorded|gave|got)\\s+(?:a\\s+total\\s+of\\s+|up\\s+to\\s+)?${countPhrase.source}`, "iu");
   const passiveResultClaim = new RegExp(`${countPhrase.source}(?:\\s+(?!(?:not|no|never|without|were|was|have|has|are|is|been|being)\\b)[\\w-]+){0,5}?\\s+\\b(?:were|was|have\\s+been|has\\s+been|are|is|being)\\s+(?:found|returned|yielded|retrieved|identified|available|obtained|located|reported|provided|supplied|produced|delivered|recorded)\\b`, "iu");
+  const chineseCount = "(?:[1-9]\\d*|[一二两三四五六七八九十百千几数多]+)";
+  const chineseResultNoun = "(?:预印本|论文|记录|结果|文献|文章)";
+  const chineseResultVerb = "(?:被\\s*)?(?:成功\\s*)?(?:检索到|查询到|找到|发现|获取到|获得|返回|产出|产生|检出)";
+  const chineseSourceToken = "(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)";
+  const chinesePreposedClaim = new RegExp(
+    `${chineseCount}\\s*(?:篇|条|项)?\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*(?:被\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultVerb}`,
+    "iu",
+  );
   const outsideClaims = /\b(?:succeeded|succeed(?:s)?|successful(?:ly)?|success)\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
@@ -91,17 +99,29 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     || failureWording.test(text) || noUsableRecords.test(text);
   const claimsOutsideResults = (text: string) => {
     const positive = stripNegatedSuccess(text);
-    return outsideClaims.test(positive) || activeResultClaim.test(positive) || passiveResultClaim.test(positive);
+    return outsideClaims.test(positive) || activeResultClaim.test(positive)
+      || passiveResultClaim.test(positive) || chinesePreposedClaim.test(positive);
+  };
+  const authorLike = (core: string) => /\b(?:[A-Z][A-Za-z]*(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*(?:\s+(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
+    && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|early|late|mid|midyear|spring|summer|autumn|winter|throughout|as|q[1-4]|fy)$/iu.test(core);
+  const paperLike = (core: string) => /\b(?:paper|preprint|review|study|article|reference)\s*[,;:]?\s*$/iu.test(core);
+  const monthName = "(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\.?";
+  const datePrefixOnly = /^(?:(?:as|of|in|on|at|by|during|since|from|throughout|through|between|after|before|until|early|late|mid|midyear|spring|summer|autumn|winter|the|this|that|these|those|for|to|q[1-4]|fy)\b[\s,.;:]*)+$/iu;
+  const monthBeforeYearCitation = (text: string, core: string) => {
+    const match = new RegExp(`^(.*?)(?:[\\s,;:(\\[]+|^)${monthName}\\s*(?:\\d{1,2}\\s*,?\\s*)?$`, "iu").exec(core);
+    if (!match) return false;
+    const lead = match[1].replace(/[\s,;:(\[]+$/u, "");
+    if (!lead) return !negativeClause(text);
+    if (datePrefixOnly.test(lead)) return false;
+    return authorLike(lead) || paperLike(lead);
   };
   const yearBeforeSourceCitation = (text: string) => {
     const match = leadingYearCitation.exec(text);
     if (!match) return false;
     const before = text.slice(0, match.index).trim();
     const core = before.replace(/[\s,;:(\[]+$/u, "");
-    const authorLike = /\b(?:[A-Z][A-Za-z]*(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*(?:\s+(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
-      && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|early|late|mid|midyear|spring|summer|autumn|winter|throughout|as|q[1-4]|fy)$/iu.test(core);
-    return core === "" || authorLike
-      || /\b(?:paper|preprint|review|study|article|reference)\s*[,;:]?\s*$/iu.test(core);
+    if (core === "") return !negativeClause(text);
+    return monthBeforeYearCitation(text, core) || authorLike(core) || paperLike(core);
   };
   const hasCitation = (text: string) => explicitCitation.test(text)
     || (bareAfterSourceCitation.test(text) && !negativeClause(text))
@@ -137,7 +157,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
           let end = clause.length;
           for (const next of rest.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)) {
             const beforeNext = rest.slice(0, next.index ?? 0);
-            const boundary = beforeNext.search(/[;；:：—–()（）,]|\s+-\s+|\b(?:and|but|whereas|while|although|though|however)\b/iu);
+            const boundary = beforeNext.search(/[;；:：—–()（）,，]|\s+-\s+|\b(?:and|but|whereas|while|although|though|however)\b/iu);
             if (boundary >= 0) {
               end = listEnd + boundary;
               break;

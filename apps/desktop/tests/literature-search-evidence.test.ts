@@ -143,6 +143,27 @@ test("truthful negative bioRxiv mentions in Results and Limitations are allowed 
     { status: "degraded", reasons: ["server-error"] });
 });
 
+test("Chinese preposed result claims are rejected in Methods and outside Methods", () => {
+  const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
+  const claims = [
+    "两篇 bioRxiv 论文被检索到。",
+    "两篇论文被 bioRxiv 检索到。",
+    "bioRxiv 检索成功，返回了两篇预印本。",
+  ];
+  for (const claim of claims) {
+    assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
+      base(`\n## Results\n\n${claim}`)), /cannot supply/);
+    assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure} ${claim}`), /cannot supply/);
+    assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure}${claim}`), /cannot supply/);
+  }
+  for (const claim of [
+    " Two bioRxiv papers were found.",
+    " Two papers from bioRxiv were found.",
+  ]) {
+    assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure}${claim}`), /cannot supply/);
+  }
+});
+
 test("bioRxiv mentions outside Methods still reject result claims and name-only citations", () => {
   const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
   for (const extra of [
@@ -180,6 +201,9 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## References\n\nSmith JA, 2025, bioRxiv.",
     "\n## References\n\nSmith-Jones, 2025, bioRxiv.",
     "\n## References\n\nO'Connor 2025 bioRxiv.",
+    "\n## References\n\nPaper, January 2025, bioRxiv.",
+    "\n## References\n\nSmith, January 2025, bioRxiv.",
+    "\n## References\n\nSmith et al., January 2025, bioRxiv.",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
   }
@@ -200,10 +224,14 @@ test("coordinated source searches do not attribute separate PubMed results to bi
     "\n## Results\n\nBoth bioRxiv and PubMed were searched — PubMed returned 25 papers.",
     "\n## Results\n\nBoth bioRxiv and PubMed were searched (PubMed returned 25 papers).",
     "\n## Results\n\nThe bioRxiv and PubMed searches were performed, PubMed returned 25 papers.",
+    "\n## Results\n\nbioRxiv 和 PubMed 均已检索，PubMed 返回了两篇论文。",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });
   }
+  assert.deepEqual(verify([pubmed, serverOutage],
+    `${chineseDisclosure} bioRxiv 和 PubMed 均已检索，PubMed 返回了两篇论文。`),
+    { status: "degraded", reasons: ["server-error"] });
 });
 
 test("coordinated bioRxiv and PubMed claims are rejected in Methods and outside Methods", () => {
@@ -221,6 +249,7 @@ test("coordinated bioRxiv and PubMed claims are rejected in Methods and outside 
     "The bioRxiv search, together with the PubMed search, returned two papers.",
     "The bioRxiv search, as well as the PubMed search, returned two papers.",
     "bioRxiv 和 PubMed 检索成功，返回了两篇预印本。",
+    "bioRxiv 和 PubMed 均已检索，返回了两篇预印本。",
   ];
   for (const claim of claims) {
     assert.throws(() => verify([pubmed, outage], `${disclosure} ${claim}`), /cannot supply/);
@@ -261,6 +290,8 @@ test("truthful negative bioRxiv wording outside Methods is not mistaken for a re
     "\n## Results\n\nLate-2025, bioRxiv was not successful.",
     "\n## Results\n\nPre-2025, bioRxiv was not successful.",
     "\n## Results\n\nPost-2025, bioRxiv was not successful.",
+    "\n## Results\n\n2025, bioRxiv search failed with no usable records.",
+    "\n## Limitations\n\n2025, bioRxiv was not successful.",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });
