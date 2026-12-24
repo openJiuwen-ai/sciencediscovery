@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { ApiClient } from "../api/client.js";
 import { listSchedules, type ScheduleTask } from "../api/schedules.js";
@@ -25,7 +25,17 @@ export interface ScheduleCreateCardModel {
   timing: ScheduleTask["timing"];
   createdAt: string;
   deleted: boolean;
+  /** The assistant message whose turn created this task; fixed for the card's life. */
+  anchorMessageId?: string;
   task?: ScheduleTask;
+}
+
+interface MessageRef { id: string; role: string; createdAt: string }
+
+function anchorFor(messages: readonly MessageRef[], createdAt: string): string | undefined {
+  const at = Date.parse(createdAt);
+  if (!Number.isFinite(at)) return undefined;
+  return messages.find((message) => message.role === "assistant" && Date.parse(message.createdAt) >= at)?.id;
 }
 
 function storageKey(sessionId: string): string { return `schedule-create-cards:${sessionId}`; }
@@ -50,11 +60,13 @@ function writeCached(sessionId: string, cards: ScheduleCreateCardModel[]): void 
 
 /** Poll a session's scheduled tasks into creation cards; a card stays with the
  *  task after it is deleted and marks itself 已删除, like the reference turn-tail card. */
-export function useScheduleCards(client: ApiClient, sessionId: string | undefined, onScheduleActive?: (active: boolean) => void): ScheduleCreateCardModel[] {
+export function useScheduleCards(client: ApiClient, sessionId: string | undefined, messages: readonly MessageRef[], onScheduleActive?: (active: boolean) => void): ScheduleCreateCardModel[] {
   const [cards, setCards] = useState<ScheduleCreateCardModel[]>(() => {
     const cached = sessionId ? readCached(sessionId) : [];
     return cached.map((card) => ({ ...card, task: undefined }));
   });
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
   useEffect(() => {
     if (!sessionId) { setCards([]); onScheduleActive?.(false); return undefined; }
@@ -73,7 +85,9 @@ export function useScheduleCards(client: ApiClient, sessionId: string | undefine
             const old = previous.get(task.id);
             next.set(task.id, {
               id: task.id, title: task.title, timing: task.timing,
-              createdAt: old?.createdAt ?? task.createdAt, deleted: false, task,
+              createdAt: old?.createdAt ?? task.createdAt,
+              anchorMessageId: old?.anchorMessageId ?? anchorFor(messagesRef.current, task.createdAt),
+              deleted: false, task,
             });
           }
           const list = [...next.values()];
@@ -100,7 +114,7 @@ interface Props {
 /** Standalone list form of the cards (used by tests); the conversation anchors
  *  the same records beside the turn that created each task. */
 export function ScheduleTaskCards({ client, sessionId, onOpen, onScheduleActive }: Props) {
-  const cards = useScheduleCards(client, sessionId, onScheduleActive);
+  const cards = useScheduleCards(client, sessionId, [], onScheduleActive);
   if (cards.length === 0) return null;
   return (
     <div className="schedule-card-list">
