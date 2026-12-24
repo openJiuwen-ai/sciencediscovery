@@ -171,6 +171,10 @@ export function App({ initialToken }: Props) {
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
   /** Set once when the unknown-event card asks About to run its update check. */
   const [aboutUpdateCheckPending, setAboutUpdateCheckPending] = useState(false);
+  /** Bumped whenever 设置 is opened from outside, so the rail's own 设置 entry
+   *  restores a folded directory the way 会话 restores the folded session
+   *  column (#2188). */
+  const [settingsDirectoryEpoch, setSettingsDirectoryEpoch] = useState(0);
   // 恢复 an archived Session is one request; the flag is what keeps a second
   // press off it while that request is out (#1686).
   const [restoringArchived, setRestoringArchived] = useState(false);
@@ -1677,6 +1681,9 @@ export function App({ initialToken }: Props) {
 
   const openSettings = (group: SettingsGroup) => {
     setSettingsGroup(group);
+    // Every way into 设置 asks for its directory: entering the surface, or
+    // pressing its rail entry while the directory is folded away (#2188).
+    setSettingsDirectoryEpoch((epoch) => epoch + 1);
     // 会话 / 设置 / 用户 are peers in the rail: opening one puts the other away,
     // so the user page is never buried under the settings surface.
     setAccountOpen(false);
@@ -2225,6 +2232,12 @@ export function App({ initialToken }: Props) {
           onSelectTask={() => {
             closeSettings();
             setAccountOpen(false);
+            // 会话 is the entry named after the Session list, so selecting it
+            // brings a folded column back instead of answering with the
+            // surface behind it (#2188). Where the column is already up this
+            // is a no-op; where the panel's fold hid it, the existing trade
+            // in `expandSidebar` applies.
+            expandSidebar();
           }}
           settingsOpen={settingsOpen}
         />
@@ -2514,6 +2527,7 @@ export function App({ initialToken }: Props) {
 
       {settingsOpen ? (
         <SystemSettingsDialog
+          directoryEpoch={settingsDirectoryEpoch}
           aboutAutoCheck={aboutUpdateCheckPending}
           onAboutAutoCheck={() => setAboutUpdateCheckPending(false)}
           onTrySpecialist={trySpecialist}
