@@ -154,13 +154,17 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
     throw new Error(`The data directory ${options.dataDir} is not writable by this user.`);
   }
 
+  // `auto` is the platform's own sandbox everywhere, Windows included: the
+  // installer carries sdbox.exe and start-stack.mjs points SCIENCE_AGENT_SDBOX_PATH
+  // at it, so a Windows install is sandboxed by default like macOS and Linux.
   const provider = options.sandboxProvider === "auto"
     ? ((options.platform ?? process.platform) === "darwin" ? "seatbelt"
-      : (options.platform ?? process.platform) === "win32" ? "none" : "bubblewrap")
+      : (options.platform ?? process.platform) === "win32" ? "appcontainer" : "bubblewrap")
     : options.sandboxProvider ?? "bubblewrap";
   if (provider === "none") {
-    // [windows-desktop] F4.3: direct execution has no sandbox dependency;
-    // preflight is a no-op beyond the data-directory writability check above.
+    // Direct execution, chosen explicitly with SCIENCE_AGENT_SANDBOX_PROVIDER=none
+    // (or the Runner's own fallback from an unusable sandbox): no sandbox
+    // dependency, so preflight is a no-op beyond the data-directory check above.
     return {
       disableUserns: false,
       procFallback: false,
@@ -170,15 +174,13 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
     };
   }
   if (provider === "appcontainer") {
-    // Windows 原生沙箱（issue #1690）：由 sdbox.exe 启动 AppContainer 进程。
-    // 层 1（issue #2884）里启动链是 inert 的：`auto` 在 Windows 上仍解析为
-    // `none`（直跑），cli-options 已把显式 `appcontainer` opt-in 拒之门外，
-    // 所以到达这个分支的只可能是将来层 2（issue #2885）接入后的调用；探测
-    // 与回退语义先按最终形态写好。与另外两个平台不同，这里不因探针失败而
-    // 中止 serve：管理界面仍要能启动，runner 自己会在启动时复核能力，不可
-    // 用时诚实回退直跑（F16 会随即锁住 always_allow 等无沙箱审批模式），并把
-    // 失败的尝试如实报在 /health 上。所以 preflight 只负责把可用性如实报给
-    // banner，与 bubblewrap 的 `--skip-sandbox-check` 口径一致。
+    // Windows 原生沙箱（issue #1690）：由 sdbox.exe 启动 AppContainer 进程，是
+    // Windows 上 `auto` 的默认提供器（层 4，#2887；与 macOS 的 Seatbelt、Linux
+    // 的 bubblewrap 对应）。与另外两个平台不同，这里不因探针失败而中止 serve：
+    // 管理界面仍要能启动，runner 自己会在启动时复核能力，不可用时诚实回退直跑
+    // （F16 会随即锁住 always_allow 等无沙箱审批模式），并把失败的尝试如实报在
+    // /health 上。所以 preflight 只负责把可用性如实报给 banner，与 bubblewrap 的
+    // `--skip-sandbox-check` 口径一致。
     if ((options.platform ?? process.platform) !== "win32") {
       throw new Error("AppContainer sandbox is available only on Windows");
     }

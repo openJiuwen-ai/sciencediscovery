@@ -630,11 +630,11 @@ describe("[U5c] the sandbox status row (settings-only surface)", () => {
   // [mac-direct] The block lives in SandboxDirectSettings (设置 › 沙箱网络)
   // after the 2026-11-25 move from 通用.
 
-  async function renderedStatus(answer: unknown, enabled = false): Promise<string> {
+  async function renderedStatus(answer: unknown, enabled = false, directAvailable = true): Promise<string> {
     const previousWindow = (globalThis as { window?: unknown }).window;
     (globalThis as { window?: unknown }).window = {
       sdShell: {
-        directExecution: { get: async () => ({ available: true, enabled }) },
+        directExecution: { get: async () => ({ available: directAvailable, enabled }) },
         seatbeltStatus: async () => answer,
       },
     };
@@ -849,6 +849,55 @@ describe("[U5c] the sandbox status row (settings-only surface)", () => {
   it("shows no row when the bridge errors or predates U5c", async () => {
     const json = await renderedStatus(null);
     assert.ok(!json.includes("sandbox-status-dot"), "a null answer must not render a row");
+  });
+
+  // [windows-desktop] Windows is sandboxed by default (AppContainer, issue
+  // #1690) and has NO opt-in switch, so its block is the status row alone.
+  // These run with a win32 shell: directExecution answers available:false.
+
+  it("[windows-desktop] a win32 ok verdict renders the green Windows sentence and no opt-in switch", async () => {
+    const json = await renderedStatus({ kind: "ok", platform: "win32", directActive: false, modeKnown: true }, false, false);
+    assert.ok(json.includes('"data-kind":"ok"'), "the dot must carry the ok kind for the green tone");
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.okWindows), "the Windows ok sentence is missing");
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.status.ok), "the macOS Seatbelt sentence must not show on Windows");
+    // No switch exists on Windows — a toggle that does nothing must not render.
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.directExecution.field), "the opt-in switch must not render on Windows");
+    assert.ok(!json.includes('"details"'), "the blast-radius details belong to the switch, which Windows lacks");
+  });
+
+  it("[windows-desktop] a win32 failed verdict renders the amber Windows sentence with the launcher's localized cause, naming no switch", async () => {
+    const json = await renderedStatus({
+      kind: "failed", platform: "win32",
+      reason: "Windows 沙箱无法启动（CreateAppContainerProfile failed）", diagnostics: ["sdbox.exe --probe   # 手动复现探测"],
+      detail: { failCode: "launcher-refused", launcherReason: "CreateAppContainerProfile failed" },
+      directActive: true, modeKnown: true,
+    }, false, false);
+    assert.ok(json.includes('"data-kind":"failed"'), "the dot must carry the failed kind for the amber tone");
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.failedWindows), "the Windows failed sentence is missing");
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.failCause["launcher-refused"]), "the launcher-refused cause must be localized into the hint");
+    assert.ok(json.includes("CreateAppContainerProfile failed"), "the raw reason must ride the tooltip");
+    // The macOS sentence points at "the switch below" — there is none on Windows.
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.status.failed), "the macOS failed sentence (which points at a switch) must not show on Windows");
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.directExecution.field), "the opt-in switch must not render on Windows");
+  });
+
+  it("[windows-desktop] localizes the timeout cause too", async () => {
+    const json = await renderedStatus({
+      kind: "failed", platform: "win32",
+      reason: "r", diagnostics: ["d"],
+      detail: { failCode: "timeout" },
+      directActive: true, modeKnown: true,
+    }, false, false);
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.failCause.timeout), "the timeout cause must be localized");
+  });
+
+  it("[windows-desktop] a win32 shell whose probe has not answered renders nothing", async () => {
+    // The group guard is `direct.available || windows`; with no switch and
+    // no verdict yet there is nothing to state — a settings page cannot
+    // claim a sandbox nobody probed.
+    const json = await renderedStatus(null, false, false);
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.directExecution.heading), "the group must not render before the probe answers");
+    assert.ok(!json.includes("sandbox-status-dot"), "the status dot must not render before the probe answers");
   });
 });
 

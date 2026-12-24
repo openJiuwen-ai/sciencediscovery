@@ -229,29 +229,25 @@ else if (isWindows) {
   process.env.SCIENCE_AGENT_SHELL_PATH ??= "/usr/bin/bash";
 }
 
-// Sandbox provider resolution: Windows runs without one — the runner probes
-// its own capability in-process and degrades gracefully (direct execution,
-// approval fallback applies), so the startup chain never exits here. `none` is
-// the macOS direct-execution opt-in ([mac-direct]): the shell passes it only
-// for an installation that turned the switch on, and the evolve side still
-// enforces the per-run confirmation on top.
+// Sandbox provider resolution: `auto` follows the runner's default per host.
+// Every desktop platform resolves to its own sandbox — Seatbelt on macOS,
+// bubblewrap on Linux, AppContainer on Windows — so an install is sandboxed by
+// default everywhere (user requirement 2026-12-24, layer 4 #2887). The
+// packaged install carries sdbox.exe and `runnerEnv` below points
+// SCIENCE_AGENT_SDBOX_PATH at it. The runner probes its own capability at
+// startup and falls back to direct execution when the launcher is missing or
+// cannot start a container, so the startup chain never exits here. `none`
+// chooses direct execution explicitly; on macOS the shell passes it for an
+// installation that turned the switch on ([mac-direct]), and the evolve side
+// still enforces the per-run confirmation.
 let sandboxProvider = process.env.SCIENCE_AGENT_SANDBOX_PROVIDER ?? "auto";
 if (sandboxProvider === "auto") {
   if (isMac) sandboxProvider = "seatbelt";
-  else if (isWindows) {
-    sandboxProvider = "";
-    say("[platform] Windows host: no native sandbox provider; the runner will report its capability and degrade gracefully (direct execution, approval fallback applies).");
-  } else sandboxProvider = "bubblewrap";
+  else if (isWindows) sandboxProvider = "appcontainer";
+  else sandboxProvider = "bubblewrap";
 }
-if (sandboxProvider === "appcontainer") {
-  fail(
-    "SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer is not enabled in this build: the Windows AppContainer" +
-    " launcher is staged but the Runner does not execute through it yet (see scripts/build-windows.md;" +
-    " runner support is tracked separately).",
-  );
-}
-if (!["", "bubblewrap", "seatbelt", "none"].includes(sandboxProvider)) {
-  fail("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, or none.");
+if (!["", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(sandboxProvider)) {
+  fail("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none.");
 }
 
 // Data-directory resolution + one-time migration of a legacy data/ tree

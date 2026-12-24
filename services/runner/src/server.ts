@@ -385,24 +385,27 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
   if (!["auto", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(requestedProvider)) {
     throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none");
   }
-  // [windows-desktop] Layer 2 (#2885): the provider set now accepts
-  // `appcontainer` — the execution semantics (launcher dispatch, python
-  // wrapper, exit-code propagation) land in this layer. `auto` still resolves
-  // to direct execution (`none`) on Windows; the default-on flip is layer 4
-  // (#2887), gated on layer 3's live readiness probe. An explicit
-  // `appcontainer` here requires the launcher — startRunnerServer probes the
-  // provider and fails/degrades per the readiness contract (layer 3).
+  // `auto` resolves to the platform's own sandbox on every desktop platform,
+  // so a Windows install behaves like macOS and Linux: sandboxed by default
+  // (layer 4, #2887). AppContainer needs the launcher the installer carries
+  // (assemble-backend.mjs stages sdbox.exe under <backend>/native/sdbox, and
+  // start-stack.mjs points SCIENCE_AGENT_SDBOX_PATH at it). A host where it is
+  // missing or refuses to start is not locked out — startRunnerServer probes
+  // the provider first and falls back to direct execution (layer 3's readiness
+  // contract), reporting the failed attempt on /health.
+  // SCIENCE_AGENT_SANDBOX_PROVIDER=none still chooses direct execution explicitly.
   const sandboxProvider = requestedProvider === "auto"
-    ? (process.platform === "darwin" ? "seatbelt" : process.platform === "win32" ? "none" : "bubblewrap")
+    ? (process.platform === "darwin" ? "seatbelt" : process.platform === "win32" ? "appcontainer" : "bubblewrap")
     : requestedProvider as "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   return {
     authToken: env.SCIENCE_AGENT_RUNNER_TOKEN?.trim() || "sciencediscovery-runner-local",
     bwrapPath: env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
     sandboxProvider,
-    // [windows-desktop] Layer 2 (#2885): explicit-`appcontainer` operator
-    // pointer to the built launcher (assemble-backend.mjs stages sdbox.exe
-    // under <backend>/native/sdbox and start-stack.mjs sets this). Layer 2
-    // keeps `auto` resolving to `none`; the default-on flip is layer 4.
+    // [windows-desktop] Launcher pointer for the AppContainer route — either
+    // the explicit-`appcontainer` operator override or the layer-4 default
+    // (assemble-backend.mjs stages sdbox.exe under <backend>/native/sdbox and
+    // start-stack.mjs points SCIENCE_AGENT_SDBOX_PATH at it). A missing
+    // launcher degrades via the layer-3 readiness contract, not a lockout.
     sdboxPath: env.SCIENCE_AGENT_SDBOX_PATH?.trim() || undefined,
     seatbeltPath: env.SCIENCE_AGENT_SEATBELT_PATH?.trim() || "/usr/bin/sandbox-exec",
     dataDir: resolve(cwd, env.SCIENCE_AGENT_DATA_DIR?.trim() || ".sciencediscovery-data"),

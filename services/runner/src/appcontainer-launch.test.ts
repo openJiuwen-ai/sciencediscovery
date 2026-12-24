@@ -726,14 +726,15 @@ test("probeAppContainer turns a failed live trial run into sandboxUsable=false (
   assert.equal(healthyReport.reason, "ready");
 });
 
-test("loadRunnerConfig keeps auto resolving to direct execution on Windows in layer 3, honours an explicit provider, and the SDBOX path", async () => {
+test("loadRunnerConfig makes AppContainer the Windows default, honours an explicit provider, and the SDBOX path", async () => {
   const cwd = resolve(tmpdir(), "sd-load-config-appcontainer");
   const auto = loadRunnerConfig({ SCIENCE_AGENT_DATA_DIR: "data" }, cwd);
-  // Layer 3 (#2886): readiness probes the AppContainer honestly (live trial
-  // run, in-container utility probe), but `auto` still resolves to direct
-  // execution (`none`) on Windows — the default-on flip is layer 4 (#2887),
-  // gated on this layer's probe verdicts. An explicit provider opts in today.
-  assert.equal(auto.sandboxProvider, "none");
+  // Layer 4 (#2887): `auto` is the platform's own sandbox on Windows too, so
+  // an install is sandboxed by default like macOS and Linux (user requirement
+  // 2026-12-24). The launcher path is left to start-stack.mjs /
+  // SCIENCE_AGENT_SDBOX_PATH; a missing launcher is the Runner's startup
+  // fallback (layer-3 readiness contract), not a config concern.
+  assert.equal(auto.sandboxProvider, "appcontainer");
   assert.equal(auto.sdboxPath, undefined);
   // Direct execution stays available as an explicit choice.
   assert.equal(loadRunnerConfig({ SCIENCE_AGENT_DATA_DIR: "data", SCIENCE_AGENT_SANDBOX_PROVIDER: "none" }, cwd).sandboxProvider, "none");
