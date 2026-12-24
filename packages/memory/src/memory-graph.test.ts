@@ -477,6 +477,29 @@ test("declareClaim forwards cites_artifact_versions + artifact_version and parse
   }
 });
 
+test("declareClaim sends empty alias maps when the optional cite maps are omitted", async () => {
+  let captured: { path: string; body: unknown } | null = null;
+  const server = await startFakeMemoryGraph((path, body) => {
+    captured = { path, body };
+    return {
+      status: 200,
+      json: { status: "ok", claim_id: "cl-empty", chip_map: {}, cited_targets: [] },
+    };
+  });
+  try {
+    const client = new MemoryGraphClient({ url: `http://127.0.0.1:${portOf(server)}`, token: "t" });
+    const result = await client.declareClaim({
+      content: "no explicit aliases", claimType: "STATISTICAL", confidence: "HIGH", locator: "report.md",
+    }, "s1");
+    const body = captured!.body as Record<string, unknown>;
+    assert.deepEqual(body.cites_evidence_aliases, {});
+    assert.deepEqual(body.cites_artifact_aliases, {});
+    assert.equal(result.status, "ok");
+  } finally {
+    await close(server);
+  }
+});
+
 test("declareClaim keeps the owning Session on each chip", async () => {
   const server = await startFakeMemoryGraph(() => ({
     status: 200,

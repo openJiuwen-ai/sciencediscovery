@@ -2092,8 +2092,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       claim_type: Type.String(),
       confidence: Type.String(),
       locator: Type.String(),
-      cites_evidence_aliases: Type.Record(Type.String(), Type.String()),
-      cites_artifact_aliases: Type.Record(Type.String(), Type.String()),
+      cites_evidence_aliases: Type.Optional(Type.Record(Type.String(), Type.String())),
+      cites_artifact_aliases: Type.Optional(Type.Record(Type.String(), Type.String())),
       // alias → file_id for an uploaded non-PDF data file (CSV/image/etc) that
       // directly supports the claim (SourceFile -[:supports]-> Claim). A PDF
       // must NOT go here — it goes via declare_evidence → cites_evidence_
@@ -2117,8 +2117,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           claimType: params.claim_type,
           confidence: params.confidence,
           locator: params.locator,
-          citesEvidenceAliases: params.cites_evidence_aliases,
-          citesArtifactAliases: params.cites_artifact_aliases,
+          citesEvidenceAliases: params.cites_evidence_aliases ?? {},
+          citesArtifactAliases: params.cites_artifact_aliases ?? {},
           ...(params.cites_source_file_aliases ? { citesSourceFileAliases: params.cites_source_file_aliases } : {}),
           ...(params.cites_dbrecord_aliases ? { citesDbrecordAliases: params.cites_dbrecord_aliases } : {}),
           ...(params.artifact_id ? { artifactId: params.artifact_id } : {}),
@@ -2172,8 +2172,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
               claimType: claim.claim_type,
               confidence: claim.confidence,
               locator: claim.locator,
-              citesEvidenceAliases: claim.cites_evidence_aliases,
-              citesArtifactAliases: claim.cites_artifact_aliases,
+              citesEvidenceAliases: claim.cites_evidence_aliases ?? {},
+              citesArtifactAliases: claim.cites_artifact_aliases ?? {},
               ...(claim.cites_source_file_aliases ? { citesSourceFileAliases: claim.cites_source_file_aliases } : {}),
               ...(claim.cites_dbrecord_aliases ? { citesDbrecordAliases: claim.cites_dbrecord_aliases } : {}),
               ...(claim.artifact_id ? { artifactId: claim.artifact_id } : {}),
