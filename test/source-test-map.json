@@ -1401,6 +1401,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/ScheduleTaskCards.tsx",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/automation-ui.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "owner": "desktop",
       "risk": "P1",
       "source": "apps/desktop/src/views/SearchDialog.tsx",
