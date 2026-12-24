@@ -16,6 +16,7 @@
     "tests/research-package-import-expired.test.tsx",
     "tests/workspace-refresh-owner.test.tsx",
     "tests/workspace-action-owner.test.tsx",
+    "tests/workspace-confirm-owner.test.tsx",
     "tests/session-read-only.test.ts",
     "tests/support/dom-renderer.ts",
     "tests/support/react-test-renderer.d.ts",

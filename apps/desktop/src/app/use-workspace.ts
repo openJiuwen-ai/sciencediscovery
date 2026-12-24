@@ -746,6 +746,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   tabsRef.current = tabs;
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirm, setConfirm] = useState<ConfirmRequest>();
+  // A confirmation belongs to the client that opened it. Swapping or leaving
+  // that client drops the dialog before its old accept callback can run.
+  useLayoutEffect(() => {
+    setConfirm(undefined);
+    return () => { setConfirm(undefined); };
+  }, [client]);
   const [uploading, setUploading] = useState(false);
   /** The per-file ceiling `/api/health` reported. `undefined` means the service
    *  did not say, which is not the same as "no limit" — see `splitBySize`. */
@@ -3561,7 +3567,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   );
 
   // ── mutations ────────────────────────────────────────────────────────────
-  const confirmAction = useCallback((request: ConfirmRequest) => setConfirm(request), []);
+  const confirmAction = useCallback((request: ConfirmRequest) => {
+    const owner = liveClient.current;
+    setConfirm({
+      ...request,
+      onAccept: (replacementModelId) => {
+        if (!ownsClient(owner)) return;
+        return request.onAccept(replacementModelId);
+      },
+    });
+  }, []);
   const dismissConfirm = useCallback(() => setConfirm(undefined), []);
 
   /** Run one mutation and, when it succeeds, bring the lists back in step.
@@ -3601,7 +3616,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const mutate = useCallback(
     async (options: { after?: () => void; dropIfCurrent?: boolean; forgetArtifacts?: boolean; forgetDraft?: boolean; id: string; operation: () => Promise<unknown> }) => {
-      const owner = liveClient.current;
+      if (!ownsClient(client)) return;
+      const owner = client;
       try {
         await options.operation();
       } catch (reason) {
@@ -3624,7 +3640,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // that was in flight.
       options.after?.();
     },
-    [forgetSessionArtifacts, refreshSessionLists, report, startDraft],
+    [client, forgetSessionArtifacts, refreshSessionLists, report, startDraft],
   );
 
   /** The same write, gated on the version the read was made for: a pick that
@@ -4166,14 +4182,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // with it, and nothing in the dialog asked the reader to name it.
           requireTypedName: project.name,
           onAccept: async () => {
+            if (!ownsClient(client)) return;
             try {
               await deleteProjectRequest(client, project.id);
             } catch (reason) {
               // A Project with a run still going is refused with a 409 saying
               // so; the toast carries that, and nothing is removed here.
+              if (!ownsClient(client)) return;
               report(reason);
               return;
             }
+            if (!ownsClient(client)) return;
             // The conversation on screen was inside the Project that just went
             // away. It cannot stay: its Session no longer exists, and the next
             // send has to land in the inbox rather than in a Project that is
