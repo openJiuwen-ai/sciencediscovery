@@ -527,8 +527,9 @@
 
 /* Scheduled delivery row in the conversation flow (DSH turn card style). */
 
-.message.is-schedule-trigger {
+.messages .message.is-schedule-trigger {
   display: block;
+  width: 100%;
   margin: 10px 0;
 }
 
@@ -576,13 +577,13 @@
   text-align: center;
 }
 
-.schedule-trigger { overflow: hidden; border: 1px solid #e1e4e8; border-radius: 12px; background: #f7f8fa; }
+.schedule-trigger { width: 100%; box-sizing: border-box; overflow: hidden; border: 1px solid #e1e4e8; border-radius: 12px; background: #f7f8fa; }
 .schedule-trigger-card { border: 0; border-radius: 0; background: transparent; }
 .schedule-trigger-card:hover { background: #eff1f4; }
 .schedule-trigger-chevron { transition: transform 0.15s ease; }
 .schedule-trigger-chevron.is-open { transform: rotate(180deg); }
 .schedule-trigger-body { padding: 2px 14px 13px 52px; color: #5f636b; font-size: 12px; line-height: 18px; }
 .schedule-trigger-body p { margin: 0 0 7px; }
-.schedule-trigger-body pre { margin: 0; padding: 9px 10px; border-radius: 8px; background: #eef1f5; color: #3e4249; font: inherit; font-size: 11.5px; line-height: 17px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.schedule-trigger-content { margin: 0; color: #5f636b; font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .schedule-task-card-open.is-deleted { cursor: default; color: #8a8e96; }
 .schedule-task-card-open.is-deleted .schedule-task-card-title { color: #6f737a; }

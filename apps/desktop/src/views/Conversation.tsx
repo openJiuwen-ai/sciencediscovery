@@ -399,7 +399,7 @@ function ScheduleTriggerCard({ delivery, content }: {
         {open ? (
           <div className="schedule-trigger-body" id={bodyId}>
             <p>{TEXT.automation.trigger.explanation}</p>
-            <pre>{content}</pre>
+            <div className="schedule-trigger-content">{content}</div>
           </div>
         ) : null}
       </section>
