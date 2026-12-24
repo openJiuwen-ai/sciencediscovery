@@ -33,6 +33,7 @@ import {
   caseIndexWork,
   readCaseIndexStatus,
   retryCaseIndex,
+  type CaseIndexRetryResult,
   type CaseIndexScopeStatus,
 } from "../api/case-index.js";
 import { TEXT } from "../text.js";
@@ -85,7 +86,7 @@ const retryFlights = new WeakMap<ApiClient, Map<string, Promise<void>>>();
 export function CaseIndexStatus({ client, sessionId, disabled = false, readOnly = false, refreshToken }: Props) {
   const [status, setStatus] = useState<CaseIndexScopeStatus | undefined>();
   const [retrying, setRetrying] = useState(false);
-  const [outcome, setOutcome] = useState<string | undefined>();
+  const [outcome, setOutcome] = useState<CaseIndexRetryResult | undefined>();
 
   // A retry may settle after the panel is gone. Invalidate its follow-up
   // status read at commit time, before another session can be displayed.
@@ -193,14 +194,7 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, readOnly 
     try {
       const result = await retryCaseIndex(client, sessionId);
       if (owner.current !== request) return;
-      // Both channels report their own outcome, so a recovered model is not read as
-      // a recovered index or the reverse.
-      const semantic = result.semantic;
-      setOutcome(result.unavailable
-        ? TEXT.researchCase.indexUnavailable(result.unavailable)
-        : semantic && semantic.failed
-          ? TEXT.researchCase.semanticPending(semantic.failed)
-          : TEXT.researchCase.indexRetryDone(result.ready, result.failed));
+      setOutcome(result);
       request.phase = "checking";
       refreshNow.current?.();
     } catch {
@@ -216,6 +210,12 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, readOnly 
       finished.resolve();
     }
   };
+
+  // Keep facts across locale changes and render the message in the current language.
+  const outcomeText = !outcome ? undefined
+    : outcome.unavailable ? TEXT.researchCase.indexUnavailable(outcome.unavailable)
+    : outcome.semantic?.failed ? TEXT.researchCase.semanticPending(outcome.semantic.failed)
+    : TEXT.researchCase.indexRetryDone(outcome.ready, outcome.failed);
 
   const failedReasons = status.entries
     .filter((entry) => entry.state === "failed" && entry.error)
@@ -241,7 +241,7 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, readOnly 
           ))}
         </ul>
       ) : null}
-      {outcome ? <p className="case-index-outcome">{outcome}</p> : null}
+      {outcomeText ? <p className="case-index-outcome">{outcomeText}</p> : null}
       {status.backends?.length ? (
         <ul className="case-index-backends">
           {status.backends.map((backend) => (
