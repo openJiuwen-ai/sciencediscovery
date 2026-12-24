@@ -4045,6 +4045,8 @@ export const EN: Text = {
       decrease: "Decrease",
       increase: "Increase",
     },
+    unavailableTitle: "Task details",
+    unavailableBody: "This task is unavailable; it may have been deleted.",
     card: {
       open: "Open",
       openLabel: (title: string) => `Open "${title}"`,
