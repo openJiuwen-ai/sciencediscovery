@@ -35,7 +35,7 @@ async function fixture() {
     declareArtifact: async input => {
       const result = await recorder.declareWorkspaceArtifact({ ...input, name: input.name ?? input.path,
         sourcePath: input.path, sessionId: session.id, turnId: "main", workspaceRoot: root,
-        referenceSnapshot: turnId => buffer.snapshot(turnId),
+        referenceSnapshot: (turnId, artifactId) => buffer.snapshot(turnId, artifactId),
         validateReport: ({ kind, body, references }) => assertReportCitationContract(kind, body, references, true),
       });
       emitted++;
@@ -46,7 +46,7 @@ async function fixture() {
   assert.ok(declare);
   return { dataDir, store, project, session, root, buffer, recorder, declare,
     effects: () => ({ observed, emitted }),
-    cleanup: async () => { await store.shellExecutions.close(); await rm(dataDir, { recursive: true, force: true }); },
+    cleanup: async () => { store.close(); await rm(dataDir, { recursive: true, force: true }); },
   };
 }
 
@@ -81,8 +81,10 @@ test("unresolved aliases block publication; repair succeeds and revisions inheri
   assert.notEqual(success.isError, true);
   const artifact = f.store.listArtifacts(f.session.id)[0]; assert.ok(artifact);
   assert.deepEqual(f.store.listArtifactVersions(f.session.id, artifact.id)[0]?.references, [reference]);
-  assert.deepEqual(f.buffer.snapshot("main").references, []);
+  assert.deepEqual(f.buffer.snapshot("main").references, [], "a successful publication binds pending entries instead of leaving them pending");
   assert.deepEqual(f.buffer.snapshot("main").claimIds, []);
+  assert.deepEqual(f.buffer.snapshot("main", artifact.id).references, [reference], "the same artifact's revisions can still replay its references");
+  assert.deepEqual(f.buffer.snapshot("main", artifact.id).claimIds, ["claim-1"]);
   await f.declare.execute("same", { path: "report.md" });
   assert.equal(f.store.listArtifactVersions(f.session.id, artifact.id).length, 1);
   await writeFile(resolve(f.root, "report.md"), sourced + " Revised [evidence1]");
@@ -91,6 +93,22 @@ test("unresolved aliases block publication; repair succeeds and revisions inheri
   assert.equal(f.store.listArtifactVersions(f.session.id, artifact.id).length, 2);
   const independent = await f.declare.execute("independent", { path: "report.md", new_artifact: true });
   assert.equal(independent.isError, true, "a new artifact cannot silently inherit a same-named artifact's citations");
+  // A report that cites nothing and a new artifact must not inherit or be
+  // linked against artifact-1's reference/claim reservations.
+  await writeFile(resolve(f.root, "report.md"), "A finding with no citations.");
+  const uncitedNew = await f.declare.execute("uncited-new", { path: "report.md", new_artifact: true });
+  assert.notEqual(uncitedNew.isError, true);
+  const newArtifact = f.store.listArtifacts(f.session.id).find(item => item.name === "report.md" && item.id !== artifact.id);
+  assert.ok(newArtifact);
+  assert.equal(f.store.listArtifactVersions(f.session.id, newArtifact.id)[0]?.references?.length ?? 0, 0);
+  await writeFile(resolve(f.root, "other.md"), "A finding with no citations.");
+  const otherResult = await f.declare.execute("other", { path: "other.md" });
+  assert.notEqual(otherResult.isError, true);
+  const otherArtifact = f.store.listArtifacts(f.session.id).find(item => item.name === "other.md");
+  assert.ok(otherArtifact);
+  assert.equal(f.store.listArtifactVersions(f.session.id, otherArtifact.id)[0]?.references?.length ?? 0, 0);
+  assert.deepEqual(f.buffer.snapshot("main", artifact.id).references, [reference]);
+  assert.deepEqual(f.buffer.snapshot("main", artifact.id).claimIds, ["claim-1"]);
 });
 
 test("batch failure is per item and a dataset cannot consume the blocked report's references", async t => {
@@ -132,7 +150,7 @@ test("validation covers immutable published bytes even when the workspace change
   f.buffer.addReference("main", reference);
   const result = await f.recorder.declareWorkspaceArtifact({ name: "report.md", path: "report.md", sourcePath: "report.md",
     sessionId: f.session.id, workspaceRoot: f.root, turnId: "main",
-    referenceSnapshot: turnId => f.buffer.snapshot(turnId),
+    referenceSnapshot: (turnId, artifactId) => f.buffer.snapshot(turnId, artifactId),
     validateReport: async ({ kind, body, references }) => {
       assert.equal(body, original);
       assertReportCitationContract(kind, body, references, true);

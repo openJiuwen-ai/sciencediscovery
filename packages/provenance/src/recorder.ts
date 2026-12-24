@@ -472,8 +472,8 @@ export class ProvenanceRecorder {
 
   async declareWorkspaceArtifact(options: {
     /** Non-destructive run-scoped snapshot; commit only after successful publication. */
-    referenceSnapshot?: (turnId?: string) => {
-      references: ComposerReference[]; claimIds: string[]; commit(): void;
+    referenceSnapshot?: (turnId?: string, artifactId?: string) => {
+      references: ComposerReference[]; claimIds: string[]; commit(artifactId?: string): void;
     };
     /** Validate fixed CAS bytes and the exact references about to be persisted. */
     validateReport?: (report: { kind: ScientificArtifactKind; body: string; references: readonly ComposerReference[] }) => void | Promise<void>;
@@ -561,20 +561,22 @@ export class ProvenanceRecorder {
     // A report writer may redeclare the same logical artifact without carrying
     // base_version_id.  Retain only the old chip mappings still named by the
     // revised text; otherwise unchanged [evidenceN] markers become dead links.
+    // The same resolved artifact scopes replayable reference reservations: a
+    // new artifact must not inherit an earlier report's sources.
+    const existingId = isReportKind && !options.forceNewArtifact
+      ? options.artifactId
+        ?? (await this.store.listArtifacts(options.sessionId)).find(item => item.name === options.name)?.id
+      : undefined;
     let inheritedReferences: ComposerReference[] | undefined;
-    if (isReportKind) {
-      const existingId = options.forceNewArtifact ? undefined : options.artifactId
-        ?? (await this.store.listArtifacts(options.sessionId)).find(item => item.name === options.name)?.id;
-      if (existingId) {
-        const versions = await this.store.listArtifactVersions(options.sessionId, existingId);
-        const previous = options.baseVersionId
-          ? versions.find((version) => version.id === options.baseVersionId)
-          : versions.filter((version) => version.sessionId === options.sessionId).at(-1);
-        if (previous?.references?.length) {
-          const source = await readFile(resolveWorkspaceFile(options.workspaceRoot, options.path), "utf8");
-          const aliases = new Set([...source.matchAll(/\[([a-z]+\d+)\]/gi)].map((match) => match[1]!.toLowerCase()));
-          inheritedReferences = previous.references.filter((reference) => aliases.has(reference.label.toLowerCase()));
-        }
+    if (existingId) {
+      const versions = await this.store.listArtifactVersions(options.sessionId, existingId);
+      const previous = options.baseVersionId
+        ? versions.find((version) => version.id === options.baseVersionId)
+        : versions.filter((version) => version.sessionId === options.sessionId).at(-1);
+      if (previous?.references?.length) {
+        const source = await readFile(resolveWorkspaceFile(options.workspaceRoot, options.path), "utf8");
+        const aliases = new Set([...source.matchAll(/\[([a-z]+\d+)\]/gi)].map((match) => match[1]!.toLowerCase()));
+        inheritedReferences = previous.references.filter((reference) => aliases.has(reference.label.toLowerCase()));
       }
     }
     // Register FIRST, drain AFTER. registerWorkspaceArtifact reads the file
@@ -588,7 +590,7 @@ export class ProvenanceRecorder {
     // chips onto itself. Drain is scoped by turnId so a report in one
     // execution context (leader run vs. report-writer subagent) drains only
     // the chip references that context's declare_claim calls pushed.
-    const snapshot = isReportKind ? options.referenceSnapshot?.(options.turnId) : undefined;
+    const snapshot = isReportKind ? options.referenceSnapshot?.(options.turnId, existingId) : undefined;
     const publicationReferences = snapshot
       ? [...new Map([...(inheritedReferences ?? []), ...snapshot.references].map(ref => [ref.label, ref])).values()]
       : inheritedReferences;
@@ -633,7 +635,7 @@ export class ProvenanceRecorder {
       this.store.updateArtifactVersionReferences(options.sessionId, version.id, references);
       version.references = structuredClone(references);
     }
-    snapshot?.commit();
+    snapshot?.commit(artifact.id);
     if (drained.claimIds.length && this.memoryGraphSink) {
       this.memoryGraphSink.linkClaimsToReport(artifact.id, version.version, drained.claimIds, options.sessionId);
     }
