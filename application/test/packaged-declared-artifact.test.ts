@@ -405,6 +405,97 @@ test("declare_artifact event analysis distinguishes unavailable, error, permissi
   assert.equal(declaredOther.calls[0]?.outcome, "completed");
 });
 
+test("benign Hyperbot dispatched disposition keeps successful declare_artifact completed and allows repair", () => {
+  const succeeded = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: {
+            artifact: { id: "artifact-trace", logicalName: "trace.md", name: "trace.md" },
+            disposition: "dispatched",
+            version: { id: "version-trace-1", version: 1 },
+          },
+          id: "call-dispatched",
+          name: "declare_artifact",
+          status: "completed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+
+  assert.equal(succeeded.classification, "declared-without-required-files");
+  assert.equal(succeeded.invoked, true);
+  assert.equal(succeeded.toolAvailable, true);
+  assert.equal(succeeded.failures.length, 0);
+  assert.equal(succeeded.primaryFailure, undefined);
+  assert.equal(succeeded.calls.length, 1);
+  assert.equal(succeeded.calls[0]?.id, "call-dispatched");
+  assert.equal(succeeded.calls[0]?.outcome, "completed");
+  assert.equal(succeeded.calls[0]?.error, undefined);
+
+  const decision = decideDeliveryRecovery({
+    diagnostics: succeeded,
+    missing: ["answer.txt"],
+    repairAttempts: 0,
+  });
+  assert.equal(decision.action, "repair");
+  assert.equal(decision.attempt, 1);
+  assert.match(decision.prompt ?? "", /answer\.txt/u);
+
+  const discovered = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: { disposition: "discovered" },
+          id: "call-discovered",
+          name: "declare_artifact",
+          status: "completed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+  assert.equal(discovered.calls[0]?.outcome, "completed");
+  assert.equal(discovered.primaryFailure, undefined);
+
+  const rejected = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: { disposition: "validation_rejected" },
+          id: "call-validation-rejected",
+          name: "declare_artifact",
+          status: "completed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+  assert.equal(rejected.classification, "tool-error");
+  assert.equal(rejected.primaryFailure?.id, "call-validation-rejected");
+  assert.equal(decideDeliveryRecovery({
+    diagnostics: rejected,
+    missing: ["answer.txt"],
+  }).action, "fail");
+
+  const permissionRejected = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: { disposition: "permission_rejected" },
+          id: "call-permission-rejected",
+          name: "declare_artifact",
+          status: "completed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+  assert.equal(permissionRejected.classification, "permission-denied");
+  assert.equal(permissionRejected.primaryFailure?.id, "call-permission-rejected");
+});
+
 test("partial declare_artifact batch failure fails immediately with cited path instead of repair", () => {
   const partial = analyzeDeclareArtifactEvents({
     "run-1": [{

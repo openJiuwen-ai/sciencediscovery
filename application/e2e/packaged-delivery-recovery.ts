@@ -185,6 +185,13 @@ function unwrapEvent(record: unknown): Record<string, unknown> | undefined {
   return asObject(carrier.event) ?? carrier;
 }
 
+const FAILURE_DISPOSITIONS = new Set(["validation_rejected", "permission_rejected", "outcome_unknown"]);
+
+function failureDisposition(value: unknown): string | undefined {
+  const disposition = firstString(value);
+  return disposition !== undefined && FAILURE_DISPOSITIONS.has(disposition) ? disposition : undefined;
+}
+
 function readIssue(source: unknown, inheritedPath?: string, depth = 0): DetailsIssue | undefined {
   const object = asObject(source);
   if (!object) {
@@ -204,7 +211,7 @@ function readIssue(source: unknown, inheritedPath?: string, depth = 0): DetailsI
         ? stringOf(object.failure)
         : undefined;
   const directPhase = firstString(object.phase);
-  const directDisposition = firstString(object.disposition);
+  const directDisposition = failureDisposition(object.disposition);
   let nested: DetailsIssue | undefined;
   for (const candidateSource of [object.error, object.errorDetails, object.failure, object.cause]) {
     if (!candidateSource || typeof candidateSource !== "object") continue;
