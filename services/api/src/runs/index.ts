@@ -859,10 +859,10 @@ export interface ResolvedArtifactCitations {
 export function resolveArtifactCitations(
   store: Pick<SessionStore, "getProjectArtifact" | "listProjectArtifactVersions">,
   projectId: string,
-  aliases: Record<string, string>,
+  aliases: Record<string, string> | undefined,
 ): ResolvedArtifactCitations | { error: DeclareError } {
   const resolved: ResolvedArtifactCitations = { aliases: {}, metadata: {}, versions: {} };
-  for (const [alias, rawArtifactId] of Object.entries(aliases)) {
+  for (const [alias, rawArtifactId] of Object.entries(aliases ?? {})) {
     if (!rawArtifactId) continue;
     const { id: artifactId, version: suffixVersion } = splitArtifactVersionSuffix(rawArtifactId);
     const artifact = store.getProjectArtifact(projectId, artifactId);

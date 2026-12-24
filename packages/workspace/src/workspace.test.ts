@@ -1763,6 +1763,46 @@ test("declare_claims_batch declares every claim in one call and aggregates the a
   assert.match(payload.instruction as string, /<source>:<identifier>/);
 });
 
+test("declare_claims_batch treats omitted cite maps as empty instead of failing every claim", async () => {
+  const received: Array<Record<string, unknown>> = [];
+  const tools = createWorkspaceTools(process.cwd(), {
+    declareClaim: async (input): Promise<import("@sciencediscovery/schema").DeclareClaimResult> => {
+      received.push(input as unknown as Record<string, unknown>);
+      return { status: "ok", claimId: `id-${input.content}`, chipMap: {} };
+    },
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+  });
+  const batch = tools.find((candidate) => candidate.name === "declare_claims_batch")!;
+  const result = await batch.execute("batch-omitted-maps", {
+    claims: [
+      { content: "claim-a", claim_type: "result_synthesis", confidence: "high", locator: "report.md" },
+      {
+        content: "claim-b", claim_type: "result_synthesis", confidence: "high", locator: "report.md",
+        cites_evidence_aliases: { evidence1: "ev-1" },
+      },
+    ],
+  });
+  assert.equal(result.isError, undefined);
+  assert.equal(received.length, 2);
+  assert.deepEqual(received[0]?.citesEvidenceAliases, {});
+  assert.deepEqual(received[0]?.citesArtifactAliases, {});
+  assert.deepEqual(received[1]?.citesEvidenceAliases, { evidence1: "ev-1" });
+  assert.deepEqual(received[1]?.citesArtifactAliases, {});
+  const payload = JSON.parse(result.content[0]?.type === "text" ? result.content[0].text : "{}") as {
+    results: Array<Record<string, unknown>>; succeeded: number; failed: number;
+  };
+  assert.equal(payload.succeeded, 2);
+  assert.equal(payload.failed, 0);
+  assert.deepEqual(payload.results.map((entry) => entry.status), ["ok", "ok"]);
+  const declareClaim = tools.find((candidate) => candidate.name === "declare_claim")!;
+  await declareClaim.execute("single-omitted-maps", {
+    content: "claim-c", claim_type: "result_synthesis", confidence: "high", locator: "report.md",
+  });
+  assert.deepEqual(received[2]?.citesEvidenceAliases, {});
+  assert.deepEqual(received[2]?.citesArtifactAliases, {});
+});
+
 test("declare_claims_batch reports per-claim failures without stopping the rest", async () => {
   const declarations: string[] = [];
   const tools = createWorkspaceTools(process.cwd(), {

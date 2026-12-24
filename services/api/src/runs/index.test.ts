@@ -268,6 +268,12 @@ test("resolveArtifactCitations honors an explicit #vN and falls back to the arti
   assert.equal(resolved.metadata.artifact1!.path, "figure.svg");
 });
 
+test("resolveArtifactCitations treats an omitted artifact alias map as empty", () => {
+  const resolved = resolveArtifactCitations(citationStore([], []), "proj-1", undefined);
+  assert.ok(!("error" in resolved));
+  assert.deepEqual(resolved, { aliases: {}, metadata: {}, versions: {} });
+});
+
 test("resolveArtifactCitations reports a catalog miss as artifact_version_not_found before the sidecar runs", () => {
   const resolved = resolveArtifactCitations(citationStore([], []), "proj-1", {
     artifact1: "art-absent",

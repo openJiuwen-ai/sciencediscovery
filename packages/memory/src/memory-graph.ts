@@ -1242,8 +1242,8 @@ export class MemoryGraphClient {
         claim_type: input.claimType,
         confidence: input.confidence,
         locator: input.locator,
-        cites_evidence_aliases: input.citesEvidenceAliases,
-        cites_artifact_aliases: input.citesArtifactAliases,
+        cites_evidence_aliases: input.citesEvidenceAliases ?? {},
+        cites_artifact_aliases: input.citesArtifactAliases ?? {},
         // Pins each cited artifact alias to its exact version (composite key).
         // The Node-side declare callback fills this from the store; the LLM
         // never sees versions. Absent → sidecar falls back to latest.

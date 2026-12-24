@@ -23,16 +23,15 @@ export class ReportReferenceBuffer {
     const matching = (entry: { turnId: string }): boolean => turnId === undefined || entry.turnId === turnId;
     const selectedRefs = this.references.filter(matching);
     const selectedClaims = this.claims.filter(matching);
-    const refEntries = new Set(selectedRefs);
-    const claimEntries = new Set(selectedClaims);
     return {
       references: structuredClone(selectedRefs.map(entry => entry.reference)),
       claimIds: selectedClaims.map(entry => entry.claimId),
       commit: () => {
-        // Identity-based removal preserves entries appended while publication
-        // awaits I/O. Repeated commits are harmless; other contexts are untouched.
-        this.references = this.references.filter(entry => !refEntries.has(entry));
-        this.claims = this.claims.filter(entry => !claimEntries.has(entry));
+        // A successful publication consumes nothing. Alias reservations are
+        // execution-scoped: a revised report published in the same turn (v2
+        // after v1) must still resolve the aliases its claim calls booked,
+        // otherwise the second declare_artifact reports every alias as
+        // unresolved. Failed publications never commit at all.
       },
     };
   }
