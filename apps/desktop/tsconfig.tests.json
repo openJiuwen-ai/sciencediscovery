@@ -10,6 +10,7 @@
     "tests/research-package-copy-write-guard.test.tsx",
     "tests/research-package-copy-client-swap.test.tsx",
     "tests/research-package-copy-leave-back.test.tsx",
+    "tests/research-package-copy-multi.test.tsx",
     "tests/support/dom-renderer.ts",
     "tests/support/react-test-renderer.d.ts",
     "vite.config.ts"
