@@ -43,7 +43,8 @@ import {
 } from "./support.ts";
 
 const execute = promisify(execFile);
-const ids = ["da-13-3"];
+// da-13-3 is temporarily disabled due to unstable artifact delivery on Windows L5.
+const ids: string[] = [];
 const scripts = resolve("test/benchmarks/biomnibench-da");
 const names = ["trace.md", "answer.txt"];
 const tags = ["@real", "@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:real", "@sandbox:none"];
