@@ -2301,6 +2301,54 @@ export function runtimeSandboxInterpreterPath(
 const SHELL_ALIAS_MOUNT = "/opt/science-python-aliases";
 
 /**
+ * The AppContainer shell wrapper (W15, D3 F-B): m2-bash cannot start inside
+ * the container (MSYS2 shared objects and the signal pipe both hit
+ * access-denied), but the environment's python.exe runs fine. This script is
+ * handed to `python -I -S -c` with the agent's shell code on stdin; it runs
+ * the code through cmd.exe (`subprocess.run(..., shell=True)`), streams the
+ * child's stdout/stderr straight to the process's own descriptors (so the
+ * runner's pipe limits still apply), then prints a sentinel line with the
+ * child's exit code that the runner parses below.
+ */
+const APP_CONTAINER_SHELL_WRAPPER = [
+  "import subprocess, sys",
+  "code = sys.stdin.read()",
+  "completed = subprocess.run(code, shell=True)",
+  // Text mode + no captured output: inherit the wrapper's own stdout/stderr,
+  // which are the sdbox pipes back to the runner. `-I` also isolates the
+  // wrapper from user site packages; `-S` skips site setup for speed.
+  "sys.stdout.write('\\n__SD_EXIT__:%d\\n' % completed.returncode)",
+  "sys.stdout.flush()",
+  "sys.exit(0)",
+].join("; ");
+
+/** Sentinel the AppContainer shell wrapper prints with the child's exit code. */
+const APP_CONTAINER_SHELL_EXIT_SENTINEL = "__SD_EXIT__:";
+
+/**
+ * Split a wrapper output stream into the child's real output and the exit
+ * code carried by the sentinel line. The sentinel is the last line the
+ * wrapper writes; the child's own trailing newline (if any) precedes it.
+ */
+export function parseAppContainerShellOutput(
+  stdout: string,
+): { stdout: string; exitCode: number | undefined } {
+  const marker = `\n${APP_CONTAINER_SHELL_EXIT_SENTINEL}`;
+  const index = stdout.lastIndexOf(marker);
+  if (index === -1) {
+    // No sentinel: the wrapper died before finishing (interpreter crash,
+    // hard kill). The runner's own exit code path reports that failure.
+    return { stdout, exitCode: undefined };
+  }
+  const tail = stdout.slice(index + marker.length).trim();
+  const exitCode = Number.parseInt(tail, 10);
+  return {
+    stdout: stdout.slice(0, index + 1),
+    exitCode: Number.isNaN(exitCode) ? undefined : exitCode,
+  };
+}
+
+/**
  * `python`/`python3` aliases for an environment whose `bin/` ships only a
  * versioned interpreter (a standalone install such as `bin/python3.12`). The
  * aliases are symlinks in a runner-owned directory, bound read-only into the
@@ -2791,42 +2839,22 @@ export async function executeShell(
   const workspaceBinds = workspaceBindArguments(workspaceRoot, readOnlyWorkspaceRoot);
   let appContainerShellPrefix: string | undefined;
   if (sandbox === "appcontainer") {
-    // AppContainer shell starts the managed m2-bash (there is no host /bin/bash
-    // on Windows), so it resolves the runtime the same way the direct Windows
-    // shell does before anything reads the revision.
+    // AppContainer shell runs the command through the managed environment's
+    // python.exe instead of m2-bash: the MSYS2 runtime (msys-2.0.dll) cannot
+    // start inside an AppContainer — its shared-object directory and signal
+    // pipe both hit access-denied in the global object/pipe namespaces, and
+    // no ACL grant fixes the pipe half (W15, proven experimentally). The
+    // environment's python.exe is verified to run fine in the container, so
+    // the wrapper below routes the agent's shell code through cmd.exe via
+    // subprocess (E5 / runcmd experiments, 2026-12-24).
     if (request.npuDevices?.length) throw new Error("NPU devices are not available inside the AppContainer sandbox");
     if (!runtime) {
       if (!environmentStore?.capability.available) {
-        throw new Error("Shell execution in the AppContainer sandbox requires the scientific environment capability (m2-bash in the managed environment)");
+        throw new Error("Shell execution in the AppContainer sandbox requires the scientific environment capability (python in the managed environment)");
       }
       runtime = environmentStore.resolveRuntime(undefined, "python");
     }
     appContainerShellPrefix = runtime.prefixPath;
-    if (runtime.environment?.kind === "external") {
-      const externalShell = environmentShellPath(runtime.prefixPath);
-      const available = await access(externalShell).then(() => true, () => false);
-      const managedPrefix = environmentStore?.capability.available
-        ? environmentStore.resolveRuntime(undefined, "python").prefixPath
-        : undefined;
-      const chosen = externalShellPrefix(runtime.prefixPath, managedPrefix, available);
-      if (!chosen) {
-        throw new Error(
-          "Shell execution in the AppContainer sandbox requires m2-bash. "
-          + `This environment does not contain one (expected at ${externalShell}), `
-          + "and the managed Python base is not installed; install it in System Settings or use Python execution.",
-        );
-      }
-      appContainerShellPrefix = chosen;
-    }
-    const shellPath = environmentShellPath(appContainerShellPrefix);
-    try {
-      await access(shellPath);
-    } catch {
-      throw new Error(
-        "Shell execution in the AppContainer sandbox requires m2-bash in the managed environment "
-        + `(expected at ${shellPath}). Recreate or update the starter environment to add it.`,
-      );
-    }
   }
   const actualEnvironmentRevisionId = runtime?.revision.id ?? (sandbox === "seatbelt"
     ? SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID : SYSTEM_SHELL_ENVIRONMENT_REVISION_ID);
@@ -2936,28 +2964,46 @@ export async function executeShell(
     };
   }
   await assertSandboxWorkspaceLinks(config, launch, workspaceRoot, readOnlyWorkspaceRoot, signal);
-  const commandArguments = [
-    sandboxCommandPath(
-      launch,
-      "/usr/bin/bash",
-      appContainerShellPrefix ? environmentShellPath(appContainerShellPrefix) : "/bin/bash",
-    ),
-    "--noprofile",
-    "--norc",
-    "-euo",
-    "pipefail",
-    "-s",
-  ];
+  // AppContainer runs the agent's shell code through the environment's
+  // python.exe wrapper (m2-bash cannot survive the container; W15): the code
+  // rides on stdin — no quoting pitfalls — and the wrapper's sentinel line
+  // carries the child's exit code back. Every other sandbox keeps bash.
+  const appContainerShell = sandbox === "appcontainer" && runtime;
+  const commandArguments = appContainerShell
+    ? [
+        sandboxCommandPath(launch, "/opt/science-env/bin/python", runtime!.interpreterPath),
+        "-I",
+        "-S",
+        "-c",
+        APP_CONTAINER_SHELL_WRAPPER,
+      ]
+    : [
+        sandboxCommandPath(
+          launch,
+          "/usr/bin/bash",
+          appContainerShellPrefix ? environmentShellPath(appContainerShellPrefix) : "/bin/bash",
+        ),
+        "--noprofile",
+        "--norc",
+        "-euo",
+        "pipefail",
+        "-s",
+      ];
 
   const shellSecrets = [
     ...(request.githubReadToken ? [request.githubReadToken] : []),
     ...(request.ptcBridge?.token ? [request.ptcBridge.token] : []),
   ];
+  // The AppContainer wrapper reads the raw code from stdin; every other
+  // sandbox keeps bash semantics, including the recovery-ID export prefix.
+  const stdinCode = appContainerShell
+    ? request.code
+    : `${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`;
   const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
     commandArguments,
-    `${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`,
+    stdinCode,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs),
     workspaceRoot,
     signal,
@@ -2969,17 +3015,28 @@ export async function executeShell(
     undefined,
     shellSecrets,
   ));
+  // The wrapper exits 0 whenever cmd ran; the child's exit code arrives on
+  // the sentinel line. A missing sentinel (wrapper crash / hard kill) keeps
+  // the process-level failure visible through the runner's own exit code.
+  const appContainerResult = appContainerShell
+    ? parseAppContainerShellOutput(processResult.stdout)
+    : undefined;
   // Every shim invocation prints the same Xcode cache warnings (#1799). They
   // never change the exit code, so they are removed before the model reads
   // stderr and reported once through the diagnostic instead.
   const strippedStderr = stripShimCacheWarnings(processResult.stderr);
-  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, sandbox, {
-    command: request.code,
-    cwd: launch.hostCwd ?? launch.chdir,
-    platform: process.platform,
-    networkPolicy: networkAccess.mode,
-    ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
-  });
+  const diagnostic = shellFailureDiagnostic(
+    appContainerResult?.exitCode ?? processResult.exitCode,
+    processResult.stderr,
+    sandbox,
+    {
+      command: request.code,
+      cwd: launch.hostCwd ?? launch.chdir,
+      platform: process.platform,
+      networkPolicy: networkAccess.mode,
+      ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
+    },
+  );
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const shellCreatedFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
@@ -2988,6 +3045,8 @@ export async function executeShell(
     .map(([path]) => path);
   return {
     ...processResult,
+    ...(appContainerResult ? { stdout: appContainerResult.stdout } : {}),
+    ...(appContainerResult?.exitCode !== undefined ? { exitCode: appContainerResult.exitCode } : {}),
     ...(diagnostic ? { diagnostic } : {}),
     cgroupMode: RESOURCE_LIMIT_MODE,
     ...(launch.cpuAffinity !== undefined
