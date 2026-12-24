@@ -189,6 +189,11 @@ test("Chinese preposed result claims are rejected in Methods and outside Methods
     "两篇论文是从 bioRxiv 所获取的。",
     "两篇论文是在 bioRxiv 所检索到的。",
     "两篇论文是在 PubMed 和 bioRxiv 所获取的。",
+    "检索到两篇 PubMed 和 bioRxiv 论文。",
+    "找到两篇 PubMed 和 bioRxiv 论文。",
+    "获取到两篇 PubMed 和 bioRxiv 预印本。",
+    "返回了两篇 PubMed 和 bioRxiv 论文。",
+    "查到两篇 PubMed 和 bioRxiv 文献。",
     "bioRxiv 检索成功，返回了两篇预印本。",
   ];
   for (const claim of claims) {

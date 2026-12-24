@@ -163,12 +163,18 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const sourcePhrase = `(?:(?:both\\s+)?(?:the\\s+)?)${sourceToken}${sourceSuffix}`;
   const sourceSeparator = "(?:\\s*[,，、]\\s*(?:(?:and|or|together\\s+with|along\\s+with|as\\s+well\\s+as)\\s+)?|\\s+(?:and|&|or|together\\s+with|along\\s+with|as\\s+well\\s+as)\\s+|\\s*(?:和|与|及|以及)\\s*)";
   const coordinatedSources = new RegExp(`\\b${sourcePhrase}(?:\\s*${sourceSeparator}${sourcePhrase})+`, "iu");
-  // Only a bounded Chinese count/subject/attributive/focus prefix belongs with
-  // a following coordinated source list. Keep independent English/PubMed clauses separate.
-  const chineseCoordinatedPrefix = new RegExp(
+  // Only a bounded Chinese count/subject/attributive/focus or verb-first prefix
+  // belongs with a following coordinated source list. Keep independent English/PubMed clauses separate.
+  const chineseCoordinatedCountPrefix = new RegExp(
     `^\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:${chineseResultNoun}\\s*)?${chineseAdverbs}(?:(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*)?${chineseAdverbs}(?:被\\s*)?(?:是\\s*)?${chineseAdverbs}(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?(?:${chineseConnector}\\s*)?${chineseAdverbs}$`,
     "iu",
   );
+  const chineseCoordinatedVerbPrefix = new RegExp(
+    `^\\s*${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:所\\s*)?${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?$`,
+    "iu",
+  );
+  const chineseCoordinatedPrefix = (text: string) => chineseCoordinatedCountPrefix.test(text)
+    || chineseCoordinatedVerbPrefix.test(text);
 
   // Attribute sentences/clauses to their sources, keeping coordinated source
   // lists together and preserving the whole bioRxiv clause so positive claims
@@ -192,7 +198,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
           const listStart = coordinated.index ?? 0;
           const listEnd = listStart + coordinated[0].length;
           const hasEarlierSource = matches.some(match => (match.index ?? 0) < listStart);
-          const start = !hasEarlierSource && chineseCoordinatedPrefix.test(clause.slice(0, listStart)) ? 0 : listStart;
+          const start = !hasEarlierSource && chineseCoordinatedPrefix(clause.slice(0, listStart)) ? 0 : listStart;
           const rest = clause.slice(listEnd);
           let end = clause.length;
           for (const next of rest.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)) {
