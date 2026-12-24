@@ -71,7 +71,7 @@ export function isReferenceHeading(line: string): boolean {
   return /^\s*(?:#{1,6}\s*)?(?:\d+(?:\.\d+)*[.)、]?\s*)?(?:references|bibliography|sources|literature cited|works cited|参考文献|引用依据|引用文献|参考资料|参考来源|文献|来源)(?:\s*[（(][^）)]*[）)])?\s*[:：]?\s*$/iu.test(line.trim());
 }
 
-function parseReferenceEntry(line: string, allowNumberedList = false): { numericId?: string; footnoteId?: string } | undefined {
+function parseReferenceEntry(line: string, inReferenceSection = false): { numericId?: string; footnoteId?: string } | undefined {
   const trimmed = line.trim();
   if (!trimmed) return undefined;
   const bullet = trimmed.match(/^[-*]\s+(.*)$/u);
@@ -79,9 +79,9 @@ function parseReferenceEntry(line: string, allowNumberedList = false): { numeric
   const footnote = candidate.match(/^\[\^([^\]]+)\]:\s*\S/u);
   if (footnote) return { footnoteId: footnote[1]! };
   const numeric = candidate.match(/^\[(\d+)\]\s*[:：]?\s*\S/u)
-    ?? (allowNumberedList ? candidate.match(/^(\d{1,3})(?:\.(?!\d)\s+|[)）、]\s*)\S/u) : undefined);
+    ?? (inReferenceSection ? candidate.match(/^(\d{1,3})(?:\.(?!\d)\s+|[)）、]\s*)\S/u) : undefined);
   if (numeric) return { numericId: numeric[1] ?? numeric[2]! };
-  if (/^\[?L\d{1,4}\]?\s*[:：]\s*\S/iu.test(candidate)) return {};
+  if (inReferenceSection && /^\[?L\d{1,4}\]?\s*[:：]\s*\S/iu.test(candidate)) return {};
   return undefined;
 }
 
@@ -97,6 +97,15 @@ const SUPERSCRIPT_UNIT_TOKENS = new Set([
   "J", "kJ", "MJ", "W", "kW", "MW", "V", "mV", "kV", "A", "mA",
   "K", "N", "kN", "L", "mL", "dL", "ppm", "ppb",
 ]);
+// Word-attached exponents in ordinary scientific prose (Distance², radius²)
+// are not citations; matching is case-insensitive for these nouns.
+const SUPERSCRIPT_QUANTITY_TOKENS = new Set([
+  "distance", "radius", "diameter", "area", "volume", "length", "width", "height",
+  "depth", "thickness", "mass", "weight", "speed", "velocity", "acceleration",
+  "force", "energy", "power", "pressure", "temperature", "concentration", "density",
+  "intensity", "frequency", "wavelength", "angle", "slope", "ratio", "variance",
+  "deviation", "error", "coefficient", "score", "count", "size", "rate",
+]);
 
 function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
   const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
@@ -105,7 +114,7 @@ function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
   if (!token) return true;
   if (/\d/u.test(token) || token.includes("_")) return false;
   if (token.length === 1) return false;
-  return !SUPERSCRIPT_UNIT_TOKENS.has(token);
+  return !SUPERSCRIPT_UNIT_TOKENS.has(token) && !SUPERSCRIPT_QUANTITY_TOKENS.has(token.toLowerCase());
 }
 
 /**
@@ -123,8 +132,8 @@ export function citationStructure(content: string): CitationStructure {
   let hasReferenceHeading = false;
   let hasReferenceEntry = false;
   let inReferenceSection = false;
-  const collectDefinitions = (line: string, allowNumberedList = false): void => {
-    const entry = parseReferenceEntry(line, allowNumberedList);
+  const collectDefinitions = (line: string, inReferenceSection = false): void => {
+    const entry = parseReferenceEntry(line, inReferenceSection);
     if (entry?.numericId) numericDefinitions.add(entry.numericId);
     if (entry?.footnoteId) footnoteDefinitions.add(entry.footnoteId);
   };
@@ -153,13 +162,19 @@ export function citationStructure(content: string): CitationStructure {
     bodyLines.push(rawLine);
   }
   const prose = bodyLines.join("\n");
+  const hasReferenceStructure = hasReferenceHeading || hasReferenceEntry
+    || numericDefinitions.size > 0 || footnoteDefinitions.size > 0;
   const numericMarkers = [...prose.matchAll(/(?:\[|（)\s*(\d{1,3}(?:\s*[-–—]\s*\d{1,3})?(?:\s*[,，]\s*\d{1,3})*)\s*(?:\]|）)/gu)]
     .filter((match) => {
       // Full-width parentheses are citation markers in Chinese prose, but an
       // ASCII parenthesized number is an equation/figure/step reference.
       if (match[0].startsWith("（")) {
-        const before = prose[match.index! - 1];
-        if (before && /[A-Za-z0-9_]/u.test(before)) return false;
+        const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
+        if (/[A-Za-z0-9_]$/u.test(before)) return false;
+        if (/(?:公式|图|表|式|步骤|方法|第|方案|阶段|部分|章节|附录)\s*[:：]?\s*$/u.test(before)) return false;
+        // `（1）...` at a line start or after sentence punctuation is a
+        // numbered list unless the report actually has reference structure.
+        if (!hasReferenceStructure && (before.trim() === "" || /[。！？；;，,.]\s*$/u.test(before))) return false;
       }
       const numbers = match[1]!.split(/\s*[-–—,，]\s*/u);
       if (numbers.length < 2) return true;
@@ -170,7 +185,7 @@ export function citationStructure(content: string): CitationStructure {
     })
     .flatMap((match) => match[1]!.split(/\s*[-–—,，]\s*/u));
   const footnoteMarkers = [...prose.matchAll(/\[\^([^\]]+)\]/gu)].map((match) => match[1]!);
-  const hasDomainLabelMarker = /(?:\[|（|\()\s*L\d{1,4}\s*(?:\]|）|\))/iu.test(prose);
+  const hasDomainLabelMarker = /\[L\d{1,4}\]/iu.test(prose);
   const hasAuthorYearMarker = /[（(]\s*(?!(?:Version|Release|Revision|Copyright|Updated|Published|Since|Year|Figure|Table|Chapter|Section|Model|No\.|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|Census)\b)[A-Z][A-Za-z'’.-]+(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'’.-]+|&\s*[A-Z][A-Za-z'’.-]+))?[,\s，]+(?:19|20)\d{2}[a-z]?(?:\s*[,;，；][^()\n]*)?\s*[）)]/u.test(prose)
     || /\b(?!(?:Published|Updated|Created|Revised|Retrieved|Accessed|Available|Released|Version|Release|Revision|Copyright|Figure|Table|Section|Chapter|Model|Since|Year|No|In|On|At|By|As|The|This|That|These|Those|We|Our|It|Data|Study|Report|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|Census)\b)[A-Z][A-Za-z'’.-]+(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'’.-]+|&\s*[A-Z][A-Za-z'’.-]+))?\s*[（(]\s*(?:19|20)\d{2}[a-z]?\s*[）)]/u.test(prose)
     || /\b[A-Z][A-Za-z'’.-]+\s+et\s+al\.?[,\s]+(?:19|20)\d{2}[a-z]?\b/u.test(prose);

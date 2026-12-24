@@ -101,8 +101,28 @@ test("units, exponents, ordinary years, version numbers and numeric vectors are 
     "Requires (version 2024.1).",
     "The series y_values [1, 2, 3] contains three values.",
     "We used y_values [1, 4, 9] and x<sup>3</sup> with cm² units.",
+    "The regularization term (L2) is added.",
+    "L01: control sample.",
+    "The distance² term dominates.",
+    "The radius<sup>2</sup> term dominates.",
   ]) {
     assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
+  }
+});
+
+test("Chinese equation labels and numbered lists are not citation markers", () => {
+  for (const body of [
+    "见公式（1）。",
+    "见图（1）和图（2）。",
+    "（1）均值上升。（2）方差下降。",
+    "（1）均值上升。\n（2）方差下降。",
+    "The conversion rate is 63%（1）.",
+  ]) {
+    if (body.startsWith("The conversion")) {
+      assert.throws(() => assertReportCitationContract("markdown", body, [], true), body);
+    } else {
+      assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
+    }
   }
 });
 
