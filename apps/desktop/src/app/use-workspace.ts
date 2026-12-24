@@ -329,6 +329,13 @@ export interface WorkspaceState {
   uploading: boolean;
 }
 
+/** A ready copy can lose its destination after the list refresh. The final
+ *  detail, including a same-row retry, must still belong to this receipt. */
+export interface CopyOpenGuard {
+  sourceId: string;
+  matches: (detail: Session) => boolean;
+}
+
 export interface WorkspaceActions {
   /** Returns true when the close emptied the panel, which collapses it. */
   closeTab: (tabId: string) => boolean;
@@ -399,7 +406,7 @@ export interface WorkspaceActions {
   selectPanelTab: (tabId: string) => void;
   /** `projectId` is the Project the row came from: naming it lets the app file
    *  later writes under it before the Session read comes back. */
-  openSession: (sessionId: string, projectId?: string) => Promise<void>;
+  openSession: (sessionId: string, projectId?: string, copy?: CopyOpenGuard) => Promise<void>;
   /** Publish one workspace file a stopped run's notice listed as an Artifact.
    *  `runId` is that notice's run; the service records the version under the
    *  file's recorded producer when it names a Session run. */
@@ -848,7 +855,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  a slow write cannot pull the view back from one the user has since opened. */
   const viewEpoch = useRef(0);
   // Only a failed initial read with no detail can reopen the selected row.
-  const failedOpen = useRef<{ id: string; view: number } | undefined>(undefined);
+  const failedOpen = useRef<{ id: string; view: number; copy?: CopyOpenGuard } | undefined>(undefined);
   // Retrying the same row keeps its draft and view number, but replaces
   // the request. A late sibling response belongs to its original attempt.
   const opening = useRef<{ client: ApiClient; id: string; view: number; state: "reading" | "missing" | "ready" } | undefined>(undefined);
@@ -1593,7 +1600,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   // Withdraw just the preview. Clearing the session would also discard
   // attachments, tabs and other input the user may already have prepared.
-  const retirePreview = useCallback((id: string, view: number) => {
+  const retirePreview = useCallback((id: string, view?: number, copy?: CopyOpenGuard) => {
     detailsBySession.current.delete(id);
     replaysBySession.current.delete(id);
     pendingReplayReads.current.delete(id);
@@ -1612,7 +1619,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     setReplays([]);
     setPanelFiles([]);
     setExecutionRuns([]);
-    failedOpen.current = { id, view };
+    if (view !== undefined) failedOpen.current = { id, view, copy };
   }, []);
 
   useLayoutEffect(() => {
@@ -2866,7 +2873,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   );
 
   const openSession = useCallback(
-    async (id: string, projectId?: string) => {
+    async function open(id: string, projectId?: string, expected?: CopyOpenGuard): Promise<void> {
       // The row's Project is known before the Session is read, so it can be
       // adopted first: a message or an upload started while `getSession` is in
       // flight then lands where the user is looking.
@@ -2877,9 +2884,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // real adoption and the next start may begin there.
         writeRememberedProject(modelStorage(), projectId);
       }
-      const cached = detailsBySession.current.get(id);
       const retry = sessionRef.current === id;
       const failed = failedOpen.current;
+      const copy = expected ?? (retry && opening.current?.client === client ? failed?.copy : undefined);
+      const cached = copy ? undefined : detailsBySession.current.get(id);
       if (retry && (!failed || failed.id !== id || failed.view !== viewEpoch.current || cached)) return;
       // Consume the failure before awaiting anything. A retry reads into the
       // existing view and leaves its draft, tabs and attachments alone.
@@ -2890,6 +2898,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (sessionRef.current === undefined) removeDraft(draftKey());
         viewEpoch.current += 1;
         clearSession();
+        // A cached ready detail would consume the retry id before the
+        // navigation GET has confirmed this copy still owns the destination.
+        if (copy) retirePreview(id);
         setSessionId(id);
         sessionRef.current = id;
         // A Session this window has already shown paints at once; the read below
@@ -2910,7 +2921,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       const view = viewEpoch.current;
       const attempt: NonNullable<typeof opening.current> = { client, id, view, state: "reading" };
       opening.current = attempt;
-      if (!retry) readExecutionRuns(id);
+      if (!retry && !copy) readExecutionRuns(id);
       const current = () => opening.current === attempt && sessionRef.current === id && viewEpoch.current === view;
       // An auxiliary read can fail first, or have its own 404. Only the
       // session's own 404 can invalidate this attempt's cached preview.
@@ -2920,7 +2931,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         } catch (reason) {
           if (current() && reason instanceof ApiRequestError && reason.status === 404) {
             attempt.state = "missing";
-            retirePreview(id, view);
+            retirePreview(id, view, copy);
           }
           throw reason;
         }
@@ -2943,6 +2954,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // while these were in flight. The reads are then wasted, and writing
         // them would show one Session's transcript under another's name.
         if (!current()) return;
+        if (copy && !copy.matches(fresh)) {
+          // Do not publish the replacement or let its project, runs or files
+          // become current. Return to the source with the same retry id.
+          report(new Error(TEXT.researchPackage.copyPollingFailed));
+          return open(copy.sourceId);
+        }
         awaitingDetail = false;
         attempt.state = "ready";
         rememberBounded(detailsBySession.current, id, fresh);
@@ -3002,7 +3019,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // A failure for a Session the user has already left is not theirs to
         // see: the one they are on reports its own.
         if (!current()) return;
-        if (awaitingDetail && !detailsBySession.current.has(id)) failedOpen.current = { id, view };
+        if (awaitingDetail && !detailsBySession.current.has(id)) failedOpen.current = { id, view, copy };
         setLoadingSession(false);
         report(reason);
       }

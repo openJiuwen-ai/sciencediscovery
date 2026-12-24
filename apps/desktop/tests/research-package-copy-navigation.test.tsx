@@ -69,10 +69,15 @@ async function until(condition: () => boolean, label: string) {
   assert.ok(condition(), label);
 }
 
-async function mount(context: TestContext, options: { failFirstRead?: boolean; failRefresh?: boolean } = {}) {
+async function mount(context: TestContext, options: {
+  failFirstRead?: boolean; failRefresh?: boolean; preload?: boolean;
+  replace?: "foreign" | "archived" | "project" | "branch";
+} = {}) {
   const restore = browserStubs();
   const catalog = workspaceCatalog([source]);
   const refresh = gate(), target = gate();
+  let firstReads = 0;
+  const painted: string[] = [];
   const posts: string[] = [], reads: string[] = [], opened: string[] = [];
   const operationIds = new Map<string, string>();
   const errors: string[] = [];
@@ -125,15 +130,23 @@ async function mount(context: TestContext, options: { failFirstRead?: boolean; f
         const id = match[1]!;
         if (!catalog.sessions.has(id)) throw new Error("Unknown fixture session " + id);
         reads.push(id);
-        if (id === first && reads.filter((value) => value === first).length === 1) {
+        if (id === first && posts.length && ++firstReads === 1) {
           await target.promise;
           if (options.failFirstRead) throw new Error("synthetic target failure");
         }
+        // The list (or the separate fallback GET) saw the expected copy.
+        // Only the navigation read sees the replacement.
+        const replace = id === first && posts.length && firstReads === (options.failRefresh || options.failFirstRead ? 2 : 1)
+          ? options.replace : undefined;
         return { ...catalog.remember(id), messages: [], researchSnapshot: {
           role: id === source ? "imported_snapshot" : "research_copy",
-          operationId: "operation-" + id, sessionIds: [id], createdAt: timestamp,
+          operationId: replace === "foreign" ? "another" : "operation-" + id, sessionIds: [id], createdAt: timestamp,
           state: "ready", packageChecksum: "fixture", continuationAvailable: id === source,
-        } };
+        }, ...(id === first && !posts.length ? { title: "cached-preview" } : {}),
+        ...(replace ? { title: "wrong-destination" } : {}),
+        ...(replace === "archived" ? { archivedAt: timestamp } : {}),
+        ...(replace === "project" ? { projectId: "another" } : {}),
+        ...(replace === "branch" ? { conversationBranch: { sourceSessionId: source, sourceMessageId: "other" } } : {}) };
       }
       if (path === "/api/providers") return { presets: [], providers: [] };
       if (path.endsWith("/settings")) return { overrides: {}, effective: {} };
@@ -144,8 +157,9 @@ async function mount(context: TestContext, options: { failFirstRead?: boolean; f
   function Parent() {
     handle = useWorkspace(client, rejectAuth);
     const { state, actions } = handle;
+    if (posts.length && state.detail?.id === first) painted.push(state.detail.title);
     return <ResearchPackage client={client} request={undefined} projects={state.projects} detail={state.detail}
-      onOpen={(id) => { opened.push(id); void actions.openSession(id); }}
+      onOpen={(id, owner) => { opened.push(id); void actions.openSession(id, undefined, owner); }}
       onRefresh={actions.refreshSessions} />;
   }
   function button() {
@@ -157,6 +171,12 @@ async function mount(context: TestContext, options: { failFirstRead?: boolean; f
   // request here: the test controls the exact time its response is released.
   const tap = (id: string) => settle(() => { void handle.actions.openSession(id, "p"); });
   await settle(() => { renderer = create(<Parent />); });
+  if (options.preload) {
+    catalog.remember(first);
+    await select(first);
+    assert.equal(handle.state.detail?.title, "cached-preview");
+    reads.length = 0;
+  }
   await select(source);
   await until(() => handle.state.detail?.id === source && !!button(), "source snapshot not mounted");
 
@@ -200,9 +220,39 @@ async function mount(context: TestContext, options: { failFirstRead?: boolean; f
     assert.equal(button(), undefined);
   }
   return { enterNavigation, finishNavigation, releaseFirstRead: () => settle(target.release),
-    button, select, tap, start, posts, opened, reads, operationIds,
+    button, select, tap, start, posts, opened, reads, operationIds, painted,
     get state() { return handle.state; } };
 }
+
+for (const options of [
+  { replace: "foreign" }, { replace: "archived" }, { replace: "project" }, { replace: "branch" },
+  { replace: "foreign", failRefresh: true }, { replace: "foreign", failFirstRead: true },
+] as const) {
+  test("copy final detail verifies ownership " + JSON.stringify(options), async context => {
+    const ui = await mount(context, options);
+    await ui.enterNavigation();
+    await ui.releaseFirstRead();
+    if ("failFirstRead" in options) await ui.select(first);
+    await until(() => !ui.state.loadingSession, "destination read is still pending");
+    assert.deepEqual(ui.painted, [], "the replacement was rendered");
+    assert.equal(ui.state.detail?.id, source);
+    await ui.start();
+    await until(() => ui.state.detail?.id === first, "the corrected original copy must open");
+    assert.equal(ui.posts.length, 1);
+    assert.equal(ui.operationIds.size, 1);
+  });
+}
+
+test("copy final detail does not paint or consume a cached ready receipt before GET", async context => {
+  const ui = await mount(context, { preload: true, failFirstRead: true });
+  await ui.enterNavigation();
+  await ui.releaseFirstRead();
+  assert.deepEqual(ui.painted, []);
+  await ui.select(source);
+  await ui.start();
+  await until(() => ui.state.detail?.id === first, "the original copy must open");
+  assert.equal(ui.posts.length, 1);
+});
 
 test("refresh disables the source and a pending destination GET removes it before navigation completes", async (context) => {
   const ui = await mount(context);

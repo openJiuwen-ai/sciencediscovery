@@ -2497,7 +2497,7 @@ export function App({ initialToken }: Props) {
           )}
             </>
           )}
-          <ResearchPackage client={client} copyOwner={copyIdentity.owner} copyGeneration={copyIdentity.generation} copyResumed={copyIdentity.resumed} request={packageRequest} projects={state.projects} detail={state.detail} onOpen={(id) => void actions.openSession(id)} onRefresh={actions.refreshSessions} />
+          <ResearchPackage client={client} copyOwner={copyIdentity.owner} copyGeneration={copyIdentity.generation} copyResumed={copyIdentity.resumed} request={packageRequest} projects={state.projects} detail={state.detail} onOpen={(id, copy) => void actions.openSession(id, undefined, copy)} onRefresh={actions.refreshSessions} />
         </main>
 
         <WorkspacePanel
