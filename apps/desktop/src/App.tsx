@@ -333,6 +333,14 @@ export function App({ initialToken }: Props) {
   // a mutable header through every call site.
   const { client, onAuthRejected, setToken, token } = useWorkspaceClient(initialToken, onClientRejected);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
+  // An import request belongs to one workspace visit. The dialog unmounts
+  // on sign-out or reload while App itself can survive both transitions.
+  const importVisit = useRef<object | undefined>(undefined);
+  useLayoutEffect(() => {
+    importVisit.current = {};
+    setPackageRequest(current => current?.kind === "import" ? undefined : current);
+    return () => { importVisit.current = undefined; };
+  }, [client, boot]);
   useEffect(() => {
     setSessionView("conversation");
   }, [state.sessionId]);
@@ -2313,8 +2321,9 @@ export function App({ initialToken }: Props) {
             onExportTrajectory={exportTrajectory}
             onImportSession={() => {
               void (async () => {
+                const visit = importVisit.current;
                 const inbox = state.inboxProject ?? await ensureInbox(client);
-                setPackageRequest({ kind: "import", projectId: inbox.id });
+                if (visit && visit === importVisit.current) setPackageRequest({ kind: "import", projectId: inbox.id });
               })();
             }}
             activeProjectId={state.activeProjectId}

@@ -330,7 +330,12 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
   const [inspectedProject, setInspectedProject] = useState<string>();
   const [inspectNonce, setInspectNonce] = useState(0);
   const inspectAttempt = useRef("");
-  const inspectSeq = useRef(0);
+  // A new request may have the same client, project and file as a retired
+  // one. Bind callbacks to the actual opening, including the render that
+  // owns its selection, not to those reusable values.
+  const [importScope, setImportScope] = useState<object>();
+  const liveImport = useRef<object | undefined>(undefined);
+  const ownsImport = () => importScope !== undefined && liveImport.current === importScope;
   const [packageError, setError] = useState(""), [packageBusy, setBusy] = useState(false);
   /** Whether a dialog is on screen, for a callback that settles after it left. */
   const dialogRef = useRef(dialog);
@@ -345,7 +350,20 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
    * belongs to that dialog: left in `error`, it is drawn on the page once the
    * dialog is gone, which reads as the cancel itself having failed.
    */
-  function close() { inspectSeq.current += 1; inspectAttempt.current = ""; setError(""); setDialog(undefined); }
+  function releaseImport() {
+    liveImport.current = undefined;
+    inspectAttempt.current = "";
+    busyRef.current = false;
+    setBusy(false);
+    setDragging(false);
+  }
+  function close() {
+    if (dialog === "import") {
+      if (!ownsImport()) return;
+      releaseImport();
+    }
+    setError(""); setDialog(undefined);
+  }
   // The preview service's own sentence: shown under 技术细节/Technical details, never as
   // the visible lead, which stays localized (#1347 review).
   const [estimateError, setEstimateError] = useState("");
@@ -623,19 +641,31 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
     return () => { cancelled = true; clearTimeout(timer); };
   }, [client, patchExport, pushFlash]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (dialogRef.current === "import") {
+      releaseImport();
+      setDialog(undefined);
+      setError("");
+    }
+    const scope = request?.kind === "import" ? {} : undefined;
+    liveImport.current = scope;
+    setImportScope(scope);
     if (!request) return;
     const view = copyView.current;
     if (request.kind === "branch" && view.sessionId !== undefined && request.sessionId !== view.sessionId) return;
     let active = true;
-    const current = () => active && (request.kind !== "branch" || copyView.current === view);
+    const current = () => active && (!scope || liveImport.current === scope)
+      && (request.kind !== "branch" || copyView.current === view);
     setImportProjectId(""); setInspectedProject(undefined);
     setDialog(request.kind); setDetail(undefined); setPreview(undefined); setPreviewSelection(undefined); setEstimating(false); previewScope.current = ""; setPair(undefined); setScopeGone(false); setError(""); setFiles(undefined); setFile(undefined); setInspection(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
     // Every open starts a fresh bounded wait: a stalled preview from the previous
     // open must not greet the user as already exhausted (#1235 review 2, F11).
     pendingTries.current = 0; pendingScope.current = ""; setPreviewStalled(false);
     if (request.sessionId) void getSession(client, request.sessionId).then(value => { if (current()) setDetail(value); }).catch(reason => { if (current()) setError(reason?.status === 404 ? t.sourceUnavailable : String(reason.message ?? reason)); });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      liveImport.current = undefined;
+    };
   }, [client, request]);
 
   useEffect(() => {
@@ -782,42 +812,53 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
       || /one of its metadata entries is over the size limit|cannot carry records\.json larger than/i.test(message);
     return metadataTooLarge ? t.packageMetadataTooLarge : tooLarge ? t.packageTooLarge : message;
   }
-  async function perform(action: () => Promise<void>, quietAfterClose = false) {
+  async function perform(action: () => Promise<void>, current: () => boolean = () => true) {
+    // Acquire before React can disable the button. A retired task must not
+    // release a lock acquired by the next import.
+    if (!current() || busyRef.current) return;
     busyRef.current = true; setBusy(true); setError("");
     try { await action(); }
-    catch (reason) {
-      // A failure that lands after the dialog closed is one the user abandoned
-      // with the dialog; it has no place on the page.
-      if (quietAfterClose && !dialogRef.current) return;
-      setError(packageFailure(reason));
-    }
-    finally { busyRef.current = false; setBusy(false); }
+    catch (reason) { if (current()) setError(packageFailure(reason)); }
+    finally { if (current()) { busyRef.current = false; setBusy(false); } }
+  }
+  function selectImportFile(selected?: File) {
+    if (!canUseImport()) return;
+    setFile(selected);
+    setInspection(undefined);
+    setInspectedProject(undefined);
+    inspectAttempt.current = "";
+    if (selected && projectId) inspectSelected(selected, projectId);
   }
   function inspectSelected(selected: File, destination: string) {
+    if (!ownsImport() || busyRef.current) return;
     const key = `${selected.name}:${selected.size}:${selected.lastModified}:${destination}:${inspectNonce}`;
     inspectAttempt.current = key;
-    const seq = ++inspectSeq.current;
     void perform(async () => {
       const next = await inspectPackage(client, destination, selected);
-      if (seq !== inspectSeq.current || dialogRef.current !== "import") return;
+      if (!ownsImport()) return;
       setInspection(next);
       setInspectedProject(destination);
-    }, true);
+    }, ownsImport);
   }
   useEffect(() => {
     // File selection can happen before the inbox project id is known. Inspect
     // once the destination exists so the import button does not stay disabled.
     // A failed inspect must not restart just because the busy flag settled.
-    if (dialog !== "import") {
-      inspectSeq.current += 1;
-      inspectAttempt.current = "";
-      return;
-    }
-    if (!file || !projectId || inspection) return;
+    if (dialog !== "import" || !ownsImport() || !file || !projectId || inspection) return;
     const key = `${file.name}:${file.size}:${file.lastModified}:${projectId}:${inspectNonce}`;
     if (inspectAttempt.current === key) return;
     inspectSelected(file, projectId);
-  }, [client, dialog, file, inspection, inspectNonce, projectId]);
+  }, [client, dialog, file, importScope, inspection, inspectNonce, projectId]);
+  // An input or button captured before another file was selected must not
+  // dispatch against the new selection, even in the same dialog.
+  const importControls = useRef<(() => boolean) | null>(null);
+  function canUseImport(): boolean {
+    return importControls.current === canUseImport && ownsImport() && !busyRef.current;
+  }
+  useLayoutEffect(() => {
+    importControls.current = dialog === "import" && !busy ? canUseImport : null;
+    return () => { importControls.current = null; };
+  });
   // Bound one request (including JSON decoding) or the final list refresh.
   // A caller that ignores the signal must not keep the button locked or let
   // a late result navigate after a retry.
@@ -1194,7 +1235,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
         </> : dialog === "import" ? <>
           <p className="research-dialog-lede">{t.importHint}</p>
           <p className="research-field-label">{t.projectDestination}</p>
-          <select className="research-import-select" value={importProjectId} disabled={busy} onChange={event => setImportProjectId(event.target.value)}><option value="">{t.noProject}</option>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select>
+          <select className="research-import-select" value={importProjectId} disabled={busy} onChange={event => { if (canUseImport()) setImportProjectId(event.target.value); }}><option value="">{t.noProject}</option>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select>
           <p className="research-package-notice">{t.projectDestinationHint}</p>
           <p className="research-field-label">{t.chooseFile}</p>
           {file ? (
@@ -1202,7 +1243,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
               <div className="research-file-card-header">
                 <span aria-hidden="true" className="research-file-card-icon"><svg fill="none" height="20" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="20"><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v5h4" /></svg></span>
                 <span className="research-file-card-body"><b>{file.name}</b><span>{formatBytes(file.size)}</span></span>
-                <label className="research-file-card-reselect">{t.reselect}<input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); inspectAttempt.current = ""; if (selected && projectId) inspectSelected(selected, projectId); }} /></label>
+                <label className="research-file-card-reselect">{t.reselect}<input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => selectImportFile(event.target.files?.[0])} /></label>
               </div>
               {inspection ? <>
                 <p className="research-import-meta">{inspection.manifest.source.title ? <><b>{inspection.manifest.source.title}</b> · </> : null}{inspection.objectCount} {t.objects} · {t.recordsBytes} {formatBytes(inspection.recordsBytes)}</p>
@@ -1221,13 +1262,13 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
 
             </div>
           ) : (
-            <label className={`research-package-upload${dragging ? " is-dragging" : ""}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); const selected = event.dataTransfer.files[0]; if (!selected || busy) return; setFile(selected); setInspection(undefined); setInspectedProject(undefined); inspectAttempt.current = ""; if (projectId) inspectSelected(selected, projectId); }}><svg aria-hidden="true" className="research-upload-icon" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11a3 3 0 0 1 3-3h8l4 4h12a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><circle cx="31" cy="13" r="7" fill="white"/><path d="M31 9v8m-4-4h8"/></svg><strong>{t.choose}</strong><span>{t.dropHint}</span><input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; setFile(selected); setInspection(undefined); setInspectedProject(undefined); inspectAttempt.current = ""; if (selected && projectId) inspectSelected(selected, projectId); }} /></label>
+            <label className={`research-package-upload${dragging ? " is-dragging" : ""}`} onDragOver={event => { event.preventDefault(); if (canUseImport()) setDragging(true); }} onDragLeave={() => { if (canUseImport()) setDragging(false); }} onDrop={event => { event.preventDefault(); if (!canUseImport()) return; setDragging(false); const selected = event.dataTransfer.files[0]; if (selected) selectImportFile(selected); }}><svg aria-hidden="true" className="research-upload-icon" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11a3 3 0 0 1 3-3h8l4 4h12a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><circle cx="31" cy="13" r="7" fill="white"/><path d="M31 9v8m-4-4h8"/></svg><strong>{t.choose}</strong><span>{t.dropHint}</span><input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => selectImportFile(event.target.files?.[0])} /></label>
           )}
         </> : <p>{t.branchHint}</p>}
         {error ? <div role="alert" className="research-package-error">
           <p>{error}</p>
           {estimateError && error === t.estimateFailed ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{estimateError}</code></details> : null}
-          {dialog === "import" && file && projectId && !inspection ? <button className="secondary-button" disabled={busy} onClick={() => { inspectAttempt.current = ""; setInspectNonce(value => value + 1); }} type="button">{t.retryInspect}</button> : null}
+          {dialog === "import" && file && projectId && !inspection ? <button className="secondary-button" disabled={busy} onClick={() => { if (!canUseImport()) return; inspectAttempt.current = ""; setInspectNonce(value => value + 1); }} type="button">{t.retryInspect}</button> : null}
         </div> : null}
       </div>
       <footer className="modal-footer"><button aria-label={dialog === "branch" ? t.closeBranch : undefined} className="secondary-button" disabled={busy} onClick={() => close()} type="button">{dialog === "branch" ? t.close : t.cancelAction}</button><button className="primary-button" disabled={busy || (dialog === "export" ? !preview?.revision || estimating || blockedByLimit || !previewMatchesSelection : dialog === "import" ? !inspection : !branchReady || !!selectedCopy?.pending)} type="button" onClick={() => {
@@ -1253,13 +1294,22 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
           else if (task.status === "failed") { const message = taskErrorMessage(task.error); patchExport(task.id, { phase: "pack-failed", error: message ?? t.failed, rawError: task.error }); pushFlash("error", message ?? t.failed); }
           else if (task.status === "canceled") { patchExport(task.id, { phase: "canceled" }); pushFlash("neutral", t.exportCanceled); }
         });
-        else if (file && projectId) void perform(async () => { const result = await importPackage(client, projectId, file, inspectedProject === projectId ? inspection?.packageChecksum : undefined); await onRefresh(); setDialog(undefined); const source = result.importedSessionIds[0]; if (source) onOpen(source);
+        else if (dialog === "import" && file && projectId && inspection && canUseImport()) void perform(async () => {
+          const result = await importPackage(client, projectId, file,
+            inspectedProject === projectId ? inspection.packageChecksum : undefined);
+          if (!ownsImport()) return;
+          await onRefresh();
+          if (!ownsImport()) return;
+          close();
+          const source = result.importedSessionIds[0];
           // A dialog that just closes is indistinguishable from an import that
           // did nothing (#1626). Say which of the two happened: the original
           // session was opened because the package is already here, or the
           // restored sessions were created.
           pushFlash("success", result.alreadyImported ? t.importedAlreadyInProject
-            : result.importedSessionIds.length > 1 ? t.importedSessionCount(result.importedSessionIds.length) : t.importedSuccess); });
+            : result.importedSessionIds.length > 1 ? t.importedSessionCount(result.importedSessionIds.length) : t.importedSuccess);
+          if (source) onOpen(source);
+        }, ownsImport);
       }}>{busy ? t.working : dialog === "export" ? t.startExport : dialog === "import" ? t.confirmImport : t.branch}</button></footer>
     </section></div>) : null}
   </>;
