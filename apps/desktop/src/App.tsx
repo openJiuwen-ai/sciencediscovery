@@ -128,8 +128,7 @@ import { HyperbotSetupScreen } from "./views/HyperbotSetupScreen.js";
 import { Rail } from "./views/Rail.js";
 import { LandingHeaderToggle, SessionBar } from "./views/SessionBar.js";
 import { Trajectory } from "./views/Trajectory.js";
-import { CaseIndexStatus } from "./views/CaseIndexStatus.js";
-import { HistoryChannelStatus } from "./views/HistoryChannelStatus.js";
+import { EvolveMemoryCard } from "./views/evolve/EvolveMemoryCard.js";
 import { IdeaResearchCards } from "./views/idea/IdeaResearchCard.js";
 import { IdeaResearchPanel } from "./views/idea/IdeaResearchPanel.js";
 import { LegacyIdeaCard, LegacyIdeaTreePanel, useLegacyIdeaTree } from "./views/idea/LegacyIdeaTree.js";
@@ -1658,6 +1657,7 @@ export function App({ initialToken }: Props) {
     resize.viewport,
     sidebar.width,
   );
+  const panelVisible = panelOpen && !accountOpen && !searchPaletteOpen;
 
   /** The ceiling as a phrase, for the two places that state it: the attach
    *  button's tooltip and the drop overlay. `undefined` means the service never
@@ -2470,16 +2470,6 @@ export function App({ initialToken }: Props) {
                 />
               </CheckpointRefusedProvider>
               {archivedBanner}
-              {/* Both panels issue reads on mount. The previous session's runs
-                  can still be present on the first render after a switch. */}
-              {state.sessionId && state.detail?.id === state.sessionId &&
-              evolve.runs.some((run) => run.sessionId === state.sessionId) ? (
-                <>
-                  <CaseIndexStatus key={state.sessionId} client={client} sessionId={state.sessionId}
-                    readOnly={readOnly !== undefined} refreshToken={state.detail?.messages?.length ?? 0} />
-                  <HistoryChannelStatus key={`history-${state.sessionId}`} client={client} sessionId={state.sessionId} />
-                </>
-              ) : null}
           {isEvidenceSessionReadOnly(state.detail) ? null : (
             /* The design's seat (F15): the queue card and the composer are two
                 boxes stacked in one column — the card lists the queued rows
@@ -2522,7 +2512,7 @@ export function App({ initialToken }: Props) {
           // The account page and the search palette are drawn below the
           // panel's full-screen layer, so the reading mode ends when either
           // opens rather than leaving them hidden under the panel.
-          open={panelOpen && !accountOpen && !searchPaletteOpen}
+          open={panelVisible}
           outputs={state.outputs}
           resize={resize}
           sessionId={state.sessionId}
@@ -2545,6 +2535,18 @@ export function App({ initialToken }: Props) {
               : evolveRun === undefined ? undefined : <EvolveDetail
                 client={client}
                 key={evolveRun.id}
+                // The right panel stays mounted when hidden. Drop the card and
+                // its polling then, and while the session or task is changing.
+                memory={panelVisible && state.sessionId && state.detail?.id === state.sessionId &&
+                  evolveRun.sessionId === state.sessionId ? (
+                    <EvolveMemoryCard
+                      client={client}
+                      key={state.sessionId}
+                      readOnly={readOnly !== undefined}
+                      refreshToken={state.detail.messages?.length ?? 0}
+                      sessionId={state.sessionId}
+                    />
+                  ) : null}
                 onError={(message) => actions.toast(message, "error")}
                 onRunChanged={() => void refreshEvolve()}
                 run={evolveRun}

@@ -5,8 +5,7 @@ import React from "react";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { ApiClient } from "../src/api/client.js";
 import { useEvolve, type EvolveHandle } from "../src/evolve/use-evolve.js";
-import { CaseIndexStatus } from "../src/views/CaseIndexStatus.js";
-import { HistoryChannelStatus } from "../src/views/HistoryChannelStatus.js";
+import { EvolveMemoryCard } from "../src/views/evolve/EvolveMemoryCard.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -43,14 +42,20 @@ function fixture() {
   function Probe({ api }: { api: ApiClient }) {
     current = useEvolve(api, "same");
     frames.push(current.runs.map((run) => run.id));
-    return current.runs.some((run) => run.sessionId === "same") ? <>
-      <CaseIndexStatus client={api} sessionId="same" />
-      <HistoryChannelStatus client={api} sessionId="same" />
-    </> : null;
+    return current.runs.some((run) => run.sessionId === "same")
+      ? <EvolveMemoryCard client={api} sessionId="same" readOnly={false} refreshToken={0} />
+      : null;
   }
   return {
     frames,
     handle: () => current,
+    expand: () => act(async () => {
+      const toggle = view.root.findByProps({ className: "evolve-memory-toggle" });
+      assert.equal(toggle.props["aria-expanded"], false);
+      const click = toggle.props.onClick;
+      assert.ok(typeof click === "function");
+      click();
+    }),
     change: (api: ApiClient) => act(async () => {
       frames.length = 0;
       const element = <Probe api={api} />;
@@ -71,6 +76,8 @@ for (const late of ["success", "failure"] as const) {
     const ui = fixture();
     try {
       await ui.change(old.api);
+      assert.deepEqual(old.panels, []);
+      await ui.expand();
       assert.equal(old.panels.length, 3);
       await ui.refresh();
       assert.equal(old.lists.length, 2);
@@ -87,6 +94,8 @@ for (const late of ["success", "failure"] as const) {
       assert.equal(old.lists.length, 2);
       await ui.refresh();
       assert.equal(ui.handle().runs[0]?.id, "new");
+      assert.deepEqual(next.panels, []);
+      await ui.expand();
       assert.equal(next.panels.length, 3);
       assert.equal(ui.handle().error, undefined);
     } finally {
@@ -104,6 +113,7 @@ test("returning to the first client waits for its own new response", async () =>
   const ui = fixture();
   try {
     await ui.change(first.api);
+    await ui.expand();
     await ui.change(second.api);
     assert.deepEqual(second.panels, []);
     await ui.change(first.api);
@@ -125,6 +135,7 @@ test("a list ignores another session's rows for both display and polling", async
   try {
     await ui.change(source.api);
     assert.deepEqual(ui.handle().runs.map((item) => item.id), ["owned"]);
+    await ui.expand();
     assert.equal(source.panels.length, 3);
     await act(async () => { context.mock.timers.tick(3000); });
     assert.equal(source.lists.length, 1);
@@ -141,6 +152,7 @@ test("the same client's transient refresh failure preserves its last list and ca
   const ui = fixture();
   try {
     await ui.change(source.api);
+    await ui.expand();
     await ui.refresh();
     assert.equal(ui.handle().runs[0]?.id, "owned");
     assert.equal(source.panels.length, 3);

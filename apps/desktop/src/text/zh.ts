@@ -175,6 +175,7 @@ export const ZH = {
   /** 研究案例的索引状态：保存即完成，增强索引另行构建。这一块只描述
    *  派生数据，所以任何失效都必须读成“可重建”，而不是“案例丢了”。 */
   researchCase: {
+    memoryTitle: "Memory",
     indexTitle: "案例索引",
     indexScope: (scope: string) => `作用域：${scope}`,
     indexReady: (count: number) => `${count} 条案例已建索引`,

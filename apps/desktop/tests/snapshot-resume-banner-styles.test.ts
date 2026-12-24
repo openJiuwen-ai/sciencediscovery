@@ -153,11 +153,9 @@ test("starting snapshot keeps a positive conversation height and a scrolling mai
   assert.notEqual(minHeight, "0");
   assert.equal(declaration(conversation, "overflow-y"), "auto");
 
-  const history = declarations(css, `${STARTING_HIDDEN} > .history-channel-status`);
-  const cases = declarations(css, `${STARTING_HIDDEN} > .case-index-status`);
+  // Memory is part of the task pane and takes no space in the conversation.
+  assert.doesNotMatch(css, /\.main-area[^{}]*> \.(?:case-index-status|history-channel-status|evolve-memory-card)\b/u);
   const resume = declarations(css, `${STARTING_HIDDEN} > .research-package-resume`);
-  assert.equal(declaration(history, "flex-shrink"), "0");
-  assert.equal(declaration(cases, "flex-shrink"), "0");
   assert.equal(declaration(resume, "flex-shrink"), "0");
   assert.equal(declaration(resume, "margin-bottom"), "calc(1rem + 5.75rem)");
 });

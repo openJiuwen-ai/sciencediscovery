@@ -175,6 +175,7 @@ export const EN: Text = {
    *  built afterwards. Derived data only, so every failure must read as
    *  "rebuildable" rather than "the case is gone". */
   researchCase: {
+    memoryTitle: "Memory",
     indexTitle: "Case index",
     indexScope: (scope: string) => `Scope: ${scope}`,
     indexReady: (count: number) => `${count} case${count === 1 ? "" : "s"} indexed`,

@@ -26,7 +26,7 @@
  * while it runs.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { isEvolveRunActive, type EvolveEventRecord, type EvolveRun } from "@sciencediscovery/schema";
 
 import type { ApiClient } from "../../api/client.js";
@@ -61,6 +61,7 @@ const REPLAY_POLL_MS = 2_000;
 
 export interface EvolveDetailProps {
   client: ApiClient;
+  memory?: ReactNode;
   /** Panel-level failures — a lost stream, a refused stop. */
   onError: (message: string) => void;
   /** The run record's own status may have moved; the cards read it. */
@@ -68,7 +69,7 @@ export interface EvolveDetailProps {
   run: EvolveRun;
 }
 
-export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetailProps) {
+export function EvolveDetail({ client, memory, onError, onRunChanged, run }: EvolveDetailProps) {
   const [eventView, setView] = useState<EvolveRunView>(() => ({
     ...emptyRunView(),
     algorithm: run.algorithm,
@@ -387,6 +388,8 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
       </section>
 
       {stage || view.roundStartedAt ? <RoundProgress since={view.roundStartedAt} stage={stage} /> : null}
+
+      {memory}
 
       <section className="evolve-section">
         <h3 className="evolve-section-title">{TEXT.evolve.detail.chartTitle}</h3>

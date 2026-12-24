@@ -240,8 +240,6 @@
   min-height: 8rem;
   overflow-y: auto;
 }
-:root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .case-index-status,
-:root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .history-channel-status,
 :root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .research-package-resume,
 :root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .research-package-source,
 :root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .research-package-status {
@@ -260,8 +258,6 @@
     min-height: 8rem;
     overflow-y: auto;
   }
-  :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .case-index-status,
-  :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .history-channel-status,
   :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .research-package-resume,
   :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .research-package-source,
   :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .research-package-status {
@@ -283,8 +279,6 @@
     min-height: 8rem;
     overflow-y: auto;
   }
-  :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .case-index-status,
-  :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .history-channel-status,
   :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .research-package-resume,
   :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .research-package-source,
   :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .research-package-status {

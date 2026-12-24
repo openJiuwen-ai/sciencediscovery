@@ -1405,6 +1405,48 @@
 
 /* section cards */
 
+.evolve-memory-card {
+  min-width: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.evolve-memory-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.evolve-memory-toggle:hover { background: var(--surface-hover); }
+.evolve-memory-toggle svg { color: var(--muted); }
+.evolve-memory-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+
+.evolve-memory-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 10px 10px;
+  overflow-wrap: anywhere;
+}
+
+.evolve-memory-body .history-query-controls label { max-width: 100%; }
+.evolve-memory-body .history-query-controls select {
+  min-width: min(120px, 100%);
+  max-width: min(220px, 100%);
+}
+
 .evolve-section {
   border: 1px solid #eee;
   border-radius: 12px;

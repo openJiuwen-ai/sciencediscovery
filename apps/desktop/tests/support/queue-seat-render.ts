@@ -52,6 +52,18 @@ function model(id: string, name: string): ModelProfile {
     hasApiToken: true, proxyPolicy: "inherit", vision: false };
 }
 const first = model("alpha", "Alpha model");
+const withTask = process.argv[2] === "task";
+const task = {
+  id: "ui-task", sessionId, status: "succeeded", createdAt: now, startedAt: now, finishedAt: now,
+  lastSeq: 0, candidates: 0, costCents: 0, tokens: 0, algorithm: "puct",
+  goal: {
+    statement: "Count files", modelId: first.id, schemaVersion: 2, engine: "stub", algorithm: "puct",
+    budget: { candidateTimeoutSeconds: 60, expansions: 1, maxCostCents: 0, maxSeconds: 60, maxTokens: 100, maxTokensPerCall: 100, workers: 1 },
+    frozen: [], scorecard: { hash: "fixture", criteria: [] },
+  },
+};
+const indexPath = "/api/sessions/" + sessionId + "/research-cases/index";
+const historyPath = "/api/sessions/" + sessionId + "/research-history";
 const session: Session = {
   id: sessionId, projectId: "inbox", title: "Queued session", modelId: first.id,
   settingsOverrides: { modelId: first.id }, createdAt: now, updatedAt: now, approvalMode: "ask_for_dangerous",
@@ -89,7 +101,17 @@ globalThis.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
   else if (path === "/api/providers") result = { providers: [], presets: [] };
   else if (path === "/api/settings") result = { ...settings, overrides: {} };
   else if (path === "/api/evolve/status") result = { state: "ready", canInitialize: false };
-  else if (path === "/api/evolve/runs") result = [];
+  else if (path === "/api/evolve/runs") result = withTask && url.searchParams.get("sessionId") === sessionId ? [task] : [];
+  else if (withTask && method === "GET" && path === "/api/evolve/runs/ui-task/round") {
+    result = { runId: task.id, sessionId, parentRunId: null, researchScopeId: null, origin: null,
+      canContinue: false, reason: TEXT.evolve.continueRound.noRound, lastRound: null, nextItems: [] };
+  } else if (withTask && method === "GET" && path === "/api/evolve/runs/ui-task/events"
+    && new Headers(init.headers).get("accept") !== "text/event-stream") result = [];
+  else if (withTask && method === "GET" && path === indexPath) {
+    result = { scopeId: "project:inbox", counts: { pending: 0, building: 0, ready: 1, failed: 0 }, entries: [] };
+  } else if (withTask && method === "GET" && path === historyPath) {
+    result = { scopeId: "project:inbox", generation: 1, nativeVerified: false, channels: [] };
+  }
   else if (path === "/api/inbox" && method === "POST") result = inbox;
   else if (path === "/api/inbox") result = inbox;
   else if (path === "/api/projects") result = [inbox];
@@ -135,6 +157,38 @@ function textarea(): ReactTestInstance {
   const node = field[0];
   assert.ok(node);
   return node;
+}
+
+const memoryReads = () => calls.filter((call) => /\/(?:research-cases|research-history)(?:\/|$)/u.test(call));
+const panels = ["case-index-status", "history-channel-status"];
+const byClass = (parent: ReactTestInstance, name: string) => parent.findAll((node) =>
+  typeof node.type === "string" && String(node.props.className ?? "").split(/\s+/u).includes(name));
+function checkMemory(expanded: boolean, field: ReactTestInstance, draft = "draft the queue must keep") {
+  const main = root().findByProps({ className: "main-area" });
+  const right = root().findByProps({ "data-guide": "panel" });
+  assert.equal(right.type, "aside");
+  const scroll = right.findByProps({ className: "evolve-detail-scroll" });
+  const card = scroll.findByProps({ className: "evolve-memory-card" });
+  assert.equal(byClass(root(), "evolve-memory-card").length, 1);
+  assert.equal(byClass(main, "evolve-memory-card").length, 0);
+  const toggle = card.findByProps({ className: "evolve-memory-toggle" });
+  assert.equal(toggle.type, "button");
+  assert.equal(nodeToText(toggle).trim(), "Memory");
+  assert.equal(toggle.props["aria-expanded"], expanded);
+  for (const name of panels) {
+    assert.equal(byClass(main, name).length, 0, name + " must stay out of the conversation");
+    assert.equal(byClass(card, name).length, expanded ? 1 : 0, name + " belongs in the expanded card");
+    assert.equal(byClass(root(), name).length, expanded ? 1 : 0, "no extra " + name);
+  }
+  assert.equal(seat().findByType("textarea"), field, "the same textarea stays mounted");
+  assert.equal(field.props.value, draft, "the draft is untouched");
+  return toggle;
+}
+
+async function click(button: ReactTestInstance) {
+  const onClick = button.props.onClick;
+  assert.ok(typeof onClick === "function");
+  await act(async () => { await onClick(); });
 }
 
 try {
@@ -187,12 +241,40 @@ try {
   const after = textarea();
   assert.equal(after, before, "the composer instance survived the queue emptying (F15)");
   assert.equal(after.props.value, "draft the queue must keep", "the draft survived the queue emptying (F15)");
-  // Ordinary chat must not start index reconciliation or history reads, even
-  // while a turn is running and the Evolve runtime reports ready.
+  // Even a task session must wait for the user to expand the Memory card.
   assert.ok(calls.includes("GET /api/evolve/runs"), "the session task list was checked");
-  assert.deepEqual(calls.filter((call) => /\/(?:research-cases|research-history)(?:\/|$)/u.test(call)), []);
+  assert.deepEqual(memoryReads(), []);
   assert.equal(root().findAllByProps({ className: "history-channel-status" }).length, 0);
   assert.equal(root().findAllByProps({ className: "case-index-status" }).length, 0);
+  if (withTask) {
+    await click(root().findByProps({ className: "evolve-run-open" }));
+    const collapsed = checkMemory(false, before);
+    assert.deepEqual(memoryReads(), [], "opening task detail alone must not read Memory");
+    await click(collapsed);
+    const expanded = checkMemory(true, before);
+    const expected = ["GET " + indexPath, "GET " + historyPath].sort();
+    assert.deepEqual(memoryReads().sort(), expected, "the first expansion reads each status once");
+    const edited = "keep typing while Memory is open";
+    assert.ok(!textarea().props.disabled && !textarea().props.readOnly);
+    await act(async () => {
+      const change = textarea().props.onChange;
+      assert.ok(typeof change === "function");
+      await change({ target: { value: edited } });
+    });
+    await click(expanded);
+    const reopen = checkMemory(false, before, edited);
+    assert.deepEqual(memoryReads().sort(), expected, "closing must not start another read");
+    await click(reopen);
+    checkMemory(true, before, edited);
+    await click(root().findByProps({ "aria-label": TEXT.workspace.collapsePanel }));
+    assert.equal(byClass(root(), "evolve-memory-card").length, 0, "hiding the right panel unmounts Memory");
+    await click(root().findByProps({ className: "evolve-run-open" }));
+    checkMemory(false, before, edited);
+    assert.deepEqual(memoryReads().sort(), [...expected, ...expected].sort(), "the panel reopens without reading Memory");
+  } else {
+    assert.equal(byClass(root(), "evolve-memory-card").length, 0, "ordinary chat has no Memory card");
+    assert.equal(byClass(root(), "evolve-memory-toggle").length, 0);
+  }
   assert.deepEqual(unexpected, []);
 } finally {
   await act(async () => { renderer?.unmount(); });
@@ -200,4 +282,4 @@ try {
 function nodeToText(node: ReactTestInstance | string): string {
   return typeof node === "string" ? node : node.children.map(nodeToText).join("");
 }
-console.log("F15 draft survives the queue emptying");
+console.log(withTask ? "Memory reads wait for expansion and the draft survives" : "F15 draft survives the queue emptying");

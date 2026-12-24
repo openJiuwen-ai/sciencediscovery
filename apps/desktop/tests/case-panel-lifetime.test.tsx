@@ -5,6 +5,7 @@ import React, { useLayoutEffect } from "react";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { CaseIndexStatus } from "../src/views/CaseIndexStatus.js";
 import { HistoryChannelStatus } from "../src/views/HistoryChannelStatus.js";
+import { EvolveMemoryCard } from "../src/views/evolve/EvolveMemoryCard.js";
 import { StubClient } from "./api-stub.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -14,6 +15,52 @@ Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: tr
 const pending = { scopeId: "project:p", counts: { ready: 0, pending: 1, building: 0, failed: 0 }, entries: [] };
 const ready = { ...pending, counts: { ...pending.counts, pending: 0, ready: 1 } };
 const channel = { scopeId: "project:p", generation: 1, nativeVerified: false, channels: [] };
+
+test("Memory is opt-in, stops polling on collapse and forgets the last session", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const stub = new StubClient().reply(pending).reply(channel).reply([])
+    .reply(pending).reply(channel).reply([]).reply(ready).reply(channel).reply([]);
+  const client = stub.asClient();
+  let view!: ReactTestRenderer;
+  const card = (id: string, refreshToken = 0) => (
+    <EvolveMemoryCard client={client} key={id} readOnly={id === "snapshot"} refreshToken={refreshToken} sessionId={id} />
+  );
+  const toggle = () => view.root.findByProps({ className: "evolve-memory-toggle" });
+  const click = () => act(async () => {
+    const action = toggle().props.onClick;
+    assert.ok(typeof action === "function");
+    action();
+  });
+  try {
+    await act(async () => { view = create(card("snapshot")); });
+    assert.equal(toggle().props["aria-expanded"], false);
+    assert.equal(stub.calls.length, 0);
+    await click();
+    assert.equal(toggle().props["aria-expanded"], true);
+    assert.equal(view.root.findAllByProps({ className: "case-index-retry" }).length, 0);
+    assert.equal(stub.calls.length, 3);
+    await click();
+    await act(async () => { view.update(card("snapshot", 1)); });
+    await act(async () => { context.mock.timers.tick(8000); });
+    assert.equal(stub.calls.length, 3);
+    assert.equal(view.root.findAllByProps({ className: "evolve-memory-body" }).length, 0);
+    await click();
+    assert.equal(stub.calls.length, 6);
+    await act(async () => { view.update(card("other")); });
+    await act(async () => { context.mock.timers.tick(8000); });
+    assert.equal(toggle().props["aria-expanded"], false);
+    assert.equal(stub.calls.length, 6);
+    await click();
+    assert.deepEqual(stub.calls.slice(6).map(({ path }) => path), [
+      "/api/sessions/other/research-cases/index",
+      "/api/sessions/other/research-history",
+      "/api/sessions/other/artifacts",
+    ]);
+  } finally {
+    await act(async () => view?.unmount());
+    context.mock.timers.reset();
+  }
+});
 
 function OrdinaryChat({ onCommit }: { onCommit: () => void }) {
   useLayoutEffect(onCommit, [onCommit]);
