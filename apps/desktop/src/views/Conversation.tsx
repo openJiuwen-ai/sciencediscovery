@@ -51,7 +51,7 @@ import type {
 import type { RunStreamState } from "../run-stream/model.js";
 import { hasReplayContent, placeReplays, type RunReplay } from "../run-stream/replay.js";
 import { allSubagents } from "../run-stream/model.js";
-import { TEXT } from "../text.js";
+import { formatClock, TEXT } from "../text.js";
 import { coalesceTimeoutNotices, type RunFailureSettings } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { retryAnchorContent } from "./retry-prompt.js";
@@ -156,8 +156,8 @@ interface Props {
   /** What the conversation produced that outlives it: the session's searches,
    *  drawn after the last turn and after the Idea Tree surfaces. */
   evolve?: ReactNode;
-  /** The session's scheduled tasks, drawn as cards in the conversation flow. */
-  scheduleCards?: ReactNode;
+  /** Open a scheduled task's detail from a scheduled-delivery turn card. */
+  onOpenSchedule?: (scheduleId: string) => void;
 }
 
 const NO_OUTPUTS: readonly SessionArtifactOutput[] = [];
@@ -364,6 +364,36 @@ export function UserRow({ content, files, onReferenceClick, references, workspac
   );
 }
 
+/** A Host scheduled-task delivery in the conversation: the compact row naming
+ *  the automation and firing time; opening it shows the task detail. */
+function ScheduleTriggerCard({ delivery, onOpen }: {
+  delivery: NonNullable<SessionRun["scheduleDelivery"]>;
+  onOpen?: (scheduleId: string) => void;
+}) {
+  const time = formatClock(delivery.dueAt);
+  return (
+    <div className="message assistant is-notice is-schedule-trigger">
+      <button
+        aria-label={TEXT.automation.card.openLabel(delivery.scheduleTitle)}
+        className="schedule-trigger-card"
+        onClick={() => onOpen?.(delivery.scheduleId)}
+        type="button"
+      >
+        <span aria-hidden="true" className="schedule-trigger-icon">
+          <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="16">
+            <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+          </svg>
+        </span>
+        <span className="schedule-trigger-title">{TEXT.automation.title}</span>
+        <span className="schedule-trigger-time">{time}</span>
+        <svg aria-hidden="true" className="schedule-trigger-chevron" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 function MessageRow({
   usage,
   answered,
@@ -373,11 +403,15 @@ function MessageRow({
   onReferenceClick,
   uploads,
   workspaceMedia,
+  scheduleDelivery,
+  onOpenSchedule,
 }: {
   usage?: ReactNode;
   answered?: boolean;
   message: ChatMessage;
   onBranch?: () => void;
+  scheduleDelivery?: SessionRun["scheduleDelivery"];
+  onOpenSchedule?: (scheduleId: string) => void;
   onOpenSettings?: (group: RunFailureSettings) => void;
   onReferenceClick?: (reference: ComposerReference) => void;
   uploads?: readonly UploadedFile[];
@@ -414,6 +448,9 @@ function MessageRow({
   if (message.kind !== undefined && HIDDEN_NOTICE_KINDS.has(message.kind)) return null;
   if (message.kind && message.kind !== "message") return <NoticeRow message={message} onOpenSettings={onOpenSettings} />;
   if (message.role === "user") {
+    if (scheduleDelivery !== undefined) {
+      return <ScheduleTriggerCard delivery={scheduleDelivery} onOpen={onOpenSchedule} />;
+    }
     return (
       <UserRow
         content={message.content}
@@ -738,7 +775,7 @@ export function Conversation({
   ideaLegacy,
   ideaNotice,
   evolve,
-  scheduleCards,
+  onOpenSchedule,
   workspaceFiles,
 }: Props) {
   const language = useLanguage();
@@ -1173,6 +1210,8 @@ export function Conversation({
                   usage={usageFor(undefined, message.id)}
                   answered={answeredAfter[index]}
                   message={message}
+                  scheduleDelivery={runs.find((run) => run.userMessageId === message.id && run.scheduleDelivery !== undefined)?.scheduleDelivery}
+                  onOpenSchedule={onOpenSchedule}
                   onBranch={onBranch && message.role === "assistant" ? () => onBranch(message.id) : undefined}
                   onOpenSettings={onOpenConfigurationSettings}
                   onReferenceClick={referenceClick}
@@ -1379,7 +1418,6 @@ export function Conversation({
           </div>
         ) : null}
         {evolve}
-        {scheduleCards}
         {loading ? <div className="status-strip">{TEXT.boot.checking}</div> : null}
         </div>
       </section>

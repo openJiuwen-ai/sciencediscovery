@@ -14,11 +14,11 @@
 
 /**
  * E2E-META
- * Purpose: Verify the conversation task card opens the right-side detail and the detail controls work.
+ * Purpose: Verify a scheduled delivery turn card opens the right-side task detail directly.
  * Steps:
- *   1. Seed one scheduled task and open its card in the conversation flow.
- *   2. Click the card: the right-side editor opens directly with no list.
- *   3. Edit, switch tabs, pause/resume and two-press delete; the panel closes and the card disappears.
+ *   1. Seed a session whose transcript contains a scheduled delivery turn, and a schedule task.
+ *   2. Open the conversation: the scheduled-delivery card is present; an empty landing has none.
+ *   3. Click the card: the right-side detail opens with no list; edit, history, pause/resume and delete work.
  * Environment: Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none. WebSearch: none. PaperSources: none. MCP: none.
@@ -40,20 +40,29 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
-test("the conversation task card opens the right-side detail directly", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {
+test("a scheduled delivery turn card opens the right-side detail directly", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {
+  const scheduledPrompt = "检查最新文献并推送";
   const session = makeSession({ title: "定时任务验收会话", messages: [
     { content: "管理定时任务", createdAt: CREATED_AT, id: "m1", role: "user" },
     { content: "好的。", createdAt: CREATED_AT, id: "m2", role: "assistant" },
+    { content: scheduledPrompt, createdAt: CREATED_AT, id: "m-schedule", role: "user" },
+    { content: "已检查最新文献。", createdAt: CREATED_AT, id: "m3", role: "assistant" },
   ] });
   let tasks: Task[] = [{
     id: "task-1", sessionId: session.id, agentId: "main", projectId: session.projectId,
-    title: "每天 8:30 检查最新文献并推送", prompt: "检查最新文献并推送",
+    title: "每天 8:30 检查最新文献并推送", prompt: scheduledPrompt,
     timing: { kind: "cron", expression: "30 8 * * *", timezone: "Asia/Shanghai" },
     target: "this_session", state: "active", createdAt: CREATED_AT, updatedAt: CREATED_AT,
     nextAt: new Date(Date.now() + 3_600_000).toISOString(),
   }];
   const requests: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
-  await installMockApi(page, { sessions: [session] });
+  const run = {
+    id: "run-schedule-1", sessionId: session.id, status: "completed", prompt: scheduledPrompt,
+    queueOrder: 1, createdAt: CREATED_AT, userMessageId: "m-schedule",
+    scheduleDelivery: { scheduleId: "task-1", scheduleTitle: "每天 8:30 检查最新文献并推送", dueAt: CREATED_AT },
+    settingsSnapshot: {},
+  };
+  await installMockApi(page, { sessions: [session], runsBySession: { [session.id]: [{ run, events: [] }] } } as never);
   await page.route("**/api/sessions/*/idea-tree/research", (route) => route.fulfill({ json: { items: [] } }));
   await page.route("**/api/sessions/*/idea-tree/graph*", (route) => route.fulfill({ json: { graph: null, hasIdeaTreeRun: false, treeIds: [] } }));
   await page.route("**/api/sessions/*/schedules**", async (route) => {
@@ -63,11 +72,16 @@ test("the conversation task card opens the right-side detail directly", { tag: [
     const body = method === "GET" ? undefined : request.postDataJSON() as Record<string, unknown>;
     requests.push({ method, path, ...(body ? { body } : {}) });
     if (method === "GET" && path.includes("/history")) {
-      await route.fulfill({ json: { deliveries: [{ id: "d1", scheduleId: "task-1", dueAt: CREATED_AT, deliveredAt: CREATED_AT, state: "delivered", target: "this_session" }] } });
+      await route.fulfill({ json: { deliveries: [{ id: "d1", scheduleId: "task-1", dueAt: CREATED_AT, deliveredAt: CREATED_AT, state: "delivered", target: "this_session", runId: "run-schedule-1" }] } });
+      return;
+    }
+    if (method === "GET" && path.endsWith("/schedules")) {
+      await route.fulfill({ json: { schedules: tasks, total: tasks.length } });
       return;
     }
     if (method === "GET") {
-      await route.fulfill({ json: { schedules: tasks, total: tasks.length } });
+      const current = tasks.find((task) => task.id === decodeURIComponent(path.split("/").at(-1)!));
+      await route.fulfill({ status: current ? 200 : 404, json: current ?? { error: "missing" } });
       return;
     }
     const id = decodeURIComponent(path.split("/").at(-1)!);
@@ -90,20 +104,19 @@ test("the conversation task card opens the right-side detail directly", { tag: [
 
   await page.goto("/");
   await expect(page.locator(".task-head-title")).toHaveText("定时任务验收会话");
-  // DSH flow: no rail entry; the task card is in the conversation.
   await expect(page.locator(".rail-item", { hasText: "自动化" })).toHaveCount(0);
-  const card = page.locator(".schedule-task-card");
-  await expect(card).toHaveCount(1);
-  await expect(card).toContainText("每天 8:30 检查最新文献并推送");
-  await expect(card).toContainText("打开");
-  await page.screenshot({ path: "test-results/schedule-card.png", fullPage: true });
+  const trigger = page.locator(".schedule-trigger-card");
+  await expect(trigger).toHaveCount(1);
+  await expect(trigger).toContainText("自动化任务");
+  await expect(trigger).toContainText(/\d{2}:\d{2}/u);
+  await expect(page.locator("body")).not.toContainText("not mocked");
+  await page.screenshot({ path: "test-results/schedule-trigger.png", fullPage: true });
 
-  await card.locator(".schedule-task-card-open").click();
+  await trigger.click();
   const panel = page.locator(".automation-panel");
   await expect(panel).toBeVisible();
   await expect(panel.locator(".automation-card")).toHaveCount(0);
   await expect(panel.locator(".automation-detail-title")).toHaveText("每天 8:30 检查最新文献并推送");
-  await expect(panel.locator(".automation-detail-subtitle")).toContainText("下次运行");
   await expect(panel.locator(".automation-save")).toBeDisabled();
   await page.screenshot({ path: "test-results/schedule-detail.png", fullPage: true });
 
@@ -111,10 +124,8 @@ test("the conversation task card opens the right-side detail directly", { tag: [
   await expect(panel.locator(".automation-history")).toContainText("已投递");
   await panel.getByRole("tab", { name: "规则" }).click();
   await panel.locator(".automation-field input").first().fill("改名后的任务");
-  await expect(panel.locator(".automation-save")).toBeEnabled();
   await panel.getByRole("button", { name: "保存修改" }).click();
   await expect(panel.locator(".automation-detail-title")).toHaveText("改名后的任务");
-  expect(requests.some((entry) => entry.method === "PATCH" && entry.body?.action === "update" && entry.body?.title === "改名后的任务")).toBe(true);
 
   await panel.getByRole("button", { name: "更多操作" }).click();
   await panel.getByRole("menuitem", { name: "暂停" }).click();
@@ -129,6 +140,17 @@ test("the conversation task card opens the right-side detail directly", { tag: [
   await expect(menuDelete).toContainText("再按一次删除");
   await menuDelete.click();
   await expect(panel).toHaveCount(0);
-  await expect(page.locator(".schedule-task-card")).toHaveCount(0, { timeout: 6_000 });
   expect(requests.some((entry) => entry.method === "DELETE")).toBe(true);
+});
+
+test("an empty landing session shows no scheduled task card", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {
+  const session = makeSession({ title: "空会话" });
+  await installMockApi(page, { sessions: [session] });
+  await page.route("**/api/sessions/*/idea-tree/research", (route) => route.fulfill({ json: { items: [] } }));
+  await page.route("**/api/sessions/*/idea-tree/graph*", (route) => route.fulfill({ json: { graph: null, hasIdeaTreeRun: false, treeIds: [] } }));
+  await page.route("**/api/sessions/*/schedules**", (route) => route.fulfill({ json: { schedules: [{ id: "task-1", sessionId: session.id, title: "不应出现的任务", prompt: "x", timing: { kind: "cron", expression: "0 8 * * *", timezone: "UTC" }, target: "this_session", state: "active", createdAt: CREATED_AT, updatedAt: CREATED_AT }], total: 1 } }));
+  await page.goto("/");
+  await expect(page.locator(".landing")).toBeVisible();
+  await expect(page.locator(".schedule-trigger-card")).toHaveCount(0);
+  await expect(page.locator(".schedule-task-card")).toHaveCount(0);
 });

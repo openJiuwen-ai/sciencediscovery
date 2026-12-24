@@ -104,6 +104,10 @@ export function listSchedules(client: ApiClient, sessionId: string, signal?: Abo
   return client.request<ScheduleListResponse>(sessionPath(sessionId), signal ? { signal } : {});
 }
 
+export function getSchedule(client: ApiClient, sessionId: string, id: string): Promise<ScheduleTask> {
+  return client.request<ScheduleTask>(`${sessionPath(sessionId)}/${encodeURIComponent(id)}`);
+}
+
 export function createSchedule(client: ApiClient, sessionId: string, input: ScheduleCreateRequest): Promise<ScheduleTask> {
   return client.request<ScheduleTask>(sessionPath(sessionId), { method: "POST", body: JSON.stringify(input) });
 }

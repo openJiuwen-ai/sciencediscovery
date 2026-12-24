@@ -4995,6 +4995,7 @@ export async function createQueuedRun(
   sessionId: string,
   body: SendMessageRequest,
   ideaTreeRepository: IdeaTreePersistence,
+  scheduleDelivery?: SessionRun["scheduleDelivery"],
 ): Promise<SessionRun> {
   // [SD-PERF] api run-enqueue: first-chat S5.1 (reference resolution +
   // settings freeze + run row creation). Time, never behaviour.
@@ -5003,7 +5004,7 @@ export async function createQueuedRun(
   sdPerfApi("run-enqueue", "enter", 0);
   const sdPerfEnqueueStarted = Date.now();
   try {
-    return await createQueuedRunInner(store, skillCatalog, skillLibraryCatalog, ideaTreeAuthorities, sessionId, body, ideaTreeRepository);
+    return await createQueuedRunInner(store, skillCatalog, skillLibraryCatalog, ideaTreeAuthorities, sessionId, body, ideaTreeRepository, scheduleDelivery);
   } finally {
     sdPerfApi("run-enqueue", "done", Date.now() - sdPerfEnqueueStarted);
   }
@@ -5017,6 +5018,7 @@ async function createQueuedRunInner(
   sessionId: string,
   body: SendMessageRequest,
   ideaTreeRepository: IdeaTreePersistence,
+  scheduleDelivery?: SessionRun["scheduleDelivery"],
 ): Promise<SessionRun> {
   const session = store.assertSessionWritable(sessionId);
   const wakeGeneration = store.notifications.generation(sessionId);
@@ -5100,6 +5102,7 @@ async function createQueuedRunInner(
   const queueHeld = !store.notifications.canWake(sessionId) && existingRuns.some(isAwaitingQueueSlot);
   let run = await store.createSessionRun({
     annotationIds: body.annotationIds,
+    ...(scheduleDelivery ? { scheduleDelivery } : {}),
     ...(queuedOrigin ? { clientOrigin: queuedOrigin } : {}),
     ...(queueHeld ? { directSend: true } : {}),
     prompt,

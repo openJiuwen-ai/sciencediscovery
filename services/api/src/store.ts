@@ -9649,6 +9649,7 @@ export class SessionStore {
 
   async createSessionRun(input: {
     notificationDelivery?: SessionRun["notificationDelivery"];
+    scheduleDelivery?: SessionRun["scheduleDelivery"];
     automaticWake?: boolean;
     wakeAfterRunId?: string;
     wakeAttempt?: number;
@@ -9681,6 +9682,7 @@ export class SessionStore {
       }
       const run: SessionRun = {
         ...(input.notificationDelivery ? { notificationDelivery: structuredClone(input.notificationDelivery) } : {}),
+        ...(input.scheduleDelivery ? { scheduleDelivery: structuredClone(input.scheduleDelivery) } : {}),
         ...(input.automaticWake ? { automaticWake: true } : {}),
         ...(input.wakeAfterRunId ? { wakeAfterRunId: input.wakeAfterRunId } : {}),
         ...(input.wakeAttempt !== undefined ? { wakeAttempt: input.wakeAttempt } : {}),
