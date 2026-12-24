@@ -127,6 +127,10 @@ test("units, exponents, ordinary years, version numbers and numeric vectors are 
     "We used y_values [1, 4, 9] and x<sup>3</sup> with cm² units.",
     "The regularization term (L2) is added.",
     "L01: control sample.",
+    "The ion is Ca²⁺.",
+    "The coefficient y<sub>1</sub><sup>2</sup> is positive.",
+    "The coefficient y<sub>1</sub>² is positive.",
+    "The value x<sub>i</sub><sup>2</sup> is used.",
     "The distance² term dominates.",
     "The radius<sup>2</sup> term dominates.",
     "The time² term dominates.",
@@ -150,10 +154,14 @@ test("Chinese equation labels and numbered lists are not citation markers", () =
     "见图（1）和图（2）。",
     "见下表（1）。",
     "结合图（1）。",
+    "通过表（1）可以发现。",
+    "对比图（1）可知。",
+    "见附图（1）。",
     "（1）均值上升。（2）方差下降。",
     "（1）均值上升。\n（2）方差下降。",
     "结果如下：（1）均值上升。",
     "结果（1）、（2）均上升。",
+    "结果（1）和（2）均上升。",
     "The conversion rate is 63%（1）.",
   ]) {
     if (body.startsWith("The conversion")) {
@@ -212,12 +220,43 @@ test("word-attached superscript citations require platform aliases", () => {
   for (const body of [
     "The protein folds¹ and binds².",
     "The protein folds<sup>1</sup> and binds<sup>2</sup>.",
+    "The protein folds¹.",
+    "The protein folds<sup>1</sup>.",
   ]) {
     assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
       assert.ok(error instanceof ArtifactPublicationError);
       assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
       return true;
     });
+  }
+});
+
+test("superscript citations on quantity nouns require platform aliases", () => {
+  for (const body of [
+    "The accuracy¹ improved.",
+    "The loss¹ decreased.",
+    "The probability¹ is high.",
+    "The weight¹ was learned.",
+    "The correlation¹ was strong.",
+    "The residual¹ is small.",
+    "The gradient¹ vanished.",
+    "The matrix¹ is sparse.",
+    "The temperature¹ increased.",
+    "The mass¹ decreased.",
+    "The accuracy² improved.",
+  ]) {
+    assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
+      assert.ok(error instanceof ArtifactPublicationError);
+      assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+      return true;
+    });
+  }
+  for (const body of [
+    "The distance² term dominates.",
+    "The rate is 5 cm⁻².",
+    "The ion is Ca²⁺.",
+  ]) {
+    assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
   }
 });
 
