@@ -85,7 +85,11 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseMeasure = "(?:\\s*(?:篇|条|项))?";
   const chineseResultNoun = "(?:预印本|论文|记录|结果|文献|文章)";
   const chineseResultVerb = "(?:检索获取到|检索获得|检索得到|查询获取到|查询获得|查询得到|检索到|查询到|查到|找到|发现|获取到|获得|检出|返回|产出|产生|搜到)";
+  // Bounded verb set also allows bare 获取/检索/查询 in Chinese attributive/focus claims.
+  const chineseAttributiveVerb = `(?:${chineseResultVerb}|获取|检索|查询)`;
   const chineseSourceToken = "(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\\s*[上中里])?";
+  const chineseSourceSeparator = "(?:\\s*(?:和|与|及|以及|、)\\s*)";
+  const chineseCoordinatedSource = `${chineseSourceToken}(?:${chineseSourceSeparator}${chineseSourceToken})*`;
   const chineseConnector = "(?:通过|经由|从|在|由|经|于)";
   const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共|总共|一共)";
   const chineseAdverbs = `(?:${chineseAdverb}\\s*)*`;
@@ -97,16 +101,15 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     "iu",
   );
   // Bounded Chinese 是...的 focus construction, e.g. 两篇论文是在 bioRxiv 检索到的。
-  // The mandatory source token keeps the match scoped to a source attribution.
+  // The mandatory source token (including bounded coordinated lists) keeps the match scoped to source attribution.
   const chineseFocusClaim = new RegExp(
-    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?(?:${chineseConnector}\\s*)?(?:被\\s*)?${chineseSourceToken}\\s*${chineseAdverbs}(?:被\\s*)?${chineseResultVerb}(?:了|过)?\\s*的`,
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:被\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*的`,
     "iu",
   );
   // Bounded count-first attributive claims where source/result verb precedes the noun,
-  // e.g. 两篇从 bioRxiv 获取的预印本被检索到 and 两篇获取自 bioRxiv 的预印本被检索到。
-  const chineseAttributiveVerb = `(?:${chineseResultVerb}|获取|检索|查询)`;
+  // e.g. 两篇从 bioRxiv 获取的预印本被检索到 and 两篇自 bioRxiv 获取的预印本被检索到。
   const chineseAttributiveClaim = new RegExp(
-    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:(?:${chineseAdverbs}(?:被\\s*)?(?:${chineseConnector}\\s*)?(?:被\\s*)?${chineseSourceToken}\\s*${chineseAdverbs}${chineseAttributiveVerb}(?:了|过)?)|(?:${chineseAdverbs}${chineseAttributiveVerb}(?:了|过)?\\s*(?:自|${chineseConnector})\\s*${chineseSourceToken}))\\s*的\\s*${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:(?:${chineseAdverbs}(?:被\\s*)?(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}${chineseAttributiveVerb}(?:了|过)?)|(?:${chineseAdverbs}${chineseAttributiveVerb}(?:了|过)?\\s*(?:自|${chineseConnector})\\s*${chineseCoordinatedSource}))\\s*的\\s*${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
     "iu",
   );
   const chineseVerbFirstClaim = new RegExp(
@@ -177,10 +180,13 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       let sentenceSource: string | undefined;
       const parts = sentence.split(/[;；]|,?\s+\b(?:but|whereas|while|although|though|however)\b\s+/iu).filter(Boolean);
       for (const clause of parts) {
+        const matches = [...clause.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)];
         const coordinated = coordinatedSources.exec(clause);
         if (coordinated && /\bbiorxiv\b/iu.test(coordinated[0])) {
-          const start = coordinated.index ?? 0;
-          const listEnd = start + coordinated[0].length;
+          const listStart = coordinated.index ?? 0;
+          const listEnd = listStart + coordinated[0].length;
+          const hasEarlierSource = matches.some(match => (match.index ?? 0) < listStart);
+          const start = hasEarlierSource ? listStart : 0;
           const rest = clause.slice(listEnd);
           let end = clause.length;
           for (const next of rest.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)) {
@@ -195,7 +201,6 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
           inheritedSource = "biorxiv";
           sentenceSource = "biorxiv";
         }
-        const matches = [...clause.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)];
         if (!matches.length) {
           const source = inheritedSource ?? (previousSource === "biorxiv"
             && /^\s*(?:it|they|this|that|the\s+(?:search|query|provider|api|service|source|attempt|call|tool))\b/iu.test(clause)
