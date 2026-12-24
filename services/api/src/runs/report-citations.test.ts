@@ -66,6 +66,49 @@ test("citation-like structure without URLs, DOIs or platform aliases is still bl
     ], true));
 });
 
+test("full-width and numbered markers plus Sources/文献 reference lists are blocked without platform aliases", () => {
+  for (const [kind, body] of [
+    ["markdown", "The conversion rate is 63%（1）.\n\n## References\n\n1. A study."],
+    ["markdown", "The conversion rate is 63%（1）.\n\n1. A study."],
+    ["markdown", "A claim [L01].\n\n## Sources\n\nL01: A study."],
+    ["markdown", "A claim （L01）.\n\n文献\n\nL01：一项研究。"],
+    ["report", "A claim (1).\n\n1) A study."],
+  ] as const) {
+    assert.throws(() => assertReportCitationContract(kind, body, [], true), error => {
+      assert.ok(error instanceof ArtifactPublicationError);
+      assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+      return true;
+    });
+  }
+  assert.doesNotThrow(() => assertReportCitationContract("markdown",
+    "A claim [L01] [evidence1].\n\n## Sources\n\nL01: A study.", [
+      { id: "ev-1", kind: "evidence", label: "evidence1" },
+    ], true));
+});
+
+test("units, exponents, ordinary years, version numbers and numeric vectors are not citation structure", () => {
+  for (const body of [
+    "The area is 25 cm² and the volume is 12 cm³.",
+    "The term x<sup>2</sup> grows quadratically.",
+    "Published (2024).",
+    "Requires (version 2024.1).",
+    "The series [1, 2, 3] contains three values.",
+    "We used y_values [1, 4, 9] and x<sup>3</sup> with cm² units.",
+  ]) {
+    assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
+  }
+});
+
+test("genuine author-year citations still require platform aliases", () => {
+  for (const body of ["A claim (Smith, 2024).", "A claim (Smith et al., 2024).", "Smith et al. (2024) reported a claim."]) {
+    assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
+      assert.ok(error instanceof ArtifactPublicationError);
+      assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+      return true;
+    });
+  }
+});
+
 test("full-width platform aliases are recognised and must resolve", () => {
   assert.throws(() => assertReportCitationContract("markdown", "A claim （evidence1）.", [], true), error => {
     assert.ok(error instanceof ArtifactPublicationError);
