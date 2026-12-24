@@ -44,7 +44,16 @@
  * never too quiet, which is the direction that matters here.
  *
  * Usage:
- *   node scripts/check-artifact-freshness.mjs [--root <dir>] [--json] [--signature]
+ *   node scripts/check-artifact-freshness.mjs [--root <dir>] [--json] [--signature] [--prune-orphans]
+ *
+ * `--prune-orphans` removes the orphaned output this would otherwise report
+ * (see `hasSourceFor`): output in a `tsc` package's dist/ whose source file no
+ * longer exists and which is older than the package's newest source — exactly
+ * the set the report names, nothing wider. It exists because a rebuild cannot
+ * clear an orphan (`tsc` never deletes) and the packaging script's two gates
+ * disagree about one: the code stage tolerates it after a rebuild, the dist
+ * stage then refuses it. Run before the build, it turns that dead end into a
+ * clean rebuild. The verdict afterwards is the ordinary one.
  *
  * `--signature` prints a short token instead of the report, so a caller that
  * caches a build (`package-sd-windows.sh` stamps HEAD) can tell "the same tree
@@ -60,7 +69,7 @@
  * Exit: 0 fresh, 1 stale artifacts found, 2 usage/IO problem.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -75,6 +84,7 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--json") options.json = true;
     else if (arg === "--signature") options.signature = true;
+    else if (arg === "--prune-orphans") options.pruneOrphans = true;
     else if (arg === "--root") {
       const value = argv[i + 1];
       if (value === undefined) throw new Error("--root needs a directory");
@@ -119,7 +129,7 @@ function newestMtime(dir) {
  *  `public/update-bridge.js` must not make a freshly built bundle look stale. */
 const COMPILER_OUTPUT = /\.(?:js|mjs|cjs|d\.[cm]?ts|tsbuildinfo|map)$/;
 
-function oldestMtime(dir, pkgDir) {
+function oldestMtime(dir, pkgDir, exclude = new Set()) {
   let oldest = Number.POSITIVE_INFINITY;
   const walk = (current) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
@@ -133,6 +143,7 @@ function oldestMtime(dir, pkgDir) {
         // exact same relative path under public/.
         const relativePath = relative(dir, full);
         if (relativePath !== "" && !relativePath.startsWith("..") && existsSync(join(pkgDir, "public", relativePath))) continue;
+        if (exclude.has(full)) continue;
         const { mtimeMs } = statSync(full);
         if (mtimeMs < oldest) oldest = mtimeMs;
       }
@@ -151,7 +162,105 @@ function sourceRoots(pkgDir) {
     .filter((path) => existsSync(path));
 }
 
+/** Source extensions `tsc` compiles into the `.js` a dist/ entry is named
+ *  after (a `.d.ts` sits beside it and shares the orphan verdict). */
+const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts"];
+
+/** Whether a package's own `tsc` writes `dist/`, the layout the orphan rule
+ *  below is defined on (`src/<name>.ts` -> `dist/<name>.js`).
+ *
+ *  A bundler package (Vite, esbuild) sets `noEmit` and hashes its output into
+ *  `assets/`, and copies `public/` verbatim, so a `dist/` file there has no
+ *  same-named source by design — judging it by the orphan rule would
+ *  misreport every freshly built bundle. `extends` is not followed: the
+ *  packages that bundle say so in their own file, which is what decides. */
+function isTscPackage(pkgDir) {
+  let config;
+  try {
+    // tsconfig files may carry // and /* */ comments; strip them before JSON.
+    const text = readFileSync(join(pkgDir, "tsconfig.json"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    config = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  const options = config.compilerOptions ?? {};
+  return options.noEmit !== true && options.emitDeclarationOnly !== true;
+}
+
+/** Whether any source under `srcDir` could have emitted `artifact`.
+ *
+ *  `tsc` is incremental and never deletes output: when a source file is
+ *  removed (an upstream rename or refactor picked up by a rebase), its old
+ *  `.js` stays behind with its original mtime. That orphan is not "a file the
+ *  compiler chose not to rewrite" — nothing can ever rewrite it again — so it
+ *  must be told apart from the incremental case the code stage tolerates, or
+ *  the dist stage refuses every package that ever lost a source file and no
+ *  rebuild can clear it. The mapping is by relative path — `dist/<a>/<b>.js`
+ *  comes from `src/<a>/<b>.ts` — because 42 nested outputs in this repo
+ *  (services/api, packages/data-source) share a base name with an unrelated
+ *  top-level source, and judging by base name alone would call those current
+ *  outputs orphans. A `src/<name>/index.ts` folder form counts as well so a
+ *  legitimate layout is never called an orphan. */
+function hasSourceFor(srcDir, distDir, artifactPath) {
+  const sourceBase = join(srcDir, relative(distDir, artifactPath).replace(/\.(?:d\.[cm]?ts|[cm]?js)$/, ""));
+  return SOURCE_EXTENSIONS.some((extension) => existsSync(sourceBase + extension))
+    || SOURCE_EXTENSIONS.some((extension) => existsSync(join(sourceBase, "index" + extension)));
+}
+
+/** Compiler output in `distDir` whose source no longer exists, as
+ *  `[path, mtimeMs]` pairs. */
+function orphanArtifacts(distDir, srcDir) {
+  const orphans = [];
+  const walk = (current) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === "sea") continue;
+        walk(full);
+      } else if (entry.isFile() && COMPILER_OUTPUT.test(entry.name) && !entry.name.endsWith(".map")) {
+        // A `.js` and the `.d.ts` beside it come from the same source, so both
+        // are orphans together; a source map is judged with the file it maps.
+        if (!hasSourceFor(srcDir, distDir, full)) {
+          // Same exemption as oldestMtime: a file copied verbatim from public/
+          // is an input, not compiler output.
+          const relativePath = relative(distDir, full);
+          if (relativePath !== "" && !relativePath.startsWith("..") && existsSync(join(distDir, "..", "public", relativePath))) continue;
+          orphans.push([full, statSync(full).mtimeMs]);
+        }
+      }
+    }
+  };
+  walk(distDir);
+  return orphans;
+}
+
 function checkPackage(pkgDir, label, findings) {
+  return judgePackage(pkgDir, label, findings, null);
+}
+
+/** Remove the orphaned output `checkPackage` would report for one package.
+ *
+ *  Returns the removed paths. The rule is deliberately the same one the
+ *  report uses — a `tsc` package, output with no source at the matching
+ *  relative path, older than the newest source — so this can never delete
+ *  something the gate would have passed. The source map beside an orphaned
+ *  output goes with it: nothing references it once the file it maps is gone. */
+function prunePackage(pkgDir, label) {
+  const removed = [];
+  judgePackage(pkgDir, label, [], (orphan) => {
+    // `rmSync` with `force` is silent about anything it cannot remove (a
+    // directory in place of a file, for one), and a silent skip here would
+    // hand the caller a "clean" verdict over a dist/ it still has to fix by
+    // hand. Confirm the shape first so a surprise is reported, not ignored.
+    if (!statSync(orphan).isFile()) throw new Error(`expected a file at ${orphan}`);
+    rmSync(orphan);
+    removed.push(orphan);
+    rmSync(`${orphan}.map`, { force: true });
+  });
+  return removed;
+}
+
+function judgePackage(pkgDir, label, findings, onOrphan) {
   const distDir = join(pkgDir, "dist");
   if (!existsSync(distDir)) return; // missing, not stale — ensure-workspace-dist owns that
   const sources = sourceRoots(pkgDir);
@@ -167,7 +276,34 @@ function checkPackage(pkgDir, label, findings) {
       newestSourcePath = source;
     }
   }
-  const oldestArtifact = oldestMtime(distDir, pkgDir);
+  // Orphans are reported on their own, naming the file, so the fix is obvious
+  // (remove the stale output; nothing can rebuild it) instead of a generic
+  // "dist/ predates its source" that no rebuild clears. Only an orphan OLDER
+  // than the newest source is evidence — right after a source is deleted, its
+  // absence must not implicate a package whose surviving outputs are current.
+  const srcDir = join(pkgDir, "src");
+  const orphans = existsSync(srcDir) && isTscPackage(pkgDir) ? orphanArtifacts(distDir, srcDir) : [];
+  const orphanSet = new Set(orphans.map(([path]) => path));
+  for (const [path, mtime] of orphans) {
+    if (mtime < newestSource) {
+      if (onOrphan) {
+        onOrphan(path);
+        continue;
+      }
+      findings.push({
+        label,
+        artifact: distDir,
+        reason: "dist/ holds output whose source no longer exists",
+        sourcePath: newestSourcePath,
+        sourceMtime: newestSource,
+        artifactMtime: mtime,
+        orphan: relative(pkgDir, path).split(sep).join("/"),
+      });
+    }
+  }
+  // The general verdict judges only output that still has a source: an
+  // orphan's age is the orphan finding's evidence, not this package's.
+  const oldestArtifact = oldestMtime(distDir, pkgDir, orphanSet);
   if (oldestArtifact === 0) {
     // Not empty: the directory holds files, just none the compiler emits. The
     // shape of a partial build, and it must fail, but as what it is — "empty"
@@ -234,6 +370,19 @@ function main() {
       }
       const declaresDist = Boolean(manifest.main?.includes("dist") || manifest.exports);
       if (!declaresDist && !existsSync(join(pkgDir, "tsconfig.json"))) continue;
+      if (options.pruneOrphans) {
+        let removed;
+        try {
+          removed = prunePackage(pkgDir, `${group}/${entry.name}`);
+        } catch (error) {
+          // Same reasoning as the unreadable manifest above: the operation
+          // could not be carried out, which is what exit 2 is for. Reported as
+          // "stale" it would send the caller to a rebuild that cannot fix it.
+          process.stderr.write(`check-artifact-freshness: cannot prune ${join(group, entry.name)}: ${error.message}\n`);
+          return 2;
+        }
+        for (const path of removed) process.stdout.write(`check-artifact-freshness: removed ${relative(root, path).split(sep).join("/")} (source no longer exists)\n`);
+      }
       checkPackage(pkgDir, `${group}/${entry.name}`, findings);
     }
   }
@@ -250,7 +399,7 @@ function main() {
   // leaves nothing stale to sign.
   if (options.signature) {
     const shape = findings
-      .map((finding) => `${finding.label}|${finding.reason}|${Math.round(finding.sourceMtime)}|${Math.round(finding.artifactMtime)}`)
+      .map((finding) => `${finding.label}|${finding.reason}|${Math.round(finding.sourceMtime)}|${Math.round(finding.artifactMtime)}${finding.orphan ? `|${finding.orphan}` : ""}`)
       .sort()
       .join("\n");
     process.stdout.write(`${createHash("sha256").update(shape).digest("hex").slice(0, 16)}\n`);
@@ -274,6 +423,11 @@ function main() {
     const sourceAt = new Date(finding.sourceMtime).toISOString();
     const artifactAt = finding.artifactMtime === 0 ? "never" : new Date(finding.artifactMtime).toISOString();
     process.stderr.write(`  ${finding.label}: ${finding.reason}\n`);
+    if (finding.orphan) {
+      // Name the file: an orphan is fixed by removing it, and the reader
+      // should not have to hunt for which output lost its source.
+      process.stderr.write(`      ${finding.label}/${finding.orphan}  ${artifactAt}\n`);
+    }
     process.stderr.write(`      ${artifact}  ${artifactAt}\n`);
     process.stderr.write(`      ${source}  ${sourceAt}\n`);
   }
@@ -283,6 +437,12 @@ function main() {
     + "(see the header of this file). Run:\n"
     + "  pnpm build\n",
   );
+  if (findings.some((finding) => finding.orphan)) {
+    process.stderr.write(
+      "\nOutput whose source no longer exists is left behind by an incremental build (tsc never\n"
+      + "deletes), so rebuilding alone does not clear it. Remove the named file(s) and rebuild.\n",
+    );
+  }
   return 1;
 }
 
