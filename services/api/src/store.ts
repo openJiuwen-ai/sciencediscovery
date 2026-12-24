@@ -8914,6 +8914,7 @@ export class SessionStore {
     sessionId: string;
     settingsSnapshot: SessionRun["settingsSnapshot"];
     skillLibraryRefs?: SessionRun["skillLibraryRefs"];
+    workflowDiagnostics?: SessionRun["workflowDiagnostics"];
     uiLocale?: SessionRun["uiLocale"];
     webForceRefresh?: boolean;
   }): Promise<SessionRun> {
@@ -8946,6 +8947,7 @@ export class SessionStore {
           sessionReviewer: structuredClone(input.settingsSnapshot.sessionReviewer ?? this.getSessionReviewerSpecialistSettings(input.sessionId)),
         },
         ...(input.skillLibraryRefs?.length ? { skillLibraryRefs: structuredClone(input.skillLibraryRefs) } : {}),
+        ...(input.workflowDiagnostics ? { workflowDiagnostics: structuredClone(input.workflowDiagnostics) } : {}),
         ...(input.uiLocale ? { uiLocale: input.uiLocale } : {}),
         ...(input.webForceRefresh ? { webForceRefresh: true } : {}),
         status: "queued",

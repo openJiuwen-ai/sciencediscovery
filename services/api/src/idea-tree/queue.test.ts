@@ -98,6 +98,39 @@ test("both Idea Tree commands queue Lead preparation without legacy tree executi
   assert.deepEqual(calls, []);
 });
 
+test("queued runs persist the workflow profiles they actually resolved", async (context) => {
+  const { dataDir, persistence, session, skillCatalog, skillLibraryCatalog, store } = await fixture();
+  context.after(async () => { store.close(); await rm(dataDir, { force: true, recursive: true }); });
+  const run = await createQueuedRun(store, skillCatalog, skillLibraryCatalog,
+    createIdeaTreeAuthorityRegistry(), session.id, { content: "ordinary task" }, persistence);
+  const diagnostics = (await store.getSessionRun(session.id, run.id))?.workflowDiagnostics;
+  assert.ok(diagnostics);
+  assert.equal(diagnostics.profilesAvailable, 4);
+  assert.deepEqual(diagnostics.workflowSkills, [{
+    skillId: "science-research-team",
+    profiles: ["knowledge", "data", "comparative-data", "report"],
+  }]);
+  assert.ok(diagnostics.missingProfiles.includes("code-engineer"));
+  assert.deepEqual(diagnostics.invalidProfiles, []);
+  assert.deepEqual(diagnostics.requestedSkillIds, []);
+
+  const requested = await createQueuedRun(store, skillCatalog, skillLibraryCatalog,
+    createIdeaTreeAuthorityRegistry(), session.id, {
+      content: "run the research team",
+      references: [{ id: "science-research-team", kind: "skill", label: "science-research-team" }],
+    }, persistence);
+  assert.deepEqual((await store.getSessionRun(session.id, requested.id))?.workflowDiagnostics?.requestedSkillIds,
+    ["science-research-team"]);
+
+  // The execution path refreshes diagnostics after library recall, so a run
+  // created without them (notification wake, resumed run) still records them.
+  await store.updateSessionRun(session.id, requested.id, {
+    workflowDiagnostics: { ...diagnostics, requestedSkillIds: ["library-only"] },
+  });
+  assert.deepEqual((await store.getSessionRun(session.id, requested.id))?.workflowDiagnostics?.requestedSkillIds,
+    ["library-only"]);
+});
+
 test("ordinary follow-ups never recover the old tree executor", async (context) => {
   const { dataDir, persistence, calls, session, skillCatalog, skillLibraryCatalog, store } = await fixture();
   context.after(async () => { store.close(); await rm(dataDir, { force: true, recursive: true }); });

@@ -255,7 +255,7 @@ subagents/<subagentId>/
 
 工作流包可在 `metadata.execution_profiles` 中声明 `version: 1`、`profiles` 和可选的 `after`。每个 profile 包含 `description` 和上述 `execution_contract`。外层 `after` 声明跨阶段依赖，仅当两端角色都启用时才生效；运行时会合并、去重并检查循环依赖。不依赖具体题目、工作流名称或固定角色 ID。
 
-内置 `science-research-team` 技能包当前不声明 `metadata.execution_profiles`；其正式配置在 #2548 跟踪的工作流分派守卫修复完成前暂时回退。回退前它声明过以下配置：
+内置 `science-research-team` 技能包声明以下正式配置：
 
 | Profile | 必需贡献 | 分组前置审核 |
 | --- | --- | --- |
@@ -267,5 +267,7 @@ subagents/<subagentId>/
 对于声明了 profiles 的包，主 Agent 根据用户请求，在首次 `task` 调用中一并传入 `workflow: {skillId: "science-research-team", profiles: ["knowledge", "comparative-data", "report"]}`。这是比较性文献分析报告的示例，不是默认组合。普通计算、转换和画图不应升级为团队任务；团队内普通计算选 `data`，只有比较研究估计值的科学可比性需要审查时才选 `comparative-data`。使用自带数据时，后者先检查证据，不要求补做检索。初始并行派发应携带相同声明，不增加独立的规划模型调用。
 
 目录或会话白名单可用性不会启用任何阶段；本次请求通过 `/` 附加或 Skill Library 引入配置了 profiles 的工作流时，必须先声明所需阶段。模型按用户要求采用工作流时也可直接声明。声明通过角色可用性检查并保存到 `SessionRun.workflowSelection` 后才允许派发。阶段在本次请求内固定，重复相同声明幂等，删减或替换会拒绝；服务端续跑链继承所选阶段和工作流包 hash，新用户请求重新选择。可与专用扩展的静态契约合并，例如扩展只追加报告之后的交付审核，无需复制内置科研流程。
+
+服务端把实际解析结果记录在 `SessionRun.workflowDiagnostics`：可用 profile 总数、声明了 profile 的技能及各自 profile，已解析但未声明 `metadata.execution_profiles` 的技能，因声明格式错误且未被显式请求而被静默跳过的技能，以及本次通过 `/` 引用或 Skill Library 召回请求的技能。这样缺失或被静默跳过的声明都能在 run 上直接看到。
 
 结构化输出格式失败时，原生子任务可在原任务内复用历史进行最多两次修复。每次禁用工具、限制为一轮且最多 60 秒，同时遵守原任务剩余轮数和时间；不会重新读取证据，也不会延长原任务预算。修复调用自身失败时保留原始校验失败，不把整个任务误记成耗尽一轮预算。前置审核的格式修复不能改变已有 verdict/checks，也不能把缺少明确原始批准或绑定不同方案的输出改成 ACCEPT；科学结论变更需要新的独立审核。外部专家运行时不自动进入该修复。

@@ -2,9 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SkillCatalog } from "@sciencediscovery/specialist";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { selectedWorkflowContract, workflowCompletionFeedback } from "./workflow-contract.js";
-import { availableWorkflowProfiles, createWorkflowActivation, resolveWorkflowProfiles } from "./workflow-profiles.js";
+import {
+  availableWorkflowProfiles,
+  createWorkflowActivation,
+  inspectWorkflowProfiles,
+  resolveWorkflowProfiles,
+  workflowProfileDiagnostics,
+} from "./workflow-profiles.js";
+
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 const skillId = "science-research-team";
@@ -123,6 +136,41 @@ test("failed persistence leaves no active contract and a bounded declaration can
   for (const input of [request([]), request(["unknown"]), { skillId: "not-enabled", profiles: ["data"] }]) {
     assert.throws(() => resolveWorkflowProfiles(available, input));
   }
+});
+
+test("diagnostics expose available, missing, silently skipped and requested workflows", () => {
+  const ordinary = { id: "ordinary-skill", hash: "ordinary", metadata: {} };
+  const broken = { id: "broken", hash: "bad", metadata: { execution_profiles: { version: 7 } } };
+  const inspection = inspectWorkflowProfiles([skill, ordinary, broken], new Set());
+  assert.deepEqual(inspection.available.map(item => item.skillId), [skillId]);
+  assert.deepEqual(inspection.missingProfiles, ["ordinary-skill"]);
+  assert.deepEqual(inspection.invalidProfiles, ["broken"]);
+  assert.deepEqual(workflowProfileDiagnostics(inspection, [skillId, "library-skill", skillId]), {
+    profilesAvailable: 4,
+    workflowSkills: [{ skillId, profiles: ["knowledge", "data", "comparative-data", "report"] }],
+    missingProfiles: ["ordinary-skill"],
+    invalidProfiles: ["broken"],
+    requestedSkillIds: ["library-skill", skillId],
+  });
+});
+
+test("bundled science-research-team declares the production workflow profiles", async (context) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "workflow-profiles-bundled-"));
+  context.after(async () => { await rm(dataDir, { force: true, recursive: true }); });
+  const catalog = new SkillCatalog(dataDir, repositoryRoot);
+  await catalog.load();
+  const team = catalog.resolve(["science-research-team"])[0]!;
+  const inspection = inspectWorkflowProfiles([team], new Set([skillId]));
+  assert.deepEqual(inspection.missingProfiles, []);
+  assert.deepEqual(inspection.invalidProfiles, []);
+  assert.deepEqual(inspection.available.map(item => item.skillId), [skillId]);
+  assert.deepEqual(inspection.available[0]!.profiles.map(profile => profile.id),
+    ["knowledge", "data", "comparative-data", "report"]);
+  assert.deepEqual(inspection.available[0]!.profiles.find(profile => profile.id === "comparative-data")?.contract.analysisPreflight,
+    { engineerId: role("code-engineer"), reviewerId: role("result-evaluator") });
+  const diagnostics = workflowProfileDiagnostics(inspection, ["science-research-team"]);
+  assert.equal(diagnostics.profilesAvailable, 4);
+  assert.deepEqual(diagnostics.requestedSkillIds, ["science-research-team"]);
 });
 
 test("custom workflows compose their own roles and reject conditional cycles before dispatch", () => {
