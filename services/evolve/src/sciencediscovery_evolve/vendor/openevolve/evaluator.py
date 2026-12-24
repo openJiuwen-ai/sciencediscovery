@@ -54,6 +54,7 @@ from ..puct.sandbox import (
     detect_local_capability,
     sandbox_command,
 )
+from ...sandbox_run import end_confined_run
 from .program import (
     GLOBAL_MIN_X,
     GLOBAL_MIN_Y,
@@ -81,19 +82,18 @@ def _kill_tree(process: "subprocess.Popen[str]") -> None:
     ``os.killpg`` does not exist on Windows, and neither does ``signal.SIGKILL``
     — a direct-execution run there would raise ``AttributeError`` from inside
     the timeout handler instead of reporting the timeout. Windows has no
-    process groups to signal, so the tree is walked by ``taskkill /T``, the same
-    way ``sciencediscovery_evolve.sandbox_run._kill`` does.
+    process groups to signal, so the candidate is ended there and the launcher
+    that confined it is left to clean up and exit, the same way
+    ``sciencediscovery_evolve.sandbox_run`` ends a run.
     """
+    if os.name == "nt":
+        # The launcher must outlive the candidate long enough to revoke what it
+        # granted; see `sandbox_run.end_confined_run`.
+        end_confined_run(process)
+        return
     try:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=10, check=False,
-            )
-        else:
-            os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, OSError, subprocess.SubprocessError):
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, OSError):
         pass
 
 

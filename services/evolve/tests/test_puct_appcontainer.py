@@ -32,6 +32,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,7 @@ import pytest
 from sciencediscovery_evolve.vendor.puct.sandbox import (
     SandboxCapability,
     SandboxUnavailable,
+    _appcontainer_read_roots,
     sandbox_command,
 )
 
@@ -260,6 +262,121 @@ def test_the_appcontainer_ends_a_candidate_that_ignores_its_deadline(tmp_path):
     )
     completed = subprocess.run(command, capture_output=True, text=True, timeout=120, env=env, cwd=str(scratch))
     assert completed.returncode == 124, "the launcher's timeout must end the candidate"
+
+
+@needs_appcontainer
+def test_a_stopped_run_leaves_no_appcontainer_profile_or_grant_behind(tmp_path):
+    """A stop must let the launcher revoke what it granted.
+
+    The launcher revokes its access grants and deletes its AppContainer
+    profile only once the candidate it started has ended. A stop that killed
+    the launcher together with the candidate skipped both, so every stopped
+    or timed-out run left a registered profile and an access entry on every
+    directory it had granted. This stops a run the way the service does and
+    asserts nothing of that launch is left.
+    """
+    from sciencediscovery_evolve.sandbox_run import RunStopped, run_killable
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    started = scratch / "started"
+    command, env = sandbox_command(
+        scratch,
+        ["-c", f"open(r'{started}', 'w').close(); import time; time.sleep(600)"],
+        capability=_confining_capability(),
+        timeout=600.0,
+    )
+    profile = command[command.index("--profile") + 1]
+    # The SID is what an access entry names, and it is derivable from the
+    # profile's name alone, before and after the launch alike.
+    sid = _profile_sid(profile)
+
+    def should_stop():
+        # True once the candidate is running inside the container, so the stop
+        # lands on a launch that has already granted what it will grant.
+        return started.exists()
+
+    try:
+        with pytest.raises(RunStopped):
+            run_killable(command, cwd=str(scratch), env=env, timeout=600.0, should_stop=should_stop)
+        assert started.exists(), "the stop must have found the candidate running, not an empty launch"
+        # Checked before anything is cleaned up: a stop that left the launch
+        # behind must fail here, and must not be tidied away first.
+        assert profile not in _registered_profile_names(), f"the profile {profile} outlived the run"
+        for root in _appcontainer_read_roots():
+            assert sid.encode("ascii") not in _access_list(root), f"the access entry for {profile} is still on {root}"
+    finally:
+        # A failed run leaves its launch behind; take it away so that a failing
+        # test costs the next one nothing. Only the launch this test started.
+        _delete_profile_and_grants(profile, sid, _appcontainer_read_roots())
+
+
+def _profile_sid(name):
+    """The SID an AppContainer profile with this name has, whether or not it exists."""
+    import ctypes
+    from ctypes import wintypes
+
+    userenv = ctypes.WinDLL("userenv", use_last_error=True)
+    userenv.DeriveAppContainerSidFromAppContainerName.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+    userenv.DeriveAppContainerSidFromAppContainerName.restype = wintypes.LONG
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    sid = ctypes.c_void_p()
+    if userenv.DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(sid)) != 0 or not sid.value:
+        pytest.fail(f"cannot derive the SID of profile {name}")
+    try:
+        text = wintypes.LPWSTR()
+        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            pytest.fail(f"cannot render the SID of profile {name}")
+        try:
+            return text.value
+        finally:
+            kernel32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+    finally:
+        kernel32.LocalFree(sid)
+
+
+def _access_list(path):
+    """The access control list of ``path`` as ``icacls`` prints it.
+
+    Read as bytes: ``icacls`` writes in the console code page, and only ASCII
+    SIDs and account names are ever looked for in it.
+    """
+    return subprocess.run(["icacls", str(path)], capture_output=True, check=False).stdout
+
+
+def _delete_profile_and_grants(profile, sid, roots):
+    """Undo a launch that was left behind, so a failing test leaves nothing.
+
+    Best effort, and only for the launch this test started.
+    """
+    import ctypes
+
+    ctypes.WinDLL("userenv").DeleteAppContainerProfile(profile)
+    for root in roots:
+        # The SID is ASCII, so passing it as an argument needs no encoding care;
+        # `icacls` only reads it.
+        subprocess.run(["icacls", str(root), "/remove", f"*{sid}"], capture_output=True, check=False)
+
+
+def _registered_profile_names():
+    """The names of every AppContainer profile registered for this user."""
+    import winreg
+
+    names = set()
+    path = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as root:
+        for index in range(winreg.QueryInfoKey(root)[0]):
+            try:
+                names.add(winreg.QueryValueEx(winreg.OpenKey(root, winreg.EnumKey(root, index)), "Moniker")[0])
+            except OSError:
+                continue
+    return names
 
 
 def test_the_launcher_is_resolved_on_this_process_path_when_given_as_a_name(tmp_path, monkeypatch):
