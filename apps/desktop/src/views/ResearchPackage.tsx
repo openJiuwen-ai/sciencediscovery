@@ -166,15 +166,32 @@ function isRetryableExportReadError(reason: unknown): boolean {
   return reason instanceof TypeError && !isAbortError(reason);
 }
 
-export async function openExportStreamWithRetry(client: ApiClient, project: string, task: ExportOperation): Promise<Response> {
+function waitForExportRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException("The export visit ended", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new DOMException("The export visit ended", "AbortError"));
+    }, { once: true });
+  });
+}
+
+export async function openExportStreamWithRetry(client: ApiClient, project: string, task: ExportOperation, current: () => boolean = () => true, signal?: AbortSignal): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= EXPORT_DOWNLOAD_RETRY_DELAYS_MS.length; attempt += 1) {
+    if (!current() || signal?.aborted) throw lastError ?? new DOMException("The export visit ended", "AbortError");
     try {
-      return await openExportStream(client, project, task);
+      return await openExportStream(client, project, task, signal);
     } catch (reason) {
       lastError = reason;
+      if (!current() || signal?.aborted) throw reason;
       if (!isRetryableExportReadError(reason) || attempt === EXPORT_DOWNLOAD_RETRY_DELAYS_MS.length) throw reason;
-      await new Promise<void>(resolve => setTimeout(resolve, EXPORT_DOWNLOAD_RETRY_DELAYS_MS[attempt]!));
+      await waitForExportRetry(EXPORT_DOWNLOAD_RETRY_DELAYS_MS[attempt]!, signal);
+      if (!current() || signal?.aborted) throw reason;
     }
   }
   // Defensive only: the loop rethrows on its last attempt, so nothing reaches
@@ -340,13 +357,16 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
    *  retires the visit before a late picker, submit, download or write can run. */
   const liveExport = useRef(true);
   const exportVisit = useRef(0);
+  const exportAbort = useRef(new AbortController());
   const ownsExport = (visit: number) => liveExport.current && exportVisit.current === visit;
   useLayoutEffect(() => {
     liveExport.current = true;
     exportVisit.current += 1;
+    if (exportAbort.current.signal.aborted) exportAbort.current = new AbortController();
     return () => {
       liveExport.current = false;
       exportVisit.current += 1;
+      exportAbort.current.abort();
     };
   }, [client]);
   const [packageError, setError] = useState(""), [packageBusy, setBusy] = useState(false);
@@ -555,7 +575,8 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
      *  show (#1398 review F4). */
     let writing = false;
     try {
-      const response = await openExportStreamWithRetry(client, record.project, record.task);
+      const signal = exportAbort.current.signal;
+      const response = await openExportStreamWithRetry(client, record.project, record.task, () => ownsExport(visit), signal);
       if (!ownsExport(visit)) return;
       const bridge = exportShellBridge();
       let savedToken: string | undefined;
@@ -567,7 +588,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
           recordId: record.id,
           sessionId: record.sessionId,
           sessionTitle: record.sessionTitle,
-        });
+        }, () => ownsExport(visit), signal);
         if (!ownsExport(visit)) return;
         savedToken = record.destinationToken;
         await refreshHistory();

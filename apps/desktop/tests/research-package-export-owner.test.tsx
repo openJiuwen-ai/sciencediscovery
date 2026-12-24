@@ -25,8 +25,9 @@ const { test } = createTest(import.meta.url, {
 import assert from "node:assert/strict";
 import React from "react";
 
+import { ApiRequestError } from "../src/api/client.js";
 import { TEXT } from "../src/text.js";
-import { ResearchPackage } from "../src/views/ResearchPackage.js";
+import { openExportStreamWithRetry, ResearchPackage } from "../src/views/ResearchPackage.js";
 import { act, create } from "./support/dom-renderer.js";
 
 const t = TEXT.researchPackage;
@@ -318,5 +319,88 @@ test("a current download failure can still be retried on the same client", async
     act(() => { view?.unmount(); });
     box.restore();
     restoreDocument();
+  }
+});
+
+test("a retired download retry does not issue another GET", async () => {
+  let live = true;
+  let attempts = 0;
+  const client = {
+    fetchStream: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new ApiRequestError("unavailable", 503);
+      return new Response("simulated-A");
+    },
+  };
+  const pending = openExportStreamWithRetry(client as never, "p1", { filename: "pkg.sdresearch", id: "task-1", status: "completed" }, () => live);
+  await Promise.resolve();
+  live = false;
+  await assert.rejects(pending);
+  assert.equal(attempts, 1);
+});
+
+test("the current client still retries a transient download failure", async () => {
+  let attempts = 0;
+  const client = {
+    fetchStream: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new ApiRequestError("unavailable", 503);
+      return new Response("simulated-A");
+    },
+  };
+  const response = await openExportStreamWithRetry(client as never, "p1", { filename: "pkg.sdresearch", id: "task-1", status: "completed" });
+  assert.equal(attempts, 2);
+  assert.equal(response.status, 200);
+});
+
+test("a retired streaming save does not chunk or end after unmount", async () => {
+  for (const hold of ["begin", "chunk"] as const) {
+    const restoreDocument = stubDocument();
+    const events: string[] = [];
+    const wait = Promise.withResolvers<void>();
+    const globals = globalThis as unknown as { window?: unknown };
+    const previousWindow = globals.window;
+    globals.window = {
+      sdShell: {
+        exportFile: {
+          saveDialog: async () => ({ canceled: false, token: "token-A" }),
+          write: async () => ({ ok: true }),
+          streamBegin: async () => { events.push("begin"); if (hold === "begin") await wait.promise; return { ok: true }; },
+          streamChunk: async () => { events.push("chunk"); if (hold === "chunk") await wait.promise; return { ok: true }; },
+          streamEnd: async () => { events.push("end"); return { ok: true }; },
+          streamAbort: async () => { events.push("abort"); return { ok: true }; },
+          showInFolder: async () => ({ ok: true }),
+          downloadsDir: async () => "C:\\Users\\me\\Downloads",
+        },
+        exportHistory: { list: async () => [], reveal: async () => ({ missing: false, ok: true }), forget: async () => ({ ok: true }) },
+      },
+    };
+    const client = {
+      request: async (path: string, init?: { method?: string }) => {
+        if (path.startsWith("/api/sessions/")) return { id: "s1", messages: [], title: "会话 A" };
+        if (path.includes("/preview")) return path.includes("defaults=1") ? pair : preview;
+        if (path.endsWith("/exports") && init?.method === "POST") return { filename: "pkg.sdresearch", id: "task-1", status: "completed" };
+        return {};
+      },
+      fetchStream: async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new TextEncoder().encode("simulated-A")); controller.close(); },
+      })),
+    };
+    let view!: ReturnType<typeof create>;
+    try {
+      view = await mountExport(client);
+      await act(async () => { click(startButton(view)); });
+      for (let tick = 0; tick < 20 && !events.includes(hold); tick += 1) await settle(2);
+      assert.ok(events.includes(hold), hold);
+      await act(async () => { view.unmount(); });
+      await act(async () => { wait.resolve(); });
+      await settle(12);
+      assert.equal(events.includes("end"), false, `${hold} ended after unmount`);
+      assert.equal(events.filter((event) => event === "abort").length, 1, `${hold} abort once`);
+    } finally {
+      wait.resolve();
+      globals.window = previousWindow;
+      restoreDocument();
+    }
   }
 });

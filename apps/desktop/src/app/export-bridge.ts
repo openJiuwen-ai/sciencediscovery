@@ -123,30 +123,41 @@ export async function writeExportStream(
   token: string,
   body: ReadableStream<Uint8Array>,
   meta?: ExportWriteMeta,
+  current: () => boolean = () => true,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!canStreamExport(bridge)) throw new Error("The shell does not support streaming saves.");
+  const live = () => current() && signal?.aborted !== true;
+  const retired = () => new DOMException("The export visit ended", "AbortError");
   await bridge.streamBegin!(token);
-  const reader = body.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let committed = false;
   try {
+    if (!live()) throw retired();
+    reader = body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
+      if (!live()) throw retired();
       if (done) break;
       if (!value || value.byteLength === 0) continue;
       // A view can sit inside a larger buffer; slice so only its own bytes cross
       // the IPC boundary.
       const chunk = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer;
+      if (!live()) throw retired();
       await bridge.streamChunk!(token, chunk);
     }
+    if (!live()) throw retired();
     await bridge.streamEnd!(token, meta);
+    committed = true;
   } catch (reason) {
     // Cancelling the body also ends the server's write: the sync GET route streams into
     // the response, so an abandoned reader would leave it producing an archive nobody
-    // consumes (#1216 F3).
-    await reader.cancel().catch(() => undefined);
-    await bridge.streamAbort!(token).catch(() => undefined);
+    // consumes (#1216 F3). A destination that never reached streamEnd is aborted once.
+    await (reader ? reader.cancel() : body.cancel()).catch(() => undefined);
+    if (!committed) await bridge.streamAbort?.(token).catch(() => undefined);
     throw reason;
   } finally {
-    reader.releaseLock();
+    reader?.releaseLock();
   }
 }
 

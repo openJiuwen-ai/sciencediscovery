@@ -77,6 +77,53 @@ test("a failed chunk aborts the destination and cancels the response body", asyn
   assert.deepEqual(reads, ["cancel"], "the response body is cancelled");
 });
 
+test("a retired visit stops before the next chunk or end and aborts once", async () => {
+  for (const hold of ["begin", "body", "chunk"] as const) {
+    const events: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    let live = true;
+    const bridge: ExportShellBridge = {
+      saveDialog: async () => ({ canceled: true, token: null }),
+      write: async () => ({ ok: true }),
+      streamBegin: async () => {
+        events.push("begin");
+        if (hold === "begin") await gate.promise;
+        return { ok: true };
+      },
+      streamChunk: async () => {
+        events.push("chunk");
+        if (hold === "chunk") await gate.promise;
+        return { ok: true };
+      },
+      streamEnd: async () => { events.push("end"); return { ok: true }; },
+      streamAbort: async () => { events.push("abort"); return { ok: true }; },
+      showInFolder: async () => ({ ok: true }),
+      downloadsDir: async () => "",
+    };
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        if (hold === "body") await gate.promise;
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.close();
+      },
+    });
+    const pending = writeExportStream(bridge, "token-1", body, { recordId: "r1" }, () => live);
+    if (hold === "begin") {
+      while (!events.includes("begin")) await Promise.resolve();
+    } else if (hold === "chunk") {
+      while (!events.includes("chunk")) await Promise.resolve();
+    } else {
+      while (!events.includes("begin")) await Promise.resolve();
+    }
+    live = false;
+    gate.resolve();
+    await assert.rejects(pending, (reason: unknown) => reason instanceof DOMException && reason.name === "AbortError");
+    assert.equal(events.includes("end"), false, `${hold} must not finish a retired destination`);
+    assert.equal(events.filter((event) => event === "abort").length, 1, `${hold} abort once`);
+    if (hold !== "chunk") assert.equal(events.includes("chunk"), false, `${hold} must not write a later chunk`);
+  }
+});
+
 test("a shell without the streaming channels is refused rather than silently buffered", async () => {
   const legacy: ExportShellBridge = {
     saveDialog: async () => ({ canceled: true, token: null }),
