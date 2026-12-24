@@ -141,12 +141,19 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## Results\n\nThe bioRxiv search returned two papers.",
     "\n## Results\n\nThe bioRxiv search succeeded.",
     "\n## Results\n\nTwo bioRxiv papers were found.",
+    "\n## Results\n\nTwo preprints from bioRxiv were found.",
+    "\n## Results\n\nTwo papers from bioRxiv were found.",
+    "\n## Results\n\nTwo papers were found in the bioRxiv search.",
+    "\n## Results\n\nTwo papers were found via bioRxiv.",
+    "\n## Results\n\nbioRxiv: two papers were found.",
+    "\n## Results\n\nThe bioRxiv search was not successful. It returned two papers.",
     "\n## Results\n\nbioRxiv 检索成功，返回了两篇预印本。",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /cannot supply/);
   }
   for (const extra of [
     "\n## References\n\nPaper. bioRxiv (2025).",
+    "\n## References\n\nPaper, 2025, bioRxiv.",
     "\n## References\n\nSmith et al., 2025, bioRxiv.",
     "\n## Results\n\nSmith et al. bioRxiv (2025).",
   ]) {
@@ -159,6 +166,10 @@ test("truthful negative bioRxiv wording outside Methods is not mistaken for a re
   for (const extra of [
     "\n## Results\n\nThe bioRxiv search was not successful.",
     "\n## Limitations\n\nThe bioRxiv search wasn't successful; PubMed records cover the review.",
+    "\n## Results\n\nIn 2025, bioRxiv was not successful.",
+    "\n## Limitations\n\nbioRxiv 2025 was not successful.",
+    "\n## Results\n\nbioRxiv 检索未成功，未返回可用记录。",
+    "\n## Results\n\nbioRxiv 检索没有成功。",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });
