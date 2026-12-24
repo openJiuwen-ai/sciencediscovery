@@ -42,6 +42,7 @@ import {
 import { TEXT } from "../src/text.js";
 import { AutomationPage } from "../src/views/AutomationPage.js";
 import { Rail } from "../src/views/Rail.js";
+import { ScheduleTaskCards } from "../src/views/ScheduleTaskCards.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -200,13 +201,12 @@ test("schedule API helpers address the session-scoped routes", async () => {
   assert.match(String(calls[2]!.init.body), /"action":"pause"/u);
 });
 
-test("the automation page and rail entry render their empty and navigation states", () => {
+test("the automation page renders its empty state and the rail has no automation entry", () => {
   const page = renderToStaticMarkup(<AutomationPage client={{} as ApiClient} onClose={() => {}} />);
   assert.ok(page.includes(TEXT.automation.title));
   assert.ok(page.includes(TEXT.automation.noSession));
-  const rail = renderToStaticMarkup(<Rail onOpenSettings={() => {}} onSelectTask={() => {}} settingsOpen={false} automationOpen />);
-  assert.ok(rail.includes(TEXT.automation.rail));
-  assert.ok(rail.includes('aria-current="page"'));
+  const rail = renderToStaticMarkup(<Rail onOpenSettings={() => {}} onSelectTask={() => {}} settingsOpen={false} />);
+  assert.equal(rail.includes(TEXT.automation.rail), false, "DSH entry is the conversation card, not the rail");
 });
 
 test("the automation surface stylesheet is loaded", () => {
@@ -244,7 +244,7 @@ test("the list opens the editor, returns to the list, and exposes the task tabs"
     assert.deepEqual(opened, ["s1"], "the linked-session button opens its session");
     assert.equal(closed, 0, "opening a linked session is not the generic close action");
     await click(view, button(view, TEXT.automation.actions.close));
-    assert.ok(nodeText(view.root).includes(TEXT.automation.actions.edit));
+    assert.equal(closed, 1, "closing the detail tab closes the panel");
   } finally {
     await act(async () => { view.unmount(); });
   }
@@ -314,14 +314,16 @@ test("editing validates fields, saves changed values and handles pause, resume, 
     assert.equal(patch.body?.title, "改名后的任务");
     assert.equal(patch.body?.action, "update");
     assert.equal((patch.body?.timing as { kind: string }).kind, "every");
-    // Saving returns to the list; use list actions.
+    // Saving keeps the detail open with the saved task.
     assert.ok(nodeText(view.root).includes("改名后的任务"));
-    await click(view, view.root.findAll((node) => node.type === "button").find((node) => nodeText(node).trim() === TEXT.automation.actions.pause)!!);
+    // More menu -> pause -> resume.
+    await click(view, button(view, TEXT.automation.actions.more));
+    await click(view, view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem").find((node) => nodeText(node).trim() === TEXT.automation.actions.pause)!);
     assert.ok(calls.some((call) => call.method === "PATCH" && call.body?.action === "pause"));
-    await click(view, view.root.findAll((node) => node.type === "button").find((node) => nodeText(node).trim() === TEXT.automation.actions.resume)!!);
+    await click(view, button(view, TEXT.automation.actions.more));
+    await click(view, view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem").find((node) => nodeText(node).trim() === TEXT.automation.actions.resume)!);
     assert.ok(calls.some((call) => call.method === "PATCH" && call.body?.action === "resume"));
     // More menu -> delete -> visible two-press confirmation while the menu stays open.
-    await click(view, button(view, TEXT.automation.actions.edit));
     await click(view, button(view, TEXT.automation.actions.more));
     const menuDelete = () => view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem" && nodeText(node).includes("删除"))[0]!;
     await click(view, menuDelete());
@@ -355,23 +357,37 @@ test("load and save failures stay visible and the form is preserved", async () =
 export type _ScheduleTask = ScheduleTask;
 export type _ScheduleDelivery = ScheduleDelivery;
 
-test("the rail automation button calls the toggle and the list title is not a dead button", async () => {
-  let opened = 0;
-  let rail!: ReactTestRenderer;
-  await act(async () => { rail = create(<Rail onOpenAutomation={() => { opened += 1; }} onOpenSettings={() => {}} onSelectTask={() => {}} settingsOpen={false} />); });
+test("a scheduled task card lives in the conversation flow and opens its detail", async () => {
+  const { client } = fakeClient({ tasks: [sampleTask()] });
+  const opened: ScheduleTask[] = [];
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<ScheduleTaskCards client={client} onOpen={(task) => opened.push(task)} sessionId="s1" />); await flush(); });
   try {
-    await click(rail, button(rail, TEXT.automation.rail));
-    assert.equal(opened, 1);
+    const card = view.root.findAll((node) => node.type === "button").find((node) => node.props["aria-label"] === TEXT.automation.card.openLabel("每天 8:30 检查最新文献并推送"));
+    assert.ok(card, "the conversation card is missing");
+    assert.ok(nodeText(view.root).includes(TEXT.automation.card.open));
+    await click(view, card);
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0]!.id, "task-1");
   } finally {
-    await act(async () => { rail.unmount(); });
+    await act(async () => { view.unmount(); });
   }
-  const { client } = fakeClient({ tasks: [] });
-  let page!: ReactTestRenderer;
-  await act(async () => { page = create(<AutomationPage client={client} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  // No tasks -> no card.
+  const empty = fakeClient({ tasks: [] });
+  await act(async () => { view = create(<ScheduleTaskCards client={empty.client} onOpen={() => {}} sessionId="s1" />); await flush(); });
+  assert.equal(view.root.findAll((node) => node.props?.className === "schedule-task-card").length, 0);
+  await act(async () => { view.unmount(); });
+});
+
+test("opening a task directly starts in the detail editor, not the list", async () => {
+  const { client } = fakeClient({ tasks: [sampleTask()] });
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} initialTask={sampleTask()} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
   try {
-    const titleButton = page.root.findAll((node) => node.type === "button" && nodeText(node).trim() === TEXT.automation.title);
-    assert.equal(titleButton.length, 0, "the list title is a heading, not a no-op button");
+    assert.equal(view.root.findAll((node) => node.props?.className === "automation-card").length, 0, "no list is shown before the detail");
+    assert.ok(nodeText(view.root).includes(TEXT.automation.fields.title));
+    assert.ok(nodeText(view.root).includes("每天 8:30 检查最新文献并推送"));
   } finally {
-    await act(async () => { page.unmount(); });
+    await act(async () => { view.unmount(); });
   }
 });

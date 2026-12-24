@@ -14,11 +14,11 @@
 
 /**
  * E2E-META
- * Purpose: Verify the automation panel's create/edit/tabs/pause/resume/delete journey.
+ * Purpose: Verify the conversation task card opens the right-side detail and the detail controls work.
  * Steps:
- *   1. Open the rail Automation panel for a mocked session.
- *   2. Create a task through every repeat control and the stepper; inspect the created payload.
- *   3. Open the task, read history, close, pause/resume and two-press delete it.
+ *   1. Seed one scheduled task and open its card in the conversation flow.
+ *   2. Click the card: the right-side editor opens directly with no list.
+ *   3. Edit, switch tabs, pause/resume and two-press delete; the panel closes and the card disappears.
  * Environment: Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none. WebSearch: none. PaperSources: none. MCP: none.
@@ -40,14 +40,19 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
-test("automation panel creates, validates and manages a scheduled task", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {
-  let tasks: Task[] = [];
-  const requests: Array<{ method: string; body?: Record<string, unknown> }> = [];
-  let counter = 0;
+test("the conversation task card opens the right-side detail directly", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {
   const session = makeSession({ title: "定时任务验收会话", messages: [
     { content: "管理定时任务", createdAt: CREATED_AT, id: "m1", role: "user" },
     { content: "好的。", createdAt: CREATED_AT, id: "m2", role: "assistant" },
   ] });
+  let tasks: Task[] = [{
+    id: "task-1", sessionId: session.id, agentId: "main", projectId: session.projectId,
+    title: "每天 8:30 检查最新文献并推送", prompt: "检查最新文献并推送",
+    timing: { kind: "cron", expression: "30 8 * * *", timezone: "Asia/Shanghai" },
+    target: "this_session", state: "active", createdAt: CREATED_AT, updatedAt: CREATED_AT,
+    nextAt: new Date(Date.now() + 3_600_000).toISOString(),
+  }];
+  const requests: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
   await installMockApi(page, { sessions: [session] });
   await page.route("**/api/sessions/*/idea-tree/research", (route) => route.fulfill({ json: { items: [] } }));
   await page.route("**/api/sessions/*/idea-tree/graph*", (route) => route.fulfill({ json: { graph: null, hasIdeaTreeRun: false, treeIds: [] } }));
@@ -56,27 +61,13 @@ test("automation panel creates, validates and manages a scheduled task", { tag: 
     const method = request.method();
     const path = new URL(request.url()).pathname;
     const body = method === "GET" ? undefined : request.postDataJSON() as Record<string, unknown>;
-    requests.push({ method, ...(body ? { body } : {}) });
+    requests.push({ method, path, ...(body ? { body } : {}) });
     if (method === "GET" && path.includes("/history")) {
-      await route.fulfill({ json: { deliveries: [] } });
+      await route.fulfill({ json: { deliveries: [{ id: "d1", scheduleId: "task-1", dueAt: CREATED_AT, deliveredAt: CREATED_AT, state: "delivered", target: "this_session" }] } });
       return;
     }
     if (method === "GET") {
       await route.fulfill({ json: { schedules: tasks, total: tasks.length } });
-      return;
-    }
-    if (method === "POST") {
-      const timing = body?.timing as { kind: string; seconds?: number; expression?: string; timezone?: string };
-      const created: Task = {
-        id: `task-${++counter}`, sessionId: session.id, agentId: "main", projectId: session.projectId,
-        title: String(body?.title), prompt: String(body?.prompt), target: String(body?.target ?? "this_session"),
-        timing: timing.kind === "every"
-          ? { kind: "every", expression: String(timing.seconds), intervalSeconds: timing.seconds }
-          : { kind: timing.kind, expression: String(timing.expression), timezone: timing.timezone },
-        state: "active", createdAt: CREATED_AT, updatedAt: CREATED_AT, nextAt: new Date(Date.now() + 300_000).toISOString(),
-      };
-      tasks = [created, ...tasks];
-      await route.fulfill({ status: 201, json: created });
       return;
     }
     const id = decodeURIComponent(path.split("/").at(-1)!);
@@ -99,60 +90,45 @@ test("automation panel creates, validates and manages a scheduled task", { tag: 
 
   await page.goto("/");
   await expect(page.locator(".task-head-title")).toHaveText("定时任务验收会话");
-  await page.locator(".rail-item", { hasText: "自动化" }).click();
+  // DSH flow: no rail entry; the task card is in the conversation.
+  await expect(page.locator(".rail-item", { hasText: "自动化" })).toHaveCount(0);
+  const card = page.locator(".schedule-task-card");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("每天 8:30 检查最新文献并推送");
+  await expect(card).toContainText("打开");
+  await page.screenshot({ path: "test-results/schedule-card.png", fullPage: true });
+
+  await card.locator(".schedule-task-card-open").click();
   const panel = page.locator(".automation-panel");
   await expect(panel).toBeVisible();
-  await expect(panel.locator(".automation-hint")).toContainText("创建后");
-
-  await panel.getByRole("button", { name: "新建定时任务" }).click();
-  await expect(panel.locator(".automation-tabstrip")).toBeVisible();
-  await panel.locator('input[placeholder*="每 5 分钟"]').fill("每 5 分钟检查部署");
-  await panel.locator("textarea").fill("检查部署状态并汇报");
-  const repeat = panel.getByLabel("重复", { exact: true });
-  await expect(repeat.locator("option")).toHaveText(["每 N 分钟", "每小时", "每 N 天", "每天", "每周", "Cron 表达式"]);
-  await expect(panel.locator(".automation-save")).toBeEnabled();
-  await panel.locator(".automation-stepper button").nth(1).click();
-  await panel.locator(".automation-stepper input").fill("3");
-  await repeat.selectOption("everyHours");
-  await expect(panel.locator(".automation-stepper")).toBeVisible();
-  await repeat.selectOption("daily");
-  await panel.getByLabel("时间", { exact: true }).fill("08:30");
-  await repeat.selectOption("weekly");
-  await expect(panel.getByLabel("星期", { exact: true })).toBeVisible();
-  await panel.getByLabel("时间", { exact: true }).fill("09:00");
-  await repeat.selectOption("cron");
-  await panel.locator('.automation-setting-row input[placeholder*="*/5"]').fill("0 8 * * *");
-  await panel.getByLabel("时区", { exact: true }).selectOption("Asia/Shanghai");
-  await expect(panel.locator(".automation-timing-card")).toContainText("UTC+08:00");
-  await panel.getByRole("button", { name: "创建任务" }).click();
-
-  await expect(panel.locator(".automation-card")).toHaveCount(1);
-  await expect(panel.locator(".automation-card")).toContainText("每 5 分钟检查部署");
-  const post = requests.find((entry) => entry.method === "POST")!;
-  expect(post.body).toMatchObject({ title: "每 5 分钟检查部署", prompt: "检查部署状态并汇报", target: "this_session", timing: { kind: "cron", expression: "0 8 * * *", timezone: "Asia/Shanghai" } });
-  await page.screenshot({ path: "test-results/schedule-panel-list.png", fullPage: true });
-
-  await panel.getByRole("button", { name: "编辑" }).click();
-  await expect(panel.locator(".automation-detail-title")).toHaveText("每 5 分钟检查部署");
+  await expect(panel.locator(".automation-card")).toHaveCount(0);
+  await expect(panel.locator(".automation-detail-title")).toHaveText("每天 8:30 检查最新文献并推送");
   await expect(panel.locator(".automation-detail-subtitle")).toContainText("下次运行");
-  await panel.getByRole("tab", { name: "任务运行记录" }).click();
-  await expect(panel.locator(".automation-history")).toContainText("还没有运行记录");
-  await panel.getByRole("tab", { name: "规则" }).click();
   await expect(panel.locator(".automation-save")).toBeDisabled();
+  await page.screenshot({ path: "test-results/schedule-detail.png", fullPage: true });
+
+  await panel.getByRole("tab", { name: "任务运行记录" }).click();
+  await expect(panel.locator(".automation-history")).toContainText("已投递");
+  await panel.getByRole("tab", { name: "规则" }).click();
   await panel.locator(".automation-field input").first().fill("改名后的任务");
   await expect(panel.locator(".automation-save")).toBeEnabled();
-  await page.screenshot({ path: "test-results/schedule-panel-editor.png", fullPage: true });
   await panel.getByRole("button", { name: "保存修改" }).click();
-  await expect(panel.locator(".automation-card")).toContainText("改名后的任务");
+  await expect(panel.locator(".automation-detail-title")).toHaveText("改名后的任务");
+  expect(requests.some((entry) => entry.method === "PATCH" && entry.body?.action === "update" && entry.body?.title === "改名后的任务")).toBe(true);
 
-  await panel.getByRole("button", { name: "暂停" }).click();
-  await expect(panel.locator(".automation-state")).toHaveText("已暂停");
-  await panel.getByRole("button", { name: "恢复" }).click();
-  await expect(panel.locator(".automation-state")).toHaveText("启用中");
-  const deleteButton = panel.locator(".automation-card-actions .is-danger");
-  await deleteButton.click();
-  await expect(deleteButton).toContainText("再按一次删除");
-  await deleteButton.click();
-  await expect(panel.locator(".automation-card")).toHaveCount(0);
-  await expect(panel.locator(".automation-panel-body")).toContainText("创建后");
+  await panel.getByRole("button", { name: "更多操作" }).click();
+  await panel.getByRole("menuitem", { name: "暂停" }).click();
+  await panel.getByRole("button", { name: "更多操作" }).click();
+  await panel.getByRole("menuitem", { name: "恢复" }).click();
+  expect(requests.some((entry) => entry.method === "PATCH" && entry.body?.action === "pause")).toBe(true);
+  expect(requests.some((entry) => entry.method === "PATCH" && entry.body?.action === "resume")).toBe(true);
+
+  await panel.getByRole("button", { name: "更多操作" }).click();
+  const menuDelete = panel.getByRole("menuitem", { name: /删除/ });
+  await menuDelete.click();
+  await expect(menuDelete).toContainText("再按一次删除");
+  await menuDelete.click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator(".schedule-task-card")).toHaveCount(0, { timeout: 6_000 });
+  expect(requests.some((entry) => entry.method === "DELETE")).toBe(true);
 });

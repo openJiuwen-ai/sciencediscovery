@@ -468,3 +468,59 @@
 }
 .automation-save:hover:not(:disabled) { filter: brightness(0.95); color: #ffffff; }
 .automation-save:disabled { background: #b3b6bd; color: #ffffff; opacity: 1; }
+
+/* Scheduled-task cards in the conversation flow. */
+
+.schedule-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.schedule-task-card {
+  border: 1px solid #e1e4e8;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.schedule-task-card-open {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.schedule-task-card-open:hover { background: #f7f8fa; }
+
+.schedule-task-card-icon {
+  display: grid;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 8px;
+  background: #eef1f5;
+  color: #6b7078;
+}
+
+.schedule-task-card-body { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.schedule-task-card-title { overflow: hidden; color: #20242a; font-size: 13px; font-weight: 600; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-task-card-frequency { color: #7c8088; font-size: 12px; line-height: 17px; }
+.schedule-task-card-action {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border: 1px solid #d5dae1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #3e4249;
+  font-size: 12px;
+}

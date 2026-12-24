@@ -34,6 +34,8 @@ import { sendWithFreshSession } from "./auth/run-session.js";
 import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
 import { AccountPage, SignedOutAccount } from "./views/AccountPage.js";
 import { AutomationPage } from "./views/AutomationPage.js";
+import { ScheduleTaskCards } from "./views/ScheduleTaskCards.js";
+import type { ScheduleTask } from "./api/schedules.js";
 import { cancelRun, createSession, ensureInbox, getSubagent } from "./api/sessions.js";
 import { controlIdeaResearch } from "./api/idea-tree.js";
 import { listSpecialists } from "./api/settings.js";
@@ -170,6 +172,7 @@ export function App({ initialToken }: Props) {
    *  replaced by the sign-in page while the ticket is being exchanged. */
   const [accountOpen, setAccountOpen] = useState(() => returnToAccount.current);
   const [automationOpen, setAutomationOpen] = useState(false);
+  const [automationTask, setAutomationTask] = useState<ScheduleTask>();
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
   /** Set once when the unknown-event card asks About to run its update check. */
   const [aboutUpdateCheckPending, setAboutUpdateCheckPending] = useState(false);
@@ -2218,6 +2221,14 @@ export function App({ initialToken }: Props) {
     accountOpen ? "account-open" : "",
   ].filter(Boolean).join(" ");
 
+  const scheduleCards = state.sessionId === undefined ? undefined : (
+    <ScheduleTaskCards
+      client={client}
+      onOpen={(task) => { setAutomationTask(task); setAutomationOpen(true); }}
+      sessionId={state.sessionId}
+    />
+  );
+
   return (
     <CheckpointReplyProvider value={checkpointReply}>
       <div className={shellClass} style={shellStyle}>
@@ -2226,24 +2237,16 @@ export function App({ initialToken }: Props) {
           accountOpen={accountOpen}
           onOpenAccount={() => {
             setSettingsOpen(false);
-            setAutomationOpen(false);
             setAccountOpen(true);
           }}
-          onOpenAutomation={() => {
-            setSettingsOpen(false);
-            setAccountOpen(false);
-            setAutomationOpen((open) => !open);
-          }}
           onOpenSettings={() => {
-            setAutomationOpen(false);
             openSettings(["skills", "mcp", "specialists"].includes(settingsGroup) ? "general" : settingsGroup);
           }}
           activeCapability={settingsGroup === "skills" || settingsGroup === "mcp" || settingsGroup === "specialists" ? settingsGroup : undefined}
-          onOpenCapability={(group) => { setAutomationOpen(false); openSettings(group); }}
+          onOpenCapability={openSettings}
           onSelectTask={() => {
             closeSettings();
             setAccountOpen(false);
-            setAutomationOpen(false);
             // 会话 is the entry named after the Session list, so selecting it
             // brings a folded column back instead of answering with the
             // surface behind it (#2188). Where the column is already up this
@@ -2251,7 +2254,6 @@ export function App({ initialToken }: Props) {
             // in `expandSidebar` applies.
             expandSidebar();
           }}
-          automationOpen={automationOpen}
           settingsOpen={settingsOpen}
         />
 
@@ -2337,7 +2339,7 @@ export function App({ initialToken }: Props) {
               composer={composerProps}
               externalSeed={specialistSeed?.sessionId === state.sessionId ? specialistSeed : undefined}
               key={landingKey(state)}
-              notice={archivedBanner}
+              notice={<>{archivedBanner}{scheduleCards}</>}
             />
           ) : (
             <>
@@ -2412,6 +2414,7 @@ export function App({ initialToken }: Props) {
                       runs={evolve.runs}
                     />
                   </>}
+                  scheduleCards={scheduleCards}
                   loading={state.loadingSession}
                   onDecidePermission={decidePermission}
                   permissionHost={permissionHost}
@@ -2512,12 +2515,15 @@ export function App({ initialToken }: Props) {
           tool={openTool}
         />
       </div>
-      {automationOpen ? (
+      {automationOpen && automationTask ? (
         <AutomationPage
           client={client}
-          onClose={() => setAutomationOpen(false)}
+          initialTask={automationTask}
+          key={`${state.sessionId}:${automationTask.id}`}
+          onClose={() => { setAutomationOpen(false); setAutomationTask(undefined); }}
           onOpenSession={(sessionId) => {
             setAutomationOpen(false);
+            setAutomationTask(undefined);
             void actions.openSession(sessionId);
           }}
           sessionId={state.sessionId}

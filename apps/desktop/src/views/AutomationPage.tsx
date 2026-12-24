@@ -39,6 +39,7 @@ import { formatStamp, TEXT } from "../text.js";
 
 interface Props {
   client: ApiClient;
+  initialTask?: ScheduleTask;
   sessionId?: string;
   sessionTitle?: string;
   onOpenSession?: (sessionId: string) => void;
@@ -246,14 +247,14 @@ function targetOf(form: FormState): ScheduleTarget {
   return form.targetMode === "related" ? "this_session" : form.independentTarget;
 }
 
-export function AutomationPage({ client, sessionId, sessionTitle, onOpenSession, onClose }: Props) {
-  const [schedules, setSchedules] = useState<ScheduleTask[]>([]);
+export function AutomationPage({ client, initialTask, sessionId, sessionTitle, onOpenSession, onClose }: Props) {
+  const [schedules, setSchedules] = useState<ScheduleTask[]>(initialTask ? [initialTask] : []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
-  const [selectedId, setSelectedId] = useState<string>();
-  const [mode, setMode] = useState<ViewMode>("list");
+  const [selectedId, setSelectedId] = useState<string | undefined>(initialTask?.id);
+  const [mode, setMode] = useState<ViewMode>(initialTask ? "edit" : "list");
   const [tab, setTab] = useState<EditorTab>("rules");
-  const [form, setForm] = useState<FormState>(emptyForm);
+  const [form, setForm] = useState<FormState>(initialTask ? formFromTask(initialTask) : emptyForm);
   const [saving, setSaving] = useState(false);
   const [pendingAction, setPendingAction] = useState<string>();
   const [armedDelete, setArmedDelete] = useState<string>();
@@ -356,13 +357,16 @@ export function AutomationPage({ client, sessionId, sessionTitle, onOpenSession,
       if (mode === "new") {
         const created = await createSchedule(client, sessionId, { title, prompt, timing, target: targetOf(form) });
         setSchedules((current) => [created, ...current.filter((task) => task.id !== created.id)]);
-        openList();
+        setSelectedId(created.id);
+        setMode("edit");
+        setForm(formFromTask(created));
       } else if (selected) {
-        await updateSchedule(client, sessionId, selected.id, {
+        const updated = await updateSchedule(client, sessionId, selected.id, {
           title, prompt, timing, target: targetOf(form), action: "update", expectedUpdatedAt: selected.updatedAt,
         });
-        await load();
-        openList();
+        setSchedules((current) => current.map((task) => task.id === updated.id ? updated : task));
+        setSelectedId(updated.id);
+        setForm(formFromTask(updated));
       }
     } catch (reason) {
       setError(errorMessage(reason, TEXT.automation.errors.save));
@@ -397,6 +401,7 @@ export function AutomationPage({ client, sessionId, sessionTitle, onOpenSession,
     try {
       await deleteSchedule(client, sessionId, task.id, task.updatedAt);
       setSchedules((current) => current.filter((entry) => entry.id !== task.id));
+      if (selectedId === task.id) onClose();
     } catch (reason) {
       setError(errorMessage(reason, TEXT.automation.errors.delete));
     } finally {
@@ -423,7 +428,7 @@ export function AutomationPage({ client, sessionId, sessionTitle, onOpenSession,
               <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
             </svg>
             <span>{form.title.trim() || selected?.title || TEXT.automation.editorTitleNew}</span>
-            <button aria-label={TEXT.automation.actions.close} className="automation-tab-close" onClick={openList} type="button">×</button>
+            <button aria-label={TEXT.automation.actions.close} className="automation-tab-close" onClick={onClose} type="button">×</button>
           </div>
           <button aria-label={TEXT.automation.newTask} className="automation-add" disabled={!sessionId} onClick={openNew} title={TEXT.automation.newTask} type="button">
             <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
@@ -719,7 +724,7 @@ export function AutomationPage({ client, sessionId, sessionTitle, onOpenSession,
           </div>
           {tab === "rules" ? (
             <footer className="automation-panel-foot">
-              <button className="automation-discard" disabled={saving} onClick={openList} type="button">{TEXT.automation.actions.cancel}</button>
+              <button className="automation-discard" disabled={saving} onClick={onClose} type="button">{TEXT.automation.actions.cancel}</button>
               <button className="automation-save" disabled={saving || !dirty} onClick={() => void save()} type="button">
                 {saving ? TEXT.automation.actions.saving : mode === "new" ? TEXT.automation.actions.create : TEXT.automation.actions.save}
               </button>

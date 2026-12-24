@@ -4045,6 +4045,10 @@ export const EN: Text = {
       decrease: "Decrease",
       increase: "Increase",
     },
+    card: {
+      open: "Open",
+      openLabel: (title: string) => `Open "${title}"`,
+    },
     history: {
       title: "Run history",
       empty: "No runs yet",
