@@ -7,7 +7,7 @@ sandbox design, see [Sandbox execution](../developer-docs/sandbox-execution.md).
 
 | Object | Identity and lifetime |
 |---|---|
-| Runner | A registered managed local, SSH-tunnel, or direct endpoint; commands run in the Bubblewrap/Seatbelt sandbox on Linux/macOS, while the Windows desktop Runner currently executes directly without a sandbox |
+| Runner | A registered managed local, SSH-tunnel, or direct endpoint; commands run in the Bubblewrap/Seatbelt/AppContainer sandbox on Linux/macOS/Windows respectively, and fall back to direct unsandboxed execution — stated on the settings page — when the sandbox cannot start |
 | Workspace | A persistent folder for one Agent instance on one Runner; the Session's main Agent and every child have separate roots |
 | Environment | A managed Runner-local environment selected by ID and resolved to its latest version; it can contain both Python and R |
 | Environment Revision | A record of package state and source, not a selectable historical environment copy |

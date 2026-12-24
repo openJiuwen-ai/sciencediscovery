@@ -79,7 +79,7 @@ sdbox --profile <name> [--ro DIR]... [--rw DIR]... [--env K=V]... [--cwd DIR]
 | D3 | CI 通道 | 新增 `os: windows` tagged profile 与路径过滤 PR job；全量放 daily/release | PR profile 目前固定 linux（F19） |
 | D4 | 设计文档 | 本文（en + zh）随实现 PR 落 `docs/*/design/` | 旧设计提交 `2c3ee942` 不可达（F23） |
 | D5 | ACE 回收 | 每次执行使用唯一的 AppContainer profile/SID；`sdbox.exe` 在启动退出时回收本次添加的 ACE 并删除它创建的 profile；只有 `--probe` 保留固定 profile（同样删除） | 解决评审问题：授权不再在单次执行结束后残留，也不会泄漏给共享同一 SID 的并发或后续启动 |
-| D6 | Windows 默认提供器 | `auto` 在 Windows 上仍走直跑（`none`）；`appcontainer` 通过 `SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer` 显式启用。安装包已携带 `sdbox.exe`，无需另配路径（源码运行时可用 `--sdbox <路径>` 或 `SCIENCE_AGENT_SDBOX_PATH` 指定） | 默认提供器是产品决策，不因启动器是否存在而改变：让 `auto` 默认选 AppContainer，会让每台探针失败的机器都静默回退直跑，把实际交付行为说错。安装包由 `scripts/package-sd-windows.sh`（dist 阶段编译）与 `assemble-backend.mjs`（`--expect-sdbox` 门禁）携带 `sdbox.exe`；改默认值需另行评审 |
+| D6 | Windows 默认提供器 | `auto` 在 Windows 上解析为 `appcontainer`，与 macOS（Seatbelt）、Linux（Bubblewrap）一致——三个桌面平台的安装包都默认启用各自的原生沙箱（负责人决定 2026-11-26）。启动器不可用时的降级沿用 macOS 的既定做法：启动探测（`sdbox.exe --probe`，10 秒上限）失败不拦截、不弹窗，本次会话直跑，唯一展示处是「设置 › 连接 › 沙箱网络」的沙箱状态行；Runner 启动时还会再探测一次，失败则回退 `none` 并记入 `/health.sandbox.attempted`。安装包已携带 `sdbox.exe`，无需另配路径（源码运行时可用 `--sdbox <路径>` 或 `SCIENCE_AGENT_SDBOX_PATH` 指定）；显式的 `SCIENCE_AGENT_SANDBOX_PROVIDER=none` 仍然可选 | 交付行为要与 macOS/Linux 一致：Windows 安装包默认带沙箱。此前「`auto` 走直跑」的理由是探针失败的机器会静默回退、把交付行为说错——该顾虑由状态行消除（回退不再静默），且 Runner 侧的探测回退让缺失启动器不至于锁死用户。安装包由 `scripts/package-sd-windows.sh`（dist 阶段编译）与 `assemble-backend.mjs`（`--expect-sdbox` 门禁）携带 `sdbox.exe`。范围说明：程序演进的 Python 边车目前只有 Bubblewrap/Seatbelt 后端、没有 AppContainer 后端，因此在 Windows 上仍逐次确认后直跑，状态行如实说明 |
 
 ## 验收标准
 

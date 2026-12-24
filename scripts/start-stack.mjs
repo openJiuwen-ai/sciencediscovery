@@ -230,19 +230,19 @@ else if (isWindows) {
 }
 
 // Sandbox provider resolution: `auto` follows the runner's default per host.
-// Windows resolves to direct execution (`none`) by design decision D6 — the
-// packaged install does carry sdbox.exe, but the default provider is a product
-// decision, so AppContainer stays opt-in. The runner probes its own capability
-// at startup and falls back to direct execution when the launcher cannot start
-// a container, so the startup chain never exits here. AppContainer is opt-in
-// with SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer. `none` is also the macOS
-// direct-execution opt-in ([mac-direct]): the shell passes it only for an
-// installation that turned the switch on, and the evolve side still enforces
-// the per-run confirmation on top.
+// Every desktop platform resolves to its own sandbox — Seatbelt on macOS,
+// bubblewrap on Linux, AppContainer on Windows — so an install is sandboxed by
+// default everywhere (user requirement 2026-12-24). The packaged install
+// carries sdbox.exe and `runnerEnv` below points SCIENCE_AGENT_SDBOX_PATH at
+// it. The runner probes its own capability at startup and falls back to direct
+// execution when the launcher is missing or cannot start a container, so the
+// startup chain never exits here. `none` chooses direct execution explicitly;
+// on macOS the shell passes it for an installation that turned the switch on
+// ([mac-direct]), and the evolve side still enforces the per-run confirmation.
 let sandboxProvider = process.env.SCIENCE_AGENT_SANDBOX_PROVIDER ?? "auto";
 if (sandboxProvider === "auto") {
   if (isMac) sandboxProvider = "seatbelt";
-  else if (isWindows) sandboxProvider = "none";
+  else if (isWindows) sandboxProvider = "appcontainer";
   else sandboxProvider = "bubblewrap";
 }
 if (!["", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(sandboxProvider)) {

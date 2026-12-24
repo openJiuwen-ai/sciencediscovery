@@ -26,9 +26,13 @@ import {
 } from "@sciencediscovery/schema";
 
 export function hostSandboxKind(platform: NodeJS.Platform = process.platform): SandboxKind {
-  // [windows-desktop] Windows has no bubblewrap/seatbelt equivalent;
-  // the runner executes directly ("none") until the optional WSL sandbox
-  // plugin (Provider B) is installed.
+  // Picks the SYSTEM ENVIRONMENT REVISION ID and the package-spec wording —
+  // the only distinction made downstream is seatbelt vs. everything else, so
+  // Windows shares the Linux revision here either way. This is NOT the default
+  // execution provider: that is resolved per process from `auto` (AppContainer
+  // on Windows, see services/runner/src/server.ts loadRunnerConfig), and the
+  // provenance recorder reads the kind the Runner actually runs from /health,
+  // falling back to this only when the Runner cannot be reached.
   return platform === "darwin" ? "seatbelt" : platform === "win32" ? "none" : "bubblewrap";
 }
 

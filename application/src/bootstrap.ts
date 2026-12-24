@@ -222,19 +222,17 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
     // Ship the new desktop UI as the renderer payload.
     SCIENCE_AGENT_WEB_DIR: "apps/desktop/dist",
   };
-  // Windows has no bubblewrap or Seatbelt, so program evolution would be
-  // refused outright. This opts the installation into direct candidate
-  // execution — which is *not* a sandbox: a candidate runs with the user's
-  // own file, network and environment access. The API still refuses any run
-  // whose goal does not carry the user's confirmation, collected by the
-  // create dialog's warning switch. Set here and nowhere else, so a server
-  // deployment cannot pick it up by accident.
-  // [F25] darwin no longer "NEVER" sets this pair: since U5c (owner
-  // decision 2026-11-23) the shell injects it per-spawn for a darwin
-  // installation too (see main.ts darwinDirectEnv) — when the opt-in file
-  // says so, or the session's Seatbelt probe failed. This win32 branch
-  // remains the unconditional hard-set for the platform that has no
-  // sandbox story at all; darwin's is conditional and spawn-scoped.
+  // Windows code execution (run_python / run_shell) is sandboxed by default
+  // now (issue #1690): the installer carries the AppContainer launcher and the
+  // runner resolves `auto` to it. Program EVOLUTION is a different path — its
+  // Python sidecar has backends for bwrap and Seatbelt only, no AppContainer —
+  // so on Windows it still runs candidates directly, under the per-run
+  // confirmation the API enforces (`--allow-direct`). Until the sidecar gains
+  // an AppContainer backend this opt-in stays the Windows default for that one
+  // path; it does not affect run_python / run_shell, which never read it.
+  // darwin never sets it here: the shell injects the pair per spawn only for
+  // an installation that turned the switch on, or a session whose Seatbelt
+  // probe failed ([F25], U5c owner decision 2026-11-23).
   if (platform === "win32") env.SCIENCE_AGENT_EVOLVE_UNISOLATED = "1";
   // [mac-desktop] W22: the jw venv runs straight out of the sealed .app
   // bundle. Python writes __pycache__/.pyc next to imported sources on

@@ -2226,6 +2226,9 @@ export const EN: Text = {
         status: {
           field: "Sandbox status",
           ok: "✓ macOS sandbox (Seatbelt) running — local code executes sandboxed",
+          /** [windows-desktop] Windows has no opt-in switch, so a green
+           *  row is simply "sandboxed"; the evolution scope note follows. */
+          okWindows: "✓ Windows sandbox (AppContainer) running — local code executes sandboxed; evolution candidates run outside it and still ask to confirm each time.",
           /** [F26] The adopted-stack window: this session attached to an
            *  already-running backend, so the mode the ok/optedOut sentences
            *  would assert is an inference from this shell's inputs, not the
@@ -2251,12 +2254,18 @@ export const EN: Text = {
            *  dot's tooltip with the diagnostics. R execution needs a sandbox
            *  and is refused in this session too (F17). */
           failed: "The sandbox is unavailable: this session runs local code unsandboxed; R execution and persistent shell sessions/kernels are unavailable (see the switch below for what that means); evolution runs still ask to confirm each time.",
+          /** [windows-desktop] The same honest statement for Windows, which
+           *  has no switch below to point at. The way back is a repair. */
+          failedWindows: "The sandbox is unavailable: this session runs local code unsandboxed; R execution and persistent shell sessions/kernels are unavailable; evolution runs still ask to confirm each time. Repairing or reinstalling the app restores the sandbox.",
           /** Composed from detail.failCode — en sentences for the three
-           *  structured causes (spawn-error / signal / exit-code). */
+           *  structured causes (spawn-error / signal / exit-code) plus the two
+           *  the Windows launcher adds (launcher-refused / timeout). */
           failCause: {
             "spawn-error": "Cause: the sandbox-exec command was not found.",
             signal: "Cause: the probe process was killed by a signal before it could confirm Seatbelt.",
             "exit-code": "Cause: Seatbelt may be disabled under MDM control or nested virtualization.",
+            "launcher-refused": "Cause: the Windows sandbox launcher (sdbox.exe) could not create the AppContainer isolation.",
+            timeout: "Cause: the Windows sandbox launcher did not answer within the time limit.",
             },
         },
       },

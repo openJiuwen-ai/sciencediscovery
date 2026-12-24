@@ -345,12 +345,17 @@ test("sandboxNetworkCapability reports the AppContainer boundary without a host 
   assert.match(banner, /domain-allowlist unavailable/);
 });
 
-test("loadRunnerConfig accepts appcontainer as opt-in, resolves auto to direct on Windows, and honours SDBOX path", async () => {
+test("loadRunnerConfig makes AppContainer the Windows default, honours an explicit provider, and the SDBOX path", async () => {
   const cwd = resolve(tmpdir(), "sd-load-config-appcontainer");
   const auto = loadRunnerConfig({ SCIENCE_AGENT_DATA_DIR: "data" }, cwd);
-  // Auto stays direct until packaging stages sdbox.exe (review item 7).
-  assert.equal(auto.sandboxProvider, "none");
+  // `auto` is the platform's own sandbox on Windows too, so an install is
+  // sandboxed by default like macOS and Linux (user requirement 2026-12-24).
+  // The launcher path is left to start-stack.mjs / SCIENCE_AGENT_SDBOX_PATH;
+  // a missing launcher is the Runner's startup fallback, not a config concern.
+  assert.equal(auto.sandboxProvider, "appcontainer");
   assert.equal(auto.sdboxPath, undefined);
+  // Direct execution stays available as an explicit choice.
+  assert.equal(loadRunnerConfig({ SCIENCE_AGENT_DATA_DIR: "data", SCIENCE_AGENT_SANDBOX_PROVIDER: "none" }, cwd).sandboxProvider, "none");
   const explicit = loadRunnerConfig({
     SCIENCE_AGENT_DATA_DIR: "data",
     SCIENCE_AGENT_SANDBOX_PROVIDER: "appcontainer",

@@ -44,7 +44,7 @@ import { createLocalContextService, type LocalContextService } from "./local-con
 import {
   runSelfCheck,
 } from "./wizard-api.ts";
-import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
+import { runAppContainerProbe, runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
 import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileChannelStore, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
@@ -464,11 +464,41 @@ let seatbeltProbeFailedThisSession = false;
 // failure detail is display payload only.
 let seatbeltVerdictThisSession: SeatbeltVerdict | null = null;
 async function probeSeatbeltOnce(): Promise<void> {
-  seatbeltVerdictThisSession = await runSeatbeltProbe(process.platform, (cmd, args) => spawn(cmd, args));
+  // [windows-desktop] Each sandboxed desktop platform probes its own native
+  // sandbox: Seatbelt on darwin, the bundled AppContainer launcher on win32.
+  // Linux is a development host with no shell probe. The verdict shape is
+  // shared, so everything downstream (the direct-mode spawn env, the settings
+  // row) is the same code on both platforms.
+  if (process.platform === "win32") {
+    const launcher = bundledSdboxLauncher();
+    if (launcher) {
+      seatbeltVerdictThisSession = await runAppContainerProbe(launcher, process.platform, (cmd, args) => spawn(cmd, args));
+    } else {
+      // No launcher to probe is itself the finding: say so with the same
+      // spawn-error shape a failed spawn produces, rather than leaving the
+      // session "unknown" — the row must state that this session runs direct.
+      seatbeltVerdictThisSession = {
+        kind: "failed",
+        platform: "win32",
+        reason: "未找到 Windows 沙箱启动器（sdbox.exe）。本次会话将以无沙箱模式运行本地代码。",
+        diagnostics: ["Repair or reinstall ScienceDiscovery to restore the bundled sandbox launcher (native/sdbox/sdbox.exe)."],
+        detail: { failCode: "spawn-error", spawnError: "the installed payload carries no native/sdbox/sdbox.exe" },
+      };
+    }
+  } else {
+    seatbeltVerdictThisSession = await runSeatbeltProbe(process.platform, (cmd, args) => spawn(cmd, args));
+  }
   seatbeltProbeFailedThisSession = seatbeltVerdictThisSession.kind === "failed";
   if (seatbeltVerdictThisSession.kind === "failed") {
-    log(`[U5c] Seatbelt probe FAILED: ${seatbeltVerdictThisSession.reason} — continuing unsandboxed (status row in 设置 › 连接 › 沙箱网络); per-run confirmation stays armed.`);
+    log(`[U5c] sandbox probe FAILED (${seatbeltVerdictThisSession.platform}): ${seatbeltVerdictThisSession.reason} — continuing unsandboxed (status row in 设置 › 连接 › 沙箱网络); per-run confirmation stays armed.`);
   }
+}
+/** The AppContainer launcher the installed payload carries, or undefined when
+ *  this is a source checkout or the payload lacks it. */
+function bundledSdboxLauncher(): string | undefined {
+  if (!packaged) return undefined;
+  const candidate = join(packaged.backend, "native", "sdbox", "sdbox.exe");
+  return existsSync(candidate) ? candidate : undefined;
 }
 // [F18] The mode the running stack was actually spawned with — set at the
 // spawn env construction, before any SPA loads. The settings status row
@@ -483,13 +513,22 @@ let directActiveThisSession = false;
  *  external-stack path (ensureBackend's early return), so the flag
  *  always reflects the newest known mode — a later sandboxed spawn
  *  clears it instead of leaving a stale "direct" claim on the row. */
+/** Whether the session's stack must run in direct (unsandboxed) mode.
+ *  darwin: the installation-level opt-in, or a session whose probe failed.
+ *  win32: only a failed probe — Windows has no opt-in switch, because its
+ *  sandbox is on by default and the only reason to run direct is that the
+ *  launcher could not be shown to work. */
 function sessionRunsDirect(): boolean {
-  return IS_DARWIN && (readDirectExecution(app.getPath("userData")) || seatbeltProbeFailedThisSession);
+  if (IS_DARWIN) return readDirectExecution(app.getPath("userData")) || seatbeltProbeFailedThisSession;
+  if (process.platform === "win32") return seatbeltProbeFailedThisSession;
+  return false;
 }
-function darwinDirectEnv(): NodeJS.ProcessEnv {
-  if (!IS_DARWIN) return {};
-  // [F20] Assign on EVERY call — this is the mode THIS spawn enters, not a
-  // one-way latch (a retry/restart that runs sandboxed must clear it).
+/** The env pair that puts a stack spawn in direct mode (see the section
+ *  comment above). Assigns `directActiveThisSession` on EVERY call: it is the
+ *  mode THIS spawn enters, not a one-way latch (a retry/restart that runs
+ *  sandboxed must clear it). */
+function directExecutionEnv(): NodeJS.ProcessEnv {
+  if (!IS_DARWIN && process.platform !== "win32") return {};
   directActiveThisSession = sessionRunsDirect();
   if (!directActiveThisSession) return {};
   return {
@@ -1041,17 +1080,20 @@ async function ensureBackend(
     // over a healthy python tree is the corruption case. Record it so
     // stackFacts reports running (the gate blocks) and stopStack can ask
     // the shared stack to stop by pid instead of "no handle → gate open".
-    // [F21] darwinDirectEnv never runs on the attach path, so the row's
+    // [F21] directExecutionEnv never runs on the attach path, so the row's
     // spawn-time flag would stay false while the session it presents may
     // be direct (probe failed / opt-in on). Derive it from the same inputs
     // the env pair itself uses — the shared opt-in file + this session's
     // probe verdict. [F26] An adopted stack's ACTUAL mode is not knowable
     // from this shell — the payload marks modeKnown:false so the row says
     // "attached, mode not verified" instead of asserting (review round 14);
-    // the inference still rides along for diagnostics.
+    // the inference still rides along for diagnostics. Every platform that
+    // has a session mode to infer runs this (darwin: opt-in or failed probe;
+    // win32: a failed probe) — the inference rides along for diagnostics
+    // and the hedge above is what the row shows.
     externalStackAlive = true;
     stackAdoptedThisSession = true;
-    if (IS_DARWIN) directActiveThisSession = sessionRunsDirect();
+    directActiveThisSession = sessionRunsDirect();
     return true;
   }
   const repoRoot = resolveRepoRoot(process.env, shellDir, packagedRoot);
@@ -1108,7 +1150,7 @@ async function ensureBackend(
       // reads the same opt-in through its own env flag. Every run still needs
       // the per-run confirmation (pre-flight), so this env pair only ever
       // opens the door the user must still knock on per run.
-      ...darwinDirectEnv(),
+      ...directExecutionEnv(),
     };
     if (packaged && dataDir) {
       provisioningThisRun = needsUnpack(dataDir, packaged.resourcesPath);
@@ -1324,7 +1366,7 @@ async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // [U5c] The Seatbelt probe no longer runs here — it moved to app.whenReady
   // (probeSeatbeltOnce, before the wizard/startup fork) so the first-run
   // wizard path probes too. A failure blocks nothing in either flow: the
-  // session flag above already carries it into darwinDirectEnv, and the
+  // session flag above already carries it into directExecutionEnv, and the
   // settings row is where the user reads it. The per-run confirmation door
   // stays armed regardless.
   SD_PERF("seatbelt-probe-prewired");
@@ -1527,7 +1569,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
       ...accountsEnv(),
       ...skillHubEnv(),
       // [mac-direct] same pair as the daily-start spawn site above.
-      ...darwinDirectEnv(),
+      ...directExecutionEnv(),
     };
     if (packaged) {
       provisioningThisRun = needsUnpack(dataDir, packaged.resourcesPath);
@@ -2310,19 +2352,19 @@ ipcMain.handle("sd-shell:direct-execution-set", (_event, on: unknown) => {
 
 // [U5c] The session's sandbox verdict for the settings row's status line —
 // the ONE surface where sandbox health is shown (owner decision 2026-11-23:
-// 初始化不拦截不提示，沙箱监测只在设置). Answers a normalized shape the
+// 初始化不拦截不提示，沙箱监测只在设置). Answers the verdict in a shape the
 // renderer can pin: { kind: "ok" | "failed", platform, detail } — "failed"
-// also carries reason/diagnostics. Non-darwin verdicts are normalized to
-// null (the row is darwin-only; review F14). Registered at top level: the
-// SPA reads it whenever 设置 opens, long after whenReady's single probe.
+// also carries reason/diagnostics. Both sandboxed desktop platforms answer
+// (darwin: Seatbelt, win32: AppContainer); "not-applicable" (Linux, a
+// development host) answers null, so the row has nothing to draw. Registered
+// at top level: the SPA reads it whenever 设置 opens, long after whenReady's
+// single probe.
 ipcMain.handle("sd-shell:seatbelt-status-get", () => {
-  // [U5c] The settings row is the status IPC's only consumer, and the row's
-  // group only renders behind direct.available — a darwin-only answer. A
-  // non-darwin verdict can therefore never be displayed; answering it
-  // anyway would ship a payload state no UI can reach. Normalized here so
-  // the bridge type stays two-state (ok | failed) and the desktop copy
-  // carries no dead branch (review F14). [F18] directActive is the mode
-  // the running stack was spawned with (set inside darwinDirectEnv), so
+  // [U5c] The settings row is the status IPC's only consumer. [F14] The
+  // bridge type stays two-state (ok | failed): a not-applicable verdict
+  // (Linux) answers null rather than a state the row cannot draw, so the
+  // desktop copy carries no dead branch. [F18] directActive is the mode
+  // the running stack was spawned with (set inside directExecutionEnv), so
   // the row describes the live stack, not a mid-session switch toggle.
   if (seatbeltVerdictThisSession?.kind === "failed") {
     return {
@@ -3039,7 +3081,7 @@ void app.whenReady().then(async () => {
   }
 
   // [U5c] Probe Seatbelt ONCE per session, before the wizard/startup fork —
-  // both flows consume the result through darwinDirectEnv (the spawn env
+  // both flows consume the result through directExecutionEnv (the spawn env
   // pair) and the settings row (the IPC pull below). The first-run wizard
   // path previously never probed, so a broken-sandbox machine would spawn a
   // Seatbelt stack and die mid-boot instead of running direct from the

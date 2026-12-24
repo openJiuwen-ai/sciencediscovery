@@ -31,31 +31,54 @@ export interface SeatbeltProbeOutcome {
   spawnError?: string;
 }
 
+/** What the Windows launcher probe reports back. Same shape as the Seatbelt
+ *  outcome plus the launcher's stdout: sdbox.exe prints its own verdict line
+ *  (`appcontainer=ok` / `appcontainer=fail:<why>`) because a container that
+ *  starts but is not really isolated can still exit 0 — the text is the
+ *  authority, the exit code only corroborates it. */
+export interface AppContainerProbeOutcome extends SeatbeltProbeOutcome {
+  stdout: string;
+  /** The executable that was probed, named in the diagnostics. */
+  launcherPath?: string;
+}
+
 /** Machine-readable failure shape (review follow-up): the shell passes this
  *  to the error page, which renders its copy per locale from `failCode` +
  *  `signal`/`exitCode`/`spawnError`. The zh `reason` stays on the verdict as
  *  the log line and the no-JS/static fallback — the page's EN dictionary is
  *  keyed by `failCode`, never by translating that string. */
 export type SeatbeltFailCode = "spawn-error" | "signal" | "exit-code";
+/** The Windows launcher's own failure classes, added to the Seatbelt set so
+ *  the settings row can localize a cause on either platform. `launcher-refused`
+ *  is sdbox.exe reporting `appcontainer=fail:<why>`; `timeout` is a probe that
+ *  gave no verdict within the ceiling. */
+export type SandboxFailCode = SeatbeltFailCode | "launcher-refused" | "timeout";
 
 export interface SeatbeltFailureDetail {
-  failCode: SeatbeltFailCode;
+  failCode: SandboxFailCode;
   /** Set when failCode === "signal" (the signal that killed the probe). */
   signal?: NodeJS.Signals;
   /** Set when failCode === "exit-code" (sandbox-exec's non-zero exit). */
   exitCode?: number;
   /** The spawn error message when failCode === "spawn-error". */
   spawnError?: string;
+  /** The launcher's own `appcontainer=fail:` text when failCode === "launcher-refused". */
+  launcherReason?: string;
 }
 
+/** A sandbox verdict for either desktop platform that has a native sandbox.
+ *  "not-applicable" is the answer when the probe asked about does not belong
+ *  to the platform: Linux to the shell (a development host whose bubblewrap is
+ *  checked by the launcher CLI), or a platform asked about the other one's
+ *  sandbox. The main process normalizes it away before the settings row. */
 export type SeatbeltVerdict =
-  | { kind: "ok"; platform: "darwin" }
-  | { kind: "failed"; platform: "darwin"; reason: string; diagnostics: string[]; detail: SeatbeltFailureDetail }
-  | { kind: "not-applicable"; platform: "win32" | "linux" };
+  | { kind: "ok"; platform: "darwin" | "win32" }
+  | { kind: "failed"; platform: "darwin" | "win32"; reason: string; diagnostics: string[]; detail: SeatbeltFailureDetail }
+  | { kind: "not-applicable"; platform: NodeJS.Platform };
 
 /**
- * Pure decision over a probe outcome (and the platform, so win32/linux
- * short-circuit without ever spawning). [F25] The reason strings feed the
+ * Pure decision over a probe outcome (and the platform, so linux
+ * short-circuits without ever spawning). [F25] The reason strings feed the
  * settings status row's tooltip (设置 › 连接 › 沙箱网络) — the retired fail-closed
  * error page was their old consumer; diagnostics are the commands the
  * tooltip suggests the user runs.
@@ -65,10 +88,9 @@ export function interpretSeatbeltProbe(
   platform: NodeJS.Platform,
 ): SeatbeltVerdict {
   if (platform !== "darwin") {
-    // Windows has no Seatbelt and no fail-closed contract (Provider A runs
-    // unsandboxed by design — SCIENCE_AGENT_EVOLVE_UNISOLATED, B1-4); Linux
-    // is a dev-only host. Neither wizard ever shows this check.
-    return { kind: "not-applicable", platform: platform as "win32" | "linux" };
+    // Windows has its own probe and interpreter below (runAppContainerProbe);
+    // Linux is a dev-only host with no desktop status row.
+    return { kind: "not-applicable", platform };
   }
   if (outcome.spawnError) {
     return {
@@ -183,3 +205,134 @@ export async function runSeatbeltProbe(
  * served, seatbelt-error.html) were removed with the gate; this module now
  * exports only the probe itself (runSeatbeltProbe + the pure interpreter).
  */
+
+// --- Windows AppContainer (issue #1690) -------------------------------------------
+// Windows is sandboxed by default like macOS, through the launcher the
+// installer carries (`native/sdbox/sdbox.exe`). The shell probes it the same
+// way — once, at startup, with a ceiling — and a failure is handled the way
+// the macOS one is (owner decision 2026-11-23): nothing is blocked, the
+// session runs direct, and the settings status row is the one place it shows.
+
+/** The verdict line a successful launcher probe prints. */
+export const APPCONTAINER_PROBE_OK = "appcontainer=ok";
+/** The launcher's failure line prefix; the rest is its own reason. */
+export const APPCONTAINER_PROBE_FAIL = "appcontainer=fail:";
+
+/**
+ * Pure decision over the Windows launcher's probe. Mirrors the Seatbelt
+ * interpreter's verdict shape and fail codes so the settings row needs no
+ * platform branch to show a cause; the two Windows-only codes cover what the
+ * launcher adds — its own refusal text, and a probe that never answered.
+ */
+export function interpretAppContainerProbe(
+  outcome: AppContainerProbeOutcome,
+  platform: NodeJS.Platform,
+): SeatbeltVerdict {
+  // Only Windows has this probe. Off Windows the answer is "not applicable",
+  // never "ok": handing the Seatbelt interpreter a darwin platform here would
+  // return a healthy verdict for a probe that never ran.
+  if (platform !== "win32") return { kind: "not-applicable", platform };
+  const reinstall = "Repair or reinstall ScienceDiscovery to restore the bundled sandbox launcher (native/sdbox/sdbox.exe).";
+  if (outcome.spawnError) {
+    return {
+      kind: "failed",
+      platform: "win32",
+      reason: "未找到 Windows 沙箱启动器（sdbox.exe）。本次会话将以无沙箱模式运行本地代码。",
+      diagnostics: [reinstall],
+      detail: { failCode: "spawn-error", spawnError: outcome.spawnError },
+    };
+  }
+  // The verdict line is the authority. A launcher that exits 0 without it
+  // has not proved a container started, so that is a refusal, not a pass.
+  const line = outcome.stdout.split(/\r?\n/).map((part) => part.trim()).find((part) => part.startsWith("appcontainer="));
+  if (line === APPCONTAINER_PROBE_OK && outcome.code === 0) return { kind: "ok", platform: "win32" };
+  if (outcome.code === null && outcome.signal === "SIGKILL") {
+    return {
+      kind: "failed",
+      platform: "win32",
+      reason: "Windows 沙箱启动器在限定时间内没有返回结果，无法确认沙箱可用。本次会话将以无沙箱模式运行本地代码。",
+      diagnostics: [`${outcome.launcherPath ?? "sdbox.exe"} --probe   # 手动复现探测`],
+      detail: { failCode: "timeout" },
+    };
+  }
+  const launcherReason = line?.startsWith(APPCONTAINER_PROBE_FAIL)
+    ? line.slice(APPCONTAINER_PROBE_FAIL.length).trim()
+    : "";
+  if (launcherReason) {
+    return {
+      kind: "failed",
+      platform: "win32",
+      reason: `Windows 沙箱无法启动（${launcherReason}）。本次会话将以无沙箱模式运行本地代码。`,
+      diagnostics: [
+        `${outcome.launcherPath ?? "sdbox.exe"} --probe   # 手动复现探测`,
+        "Check that the AppContainer service is available and that security software allows the launcher to start.",
+      ],
+      detail: { failCode: "launcher-refused", launcherReason },
+    };
+  }
+  return {
+    kind: "failed",
+    platform: "win32",
+    reason: "Windows 沙箱探测没有得到明确结果。本次会话将以无沙箱模式运行本地代码。",
+    diagnostics: [
+      `${outcome.launcherPath ?? "sdbox.exe"} --probe   # 手动复现探测`,
+      reinstall,
+    ],
+    detail: { failCode: "exit-code", exitCode: outcome.code ?? undefined },
+  };
+}
+
+/** Thin IO for the Windows launcher probe. The spawn function is injectable
+ *  so tests never start a real AppContainer. Unlike the Seatbelt probe this
+ *  one must READ the child: the launcher's verdict line, not its exit code,
+ *  decides, so the spawn contract requires a readable stdout — a spawn that
+ *  could not provide it is a type error here rather than a probe that silently
+ *  sees no output and reports the sandbox broken on every launch. */
+export type AppContainerProbeSpawn = (
+  command: string,
+  args: string[],
+) => Pick<ChildProcessWithoutNullStreams, "on" | "stdout">;
+export async function runAppContainerProbe(
+  launcherPath: string,
+  platform: NodeJS.Platform,
+  spawnImpl: AppContainerProbeSpawn,
+  timeoutMs: number = SEATBELT_PROBE_TIMEOUT_MS,
+  timerSetTimeout: typeof setTimeout = setTimeout,
+  timerClearTimeout: typeof clearTimeout = clearTimeout,
+): Promise<SeatbeltVerdict> {
+  if (platform !== "win32") return interpretAppContainerProbe({ code: 0, signal: null, stdout: "" }, platform);
+  return new Promise<SeatbeltVerdict>((resolve) => {
+    let settled = false;
+    let child: ReturnType<AppContainerProbeSpawn> | null = null;
+    let stdout = "";
+    const finish = (outcome: Omit<AppContainerProbeOutcome, "stdout" | "launcherPath">) => {
+      if (!settled) {
+        settled = true;
+        if (timer) timerClearTimeout(timer);
+        resolve(interpretAppContainerProbe({ ...outcome, stdout, launcherPath }, platform));
+      }
+    };
+    const timer = timeoutMs > 0
+      ? timerSetTimeout(() => {
+          // A wedged launcher gets the same verdict as a killed one, and the
+          // child is killed so it cannot linger.
+          const c = child;
+          if (c && typeof (c as { kill?: unknown }).kill === "function") {
+            try { (c as unknown as { kill: (sig?: NodeJS.Signals) => void }).kill("SIGKILL"); } catch { /* already gone */ }
+          }
+          finish({ code: null, signal: "SIGKILL" });
+        }, timeoutMs)
+      : null;
+    try {
+      child = spawnImpl(launcherPath, ["--probe"]);
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => { stdout += chunk; });
+      child.on("error", (err: NodeJS.ErrnoException) =>
+        finish({ code: null, signal: null, spawnError: err.message }));
+      child.on("close", (code: number | null, signal: NodeJS.Signals | null) =>
+        finish({ code, signal }));
+    } catch (err) {
+      finish({ code: null, signal: null, spawnError: String(err) });
+    }
+  });
+}

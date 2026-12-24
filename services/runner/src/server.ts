@@ -384,14 +384,16 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
   if (!["auto", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(requestedProvider)) {
     throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none");
   }
-  // [windows-desktop] `auto` stays on the direct provider on Windows (design
-  // D6): making AppContainer the default is a product decision for the shipped
-  // installer, not a side effect of the launcher being present. The packaged
-  // install does carry sdbox.exe now (assemble-backend.mjs stages it), so
-  // AppContainer is opt-in with SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer
-  // and needs no extra path configuration.
+  // `auto` resolves to the platform's own sandbox on every desktop platform,
+  // so a Windows install behaves like macOS and Linux: sandboxed by default.
+  // AppContainer needs the launcher the installer carries (assemble-backend.mjs
+  // stages sdbox.exe under <backend>/native/sdbox, and start-stack.mjs points
+  // SCIENCE_AGENT_SDBOX_PATH at it). A host where it is missing or refuses to
+  // start is not locked out — startRunnerServer probes the provider first and
+  // falls back to direct execution, reporting the failed attempt on /health.
+  // SCIENCE_AGENT_SANDBOX_PROVIDER=none still chooses direct execution explicitly.
   const sandboxProvider = requestedProvider === "auto"
-    ? (process.platform === "darwin" ? "seatbelt" : process.platform === "win32" ? "none" : "bubblewrap")
+    ? (process.platform === "darwin" ? "seatbelt" : process.platform === "win32" ? "appcontainer" : "bubblewrap")
     : requestedProvider as "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   return {
     authToken: env.SCIENCE_AGENT_RUNNER_TOKEN?.trim() || "sciencediscovery-runner-local",

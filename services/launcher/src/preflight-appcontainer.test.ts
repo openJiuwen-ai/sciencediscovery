@@ -54,11 +54,38 @@ test("serve options accept the appcontainer provider and an explicit sdbox path"
   );
 });
 
-test("auto stays on direct execution on Windows until packaging ships sdbox.exe (review item 7)", async (context) => {
+test("auto selects AppContainer on Windows, and degrades honestly when the launcher is missing", async (context) => {
+  // The installer carries sdbox.exe, so `auto` is the platform's own sandbox
+  // on Windows exactly as it is on macOS and Linux (user requirement
+  // 2026-12-24). What must NOT happen when the launcher is absent is a crash
+  // or a silent claim of a sandbox: preflight reports the provider it wanted
+  // and that it is unusable, and the Runner falls back to direct execution.
   const workspace = await mkdtemp(join(tmpdir(), "sd-preflight-auto-"));
   context.after(() => rm(workspace, { force: true, recursive: true }));
-  // Even with a usable sdbox.exe on PATH, auto must not pick AppContainer
-  // while packaged Windows installs do not carry the launcher.
+  await mkdir(join(workspace, "empty-bin"), { recursive: true });
+  const warnings: string[] = [];
+  const result = await runPreflight({
+    bwrapPath: "unused",
+    dataDir: join(workspace, "data"),
+    env: { PATH: join(workspace, "empty-bin") },
+    platform: "win32",
+    sandboxProvider: "auto",
+    sdboxPath: "sdbox.exe",
+    skipSandboxCheck: false,
+    warn: (message) => warnings.push(message),
+  });
+  assert.equal(result.sandboxProvider, "appcontainer");
+  assert.equal(result.sandboxUsable, false);
+  assert.equal(result.sdboxPath, undefined);
+  assert.match(warnings.join("\n"), /Windows AppContainer launcher \(sdbox\.exe\) is missing/);
+});
+
+test("auto with a launcher on PATH resolves it, exactly like the explicit provider", async (context) => {
+  // Same inputs as the explicit "bundled sdbox.exe" case below, reached through
+  // `auto`: the default must not be a second, weaker code path.
+  const workspace = await mkdtemp(join(tmpdir(), "sd-preflight-auto-"));
+  context.after(() => rm(workspace, { force: true, recursive: true }));
+  const warnings: string[] = [];
   const result = await runPreflight({
     bwrapPath: "unused",
     dataDir: join(workspace, "data"),
@@ -67,10 +94,18 @@ test("auto stays on direct execution on Windows until packaging ships sdbox.exe 
     sandboxProvider: "auto",
     sdboxPath: "sdbox.exe",
     skipSandboxCheck: false,
-    warn: () => {},
+    warn: (message) => warnings.push(message),
   });
-  assert.equal(result.sandboxProvider, "none");
-  assert.equal(result.sandboxUsable, false);
+  assert.equal(result.sandboxProvider, "appcontainer");
+  if (result.sdboxPath === undefined) {
+    // sdbox.exe is a build artifact that never travels through git; on a
+    // checkout without it the launcher is honestly reported missing.
+    assert.equal(result.sandboxUsable, false);
+    assert.match(warnings.join("\n"), /is missing/);
+    return;
+  }
+  assert.equal(result.sdboxPath, SDBOX_PATH);
+  assert.deepEqual(warnings, []);
 });
 
 test("runPreflight probes the bundled sdbox.exe and reports it usable", async (context) => {

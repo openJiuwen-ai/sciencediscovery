@@ -6,7 +6,7 @@
 
 | 对象 | 身份与生命周期 |
 |---|---|
-| Runner | 已注册的本地、经 SSH 隧道或直接连接的受管执行端；Linux/macOS 的命令经过 Bubblewrap/Seatbelt 沙箱，Windows 桌面 Runner 当前为无沙箱直接执行 |
+| Runner | 已注册的本地、经 SSH 隧道或直接连接的受管执行端；命令在 Linux/macOS/Windows 上分别经过 Bubblewrap/Seatbelt/AppContainer 沙箱，沙箱无法启动时退回无沙箱直接执行并在设置页提示 |
 | Workspace | 一个 Agent 实例在一个 Runner 上使用的持久文件夹；Session 主 Agent 和每个子 Agent 各有独立根目录 |
 | Environment | 在 Runner 内按 ID 选择、解析为最新版本的受管环境，可同时安装 Python 和 R |
 | Revision | 记录包状态与来源，不是可选择执行的历史环境副本 |

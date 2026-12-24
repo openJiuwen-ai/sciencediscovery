@@ -71,10 +71,12 @@ interface SdShellJiuwen {
   /** [U5c] This session's sandbox probe verdict, pulled by the settings
    *  row's status line. `kind: "failed"` carries the failure's
    *  reason/diagnostics plus a structured `detail` (failCode) so the row
-   *  can localize the cause; `ok` carries no detail. The bridge never
-   *  answers "not-applicable" — the main process normalizes non-darwin
-   *  verdicts to null because the row's group is darwin-only (review F14).
-   *  Absent in a plain browser and in builds whose preload predates U5c. */
+   *  can localize the cause; `ok` carries no detail. `platform` names the
+   *  native sandbox that answered — "darwin" (Seatbelt) or "win32"
+   *  (AppContainer, issue #1690) — so the row can speak the right name.
+   *  The bridge never answers "not-applicable": the main process answers
+   *  null for a host with no desktop sandbox (review F14). Absent in a
+   *  plain browser and in builds whose preload predates U5c. */
   seatbeltStatus?: () => Promise<SeatbeltStatusPayload | null>;
   /** Open an http(s) URL in the system browser. The shell validates the
    *  scheme itself and answers false when it cannot open the URL. Absent in
@@ -138,17 +140,26 @@ export function delegateExternalToShell(url: string): boolean {
 
 /** [U5c] The normalized verdict the settings row renders from. [F18]
  *  `directActive` is the mode the running stack was spawned with (the
- *  session flag the main process set inside darwinDirectEnv), so the row
+ *  session flag the main process set inside directExecutionEnv), so the row
  *  describes the live stack even right after a mid-session switch toggle —
- *  the switch shows the desired state, the row the current one. */
+ *  the switch shows the desired state, the row the current one.
+ *  `platform` picks the sandbox's name in the copy; the four darwin
+ *  failCodes and the two launcher ones share one table. */
 export type SeatbeltStatusPayload =
-  | { kind: "ok"; platform: "darwin"; directActive: boolean; modeKnown: boolean }
+  | { kind: "ok"; platform: "darwin" | "win32"; directActive: boolean; modeKnown: boolean }
   | {
     kind: "failed";
-    platform: "darwin";
+    platform: "darwin" | "win32";
     reason: string;
     diagnostics: string[];
-    detail: { failCode: "spawn-error" | "signal" | "exit-code"; signal?: string; exitCode?: number; spawnError?: string };
+    detail: {
+      failCode: "spawn-error" | "signal" | "exit-code" | "launcher-refused" | "timeout";
+      signal?: string;
+      exitCode?: number;
+      spawnError?: string;
+      /** The launcher's own `appcontainer=fail:` text (failCode "launcher-refused"). */
+      launcherReason?: string;
+    };
     directActive: boolean;
     modeKnown: boolean;
   };
