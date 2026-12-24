@@ -1496,6 +1496,33 @@ export interface SandboxEgress {
 }
 
 /**
+ * Downgrade a non-none network policy to `none` for sandboxes that cannot
+ * enforce it today. The AppContainer has no in-container egress broker (B4),
+ * so `domain-allowlist`/`open` used to fail closed 47ms into dispatch —
+ * before any code ran — on machines whose global snapshot carried them. The
+ * container's zero-capability token already denies every outbound socket, so
+ * running offline is at least as strict as the snapshotted policy; the
+ * execution result reports the downgrade through `networkPolicyDowngraded`
+ * while `networkAccessRevision` still names the original snapshot.
+ *
+ * Other sandbox kinds return the access unchanged: bubblewrap and the
+ * Windows direct-execution `none` path enforce non-none policies through the
+ * egress gateway, and downgrading those would silently loosen them.
+ */
+export function downgradeUnsupportedNetworkPolicy(
+  access: SandboxNetworkAccess,
+  sandbox: SandboxKind,
+): { access: SandboxNetworkAccess; downgraded: boolean } {
+  if (sandbox !== "appcontainer" || access.mode === "none") {
+    return { access, downgraded: false };
+  }
+  return {
+    access: { ...access, mode: "none" as const },
+    downgraded: true,
+  };
+}
+
+/**
  * Resolve the egress plumbing for one execution. `none` needs nothing;
  * `domain-allowlist` fails closed when the host has no bridge interpreter or
  * the runner has no gateway registry, rather than running unfiltered.
@@ -2484,9 +2511,13 @@ export async function executePython(
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   if (kernelMode !== "ephemeral") throw new Error("Persistent execution requires the kernel manager");
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
+  // Same AppContainer downgrade as executeShell: run offline rather than
+  // fail closed on a non-none policy the container cannot enforce (W16, D3 F-A).
+  const { access: effectiveNetworkAccess, downgraded: networkPolicyDowngraded } =
+    downgradeUnsupportedNetworkPolicy(baseNetworkAccess, executorSandboxKind(config));
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
-    ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
+  const networkAccess = effectiveNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? effectiveNetworkAccess : {
+    ...effectiveNetworkAccess, revision: `${effectiveNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
   assertSingleWorkspaceMount(request.permissionEpoch, "Python execution");
@@ -2685,6 +2716,7 @@ export async function executePython(
     networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision),
     networkAccessRevision: baseNetworkAccess.revision,
     networkPolicy: networkAccess.mode,
+    ...(networkPolicyDowngraded ? { networkPolicyDowngraded: true } : {}),
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
@@ -2710,9 +2742,15 @@ export async function executeShell(
   if (!request.code.trim()) throw new Error("Shell code is required");
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
+  // AppContainer has no in-container egress broker yet (B4): a non-none
+  // snapshotted policy used to fail closed before any code ran. Run offline
+  // instead — the container's zero-capability token already denies every
+  // outbound socket — and report it on the result (W16, D3 F-A).
+  const { access: effectiveNetworkAccess, downgraded: networkPolicyDowngraded } =
+    downgradeUnsupportedNetworkPolicy(baseNetworkAccess, executorSandboxKind(config));
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
-    ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
+  const networkAccess = effectiveNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? effectiveNetworkAccess : {
+    ...effectiveNetworkAccess, revision: `${effectiveNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
   assertSingleWorkspaceMount(request.permissionEpoch, "Shell execution");
@@ -2969,6 +3007,7 @@ export async function executeShell(
     networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision),
     networkAccessRevision: baseNetworkAccess.revision,
     networkPolicy: networkAccess.mode,
+    ...(networkPolicyDowngraded ? { networkPolicyDowngraded: true } : {}),
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,

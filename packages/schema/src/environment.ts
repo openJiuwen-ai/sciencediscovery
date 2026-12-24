@@ -303,6 +303,14 @@ export interface ScientificExecutionResult {
   modifiedFiles: string[];
   /** Effective network mode; host means unrestricted direct execution. */
   networkPolicy: SandboxNetworkMode | "host";
+  /**
+   * The runner downgraded this execution's sandbox network policy to `none`
+   * before launch: the epoch snapshotted a non-none policy that the sandbox
+   * kind cannot enforce (the AppContainer has no egress broker yet), so the
+   * run stayed offline instead of failing closed. `networkAccessRevision`
+   * still names the original policy snapshot that was downgraded.
+   */
+  networkPolicyDowngraded?: boolean;
   /** Revision of the sandbox network policy snapshot this execution ran under. */
   networkAccessRevision?: string;
   /**
