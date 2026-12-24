@@ -80,8 +80,11 @@ test("packagedEnv injects the packaged-mode contract (win32)", () => {
   // candidate scan must not guess between dataDir and payload layouts.
   assert.equal(env.SD_JW_FROZEN_EXE, join("C:\\res", "backend", "jw", "frozen", "sd-jw", "sd-jw", "sd-jw.exe"));
   assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, env.SCIENCE_AGENT_SD_SERVICES_EXE);
-  // The Windows-only unisolated opt-in (Seatbelt exists nowhere on win32).
-  assert.equal(env.SCIENCE_AGENT_EVOLVE_UNISOLATED, "1");
+  // Program evolution is sandboxed on win32 through the AppContainer launcher
+  // like run_python / run_shell, so the packaged env must NOT opt Windows into
+  // direct execution. The unisolated pair is injected per spawn by main.ts only
+  // for a session whose launcher probe failed — the same rule as darwin.
+  assert.equal(env.SCIENCE_AGENT_EVOLVE_UNISOLATED, undefined);
 });
 
 test("the packaged Hyperbot backend is forwarded to the stack", async (t) => {
@@ -111,9 +114,10 @@ test("packagedEnv: darwin uses POSIX venv paths and NEVER opts into unisolated",
   assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, env.SCIENCE_AGENT_SD_SERVICES_EXE);
   // Same W1 fix on darwin: never fall back to process.env.HOME (~ on macOS).
   assert.equal(env.JIUWENSWARM_HOME, join("/data", "jiuwenswarm-home"));
-  // Seatbelt answers on darwin without any opt-in; the unisolated escape
-  // hatch stays a Windows-only contract (defense in depth even though the
-  // api's darwin branch ignores the flag today).
+  // No platform opts into direct execution through the packaged env: darwin
+  // answers with Seatbelt, win32 with AppContainer, and the unisolated escape
+  // hatch is injected per spawn by main.ts (installation switch on darwin, or
+  // a failed sandbox probe on either platform).
   assert.equal(env.SCIENCE_AGENT_EVOLVE_UNISOLATED, undefined);
   // [mac-desktop] W22: the jw venv runs straight out of the sealed bundle —
   // Python must never write bytecode there or the codesign seal breaks.
