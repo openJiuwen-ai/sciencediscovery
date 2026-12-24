@@ -444,18 +444,19 @@ function pushUpdateCard(model: UpdateCardModel): void {
 
 // --- [mac-direct] installation-level opt-in -----------------------------------
 //
-// The env pair every stack spawn carries when the darwin installation opted
-// into direct candidate execution. SCIENCE_AGENT_SANDBOX_PROVIDER=none puts
+// The env pair every stack spawn carries when it must run in direct mode on a
+// sandboxed desktop platform (darwin or win32). SCIENCE_AGENT_SANDBOX_PROVIDER=none puts
 // the runner itself in direct mode (start-stack whitelists "none" and the
 // runner's own provider whitelist accepts it), and SCIENCE_AGENT_EVOLVE_
-// UNISOLATED=1 answers the evolve API's opt-in question the same way the
-// Windows shell always does. The pair injects in two darwin cases: the
+// UNISOLATED=1 answers the evolve API's opt-in question the same way on
+// both sandboxed desktop platforms. The pair injects on darwin in two
+// cases and on win32 in one: the darwin
 // installation-level opt-in, AND a session whose Seatbelt probe FAILED —
 // [U5c, owner decision 2026-11-23] a probe failure must not keep the user
 // out and must not surface anywhere in the boot flow; the stack runs direct
 // and 设置 › 连接 › 沙箱网络's sandbox status row is the one place that says so. Both
-// stay absent on an install whose probe passed — Seatbelt answers there,
-// untouched. Read per spawn (not cached): the settings row can flip while a
+// stay absent on an install whose probe passed — the native sandbox answers
+// there (Seatbelt on darwin, the bundled launcher on win32), untouched. Read per spawn (not cached): the settings row can flip while a
 // stack is running, and the next spawn — not this one — is what the row's
 // "applies on restart" copy promises.
 let seatbeltProbeFailedThisSession = false;
@@ -517,7 +518,9 @@ let directActiveThisSession = false;
  *  darwin: the installation-level opt-in, or a session whose probe failed.
  *  win32: only a failed probe — Windows has no opt-in switch, because its
  *  sandbox is on by default and the only reason to run direct is that the
- *  launcher could not be shown to work. */
+ *  launcher could not be shown to work. Program evolution follows the same
+ *  verdict on both platforms: confined while the probe passed, direct with a
+ *  per-run confirmation when it failed. */
 function sessionRunsDirect(): boolean {
   if (IS_DARWIN) return readDirectExecution(app.getPath("userData")) || seatbeltProbeFailedThisSession;
   if (process.platform === "win32") return seatbeltProbeFailedThisSession;
