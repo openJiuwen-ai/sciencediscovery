@@ -2121,7 +2121,7 @@ async function executeAgentRun(
         name: input.name?.trim() || defaultName,
         path: input.path,
         parentSubagentId,
-        referenceSnapshot: turnId => reportReferences.snapshot(turnId),
+        referenceSnapshot: (turnId, artifactId) => reportReferences.snapshot(turnId, artifactId),
         validateReport: async ({ kind, body, references }) => {
           assertReportCitationContract(kind, body, references, citationsEnabled);
           if (!citationsEnabled || !memoryGraphClient) return;
