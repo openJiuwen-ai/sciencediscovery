@@ -94,7 +94,7 @@ test("the automation surface stylesheet is loaded", () => {
   const css = readFileSync(new URL("../src/styles/automation.css", import.meta.url), "utf8");
   const index = readFileSync(new URL("../src/styles/index.css", import.meta.url), "utf8");
   assert.ok(index.includes('@import "./automation.css";'));
-  assert.match(css, /\.automation-page\s*\{[\s\S]*?position:\s*fixed;/u);
+  assert.match(css, /\.automation-panel\s*\{[\s\S]*?position:\s*fixed;/u);
 });
 
 export type _ScheduleTask = ScheduleTask;
