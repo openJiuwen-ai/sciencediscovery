@@ -134,12 +134,16 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // 两篇论文来自 bioRxiv，并被引用) without letting an unrelated negation in the
   // same clause suppress the positive predicate.
   const chineseCitationPredicate = "(?:已?被引用|已?纳入(?:综述)?|被检索到)";
+  // Bounded positive linking adverbs/connectors before the citation predicate;
+  // negations (没有/未/不) are intentionally excluded and guarded separately.
+  const chineseCitationLink = "(?:(?:也|还|均|都|且|并且|并|同时|已经|已)\\s*|[，,]\\s*)*";
+  const chineseNegatedPlacement = "(?<!(?:没有|并未|未|不|没|无|非)\\s*(?:将|把)\\s*)";
   const chineseSourceAttributedCitation = new RegExp(
-    `${chineseClaimGuard}(?:${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}|${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseResultNoun})\\s*(?:均\\s*|都\\s*)?${chineseCitationPredicate}`,
+    `${chineseClaimGuard}${chineseNegatedPlacement}(?:${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}|${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseResultNoun})\\s*${chineseCitationLink}${chineseCitationPredicate}`,
     "iu",
   );
   const chinesePredicativeCitation = new RegExp(
-    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*(?:[，,]\\s*)?(?:并\\s*)?${chineseCitationPredicate}`,
+    `${chineseClaimGuard}${chineseNegatedPlacement}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*${chineseCitationLink}${chineseCitationPredicate}`,
     "iu",
   );
   const outsideClaims = /\b(?:succeeded|succeed(?:s)?|successful(?:ly)?|success)\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
