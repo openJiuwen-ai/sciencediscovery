@@ -102,7 +102,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
   const leadingYearCitation = /\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
-  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|未能|未|(?<![得能会可])不|没)\s*(?:(?:成功|顺利)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
+  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以)\s*)?(?:(?:成功|顺利)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
@@ -118,13 +118,17 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const monthName = "(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\.?";
   const dayNumber = "\\d{1,2}(?:st|nd|rd|th)?";
   const monthDateTail = `(?:${monthName}(?:\\s+${dayNumber})?|${dayNumber}\\s+${monthName})`;
-  const datePrefixOnly = /^(?:(?:starting|beginning|coming|previous|next|past|recent|current|prior|as|of|in|on|at|by|during|since|from|throughout|through|between|after|before|until|early|late|mid|midyear|spring|summer|autumn|winter|the|this|that|these|those|for|to|over|around|circa|approximately|about|up|q[1-4]|fy)\b[\s,.;:]*)+$/iu;
+  const datePrefixOnly = /^(?:(?:starting|beginning|commencing|coming|previous|next|past|recent|current|prior|effective|initially|formerly|later|earlier|then|thereafter|subsequently|already|still|valid|not|as|of|in|on|at|by|during|since|from|throughout|through|between|after|before|until|early|late|mid|midyear|spring|summer|autumn|winter|the|this|that|these|those|for|to|over|around|circa|approximately|about|up|q[1-4]|fy)\b[\s,.;:]*)+$/iu;
+  const genuineBioRxivNegative = /\bbiorxiv\b[^.!?。！？\n]*?\b(?:(?:was|were|is|are|has\s+been|have\s+been)\s+(?:not\s+successful|unsuccessful|unavailable|unreachable)|(?:search|query|provider|api|service)\s+(?:failed|was\s+not\s+successful|did\s+not\s+succeed|has\s+not\s+succeeded)|failed\s+to\s+(?:return|retrieve|find|succeed)|returned\s+no\s+(?:usable\s+)?(?:preprints?|records?|results?))\b|(?:检索失败|未成功|未返回|没有成功|无法访问|不可用)/iu;
   const monthBeforeYearCitation = (text: string, core: string) => {
-    const match = new RegExp(`^(.*?)(?:[\\s,;:(\\[]+|^)${monthDateTail}$`, "iu").exec(core);
+    const match = new RegExp(`^(.*?)([\\s,;:(\\[]+|^)${monthDateTail}$`, "iu").exec(core);
     if (!match) return false;
+    const separator = match[2];
     const lead = match[1].replace(/[\s,;:(\[]+$/u, "");
     if (!lead) return !negativeClause(text);
     if (datePrefixOnly.test(lead)) return false;
+    if (!/[,;:]/.test(separator) && /^[A-Z][A-Za-z]*$/u.test(lead)
+      && !paperLike(lead) && genuineBioRxivNegative.test(text)) return false;
     return authorLike(lead) || paperLike(lead);
   };
   const yearBeforeSourceCitation = (text: string) => {
