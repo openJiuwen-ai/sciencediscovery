@@ -22,7 +22,7 @@
  * identities so one refresh cannot cancel another.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { ApiClient } from "../api/client.js";
 import {
@@ -89,9 +89,14 @@ function historyQueryChannelLabel(channel: HistoryChannelQueryResult): string {
 export function HistoryChannelStatus({ client, sessionId }: Props) {
   const [status, setStatus] = useState<ResearchHistoryStatus | undefined>();
   const [failed, setFailed] = useState(false);
-  const [artifacts, setArtifacts] = useState<ScientificArtifact[]>([]);
+  // A changed client can present the same session ID. Until its own list
+  // arrives, no version request may use the previous selection.
+  const [listing, setListing] = useState<Props & { items: ScientificArtifact[] }>();
+  const ownsList = listing?.client === client && listing.sessionId === sessionId;
+  const artifacts = ownsList ? listing.items : [];
   const [versions, setVersions] = useState<ScientificArtifactVersion[]>([]);
-  const [artifactId, setArtifactId] = useState("");
+  const [selectedId, setArtifactId] = useState("");
+  const artifactId = ownsList ? selectedId : "";
   const [versionId, setVersionId] = useState("");
   const [versionsReady, setVersionsReady] = useState(false);
   const [query, setQuery] = useState<ResearchHistoryQuery | undefined>();
@@ -135,22 +140,23 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
     try {
       const next = historyQueryArtifacts(await readUntilReady(() => listArtifacts(client, sessionId), current));
       if (!current()) return;
-      setArtifacts(next);
+      setListing({ client, sessionId, items: next });
       const first = next[0];
       setArtifactId(first?.id ?? "");
     } catch {
       if (seq !== artifactSeq.current || liveSession.current !== sessionId) return;
-      setArtifacts([]);
+      setListing(undefined);
       setArtifactId("");
     }
   }, [client, sessionId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     statusSeq.current += 1;
     artifactSeq.current += 1;
     versionSeq.current += 1;
     querySeq.current += 1;
     setStatus(undefined);
+    setListing(undefined);
     setFailed(false);
     setQuery(undefined);
     setQueryFailed(false);

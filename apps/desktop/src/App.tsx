@@ -2470,13 +2470,13 @@ export function App({ initialToken }: Props) {
                 />
               </CheckpointRefusedProvider>
               {archivedBanner}
-              {/* The case index's state belongs beside the conversation it describes:
-                  it is where a reader looks after a search missed, and where a retry
-                  is useful. Keyed by Session so switching clears the previous one. */}
-              {state.sessionId ? (
+              {/* Both panels issue reads on mount. The previous session's runs
+                  can still be present on the first render after a switch. */}
+              {state.sessionId && state.detail?.id === state.sessionId &&
+              evolve.runs.some((run) => run.sessionId === state.sessionId) ? (
                 <>
                   <CaseIndexStatus key={state.sessionId} client={client} sessionId={state.sessionId}
-                    refreshToken={state.detail?.messages?.length ?? 0} />
+                    readOnly={readOnly !== undefined} refreshToken={state.detail?.messages?.length ?? 0} />
                   <HistoryChannelStatus key={`history-${state.sessionId}`} client={client} sessionId={state.sessionId} />
                 </>
               ) : null}

@@ -22,11 +22,11 @@
  * keeps its last answer when a re-read fails instead of blanking out: the entries
  * are still there, and a blank would read as loss.
  *
- * A retry is offered whenever anything is unfinished. Pressing it is the only way
+ * A writable session can retry unfinished work. Pressing retry is the only way
  * this component writes anything; every other read is automatic.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import type { ApiClient } from "../api/client.js";
 import {
@@ -45,6 +45,8 @@ interface Props {
   sessionId: string;
   /** The index is switched off for this deployment; there is nothing to build. */
   disabled?: boolean;
+  /** A locked session can show progress but cannot request a rebuild. */
+  readOnly?: boolean;
   /**
    * A value that changes when something the index describes has changed — a save,
    * a restore. Polling stops once a scope is idle, so without this a case saved
@@ -75,10 +77,23 @@ export function caseIndexSummary(status: CaseIndexScopeStatus, disabled: boolean
   return text.indexIdle;
 }
 
-export function CaseIndexStatus({ client, sessionId, disabled = false, refreshToken }: Props) {
+export function CaseIndexStatus({ client, sessionId, disabled = false, readOnly = false, refreshToken }: Props) {
   const [status, setStatus] = useState<CaseIndexScopeStatus | undefined>();
   const [retrying, setRetrying] = useState(false);
   const [outcome, setOutcome] = useState<string | undefined>();
+
+  // A retry may settle after the panel is gone. Invalidate its follow-up
+  // status read at commit time, before another session can be displayed.
+  const owner = useRef<{ client: ApiClient; sessionId: string; busy: boolean } | null>(null);
+  useLayoutEffect(() => {
+    setRetrying(false);
+    setOutcome(undefined);
+    if (disabled || readOnly) return;
+    owner.current = { client, sessionId, busy: false };
+    return () => { owner.current = null; };
+  }, [client, disabled, readOnly, sessionId]);
+
+  useLayoutEffect(() => { setStatus(undefined); }, [client, disabled, sessionId]);
 
   const read = useCallback(async (): Promise<CaseIndexScopeStatus | undefined> => {
     try {
@@ -89,7 +104,9 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
     }
   }, [client, sessionId]);
 
-  useEffect(() => {
+  // Retire the timer during the switch itself, before the next panel can
+  // observe a poll for the previous session or refresh token.
+  useLayoutEffect(() => {
     if (disabled) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -101,6 +118,7 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
     // One read at a time, the next scheduled by this one's answer, so a slow
     // backend cannot stack requests. Polling stops once nothing is unfinished.
     const tick = async (): Promise<void> => {
+      if (cancelled) return;
       const next = await read();
       if (cancelled) return;
       if (next) {
@@ -132,10 +150,14 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
 
   const work = caseIndexWork(status);
   const onRetry = async (): Promise<void> => {
+    const request = owner.current;
+    if (!request || request.client !== client || request.sessionId !== sessionId || request.busy) return;
+    request.busy = true;
     setRetrying(true);
     setOutcome(undefined);
     try {
       const result = await retryCaseIndex(client, sessionId);
+      if (owner.current !== request) return;
       // Both channels report their own outcome, so a recovered model is not read as
       // a recovered index or the reverse.
       const semantic = result.semantic;
@@ -145,12 +167,15 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
           ? TEXT.researchCase.semanticPending(semantic.failed)
           : TEXT.researchCase.indexRetryDone(result.ready, result.failed));
       const next = await read();
-      if (next) setStatus(next);
+      if (next && owner.current === request) setStatus(next);
     } catch {
       // The line keeps reporting what it last saw; the failure is not the
       // reader's to interpret as "cases are gone".
     } finally {
-      setRetrying(false);
+      if (owner.current === request) {
+        request.busy = false;
+        setRetrying(false);
+      }
     }
   };
 
@@ -199,7 +224,7 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, refreshTo
           ))}
         </ul>
       ) : null}
-      {work > 0 || status.unavailable || channelDown ? (
+      {!readOnly && (work > 0 || status.unavailable || channelDown) ? (
         <button className="case-index-retry" disabled={retrying} onClick={() => void onRetry()} type="button">
           {retrying ? TEXT.researchCase.indexRetrying : TEXT.researchCase.indexRetry}
         </button>

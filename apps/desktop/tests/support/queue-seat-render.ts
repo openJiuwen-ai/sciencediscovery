@@ -187,6 +187,12 @@ try {
   const after = textarea();
   assert.equal(after, before, "the composer instance survived the queue emptying (F15)");
   assert.equal(after.props.value, "draft the queue must keep", "the draft survived the queue emptying (F15)");
+  // Ordinary chat must not start index reconciliation or history reads, even
+  // while a turn is running and the Evolve runtime reports ready.
+  assert.ok(calls.includes("GET /api/evolve/runs"), "the session task list was checked");
+  assert.deepEqual(calls.filter((call) => /\/(?:research-cases|research-history)(?:\/|$)/u.test(call)), []);
+  assert.equal(root().findAllByProps({ className: "history-channel-status" }).length, 0);
+  assert.equal(root().findAllByProps({ className: "case-index-status" }).length, 0);
   assert.deepEqual(unexpected, []);
 } finally {
   await act(async () => { renderer?.unmount(); });

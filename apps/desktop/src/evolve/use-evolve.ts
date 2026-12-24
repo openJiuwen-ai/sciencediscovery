@@ -24,7 +24,7 @@
  * until the user starts another search, and that arrives through `refresh`.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isEvolveRunLive, type EvolveRun } from "@sciencediscovery/schema";
 
 import type { EvolveStatus } from "../api/evolve.js";
@@ -90,7 +90,11 @@ export interface EvolveHandle {
 
 export function useEvolve(client: ApiClient, sessionId: string | undefined): EvolveHandle {
   const [status, setStatus] = useState<EvolveStatus>(UNREADY);
-  const [runs, setRuns] = useState<EvolveRun[]>([]);
+  // A replacement client can use the same session ID. Hide the previous
+  // list immediately, including the render before the next effect runs.
+  const [listing, setListing] = useState<{ client: ApiClient; sessionId: string; runs: EvolveRun[] }>();
+  const [emptyRuns] = useState<EvolveRun[]>([]);
+  const runs = listing?.client === client && listing.sessionId === sessionId ? listing.runs : emptyRuns;
   const [initializing, setInitializing] = useState(false);
   const [error, setError] = useState<string | undefined>();
   /** Bumped by `refresh`, which re-runs the run-list effect immediately. */
@@ -113,7 +117,7 @@ export function useEvolve(client: ApiClient, sessionId: string | undefined): Evo
    *  that fails for a session the last good read never covered is not a search
    *  to keep polling, and the transcript must not keep showing one session's
    *  runs under another's answer. */
-  const lastRead = useRef<{ active: boolean; sessionId?: string }>({ active: false });
+  const lastRead = useRef<{ active: boolean; client?: ApiClient; sessionId?: string }>({ active: false });
 
   useEffect(() => {
     let live = true;
@@ -207,7 +211,8 @@ export function useEvolve(client: ApiClient, sessionId: string | undefined): Evo
     };
   }, [client]);
 
-  useEffect(() => {
+  // Retire the old list timer during the switch, before passive cleanup.
+  useLayoutEffect(() => {
     // The list is this session's own record on disk: unlike starting a search it
     // does not need the runtime to be initialized, which is what lets a session
     // restored from a research package show its cards before Init Evolve.
@@ -215,29 +220,32 @@ export function useEvolve(client: ApiClient, sessionId: string | undefined): Evo
     // dependencies below — readiness gates new work, not reading what happened.
     if (sessionId === undefined) {
       lastRead.current = { active: false, sessionId };
-      setRuns([]);
+      setListing(undefined);
       return;
     }
     // The cards are this session's list. Rows read for another session are not
     // this session's to show, and the cadence that read established is not
     // this session's to keep.
-    if (lastRead.current.sessionId !== sessionId) {
+    if (lastRead.current.client !== client || lastRead.current.sessionId !== sessionId) {
       lastRead.current = { active: false };
-      setRuns([]);
+      setListing(undefined);
     }
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () => {
+      if (!live) return;
       void listEvolveRuns(client, sessionId)
         .then((next) => {
           if (!live) return;
-          setRuns(next);
+          const owned = next.filter((run) => run.sessionId === sessionId);
+          setListing({ client, sessionId, runs: owned });
           setError(undefined);
           // An active run is the only reason the list changes on its own. A
           // terminal one waits for an explicit refresh, which the panel sends
           // when the user starts or stops something.
           lastRead.current = {
-            active: next.some((run) => isEvolveRunLive(run)),
+            active: owned.some((run) => isEvolveRunLive(run)),
+            client,
             sessionId,
           };
           if (lastRead.current.active) {
@@ -253,7 +261,7 @@ export function useEvolve(client: ApiClient, sessionId: string | undefined): Evo
           // said — including "running" for a search that had finished. The
           // cadence is the last good read's to set; the failure only decides
           // whether there was a cadence to keep.
-          if (lastRead.current.active && lastRead.current.sessionId === sessionId) {
+          if (lastRead.current.active && lastRead.current.client === client && lastRead.current.sessionId === sessionId) {
             timer = setTimeout(load, ACTIVE_POLL_MS);
           }
         });

@@ -37,6 +37,11 @@ import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
+function clickHandler(value: unknown): () => void {
+  assert.ok(typeof value === "function", "expected an enabled click handler");
+  return () => { value(); };
+}
+
 async function flush(): Promise<void> {
   await act(async () => { await Promise.resolve(); });
 }
@@ -123,7 +128,7 @@ describe("the case index status line", () => {
       const button = view.root.findAll((node) => node.type === "button"
         && JSON.stringify(node.props.children).includes(TEXT.researchCase.indexRetry))[0];
       assert.ok(button, "a retry must be reachable while entries are unfinished");
-      await act(async () => { button!.props.onClick(); });
+      await act(async () => { clickHandler(button.props.onClick)(); });
       await flush();
       assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.researchCase.indexRetryDone(2, 0)));
       assert.equal(stub.calls[1]!.init.method, "POST");
@@ -181,6 +186,63 @@ describe("the case index status line", () => {
     try {
       await flush();
       assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.researchCase.indexReady(7)));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("does not schedule a status read when a retry resolves after switching to ordinary chat", async () => {
+    const retry = Promise.withResolvers<{ ready: number; failed: number }>();
+    const stub = new StubClient().reply(status({ failed: 1 })).reply(retry.promise);
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<CaseIndexStatus client={stub.asClient()} sessionId="task" />); });
+    try {
+      await act(async () => { clickHandler(view.root.findByType("button").props.onClick)(); });
+      assert.equal(stub.calls[1]?.init.method, "POST");
+      await act(async () => { view.update(<div>ordinary chat</div>); });
+      await act(async () => { retry.resolve({ ready: 1, failed: 0 }); });
+      assert.deepEqual(stub.calls.map((call) => call.init.method ?? "GET"), ["GET", "POST"]);
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("keeps a late retry from unlocking the replacement session's retry", async () => {
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    const stub = new StubClient().reply(status({ failed: 1 })).reply(first.promise)
+      .reply(status({ failed: 2 })).reply(second.promise).reply(status({ ready: 2 }));
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<CaseIndexStatus client={stub.asClient()} sessionId="first" />); });
+    try {
+      await act(async () => { clickHandler(view.root.findByType("button").props.onClick)(); });
+      await act(async () => { view.update(<CaseIndexStatus client={stub.asClient()} sessionId="second" />); });
+      assert.equal(view.root.findByType("button").props.disabled, false);
+      await act(async () => { clickHandler(view.root.findByType("button").props.onClick)(); });
+      await act(async () => { first.resolve({ ready: 1, failed: 0 }); });
+      assert.equal(view.root.findByType("button").props.disabled, true);
+      assert.equal(stub.calls.length, 4);
+      await act(async () => { second.resolve({ ready: 2, failed: 0 }); });
+      assert.equal(stub.calls.length, 5);
+      assert.equal(stub.calls[4]?.path, "/api/sessions/second/research-cases/index");
+      assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.researchCase.indexReady(2)));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
+  it("submits one retry per gesture and still refreshes a mounted panel", async () => {
+    const retry = Promise.withResolvers<unknown>();
+    const stub = new StubClient().reply(status({ failed: 1 })).reply(retry.promise).reply(status({ ready: 1 }));
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<CaseIndexStatus client={stub.asClient()} sessionId="task" />); });
+    try {
+      const click = clickHandler(view.root.findByType("button").props.onClick);
+      await act(async () => { click(); click(); });
+      assert.equal(stub.calls.filter((call) => call.init.method === "POST").length, 1);
+      await act(async () => { retry.resolve({ ready: 1, failed: 0 }); });
+      assert.deepEqual(stub.calls.map((call) => call.init.method ?? "GET"), ["GET", "POST", "GET"]);
+      assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.researchCase.indexReady(1)));
     } finally {
       await act(async () => view.unmount());
     }
