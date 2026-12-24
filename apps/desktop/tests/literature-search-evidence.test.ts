@@ -169,6 +169,32 @@ test("Chinese preposed result claims are rejected in Methods and outside Methods
   }
 });
 
+test("truthful Chinese negative bioRxiv wording is accepted while double negation remains a claim", () => {
+  const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
+  const negatives = [
+    "bioRxiv 不能返回两篇预印本。",
+    "bioRxiv 不能检索到两篇预印本。",
+    "bioRxiv 没能返回两篇预印本。",
+    "bioRxiv 不会返回两篇预印本。",
+    "没有两篇 bioRxiv 论文被检索到。",
+    "并没有两篇 bioRxiv 论文被检索到。",
+  ];
+  for (const negative of negatives) {
+    assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
+      base(`\n## Results\n\n${negative}`)), { status: "degraded", reasons: ["server-error"] });
+    assert.deepEqual(verify([pubmed, serverOutage], `${chineseDisclosure} ${negative}`),
+      { status: "degraded", reasons: ["server-error"] });
+  }
+  for (const claim of [
+    "bioRxiv 不得不返回两篇预印本。",
+    "bioRxiv 不能不返回两篇预印本。",
+  ]) {
+    assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
+      base(`\n## Results\n\n${claim}`)), /cannot supply/);
+    assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure} ${claim}`), /cannot supply/);
+  }
+});
+
 test("bioRxiv mentions outside Methods still reject result claims and name-only citations", () => {
   const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
   for (const extra of [
@@ -212,6 +238,8 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## References\n\nSmith, January 15th, 2025, bioRxiv.",
     "\n## References\n\nSmith, 15 January 2025, bioRxiv.",
     "\n## References\n\nSmith, Jan. 15, 2025, bioRxiv.",
+    "\n## References\n\nSmith January 2025, bioRxiv preprint on heart failure.",
+    "\n## References\n\nPaper January 2025, bioRxiv failure analysis.",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
   }

@@ -89,19 +89,20 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共|总共|一共)";
   const chineseAdverbs = `(?:${chineseAdverb}\\s*)*`;
   const chinesePassive = `${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:${chineseSourceToken}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
+  const chineseClaimGuard = "(?<!(?:没有|并未|并非|不是|没|无|未)\\s?)";
   const chineseCountFirstClaim = new RegExp(
-    `${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
     "iu",
   );
   const chineseVerbFirstClaim = new RegExp(
-    `${chineseAdverbs}${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:可用|有效|匹配|相关)?的?\\s*${chineseResultNoun}`,
+    `${chineseClaimGuard}${chineseAdverbs}${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:可用|有效|匹配|相关)?的?\\s*${chineseResultNoun}`,
     "iu",
   );
   const outsideClaims = /\b(?:succeeded|succeed(?:s)?|successful(?:ly)?|success)\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
   const leadingYearCitation = /\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
-  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?:未|没有?|不|未能|并未|无法)\s*(?:(?:成功|顺利)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
+  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|未能|未|(?<![得能会可])不|没)\s*(?:(?:成功|顺利)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
@@ -119,13 +120,11 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const monthDateTail = `(?:${monthName}(?:\\s+${dayNumber})?|${dayNumber}\\s+${monthName})`;
   const datePrefixOnly = /^(?:(?:starting|beginning|coming|previous|next|past|recent|current|prior|as|of|in|on|at|by|during|since|from|throughout|through|between|after|before|until|early|late|mid|midyear|spring|summer|autumn|winter|the|this|that|these|those|for|to|over|around|circa|approximately|about|up|q[1-4]|fy)\b[\s,.;:]*)+$/iu;
   const monthBeforeYearCitation = (text: string, core: string) => {
-    const match = new RegExp(`^(.*?)([\\s,;:(\\[]+|^)${monthDateTail}$`, "iu").exec(core);
+    const match = new RegExp(`^(.*?)(?:[\\s,;:(\\[]+|^)${monthDateTail}$`, "iu").exec(core);
     if (!match) return false;
-    const separator = match[2];
     const lead = match[1].replace(/[\s,;:(\[]+$/u, "");
     if (!lead) return !negativeClause(text);
     if (datePrefixOnly.test(lead)) return false;
-    if (!/[,;:]/.test(separator) && negativeClause(text) && /^[A-Z][A-Za-z]*$/u.test(lead)) return false;
     return authorLike(lead) || paperLike(lead);
   };
   const yearBeforeSourceCitation = (text: string) => {
