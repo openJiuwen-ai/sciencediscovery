@@ -10,16 +10,66 @@ const REPAIR_GUIDANCE = "Use already visible citation tools directly; discover o
   + "Write the matching aliases beside supported claims, retain academic citations, then retry declare_artifact. "
   + "Do not fabricate sources or aliases. If no supported source can be registered, report the blocker; the unpublished file remains in the workspace.";
 
+const PLATFORM_ALIAS = /[[（【]((?:evidence|artifact|sourcefile|dbrecord)\d+)[\]）】]/gu;
+
 function reportProse(body: string): string {
   // Examples in fenced or inline code are not report citations.
   return body.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1\s*$/gm, "").replace(/(`+)[^\n]*?\1/gu, "");
+}
+
+/**
+ * Citation-like structure that must not become publishable merely because a
+ * report carries no URL/DOI/`\cite` literal. Mirrors the structural detector
+ * used by the offline Reviewer (packages/provenance/src/citation-review.ts)
+ * while ignoring code examples and numeric data vectors.
+ */
+function reportHasCitationStructure(prose: string): boolean {
+  const referenceHeading = /^(?:#{1,6}\s*)?(?:references|bibliography|参考文献|引用依据)\s*[:：]?\s*$/iu;
+  const referenceEntry = /^\s*(?:\[\d+\]\s+\S|\[\^[^\]]+\]:\s*\S)/u;
+  const lines = prose.split(/\r?\n/u);
+  const bodyLines: string[] = [];
+  let hasReferenceBlock = false;
+  let inReferenceSection = false;
+  for (const line of lines) {
+    if (referenceHeading.test(line.trim())) {
+      hasReferenceBlock = true;
+      inReferenceSection = true;
+      continue;
+    }
+    if (referenceEntry.test(line)) {
+      hasReferenceBlock = true;
+      inReferenceSection = true;
+      continue;
+    }
+    if (inReferenceSection) {
+      if (line.trim()) continue;
+      inReferenceSection = false;
+    }
+    bodyLines.push(line);
+  }
+  const text = bodyLines.join("\n");
+  const numericMarkers = [...text.matchAll(/(?:\[|【)(\d+(?:\s*[-,，]\s*\d+)*)(?:\]|】)/gu)]
+    .filter((match) => {
+      const numbers = match[1]!.split(/\s*[-,，]\s*/u);
+      if (numbers.length < 2) return true;
+      const prefix = text.slice(text.lastIndexOf("\n", match.index) + 1, match.index);
+      return !/(?:[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|[=:])\s*(?:\|\s*)?$/u.test(prefix);
+    });
+  const hasFootnoteMarker = /\[\^[^\]]+\]/u.test(text);
+  const hasAuthorYearMarker = /\([^()\n]*(?:19|20)\d{2}[a-z]?[^()\n]*\)|\bet al\.,?\s*(?:\(|,)?\s*(?:19|20)\d{2}\b/iu.test(text);
+  const hasSuperscriptMarker = /<sup>\s*\d+(?:\s*[-,]\s*\d+)*\s*<\/sup>|[¹²³⁴⁵⁶⁷⁸⁹⁰]+/iu.test(text);
+  return hasReferenceBlock
+    || numericMarkers.length > 0
+    || hasFootnoteMarker
+    || hasAuthorYearMarker
+    || hasSuperscriptMarker;
 }
 
 /** Enforce structural citation integrity, not the semantic sufficiency of evidence. */
 export function assertReportCitationContract(kind: string, body: string, references: readonly ComposerReference[], enabled: boolean): void {
   if (!enabled || !["markdown", "latex", "report"].includes(kind)) return;
   const prose = reportProse(body);
-  const aliases = [...new Set([...prose.matchAll(/\[((?:evidence|artifact|sourcefile|dbrecord)\d+)\]/g)].map(match => match[0].slice(1, -1)))];
+  const aliases = [...new Set([...prose.matchAll(PLATFORM_ALIAS)].map(match => match[1]!))];
   const missingAliases = aliases.filter(alias => !references.some(reference => reference.label === alias
     && reference.kind === alias.replace(/\d+$/, "") && reference.id.trim().length > 0));
   if (missingAliases.length) {
@@ -30,7 +80,7 @@ export function assertReportCitationContract(kind: string, body: string, referen
     });
   }
   const hasSources = /\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|^\s*\[[^\]\n]+\]:\s*https?:\/\/|\\cite\w*\{[^}]+\}|https?:\/\/(?:dx\.)?doi\.org\//mu.test(prose);
-  if (hasSources && !aliases.length) {
+  if ((hasSources || reportHasCitationStructure(prose)) && !aliases.length) {
     throw new ArtifactPublicationError({
       code: "ARTIFACT_CITATION_REQUIRED", retryable: true,
       message: "Report publication blocked: source citations require registered platform aliases in the report body.",

@@ -45,6 +45,44 @@ test("every platform alias must resolve with its expected kind and a nonempty id
   ], true));
 });
 
+test("citation-like structure without URLs, DOIs or platform aliases is still blocked", () => {
+  for (const [kind, body] of [
+    ["markdown", "A claim [L01].\n\n## References\n\n- L01: A study."],
+    ["markdown", "A claim [L01] with a DOI.\n\n## References\n\n- L01: https://doi.org/10.1234/example"],
+    ["markdown", "A claim [1].\n\n## References\n\n- A study."],
+    ["report", "A claim 【1】.\n\nReferences:\n1. A study."],
+    ["markdown", "A claim [^1].\n\n[^1]: A note."],
+    ["latex", "A claim \\cite{study} and no alias."],
+  ] as const) {
+    assert.throws(() => assertReportCitationContract(kind, body, [], true), error => {
+      assert.ok(error instanceof ArtifactPublicationError);
+      assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+      return true;
+    });
+  }
+  assert.doesNotThrow(() => assertReportCitationContract("markdown",
+    "A claim [L01] [evidence1].\n\n## References\n\n- L01: A study.", [
+      { id: "ev-1", kind: "evidence", label: "evidence1" },
+    ], true));
+});
+
+test("full-width platform aliases are recognised and must resolve", () => {
+  assert.throws(() => assertReportCitationContract("markdown", "A claim （evidence1）.", [], true), error => {
+    assert.ok(error instanceof ArtifactPublicationError);
+    assert.equal(error.failure.code, "ARTIFACT_CITATION_UNRESOLVED");
+    assert.deepEqual(error.failure.missingAliases, ["evidence1"]);
+    return true;
+  });
+  assert.doesNotThrow(() => assertReportCitationContract("markdown", "A claim 【evidence1】.", [
+    { id: "ev-1", kind: "evidence", label: "evidence1" },
+  ], true));
+});
+
+test("numeric data vectors are not citation markers", () => {
+  assert.doesNotThrow(() => assertReportCitationContract("markdown",
+    "The series y_values [1, 4, 9, 16, 25] has five points.", [], true));
+});
+
 test("plain outputs, fenced examples and disabled citation capabilities remain publishable", () => {
   for (const body of ["# Results\nThe mean is 4.", "Read [local instructions](notes.md).",
     "Example:\n```md\n[Paper](https://example.org) [evidence1]\n```\n",
