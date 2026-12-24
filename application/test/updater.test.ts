@@ -1508,7 +1508,7 @@ test("classify: the other release-side codes also land on feed-missing", () => {
 });
 
 test("classify: transport failures are the network", () => {
-  for (const code of ["ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "CERT_HAS_EXPIRED"]) {
+  for (const code of ["ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "CERT_HAS_EXPIRED", "EPIPE"]) {
     assert.equal(classifyCheckFailure(Object.assign(new Error(code), { code })), "network", code);
   }
   // Electron's net stack reports a request that never left as "fetch failed",

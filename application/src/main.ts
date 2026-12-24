@@ -8,7 +8,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, session, shell as electronShell, Tray } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, isAbsolute, join, basename, relative, resolve } from "node:path";
@@ -54,6 +54,9 @@ import { type AgentInfo } from "./agent-ready.ts";
 // fs-extra). The update feed URL comes from the app-embedded publish
 // config (electron-builder.yml, B4-2) — nothing here names a URL.
 import { autoUpdater } from "electron-updater";
+import {
+  createShellLog, shouldMirrorShellLogToConsole, silentUpdaterLogger, writeConsoleMirror,
+} from "./shell-log.ts";
 
 // Bundled as CJS by esbuild: the app path is the shell root in dev (`electron .`).
 const shellDir = app.getAppPath();
@@ -69,8 +72,37 @@ const sourceExecutor = !packagedRoot && process.env.SCIENCE_AGENT_EXECUTOR === u
   ? parseEnv(readFileSync(sourceEnvPath, "utf8")).SCIENCE_AGENT_EXECUTOR
   : process.env.SCIENCE_AGENT_EXECUTOR;
 const useJiuwenAdapter = usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: sourceExecutor }, packagedBackend);
+
+// --- shell log file ------------------------------------------------------------
+// GUI processes have no visible console — a colleague's first-run timeout was
+// undiagnosable without a log. Every line through log() (incl. start-stack
+// output) lands in shell.log; rotation keeps one 5MB backup.
+//
+// Packaged builds keep shell.log in <install>\logs — the same folder NSIS
+// writes install-diagnostics.log into (build/installer.nsh), so one folder
+// answers "where are the logs". Dev runs stay on userData (writing into the
+// electron dist cache makes no sense). The five backend services keep their
+// logs under <dataDir>\logs: those paths are baked into the payload services
+// and are not redirected without touching the upstream baseline tree.
+
+function shellLogDir(): string {
+  // Platform decision lives in shell-platform.ts (D-mac-01: notarized .app
+  // bundles must not write inside the bundle — logs go to ~/Library/Logs).
+  return shellLogDirFor(IS_DARWIN ? "darwin" : "win32", app.isPackaged, {
+    exe: app.getPath("exe"),
+    userData: app.getPath("userData"),
+    logs: app.getPath("logs"),
+  });
+}
+
+const shellLog = createShellLog({ dir: shellLogDir });
+
+function logToDisk(line: string): void {
+  shellLog.write(line);
+}
+
 const log = (line: string): void => {
-  console.log(`[sd-shell] ${line}`);
+  if (shouldMirrorShellLogToConsole(process.platform, app.isPackaged)) writeConsoleMirror(line);
   logToDisk(line);
 };
 
@@ -106,31 +138,6 @@ const WIZARD_BACKEND_TIMEOUT_MS = 1_200_000;
  * main UI; otherwise the user can enter the app and chat fails immediately. */
 const AGENT_READY_TIMEOUT_MS = 180_000;
 
-// --- shell log file ------------------------------------------------------------
-// GUI processes have no visible console — a colleague's first-run timeout was
-// undiagnosable without a log. Every line through log() (incl. start-stack
-// output) lands in shell.log; rotation keeps one 5MB backup.
-//
-// Packaged builds keep shell.log in <install>\logs — the same folder NSIS
-// writes install-diagnostics.log into (build/installer.nsh), so one folder
-// answers "where are the logs". Dev runs stay on userData (writing into the
-// electron dist cache makes no sense). The five backend services keep their
-// logs under <dataDir>\logs: those paths are baked into the payload services
-// and are not redirected without touching the upstream baseline tree.
-
-const SHELL_LOG_MAX_BYTES = 5 * 1024 * 1024;
-let shellLogFile: string | null = null;
-
-function shellLogDir(): string {
-  // Platform decision lives in shell-platform.ts (D-mac-01: notarized .app
-  // bundles must not write inside the bundle — logs go to ~/Library/Logs).
-  return shellLogDirFor(IS_DARWIN ? "darwin" : "win32", app.isPackaged, {
-    exe: app.getPath("exe"),
-    userData: app.getPath("userData"),
-    logs: app.getPath("logs"),
-  });
-}
-
 /**
  * The install root the data-dir wizard must keep the user's data clear of, or
  * null in dev (where the shell lives in the repo and there is no install dir).
@@ -148,28 +155,6 @@ function shellLogDir(): string {
  */
 function installRootForWizard(): string | null {
   return app.isPackaged ? dirname(app.getPath("exe")) : null;
-}
-
-function ensureShellLog(): string | null {
-  if (shellLogFile) return shellLogFile;
-  try {
-    const dir = shellLogDir();
-    mkdirSync(dir, { recursive: true });
-    shellLogFile = join(dir, "shell.log");
-    if (existsSync(shellLogFile) && statSync(shellLogFile).size > SHELL_LOG_MAX_BYTES) {
-      renameSync(shellLogFile, join(dir, "shell.log.1"));
-    }
-  } catch {
-    shellLogFile = null; // logging must never break the app
-  }
-  return shellLogFile;
-}
-
-function logToDisk(line: string): void {
-  try {
-    const file = ensureShellLog();
-    if (file) appendFileSync(file, `${new Date().toISOString()} ${line}\n`, "utf8");
-  } catch { /* console already got it */ }
 }
 
 // --- single-instance lock -------------------------------------------------------
@@ -2730,6 +2715,11 @@ void app.whenReady().then(async () => {
   // embedded by electron-builder (B4-2's yml block is the frozen truth).
   // Dev builds never hit the feed.
   if (updateEnabled(app.isPackaged)) {
+    // electron-updater's default logger is console. Packaged Windows must not
+    // write those library lines to a disconnected pipe or newly onto disk.
+    if (!shouldMirrorShellLogToConsole(process.platform, app.isPackaged)) {
+      autoUpdater.logger = silentUpdaterLogger;
+    }
     setupAutoUpdate({
       app,
       autoUpdater,
