@@ -13,6 +13,14 @@ import {
 } from "../../test/benchmarks/biomnibench-da/metrics.mjs";
 import { mainRunChain } from "../../test/helpers/run-chain.ts";
 import { requiredArtifacts, selectFinalOutputs } from "../../test/helpers/real-delivery.mjs";
+import {
+  analyzeDeclareArtifactEvents,
+  collectEventSnapshots,
+  decideDeliveryRecovery,
+  DELIVERY_REPAIR_TIMEOUT_ENV,
+  postBoundedRepairMessage,
+  resolveDeliveryRepairTimeoutMs,
+} from "./packaged-delivery-recovery.ts";
 import { openWorkspaceArtifacts } from "./packaged-windows-real.ts";
 import {
   configureModelThroughFirstRunUi,
@@ -44,8 +52,31 @@ async function api(client: PackagedClientHandle, path: string): Promise<any> {
 
 async function delivery(client: PackagedClientHandle, prefix: string, rootId: string, budget: number, info: TestInfo) {
   const deadline = Date.now() + budget;
+  const repairTimeoutMs = resolveDeliveryRepairTimeoutMs(process.env[DELIVERY_REPAIR_TIMEOUT_ENV]);
+  let activeRootId = rootId;
+  let priorChainRunIds: string[] = [];
+  let repairAttempts = 0;
+  const attempts: unknown[] = [];
   let fingerprint = "", quietSince = Date.now();
   let lastSnapshot: Record<string, unknown> = {};
+
+  async function writeDeliveryMissing(
+    snapshot: Record<string, unknown>,
+    fields: Record<string, unknown>,
+  ): Promise<string> {
+    const missingPath = info.outputPath("delivery-missing.json");
+    const workspaceFiles = await api(client, `${prefix}/files`).catch((error: unknown) => ({
+      error: error instanceof Error ? error.message : String(error),
+    }));
+    writeFileSync(missingPath, JSON.stringify({
+      rootRunId: rootId,
+      workspaceFiles,
+      ...snapshot,
+      ...fields,
+    }, null, 2));
+    return missingPath;
+  }
+
   while (Date.now() < deadline) {
     const permission = client.window.getByRole("button", { name: /允许同类操作|仅允许一次/u }).first();
     if (await permission.isVisible()) await permission.click();
@@ -54,15 +85,47 @@ async function delivery(client: PackagedClientHandle, prefix: string, rootId: st
       api(client, `${prefix}/agent-activity`), api(client, `${prefix}/artifact-outputs`),
     ]);
     lastSnapshot = { capturedAt: new Date().toISOString(), runs, children, activity, outputs };
-    const chain = mainRunChain(runs, rootId);
-    const last = chain.at(-1);
+    const activeChain = mainRunChain(runs, activeRootId);
+    const activeChainIds = activeChain.map((run: { id: string }) => run.id);
+    const priorIds = new Set(priorChainRunIds);
+    const chainIds = [
+      ...priorChainRunIds,
+      ...activeChainIds.filter((id: string) => !priorIds.has(id)),
+    ];
+    const last = activeChain.at(-1) as { id: string; status: string; error?: string; finishedAt?: string } | undefined;
     if (settled({ runs, children, activity }) && last) {
-      expect(last.status, last.error ?? "Final main run must complete").toBe("completed");
-      const selected = selectFinalOutputs(outputs, chain.map(r => r.id), children);
+      if (last.status !== "completed") {
+        if (repairAttempts > 0) {
+          const eventSnapshots = await collectEventSnapshots({
+            prefix,
+            runs: Array.isArray(runs) ? runs as Array<{ id: string }> : [],
+            children: Array.isArray(children) ? children as Array<{ id: string }> : [],
+            api: path => api(client, path),
+          });
+          const diagnostics = analyzeDeclareArtifactEvents(eventSnapshots);
+          const missingPath = await writeDeliveryMissing(lastSnapshot, {
+            activeRootId,
+            attempts,
+            chainRunIds: chainIds,
+            declareArtifact: diagnostics,
+            eventSnapshots,
+            missing: names,
+            decision: {
+              action: "fail",
+              reason: `repair run ${last.id} ended with status ${last.status}${last.error ? `: ${last.error}` : ""}`,
+              classification: diagnostics.classification,
+              failedCall: diagnostics.primaryFailure ?? null,
+            },
+          });
+          throw new Error(`Biomni task repair run ended with status ${last.status}${last.error ? `: ${last.error}` : ""}; snapshot saved to ${missingPath}`);
+        }
+        expect(last.status, last.error ?? "Final main run must complete").toBe("completed");
+      }
+      const selected = selectFinalOutputs(outputs, chainIds, children);
       const artifacts = selected.selected.map(({ artifact, version }) => ({
         id: artifact.id,
         logicalName: artifact.name ?? artifact.logicalName, version: version.id,
-        producerRunOrder: chain.findIndex(r => r.id === selected.producerRunIds[version.id]),
+        producerRunOrder: chainIds.indexOf(selected.producerRunIds[version.id]),
       }));
       const required = requiredArtifacts(artifacts, names);
       const current = JSON.stringify({ runs, children, activity, artifacts });
@@ -77,30 +140,111 @@ async function delivery(client: PackagedClientHandle, prefix: string, rootId: st
         return { runs, children, activity, artifacts, required: [...required.found.entries()] };
       }
       if (outcome === "missing") {
-        const missingPath = info.outputPath("delivery-missing.json");
-        const workspaceFiles = await api(client, `${prefix}/files`).catch((error: unknown) => ({
-          error: error instanceof Error ? error.message : String(error),
-        }));
-        writeFileSync(missingPath, JSON.stringify({ rootRunId: rootId, missing: required.missing, workspaceFiles, ...lastSnapshot }, null, 2));
-        throw new Error(`Biomni task settled without required artifacts (${required.missing.join(", ")}); snapshot saved to ${missingPath}`);
+        const eventSnapshots = await collectEventSnapshots({
+          prefix,
+          runs: Array.isArray(runs) ? runs as Array<{ id: string }> : [],
+          children: Array.isArray(children) ? children as Array<{ id: string }> : [],
+          api: path => api(client, path),
+        });
+        const diagnostics = analyzeDeclareArtifactEvents(eventSnapshots);
+        const decision = decideDeliveryRecovery({
+          missing: required.missing,
+          diagnostics,
+          repairAttempts,
+        });
+        if (decision.action === "fail") {
+          const missingPath = await writeDeliveryMissing(lastSnapshot, {
+            activeRootId,
+            attempts,
+            chainRunIds: chainIds,
+            declareArtifact: diagnostics,
+            eventSnapshots,
+            missing: required.missing,
+            decision: {
+              action: "fail",
+              exhausted: decision.exhausted === true,
+              reason: decision.reason,
+              classification: diagnostics.classification,
+              failedCall: decision.call ?? null,
+            },
+          });
+          throw new Error(`Biomni task settled without required artifacts (${required.missing.join(", ")}); ${decision.reason}; snapshot saved to ${missingPath}`);
+        }
+        if (decision.action === "repair") {
+          const repairPrompt = decision.prompt!;
+          const repairResult = await postBoundedRepairMessage({
+            content: repairPrompt,
+            headers: { authorization: `Bearer ${client.apiToken}` },
+            timeoutMs: repairTimeoutMs,
+            url: `${client.apiOrigin}${prefix}/messages`,
+          });
+          let repairRuns: Array<{ id: string; queueOrder?: number }> = [];
+          try { repairRuns = await api(client, `${prefix}/runs`); } catch { /* bounded request result already records the failure */ }
+          let repairRunId = repairResult.runId;
+          if (!repairRunId && Array.isArray(repairRuns)) {
+            const priorRunIds = new Set((Array.isArray(runs) ? runs as Array<{ id: string }> : []).map(run => run.id));
+            const candidates = repairRuns
+              .filter(run => !priorRunIds.has(run.id))
+              .toSorted((left, right) => (left.queueOrder ?? 0) - (right.queueOrder ?? 0));
+            repairRunId = candidates.at(-1)?.id;
+          }
+          attempts.push({
+            attempt: decision.attempt,
+            missing: [...required.missing],
+            repairPrompt,
+            request: {
+              timeoutMs: repairTimeoutMs,
+              ok: repairResult.ok,
+              status: repairResult.status ?? null,
+              timedOut: repairResult.timedOut === true,
+              error: repairResult.error ?? null,
+              runId: repairResult.runId ?? null,
+            },
+            declareArtifact: diagnostics,
+          });
+          priorChainRunIds = chainIds;
+          repairAttempts = decision.attempt ?? repairAttempts + 1;
+          if (!repairRunId) {
+            const missingPath = await writeDeliveryMissing(lastSnapshot, {
+              activeRootId,
+              attempts,
+              chainRunIds: chainIds,
+              declareArtifact: diagnostics,
+              eventSnapshots,
+              missing: required.missing,
+              decision: {
+                action: "fail",
+                exhausted: true,
+                reason: `bounded repair request did not start a run: ${repairResult.error ?? `HTTP ${repairResult.status ?? "unknown"}`}`,
+                classification: diagnostics.classification,
+                failedCall: diagnostics.primaryFailure ?? null,
+              },
+            });
+            throw new Error(`Biomni task settled without required artifacts (${required.missing.join(", ")}); bounded repair request did not start a run (${repairResult.error ?? `HTTP ${repairResult.status ?? "unknown"}`}); snapshot saved to ${missingPath}`);
+          }
+          activeRootId = repairRunId;
+          fingerprint = "";
+          quietSince = Date.now();
+          continue;
+        }
       }
     } else { fingerprint = ""; quietSince = Date.now(); }
     await new Promise(r => setTimeout(r, 2_000));
   }
-  const runs = Array.isArray(lastSnapshot.runs) ? lastSnapshot.runs as Array<{ id: string }> : [];
-  const children = Array.isArray(lastSnapshot.children) ? lastSnapshot.children as Array<{ id: string }> : [];
-  const eventSnapshots: Record<string, unknown> = {};
-  for (const run of runs) {
-    try { eventSnapshots[run.id] = await api(client, `${prefix}/runs/${run.id}/events`); }
-    catch (error) { eventSnapshots[run.id] = { error: error instanceof Error ? error.message : String(error) }; }
-    for (const child of children) {
-      const key = `${run.id}/subagent-${child.id}`;
-      try { eventSnapshots[key] = await api(client, `${prefix}/runs/${run.id}/streams/${encodeURIComponent(`subagent-${child.id}`)}/events`); }
-      catch (error) { eventSnapshots[key] = { error: error instanceof Error ? error.message : String(error) }; }
-    }
-  }
+  const eventSnapshots = await collectEventSnapshots({
+    prefix,
+    runs: Array.isArray(lastSnapshot.runs) ? lastSnapshot.runs as Array<{ id: string }> : [],
+    children: Array.isArray(lastSnapshot.children) ? lastSnapshot.children as Array<{ id: string }> : [],
+    api: path => api(client, path),
+  });
   const timeoutPath = info.outputPath("delivery-timeout.json");
-  writeFileSync(timeoutPath, JSON.stringify({ rootRunId: rootId, budgetMs: budget, ...lastSnapshot, eventSnapshots }, null, 2));
+  writeFileSync(timeoutPath, JSON.stringify({
+    rootRunId: rootId,
+    budgetMs: budget,
+    ...lastSnapshot,
+    eventSnapshots,
+    ...(attempts.length ? { attempts } : {}),
+  }, null, 2));
   throw new Error(`Biomni task did not settle with declared trace.md and answer.txt within ${budget}ms; last API and event snapshots saved to ${timeoutPath}`);
 }
 
