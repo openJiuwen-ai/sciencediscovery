@@ -52,11 +52,17 @@ export function packagePreview(client: ApiClient, project: string, session: stri
 export function inspectPackage(client: ApiClient, project: string, file: Blob) {
   return client.request<PackageInspection>(`${projectPath(project)}/inspect`, { method: "POST", body: file, headers: { "content-type": "application/octet-stream" } });
 }
-export async function importPackage(client: ApiClient, project: string, file: Blob, inspectionChecksum?: string): Promise<{ importedSessionIds: string[]; omissions?: string[]; alreadyImported?: boolean; duplicateInProject?: boolean }> {
+export async function importPackage(client: ApiClient, project: string, file: Blob, inspectionChecksum?: string, stillCurrent?: () => boolean): Promise<{ importedSessionIds: string[]; omissions?: string[]; alreadyImported?: boolean; duplicateInProject?: boolean }> {
   const query = inspectionChecksum ? `?inspectionChecksum=${encodeURIComponent(inspectionChecksum)}` : "";
   try { return await client.request(`${projectPath(project)}/import${query}`, { method: "POST", body: inspectionChecksum ? undefined : file, headers: { "content-type": "application/octet-stream" } }); }
   catch (error) {
-    if (inspectionChecksum && error instanceof ApiRequestError && error.status === 409 && /inspected package expired/i.test(error.message)) return importPackage(client, project, file);
+    // The checksum POST can settle after the dialog that started it is gone.
+    // Replaying the original bytes is only valid while that same import still
+    // owns the request; a retired opening must surface the expiry instead.
+    if (inspectionChecksum && error instanceof ApiRequestError && error.status === 409 && /inspected package expired/i.test(error.message)) {
+      if (stillCurrent && !stillCurrent()) throw error;
+      return importPackage(client, project, file);
+    }
     throw error;
   }
 }

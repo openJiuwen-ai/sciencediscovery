@@ -1296,7 +1296,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
         });
         else if (dialog === "import" && file && projectId && inspection && canUseImport()) void perform(async () => {
           const result = await importPackage(client, projectId, file,
-            inspectedProject === projectId ? inspection.packageChecksum : undefined);
+            inspectedProject === projectId ? inspection.packageChecksum : undefined, ownsImport);
           if (!ownsImport()) return;
           await onRefresh();
           if (!ownsImport()) return;

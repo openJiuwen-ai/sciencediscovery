@@ -46,6 +46,10 @@ test("an expired inspection cache falls back to the original bytes, without retr
   try {
     await importPackage(new ApiClient("token"), "p", bytes, "old"); assert.equal(calls, 2);
     calls = 0;
+    globalThis.fetch = async () => { calls++; return Response.json({ error: "Inspected package expired; upload it again" }, { status: 409 }); };
+    await assert.rejects(importPackage(new ApiClient("token"), "p", bytes, "old", () => false), /expired/);
+    assert.equal(calls, 1, "a retired import must not replay the original bytes");
+    calls = 0;
     globalThis.fetch = async () => { calls++; return Response.json({ error: "Research package import is already in progress" }, { status: 409 }); };
     await assert.rejects(importPackage(new ApiClient("token"), "p", bytes, "checked"), /already in progress/);
     assert.equal(calls, 1);
