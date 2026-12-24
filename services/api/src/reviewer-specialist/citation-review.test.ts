@@ -164,12 +164,20 @@ test("Quick citation review ignores numbered findings lists and ASCII equation l
     "见图（1）。",
     "见下表（1）。",
     "结合图（1）。",
+    "通过表（1）可以发现。",
+    "对比图（1）可知。",
+    "见附图（1）。",
     "（1）均值上升。（2）方差下降。",
     "结果如下：（1）均值上升。",
     "结果（1）、（2）均上升。",
+    "结果（1）和（2）均上升。",
     "The regularization term (L2) is added.",
     "The layer (L10) uses 128 units.",
     "L01: control sample.",
+    "The ion is Ca²⁺.",
+    "The coefficient y<sub>1</sub><sup>2</sup> is positive.",
+    "The coefficient y<sub>1</sub>² is positive.",
+    "The value x<sub>i</sub><sup>2</sup> is used.",
     "The distance² term dominates.",
     "The radius<sup>2</sup> term dominates.",
     "The time² term dominates.",
@@ -207,6 +215,8 @@ test("Quick citation review detects English superscript citations and ranges", (
     "Previous work¹ reported similar results.",
     "Results¹ indicate a trend.",
     "The protein folds¹ (Vaswani).",
+    "The protein folds¹.",
+    "The protein folds<sup>1</sup>.",
     "Results¹⁻³ show an effect.",
   ]) {
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
@@ -215,6 +225,34 @@ test("Quick citation review detects English superscript citations and ranges", (
   }
   const squared = offlineCitationPrecheck(Buffer.from("The rate is 5 cm⁻²."), "version-1");
   assert.equal(squared.decision, "SKIPPED");
+});
+
+test("Quick citation review detects superscript citations on quantity nouns", () => {
+  for (const body of [
+    "The accuracy¹ improved.",
+    "The loss¹ decreased.",
+    "The probability¹ is high.",
+    "The weight¹ was learned.",
+    "The correlation¹ was strong.",
+    "The residual¹ is small.",
+    "The gradient¹ vanished.",
+    "The matrix¹ is sparse.",
+    "The temperature¹ increased.",
+    "The mass¹ decreased.",
+    "The accuracy² improved.",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "ACCEPT_AND_PROCEED", body);
+    assert.deepEqual(result.findings, [], body);
+  }
+  for (const body of [
+    "The distance² term dominates.",
+    "The rate is 5 cm⁻².",
+    "The ion is Ca²⁺.",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "SKIPPED", body);
+  }
 });
 
 test("Quick citation review keeps Chinese enumerations out of numeric markers beside domain references", () => {

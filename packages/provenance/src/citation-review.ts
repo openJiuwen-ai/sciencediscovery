@@ -111,45 +111,31 @@ const SUPERSCRIPT_UNIT_TOKENS = new Set([
   "J", "kJ", "MJ", "W", "kW", "MW", "V", "mV", "kV", "A", "mA",
   "K", "N", "kN", "L", "mL", "dL", "ppm", "ppb",
 ]);
-// Word-attached exponents in ordinary scientific prose (Distance², radius²)
-// are not citations; matching is case-insensitive for these nouns.
-const SUPERSCRIPT_QUANTITY_TOKENS = new Set([
-  "distance", "radius", "diameter", "area", "volume", "length", "width", "height",
-  "depth", "thickness", "mass", "weight", "speed", "velocity", "acceleration",
-  "force", "energy", "power", "pressure", "temperature", "concentration", "density",
-  "intensity", "frequency", "wavelength", "angle", "slope", "ratio", "variance",
-  "deviation", "error", "coefficient", "score", "count", "size", "rate",
-  "time", "sum", "difference", "product", "field", "voltage", "current",
-  "resistance", "dose", "flux", "charge", "potential", "gradient", "derivative",
-  "integral", "mean", "median", "sample", "population", "signal", "noise",
-  "amplitude", "phase", "quantum", "yield", "load", "stress", "strain",
-  "moment", "inertia", "momentum", "entropy", "enthalpy", "capacity",
-  "conductance", "reactance", "impedance", "activity",
-  "loss", "reward", "penalty", "residual", "norm", "covariance", "correlation",
-  "probability", "likelihood", "hessian", "jacobian", "laplacian", "operator",
-  "matrix", "vector", "tensor", "scalar", "weight", "bias", "kernel", "logit",
-  "margin", "threshold", "accuracy", "precision", "recall", "metric",
-]);
 // A word-attached superscript is normally a citation (folds¹, model¹). Treat
 // it as an exponent only in an explicit exponent context such as `² term` or
-// `²/`, in addition to the unit and quantity tokens above and signed charges
-// such as `cm⁻²` / `Ca²⁺`.
+// `²/`, in addition to unit prefixes and signed charges such as `cm⁻²` /
+// `Ca²⁺`; a superscript `¹` is never an exponent on an ordinary word.
 const SUPERSCRIPT_EXPONENT_FOLLOW = /^\s*(?:terms?\b|units?\b|factors?\b|scales?\b|laws?\b|decays?\b|[/^·•*])/iu;
 
 function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
-  const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
-  if (/[⁻⁺]$/u.test(before)) return false;
+  const rawBefore = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
+  if (/[⁻⁺]$/u.test(rawBefore)) return false;
+  // HTML subscripts such as `y<sub>1</sub><sup>2</sup>` and `x<sub>i</sub>²`
+  // are variable exponents, not citations.
+  if (/<\/sub>\s*$/iu.test(rawBefore)) return false;
+  const before = rawBefore.replace(/<[^>]*>/gu, "");
   const token = before.match(/([A-Za-z0-9_]+)$/u)?.[1];
   if (!token) return true;
   if (/\d/u.test(token) || token.includes("_")) return false;
   if (token.length === 1) return false;
-  if (SUPERSCRIPT_UNIT_TOKENS.has(token) || SUPERSCRIPT_QUANTITY_TOKENS.has(token.toLowerCase())) return false;
+  if (SUPERSCRIPT_UNIT_TOKENS.has(token)) return false;
   const after = prose.slice(match.index + match[0].length);
   if (/^[⁻⁺]/u.test(after)) return false;
+  if (/^(?:<sup>\s*1\s*<\/sup>|¹)$/u.test(match[0].trim())) return true;
   return !SUPERSCRIPT_EXPONENT_FOLLOW.test(after);
 }
 
-const CHINESE_LABEL_CONTEXT = /(?:^|[\s，,、；;：:。！？!?（(]|见|如|参看|参见|参考|结合|按照|参照|对照|对应|和|与|及|或|在|是|为|按|根据|依据|对于|由|从|到|至)\s*(?:(?:[上下左右前后]|上述|下述|前面|后面|以上|以下)\s*)?(?:公式|图|表|式|步骤|方法|第|方案|阶段|部分|章节|附录)\s*[:：]?\s*$/u;
+const CHINESE_LABEL_CONTEXT = /(?:^|[\s，,、；;：:。！？!?（(]|见|如|参看|参见|参考|结合|按照|参照|对照|对应|通过|对比|根据|依据|对于|按|依照|和|与|及|或|在|是|为|由|从|到|至)\s*(?:(?:[上下左右前后]|上述|下述|前面|后面|以上|以下)\s*)?(?:附\s*)?(?:公式|图|表|式|步骤|方法|第|方案|阶段|部分|章节|附录)\s*[:：]?\s*$/u;
 
 function isChineseLabelReference(before: string): boolean {
   return CHINESE_LABEL_CONTEXT.test(before);
@@ -157,7 +143,10 @@ function isChineseLabelReference(before: string): boolean {
 
 function isInlineChineseEnumeration(prose: string, match: RegExpExecArray): boolean {
   const after = prose.slice(match.index + match[0].length);
-  return /^\s*[、，,;；]\s*（\s*\d{1,3}\s*）/u.test(after);
+  if (/^\s*(?:[、，,;；]|和|与|及|或)\s*（\s*\d{1,3}\s*）/u.test(after)) return true;
+  const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
+  return /(?:[、，,;；]|和|与|及|或)\s*$/u.test(before)
+    && /（\s*\d{1,3}\s*）[^（\n]*$/u.test(before);
 }
 
 /**
