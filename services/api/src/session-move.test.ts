@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
-import { SessionStore, SessionStoreHttpError } from "./store.js";
+import { configurationFramework } from "./configuration/framework.js";
+import { SessionStore, SessionStoreHttpError, type MoveCommittedEvent } from "./store.js";
 
 async function fixture(t: TestContext) {
   const data = await mkdtemp(join(tmpdir(), "store-session-move-"));
@@ -252,6 +253,107 @@ test("shared Artifacts block a move with a readable 409 instead of splitting the
   });
   assert.equal(store.getSession(owner.id)?.projectId, source.id);
   assert.equal(store.getProjectArtifact(source.id, first.artifact.id)?.projectId, source.id);
+});
+
+test("a move cancels project-scoped pending configuration requests and retargets session-scoped ones", async (t) => {
+  const { store } = await fixture(t);
+  store.setAvailableSkillIds(["literature", "statistics"]);
+  store.setConfigurationSkillLibrarySource(() => []);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  await store.replaceProjectSettings(source.id, { skillSelectionMode: "all" });
+  await store.replaceProjectSettings(target.id, { skillSelectionMode: "all" });
+  const session = await store.createSession(source.id, "Configuration", {}, {}, { allowUnconfiguredModel: true });
+  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => ({ name: "Installed", ready: true }) });
+  const projectRequest = await framework.propose(session.id, {
+    protocolVersion: 3, capabilityId: "skill.select",
+    values: { skillSelectionMode: "selected", enabledSkillIds: ["literature"] },
+    scope: { kind: "project", id: source.id },
+  });
+  const sessionRequest = await framework.propose(session.id, {
+    protocolVersion: 3, capabilityId: "skill.select",
+    values: { skillSelectionMode: "selected", enabledSkillIds: ["statistics"] },
+  });
+
+  await store.moveSession(session.id, target.id);
+  const views = framework.service.list(session.id);
+  const projectView = views.find((view) => view.id === projectRequest.id);
+  assert.equal(projectView?.state, "cancelled");
+  assert.equal(projectView?.error?.code, "SESSION_PROJECT_CHANGED");
+  assert.equal(projectView?.projectId, source.id, "the retired request still names the Project it targeted");
+  assert.deepEqual(projectView?.scope, { kind: "project", id: source.id });
+  assert.equal(projectView?.activation.state, "suppressed");
+  assert.equal(projectView?.resumption.state, "suppressed");
+  const sessionView = views.find((view) => view.id === sessionRequest.id);
+  assert.equal(sessionView?.projectId, target.id);
+  assert.notEqual(sessionView?.state, "cancelled");
+  await assert.rejects(
+    framework.preview(session.id, projectRequest.id, {
+      expectedRevision: projectView!.revision,
+      values: { skillSelectionMode: "selected", enabledSkillIds: ["literature"] },
+    }),
+    (error: unknown) => (error as { code?: string }).code === "CONTINUATION_STOPPED",
+  );
+});
+
+test("a committed move reports side effects before file placement and again on recovery", async (t) => {
+  const { data, store } = await fixture(t);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  const session = await store.createSession(source.id, "Side effects", {}, {}, { allowUnconfiguredModel: true });
+  await writeFile(join(store.workspacePath(session.id), "input"), "data", "utf8");
+  const artifact = await store.createArtifactVersion(artifactInput(session.id, "report.md", "7"));
+  const events: MoveCommittedEvent[] = [];
+  store.addMoveListener((event) => events.push(event));
+  const originalMoveFile = store.moveFile;
+  store.moveFile = async (from, to) => {
+    if (from.includes(`${join(".moves")}`) && to.includes(join("projects", target.id, "sessions", session.id))) {
+      throw new Error("injected placement failure");
+    }
+    return await originalMoveFile(from, to);
+  };
+  await assert.rejects(store.moveSession(session.id, target.id), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.code === "SESSION_MOVE_RECOVERY_PENDING");
+  assert.deepEqual(events, [{
+    artifactIds: [artifact.artifact.id],
+    fromProjectId: source.id,
+    sessionId: session.id,
+    toProjectId: target.id,
+  }]);
+  store.moveFile = originalMoveFile;
+  store.close();
+
+  const reopened = new SessionStore(data);
+  const recovered: MoveCommittedEvent[] = [];
+  reopened.addMoveListener((event) => recovered.push(event));
+  await reopened.load();
+  try {
+    assert.deepEqual(recovered, [{
+      artifactIds: [artifact.artifact.id],
+      fromProjectId: source.id,
+      sessionId: session.id,
+      toProjectId: target.id,
+    }]);
+    assert.equal(await readFile(join(reopened.workspacePath(session.id), "input"), "utf8"), "data");
+  } finally {
+    reopened.close();
+  }
+});
+
+test("unreadable Idea Tree research refuses the move before anything is staged", async (t) => {
+  const { data, store } = await fixture(t);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  const session = await store.createSession(source.id, "Bad research", {}, {}, { allowUnconfiguredModel: true });
+  await writeFile(join(store.workspacePath(session.id), "input"), "keep", "utf8");
+  const researchDir = join(data, "idea-research", source.id, session.id);
+  await mkdir(researchDir, { recursive: true });
+  await writeFile(join(researchDir, "broken.json"), "{not json", "utf8");
+  await assert.rejects(store.moveSession(session.id, target.id), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.statusCode === 409 && error.code === "SESSION_MOVE_UNREADABLE_RESEARCH");
+  assert.equal(store.getSession(session.id)?.projectId, source.id);
+  assert.equal(await readFile(join(store.workspacePath(session.id), "input"), "utf8"), "keep");
+  await assert.rejects(stat(join(data, ".moves")), { code: "ENOENT" });
 });
 
 test("archived, read-only snapshot, active-run and external-workspace Sessions refuse a move", async (t) => {

@@ -384,6 +384,14 @@ export interface MoveSessionResult {
   session: Session;
 }
 
+/** Post-commit side effects for a moved Session; mirrors are idempotent. */
+export interface MoveCommittedEvent {
+  artifactIds: string[];
+  fromProjectId: string;
+  sessionId: string;
+  toProjectId: string;
+}
+
 /**
  * A Project starts with every installed skill on.
  *
@@ -1055,6 +1063,29 @@ export class SessionStore {
   private transferStore?: WorkspaceTransfers;
   private loaded = false;
   private saveQueue = Promise.resolve();
+  private readonly moveListeners = new Set<(event: MoveCommittedEvent) => void>();
+  private readonly pendingMoveEvents: MoveCommittedEvent[] = [];
+
+  /** Subscribe to committed moves (normal and startup recovery). Returns an
+   *  unsubscribe function. Events that arrived before the first listener are
+   *  replayed when it subscribes. */
+  addMoveListener(listener: (event: MoveCommittedEvent) => void): () => void {
+    this.moveListeners.add(listener);
+    for (const event of this.pendingMoveEvents.splice(0)) {
+      try { listener(event); } catch (error) { console.warn("Could not deliver pending move side effect:", error); }
+    }
+    return () => { this.moveListeners.delete(listener); };
+  }
+
+  private notifyMoveCommitted(event: MoveCommittedEvent): void {
+    if (this.moveListeners.size === 0) {
+      this.pendingMoveEvents.push(event);
+      return;
+    }
+    for (const listener of this.moveListeners) {
+      try { listener(event); } catch (error) { console.warn("Could not deliver move side effect:", error); }
+    }
+  }
   /** Physical reclamation outlives the request that asked for it; deletes queue
    *  here so two large Workspaces are never hashed at the same time. */
   private deletionWork: Promise<void> = Promise.resolve();
@@ -3036,27 +3067,63 @@ export class SessionStore {
     await rm(operation.root, { force: true, recursive: true });
   }
 
-  /** Idea Tree research documents carry `projectId` inside each JSON; its
-   *  `list` projection also mirrors it. Rewriting the document invalidates the
-   *  old size/mtime marker, so its summary is removed and rebuilt on the next
-   *  write (a missing summary falls back to reading the document). */
-  private async rewriteIdeaResearchProject(directory: string, projectId: string): Promise<void> {
+  private async ideaResearchDocuments(directory: string): Promise<Array<{ name: string; state: Record<string, unknown> }>> {
     let names: string[];
     try {
       names = (await readdir(directory, { withFileTypes: true }))
         .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
         .map((entry) => entry.name);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     }
+    const documents: Array<{ name: string; state: Record<string, unknown> }> = [];
     for (const name of names) {
-      const file = resolve(directory, name);
       let state: unknown;
-      try { state = JSON.parse(await readFile(file, "utf8")); }
-      catch { continue; }
-      if (!isRecord(state) || state.projectId === projectId) continue;
-      await writeFile(file, JSON.stringify({ ...state, projectId }), "utf8");
+      try { state = JSON.parse(await readFile(resolve(directory, name), "utf8")); }
+      catch (error) {
+        throw new Error(`Cannot read Idea Tree research document ${name}: ${errorDetail(error)}`);
+      }
+      if (!isRecord(state)) throw new Error(`Idea Tree research document ${name} is not an object`);
+      documents.push({ name, state });
+    }
+    return documents;
+  }
+
+  private async assertIdeaResearchReadable(directory: string): Promise<void> {
+    try {
+      await this.ideaResearchDocuments(directory);
+    } catch (error) {
+      throw new SessionStoreHttpError(
+        `The Session's Idea Tree research data could not be read; repair it before moving the Session. (${errorDetail(error)})`,
+        409,
+        "SESSION_MOVE_UNREADABLE_RESEARCH",
+      );
+    }
+  }
+
+  /** Idea Tree research documents carry `projectId` inside each JSON; its
+   *  `list` projection also mirrors it. Each rewrite is temp-write + fsync +
+   *  rename, matching the research store, and its summary is removed because
+   *  the old size/mtime marker no longer names the replaced document. */
+  private async rewriteIdeaResearchProject(directory: string, projectId: string): Promise<void> {
+    for (const { name, state } of await this.ideaResearchDocuments(directory)) {
+      if (state.projectId === projectId) continue;
+      const file = resolve(directory, name);
+      const temporary = resolve(directory, `.research-${randomUUID()}.tmp`);
+      try {
+        const handle = await open(temporary, "w");
+        try {
+          await handle.writeFile(JSON.stringify({ ...state, projectId }), "utf8");
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        await this.moveFile(temporary, file);
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        throw error;
+      }
       await rm(resolve(directory, ".summaries", name), { force: true });
     }
   }
@@ -3083,6 +3150,14 @@ export class SessionStore {
         if (session && session.projectId === operation.toProjectId) {
           await this.finishMoveOperation(operation);
           this.dropWorkspaceProvenanceCache();
+          this.notifyMoveCommitted({
+            artifactIds: this.catalog.artifacts
+              .filter((artifact) => artifact.projectId === operation.toProjectId && artifact.createdInSessionId === operation.sessionId)
+              .map((artifact) => artifact.id),
+            fromProjectId: operation.fromProjectId,
+            sessionId: operation.sessionId,
+            toProjectId: operation.toProjectId,
+          });
         } else if (!session) {
           await rm(root, { force: true, recursive: true });
         } else if (session.projectId === operation.fromProjectId) {
@@ -3114,31 +3189,64 @@ export class SessionStore {
   }
 
   /** Keep configuration request views attached to the Session's new Project.
-   *  Revision rows carry the same view shape; the content hash excludes
-   *  projectId, so rewriting the view does not invalidate an immutable revision. */
-  private updateSessionConfigurationProject(database: DatabaseSync, sessionId: string, projectId: string): void {
+   *  Session/global-scope requests follow the Session by projectId. A
+   *  project-scoped request that targeted the old Project cannot be rewritten
+   *  to the target without changing the user's decision, so an editable or
+   *  in-flight one is retired as cancelled (its scope and projectId stay the
+   *  old Project); terminal history stays untouched too. */
+  private updateSessionConfigurationProject(
+    database: DatabaseSync,
+    sessionId: string,
+    fromProjectId: string,
+    projectId: string,
+    now: string,
+  ): void {
     const tables = new Set((database.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>)
       .map((row) => row.name));
     if (tables.has("configuration_requests_v2")) {
-      const rows = database.prepare("SELECT id, record_json FROM configuration_requests_v2 WHERE session_id = ?")
-        .all(sessionId) as Array<{ id: string; record_json: string }>;
-      for (const row of rows) {
-        try {
-          const record = JSON.parse(row.record_json) as { view?: { projectId?: string } };
-          if (!record.view || record.view.projectId === projectId) continue;
-          record.view.projectId = projectId;
-          database.prepare("UPDATE configuration_requests_v2 SET record_json = ? WHERE id = ? AND session_id = ?")
-            .run(JSON.stringify(record), row.id, sessionId);
-        } catch { /* An unreadable row stays as persisted. */ }
+      const repo = new ConfigurationRepository(database);
+      const liveStates = new Set(["collecting_input", "awaiting_confirmation", "needs_fix", "validating", "applying", "stale", "failed"]);
+      for (const record of repo.list(sessionId)) {
+        const view = record.view;
+        const projectScopedOld = view.scope.kind === "project" && view.scope.id === fromProjectId;
+        if (projectScopedOld) {
+          if (!liveStates.has(view.state)) continue;
+          const version = view.stateVersion;
+          view.projectId = fromProjectId;
+          view.state = "cancelled";
+          view.stateVersion++;
+          view.updatedAt = now;
+          view.activation = { ...view.activation, state: "suppressed" };
+          view.resumption = { ...view.resumption, state: "suppressed" };
+          delete view.autoApplyAt;
+          view.error = {
+            code: "SESSION_PROJECT_CHANGED",
+            message: "The Session moved to another Project; this proposal targeted the previous Project.",
+            retryable: false,
+          };
+          repo.save(record, version);
+          for (const item of repo.listOutbox({ sessionId })) {
+            if (item.requestId === view.id && ["pending", "claimed"].includes(item.state)) {
+              repo.updateOutbox({ ...item, state: "suppressed", updatedAt: now }, item.state);
+            }
+          }
+          continue;
+        }
+        if (view.projectId === projectId) continue;
+        const version = view.stateVersion;
+        view.projectId = projectId;
+        view.stateVersion++;
+        view.updatedAt = now;
+        repo.save(record, version);
       }
-      if (tables.has("configuration_revisions_v2") && rows.length > 0) {
-        const placeholders = rows.map(() => "?").join(",");
-        const revisions = database.prepare(`SELECT request_id, revision, record_json FROM configuration_revisions_v2 WHERE request_id IN (${placeholders})`)
-          .all(...rows.map((row) => row.id)) as Array<{ request_id: string; revision: number; record_json: string }>;
-        for (const row of revisions) {
+      if (tables.has("configuration_revisions_v2")) {
+        const rows = database.prepare("SELECT request_id, revision, record_json FROM configuration_revisions_v2 WHERE request_id IN (SELECT id FROM configuration_requests_v2 WHERE session_id = ?)")
+          .all(sessionId) as Array<{ request_id: string; revision: number; record_json: string }>;
+        for (const row of rows) {
           try {
-            const record = JSON.parse(row.record_json) as { view?: { projectId?: string } };
+            const record = JSON.parse(row.record_json) as { view?: { projectId?: string; scope?: { kind?: string; id?: string } } };
             if (!record.view || record.view.projectId === projectId) continue;
+            if (record.view.scope?.kind === "project" && record.view.scope.id === fromProjectId) continue;
             record.view.projectId = projectId;
             database.prepare("UPDATE configuration_revisions_v2 SET record_json = ? WHERE request_id = ? AND revision = ?")
               .run(JSON.stringify(record), row.request_id, row.revision);
@@ -3170,7 +3278,11 @@ export class SessionStore {
    * sit in staging under `.moves` around that commit and are finished after it,
    * with the journal resolving either crash point on the next start.
    */
-  async moveSession(sessionId: string, toProjectIdInput: string): Promise<MoveSessionResult> {
+  async moveSession(
+    sessionId: string,
+    toProjectIdInput: string,
+    options: { beforeStage?: () => Promise<void> } = {},
+  ): Promise<MoveSessionResult> {
     return this.withSettingsMutation(async () => {
       const session = this.assertSessionWritable(sessionId);
       const toProjectId = typeof toProjectIdInput === "string" ? toProjectIdInput.trim() : "";
@@ -3291,6 +3403,9 @@ export class SessionStore {
       for (const candidate of candidates) {
         if (await this.pathExists(candidate.source)) entries.push(candidate);
       }
+      for (const entry of entries) {
+        if (entry.kind === "idea-research") await this.assertIdeaResearchReadable(entry.source);
+      }
       const operation: StagedMove = {
         entries,
         fromProjectId: source.id,
@@ -3312,7 +3427,9 @@ export class SessionStore {
 
       let committed = false;
       let movedArtifactIdsResult: string[] = [];
+      const committedAt = new Date().toISOString();
       try {
+        await options.beforeStage?.();
         for (const entry of entries) {
           await mkdir(dirname(entry.staged), { recursive: true });
           await this.moveFile(entry.source, entry.staged);
@@ -3355,11 +3472,17 @@ export class SessionStore {
           },
           (database) => {
             this.updateSessionPermissionAuthorizations(database, session.id, target.id);
-            this.updateSessionConfigurationProject(database, session.id, target.id);
+            this.updateSessionConfigurationProject(database, session.id, source.id, target.id, committedAt);
             this.scheduleStore?.reassignSessionProject(session.id, target.id);
           },
         );
         committed = true;
+        this.notifyMoveCommitted({
+          artifactIds: [...movedArtifactIdsResult],
+          fromProjectId: source.id,
+          sessionId: session.id,
+          toProjectId: target.id,
+        });
         await this.finishMoveOperation(operation);
         this.dropWorkspaceProvenanceCache();
         this.pluginControl?.changed(source.id, session.id);

@@ -5,7 +5,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -22,6 +22,22 @@ async function fixture(context: TestContext) {
   const root = await mkdtemp(resolve(tmpdir(), "session-move-http-"));
   const store = new SessionStore(root);
   await store.load();
+  const teardown: { calls: Array<{ reason?: string; sessionId?: string }> } = { calls: [] };
+  const runner = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      if (req.method === "POST" && req.url === "/kernels/teardown") {
+        try { teardown.calls.push(JSON.parse(body) as { reason?: string; sessionId?: string }); }
+        catch { teardown.calls.push({}); }
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ count: 0, reason: "test" }));
+    });
+  });
+  await new Promise<void>((done) => runner.listen(0, "127.0.0.1", done));
+  const runnerAddress = runner.address();
+  const runnerPort = typeof runnerAddress === "object" && runnerAddress ? runnerAddress.port : 0;
   const config: ServerConfig = {
     authToken: "test-token",
     dataDir: root,
@@ -40,7 +56,7 @@ async function fixture(context: TestContext) {
     runnerMaxOutputBytes: 1_000_000,
     runnerMaxWorkspaceBytes: 10_737_418_240,
     runnerToken: "runner-test-token",
-    runnerUrl: "http://127.0.0.1:1",
+    runnerUrl: `http://127.0.0.1:${runnerPort}`,
     sampleSession: false,
     sshConfigPath: resolve(root, "ssh-config"),
     staticDir: resolve(root, "no-web"),
@@ -52,11 +68,12 @@ async function fixture(context: TestContext) {
   const port = (server.address() as AddressInfo).port;
   context.after(async () => {
     await closeApiServer(server);
+    await new Promise<void>((done) => runner.close(() => done()));
     await cleanupTempDir(root, { label: "session-move-http" });
   });
   const ready = await request(port, "GET", "/api/projects");
   assert.equal(ready.status, 200);
-  return { port, store };
+  return { port, store, teardown };
 }
 
 function request(port: number, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
@@ -88,7 +105,7 @@ function request(port: number, method: string, path: string, body?: unknown): Pr
 }
 
 test("POST /api/sessions/:id/move moves an inbox Session and returns it in the target Project", async (t) => {
-  const { port, store } = await fixture(t);
+  const { port, store, teardown } = await fixture(t);
   const inbox = await store.ensureInboxProject();
   const target = await store.createProject("Target");
   const session = await store.createSession(inbox.id, "Move over HTTP", {}, {}, { allowUnconfiguredModel: true });
@@ -100,6 +117,61 @@ test("POST /api/sessions/:id/move moves an inbox Session and returns it in the t
   assert.ok(listed.body.some((item: { id: string }) => item.id === session.id));
   const old = await request(port, "GET", `/api/projects/${inbox.id}/sessions?state=active`);
   assert.ok(!old.body.some((item: { id: string }) => item.id === session.id));
+  assert.deepEqual(teardown.calls.map((call) => call.sessionId), [session.id]);
+});
+
+test("a refused move leaves persistent kernels untouched", async (t) => {
+  const { port, store, teardown } = await fixture(t);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  const owner = await store.createSession(source.id, "Owner", {}, {}, { allowUnconfiguredModel: true });
+  const editor = await store.createSession(source.id, "Editor", {}, {}, { allowUnconfiguredModel: true });
+  const input = (sessionId: string, hash: string, extra: Record<string, unknown> = {}) => ({
+    ...extra,
+    content: { hash: hash.repeat(64), size: 4 },
+    kind: "markdown" as const, logicalName: "report.md", mediaType: "text/markdown", origin: "llm_declared" as const,
+    sessionId, sourcePath: "report.md", turnId: "turn-1",
+  });
+  const first = await store.createArtifactVersion(input(owner.id, "a"));
+  await store.createArtifactVersion(input(editor.id, "b", { artifactId: first.artifact.id, baseVersionId: first.version.id }));
+  const refused = await request(port, "POST", `/api/sessions/${owner.id}/move`, { projectId: target.id });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, "SESSION_MOVE_SHARED_ARTIFACTS");
+  assert.deepEqual(teardown.calls, [], "a refused move must not tear down kernels");
+  assert.equal(store.getSession(owner.id)?.projectId, source.id);
+
+  const archived = await store.createSession(source.id, "Archived", {}, {}, { allowUnconfiguredModel: true });
+  await store.archiveSession(archived.id);
+  const archivedMove = await request(port, "POST", `/api/sessions/${archived.id}/move`, { projectId: target.id });
+  assert.equal(archivedMove.status, 409);
+  assert.deepEqual(teardown.calls, [], "an archived Session refusal must not tear down kernels");
+});
+
+test("a project-scoped pending configuration request is cancelled across an HTTP move", async (t) => {
+  const { port, store } = await fixture(t);
+  store.setAvailableSkillIds(["literature", "statistics"]);
+  store.setConfigurationSkillLibrarySource(() => []);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  await store.replaceProjectSettings(source.id, { skillSelectionMode: "all" });
+  await store.replaceProjectSettings(target.id, { skillSelectionMode: "all" });
+  const session = await store.createSession(source.id, "Configuration", {}, {}, { allowUnconfiguredModel: true });
+  const proposed = await request(port, "POST", `/api/sessions/${session.id}/configuration-requests`, {
+    capabilityId: "skill.select",
+    protocolVersion: 3,
+    scope: { kind: "project", id: source.id },
+    values: { skillSelectionMode: "selected", enabledSkillIds: ["literature"] },
+  });
+  assert.equal(proposed.status, 201, JSON.stringify(proposed.body));
+  const moved = await request(port, "POST", `/api/sessions/${session.id}/move`, { projectId: target.id });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  const listed = await request(port, "GET", `/api/sessions/${session.id}/configuration-requests`);
+  assert.equal(listed.status, 200);
+  const item = listed.body.items.find((entry: { id: string }) => entry.id === proposed.body.id);
+  assert.equal(item?.state, "cancelled");
+  assert.equal(item?.error?.code, "SESSION_PROJECT_CHANGED");
+  assert.equal(item?.projectId, source.id);
+  assert.deepEqual(item?.scope, { kind: "project", id: source.id });
 });
 
 test("PATCH with projectId answers 400 and points at the move route instead of a 500", async (t) => {

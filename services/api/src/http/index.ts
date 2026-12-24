@@ -1108,6 +1108,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   };
 
   const { buildResearchPackageInput, exportPreviews, packageExports, previewResearchPackage, persistImportedResearchPackage, startContinuation, startConversationBranch, getContinuation, recoverContinuations } = createResearchSnapshots(platform, sessionHasResearchHistory);
+  store.addMoveListener(({ fromProjectId, sessionId }) => {
+    exportPreviews.cancel(fromProjectId, sessionId);
+  });
   const reviewerAuditCoordinator = new ReviewerAuditCoordinator(store, {
     run: async (task, signal) => {
       const session = store.getSession(task.sessionId);
@@ -4574,12 +4577,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if ((await evolutionStore.listActiveRunsForSessions([sessionId])).length > 0) {
           return sendError(response, 409, "Cannot move a Session while an evolution search is running", "SESSION_MOVE_ACTIVE_EVOLUTION");
         }
-        // The workspace path and persistent kernels move with the Session's
-        // Project; leave no kernel bound to the old directory.
-        await teardownSessionKernels(sessionId, "Session moved to another Project; persistent memory was lost");
-        const moved = await store.moveSession(sessionId, targetProjectId);
-        exportPreviews.cancel(existingSession.projectId, sessionId);
-        memoryGraphSink.reprojectArtifacts(targetProjectId, moved.movedArtifactIds);
+        // Every guard runs inside moveSession before this hook: a refused move
+        // must leave persistent kernels untouched. The hook fires only after
+        // validation and the journal write, before the workspace rename.
+        const moved = await store.moveSession(sessionId, targetProjectId, {
+          beforeStage: async () => {
+            await teardownSessionKernels(sessionId, "Session moved to another Project; persistent memory was lost");
+          },
+        });
         sendJson(response, 200, moved.session);
         return;
       }
