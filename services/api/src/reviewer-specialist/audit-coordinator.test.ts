@@ -102,6 +102,9 @@ test("automatic audit is durable, non-blocking, and creates bounded feedback", a
   assert.deepEqual(feedback[0]?.summary, { critical: 0, inconclusive: 0, warning: 0 });
   assert.equal(feedback[0]?.policy, "record");
   assert.equal(feedback[0]?.status, "ready");
+  assert.equal(feedback[0]?.delivery?.status, "deferred");
+  assert.equal(feedback[0]?.delivery?.reason, "run_not_live");
+  assert.equal(feedback[0]?.delivery?.runId, undefined);
 });
 
 test("feedback persistence failure leaves the audit task failed instead of completed", async (context) => {

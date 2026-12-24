@@ -529,7 +529,7 @@ export class ReviewerAuditCoordinator {
           // Persist the handoff before declaring the task complete. Otherwise
           // a transient feedback-file failure can leave a completed task with
           // no ready feedback and no retry path.
-          await this.store.appendReviewFeedback(this.feedbackFor(running, reviews));
+          await this.store.appendReviewFeedback(await this.feedbackFor(running, reviews));
           // The handoff is part of completion. Before it is durable the
           // checkpoint must remain eligible to settle as failed on an I/O error.
           await this.store.updateReviewerCheckpointMessage(sessionId, task.checkpointMessageId, {
@@ -611,7 +611,7 @@ export class ReviewerAuditCoordinator {
     return run?.settingsSnapshot.sessionReviewer ?? this.store.getSessionReviewerSpecialistSettings(task.sessionId);
   }
 
-  private feedbackFor(task: ReviewerAuditTask, reviews: ArtifactReviewRun[]): ReviewFeedback {
+  private async feedbackFor(task: ReviewerAuditTask, reviews: ArtifactReviewRun[]): Promise<ReviewFeedback> {
     const findings = reviews.flatMap((review) => review.findings);
     const critical = findings.filter((finding) => finding.severity === "critical").length;
     const warning = findings.filter((finding) => finding.severity === "warning").length;
@@ -621,9 +621,21 @@ export class ReviewerAuditCoordinator {
       policy: READ_ONLY_FEEDBACK_POLICY,
       reviewIds: reviews.map((review) => review.id),
     });
+    // The source Run may still be live while the review completes. The Run's
+    // model loop polls ready feedback and takes it at the next turn boundary;
+    // otherwise it waits for the next user request's initial snapshot.
+    const sourceRun = task.sourceRunId ? await this.store.getSessionRun(task.sessionId, task.sourceRunId) : undefined;
+    const live = sourceRun?.status === "running";
+    const decidedAt = new Date().toISOString();
     return {
       artifactVersionIds: task.artifactVersionIds,
-      createdAt: new Date().toISOString(),
+      createdAt: decidedAt,
+      delivery: {
+        decidedAt,
+        reason: live ? "live_run_waiting_for_turn_boundary" : "run_not_live",
+        ...(sourceRun ? { runId: sourceRun.id } : {}),
+        status: "deferred",
+      },
       feedbackFingerprint,
       id: randomUUID(),
       findings: findings.slice(0, 12).map((finding) => ({
@@ -636,7 +648,7 @@ export class ReviewerAuditCoordinator {
       reviewIds: reviews.map((review) => review.id),
       sessionId: task.sessionId,
       // Every completed review is handed to the lead Agent as read-only
-      // evidence at the next user-request boundary.
+      // evidence at the next user-request boundary or the live Run's next turn.
       status: "ready",
       summary: { critical, inconclusive, warning },
       taskId: task.id,

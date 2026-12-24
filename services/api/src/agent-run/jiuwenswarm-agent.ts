@@ -624,6 +624,10 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         onUsage: usage => this.usage.record(usage),
         onToolBatch: calls => announcements.registerBatch(calls.filter(call => tools.has(call.name))),
         ...(this.options.turnReviewFeedback ? { turnReviewFeedback: this.options.turnReviewFeedback } : {}),
+        // Live review feedback belongs to the run's own model requests, not to
+        // Swarm sub-agents, which share this gateway.
+        ...(this.options.takeReviewFeedback && !jiuwenSwarmSubagents
+          ? { takeReviewFeedback: this.options.takeReviewFeedback } : {}),
         // JiuwenSwarm's own history cannot be written, so each task request
         // re-attaches every steer the user sent during this run.
         steerHistory: () => (this.options.steer?.all() ?? []).map(({ message }) => ({

@@ -257,6 +257,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function textOfMessageContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map(part => isRecord(part) && typeof part.text === "string" ? part.text : "").join("");
+}
+
+/** Wire-only review feedback: append it to the last user message of this request. */
+function appendReviewFeedbackToLastUser(history: WireMessage[], feedback: string): WireMessage[] {
+  const index = history.findLastIndex(message => message.role === "user");
+  if (index < 0) return history;
+  const next = [...history];
+  const message = next[index]!;
+  next[index] = { ...message, content: `${textOfMessageContent(message.content)}\n\n${feedback}` };
+  return next;
+}
+
 function normalizeHistoryMessage(message: WireMessage): WireMessage {
   const normalized = structuredClone(message);
   if (typeof normalized.name === "string") {
@@ -1034,9 +1050,13 @@ class NativeAgent implements NativeAgentHandle {
         modelClient: {
           isInputTooLargeError: error => modelClient.isInputTooLargeError(error),
           invoke: async (input, signal, observer) => {
-            this.emit({ type: "model_input", metrics: measureModelInput(input.systemPrompt, input.tools,
+            const reviewFeedback = this.options.takeReviewFeedback?.();
+            const wireInput = reviewFeedback
+              ? { ...input, history: appendReviewFeedbackToLastUser(input.history, reviewFeedback) }
+              : input;
+            this.emit({ type: "model_input", metrics: measureModelInput(wireInput.systemPrompt, wireInput.tools,
               this.toolRegistry.deferredNames(), this.options.skills?.length ?? 0) });
-            const result = await modelClient.invoke(input, signal, observer);
+            const result = await modelClient.invoke(wireInput, signal, observer);
             if (this.versionRecorder) {
               await this.withoutIdleDeadline(() => this.versionRecorder!.modelCompleted(result));
             }

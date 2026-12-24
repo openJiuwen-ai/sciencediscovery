@@ -58,6 +58,7 @@ import type {
   ArtifactReviewRun,
   ReviewerAuditTask,
   ReviewFeedback,
+  ReviewFeedbackDelivery,
   ArtifactAnnotation,
   ArtifactDerivation,
   ArtifactOrigin,
@@ -3661,11 +3662,18 @@ export class SessionStore {
     if (!isRecord(value) || typeof value.enabled !== "boolean") {
       throw new Error("Reviewer Specialist enabled must be a boolean");
     }
-    if (value.feedbackPolicy !== undefined && !isReviewerFeedbackPolicy(value.feedbackPolicy)) {
-      throw new Error("Reviewer Specialist feedback policy must be record, explain, suggest, or repair");
+    if (value.feedbackPolicy !== undefined) {
+      if (!isReviewerFeedbackPolicy(value.feedbackPolicy)) {
+        throw new Error("Reviewer Specialist feedback policy must be record, explain, suggest, or repair");
+      }
+      // Legacy persisted values stay readable, but new completed reviews are
+      // always read-only `record`. Reject any attempt to change the field so
+      // the stored metadata cannot advertise a behavior the runtime no longer has.
+      if (value.feedbackPolicy !== this.catalog.reviewerSpecialistFeedbackPolicy) {
+        throw new Error("Reviewer Specialist feedback policy is read-only; completed reviews always use record");
+      }
     }
     this.catalog.reviewerSpecialistEnabled = value.enabled;
-    if (value.feedbackPolicy !== undefined) this.catalog.reviewerSpecialistFeedbackPolicy = value.feedbackPolicy;
     // Record that the user (or API) chose a value so the default-on migration
     // will not override an intentional opt-out on the next load.
     this.catalog.reviewerSpecialistDefaultOnMigrated = true;
@@ -9894,13 +9902,34 @@ export class SessionStore {
     });
   }
 
-  async consumeReviewFeedback(sessionId: string, feedbackId: string): Promise<ReviewFeedback | undefined> {
+  async consumeReviewFeedback(
+    sessionId: string,
+    feedbackId: string,
+    delivery?: ReviewFeedbackDelivery,
+  ): Promise<ReviewFeedback | undefined> {
     this.assertSessionWritable(sessionId);
     return await this.mutateArray<ReviewFeedback, ReviewFeedback | undefined>(this.reviewFeedbackPath(sessionId), (items) => {
       const feedback = items.find((candidate) => candidate.id === feedbackId && candidate.status === "ready");
       if (!feedback) return undefined;
       feedback.status = "consumed";
       feedback.consumedAt = new Date().toISOString();
+      if (delivery) feedback.delivery = structuredClone(delivery);
+      return structuredClone(feedback);
+    });
+  }
+
+  /** Persistent delivery decision for a completed review batch, including
+   *  batches that stay ready because no model input carried them yet. */
+  async recordReviewFeedbackDelivery(
+    sessionId: string,
+    feedbackId: string,
+    delivery: ReviewFeedbackDelivery,
+  ): Promise<ReviewFeedback | undefined> {
+    this.assertSessionWritable(sessionId);
+    return await this.mutateArray<ReviewFeedback, ReviewFeedback | undefined>(this.reviewFeedbackPath(sessionId), (items) => {
+      const feedback = items.find((candidate) => candidate.id === feedbackId);
+      if (!feedback) return undefined;
+      feedback.delivery = structuredClone(delivery);
       return structuredClone(feedback);
     });
   }
@@ -9988,26 +10017,6 @@ export class SessionStore {
     const reviews = await this.listReviews(review.sessionId);
     reviews.push(review);
     await this.writeArray(this.reviewsPath(review.sessionId), reviews);
-  }
-
-  async appendReviewNotice(sessionId: string, reviews: ReviewRun[]): Promise<ChatMessage | undefined> {
-    const findings = reviews.flatMap((review) => review.findings);
-    if (!findings.length) return undefined;
-    return await this.appendMessage(
-      sessionId,
-      "assistant",
-      [
-        "Reviewer notice",
-        "",
-        ...findings.map((finding) => `- **${finding.code}**: ${finding.message}`),
-        "",
-        "The main agent must correct the work or explain, with record evidence, why a finding does not apply.",
-      ].join("\n"),
-      undefined,
-      undefined,
-      undefined,
-      "review_notice",
-    );
   }
 
   /** Record the part of an answer that had been written when the reader pressed

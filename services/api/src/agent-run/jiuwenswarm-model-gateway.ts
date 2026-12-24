@@ -408,6 +408,8 @@ export interface ModelGatewayLifecycle {
   pendingUserMessages?(): Array<Record<string, unknown>>;
   onToolBatch?(calls: readonly ModelTurn["toolCalls"][number][]): void;
   turnReviewFeedback?: string;
+  /** Pull feedback completed after this Run started, at each main-model turn. */
+  takeReviewFeedback?: () => string | undefined;
   takeResearchGuidance?(): Promise<string | undefined>;
   /**
    * User messages steering the run while it is in flight. They are appended to
@@ -632,7 +634,10 @@ export function prepareModelGateway(
       : requestPolicy;
     // The Adapter sends the original prompt to the SDK. Add feedback on the
     // model wire only, so a consumed diagnostic cannot reappear in saved history.
-    const feedback = auxiliary ? undefined : lifecycle?.turnReviewFeedback;
+    const feedback = auxiliary ? undefined : [
+      lifecycle?.turnReviewFeedback,
+      lifecycle?.takeReviewFeedback?.(),
+    ].filter((value): value is string => Boolean(value)).join("\n\n") || undefined;
     if (feedback) {
       const index = history.findLastIndex(message => message.role === "user");
       if (index >= 0) {

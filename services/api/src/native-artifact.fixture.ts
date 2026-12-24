@@ -38,7 +38,7 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
   const modelAuthorizations: Array<string | undefined> = [];
   const wireReplies = new Map<number, { text: string; finishReason?: string; status?: number }>();
   const pending: Array<() => void> = [];
-  const control = { fail: false, hold: false };
+  const control = { fail: false, hold: false, holdAt: 0 };
   const model = await ownedHttp(async (request, response) => {
     request.setEncoding("utf8");
     let input = ""; for await (const chunk of request) input += chunk;
@@ -91,7 +91,7 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
         })) }
       : { role: "assistant", content: reply?.text ?? "The owned task is complete." };
     const finish = () => send(delta, reply?.finishReason ?? (tools.length ? "tool_calls" : "stop"));
-    if (control.hold) pending.push(finish); else finish();
+    if (control.hold || (control.holdAt > 0 && modelRequests.length >= control.holdAt)) pending.push(finish); else finish();
   }); context.after(model.close);
   const api = await apiFixture(context, overrides, dependencies);
   const profile = await api.json("/api/models", { name: "owned native artifact", model: "owned-native", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-native-token", baseUrl: `${model.url}/v1` }, "POST");
