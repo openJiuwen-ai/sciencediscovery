@@ -390,12 +390,56 @@ export interface ShellExecutionRequest extends ShellRecoveryOptions {
    * absent for host/direct execution and for Python/R runs.
    */
   githubReadToken?: string;
+  /**
+   * Ephemeral per-execution connection to the API-hosted PTC bridge. Travels
+   * with the execution (never persisted inside the permission epoch or returned
+   * in execution results); the Runner redacts `token` from logs and env output.
+   */
+  ptcBridge?: SandboxPtcBridge;
   /** Logical persistent workspace resolved below the runner's own data root. */
   runnerWorkspaceKey?: string;
   /** See ScientificExecutionRequest.workspaceExternalRoot. */
   workspaceExternalRoot?: string;
   workspaceRoot: string;
 }
+
+export interface PtcBridgeLimits {
+  /** Hard TTL for the per-execution bridge and bearer token. */
+  executionTtlMs: number;
+  /** Maximum number of sub-calls accepted in a single `/v1/batch` request. */
+  maxBatchSize: number;
+  /** Maximum total tool invocations allowed across one `run_shell` execution. */
+  maxCalls: number;
+  /** Maximum concurrent in-flight broker invocations for this bridge. */
+  maxConcurrency: number;
+  /** Prefix of registered records eligible for graph mirroring per invocation. */
+  maxGraphRecordsPerCall: number;
+  /** Shared across live and cached invocations within this execution. */
+  maxGraphRecords: number;
+  /** Maximum JSON request body bytes accepted per HTTP request. */
+  maxRequestBodyBytes: number;
+  /** Maximum cumulative serialized response bytes returned during this execution. */
+  maxTotalResponseBytes: number;
+  /** Timeout applied to each nested broker invocation. */
+  perCallTimeoutMs: number;
+}
+
+export const DEFAULT_PTC_LIMITS: Readonly<PtcBridgeLimits> = {
+  executionTtlMs: 10 * 60_000,
+  maxBatchSize: 20,
+  maxCalls: 50,
+  maxConcurrency: 4,
+  maxGraphRecordsPerCall: 20,
+  maxGraphRecords: 200,
+  maxRequestBodyBytes: 256 * 1024,
+  maxTotalResponseBytes: 10 * 1024 * 1024,
+  perCallTimeoutMs: 60_000,
+};
+
+/** Per-execution connection descriptor for the governed PTC HTTP/JSON bridge. */
+export type SandboxPtcBridge =
+  | { kind: "unix"; socketPath: string; token: string }
+  | { kind: "tcp"; port: number; token: string };
 
 /** Actionable interpretation of a Shell failure; stderr remains the source evidence. */
 export interface ShellExecutionDiagnostic {

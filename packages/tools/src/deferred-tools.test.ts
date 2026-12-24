@@ -258,3 +258,16 @@ test("deferred catalog stays names-only and routing hints use backend-neutral wo
   assert.match(hints, /prefer the `mcp__pubmed__search` tool\./);
   assert.match(hints, /if not already visible, use `tool_search` to fetch `timer_create`, then prefer that tool\./);
 });
+
+test("MCP hints identify operations without prescribing a direct call", () => {
+  const tool = {
+    name: papers.name, label: "PubMed", description: papers.description,
+    mcp: { sourceId: "pubmed", toolId: "search" },
+    parameters: Type.Object({}), execute: async () => ({ content: [] }),
+    routing: { mode: "prefer" as const, keywords: ["PubMed"], priority: 2 },
+  };
+  const visible = routingHintsPromptSection([tool], new Set());
+  assert.match(visible, /Preferred operation for PubMed: pubmed\.search\./u);
+  assert.doesNotMatch(visible, /tool_search|prefer the .* tool/u);
+  assert.match(routingHintsPromptSection([tool], new Set([tool.name])), /pubmed\.search .*mcp__pubmed__search via tool_search/u);
+});

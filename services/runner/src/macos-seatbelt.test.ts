@@ -4,6 +4,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { after, before, test } = createTest(import.meta.url, { tags: ["category:ut", "os:macos", "arch:amd64", "arch:arm64", "sandbox:seatbelt"] });
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
@@ -108,6 +109,85 @@ test("macOS Seatbelt writes only the workspace and denies direct network", async
   } finally {
     await gateways.close();
   }
+});
+
+test("macOS Seatbelt PTC permits the bridge and deny-all proxy while keeping sd_tools read-only", async (context) => {
+  assert.ok(seatbeltUsable, "Seatbelt is unavailable on this host");
+  const gateways = new EgressGatewayRegistry(dataDir);
+  context.after(() => gateways.close());
+  const token = randomUUID();
+  const bridge = createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}` || req.url !== "/v1/batch" || req.method !== "POST") {
+      res.writeHead(403).end();
+      return;
+    }
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      ok: true, results: [{ ok: true, invocationId: "mac-ptc" }],
+    }));
+  });
+  // A listening control port distinguishes a Seatbelt denial from ECONNREFUSED.
+  const control = createServer();
+  async function listen(server: typeof bridge) {
+    await new Promise<void>((ready, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", ready);
+    });
+    context.after(() => new Promise<void>((done) => {
+      server.close(() => done());
+      server.closeAllConnections();
+    }));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    return address.port;
+  }
+  const port = await listen(bridge);
+  const blockedPort = await listen(control);
+  const code = `python3 - <<'PY'
+import errno, http.client, os, socket, sys, urllib.parse
+from pathlib import Path
+import sd_tools
+
+assert os.environ["SD_PTC_URL"] == "http://127.0.0.1:${port}"
+batch = sd_tools.batch_call([{"sourceId": "pubmed", "toolId": "search", "arguments": {"query": "tp53"}}])
+assert batch[0]["invocationId"] == "mac-ptc"
+try:
+    with Path(sd_tools.__file__).open("ab"):
+        raise AssertionError("helper is writable")
+except PermissionError:
+    pass
+
+proxy = urllib.parse.urlsplit(os.environ["HTTP_PROXY"])
+conn = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=2)
+conn.request("GET", "http://example.invalid/")
+assert conn.getresponse().status == 403
+conn.close()
+for target in [("127.0.0.1", ${blockedPort}), ("192.0.2.1", 443)]:
+    try:
+        with socket.create_connection(target, timeout=1):
+            raise AssertionError("unexpected connection to %r" % (target,))
+    except OSError as exc:
+        assert exc.errno in (errno.EPERM, errno.EACCES), exc
+
+print("stdout=" + os.environ["SD_PTC_TOKEN"])
+print("stderr=" + os.environ["SD_PTC_TOKEN"], file=sys.stderr)
+PY`;
+  const chunks: Buffer[] = [];
+  const result = await executeShell(config(), {
+    agentId: "main", code, executionId: "macos-seatbelt-ptc",
+    permissionEpoch: epoch("macos-ptc"),
+    ptcBridge: { kind: "tcp", port, token },
+    workspaceRoot,
+  }, undefined, undefined, gateways, undefined, (_stream, chunk) => chunks.push(chunk));
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.sandbox, "seatbelt");
+  assert.equal(result.networkPolicy, "none");
+  assert.match(result.stdout, /stdout=\[REDACTED\]/);
+  assert.match(result.stderr, /stderr=\[REDACTED\]/);
+  assert.equal(JSON.stringify(result).includes(token), false);
+  const streamed = Buffer.concat(chunks).toString();
+  assert.ok(streamed.includes("[REDACTED]"));
+  assert.equal(streamed.includes(token), false);
 });
 
 test("macOS Seatbelt execution leaves no background process behind", async (context) => {

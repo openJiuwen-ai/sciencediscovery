@@ -101,7 +101,7 @@ export function createLlmWikiSource(
     },
     tools: Object.fromEntries(Object.entries(definitions).map(([id, definition]) => [id, {
       id, mcpToolName: id, displayName: `LLM Wiki ${id}`, description: definition.description,
-      kind: definition.kind, idempotent: true, resultType: "evidence-records",
+      kind: definition.kind, idempotent: true, readOnly: true, resultType: "evidence-records",
       inputSchema: { type: "object", additionalProperties: false, properties: definition.properties, required: definition.required },
       permission: { action: "connector", resourceTemplate: `llm-wiki:${id}`, summaryTemplate: definition.description },
       retryPolicy: { ...DEFAULT_MCP_READ_RETRY_POLICY, retryOn: [...DEFAULT_MCP_READ_RETRY_POLICY.retryOn] },

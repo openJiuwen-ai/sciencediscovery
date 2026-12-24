@@ -57,10 +57,13 @@ import {
   semanticReviewFingerprint,
   validatedSourceAssessment,
   validatedComputationAssessment,
+  type CitationSourceProbe,
   type EvidenceBundleItem,
+  type LiteratureCitationCandidate,
+  type ReviewAgentRequest,
   type SemanticReviewOptions,
 } from "./review-policy.js";
-import { reviewerLog } from "./review-log.js";
+import { reviewerLog, type ReviewerLogContext } from "./review-log.js";
 import { reviewerQualityMetrics } from "./review-quality-metrics.js";
 
 /** Catalog boundary required by an Agent-initiated review checkpoint. */
@@ -762,6 +765,94 @@ async function reviewArtifactQuick(checkpoint: ReviewCheckpoint,
   }
 }
 
+// Bound lookahead so cancellation and provider cooldown stop later windows.
+const CITATION_WINDOW_SIZE = 8;
+
+function createCitationProbe(
+  candidates: LiteratureCitationCandidate[],
+  priorByKey: ReadonlyMap<string, NonNullable<ArtifactReviewRun["citationTasks"]>[number]>,
+  review: SemanticReviewOptions,
+  context: ReviewerLogContext,
+  signal?: AbortSignal,
+) {
+  const requestFor = (citation: LiteratureCitationCandidate): ReviewAgentRequest => ({
+    artifactLogicalName: context.artifactLogicalName,
+    artifactVersionId: context.artifactVersionId,
+    checkpointId: context.checkpointId,
+    citation,
+    prompt: "",
+    sessionId: context.sessionId,
+    stage: "citation",
+  });
+  const hits = new Map<string, CitationSourceProbe>();
+  let windowEnd = 0;
+  let batchProbe = review.probeCitationBatch;
+  let batchCooldown: { reason: string; reported: boolean } | undefined;
+  return async (index: number, candidate: LiteratureCitationCandidate): Promise<CitationSourceProbe & { paused?: boolean }> => {
+    signal?.throwIfAborted();
+    const request = requestFor(candidate);
+    if (index >= windowEnd && batchProbe && !batchCooldown) {
+      hits.clear();
+      windowEnd = index + CITATION_WINDOW_SIZE;
+      const external: ReviewAgentRequest[] = [];
+      let probingExternal = false;
+      try {
+        for (const item of candidates.slice(index, windowEnd)) {
+          signal?.throwIfAborted();
+          const status = priorByKey.get(item.key)?.status;
+          if (status === "completed" || status === "reused") continue;
+          const probe = requestFor(item);
+          const local = await review.probeLocalCitation?.(probe, signal);
+          if (local) hits.set(item.key, local);
+          else external.push(probe);
+        }
+        if (external.length > 1) {
+          probingExternal = true;
+          const records = await batchProbe(external, signal);
+          for (const [key, hit] of records) hits.set(key, hit);
+        }
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof DOMException && error.name === "AbortError") throw error;
+        if (isRateLimited(error)) {
+          if (!probingExternal) throw error;
+          // A speculative provider failure applies only to external misses.
+          // Keep this window's local hits and continue local lookups in later windows.
+          batchCooldown = { reason: reviewerLog.safeText(error), reported: false };
+        } else {
+          reviewerLog.event(context, "deep.citation.batch.failed", { error: reviewerLog.safeText(error) });
+          // Repeat local resolution individually if prefetch stopped partway through.
+          batchProbe = undefined;
+        }
+      }
+    }
+    signal?.throwIfAborted();
+    const cached = hits.get(candidate.key);
+    if (cached) return cached;
+    if (!batchProbe || index >= windowEnd) {
+      const local = await review.probeLocalCitation?.(request, signal);
+      if (local) return local;
+    }
+    if (batchCooldown) {
+      const paused = batchCooldown.reported;
+      batchCooldown.reported = true;
+      reviewerLog.event(context, paused ? "deep.citation.provider_circuit_open" : "deep.citation.rate_limited",
+        { citation: candidate.label, error: batchCooldown.reason });
+      return {
+        status: "unavailable", sourceId: candidate.key, paused,
+        message: `Governed literature lookup ${paused ? "paused for this review" : "rate-limited"}: ${batchCooldown.reason}`,
+      };
+    }
+    if (review.probeCitation) return review.probeCitation(request, signal);
+    return {
+      content: "No governed source snapshot was supplied. Evaluate only the target reference and mark the result INCONCLUSIVE if identity or support cannot be established.",
+      sourceId: candidate.key,
+      sourceType: "paper_metadata",
+      status: "available",
+    };
+  };
+}
+
 async function reviewArtifactSmart(
   checkpoint: ReviewCheckpoint,
   logicalName: string,
@@ -979,7 +1070,8 @@ async function reviewArtifactSmart(
   } else {
     reviewerLog.event(deepLogContext, "deep.citation.queue.started", { total: candidates.length, citations: candidates.map((item) => item.label) });
     await reportProgress();
-    for (const candidate of candidates) {
+    const probeSource = createCitationProbe(candidates, priorByKey, semanticReview, deepLogContext, signal);
+    for (const [index, candidate] of candidates.entries()) {
       if (signal?.aborted) throw new DOMException("Review cancelled", "AbortError");
       if (citationProviderCooldown) {
         const claim = citationReviewClaim(text, version, candidate);
@@ -1018,29 +1110,14 @@ async function reviewArtifactSmart(
           reviewerLog.event(deepLogContext, "deep.citation.retrying", { citation: candidate.label, attempt });
           await reportProgress(`${candidate.label} · retry ${attempt}/${DEEP_CITATION_MAX_ATTEMPTS}`);
         }
-        const source = semanticReview.probeCitation
-          ? await semanticReview.probeCitation({
-              artifactLogicalName: logicalName,
-              artifactVersionId: version.id,
-              checkpointId: checkpoint.id,
-              citation: candidate,
-              prompt: "",
-              sessionId: checkpoint.sessionId,
-              stage: "citation",
-            }, signal)
-          : {
-              content: "No governed source snapshot was supplied. Evaluate only the target reference and mark the result INCONCLUSIVE if identity or support cannot be established.",
-              sourceId: candidate.key,
-              sourceType: "paper_metadata" as const,
-              status: "available" as const,
-            };
+        const source = await probeSource(index, candidate);
         const evidenceRecord = citationEvidenceRecord(claim, source);
         if (source.status === "unavailable") {
           const detail = source.message ?? "The public source could not be reached.";
           // An unavailable provider is operational context, not a defect in
           // the Artifact. Preserve it for retry/status UI, but do not turn it
           // into a Revision-required finding.
-          citationTasks.push({ attempts: attempt, findings: [], key: candidate.key, label: candidate.label, message: detail, status: "inconclusive" });
+          citationTasks.push({ attempts: source.paused ? 0 : attempt, findings: [], key: candidate.key, label: candidate.label, message: detail, status: "inconclusive" });
           sourceAssessments.push({
             ...evidenceRecord,
             assessment: {

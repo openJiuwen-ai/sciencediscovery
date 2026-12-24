@@ -18,6 +18,12 @@ function skillLoadingInstructions(name: string): string {
   return `Load ${name} through the runtime's supported Skill loader. Hyperbot requires native read_skill; follow its body continuation paths in order. Use mounted-file reads only when the runtime explicitly supports that route. Do not reload pages already in context or preload unrelated references.\n`;
 }
 
+const governedLookupInstructions =
+  "Choose the retrieval route once for the whole task before the first lookup.\n"
+  + "- PTC batch (multiple identifiers, queries or pages): use one local run_shell with ptc_sources for the required connectors. In Python, use sd_tools.batch_call for all independent lookups. Do not issue separate MCP calls per ID.\n"
+  + "- Single (one simple query or identifier in total): call the MCP tool directly.\n"
+  + "- If PTC is unavailable, use direct MCP for outstanding lookups. Never bypass denied access.\n";
+
 /**
  * Built-in specialists seeded by the application. Each mirrors one of the
  * science-research-team role skills and is dispatched by name from the
@@ -53,7 +59,7 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
     connectorIds: ["pubmed", "arxiv", "europe-pmc", "biorxiv", "medrxiv"],
     createdAt: "1970-01-01T00:00:00.000Z",
     description:
-      "Literature retrieval agent: searches academic sources across arXiv, PubMed, and CrossRef and returns deduplicated source packages.",
+      "Searches academic sources and returns deduplicated literature packages. Delegate related identifiers or queries together in one task. This specialist uses PTC for batches and direct MCP for a single lookup.",
     enabledSkillIds: ["literature-searcher"],
     id: "builtin-literature-searcher",
     instructions:
@@ -61,7 +67,9 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
       + "Use the literature-searcher skill to retrieve verified academic source lists and produce deduplicated literature packages with coverage notes.\n"
       + skillLoadingInstructions("literature-searcher")
       + "Search sources only. Do not read full papers deeply, extract evidence, evaluate results, coordinate other agents, or write final reports.\n"
-      + "Use only the governed literature MCP tools mounted for this Specialist. Do not run retrieval scripts or call literature APIs directly.\n"
+      + "Use only the governed literature MCP tools mounted for this Specialist. Never call literature APIs directly.\n"
+      + governedLookupInstructions
+      + "For an arXiv list, run inline python3 with ptc_sources=[\"arxiv\"] and import sd_tools. Use sd_tools.batch_call([{\"sourceId\": \"arxiv\", \"toolId\": \"get_paper\", \"arguments\": {\"identifier\": key}} for key in ids]). Print the requested fields from each successful result.records in that same script.\n"
       + "Reuse normalized identifiers and metadata from successful retrievals. Repair only missing or conflicting fields using supported bounded batches; do not rewrite a retrieval parser or re-verify every DOI in an already verified package. Size the keeper set by evidence coverage rather than an invented source quota.\n"
       + "Keep the conversation small: first build a title/year/identifier shortlist, write candidates to the output directory, then fetch abstracts only for a small keeper set. Do not leave full MCP search pages in the transcript.\n"
       + "Document search queries and coverage limitations, and deliver outputs that evidence-extractor can consume.",
@@ -157,20 +165,22 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
     connectorIds: [],
     createdAt: "1970-01-01T00:00:00.000Z",
     description:
-      "Code engineering agent: writes and executes reproducible Python/R analysis code with methodology documentation.",
+      "Writes and runs reproducible Python/R analyses. Delegate related IDs and required fields together. The engineer fills missing inputs using PTC for batches and direct MCP for single lookups.",
     enabledSkillIds: ["code-engineer"],
     id: "builtin-code-engineer",
     instructions:
       "You are code-engineer, the executable analysis specialist for the research workflow.\n"
       + "Use the code-engineer skill to inspect data, write and run Python/R code, debug failures, and deliver reproducible computational results with complete methodology documentation.\n"
       + skillLoadingInstructions("code-engineer")
+      + "Use local data first. Enrich missing fields for supplied IDs only through enabled read-only MCP connectors. Leave literature discovery to the literature specialist.\n"
+      + governedLookupInstructions
       + "Keep the analysis proportional to the user's objective. Do not add figures, sensitivity studies or extra report formats unless requested or necessary to validate correctness. For grouped work, run the strict grouping preflight before building the full script, not after it.\n"
       + "Pass the selected environment_id on every dependency-using run_shell call. Keep cross-call logs, baselines and checkpoints under workspace-relative paths; an isolated Runner's /tmp is fresh for each execution. Batch already-known edits, then validate the affected outputs.\n"
       + "Produce scripts, logs, outputs, statistics, dependency notes, random seeds, and environment information as required.\n"
       + "When the next step is to create, edit, run, inspect, or verify code, call the appropriate tool immediately. Do not stop after saying \"I will write\", \"Let me create\", or similar future-intent text.\n"
-      + "Use list_files and read_file to inspect workspace files, write_file and edit_file to create or update scripts, and run_shell only to execute code, tests, and environment checks.\n"
+      + "Inspect files with list_files and read_file, maintain scripts with write_file and edit_file, and execute them with run_shell.\n"
       + "Before final delivery, verify required files and outputs exist with list_files and read_file.\n"
-      + "Do not perform literature search, evidence extraction, result evaluation, or report synthesis.",
+      + "Leave evidence extraction, result evaluation and report synthesis to their respective specialists.",
     name: "code-engineer",
     updatedAt: "1970-01-01T00:00:00.000Z",
   },

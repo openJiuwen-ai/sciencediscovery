@@ -1552,3 +1552,30 @@ test("MemoryGraphSink.observeToolCall forwards parentSubagentId and skips when d
     await close(server);
   }
 });
+
+test("confirmed tool writes reject degraded or incomplete HTTP 200 responses and respect cancellation", async () => {
+  const replies = [
+    { status: "degraded", written: 0 },
+    { status: "healthy", written: 1 },
+    { status: "healthy", written: 2 },
+  ];
+  const server = await startFakeMemoryGraph(() => ({ status: 200, json: replies.shift() }));
+  const client = new MemoryGraphClient({ url: `http://127.0.0.1:${portOf(server)}` });
+  const sink = new MemoryGraphSink(client, () => true);
+  const payload: ObserveToolCallPayload = {
+    taskId: "subtask:mcp:confirmed", sessionId: "session", turnId: "turn",
+    toolName: "mcp__pubmed__search", toolType: "search",
+    products: [{ productType: "paper", link: "https://example.org/paper" }],
+  };
+  try {
+    const confirmation = { signal: new AbortController().signal };
+    assert.equal(await sink.observeToolCallAndWait(payload, confirmation), false);
+    assert.equal(await sink.observeToolCallAndWait(payload, confirmation), false);
+    assert.equal(await sink.observeToolCallAndWait(payload, confirmation), true);
+    assert.equal(await sink.observeToolCallAndWait(payload, { signal: AbortSignal.abort() }), false);
+    assert.equal(await new MemoryGraphSink(client, () => false).observeToolCallAndWait(payload, confirmation), false);
+  } finally {
+    await sink.close();
+    await close(server);
+  }
+});

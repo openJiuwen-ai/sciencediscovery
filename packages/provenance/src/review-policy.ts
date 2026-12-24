@@ -474,6 +474,9 @@ export type ExecuteReviewAgent = (
 export interface SemanticReviewOptions extends SemanticReviewExecutionMetadata {
   execute: ExecuteReviewAgent;
   probeComputation?: (claim: QuantitativeArtifactClaim, signal?: AbortSignal) => Promise<ComputationSourceProbe>;
+  probeLocalCitation?: (input: ReviewAgentRequest, signal?: AbortSignal) => Promise<CitationSourceProbe | undefined>;
+  /** Return only exact hits. Missing keys continue through the single-source fallback. */
+  probeCitationBatch?: (inputs: ReviewAgentRequest[], signal?: AbortSignal) => Promise<ReadonlyMap<string, CitationSourceProbe>>;
   probeCitation?: (input: ReviewAgentRequest, signal?: AbortSignal) => Promise<CitationSourceProbe>;
 }
 

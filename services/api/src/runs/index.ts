@@ -146,6 +146,8 @@ import type {
   PromptManifest,
   PromptSkillLibraryRef,
   PlanSnapshot,
+  PermissionAction,
+  PermissionDescription,
   PermissionRequest,
   RuntimeNotice,
   ReviewFeedback,
@@ -297,6 +299,14 @@ import {
   unreportedModelUsage,
 } from "../model-usage/index.js";
 import { timeoutFailure, timeoutMessage } from "../timeouts/index.js";
+
+export function canUseJiuwenSwarmApproval(action: PermissionAction, resource: string, description?: PermissionDescription): boolean {
+  // JiuwenSwarm approves run_shell. The PTC connector is a separate decision
+  // made inside that call, even though both share the same toolCallId.
+  if (action === "connector" && resource.startsWith("ptc:")) return false;
+  return action !== "direct_code" && action !== "sandbox_network"
+    && description?.kind !== "web" && !neverAutoApproves(action);
+}
 
 const PRIMARY_TOOL_INPUT_FIELDS = ["code", "command", "query", "path", "url", "prompt", "content", "text", "input"];
 
@@ -2195,8 +2205,8 @@ async function executeAgentRun(
     // The never-auto-approve actions stay with our own card flow even then: a backend answering for the user is
     // exactly the blanket approval the directory grant must not accept.
     requestPermission: routeSpecialistPermissions(
-      (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
-        && context?.description?.kind !== "web" && !neverAutoApproves(action)
+      (action, resource, summary, context) => approvalsByJiuwenSwarm
+        && canUseJiuwenSwarmApproval(action, resource, context?.description)
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
         : store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
@@ -2409,6 +2419,12 @@ async function executeAgentRun(
       permission: requestExecution.permission,
       permissionScopeLabel: "in the Session workspace",
       provenanceRecorder,
+      ptc: {
+        broker: mcpBroker,
+        enabledSourceIds: settingsSnapshot.enabledConnectorIds,
+        projectId: session.projectId,
+        registry: mcpRegistry,
+      },
       publishRunEvent: (event) => publishRunEvent(store, sessionId, runId, event),
       runnerClient,
       ...(remoteTargets.length ? { remoteTargets } : {}),
@@ -2992,6 +3008,12 @@ async function executeAgentRun(
               permissionSubagentId: subagent.id,
               artifactPathPrefix: handoff.privateWorkspacePath,
               provenanceRecorder,
+              ptc: {
+                broker: mcpBroker,
+                enabledSourceIds: subagentConnectorIds,
+                projectId: session.projectId,
+                registry: mcpRegistry,
+              },
               publishRunEvent: (event) => publishRunEvent(store, sessionId, runId, event),
               runnerClient,
               ...(remoteTargets.length ? { remoteTargets: remoteTargets.map((target) => ({

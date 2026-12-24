@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-
+import { readFile } from "node:fs/promises";
 
 import { BUNDLED_SKILL_IDS } from "./skills.js";
 import { BUILTIN_SPECIALISTS, validateBuiltinSpecialistSkills } from "./builtins.js";
@@ -24,8 +24,22 @@ test("literature Specialist instructions require governed MCP retrieval", () => 
   const literature = BUILTIN_SPECIALISTS.find(({ id }) => id === "builtin-literature-searcher");
   assert.ok(literature);
   assert.match(literature.instructions, /only the governed literature MCP tools/u);
-  assert.match(literature.instructions, /Do not run retrieval scripts or call literature APIs directly/u);
+  assert.match(literature.instructions, /Never call literature APIs directly/u);
+  assert.match(literature.instructions, /one simple query or identifier.*MCP tool directly/u);
+  assert.match(literature.description, /related identifiers or queries together in one task/u);
+  assert.match(literature.instructions, /multiple identifiers.*run_shell.*ptc_sources/u);
+  assert.match(literature.instructions, /sd_tools\.batch_call/u);
+  assert.match(literature.instructions, /Never bypass denied access/u);
+  assert.match(literature.instructions, /batch_call.*sourceId.*toolId.*get_paper.*arguments.*identifier/u);
   assert.doesNotMatch(literature.instructions, /Prefer available scripts and real API calls/u);
+});
+
+test("literature Skill keeps single lookups direct and batches governed retrieval", async () => {
+  const skill = await readFile(new URL("../../../skills/literature-searcher/SKILL.md", import.meta.url), "utf8");
+  assert.match(skill, /one identifier or a single bounded search.*MCP tool directly/u);
+  assert.match(skill, /multiple identifiers.*run_shell.*ptc_sources/u);
+  assert.match(skill, /sd_tools\.batch_call\(calls\)/u);
+  assert.match(skill, /Never bypass a permission denial/u);
 });
 
 test("research roles follow the selected runtime's Skill-loading route", () => {
@@ -46,4 +60,17 @@ test("all built-in specialist roles resolve their bundled methodology, including
   assert.deepEqual(validateBuiltinSpecialistSkills(BUILTIN_SPECIALISTS, missing), ["builtin-assessment-screener: expected bundled skill assessment-screening"]);
   const drifted = BUILTIN_SPECIALISTS.map(item => ({ ...item, enabledSkillIds: ["unknown"] }));
   assert.equal(validateBuiltinSpecialistSkills(drifted, new Set(BUNDLED_SKILL_IDS)).length, BUILTIN_SPECIALISTS.length);
+});
+
+test("code engineer enriches missing inputs in batches and keeps single lookups direct", async () => {
+  const engineer = BUILTIN_SPECIALISTS.find(({ id }) => id === "builtin-code-engineer");
+  assert.ok(engineer);
+  const skill = await readFile(new URL("../../../skills/code-engineer/SKILL.md", import.meta.url), "utf8");
+  for (const text of [engineer.instructions, skill]) {
+    assert.match(text, /one (?:lookup|simple query or identifier).*directly/u);
+    assert.match(text, /multiple identifiers.*run_shell.*ptc_sources/u);
+    assert.match(text, /sd_tools\.batch_call/u);
+    assert.match(text, /Never bypass/u);
+  }
+  assert.match(skill, /Keep self-contained calculations offline/u);
 });

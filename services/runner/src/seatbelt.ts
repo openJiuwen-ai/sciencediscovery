@@ -108,8 +108,10 @@ export interface SeatbeltProfileOptions {
    * write access to the *files* involved rather than to the directory.
    */
   shimsCache?: ShimsCachePaths;
-  /** The sole permitted outbound endpoint. Omit for an offline sandbox. */
+  /** The sole permitted outbound proxy endpoint. Omit for an offline sandbox. */
   proxyPort?: number;
+  /** Optional loopback port for the governed per-execution PTC bridge. */
+  ptcPort?: number;
 }
 
 /**
@@ -151,8 +153,10 @@ export async function buildSeatbeltProfile(options: SeatbeltProfileOptions): Pro
   const shimsCacheRules = shimsCache === undefined ? "" : `
 (allow file-read* (literal ${seatbeltString(shimsCache.file)}))
 (allow file-read* (regex ${seatbeltRegex(`${shimsCache.file}-`)}))`;
-  const networkRules = options.proxyPort === undefined ? "" : `
-  (allow network-outbound (remote ip "localhost:${options.proxyPort}"))`;
+  const networkRules = [
+    ...(options.proxyPort === undefined ? [] : [`  (allow network-outbound (remote ip "localhost:${options.proxyPort}"))`]),
+    ...(options.ptcPort === undefined ? [] : [`  (allow network-outbound (remote ip "localhost:${options.ptcPort}"))`]),
+  ].join("\n");
 
   return `(version 1)
 (deny default)

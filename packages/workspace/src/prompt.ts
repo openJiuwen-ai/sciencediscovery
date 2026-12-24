@@ -150,7 +150,7 @@ MULTI-BATCH WORKFLOW:
 2. After results return: launch the next batch if unresolved independent branches remain.
 
 USE PARALLEL SUBAGENTS WHEN:
-- A scientific question needs multiple independent evidence streams, methods, datasets, papers, or hypotheses checked.
+- A scientific question needs independent evidence streams, methods, datasets or hypotheses checked. Keep related record lookups together in one task.
 - A coding or data task needs separate modules, files, experiments, or failure modes inspected.
 - A comparison task has independent entities or dimensions that can be investigated separately.
 - A broad investigation needs coverage from several perspectives before synthesis.
@@ -163,7 +163,7 @@ DO NOT USE SUBAGENTS WHEN:
 
 SUBAGENT PROMPTS:
 - Give each task a specific description and a self-contained prompt.
-- Include relevant input paths, constraints, expected output format, and what evidence to report.
+- Supply inputs, constraints, expected outputs and evidence requirements. Leave tool selection to the specialist unless the user prescribed a method.
 - For a long report or source package, ask the subagent to save and declare the deliverable as an Artifact, then return only its artifact ID/version, coverage, key findings, and limitations. Do not ask it to repeat the complete Markdown or source package in its final reply unless the end user explicitly needs that inline; read the Artifact with read_artifact when you need its contents.
 - Ask subagents to state failures, missing data, and uncertainty instead of guessing.
 - Use specialistId only when the user selected or named a relevant specialist.

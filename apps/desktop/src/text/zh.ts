@@ -88,6 +88,11 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     subagentId
       ? `从子代理 ${subagentId} 发布 ${proposalCount} 个技能库提案`
       : `在本会话中发布 ${proposalCount} 个技能库提案`,
+  ptc: ({ command, cwd, subagentId, tools, truncated }) =>
+    `${subagentId ? `子代理 ${subagentId} 的` : ""}脚本请求只读访问科研数据库，仅限本次运行。`
+    + `\n工具（${tools.length} 个）\n${tools.join("、")}`
+    + (cwd ? `\n工作目录：${cwd}` : "")
+    + `\n命令${truncated ? "（已截断）" : ""}\n${command}`,
   "mcp-tool": ({ recovered, sourceId, toolId }) => `调用${recovered ? "修复后的 " : " "}MCP 工具 ${sourceId}/${toolId}`,
   "artifact-download": ({ name, path }) => `下载 ${name} 到工作区路径 ${path}`,
   "remote-job": ({ command, hostAlias, mode }) => `在 ${hostAlias} 上运行 ${mode.toUpperCase()} 任务：${command}`,
@@ -1525,6 +1530,19 @@ export const ZH = {
       remote_job: "运行远程任务",
       sandbox_network: "沙箱网络访问",
     } satisfies Record<PermissionAction, string>,
+    ptc: {
+      question: "允许脚本查询科研数据库吗？",
+      scope: (names: string[], total: number) =>
+        `只读访问 ${names.join("、")}${total > names.length ? ` 等 ${total} 个数据源` : ""}，仅限本次运行。`,
+      details: (count: number) => `查看授权详情（${count} 个工具）`,
+      directNotice: "本次运行无沙箱隔离，查询内容可能发送给外部数据源。",
+      sandboxNotice: "即使沙箱禁网，查询内容仍可能发送给外部数据源。",
+      directPolicy: "脚本直接在本机运行。API 负责检查工具权限和额度。",
+      sandboxPolicy: "脚本仍在沙箱内运行。API 代发的查询不受沙箱网络策略限制。",
+      subagent: "子代理",
+      cwd: "工作目录",
+      command: (truncated: boolean): string => truncated ? "命令（已截断）" : "命令",
+    },
     description: PERMISSION_DESCRIPTIONS,
   },
 

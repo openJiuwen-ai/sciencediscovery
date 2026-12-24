@@ -79,7 +79,7 @@ test("direct recovery tools describe reachable remote scope and forward consent 
   assert.deepEqual(calls[1], [{ authorizationId: approved.authorizationId, command: approved.command, cwd: approved.cwd, target: approved.target, account: approved.account }, controller.signal, "new-call"]);
 });
 
-test("run_shell describes the target-specific Windows shell contract", () => {
+test("run_shell describes PTC batches and the target-specific Windows shell contract", () => {
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => ({}) as PythonExecutionResult,
     executeShell: async () => ({}) as ShellExecutionResult,
@@ -92,12 +92,20 @@ test("run_shell describes the target-specific Windows shell contract", () => {
     },
   });
   const shell = tools.find((tool) => tool.name === "run_shell")!;
+  assert.match(shell.description, /multiple read-only lookups.*ptc_sources.*sd_tools\.batch_call/u);
   assert.match(shell.description, /check_runner capability is authoritative/);
   assert.match(shell.description, /Windows direct-execution Runners use managed Bash/);
   assert.match(shell.description, /cat, grep, head, sed, tail and wc/);
   assert.match(shell.description, /scriptPath only accepts Bash scripts/);
   assert.match(shell.description, /command="python analysis\.py"/);
-  const scriptPathSchema = (shell.parameters as { properties: { scriptPath: { description?: string } } }).properties.scriptPath;
+  const { scriptPath: scriptPathSchema, ptc_sources: ptcSources } = (shell.parameters as {
+    properties: Record<"scriptPath" | "ptc_sources", { description?: string }>;
+  }).properties;
+  const example = ptcSources.description ?? "";
+  assert.match(example, /"result"\]\["warnings"/u);
+  assert.match(example, /sd_tools\.list_tools\(\).*same script/u);
+  assert.match(example, /"sourceId".*"toolId".*"arguments"/u);
+  assert.match(example, /sd_tools\.batch_call\(calls\).*"result".*"ok".*"error"/su);
   assert.match(scriptPathSchema.description ?? "", /Bash script/u);
   assert.match(scriptPathSchema.description ?? "", /command="python analysis\.py"/u);
   assert.match(tools.find((tool) => tool.name === "check_runner")!.description, /platform, Shell, guaranteed utilities/);
@@ -2824,6 +2832,7 @@ test("subagent tools preserve structured governance inputs", async () => {
   assert.match(task.description, /wait for its terminal result/);
   assert.match(task.description, /artifact ID\/version/);
   assert.match(JSON.stringify(taskProperties.prompt), /description never substitutes for prompt/);
+  assert.match(JSON.stringify(taskProperties.prompt), /Group related lookups in one task/u);
   const briefSchema = taskProperties.brief as { properties: Record<string, unknown> };
   assert.equal(Object.hasOwn(briefSchema.properties, "version"), false, "version is server-owned, not model-authored");
   assert.match(JSON.stringify(taskProperties.brief), /takes precedence over conflicting prompt/);

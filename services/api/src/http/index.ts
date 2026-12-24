@@ -1210,7 +1210,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // Paper Reader may already have produced a permitted, immutable
         // full-text/table extraction. Attach it as an additional Reviewer-only
         // source; this does not download, parse, or write anything.
-        const publicProbe = semanticReview.probeCitation;
         const paperEvidence = new ReviewerPaperEvidenceGateway(store);
         const computationEvidence = new ReviewerComputationEvidenceGateway(store, provenanceRecorder.cas);
         semanticReview = {
@@ -1219,7 +1218,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             if (probeSignal?.aborted) throw new DOMException("Review cancelled", "AbortError");
             return computationEvidence.resolve(task.sessionId, claim);
           },
-          probeCitation: async (request, probeSignal) => {
+          probeLocalCitation: async (request) => {
             const materials = request.citation
               ? await paperEvidence.resolveCitation(request.sessionId, request.citation)
               : [];
@@ -1232,10 +1231,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               sourceType: "paper_metadata" as const,
               status: "available" as const,
             };
-            const publicSource = publicProbe
-              ? await publicProbe(request, probeSignal)
-              : { status: "unavailable" as const, message: "No governed literature source is configured." };
-            return publicSource;
+            return undefined;
           },
         };
       }

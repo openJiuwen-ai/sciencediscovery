@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { normalizePermissionDescription, type PermissionDescription } from "@sciencediscovery/schema";
+
 import type { PermissionDecision, PermissionRequest } from "../api/types.js";
 import { formatPermissionRequest } from "../permission-summary.js";
 import { formatStamp, TEXT } from "../text.js";
@@ -38,6 +40,58 @@ const DECISIONS: Array<{ decision: PermissionDecision; label: () => string; tone
  */
 function decisionsFor(action: PermissionRequest["action"]): typeof DECISIONS {
   return action === "directory" ? DECISIONS.filter((entry) => entry.decision !== "allow_matching") : DECISIONS;
+}
+
+const sourceNames = new Map([
+  ["arxiv", "arXiv"], ["biorxiv", "bioRxiv"], ["chembl", "ChEMBL"], ["clinvar", "ClinVar"],
+  ["ensembl", "Ensembl"], ["europe-pmc", "Europe PMC"], ["geo", "GEO"], ["llm-wiki", "LLM Wiki"],
+  ["medrxiv", "medRxiv"], ["pdb", "PDB"], ["pubmed", "PubMed"], ["reactome", "Reactome"], ["uniprot", "UniProt"],
+]);
+
+function PtcPermission({ description, count }: {
+  description: Extract<PermissionDescription, { kind: "ptc" }>;
+  count: string | undefined;
+}) {
+  const { command, cwd, sandbox, subagentId, tools, truncated } = description;
+  const labels = TEXT.permission.ptc;
+  const groups = new Map<string, string[]>();
+  for (const key of tools) {
+    const source = key.slice(0, key.indexOf(":"));
+    const group = groups.get(source);
+    if (group) group.push(key);
+    else groups.set(source, [key]);
+  }
+  const names = [...groups.keys()].slice(0, 3).map(id => sourceNames.get(id) ?? id);
+  return (
+    <div className="ptc-permission">
+      <h4>
+        {count && <span className="permission-count">{count}</span>}
+        {labels.question}
+      </h4>
+      <div>{labels.scope(names, groups.size)}</div>
+      <div>{sandbox === "none" ? labels.directNotice : labels.sandboxNotice}</div>
+      <details>
+        <summary>{labels.details(tools.length)}</summary>
+        <div className="ptc-scope">
+          <div>{sandbox === "none" ? labels.directPolicy : labels.sandboxPolicy}</div>
+          <dl>
+            {subagentId && <><dt>{labels.subagent}</dt><dd>{subagentId}</dd></>}
+            {cwd && <><dt>{labels.cwd}</dt><dd><code>{cwd}</code></dd></>}
+            <dt>{labels.command(Boolean(truncated))}</dt>
+            <dd><code>{command}</code></dd>
+          </dl>
+          <dl>
+            {[...groups].map(([id, keys]) => (
+              <div key={id}>
+                <dt>{sourceNames.get(id) ?? id}</dt>
+                <dd>{keys.map((key, index) => <code key={index}>{key}</code>)}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </details>
+    </div>
+  );
 }
 
 /**
@@ -73,6 +127,7 @@ export function PermissionCard({
   // the run that asked is gone, and the server refuses a late decision. The card
   // stays as the record that the question was asked (#1765).
   const expired = request.state === "expired";
+  const description = request.description?.kind === "ptc" ? normalizePermissionDescription(request.description) : undefined;
   const asked = count === undefined || count < 2 ? undefined : TEXT.permission.requestCount(count);
   return (
     <article className={expired ? "permission-card permission-card-expired" : "permission-card"}>
@@ -104,10 +159,14 @@ export function PermissionCard({
         </details>
         {/* The sentence comes from the request's structured description, composed
             in the language in force; a direct-host command keeps its newlines. */}
-        <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
-          {asked === undefined ? null : <span className="permission-count">{asked}</span>}
-          {formatPermissionRequest(request)}
-        </h4>
+        {description?.kind === "ptc" ? (
+          <PtcPermission key={request.id} description={description} count={asked} />
+        ) : (
+          <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+            {asked === undefined ? null : <span className="permission-count">{asked}</span>}
+            {formatPermissionRequest(request)}
+          </h4>
+        )}
         <code>{request.resource}</code>
         {expired ? (
           <p className="permission-wait">{TEXT.permission.expiredNote}</p>

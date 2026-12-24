@@ -859,3 +859,130 @@ test("arxiv get_paper mirrors a paper product so declare_evidence can cite it", 
   assert.equal(emissions.length, 2, "cache-hit path must emit as well");
   assert.deepEqual(emissions[1]!.products, liveEmission.products);
 });
+
+test("governance broker threads parentToolCallId and ptcExecutionId across live, cached, and failed invocations", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `mcp-ptc-parent-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("PTC parent link");
+  const session = await store.createSession(project.id, "PTC", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateSession(session.id, { enabledConnectorIds: ["arxiv"] });
+  const registry = createBuiltinMcpSourceRegistry();
+  const getPaper = registry.get("arxiv").manifest.tools.get_paper!;
+  const observedContexts: Array<{ parentToolCallId?: string; ptcExecutionId?: string; toolCallId: string; turnId: string }> = [];
+  let shouldFail = false;
+  const catalog: McpCatalog = {
+    loadedAt: new Date().toISOString(),
+    revision: "catalog-ptc",
+    servers: [{
+      enabled: true,
+      id: "biomed",
+      transport: "stdio",
+      tools: [{
+        description: "get_paper",
+        inputSchema: getPaper.inputSchema,
+        name: getPaper.mcpToolName!,
+        schemaHash: "get_paper",
+      }],
+    }],
+  };
+  const gateway: McpTransportClient = {
+    catalog: async () => catalog,
+    reload: async () => catalog,
+    invoke: async (req) => {
+      observedContexts.push(req.context);
+      if (shouldFail) throw new Error("upstream unavailable");
+      const response: McpInvokeResponse = {
+        attempts: [{ attempt: 1, durationMs: 1, finishedAt: new Date().toISOString(), startedAt: new Date().toISOString(), status: "succeeded" }],
+        content: [{ type: "text", text: JSON.stringify({ id: "2511.16108v1" }) }],
+        durationMs: 1,
+        isError: false,
+        requestId: req.requestId,
+        serverId: req.serverId,
+        toolName: req.toolName,
+      };
+      return response;
+    },
+  };
+  const base = registry.get("arxiv");
+  registry.upsert({
+    ...base,
+    normalizeResult: async () => ({
+      attribution: "arXiv",
+      license: "arXiv",
+      records: [],
+      retrievedAt: new Date().toISOString(),
+      sourceId: "arxiv",
+      toolId: "get_paper",
+      untrusted: true,
+      warnings: [],
+    }),
+  });
+  const broker = new McpGovernanceBroker(dataDir, store, registry, new McpSourceCatalog(registry, gateway), gateway);
+  context.after(async () => { broker.close(); store.close(); await rm(dataDir, { recursive: true, force: true }); });
+
+  const live = await broker.invoke({
+    input: { identifier: "2511.16108" },
+    parentToolCallId: "shell-call-1",
+    projectId: project.id,
+    ptcExecutionId: "ptc-exec-1",
+    sessionId: session.id,
+    sourceId: "arxiv",
+    suppressMemoryGraphMirror: true,
+    toolCallId: "ptc-call-1",
+    toolId: "get_paper",
+    turnId: "turn-ptc",
+  });
+  assert.equal(live.invocation.parentToolCallId, "shell-call-1");
+  assert.equal(live.invocation.ptcExecutionId, "ptc-exec-1");
+  assert.equal(observedContexts[0]?.parentToolCallId, "shell-call-1");
+  assert.equal(observedContexts[0]?.ptcExecutionId, "ptc-exec-1");
+
+  const cached = await broker.invoke({
+    input: { identifier: "2511.16108" },
+    parentToolCallId: "shell-call-1",
+    projectId: project.id,
+    ptcExecutionId: "ptc-exec-1",
+    sessionId: session.id,
+    sourceId: "arxiv",
+    suppressMemoryGraphMirror: true,
+    toolCallId: "ptc-call-2",
+    toolId: "get_paper",
+    turnId: "turn-ptc",
+  });
+  assert.equal(cached.invocation.cache.hit, true);
+  assert.equal(cached.invocation.parentToolCallId, "shell-call-1");
+  assert.equal(cached.invocation.ptcExecutionId, "ptc-exec-1");
+
+  shouldFail = true;
+  await assert.rejects(() => broker.invoke({
+    input: { identifier: "2511.16109" },
+    parentToolCallId: "shell-call-2",
+    projectId: project.id,
+    ptcExecutionId: "ptc-exec-2",
+    sessionId: session.id,
+    sourceId: "arxiv",
+    suppressMemoryGraphMirror: true,
+    toolCallId: "ptc-call-3",
+    toolId: "get_paper",
+    turnId: "turn-ptc",
+  }));
+
+  const stored = await store.listMcpInvocations(session.id);
+  assert.equal(stored.length, 3);
+  assert.deepEqual(
+    stored.map((item) => ({
+      toolCallId: item.toolCallId,
+      parentToolCallId: item.parentToolCallId,
+      ptcExecutionId: item.ptcExecutionId,
+      status: item.status,
+      cacheHit: item.cache.hit,
+    })),
+    [
+      { toolCallId: "ptc-call-1", parentToolCallId: "shell-call-1", ptcExecutionId: "ptc-exec-1", status: "succeeded", cacheHit: false },
+      { toolCallId: "ptc-call-2", parentToolCallId: "shell-call-1", ptcExecutionId: "ptc-exec-1", status: "succeeded", cacheHit: true },
+      { toolCallId: "ptc-call-3", parentToolCallId: "shell-call-2", ptcExecutionId: "ptc-exec-2", status: "failed", cacheHit: false },
+    ],
+  );
+});

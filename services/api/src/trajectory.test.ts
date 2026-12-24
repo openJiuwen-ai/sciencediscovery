@@ -390,3 +390,70 @@ test("only the turn a first client request added carries the origin, not the who
     { clientOrigin: "auto_continue", kind: "user", text: "继续步骤 1/4。", position: 2 },
   ]);
 });
+
+test("nested PTC MCP invocations attribute to their owning subagent via parentToolCallId", async (context) => {
+  const { store, session, runIds } = await sessionWithRuns(context, 1, 1);
+  const runId = runIds[0]!;
+  const now = new Date().toISOString();
+  const child = await store.createSubagent(session.id, runId, {
+    description: "Run a PTC batch",
+    prompt: "Batch query arXiv via PTC",
+  });
+  child.steps.push({
+    content: "run_shell",
+    createdAt: now,
+    id: "step-shell-1",
+    kind: "tool",
+    status: "completed",
+    toolCallId: "shell-call-parent",
+  });
+  await store.updateSubagent(child);
+  const baseInvocation = {
+    adapterVersion: "1.0.0",
+    attempts: [],
+    attribution: "arXiv",
+    cache: { hit: false, key: "k1", scope: "global-public" },
+    finishedAt: now,
+    license: "arXiv",
+    projectId: session.projectId,
+    request: { size: 2, hash: "sha256:00" },
+    resultCount: 1,
+    sessionId: session.id,
+    sourceId: "arxiv",
+    startedAt: now,
+    status: "succeeded" as const,
+    toolId: "search",
+    transport: "mcp" as const,
+    turnId: runId,
+  };
+  await store.appendMcpInvocation({
+    ...baseInvocation,
+    id: "inv-ptc-subagent",
+    parentToolCallId: "shell-call-parent",
+    ptcExecutionId: "ptc-exec-sub",
+    toolCallId: "ptc-child-call-1",
+  });
+  await store.appendMcpInvocation({
+    ...baseInvocation,
+    id: "inv-ptc-main",
+    parentToolCallId: "main-shell-call",
+    ptcExecutionId: "ptc-exec-main",
+    toolCallId: "ptc-main-call-1",
+  });
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const subagentEntry = view.index.entries.find((entry) => entry.id === "event:mcp:inv-ptc-subagent");
+  const mainEntry = view.index.entries.find((entry) => entry.id === "event:mcp:inv-ptc-main");
+  assert.ok(subagentEntry, `nested PTC call under a subagent must appear in trajectory: ${JSON.stringify(view.index.entries.map((entry) => entry.id))}`);
+  assert.equal(subagentEntry.agentId, `subagent:${child.id}`);
+  assert.ok(mainEntry, "nested PTC call under main agent must appear in trajectory");
+  assert.equal(mainEntry.agentId, `main:${session.id}`);
+  assert.equal(
+    view.index.entries.some((entry) => entry.id.includes("ptc-child-call-1")),
+    false,
+    "must not synthesize fake model tool steps",
+  );
+  const subagentDetail = await view.detail("event:mcp:inv-ptc-subagent");
+  assert.equal((subagentDetail?.value as { parentToolCallId?: string })?.parentToolCallId, "shell-call-parent");
+  assert.equal((subagentDetail?.value as { ptcExecutionId?: string })?.ptcExecutionId, "ptc-exec-sub");
+});
