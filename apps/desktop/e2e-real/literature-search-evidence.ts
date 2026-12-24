@@ -86,23 +86,25 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseResultNoun = "(?:预印本|论文|记录|结果|文献|文章)";
   const chineseResultVerb = "(?:检索到|查询到|查到|找到|发现|获取到|获得|检出|返回|产出|产生|搜到)";
   const chineseSourceToken = "(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)";
+  const chineseConnector = "(?:通过|从|在|由|经|于)";
   const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共|总共|一共)";
   const chineseAdverbs = `(?:${chineseAdverb}\\s*)*`;
-  const chinesePassive = `${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:${chineseSourceToken}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
+  const chinesePassive = `${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseSourceToken}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
+  const chineseVerbPrefix = `${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseSourceToken}\\s*)?${chineseAdverbs}`;
   const chineseClaimGuard = "(?<!(?:没有|并未|并非|不是|没|无|未)\\s?)";
   const chineseCountFirstClaim = new RegExp(
     `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
     "iu",
   );
   const chineseVerbFirstClaim = new RegExp(
-    `${chineseClaimGuard}${chineseAdverbs}${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:可用|有效|匹配|相关)?的?\\s*${chineseResultNoun}`,
+    `${chineseClaimGuard}${chineseVerbPrefix}${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:可用|有效|匹配|相关)?的?\\s*${chineseResultNoun}`,
     "iu",
   );
   const outsideClaims = /\b(?:succeeded|succeed(?:s)?|successful(?:ly)?|success)\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
   const leadingYearCitation = /\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
-  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以)\s*)?(?:(?:成功|顺利)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
+  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以)\s*)?(?:(?:成功|顺利)\s*)?(?:(?:通过|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)\s*)?(?:(?:通过|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
@@ -119,16 +121,12 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const dayNumber = "\\d{1,2}(?:st|nd|rd|th)?";
   const monthDateTail = `(?:${monthName}(?:\\s+${dayNumber})?|${dayNumber}\\s+${monthName})`;
   const datePrefixOnly = /^(?:(?:starting|beginning|commencing|coming|previous|next|past|recent|current|prior|effective|initially|formerly|later|earlier|then|thereafter|subsequently|already|still|valid|not|as|of|in|on|at|by|during|since|from|throughout|through|between|after|before|until|early|late|mid|midyear|spring|summer|autumn|winter|the|this|that|these|those|for|to|over|around|circa|approximately|about|up|q[1-4]|fy)\b[\s,.;:]*)+$/iu;
-  const genuineBioRxivNegative = /\bbiorxiv\b[^.!?。！？\n]*?\b(?:(?:was|were|is|are|has\s+been|have\s+been)\s+(?:not\s+successful|unsuccessful|unavailable|unreachable)|(?:search|query|provider|api|service)\s+(?:failed|was\s+not\s+successful|did\s+not\s+succeed|has\s+not\s+succeeded)|failed\s+to\s+(?:return|retrieve|find|succeed)|returned\s+no\s+(?:usable\s+)?(?:preprints?|records?|results?))\b|(?:检索失败|未成功|未返回|没有成功|无法访问|不可用)/iu;
   const monthBeforeYearCitation = (text: string, core: string) => {
-    const match = new RegExp(`^(.*?)([\\s,;:(\\[]+|^)${monthDateTail}$`, "iu").exec(core);
+    const match = new RegExp(`^(.*?)(?:[\\s,;:(\\[]+|^)${monthDateTail}$`, "iu").exec(core);
     if (!match) return false;
-    const separator = match[2];
     const lead = match[1].replace(/[\s,;:(\[]+$/u, "");
     if (!lead) return !negativeClause(text);
     if (datePrefixOnly.test(lead)) return false;
-    if (!/[,;:]/.test(separator) && /^[A-Z][A-Za-z]*$/u.test(lead)
-      && !paperLike(lead) && genuineBioRxivNegative.test(text)) return false;
     return authorLike(lead) || paperLike(lead);
   };
   const yearBeforeSourceCitation = (text: string) => {

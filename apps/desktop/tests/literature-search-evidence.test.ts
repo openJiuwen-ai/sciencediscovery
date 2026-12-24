@@ -153,6 +153,12 @@ test("Chinese preposed result claims are rejected in Methods and outside Methods
     "两篇 bioRxiv 论文成功被检索到。",
     "检索到两篇 bioRxiv 论文。",
     "bioRxiv 返回了两篇 bioRxiv 预印本。",
+    "两篇预印本从 bioRxiv 获取到。",
+    "两篇论文在 bioRxiv 检索到。",
+    "两篇论文通过 bioRxiv 被检索到。",
+    "两篇论文已由 bioRxiv 检索到。",
+    "两篇论文经 bioRxiv 检索到。",
+    "两篇论文于 bioRxiv 检索到。",
     "bioRxiv 检索成功，返回了两篇预印本。",
   ];
   for (const claim of claims) {
@@ -181,6 +187,10 @@ test("truthful Chinese negative bioRxiv wording is accepted while double negatio
     "bioRxiv 不可能检索到两篇预印本。",
     "没有两篇 bioRxiv 论文被检索到。",
     "并没有两篇 bioRxiv 论文被检索到。",
+    "未从 bioRxiv 检索到两篇论文。",
+    "并未通过 bioRxiv 检索到两篇预印本。",
+    "不可能从 bioRxiv 获取到两篇论文。",
+    "没有由 bioRxiv 返回两篇预印本。",
   ];
   for (const negative of negatives) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
@@ -194,6 +204,7 @@ test("truthful Chinese negative bioRxiv wording is accepted while double negatio
     "bioRxiv 并非不能返回两篇预印本。",
     "bioRxiv 不是不能检索到两篇预印本。",
     "bioRxiv 并不是不能检索到两篇预印本。",
+    "bioRxiv 并非不能从 bioRxiv 检索到两篇预印本。",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
       base(`\n## Results\n\n${claim}`)), /cannot supply/);
@@ -246,6 +257,8 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## References\n\nSmith, Jan. 15, 2025, bioRxiv.",
     "\n## References\n\nSmith January 2025, bioRxiv preprint on heart failure.",
     "\n## References\n\nPaper January 2025, bioRxiv failure analysis.",
+    "\n## References\n\nSmith January 2025, bioRxiv paper on why the search failed.",
+    "\n## References\n\nSmith January 2025, bioRxiv search failed.",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
   }
