@@ -19,16 +19,29 @@
  * formatting can be tested under node:test without Playwright or Electron.
  */
 
+import { STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS } from "../../packages/schema/src/starter-bootstrap-timing.ts";
+
+/** Client startup allowance used by prepareElectronRealSession before the J5 readiness gate. */
+export const PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS = 240_000;
 /** Live-model J5 run wait bound, matching the sibling idea-tree L5 case. */
 export const PACKAGED_L5_J5_RUN_WAIT_MS = 600_000;
-/** Enclosing J5 Playwright test timeout, leaving margin above the run wait. */
-export const PACKAGED_L5_J5_TEST_TIMEOUT_MS = 900_000;
+/** Margin covering J5 timeout diagnostics and setup/artifact overhead. */
+export const PACKAGED_L5_J5_TIMEOUT_MARGIN_MS = 60_000;
+/** J5 waits past the full 3-attempt Runner bootstrap window and its backoff, with margin, matching Linux J5. */
+export const PACKAGED_L5_J5_READINESS_TIMEOUT_MS = Math.max(
+  600_000,
+  STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS + 30_000,
+);
+/** J5's Playwright timeout covers client startup, readiness, the run wait and diagnostics. */
+export const PACKAGED_L5_J5_TEST_TIMEOUT_MS =
+  PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS
+  + PACKAGED_L5_J5_READINESS_TIMEOUT_MS
+  + PACKAGED_L5_J5_RUN_WAIT_MS
+  + PACKAGED_L5_J5_TIMEOUT_MARGIN_MS;
 /** Screenshot captured in the test output directory when the run wait expires. */
 export const PACKAGED_L5_TIMEOUT_SCREENSHOT = "packaged-l5-run-timeout.png";
 /** Bound for the best-effort timeout diagnostics run-events request and body read. */
 export const PACKAGED_L5_EVENT_DIAGNOSTICS_TIMEOUT_MS = 5_000;
-/** Bound for waiting on managed Runner/Shell readiness before submitting J5; leaves room for the 600 s run wait inside the unchanged 900 s test timeout. */
-export const PACKAGED_L5_J5_READINESS_TIMEOUT_MS = 180_000;
 /** Poll interval for the J5 Runner/Shell readiness gate, matching the Linux 5 s cadence. */
 export const PACKAGED_L5_READINESS_POLL_INTERVAL_MS = 5_000;
 /** Bound for one Runner/Shell readiness request and body read. */

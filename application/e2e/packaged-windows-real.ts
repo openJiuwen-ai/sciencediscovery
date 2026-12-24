@@ -5,6 +5,8 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, type Response, type TestInfo } from "@playwright/test";
 
+import { PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS } from "./packaged-l5-timeouts.ts";
+
 import {
   configureModelThroughFirstRunUi,
   configureModelThinkingThroughSettingsUi,
@@ -50,7 +52,7 @@ export async function prepareElectronRealSession(
       windowsL5: info,
       userDataDir,
       dataDir,
-      startupTimeoutMs: 240_000,
+      startupTimeoutMs: PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS,
       windowSize: { width: 1_440, height: 960 },
     });
     ownedClient = client;
