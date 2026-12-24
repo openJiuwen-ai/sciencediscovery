@@ -866,8 +866,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   // the request. A late sibling response belongs to its original attempt.
   const opening = useRef<{ client: ApiClient; id: string; view: number; state: "reading" | "missing" | "ready" } | undefined>(undefined);
   // The destination id stays here from the copy open until the final GET
-  // confirms ownership. sessionRef already names that destination, so writes
-  // cannot use the open Session alone as proof that it is safe to send.
+  // confirms ownership. Leaving that row does not forget the receipt: the
+  // ordinary Session now open may write, and returning must re-verify.
   const pendingCopyWrite = useRef<string | undefined>(undefined);
   const pendingCopyGuard = useRef<CopyOpenGuard | undefined>(undefined);
   const writesBlocked = () => pendingCopyWrite.current !== undefined
@@ -876,7 +876,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     pendingCopyWrite.current = id;
     if (id === undefined) pendingCopyGuard.current = undefined;
     else if (copy) pendingCopyGuard.current = copy;
-    setCopyWriteBlocked(id !== undefined);
+    setCopyWriteBlocked(id !== undefined && sessionRef.current === id);
+  };
+  const holdCopyWrite = () => {
+    setCopyWriteBlocked(writesBlocked());
   };
   /** Bumped by every send. A run's `settle` issues its reads when the turn
    *  ends and writes what they return once they land — a whole round trip
@@ -2812,7 +2815,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     clearSession();
     setSessionId(undefined);
     sessionRef.current = undefined;
-    markCopyWrite(undefined);
+    if (pendingCopyWrite.current !== undefined) holdCopyWrite();
+    else markCopyWrite(undefined);
     draftModelOverride.current = undefined;
     modelSelectionEpoch.current += 1;
     setSelectedModelId(undefined);
@@ -2913,7 +2917,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       const retry = sessionRef.current === id;
       const failed = failedOpen.current;
       const copy = expected
-        ?? (retry && pendingCopyWrite.current === id ? (failed?.copy ?? pendingCopyGuard.current) : undefined)
+        ?? (pendingCopyWrite.current === id ? (pendingCopyGuard.current ?? failed?.copy) : undefined)
         ?? (retry && opening.current?.client === client ? failed?.copy : undefined);
       const cached = copy ? undefined : detailsBySession.current.get(id);
       if (retry && (!failed || failed.id !== id || failed.view !== viewEpoch.current || cached)) return;
@@ -2931,7 +2935,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (copy) retirePreview(id);
         setSessionId(id);
         sessionRef.current = id;
-        markCopyWrite(copy ? id : undefined, copy);
+        if (copy) markCopyWrite(id, copy);
+        else if (pendingCopyWrite.current !== undefined) holdCopyWrite();
+        else markCopyWrite(undefined);
         // A Session this window has already shown paints at once; the read below
         // replaces it as soon as the server answers. The cached copy is only a
         // head start, never the last word — `settle` writes back a coarse one.
