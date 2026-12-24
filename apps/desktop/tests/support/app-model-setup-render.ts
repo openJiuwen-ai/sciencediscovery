@@ -389,7 +389,7 @@ const state = url.searchParams.get("state") ?? "active";
       results: searchHit === undefined ? [] : [searchHit],
       total: searchHit === undefined ? 0 : 1,
     };
-  } else if (/^\/api\/sessions\/[^/]+\/artifact-outputs$/u.test(path)) {
+  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|artifact-directory)$/u.test(path)) {
     const sessionId = path.split("/")[3];
     assert.ok(sessionId);
     result = searchArtifacts(sessionId);
@@ -414,7 +414,7 @@ const state = url.searchParams.get("state") ?? "active";
     result = retryRuns.get(path.split("/")[3]!) ?? [];
   } else if (method === "GET" && /^\/api\/sessions\/[^/]+\/runs\/[^/]+\/events$/u.test(path)) {
     result = retryEvents.get(`${path.split("/")[3]}/${path.split("/")[5]}`) ?? [];
-  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|artifacts|execution-runs|files|runs)$/u.test(path)) result = [];
+  } else if (/^\/api\/sessions\/[^/]+\/(artifact-directory|artifact-outputs|artifacts|execution-runs|files|runs)$/u.test(path)) result = [];
   // Opening a session reads its Idea Tree researches, and asks the legacy graph
   // route when there are none; both are product calls rather than unexpected
   // ones. Starting a research is not expected in these scenarios, so a POST
@@ -951,7 +951,7 @@ try {
         "opening the hit must not read the other Session's detail: " + calls.slice(-8).join(", "));
       assert.ok(calls.includes(`GET /api/sessions/${searchOtherSessionId}/artifact-outputs`),
         "the hit Session's artifact list has to be read");
-      assert.ok(calls.includes(`GET /api/sessions/${searchOtherSessionId}/artifacts`),
+      assert.ok(calls.includes(`GET /api/sessions/${searchOtherSessionId}/artifact-directory`),
         "the hit Session's artifact directory has to be read");
     }
   } else assert.fail(`Unknown scenario: ${scenario}`);
