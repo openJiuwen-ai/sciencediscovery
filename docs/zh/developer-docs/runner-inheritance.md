@@ -21,6 +21,12 @@ Project 提供 Session 的默认设置，不是 Session 可选机器的权限上
 
 例如 Project 只允许 A 时，Session 可以独立允许 B 或 A+B。Project 之后移除 A，不影响已覆盖的 Session；只影响仍处于继承模式的 Session。Project 列表为空，也不妨碍 Session 独立选择 B。由于 `local` 是 `runnerIds` 中的普通 ID，显式列表必须包含它才能保留内置执行。写入 `runnerIds` 时还会同步派生旧的 `remoteRunnerHostIds` 字段（不含 `local`），供旧读取方使用。
 
+### Evolve 的 NPU 调度（v2）
+
+Evolve 每次提交新任务时读取上述生效列表。仅选择 `local` 时，内置 Runner 使用会话工作区和本机已勾选的 NPU。空列表禁用执行。列表中有远程 Runner 时，继续按列表顺序选择第一个已连接的远程 Runner。所有远程 Runner 离线时，任务不会自动转到本机。
+
+目标 Runner 至少要勾选一颗 NPU 芯片。检测到设备并不会自动授权使用。即使后续更改选择，查询和取消仍发往原来接收任务的 Runner。
+
 ## 校验与安全边界
 
 独立选择并非跳过校验：主机必须在全局目录中已登记、具有当前支持的执行能力；未知或不可用机器不能新增到选择中。实际执行和提示目录仍只使用该 Session 的有效候选，并过滤当前不可用机器。不得再用 Project 名单做第二次交集或作为 Session 选项过滤条件。

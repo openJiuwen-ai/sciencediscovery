@@ -1869,7 +1869,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       if (url.pathname.startsWith("/internal/evolve-runner/") && await handleEvolveRunner(request, response, url, {
         grants: evolveOrchestrator.runnerGrants,
-        runnerClient: (runnerId) => remoteCompute.runnerClient(runnerId),
+        runnerClient: (runnerId) => runnerId === "local" ? runnerClient : remoteCompute.runnerClient(runnerId),
         sessions: store,
       })) return;
 

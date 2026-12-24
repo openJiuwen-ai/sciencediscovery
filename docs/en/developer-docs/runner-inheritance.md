@@ -36,6 +36,12 @@ a Session from independently selecting B. Because `local` is an ordinary ID in `
 an explicit list must include it to keep built-in execution enabled. Writing `runnerIds`
 also derives the legacy `remoteRunnerHostIds` field (without `local`) for older readers.
 
+### Evolve NPU placement (v2)
+
+Evolve uses the effective list above for each new submission. When only `local` is selected, the built-in Runner uses the session workspace and the NPU devices selected on this machine. An empty list disables execution. If the list includes remote Runners, Evolve keeps the first connected remote in list order. A disconnected remote list never triggers local execution.
+
+The chosen Runner must have at least one selected NPU device. Discovery alone grants no device access. Status and cancellation stay on the Runner that received the submission, even if the selection changes later.
+
 ## Validation and security boundary
 
 An independent selection does not bypass validation. A host must be registered in the
