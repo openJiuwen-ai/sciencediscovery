@@ -6,7 +6,8 @@
  *   2. Draw two strokes with the mouse and one with a pen that reports pressure, undo the last, and read; the request carries the strokes in their full shape.
  *   3. Check the reading (image shown, kind, editable LaTeX), correct it, insert it: the draft holds the text and the keyboard focus, and the drawing becomes an attachment card.
  *   4. Upload a PNG and use its card's Read: the pad reads it by its path in the files.
- *   5. With only a text model, the pad names the problem and does not read; with the library absent, it shows the server's sentence.
+ *   5. Beside the button that adds local context: the pen closes that button's open menu, and a chosen file and an inserted drawing stay in the message together.
+ *   6. With only a text model, the pad names the problem and does not read; with the library absent, it shows the server's sentence.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks; the two ink routes are answered by this spec.
  * Type: mocked
  * LLM: none; the reading is deterministic fixture data.
@@ -173,6 +174,56 @@ test("an attached photo is read by its place in the files", async ({ page }) => 
   await expect(page.locator(".composer textarea")).toBeFocused();
   // The photo is already attached: no second copy is made.
   await expect(page.locator(".attach-card")).toHaveCount(1);
+});
+
+test("the pen and the add-context button work side by side", async ({ page }) => {
+  await installMockApi(page, { models: [VISION], sessions: [makeSession({ modelId: VISION.id })] });
+  await answerInk(page);
+  await page.addInitScript(() => {
+    (window as unknown as { sdShell: unknown }).sdShell = {
+      platform: "linux",
+      localContext: {
+        pickFiles: async () => ({ canceled: false, files: [{ kind: "file", name: "measurements.csv", path: "/data/measurements.csv", size: 18432 }] }),
+        // The menu offers files only when the shell has the whole bridge.
+        pickFolder: async () => ({ canceled: true }),
+        listFolder: async () => ({ ok: false }),
+        reveal: async () => ({ ok: true }),
+      },
+    };
+  });
+  await page.goto("/");
+  const pen = page.getByRole("button", { name: "手写或草图" });
+  const addContext = page.getByRole("button", { name: "添加上下文", exact: true });
+  const menu = page.locator(".context-menu");
+  const pad = page.getByRole("dialog", { name: "手写或草图" });
+
+  // Each has its own place on the toolbar, on one line, the pen first.
+  await expect(pen).toBeVisible();
+  await expect(addContext).toBeVisible();
+  const penBox = (await pen.boundingBox())!;
+  const contextBox = (await addContext.boundingBox())!;
+  expect(penBox.x + penBox.width).toBeLessThanOrEqual(contextBox.x);
+  expect(Math.abs(penBox.y - contextBox.y)).toBeLessThan(2);
+
+  await addContext.click();
+  await expect(menu).toBeVisible();
+  await pen.click();
+  await expect(pad).toBeVisible();
+  await expect(menu).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(pad).toHaveCount(0);
+
+  await addContext.click();
+  await menu.getByRole("menuitem", { name: /^文件 /u }).click();
+  await expect(page.locator(".composer .context-chip-name")).toHaveText("measurements.csv");
+  await pen.click();
+  await mouseStroke(page, 20, 120, 40);
+  await pad.getByRole("button", { name: "识别", exact: true }).click();
+  await pad.getByRole("button", { name: "插入消息" }).click();
+  await expect(pad).toHaveCount(0);
+  await expect(page.locator(".composer textarea")).toHaveValue("$a^2 + b^2 = c^2$");
+  await expect(page.locator(".attach-card .attach-name")).toHaveText([/^sketch-\d{8}-\d{6}\.png$/]);
+  await expect(page.locator(".composer .context-chip-name")).toHaveText("measurements.csv");
 });
 
 test("without a model that reads images the pad says so; without the library it shows the server's sentence", async ({ page }) => {
