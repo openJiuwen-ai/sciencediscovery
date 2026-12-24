@@ -617,11 +617,19 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [artifactTicket, setArtifactTicket] = useState(0);
   /** The newest list read, so a superseded one cannot paint over it. */
   const refreshTicket = useRef(0);
+  /** The client that currently owns this workspace. A swap or unmount clears it
+   *  before any older callback can claim a ticket, write, or report. */
+  const liveClient = useRef<ApiClient | undefined>(client);
   // A client swap or unmount retires the in-flight listing immediately. The
   // older callback must not start the next read, write state, or report.
-  useLayoutEffect(() => () => {
-    refreshTicket.current += 1;
+  useLayoutEffect(() => {
+    liveClient.current = client;
+    return () => {
+      liveClient.current = undefined;
+      refreshTicket.current += 1;
+    };
   }, [client]);
+  const ownsClient = (owner: ApiClient | undefined) => owner !== undefined && liveClient.current === owner;
   /** Every Session a read has seen, archived ones included. Pruning runs against
    *  this: the sidebar shows the active set, but a Session that was archived —
    *  or deleted elsewhere — has to be judged on whether the server still has it,
@@ -1350,8 +1358,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // Two filter clicks in a row each start a read. The older answer must not
     // paint the list under the newer pill, so every read takes a ticket and only
     // the newest one is allowed to write.
+    if (!ownsClient(client)) return undefined;
     const ticket = ++refreshTicket.current;
-    const current = () => ticket === refreshTicket.current;
+    const current = () => ownsClient(client) && ticket === refreshTicket.current;
     // Captured before the first await: `sessionRuns` is shared by every
     // Project's read, so an event that lands after this point must survive the
     // answer, even though the answer was computed before it.
@@ -3592,12 +3601,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const mutate = useCallback(
     async (options: { after?: () => void; dropIfCurrent?: boolean; forgetArtifacts?: boolean; forgetDraft?: boolean; id: string; operation: () => Promise<unknown> }) => {
+      const owner = liveClient.current;
       try {
         await options.operation();
       } catch (reason) {
+        if (!ownsClient(owner)) return;
         report(reason);
         return;
       }
+      if (!ownsClient(owner)) return;
       if (options.forgetArtifacts) {
         forgetSessionArtifacts(options.id);
         membershipRef.current?.delete(options.id);
@@ -3606,6 +3618,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (options.forgetDraft) removeDraft(options.id);
       if (options.dropIfCurrent && sessionRef.current === options.id) startDraft();
       await refreshSessionLists();
+      if (!ownsClient(owner)) return;
       // After the refresh, never before: the settings page redraws the listing
       // it loaded itself, and it has to see the server's answer, not the one
       // that was in flight.
@@ -4189,6 +4202,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           id: session.id,
           operation: async () => {
             const updated = await archiveSessionRequest(client, session.id);
+            if (!ownsClient(client)) return updated;
             adoptSessionReply(updated);
             // A read-only Session cannot use a draft, and the row is leaving the
             // active column with it.
@@ -4202,7 +4216,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       restoreSession: (session) =>
         mutate({
           id: session.id,
-          operation: async () => adoptSessionReply(await restoreSessionRequest(client, session.id)),
+          operation: async () => {
+            const updated = await restoreSessionRequest(client, session.id);
+            if (!ownsClient(client)) return updated;
+            adoptSessionReply(updated);
+            return updated;
+          },
         }),
       deleteSession: (session, onSettled) =>
         confirmAction({
@@ -4250,6 +4269,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           id: session.id,
           operation: async () => {
             const updated = await updateSession(client, session.id, { title });
+            if (!ownsClient(client)) return updated;
             // The reply is the only news the open Session gets when no run is
             // streaming. The bar prints its title, so without this the row says
             // the new name while the bar keeps the old one until the Session is
