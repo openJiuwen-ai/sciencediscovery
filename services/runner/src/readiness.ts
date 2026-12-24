@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants, access } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { promisify } from "node:util";
 import { detectAppContainerCapability, detectSandboxCapability, detectSeatbeltCapability, appContainerUnusableMessage, sandboxUnusableMessage, procFallbackMessage, disableUsernsOmittedMessage, missingSandboxExecutableMessage } from "@sciencediscovery/sandbox-capability";
 import type { RunnerExecutionCapability, SandboxKind } from "@sciencediscovery/schema";
@@ -14,6 +14,50 @@ const requiredOptions = ["--cap-drop", "--die-with-parent", "--new-session", "--
 
 /** The Shell the none-provider routes launch on POSIX/darwin: the host's own. */
 export const HOST_SHELL_PATH = "/bin/bash";
+
+/** Marker the live probe demands from the interpreter inside the container. */
+export const APP_CONTAINER_LIVE_MARKER = "SDBOX_LIVE_OK";
+
+/**
+ * One real in-container trial run (W17, D3 F-C): start the managed
+ * environment's interpreter through the sdbox launcher exactly like a Shell
+ * execution would (read grant on the interpreter's directory, no network, a
+ * bounded timeout) and demand the marker line. This is what
+ * `sandboxUsable` was missing: `sdbox --probe` proves a container can be
+ * created, not that the environment's binaries can run in one — a machine
+ * where every run_shell died kept reporting `sandboxUsable=true` (user
+ * test report defect C).
+ *
+ * The probe uses its own throwaway AppContainer profile so it never reuses
+ * (or disturbs) an execution profile's grants, and cleans nothing itself —
+ * the launcher deletes the profile when the child exits (W9 fixed the
+ * kill-path; a normally-exited probe cleans itself up).
+ */
+export async function appContainerLiveProbe(
+  sdboxExecutable: string,
+  interpreterPath: string,
+): Promise<{ ok: boolean; detail: string }> {
+  const profile = `sciencediscovery-probe-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+  try {
+    const { stdout } = await execute(sdboxExecutable, [
+      "--profile", profile,
+      "--ro", dirname(interpreterPath),
+      "--cwd", dirname(interpreterPath),
+      "--network", "none",
+      "--timeout-ms", "15000",
+      "--",
+      interpreterPath, "-I", "-S", "-c", `print('${APP_CONTAINER_LIVE_MARKER}')`,
+    ], { timeout: 20000, maxBuffer: 1024 });
+    if (stdout.includes(APP_CONTAINER_LIVE_MARKER)) return { ok: true, detail: stdout.trim() };
+    return {
+      ok: false,
+      detail: `in-container trial run produced no marker (exit output: ${stdout.trim().slice(0, 200) || "none"})`,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, detail: `in-container trial run failed: ${message.slice(0, 400)}` };
+  }
+}
 
 /**
  * Probe the Shell a none-provider POSIX/darwin Runner will actually launch.
@@ -50,6 +94,17 @@ export class RunnerReadiness {
     private readonly sandbox: SandboxKind,
     private readonly executable: string,
     private readonly shellProbe?: () => Promise<NonNullable<RunnerExecutionCapability["shell"]>>,
+    /**
+     * Real in-container trial run (W17, D3 F-C): resolves the interpreter a
+     * Shell/Python execution would launch, then actually starts it inside the
+     * sandbox and waits for a marker line. `sdbox --probe` proves the launcher
+     * can create a container; it proves nothing about executing the managed
+     * environment's binaries, which once left run_shell dead while
+     * `sandboxUsable` said true (user test report defect C). Absent on
+     * providers whose launcher probe already starts a real child, and on
+     * setups without a resolvable runtime (the error then names it).
+     */
+    private readonly liveProbe?: (executable: string) => Promise<{ ok: boolean; detail: string }>,
   ) {}
 
   /** Record the startup fallback so later `get()` results report it honestly. */
@@ -74,7 +129,7 @@ export class RunnerReadiness {
   }
 
   private async probe(refresh = false): Promise<RunnerExecutionCapability> {
-    if (this.sandbox === "appcontainer") return await this.probeAppContainer(refresh);
+    if (this.sandbox === "appcontainer") return await this.probeAppContainer(refresh, this.liveProbe);
     if (this.sandbox === "none") {
       // [windows-desktop] direct execution has no sandbox dependency to
       // probe. A missing managed shell must not block Python execution, but it
@@ -161,8 +216,19 @@ export class RunnerReadiness {
    * `--probe`, which starts a real AppContainer child and prints
    * `appcontainer=ok`. A missing executable is reported as a missing
    * dependency (with build/point instructions) instead of a broken sandbox.
+   *
+   * W17 (D3 F-C): `--probe` proves the launcher can create a container, not
+   * that the managed environment's binaries run inside one — that gap left
+   * `sandboxUsable=true` on a machine where every run_shell actually died.
+   * When `liveProbe` resolves an interpreter, the probe starts it inside the
+   * container for real and requires its marker output; a probe that cannot
+   * even resolve a runtime (store not enabled) falls back to the launcher
+   * verdict with the shell file check, exactly like before.
    */
-  private async probeAppContainer(refresh = false): Promise<RunnerExecutionCapability> {
+  private async probeAppContainer(
+    refresh = false,
+    liveProbe?: (executable: string) => Promise<{ ok: boolean; detail: string }>,
+  ): Promise<RunnerExecutionCapability> {
     const report: RunnerExecutionCapability = {
       instanceId: this.instanceId, checkedAt: new Date().toISOString(), sandbox: "appcontainer",
       dependencyAvailable: false, sandboxUsable: false, ready: false, reason: "dependency-unavailable",
@@ -188,21 +254,39 @@ export class RunnerReadiness {
       return { ...report, detail: missingSandboxExecutableMessage("appcontainer", this.executable, capability.detail) };
     }
     if (!capability.sandboxUsable) console.warn(appContainerUnusableMessage(this.executable, capability));
+    // Real trial run: a Shell/Python execution launches the managed
+    // environment's interpreter inside the container, so the probe does the
+    // same and demands the marker line before calling the sandbox usable.
+    let live: { ok: boolean; detail: string } | undefined;
+    if (capability.sandboxUsable && liveProbe) {
+      try {
+        live = await liveProbe(this.executable);
+      } catch (error) {
+        live = { ok: false, detail: error instanceof Error ? error.message : String(error) };
+      }
+    }
     const shell = await this.shellProbe?.();
     const shellUnavailable = shell?.available === false;
+    const sandboxUsable = capability.sandboxUsable && (live?.ok ?? true);
+    const reason = !capability.sandboxUsable
+      ? "sandbox-unusable"
+      : live && !live.ok
+        ? "sandbox-unusable"
+        : shellUnavailable ? "shell-unavailable" : "ready";
     // `ready` stays the Python channel, exactly like the direct-execution
     // provider: a dead managed Shell must not block Python, and `readyFor` /
     // `reason` tell Shell routes apart.
     return {
       ...report, checkedAt: new Date().toISOString(), dependencyAvailable: true,
-      sandboxUsable: capability.sandboxUsable,
+      sandboxUsable,
       // Zero network capabilities deny outbound sockets in the container, so
       // the host itself holds the no-network boundary.
       networkIsolation: "enforced",
-      ready: capability.sandboxUsable,
-      reason: !capability.sandboxUsable ? "sandbox-unusable" : shellUnavailable ? "shell-unavailable" : "ready",
-      readyFor: { python: capability.sandboxUsable, shell: capability.sandboxUsable && !shellUnavailable },
+      ready: sandboxUsable,
+      reason,
+      readyFor: { python: sandboxUsable, shell: sandboxUsable && !shellUnavailable },
       ...(capability.detail ? { detail: capability.detail } : {}),
+      ...(live && !live.ok ? { detail: live.detail } : {}),
       ...(shell ? { shell } : {}),
     };
   }
