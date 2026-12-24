@@ -132,9 +132,18 @@ export async function writeExportStream(
   await bridge.streamBegin!(token);
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let committed = false;
+  let cancelRequested = false;
+  const cancelInput = () => {
+    if (cancelRequested) return;
+    cancelRequested = true;
+    // An upstream cancel may never settle. Start it without blocking local cleanup.
+    void (reader ? reader.cancel() : body.cancel()).catch(() => undefined);
+  };
+  const onAbort = () => { cancelInput(); };
   try {
     if (!live()) throw retired();
     reader = body.getReader();
+    signal?.addEventListener("abort", onAbort, { once: true });
     for (;;) {
       const { done, value } = await reader.read();
       if (!live()) throw retired();
@@ -145,18 +154,21 @@ export async function writeExportStream(
       const chunk = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer;
       if (!live()) throw retired();
       await bridge.streamChunk!(token, chunk);
+      if (!live()) throw retired();
     }
     if (!live()) throw retired();
+    signal?.removeEventListener("abort", onAbort);
     await bridge.streamEnd!(token, meta);
     committed = true;
   } catch (reason) {
     // Cancelling the body also ends the server's write: the sync GET route streams into
     // the response, so an abandoned reader would leave it producing an archive nobody
     // consumes (#1216 F3). A destination that never reached streamEnd is aborted once.
-    await (reader ? reader.cancel() : body.cancel()).catch(() => undefined);
+    cancelInput();
     if (!committed) await bridge.streamAbort?.(token).catch(() => undefined);
     throw reason;
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     reader?.releaseLock();
   }
 }
