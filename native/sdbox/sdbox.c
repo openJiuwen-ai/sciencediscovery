@@ -388,12 +388,29 @@ static HRESULT spawn_in_container(PSID appSid, const wchar_t *commandLine,
     _snwprintf(why, whyLen, L"security capabilities attribute failed (%lu)", (unsigned long)e);
     return HRESULT_FROM_WIN32(e);
   }
-  /* Mitigation policies applied at creation: win32k syscall filter off for
-   * this process and no remote image loads. The Microsoft-signed-only policy
-   * is NOT enabled: the sandbox must run user-installed interpreters such as
-   * micromamba's python.exe, which are not Microsoft-signed. */
+  /* Mitigation policy applied at creation: no remote image loads. Two
+   * policies are deliberately NOT enabled, and each one breaks the sandbox
+   * for a reason this comment records:
+   *
+   *  - Microsoft-signed-only: the sandbox must run user-installed interpreters
+   *    such as micromamba's python.exe, which are not Microsoft-signed.
+   *
+   *  - WIN32K_SYSTEM_CALL_DISABLE: it was enabled until it was measured to
+   *    break the Python runtime itself. With it on, any extension module that
+   *    links a C library with its own initialiser — `_ssl` and `_hashlib`
+   *    (OpenSSL), `_ctypes` (libffi) — fails to load with
+   *    STATUS_DLL_INIT_FAILED (0xC0000142), while pure extensions
+   *    (`_socket`, `_decimal`, `pyexpat`) load fine. The files were readable
+   *    and the ACLs were correct; the failure is the library's own startup
+   *    running into the disabled call. `import ssl` therefore raised inside
+   *    the sandbox, and the frozen `sd-services.exe` — which imports ssl while
+   *    booting — died before reaching Python at all. Switching only this
+   *    policy off, with IMAGE_LOAD_NO_REMOTE left on, made all of them load
+   *    (native/sdbox/escape-check.mjs pins that, so it cannot come back
+   *    unnoticed). The win32k filter is hardening for GUI/render processes;
+   *    a headless candidate gains nothing from it that is worth a sandbox
+   *    where `import ssl` fails. */
   DWORD64 mitigation = 0;
-  mitigation |= (DWORD64)PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
   mitigation |= (DWORD64)PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON;
   BOOL mitOk = UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
                                          &mitigation, sizeof(mitigation), NULL, NULL);
