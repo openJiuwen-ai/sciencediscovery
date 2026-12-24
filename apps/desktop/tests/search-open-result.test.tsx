@@ -84,7 +84,7 @@ function backend(artifacts: Record<string, SessionArtifactOutput[]> = {}) {
       calls.push({ path, method: init?.method });
       const listing = catalog.reply(path, init?.method);
       if (listing !== undefined) return listing;
-      const listed = /^\/api\/sessions\/([^/]+)\/artifact-outputs$/.exec(path);
+      const listed = /^\/api\/sessions\/([^/]+)\/(artifact-outputs|artifact-directory)$/.exec(path);
       if (listed) return artifacts[listed[1]!] ?? [];
       const directory = /^\/api\/sessions\/([^/]+)\/artifacts$/.exec(path);
       if (directory) {
@@ -157,7 +157,7 @@ test("an artifact hit for another Session reads that Session's artifacts and sta
   assert.equal(view.handle.state.sessionId, "a", "the open conversation must not switch to the hit's Session");
   assert.ok(api.calls.some(call => call.path === "/api/sessions/b/artifact-outputs"),
     "the hit Session's artifact outputs have to be read: " + api.calls.map(call => call.path).join(", "));
-  assert.ok(api.calls.some(call => call.path === "/api/sessions/b/artifacts"),
+  assert.ok(api.calls.some(call => call.path === "/api/sessions/b/artifact-directory"),
     "the hit Session's artifact directory has to be read too");
   assert.ok(!api.calls.some(call => call.path === "/api/sessions/b"),
     "opening the hit must not read the Session's detail, which would be the Session switch");
