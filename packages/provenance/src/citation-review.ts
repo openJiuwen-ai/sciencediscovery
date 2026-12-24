@@ -32,6 +32,168 @@ export const SMART_CITATION_REVIEW_INSTRUCTIONS = [
   "Return CITATION_CLAIM_NOT_SUPPORTED only for a clear contradiction or an over-broad claim that the available source information does not support. If abstract and public information are not enough to decide, set Citation status to INCONCLUSIVE without inventing a finding. Do not download full text.",
 ].join("\n");
 
+export interface CitationStructure {
+  /** Code-stripped prose with reference headings/entries removed. */
+  prose: string;
+  hasReferenceHeading: boolean;
+  hasReferenceEntry: boolean;
+  numericMarkers: string[];
+  numericDefinitions: Set<string>;
+  footnoteMarkers: string[];
+  footnoteDefinitions: Set<string>;
+  hasDomainLabelMarker: boolean;
+  hasAuthorYearMarker: boolean;
+  hasSuperscriptMarker: boolean;
+  hasInlineSourceLink: boolean;
+}
+
+/** Normalize full-width brackets, digits, and Latin letters used in citation markers.
+ *  Full-width parentheses are preserved so English `(1)` in equations and figures is
+ *  not confused with a citation marker.
+ */
+export function normalizeCitationBrackets(value: string): string {
+  return value
+    .replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/gu, (char) => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+    .replace(/［/gu, "[").replace(/］/gu, "]")
+    .replace(/【/gu, "[").replace(/】/gu, "]")
+    .replace(/〔/gu, "（").replace(/〕/gu, "）")
+    .replace(/．/gu, ".");
+}
+
+export function stripCitationCode(value: string): string {
+  return value
+    .replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1\s*$/gm, "")
+    .replace(/(`+)[^\n]*?\1/gu, "");
+}
+
+/** Shared reference-section heading matcher, including explanatory parentheses. */
+export function isReferenceHeading(line: string): boolean {
+  return /^\s*(?:#{1,6}\s*)?(?:\d+(?:\.\d+)*[.)、]?\s*)?(?:references|bibliography|sources|literature cited|works cited|参考文献|引用依据|引用文献|参考资料|参考来源|文献|来源)(?:\s*[（(][^）)]*[）)])?\s*[:：]?\s*$/iu.test(line.trim());
+}
+
+function parseReferenceEntry(line: string, allowNumberedList = false): { numericId?: string; footnoteId?: string } | undefined {
+  const trimmed = line.trim();
+  if (!trimmed) return undefined;
+  const bullet = trimmed.match(/^[-*]\s+(.*)$/u);
+  const candidate = bullet ? bullet[1]! : trimmed;
+  const footnote = candidate.match(/^\[\^([^\]]+)\]:\s*\S/u);
+  if (footnote) return { footnoteId: footnote[1]! };
+  const numeric = candidate.match(/^\[(\d+)\]\s*[:：]?\s*\S/u)
+    ?? (allowNumberedList ? candidate.match(/^(\d{1,3})(?:\.(?!\d)\s+|[)）、]\s*)\S/u) : undefined);
+  if (numeric) return { numericId: numeric[1] ?? numeric[2]! };
+  if (/^\[?L\d{1,4}\]?\s*[:：]\s*\S/iu.test(candidate)) return {};
+  return undefined;
+}
+
+const SUPERSCRIPT_PATTERN = /<sup>\s*(\d+(?:\s*[-–—,]\s*\d+)*)\s*<\/sup>|([¹²³⁴⁵⁶⁷⁸⁹⁰]+)/gu;
+// A superscript glued to a word is normally a citation (folds¹), while a unit or
+// a single-letter variable/exponent (cm², x<sup>2</sup>, R<sup>2</sup>) is not.
+const SUPERSCRIPT_UNIT_TOKENS = new Set([
+  "m", "km", "dm", "cm", "mm", "um", "µm", "nm", "pm",
+  "kg", "g", "mg", "µg", "ug",
+  "s", "ms", "µs", "us", "ns", "min", "h", "d", "yr",
+  "mol", "mmol", "µmol", "umol", "M", "mM", "µM", "uM",
+  "Hz", "kHz", "MHz", "GHz", "Pa", "kPa", "MPa", "GPa",
+  "J", "kJ", "MJ", "W", "kW", "MW", "V", "mV", "kV", "A", "mA",
+  "K", "N", "kN", "L", "mL", "dL", "ppm", "ppb",
+]);
+
+function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
+  const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
+  if (/[⁻⁺]$/u.test(before)) return false;
+  const token = before.match(/([A-Za-z0-9_]+)$/u)?.[1];
+  if (!token) return true;
+  if (/\d/u.test(token) || token.includes("_")) return false;
+  if (token.length === 1) return false;
+  return !SUPERSCRIPT_UNIT_TOKENS.has(token);
+}
+
+/**
+ * Structural citation detection shared by report publication and the offline
+ * citation precheck. It recognizes reference sections/entries, numeric and
+ * domain-label markers, footnotes, author-year citations, and citation-position
+ * superscripts while ignoring code and numeric data vectors.
+ */
+export function citationStructure(content: string): CitationStructure {
+  const normalized = normalizeCitationBrackets(stripCitationCode(content));
+  const lines = normalized.split(/\r?\n/u);
+  const bodyLines: string[] = [];
+  const numericDefinitions = new Set<string>();
+  const footnoteDefinitions = new Set<string>();
+  let hasReferenceHeading = false;
+  let hasReferenceEntry = false;
+  let inReferenceSection = false;
+  const collectDefinitions = (line: string, allowNumberedList = false): void => {
+    const entry = parseReferenceEntry(line, allowNumberedList);
+    if (entry?.numericId) numericDefinitions.add(entry.numericId);
+    if (entry?.footnoteId) footnoteDefinitions.add(entry.footnoteId);
+  };
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (isReferenceHeading(line)) {
+      hasReferenceHeading = true;
+      inReferenceSection = true;
+      continue;
+    }
+    if (inReferenceSection) {
+      if (!line) continue;
+      // A non-reference Markdown heading ends the bibliography.
+      if (/^#{1,6}\s+\S/u.test(line)) inReferenceSection = false;
+      else {
+        hasReferenceEntry = true;
+        collectDefinitions(line, true);
+        continue;
+      }
+    }
+    if (parseReferenceEntry(line)) {
+      hasReferenceEntry = true;
+      collectDefinitions(line);
+      continue;
+    }
+    bodyLines.push(rawLine);
+  }
+  const prose = bodyLines.join("\n");
+  const numericMarkers = [...prose.matchAll(/(?:\[|（)\s*(\d{1,3}(?:\s*[-–—]\s*\d{1,3})?(?:\s*[,，]\s*\d{1,3})*)\s*(?:\]|）)/gu)]
+    .filter((match) => {
+      // Full-width parentheses are citation markers in Chinese prose, but an
+      // ASCII parenthesized number is an equation/figure/step reference.
+      if (match[0].startsWith("（")) {
+        const before = prose[match.index! - 1];
+        if (before && /[A-Za-z0-9_]/u.test(before)) return false;
+      }
+      const numbers = match[1]!.split(/\s*[-–—,，]\s*/u);
+      if (numbers.length < 2) return true;
+      // A data vector such as `y_values [1, 4, 9]` or a table row is not a
+      // citation marker, while prose `[1, 2]` and `[1, 2, 3]` are.
+      const prefix = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
+      return !/(?:[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|[=:])\s*(?:\|\s*)?$/u.test(prefix);
+    })
+    .flatMap((match) => match[1]!.split(/\s*[-–—,，]\s*/u));
+  const footnoteMarkers = [...prose.matchAll(/\[\^([^\]]+)\]/gu)].map((match) => match[1]!);
+  const hasDomainLabelMarker = /(?:\[|（|\()\s*L\d{1,4}\s*(?:\]|）|\))/iu.test(prose);
+  const hasAuthorYearMarker = /[（(]\s*(?!(?:Version|Release|Revision|Copyright|Updated|Published|Since|Year|Figure|Table|Chapter|Section|Model|No\.|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|Census)\b)[A-Z][A-Za-z'’.-]+(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'’.-]+|&\s*[A-Z][A-Za-z'’.-]+))?[,\s，]+(?:19|20)\d{2}[a-z]?(?:\s*[,;，；][^()\n]*)?\s*[）)]/u.test(prose)
+    || /\b(?!(?:Published|Updated|Created|Revised|Retrieved|Accessed|Available|Released|Version|Release|Revision|Copyright|Figure|Table|Section|Chapter|Model|Since|Year|No|In|On|At|By|As|The|This|That|These|Those|We|Our|It|Data|Study|Report|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|Census)\b)[A-Z][A-Za-z'’.-]+(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'’.-]+|&\s*[A-Z][A-Za-z'’.-]+))?\s*[（(]\s*(?:19|20)\d{2}[a-z]?\s*[）)]/u.test(prose)
+    || /\b[A-Z][A-Za-z'’.-]+\s+et\s+al\.?[,\s]+(?:19|20)\d{2}[a-z]?\b/u.test(prose);
+  // Superscript citations may be glued to a word (folds¹); only unit/exponent
+  // prefixes such as cm², x<sup>2</sup>, R<sup>2</sup> are excluded.
+  const hasSuperscriptMarker = [...prose.matchAll(SUPERSCRIPT_PATTERN)]
+    .some((match) => isSuperscriptCitation(prose, match));
+  const hasInlineSourceLink = /\[[^\]]+\]\(https?:\/\/[^)]+\)|https?:\/\/\S+/iu.test(prose);
+  return {
+    prose,
+    hasReferenceHeading,
+    hasReferenceEntry,
+    numericMarkers,
+    numericDefinitions,
+    footnoteMarkers,
+    footnoteDefinitions,
+    hasDomainLabelMarker,
+    hasAuthorYearMarker,
+    hasSuperscriptMarker,
+    hasInlineSourceLink,
+  };
+}
+
 const MAX_SOURCE_SNAPSHOT_CHARACTERS = 12_000;
 // Deep review must prefer a missed finding to a false one. A model may only
 // report a claim contradiction after the execution layer has verified that the
@@ -81,7 +243,7 @@ export function citationSourceSnapshot(url: string, result: unknown): CitationSo
 /** Deep Citation is for narrative Artifacts that make an identifiable literature claim. */
 export function hasExplicitLiteratureCitation(content: string): boolean {
   return /\b(?:doi\s*:\s*10\.\d{4,9}\/|pmid\s*:\s*\d{4,9}|pmcid\s*:\s*pmc\d{4,10}|europe[-_\s]?pmc\s*:\s*(?:pmc\d{4,10}|\d{4,9})|arxiv\s*:\s*\d{4}\.\d{4,5}|ppr\d{4,10})/iu.test(content)
-    || /(?:\[\d+\]|\[\^[^\]]+\]|\bet al\.,?\s*(?:\(|,)?\s*(?:19|20)\d{2}\b)/iu.test(content);
+    || /(?:\[\d+(?:\s*[,，–-]\s*\d+)*\]|\[\^[^\]]+\]|\bet al\.,?\s*(?:\(|,)?\s*(?:19|20)\d{2}\b)/iu.test(content);
 }
 
 interface CitationFindingPayload {
@@ -165,7 +327,6 @@ export function offlineCitationPrecheck(content: Buffer, versionId: string): {
   findings: ArtifactReviewFinding[];
 } {
   const text = content.toString("utf8");
-  const lines = text.split(/\r?\n/u);
   const identifiers = [
     /\b10\.\d{4,9}\/[-._;()/:A-Z0-9]+\b/giu,
     /\barxiv\s*:\s*(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+\/\d{7})(?!\w)/giu,
@@ -174,54 +335,16 @@ export function offlineCitationPrecheck(content: Buffer, versionId: string): {
     /\beurope[-_\s]?pmc\s*:\s*(?:pmc\d{4,10}|\d{4,9})\b/giu,
     /https?:\/\/[^\s<>()\]]+/giu,
   ].flatMap((pattern) => text.match(pattern) ?? []);
-  const referenceHeading = /^(?:#{1,6}\s*)?(?:references|bibliography|参考文献|引用依据)\s*[:：]?\s*$/iu;
-  const numericDefinition = /^\s*(?:\[(\d+)\]|(\d+)[.)、])\s+\S/u;
-  const footnoteDefinition = /^\s*\[\^([^\]]+)\]:\s*\S/u;
-  const definitionNumbers = new Set<string>();
-  const footnoteDefinitions = new Set<string>();
-  let hasReferenceHeading = false;
-  let hasReferenceEntry = false;
-  const proseLines = lines.filter((line) => {
-    if (referenceHeading.test(line.trim())) {
-      hasReferenceHeading = true;
-      return false;
-    }
-    const numeric = line.match(numericDefinition);
-    if (numeric) {
-      definitionNumbers.add(numeric[1] ?? numeric[2]!);
-      hasReferenceEntry = true;
-      return false;
-    }
-    const footnote = line.match(footnoteDefinition);
-    if (footnote) {
-      footnoteDefinitions.add(footnote[1]!);
-      hasReferenceEntry = true;
-      return false;
-    }
-    if (hasReferenceHeading) {
-      if (line.trim()) hasReferenceEntry = true;
-      return false;
-    }
-    return true;
-  });
-  // Numbers in code and data tables are not literature references. In
-  // particular, `y_values [1, 4, 9, 16, 25]` is a result vector, not five
-  // citations. Keep ordinary prose markers such as "validated [2, 3]".
-  const prose = proseLines.join("\n")
-    .replace(/```[^\n]*\n[\s\S]*?```/gu, " ")
-    .replace(/`[^`\n]*`/gu, " ");
-  const numericMarkers = [...prose.matchAll(/(?:\[|【)(\d+(?:\s*[-,，]\s*\d+)*)(?:\]|】)/gu)]
-    .filter((match) => {
-      const numbers = match[1]!.split(/\s*[-,，]\s*/u);
-      if (numbers.length < 2) return true;
-      const prefix = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
-      return !/(?:[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|[=:])\s*(?:\|\s*)?$/u.test(prefix);
-    })
-    .flatMap((match) => match[1]!.split(/\s*[-,，]\s*/u));
-  const footnoteMarkers = [...prose.matchAll(/\[\^([^\]]+)\]/gu)].map((match) => match[1]!);
-  const hasAuthorYearMarker = /\([^()\n]*(?:19|20)\d{2}[a-z]?[^()\n]*\)|\bet al\.,?\s*(?:\(|,)?\s*(?:19|20)\d{2}\b/iu.test(prose);
-  const hasSuperscriptMarker = /<sup>\s*\d+(?:\s*[-,]\s*\d+)*\s*<\/sup>|[¹²³⁴⁵⁶⁷⁸⁹⁰]+/iu.test(prose);
-  const hasInlineSourceLink = /\[[^\]]+\]\(https?:\/\/[^)]+\)|https?:\/\/\S+/iu.test(prose);
+  const structure = citationStructure(text);
+  const hasReferenceHeading = structure.hasReferenceHeading;
+  const hasReferenceEntry = structure.hasReferenceEntry;
+  const definitionNumbers = structure.numericDefinitions;
+  const footnoteDefinitions = structure.footnoteDefinitions;
+  const numericMarkers = structure.numericMarkers;
+  const footnoteMarkers = structure.footnoteMarkers;
+  const hasAuthorYearMarker = structure.hasAuthorYearMarker;
+  const hasSuperscriptMarker = structure.hasSuperscriptMarker;
+  const hasInlineSourceLink = structure.hasInlineSourceLink;
   const hasInlineMarker = numericMarkers.length > 0
     || footnoteMarkers.length > 0
     || hasAuthorYearMarker

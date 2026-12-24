@@ -146,6 +146,25 @@ test("Quick citation review ignores numeric result arrays but still checks real 
   );
   assert.equal(cited.decision, "ACCEPT_AND_PROCEED");
   assert.deepEqual(cited.findings, []);
+
+  const commaCited = offlineCitationPrecheck(
+    Buffer.from("Several studies support this [1, 2].\n\n## References\n[1] Study A.\n[2] Study B."),
+    "version-1",
+  );
+  assert.equal(commaCited.decision, "ACCEPT_AND_PROCEED");
+  assert.deepEqual(commaCited.findings, []);
+});
+
+test("Quick citation review ignores numbered findings lists and ASCII equation labels", () => {
+  for (const body of [
+    "# Results\n\n1. The mean increased.\n2. The variance decreased.",
+    "As shown in equation (1), the fit converges.",
+    "Figure (2) plots the residuals.",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "SKIPPED", body);
+    assert.deepEqual(result.findings, [], body);
+  }
 });
 
 test("Deep citation review validates Citation findings inside the Citation capability", () => {
