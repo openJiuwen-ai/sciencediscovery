@@ -148,6 +148,11 @@ test("Chinese preposed result claims are rejected in Methods and outside Methods
   const claims = [
     "两篇 bioRxiv 论文被检索到。",
     "两篇论文被 bioRxiv 检索到。",
+    "两篇 bioRxiv 论文已经被检索到。",
+    "两篇论文已被 bioRxiv 检索到。",
+    "两篇 bioRxiv 论文成功被检索到。",
+    "检索到两篇 bioRxiv 论文。",
+    "bioRxiv 返回了两篇 bioRxiv 预印本。",
     "bioRxiv 检索成功，返回了两篇预印本。",
   ];
   for (const claim of claims) {
@@ -204,6 +209,9 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## References\n\nPaper, January 2025, bioRxiv.",
     "\n## References\n\nSmith, January 2025, bioRxiv.",
     "\n## References\n\nSmith et al., January 2025, bioRxiv.",
+    "\n## References\n\nSmith, January 15th, 2025, bioRxiv.",
+    "\n## References\n\nSmith, 15 January 2025, bioRxiv.",
+    "\n## References\n\nSmith, Jan. 15, 2025, bioRxiv.",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
   }
@@ -292,6 +300,7 @@ test("truthful negative bioRxiv wording outside Methods is not mistaken for a re
     "\n## Results\n\nPost-2025, bioRxiv was not successful.",
     "\n## Results\n\n2025, bioRxiv search failed with no usable records.",
     "\n## Limitations\n\n2025, bioRxiv was not successful.",
+    "\n## Results\n\nStarting January 2025, bioRxiv was not successful.",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });

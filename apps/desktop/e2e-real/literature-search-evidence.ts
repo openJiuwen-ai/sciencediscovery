@@ -82,37 +82,50 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const activeResultClaim = new RegExp(`\\b(?:returned|yielded|found|retrieved|identified|provided|supplied|produced|delivered|located|obtained|reported|recorded|gave|got)\\s+(?:a\\s+total\\s+of\\s+|up\\s+to\\s+)?${countPhrase.source}`, "iu");
   const passiveResultClaim = new RegExp(`${countPhrase.source}(?:\\s+(?!(?:not|no|never|without|were|was|have|has|are|is|been|being)\\b)[\\w-]+){0,5}?\\s+\\b(?:were|was|have\\s+been|has\\s+been|are|is|being)\\s+(?:found|returned|yielded|retrieved|identified|available|obtained|located|reported|provided|supplied|produced|delivered|recorded)\\b`, "iu");
   const chineseCount = "(?:[1-9]\\d*|[一二两三四五六七八九十百千几数多]+)";
+  const chineseMeasure = "(?:\\s*(?:篇|条|项))?";
   const chineseResultNoun = "(?:预印本|论文|记录|结果|文献|文章)";
-  const chineseResultVerb = "(?:被\\s*)?(?:成功\\s*)?(?:检索到|查询到|找到|发现|获取到|获得|返回|产出|产生|检出)";
+  const chineseResultVerb = "(?:检索到|查询到|查到|找到|发现|获取到|获得|检出|返回|产出|产生|搜到)";
   const chineseSourceToken = "(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)";
-  const chinesePreposedClaim = new RegExp(
-    `${chineseCount}\\s*(?:篇|条|项)?\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*(?:被\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultVerb}`,
+  const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共|总共|一共)";
+  const chineseAdverbs = `(?:${chineseAdverb}\\s*)*`;
+  const chinesePassive = `${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:${chineseSourceToken}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
+  const chineseCountFirstClaim = new RegExp(
+    `${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
+    "iu",
+  );
+  const chineseVerbFirstClaim = new RegExp(
+    `${chineseAdverbs}${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:可用|有效|匹配|相关)?的?\\s*${chineseResultNoun}`,
     "iu",
   );
   const outsideClaims = /\b(?:succeeded|succeed(?:s)?|successful(?:ly)?|success)\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
   const leadingYearCitation = /\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
-  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?:未|没有?|不|未能|并未|无法)\s*(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:成功|返回|获取)|(?:找到|发现|获得|产生|产出))/giu;
+  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?:未|没有?|不|未能|并未|无法)\s*(?:(?:成功|顺利)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
   const claimsOutsideResults = (text: string) => {
     const positive = stripNegatedSuccess(text);
     return outsideClaims.test(positive) || activeResultClaim.test(positive)
-      || passiveResultClaim.test(positive) || chinesePreposedClaim.test(positive);
+      || passiveResultClaim.test(positive) || chineseCountFirstClaim.test(positive)
+      || chineseVerbFirstClaim.test(positive);
   };
   const authorLike = (core: string) => /\b(?:[A-Z][A-Za-z]*(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*(?:\s+(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
     && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|early|late|mid|midyear|spring|summer|autumn|winter|throughout|as|q[1-4]|fy)$/iu.test(core);
   const paperLike = (core: string) => /\b(?:paper|preprint|review|study|article|reference)\s*[,;:]?\s*$/iu.test(core);
   const monthName = "(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\.?";
-  const datePrefixOnly = /^(?:(?:as|of|in|on|at|by|during|since|from|throughout|through|between|after|before|until|early|late|mid|midyear|spring|summer|autumn|winter|the|this|that|these|those|for|to|q[1-4]|fy)\b[\s,.;:]*)+$/iu;
+  const dayNumber = "\\d{1,2}(?:st|nd|rd|th)?";
+  const monthDateTail = `(?:${monthName}(?:\\s+${dayNumber})?|${dayNumber}\\s+${monthName})`;
+  const datePrefixOnly = /^(?:(?:starting|beginning|coming|previous|next|past|recent|current|prior|as|of|in|on|at|by|during|since|from|throughout|through|between|after|before|until|early|late|mid|midyear|spring|summer|autumn|winter|the|this|that|these|those|for|to|over|around|circa|approximately|about|up|q[1-4]|fy)\b[\s,.;:]*)+$/iu;
   const monthBeforeYearCitation = (text: string, core: string) => {
-    const match = new RegExp(`^(.*?)(?:[\\s,;:(\\[]+|^)${monthName}\\s*(?:\\d{1,2}\\s*,?\\s*)?$`, "iu").exec(core);
+    const match = new RegExp(`^(.*?)([\\s,;:(\\[]+|^)${monthDateTail}$`, "iu").exec(core);
     if (!match) return false;
+    const separator = match[2];
     const lead = match[1].replace(/[\s,;:(\[]+$/u, "");
     if (!lead) return !negativeClause(text);
     if (datePrefixOnly.test(lead)) return false;
+    if (!/[,;:]/.test(separator) && negativeClause(text) && /^[A-Z][A-Za-z]*$/u.test(lead)) return false;
     return authorLike(lead) || paperLike(lead);
   };
   const yearBeforeSourceCitation = (text: string) => {
@@ -178,13 +191,16 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
           }
           continue;
         }
-        for (let i = 0; i < matches.length; i += 1) {
+        for (let i = 0; i < matches.length; ) {
           const start = i === 0 ? 0 : (matches[i].index ?? 0);
-          const end = i + 1 < matches.length ? (matches[i + 1].index ?? clause.length) : clause.length;
           const source = matches[i][0].toLowerCase();
+          let next = i + 1;
+          while (next < matches.length && matches[next][0].toLowerCase() === source) next += 1;
+          const end = next < matches.length ? (matches[next].index ?? clause.length) : clause.length;
           clauses.push({ source, text: clause.slice(start, end) });
           inheritedSource = source;
           sentenceSource = source;
+          i = next;
         }
       }
       previousSource = sentenceSource;
@@ -193,9 +209,14 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   };
   const citationCandidates = (text: string) => {
     const candidates: string[] = [];
-    for (const sentence of text.match(/[^.!?。！？\n]+[.!?。！？]*/gu) ?? []) {
-      if (/^\s*#{1,6}\s/u.test(sentence)) continue;
-      for (const clause of sentence.split(/[;；]|,?\s+\b(?:but|whereas|while|although|though|however)\b\s+/iu).filter(Boolean)) {
+    const protectedText = text.replace(
+      /\b((?:et\s+al)|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.(?=\s*(?:,|\d))/giu,
+      "$1\u0000",
+    );
+    for (const sentence of protectedText.match(/[^.!?。！？\n]+[.!?。！？]*/gu) ?? []) {
+      const restored = sentence.replace(/\u0000/gu, ".");
+      if (/^\s*#{1,6}\s/u.test(restored)) continue;
+      for (const clause of restored.split(/[;；]|,?\s+\b(?:but|whereas|while|although|though|however)\b\s+/iu).filter(Boolean)) {
         if (/\bbiorxiv\b/iu.test(clause)) candidates.push(clause);
       }
     }
