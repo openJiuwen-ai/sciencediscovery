@@ -186,6 +186,10 @@ test("Chinese equation labels and numbered lists are not citation markers", () =
     "结果如下：（1）均值上升。",
     "结果（1）、（2）均上升。",
     "结果（1）和（2）均上升。",
+    "两项指标分别是（1）、（2）。",
+    "两项指标分别为（1）、（2）。",
+    "结果依次为（1）、（2）。",
+    "具体为（1）、（2）。",
     "The conversion rate is 63%（1）.",
   ]) {
     if (body.startsWith("The conversion")) {
@@ -228,6 +232,13 @@ test("full-width English labels and multi-item Chinese enumerations are not cita
     "如下：（1）、（2）和（3）均上升。",
     "指标（1）、（2）和（3）均上升。",
     "结果（1），（2）和（3）均上升。",
+    "图（1）、（2）显示了结果。",
+    "表（1）、（2）列出了样本。",
+    "式（1）、（2）描述了关系。",
+    "见附图（1）、（2）。",
+    "Table（1）、（2） list the samples.",
+    "Figure（1）、（2） plot the residuals.",
+    "Eq.（1）、（2） define the relation.",
   ]) {
     assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
   }
@@ -275,7 +286,22 @@ test("separator-only Chinese citation chains keep every marker without a list le
   ] as const) {
     assert.deepEqual(citationStructure(body).numericMarkers, expected, body);
   }
-  for (const body of ["结果（1）、（2）均上升。", "如下：（1）、（2）均上升。", "（1）、（2）均上升。"]) {
+  for (const body of [
+    "结果（1）、（2）均上升。",
+    "如下：（1）、（2）均上升。",
+    "（1）、（2）均上升。",
+    "两项指标分别是（1）、（2）。",
+    "两项指标分别为（1）、（2）。",
+    "结果依次为（1）、（2）。",
+    "具体为（1）、（2）。",
+    "图（1）、（2）显示了结果。",
+    "表（1）、（2）列出了样本。",
+    "式（1）、（2）描述了关系。",
+    "见附图（1）、（2）。",
+    "Table（1）、（2） list the samples.",
+    "Figure（1）、（2） plot the residuals.",
+    "Eq.（1）、（2） define the relation.",
+  ]) {
     assert.deepEqual(citationStructure(body).numericMarkers, [], body);
   }
 });
@@ -357,6 +383,10 @@ test("superscript citations on quantity nouns require platform aliases", () => {
     "The temperature¹ increased.",
     "The mass¹ decreased.",
     "The accuracy² improved.",
+    "The sensitivity² improved.",
+    "The activity² increased.",
+    "The selectivity² improved.",
+    "The productivity² increased.",
   ]) {
     assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
       assert.ok(error instanceof ArtifactPublicationError);
