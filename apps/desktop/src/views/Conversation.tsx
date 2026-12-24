@@ -919,22 +919,11 @@ export function Conversation({
 
   const messages = detail?.messages ?? [];
   const scheduleCardsByMessage = new Map<string, ScheduleCreateCardModel[]>();
-  if (scheduleCards !== undefined && scheduleCards.length > 0) {
-    const assistants = messages.filter((message) => message.role === "assistant");
-    for (const card of scheduleCards) {
-      const at = Date.parse(card.createdAt);
-      let anchor: ChatMessage | undefined;
-      let best = Number.POSITIVE_INFINITY;
-      for (const assistant of assistants) {
-        const distance = Math.abs(Date.parse(assistant.createdAt) - at);
-        if (distance < best) { best = distance; anchor = assistant; }
-      }
-      if (anchor !== undefined) {
-        const list = scheduleCardsByMessage.get(anchor.id) ?? [];
-        list.push(card);
-        scheduleCardsByMessage.set(anchor.id, list);
-      }
-    }
+  for (const card of scheduleCards ?? []) {
+    if (card.anchorMessageId === undefined) continue;
+    const list = scheduleCardsByMessage.get(card.anchorMessageId) ?? [];
+    list.push(card);
+    scheduleCardsByMessage.set(card.anchorMessageId, list);
   }
   const failures = coalesceTimeoutNotices(messages, replays, run);
   /** A review records the tool call that asked for it, and the checkpoint
