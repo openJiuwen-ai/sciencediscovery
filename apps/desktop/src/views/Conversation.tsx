@@ -156,6 +156,8 @@ interface Props {
   /** What the conversation produced that outlives it: the session's searches,
    *  drawn after the last turn and after the Idea Tree surfaces. */
   evolve?: ReactNode;
+  /** The session's scheduled tasks, drawn as cards in the conversation flow. */
+  scheduleCards?: ReactNode;
 }
 
 const NO_OUTPUTS: readonly SessionArtifactOutput[] = [];
@@ -736,6 +738,7 @@ export function Conversation({
   ideaLegacy,
   ideaNotice,
   evolve,
+  scheduleCards,
   workspaceFiles,
 }: Props) {
   const language = useLanguage();
@@ -1376,6 +1379,7 @@ export function Conversation({
           </div>
         ) : null}
         {evolve}
+        {scheduleCards}
         {loading ? <div className="status-strip">{TEXT.boot.checking}</div> : null}
         </div>
       </section>

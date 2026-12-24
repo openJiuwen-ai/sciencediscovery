@@ -4106,6 +4106,10 @@ export const ZH = {
       decrease: "减少",
       increase: "增加",
     },
+    card: {
+      open: "打开",
+      openLabel: (title: string) => `打开「${title}」`,
+    },
     history: {
       title: "任务运行记录",
       empty: "还没有运行记录",

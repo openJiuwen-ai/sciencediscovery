@@ -23,14 +23,11 @@ interface Props {
   accountOpen?: boolean;
   /** Opens the signed-in account page. */
   onOpenAccount?: () => void;
-  /** Opens the automation (scheduled tasks) surface. */
-  onOpenAutomation?: () => void;
   /** Opens the system settings surface; it is a surface over the task page,
    *  not a page of its own. */
   onOpenSettings: () => void;
   /** Leaves 设置 for the task surface. */
   onSelectTask: () => void;
-  automationOpen?: boolean;
   settingsOpen: boolean;
   activeCapability?: "skills" | "mcp" | "specialists";
   onOpenCapability?: (group: "skills" | "mcp" | "specialists") => void;
@@ -43,15 +40,6 @@ function TaskGlyph() {
     <svg aria-hidden="true" fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="17">
       <rect height="15" rx="2.6" width="16" x="4" y="4.5" />
       <path d="M7.5 9.5h9M7.5 13h9M7.5 16.5h5" />
-    </svg>
-  );
-}
-
-function AutomationGlyph() {
-  return (
-    <svg aria-hidden="true" fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="17">
-      <circle cx="12" cy="12" r="8" />
-      <path d="M12 7.5V12l3 2" />
     </svg>
   );
 }
@@ -85,9 +73,9 @@ function UserGlyph() {
  * also brings its folded column back (#2188); the page-edge expand control
  * stays as the way back inside the surface that lost its column.
  */
-export function Rail({ account, accountOpen, onOpenAccount, onOpenAutomation, onOpenSettings, onSelectTask, automationOpen, settingsOpen, activeCapability, onOpenCapability }: Props) {
+export function Rail({ account, accountOpen, onOpenAccount, onOpenSettings, onSelectTask, settingsOpen, activeCapability, onOpenCapability }: Props) {
   const onSettings = settingsOpen && !activeCapability;
-  const onTask = !settingsOpen && !accountOpen && !automationOpen;
+  const onTask = !settingsOpen && !accountOpen;
   return (
     <nav aria-label={TEXT.appName} className="rail">
       {/* The mark is the stylesheet's `app-mark.png`; the box carries no glyph
@@ -111,16 +99,6 @@ export function Rail({ account, accountOpen, onOpenAccount, onOpenAutomation, on
             <NavigationGlyph group={group} /><span>{group === "mcp" ? "MCP" : TEXT.settings.system.groups[group].label}</span>
           </button>
         ))}
-        <button
-          aria-current={automationOpen ? "page" : undefined}
-          className={`rail-item${automationOpen ? " is-active" : ""}`}
-          onClick={onOpenAutomation}
-          title={TEXT.automation.rail}
-          type="button"
-        >
-          <AutomationGlyph />
-          <span>{TEXT.automation.rail}</span>
-        </button>
         <button
           aria-current={onSettings ? "page" : undefined}
           className={`rail-item${onSettings ? " is-active" : ""}`}
