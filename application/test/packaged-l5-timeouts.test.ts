@@ -8,13 +8,19 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  cancelPendingExecutionBlocks,
   collectRunTimeoutDiagnosticsMessage,
   fetchRunEventTurnCount,
+  formatPendingExecutionBlockFailure,
   formatRunTimeoutMessage,
   maxRunEventTurn,
+  PACKAGED_L5_J5_READINESS_TIMEOUT_MS,
   PACKAGED_L5_J5_RUN_WAIT_MS,
   PACKAGED_L5_J5_TEST_TIMEOUT_MS,
   PACKAGED_L5_TIMEOUT_SCREENSHOT,
+  pendingExecutionBlocks,
+  readRunnerShellReadiness,
+  waitForRunnerShellReadiness,
 } from "../e2e/packaged-l5-timeouts.ts";
 
 const specPath = resolve(dirname(fileURLToPath(import.meta.url)), "../e2e/packaged-l5-windows-test.spec.ts");
@@ -26,6 +32,11 @@ test("J5 packaged Windows L5 bounds are 600_000 ms wait and 900_000 ms enclosing
   assert.ok(PACKAGED_L5_J5_RUN_WAIT_MS > 240_000, "J5 wait must exceed the old 240_000 ms bound");
   assert.ok(PACKAGED_L5_J5_TEST_TIMEOUT_MS > 360_000, "J5 test timeout must exceed the old 360_000 ms bound");
   assert.ok(PACKAGED_L5_J5_TEST_TIMEOUT_MS > PACKAGED_L5_J5_RUN_WAIT_MS, "test timeout must leave margin above the run wait");
+  assert.ok(PACKAGED_L5_J5_READINESS_TIMEOUT_MS > 0, "readiness wait must be bounded and positive");
+  assert.ok(
+    PACKAGED_L5_J5_READINESS_TIMEOUT_MS + PACKAGED_L5_J5_RUN_WAIT_MS <= PACKAGED_L5_J5_TEST_TIMEOUT_MS,
+    "readiness wait plus run wait must fit inside the unchanged J5 test timeout",
+  );
 
   assert.doesNotMatch(specSource, /\b240_000\b/u, "the old J5 run wait literal must not remain in the spec");
   assert.doesNotMatch(specSource, /\b360_000\b/u, "the old J5 test timeout literal must not remain in the spec");
@@ -35,6 +46,7 @@ test("J5 packaged Windows L5 bounds are 600_000 ms wait and 900_000 ms enclosing
   assert.ok(j5Start > 0 && ideaStart > j5Start, "expected both packaged L5 test declarations");
   const j5Source = specSource.slice(j5Start, ideaStart);
   assert.match(j5Source, /test\.setTimeout\(PACKAGED_L5_J5_TEST_TIMEOUT_MS\);/u);
+  assert.match(j5Source, /waitForRunnerShellReadiness\(/u);
   assert.match(j5Source, /waitForSubmittedRunCompleted\([\s\S]*?PACKAGED_L5_J5_RUN_WAIT_MS,\s*info\)/u);
 
   const ideaSource = specSource.slice(ideaStart);
@@ -54,6 +66,9 @@ test("wait helper collects timeout diagnostics and throws the formatted timeout"
     /collectRunTimeoutDiagnosticsMessage\(\{[\s\S]*lastState,[\s\S]*output: info,[\s\S]*screenshot:[\s\S]*win\.screenshot\(\{ path \}\)[\s\S]*sessionUrl:/u,
   );
   assert.match(helperSource, /throw new Error\(timeoutMessage\);/u);
+  assert.match(helperSource, /cancelPendingExecutionBlocks\(\{ sessionUrl: sessionUrl\.href, headers \}\)/u);
+  assert.match(helperSource, /formatPendingExecutionBlockFailure\(pendingBlocks\)/u);
+  assert.match(helperSource, /pendingAtTimeout[\s\S]*?pendingBlock: pendingAtTimeout\.blocks\[0\]/u);
 });
 
 test("maxRunEventTurn extracts the highest numeric event or evidence turn", () => {
@@ -254,5 +269,396 @@ test("formatRunTimeoutMessage omits screenshot details when none were captured",
   assert.equal(
     formatRunTimeoutMessage(600_000, { lastState: "running", lastRunId: "run-1", turnCount: null }),
     "Timed out after 600000ms waiting for real run completion (last state: running, run: run-1, turn count: unknown)",
+  );
+});
+
+test("readRunnerShellReadiness requires connected managed Shell readiness", () => {
+  const readyProbe = {
+    runnerId: "local",
+    connected: true,
+    capability: {
+      ready: true,
+      reason: "ready",
+      readyFor: { python: true, shell: true },
+      shell: { available: true, name: "bash", utilities: ["bash"] },
+    },
+  };
+  const readySetup = { state: "ready", message: "Python base environment is ready", error: null };
+  const ready = readRunnerShellReadiness(readyProbe, readySetup);
+  assert.equal(ready.shellReady, true);
+  assert.equal(ready.setupState, "ready");
+
+  const deadShell = readRunnerShellReadiness({
+    connected: true,
+    capability: {
+      ready: true,
+      reason: "shell-unavailable",
+      readyFor: { python: true, shell: false },
+      shell: { available: false, name: "bash", utilities: [], unavailableReason: "Managed Bash is unavailable: missing m2-bash" },
+    },
+  }, { state: "ready", message: "Python base environment is ready" });
+  assert.equal(deadShell.shellReady, false);
+  assert.equal(deadShell.shellReason, "Managed Bash is unavailable: missing m2-bash");
+
+  const disconnected = readRunnerShellReadiness({ connected: false, reason: "HTTP 503" }, undefined);
+  assert.equal(disconnected.shellReady, false);
+  assert.equal(disconnected.capabilityReason, "HTTP 503");
+});
+
+test("waitForRunnerShellReadiness polls until managed Shell is ready", async () => {
+  let clock = 0;
+  let attempts = 0;
+  const calls: Array<{ method: string; url: string; authorization?: string }> = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    calls.push({ method: init?.method ?? "GET", url, ...(headers.authorization ? { authorization: headers.authorization } : {}) });
+    if (url.endsWith("/api/environment-setup")) {
+      return new Response(JSON.stringify({
+        state: "installing",
+        message: "Creating the managed Python base environment",
+        error: null,
+      }), { status: 200 });
+    }
+    if (url.endsWith("/api/runners/local/execution-capability")) {
+      attempts += 1;
+      const shellAvailable = attempts >= 2;
+      return new Response(JSON.stringify({
+        runnerId: "local",
+        connected: true,
+        capability: {
+          ready: true,
+          reason: shellAvailable ? "ready" : "shell-unavailable",
+          readyFor: { python: true, shell: shellAvailable },
+          shell: shellAvailable
+            ? { available: true, name: "bash", utilities: ["bash"] }
+            : { available: false, name: "bash", utilities: [], unavailableReason: "Managed Bash is unavailable: not configured" },
+        },
+      }), { status: 200 });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  }) as typeof fetch;
+
+  const result = await waitForRunnerShellReadiness({
+    apiOrigin: "http://127.0.0.1:43210/",
+    fetchImpl: fakeFetch,
+    headers: { authorization: "Bearer packaged-token" },
+    now: () => clock,
+    pollIntervalMs: 40,
+    sleep: async (ms) => { clock += ms; },
+    timeoutMs: 1_000,
+  });
+
+  assert.equal(result.shellReady, true);
+  assert.equal(attempts, 2);
+  assert.equal(clock, 40);
+  assert.equal(calls.length, 4);
+  assert.ok(calls.some(call => call.method === "GET" && call.url === "http://127.0.0.1:43210/api/environment-setup"));
+  const capabilityCall = calls.find(call => call.url.endsWith("/api/runners/local/execution-capability"));
+  assert.equal(capabilityCall?.method, "POST");
+  assert.equal(capabilityCall?.authorization, "Bearer packaged-token");
+});
+
+test("waitForRunnerShellReadiness times out with bounded capability and setup diagnostics", async () => {
+  let clock = 0;
+  let attempts = 0;
+  const fakeFetch = (async (input: string | URL | Request): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/api/environment-setup")) {
+      return new Response(JSON.stringify({
+        state: "installing",
+        message: "Creating the managed Python base environment",
+        error: null,
+        components: {
+          conda: { retry: { attempt: 1, maxAttempts: 3, lastError: "provisioning timed out" } },
+        },
+      }), { status: 200 });
+    }
+    attempts += 1;
+    return new Response(JSON.stringify({
+      runnerId: "local",
+      connected: true,
+      capability: {
+        ready: true,
+        reason: "shell-unavailable",
+        readyFor: { python: true, shell: false },
+        shell: {
+          available: false,
+          name: "bash",
+          utilities: [],
+          unavailableReason: "Managed Bash is unavailable: missing m2-bash",
+        },
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+
+  await assert.rejects(
+    waitForRunnerShellReadiness({
+      apiOrigin: "http://127.0.0.1:43210",
+      fetchImpl: fakeFetch,
+      headers: {},
+      now: () => clock,
+      pollIntervalMs: 40,
+      sleep: async (ms) => { clock += ms; },
+      timeoutMs: 100,
+    }),
+    (error: Error) => {
+      assert.match(error.message, /Timed out after 100ms waiting for Runner local managed Shell readiness/u);
+      assert.match(error.message, /attempt\(s\)/u);
+      assert.match(error.message, /connected: true/u);
+      assert.match(error.message, /shell ready: false/u);
+      assert.match(error.message, /setup state: installing/u);
+      assert.match(error.message, /Creating the managed Python base environment/u);
+      assert.match(error.message, /Managed Bash is unavailable: missing m2-bash/u);
+      assert.match(error.message, /setup retry: attempt 1\/3 failed: provisioning timed out/u);
+      return true;
+    },
+  );
+  assert.equal(attempts, 4);
+  assert.equal(clock, 100);
+});
+
+test("waitForRunnerShellReadiness fails fast on terminal setup failure with diagnostics", async () => {
+  let sleeps = 0;
+  let calls = 0;
+  const fakeFetch = (async (input: string | URL | Request): Promise<Response> => {
+    calls += 1;
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/api/environment-setup")) {
+      return new Response(JSON.stringify({
+        state: "failed",
+        message: "Conda environment setup failed",
+        error: "PackagesNotFoundError: missing starter package",
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      connected: true,
+      capability: {
+        ready: false,
+        reason: "dependency-unavailable",
+        readyFor: { python: false, shell: false },
+        shell: { available: false, name: "bash", utilities: [], unavailableReason: "Managed Bash is unavailable: not configured" },
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+
+  await assert.rejects(
+    waitForRunnerShellReadiness({
+      apiOrigin: "http://127.0.0.1:43210",
+      fetchImpl: fakeFetch,
+      headers: {},
+      sleep: async () => { sleeps += 1; },
+      timeoutMs: 60_000,
+    }),
+    (error: Error) => {
+      assert.match(error.message, /Runner local managed Shell readiness failed after 1 attempt\(s\)/u);
+      assert.match(error.message, /setup state: failed/u);
+      assert.match(error.message, /setup error: PackagesNotFoundError: missing starter package/u);
+      assert.match(error.message, /Managed Bash is unavailable: not configured/u);
+      return true;
+    },
+  );
+  assert.equal(calls, 2);
+  assert.equal(sleeps, 0);
+});
+
+test("waitForRunnerShellReadiness reports HTTP failures as bounded timeout diagnostics", async () => {
+  let clock = 0;
+  const fakeFetch = (async () => new Response("unavailable", { status: 503 })) as typeof fetch;
+  await assert.rejects(
+    waitForRunnerShellReadiness({
+      apiOrigin: "http://127.0.0.1:43210",
+      fetchImpl: fakeFetch,
+      headers: {},
+      now: () => clock,
+      pollIntervalMs: 30,
+      sleep: async (ms) => { clock += ms; },
+      timeoutMs: 30,
+    }),
+    (error: Error) => {
+      assert.match(error.message, /Timed out after 30ms waiting for Runner local managed Shell readiness after 2 attempt\(s\)/u);
+      assert.match(error.message, /capability reason: HTTP 503/u);
+      assert.match(error.message, /setup message: HTTP 503/u);
+      return true;
+    },
+  );
+});
+
+test("pendingExecutionBlocks keeps well-formed blocks and ignores malformed entries", () => {
+  assert.deepEqual(pendingExecutionBlocks([
+    null,
+    "x",
+    { id: "" },
+    { id: "block-1", operationId: "op-1", runnerId: "local", reason: "Shell unavailable", sessionId: "session-1" },
+    { id: "block-2" },
+  ]), [
+    { id: "block-1", operationId: "op-1", runnerId: "local", reason: "Shell unavailable", sessionId: "session-1" },
+    { id: "block-2" },
+  ]);
+  assert.deepEqual(pendingExecutionBlocks({ id: "block-1" }), []);
+});
+
+test("cancelPendingExecutionBlocks cancels a pending block and formats operationId diagnostics", async () => {
+  const calls: Array<{ body?: string; headers?: Record<string, string>; method: string; url: string }> = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push({
+      url,
+      method: init?.method ?? "GET",
+      ...(init?.body ? { body: String(init.body) } : {}),
+      headers: Object.fromEntries(new Headers(init?.headers).entries()),
+    });
+    if (url === "http://127.0.0.1:43210/api/sessions/session-1/execution-blocks") {
+      return new Response(JSON.stringify([{
+        id: "block-1",
+        sessionId: "session-1",
+        executionId: "run-1",
+        runnerId: "local",
+        reason: "managed Shell unavailable",
+        operationId: "operation-42",
+        summary: "run_shell",
+      }]), { status: 200 });
+    }
+    if (url === "http://127.0.0.1:43210/api/sessions/session-1/execution-blocks/block-1") {
+      return new Response(JSON.stringify({ resolved: true }), { status: 200 });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  }) as typeof fetch;
+
+  const report = await cancelPendingExecutionBlocks({
+    sessionUrl: "http://127.0.0.1:43210/api/sessions/session-1/",
+    headers: { authorization: "Bearer packaged-token" },
+    fetchImpl: fakeFetch,
+  });
+
+  assert.ok(report);
+  assert.equal(report.blocks.length, 1);
+  assert.deepEqual(report.cancellations, [{ blockId: "block-1", ok: true, status: 200 }]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]!.method, "GET");
+  assert.equal(calls[1]!.method, "POST");
+  assert.equal(calls[1]!.headers?.authorization, "Bearer packaged-token");
+  assert.equal(calls[1]!.headers?.["content-type"], "application/json");
+  assert.deepEqual(JSON.parse(calls[1]!.body!), { action: "cancel" });
+
+  const message = formatPendingExecutionBlockFailure(report);
+  assert.match(message, /Run failed fast on a pending Runner execution/u);
+  assert.match(message, /id: block-1/u);
+  assert.match(message, /operationId: operation-42/u);
+  assert.match(message, /runner: local/u);
+  assert.match(message, /reason: managed Shell unavailable/u);
+  assert.match(message, /block-1: cancelled \(HTTP 200\)/u);
+});
+
+test("cancelPendingExecutionBlocks cancels every pending block and records failures", async () => {
+  let postAttempts = 0;
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/execution-blocks") && (init?.method ?? "GET") === "GET") {
+      return new Response(JSON.stringify([
+        { id: "block-1", operationId: "operation-1", runnerId: "local", reason: "Shell missing" },
+        { id: "block-2", operationId: "operation-2", runnerId: "local", reason: "Sandbox missing" },
+      ]), { status: 200 });
+    }
+    if (url.endsWith("/execution-blocks/block-1")) {
+      postAttempts += 1;
+      return new Response(JSON.stringify({ error: "already resolved" }), { status: 409 });
+    }
+    if (url.endsWith("/execution-blocks/block-2")) {
+      postAttempts += 1;
+      return new Response(JSON.stringify({ resolved: true }), { status: 200 });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  }) as typeof fetch;
+
+  const report = await cancelPendingExecutionBlocks({
+    sessionUrl: "http://127.0.0.1:43210/api/sessions/session-1",
+    headers: {},
+    fetchImpl: fakeFetch,
+  });
+
+  assert.ok(report);
+  assert.equal(postAttempts, 2);
+  assert.deepEqual(report.cancellations, [
+    { blockId: "block-1", ok: false, error: "HTTP 409" },
+    { blockId: "block-2", ok: true, status: 200 },
+  ]);
+  const message = formatPendingExecutionBlockFailure(report);
+  assert.match(message, /operationId: operation-1/u);
+  assert.match(message, /block-1: cancel failed \(HTTP 409\)/u);
+  assert.match(message, /block-2: cancelled \(HTTP 200\)/u);
+  assert.match(message, /pending blocks: 2/u);
+});
+
+test("cancelPendingExecutionBlocks ignores empty, failed or unreadable block polls", async () => {
+  let posts = 0;
+  const emptyFetch = (async () => new Response("[]", { status: 200 })) as typeof fetch;
+  assert.equal(await cancelPendingExecutionBlocks({
+    sessionUrl: "http://127.0.0.1:43210/api/sessions/session-1",
+    headers: {},
+    fetchImpl: emptyFetch,
+  }), undefined);
+
+  const failedFetch = (async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    if (init?.method === "POST") posts += 1;
+    return new Response("nope", { status: 500 });
+  }) as typeof fetch;
+  assert.equal(await cancelPendingExecutionBlocks({
+    sessionUrl: "http://127.0.0.1:43210/api/sessions/session-1",
+    headers: {},
+    fetchImpl: failedFetch,
+  }), undefined);
+
+  const invalidJsonFetch = (async () => new Response("not-json", { status: 200 })) as typeof fetch;
+  assert.equal(await cancelPendingExecutionBlocks({
+    sessionUrl: "http://127.0.0.1:43210/api/sessions/session-1",
+    headers: {},
+    fetchImpl: invalidJsonFetch,
+  }), undefined);
+
+  const networkFetch = (async () => { throw new Error("network down"); }) as typeof fetch;
+  assert.equal(await cancelPendingExecutionBlocks({
+    sessionUrl: "http://127.0.0.1:43210/api/sessions/session-1",
+    headers: {},
+    fetchImpl: networkFetch,
+  }), undefined);
+  assert.equal(posts, 0);
+});
+
+test("formatRunTimeoutMessage includes pending block operationId diagnostics and last state", () => {
+  assert.equal(
+    formatRunTimeoutMessage(600_000, {
+      lastState: "running",
+      lastRunId: "run-8",
+      turnCount: 8,
+      pendingBlock: {
+        id: "block-7",
+        operationId: "operation-77",
+        runnerId: "local",
+        reason: "managed Shell unavailable",
+      },
+    }),
+    "Timed out after 600000ms waiting for real run completion (last state: running, run: run-8, turn count: 8, pending block: id: block-7, operationId: operation-77, runner: local, reason: managed Shell unavailable)",
+  );
+});
+
+test("collectRunTimeoutDiagnosticsMessage passes pending block diagnostics through", async () => {
+  const message = await collectRunTimeoutDiagnosticsMessage({
+    headers: {},
+    lastState: "running",
+    output: { outputPath: (name) => `/tmp/out/${name}` },
+    pendingBlock: {
+      id: "block-9",
+      operationId: "operation-99",
+      runnerId: "local",
+      reason: "Sandbox unavailable",
+    },
+    screenshot: async () => undefined,
+    sessionUrl: "http://127.0.0.1:43210/api/sessions/session-9",
+    timeoutMs: PACKAGED_L5_J5_RUN_WAIT_MS,
+  });
+  assert.equal(
+    message,
+    `Timed out after 600000ms waiting for real run completion (last state: running, run: unknown, turn count: unknown, pending block: id: block-9, operationId: operation-99, runner: local, reason: Sandbox unavailable, screenshot: /tmp/out/${PACKAGED_L5_TIMEOUT_SCREENSHOT})`,
   );
 });

@@ -43,10 +43,13 @@ import {
   skipBlocked,
 } from "./support.ts";
 import {
+  cancelPendingExecutionBlocks,
   collectRunTimeoutDiagnosticsMessage,
+  formatPendingExecutionBlockFailure,
   PACKAGED_L5_J5_RUN_WAIT_MS,
   PACKAGED_L5_J5_TEST_TIMEOUT_MS,
   type RunTimeoutOutput,
+  waitForRunnerShellReadiness,
 } from "./packaged-l5-timeouts.ts";
 
 const L5_WIN_TAGS = [
@@ -80,6 +83,11 @@ async function waitForSubmittedRunCompleted(
       await allowSimilar.click().catch(() => undefined);
     }
 
+    // Desktop has no Runner recovery decision consumer; a pending execution
+    // block would otherwise park wait_for_runner until its 10-minute timeout.
+    const pendingBlocks = await cancelPendingExecutionBlocks({ sessionUrl: sessionUrl.href, headers });
+    if (pendingBlocks) throw new Error(formatPendingExecutionBlockFailure(pendingBlocks));
+
     const runsRes = await fetch(`${sessionUrl.href}/runs`, { headers });
     if (runsRes.ok) {
       const runs = await runsRes.json() as SessionRun[];
@@ -95,26 +103,31 @@ async function waitForSubmittedRunCompleted(
     }
     await new Promise((r) => setTimeout(r, 2_000));
   }
+  const pendingAtTimeout = await cancelPendingExecutionBlocks({ sessionUrl: sessionUrl.href, headers });
   const timeoutMessage = await collectRunTimeoutDiagnosticsMessage({
     headers,
     lastRunId,
     lastState,
+    ...(pendingAtTimeout ? { pendingBlock: pendingAtTimeout.blocks[0] } : {}),
     output: info,
     screenshot: async (path) => { await win.screenshot({ path }); },
     sessionUrl: sessionUrl.href,
     timeoutMs,
   });
+  if (pendingAtTimeout) {
+    throw new Error(`${formatPendingExecutionBlockFailure(pendingAtTimeout)}; ${timeoutMessage}`);
+  }
   throw new Error(timeoutMessage);
 }
 
 test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] }, () => {
   /**
    * E2E-META
-   * Purpose: Adapted from J5 (test/journey-real-request.spec.ts) — drive the real Windows Electron window with a live LLM to compute statistics in Python and deliver a declared stat-report.md Markdown artifact in the workspace panel.
+   * Purpose: Adapted from J5 (test/journey-real-request.spec.ts) — wait for managed Runner/Shell readiness, then drive the real Windows Electron window with a live LLM to compute statistics in Python and deliver a declared stat-report.md Markdown artifact in the workspace panel.
    * Steps:
    *   1. Launch the packaged Windows Electron client with isolated userData and register the live LLM and set thinking mode/effort to enabled/low in Settings UI.
-   *   2. Click 新建会话 in the real Electron window, type a statistical analysis prompt into #composer-textarea, and press Enter.
-   *   3. Wait for the live Run to finish, open the Workspace panel in the Electron window, assert the declared stat-report.md artifact exists with readable non-empty Markdown content via the packaged client API, and verify the Settings UI survives reload.
+   *   2. Wait in a bounded way for the embedded Runner managed Shell readiness (capability/setup diagnostics on failure), then click 新建会话 in the real Electron window, type a statistical analysis prompt into #composer-textarea, and press Enter.
+   *   3. Wait for the live Run to finish (failing fast and cancelling any pending execution block with operationId diagnostics), open the Workspace panel in the Electron window, assert the declared stat-report.md artifact exists with readable non-empty Markdown content via the packaged client API, and verify the Settings UI survives reload.
    * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot stack and live LLM.
    * Type: real
    * LLM: Live OpenAI-compatible model configured by E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
@@ -131,6 +144,14 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
 
     try {
       const win = client.window;
+      const readiness = await waitForRunnerShellReadiness({
+        apiOrigin: client.apiOrigin,
+        headers,
+      });
+      await info.attach("runner-shell-readiness", {
+        body: JSON.stringify(readiness, null, 2),
+        contentType: "application/json",
+      });
       await win.screenshot({ path: info.outputPath("j5-statistical-analysis-01-loaded.png") });
 
       const messageResponse = await openNewDraftAndSubmit(

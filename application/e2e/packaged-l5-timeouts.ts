@@ -27,15 +27,63 @@ export const PACKAGED_L5_J5_TEST_TIMEOUT_MS = 900_000;
 export const PACKAGED_L5_TIMEOUT_SCREENSHOT = "packaged-l5-run-timeout.png";
 /** Bound for the best-effort timeout diagnostics run-events request and body read. */
 export const PACKAGED_L5_EVENT_DIAGNOSTICS_TIMEOUT_MS = 5_000;
+/** Bound for waiting on managed Runner/Shell readiness before submitting J5; leaves room for the 600 s run wait inside the unchanged 900 s test timeout. */
+export const PACKAGED_L5_J5_READINESS_TIMEOUT_MS = 180_000;
+/** Poll interval for the J5 Runner/Shell readiness gate, matching the Linux 5 s cadence. */
+export const PACKAGED_L5_READINESS_POLL_INTERVAL_MS = 5_000;
+/** Bound for one Runner/Shell readiness request and body read. */
+export const PACKAGED_L5_READINESS_REQUEST_TIMEOUT_MS = 10_000;
+/** Bound for polling and cancelling pending execution blocks in the J5 wait loop. */
+export const PACKAGED_L5_PENDING_BLOCK_REQUEST_TIMEOUT_MS = 5_000;
+/** Maximum diagnostic text carried into readiness and timeout failures. */
+export const PACKAGED_L5_DIAGNOSTIC_LIMIT = 500;
 
 export interface RunTimeoutOutput {
   outputPath(name: string): string;
+}
+
+export interface PendingExecutionBlock {
+  id: string;
+  sessionId?: string;
+  executionId?: string;
+  runnerId?: string;
+  reason?: string;
+  operationId?: string;
+  agentId?: string;
+  toolCallId?: string;
+  summary?: string;
+}
+
+export interface PendingExecutionBlockCancelResult {
+  blockId: string;
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
+export interface PendingExecutionBlocksReport {
+  blocks: PendingExecutionBlock[];
+  cancellations: PendingExecutionBlockCancelResult[];
+}
+
+export interface RunnerShellReadinessResult {
+  runnerId: string;
+  connected: boolean;
+  shellReady: boolean;
+  capabilityReason?: string;
+  capabilityDetail?: string;
+  shellReason?: string;
+  setupState: string;
+  setupMessage?: string;
+  setupError?: string;
+  setupRetry?: string;
 }
 
 export interface RunTimeoutDiagnostics {
   lastState: string;
   lastRunId?: string;
   turnCount: number | null;
+  pendingBlock?: PendingExecutionBlock;
   screenshotPath?: string;
   screenshotError?: string;
 }
@@ -95,10 +143,11 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
 async function withAbortTimeout<T>(
   timeoutMs: number,
+  timeoutMessage: string,
   operation: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
-  const timeoutError = new Error(`Timed out after ${timeoutMs}ms reading run events for timeout diagnostics`);
+  const timeoutError = new Error(timeoutMessage);
   const timer = setTimeout(() => controller.abort(timeoutError), timeoutMs);
   try {
     return await abortable(operation(controller.signal), controller.signal);
@@ -122,15 +171,339 @@ export async function fetchRunEventTurnCount(
   if (!runId || typeof fetchImpl !== "function") return null;
   try {
     const eventsUrl = `${sessionUrl.replace(/\/+$/u, "")}/runs/${encodeURIComponent(runId)}/events`;
-    const events = await withAbortTimeout(timeoutMs, async (signal) => {
-      const response = await fetchImpl(eventsUrl, { headers, signal });
-      if (!response.ok) return null;
-      return await response.json() as unknown;
-    });
+    const events = await withAbortTimeout(
+      timeoutMs,
+      `Timed out after ${timeoutMs}ms reading run events for timeout diagnostics`,
+      async (signal) => {
+        const response = await fetchImpl(eventsUrl, { headers, signal });
+        if (!response.ok) return null;
+        return await response.json() as unknown;
+      },
+    );
     return events === null ? null : maxRunEventTurn(events);
   } catch {
     return null;
   }
+}
+
+function boundedText(value: string): string {
+  const normalized = value.replace(/\s+/gu, " ").trim();
+  return normalized.length <= PACKAGED_L5_DIAGNOSTIC_LIMIT
+    ? normalized
+    : `${normalized.slice(0, PACKAGED_L5_DIAGNOSTIC_LIMIT - 1)}…`;
+}
+
+function readString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function readSetupSnapshot(setup: unknown): {
+  setupState: string;
+  setupMessage?: string;
+  setupError?: string;
+  setupRetry?: string;
+} {
+  if (!setup || typeof setup !== "object") return { setupState: "unknown" };
+  const record = setup as Record<string, unknown>;
+  const setupState = readString(record.state) ?? "unknown";
+  const setupMessage = readString(record.message);
+  const setupError = readString(record.error) ?? readString(record.lastError);
+  let setupRetry: string | undefined;
+  const components = record.components;
+  if (components && typeof components === "object") {
+    for (const name of ["conda", "micromamba"] as const) {
+      const component = (components as Record<string, unknown>)[name];
+      if (!component || typeof component !== "object") continue;
+      const retry = (component as Record<string, unknown>).retry;
+      if (!retry || typeof retry !== "object") continue;
+      const retryRecord = retry as Record<string, unknown>;
+      const attempt = typeof retryRecord.attempt === "number" ? retryRecord.attempt : undefined;
+      const maxAttempts = typeof retryRecord.maxAttempts === "number" ? retryRecord.maxAttempts : undefined;
+      if (attempt === undefined && maxAttempts === undefined) continue;
+      const lastError = readString(retryRecord.lastError);
+      setupRetry = `attempt ${attempt ?? "?"}/${maxAttempts ?? "?"} failed${lastError ? `: ${boundedText(lastError)}` : ""}`;
+      break;
+    }
+  }
+  return {
+    setupState,
+    ...(setupMessage ? { setupMessage } : {}),
+    ...(setupError ? { setupError } : {}),
+    ...(setupRetry ? { setupRetry } : {}),
+  };
+}
+
+/**
+ * Evaluate whether the Runner reports its managed Shell route ready, preserving
+ * capability and environment-setup diagnostics for failure messages.
+ */
+export function readRunnerShellReadiness(
+  probe: unknown,
+  setup: unknown,
+  runnerId = "local",
+): RunnerShellReadinessResult {
+  const setupSnapshot = readSetupSnapshot(setup);
+  if (!probe || typeof probe !== "object") {
+    return {
+      runnerId,
+      connected: false,
+      shellReady: false,
+      capabilityReason: "Runner capability probe returned no response",
+      ...setupSnapshot,
+    };
+  }
+  const record = probe as Record<string, unknown>;
+  const connected = record.connected === true;
+  const capability = record.capability && typeof record.capability === "object"
+    ? record.capability as Record<string, unknown>
+    : undefined;
+  const topReason = readString(record.reason);
+  const capabilityReason = (capability && readString(capability.reason)) ?? topReason;
+  const capabilityDetail = capability ? readString(capability.detail) : undefined;
+  const shell = capability?.shell && typeof capability.shell === "object"
+    ? capability.shell as Record<string, unknown>
+    : undefined;
+  const shellAvailable = shell?.available === true;
+  const readyFor = capability?.readyFor && typeof capability.readyFor === "object"
+    ? capability.readyFor as Record<string, unknown>
+    : undefined;
+  const shellRouteReady = typeof readyFor?.shell === "boolean" ? readyFor.shell : shellAvailable;
+  const shellReason = readString(shell?.unavailableReason) ?? capabilityDetail;
+  return {
+    runnerId,
+    connected,
+    shellReady: connected && Boolean(capability) && shellAvailable && shellRouteReady,
+    ...(capabilityReason ? { capabilityReason } : {}),
+    ...(capabilityDetail ? { capabilityDetail } : {}),
+    ...(shellReason ? { shellReason } : {}),
+    ...setupSnapshot,
+  };
+}
+
+export function formatRunnerShellReadinessDiagnostics(result: RunnerShellReadinessResult): string {
+  const details = [
+    `runner: ${result.runnerId}`,
+    `connected: ${result.connected}`,
+    `shell ready: ${result.shellReady}`,
+    `setup state: ${result.setupState}`,
+  ];
+  if (result.capabilityReason) details.push(`capability reason: ${boundedText(result.capabilityReason)}`);
+  if (result.capabilityDetail) details.push(`capability detail: ${boundedText(result.capabilityDetail)}`);
+  if (result.shellReason) details.push(`shell reason: ${boundedText(result.shellReason)}`);
+  if (result.setupMessage) details.push(`setup message: ${boundedText(result.setupMessage)}`);
+  if (result.setupError) details.push(`setup error: ${boundedText(result.setupError)}`);
+  if (result.setupRetry) details.push(`setup retry: ${result.setupRetry}`);
+  return details.join(", ");
+}
+
+export interface WaitForRunnerShellReadinessOptions {
+  apiOrigin: string;
+  headers: Record<string, string>;
+  runnerId?: string;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+  requestTimeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+async function requestJsonWithin(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  label: string,
+): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
+  try {
+    const value = await withAbortTimeout(
+      timeoutMs,
+      `Timed out after ${timeoutMs}ms ${label}`,
+      async (signal) => {
+        const response = await fetchImpl(url, { ...init, signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await response.json() as unknown;
+      },
+    );
+    return { ok: true, value };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Wait in a bounded way for the managed Runner/Shell to report ready before a
+ * live L5 run is submitted. Mirrors the Linux J5 readiness gate cadence and
+ * fails with capability/setup diagnostics instead of dispatching while the
+ * managed Shell is unavailable.
+ */
+export async function waitForRunnerShellReadiness(
+  options: WaitForRunnerShellReadinessOptions,
+): Promise<RunnerShellReadinessResult> {
+  const runnerId = options.runnerId ?? "local";
+  const timeoutMs = options.timeoutMs ?? PACKAGED_L5_J5_READINESS_TIMEOUT_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? PACKAGED_L5_READINESS_POLL_INTERVAL_MS;
+  const requestTimeoutMs = options.requestTimeoutMs ?? PACKAGED_L5_READINESS_REQUEST_TIMEOUT_MS;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const now = options.now ?? Date.now;
+  const base = options.apiOrigin.replace(/\/+$/u, "");
+  const deadline = now() + timeoutMs;
+  let attempts = 0;
+  let last: RunnerShellReadinessResult | undefined;
+  while (true) {
+    attempts += 1;
+    const [setupOutcome, probeOutcome] = await Promise.all([
+      requestJsonWithin(
+        fetchImpl,
+        `${base}/api/environment-setup`,
+        { headers: options.headers },
+        requestTimeoutMs,
+        "reading managed environment setup status",
+      ),
+      requestJsonWithin(
+        fetchImpl,
+        `${base}/api/runners/${encodeURIComponent(runnerId)}/execution-capability`,
+        { method: "POST", headers: options.headers },
+        requestTimeoutMs,
+        "reading Runner execution capability",
+      ),
+    ]);
+    const probe = probeOutcome.ok
+      ? probeOutcome.value
+      : { connected: false, reason: probeOutcome.error };
+    const setup = setupOutcome.ok
+      ? setupOutcome.value
+      : { state: "unknown", message: setupOutcome.error };
+    last = readRunnerShellReadiness(probe, setup, runnerId);
+    if (last.shellReady) return last;
+    if (["failed", "disabled"].includes(last.setupState)) {
+      throw new Error(
+        `Runner ${runnerId} managed Shell readiness failed after ${attempts} attempt(s) `
+        + `(${formatRunnerShellReadinessDiagnostics(last)})`,
+      );
+    }
+    const remainingMs = deadline - now();
+    if (remainingMs <= 0) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for Runner ${runnerId} managed Shell readiness after `
+        + `${attempts} attempt(s) (${formatRunnerShellReadinessDiagnostics(last)})`,
+      );
+    }
+    await sleep(Math.min(pollIntervalMs, remainingMs));
+  }
+}
+
+/** Every well-formed pending execution block in a GET execution-blocks body. */
+export function pendingExecutionBlocks(body: unknown): PendingExecutionBlock[] {
+  if (!Array.isArray(body)) return [];
+  const blocks: PendingExecutionBlock[] = [];
+  for (const item of body) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const id = readString(record.id);
+    if (!id) continue;
+    blocks.push({
+      id,
+      ...(readString(record.sessionId) ? { sessionId: readString(record.sessionId)! } : {}),
+      ...(readString(record.executionId) ? { executionId: readString(record.executionId)! } : {}),
+      ...(readString(record.runnerId) ? { runnerId: readString(record.runnerId)! } : {}),
+      ...(readString(record.reason) ? { reason: readString(record.reason)! } : {}),
+      ...(readString(record.operationId) ? { operationId: readString(record.operationId)! } : {}),
+      ...(readString(record.agentId) ? { agentId: readString(record.agentId)! } : {}),
+      ...(readString(record.toolCallId) ? { toolCallId: readString(record.toolCallId)! } : {}),
+      ...(readString(record.summary) ? { summary: readString(record.summary)! } : {}),
+    });
+  }
+  return blocks;
+}
+
+export function firstPendingExecutionBlock(body: unknown): PendingExecutionBlock | undefined {
+  return pendingExecutionBlocks(body)[0];
+}
+
+export function formatPendingExecutionBlock(block: PendingExecutionBlock): string {
+  const details = [
+    `id: ${block.id}`,
+    `operationId: ${block.operationId ?? "unknown"}`,
+    `runner: ${block.runnerId ?? "unknown"}`,
+    `reason: ${boundedText(block.reason ?? "unknown")}`,
+  ];
+  if (block.summary) details.push(`summary: ${boundedText(block.summary)}`);
+  return details.join(", ");
+}
+
+export interface CancelPendingExecutionBlocksOptions {
+  sessionUrl: string;
+  headers: Record<string, string>;
+  fetchImpl?: typeof fetch;
+  requestTimeoutMs?: number;
+}
+
+/**
+ * Poll GET execution-blocks and cancel every pending Runner decision. Returns
+ * undefined when no block is pending or the poll itself cannot be read, so the
+ * caller can keep waiting until the run completes or times out.
+ */
+export async function cancelPendingExecutionBlocks(
+  options: CancelPendingExecutionBlocksOptions,
+): Promise<PendingExecutionBlocksReport | undefined> {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = options.requestTimeoutMs ?? PACKAGED_L5_PENDING_BLOCK_REQUEST_TIMEOUT_MS;
+  const base = options.sessionUrl.replace(/\/+$/u, "");
+  let blocks: PendingExecutionBlock[];
+  try {
+    blocks = await withAbortTimeout(
+      timeoutMs,
+      `Timed out after ${timeoutMs}ms reading pending execution blocks`,
+      async (signal) => {
+        const response = await fetchImpl(`${base}/execution-blocks`, { headers: options.headers, signal });
+        if (!response.ok) throw new Error(`GET execution-blocks failed with HTTP ${response.status}`);
+        return pendingExecutionBlocks(await response.json() as unknown);
+      },
+    );
+  } catch {
+    return undefined;
+  }
+  if (blocks.length === 0) return undefined;
+  const cancellations: PendingExecutionBlockCancelResult[] = [];
+  for (const block of blocks) {
+    try {
+      const status = await withAbortTimeout(
+        timeoutMs,
+        `Timed out after ${timeoutMs}ms cancelling pending execution block ${block.id}`,
+        async (signal) => {
+          const response = await fetchImpl(`${base}/execution-blocks/${encodeURIComponent(block.id)}`, {
+            method: "POST",
+            headers: { ...options.headers, "content-type": "application/json" },
+            body: JSON.stringify({ action: "cancel" }),
+            signal,
+          });
+          await response.text().catch(() => undefined);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.status;
+        },
+      );
+      cancellations.push({ blockId: block.id, ok: true, status });
+    } catch (error) {
+      cancellations.push({
+        blockId: block.id,
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return { blocks, cancellations };
+}
+
+export function formatPendingExecutionBlockFailure(report: PendingExecutionBlocksReport): string {
+  const primary = report.blocks[0]!;
+  const cancellation = report.cancellations.map((item) => item.ok
+    ? `${item.blockId}: cancelled${item.status ? ` (HTTP ${item.status})` : ""}`
+    : `${item.blockId}: cancel failed (${item.error ?? "unknown error"})`).join("; ");
+  const extra = report.blocks.length > 1 ? `; pending blocks: ${report.blocks.length}` : "";
+  return `Run failed fast on a pending Runner execution (${formatPendingExecutionBlock(primary)}; `
+    + `cancellation: ${cancellation}${extra})`;
 }
 
 export function formatRunTimeoutMessage(timeoutMs: number, diagnostics: RunTimeoutDiagnostics): string {
@@ -139,6 +512,9 @@ export function formatRunTimeoutMessage(timeoutMs: number, diagnostics: RunTimeo
     `run: ${diagnostics.lastRunId ?? "unknown"}`,
     `turn count: ${diagnostics.turnCount ?? "unknown"}`,
   ];
+  if (diagnostics.pendingBlock) {
+    details.push(`pending block: ${formatPendingExecutionBlock(diagnostics.pendingBlock)}`);
+  }
   if (diagnostics.screenshotPath) {
     const failure = diagnostics.screenshotError ? ` (capture failed: ${diagnostics.screenshotError})` : "";
     details.push(`screenshot: ${diagnostics.screenshotPath}${failure}`);
@@ -155,6 +531,7 @@ export interface CollectRunTimeoutDiagnosticsOptions {
   lastRunId?: string;
   lastState: string;
   output: RunTimeoutOutput;
+  pendingBlock?: PendingExecutionBlock;
   screenshot: (path: string) => Promise<unknown>;
   screenshotName?: string;
   sessionUrl: string;
@@ -172,6 +549,7 @@ export async function collectRunTimeoutDiagnosticsMessage({
   lastRunId,
   lastState,
   output,
+  pendingBlock,
   screenshot,
   screenshotName = PACKAGED_L5_TIMEOUT_SCREENSHOT,
   sessionUrl,
@@ -190,6 +568,7 @@ export async function collectRunTimeoutDiagnosticsMessage({
     lastState,
     lastRunId,
     turnCount,
+    ...(pendingBlock ? { pendingBlock } : {}),
     screenshotPath,
     screenshotError,
   });
