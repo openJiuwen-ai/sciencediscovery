@@ -267,6 +267,38 @@ test("Chinese preposed result claims are rejected in Methods and outside Methods
   }
 });
 
+test("Chinese trailing positive clauses and subject-prefixed coordinated claims are rejected in Methods and outside Methods", () => {
+  const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
+  for (const claim of [
+    "两篇论文来自 bioRxiv，可用于后续分析。",
+    "两篇论文来自 bioRxiv，并用于分析。",
+    "两篇论文来自 bioRxiv，可作为背景。",
+    "两篇论文均来自 bioRxiv，并用于综述。",
+    "两篇论文来自 bioRxiv，我们随后讨论了两篇论文的方法。",
+    "研究人员共同检索到两篇 PubMed 和 bioRxiv 论文。",
+    "本文共同检索到两篇 PubMed 和 bioRxiv 论文。",
+    "研究人员检索到两篇 bioRxiv 论文。",
+  ]) {
+    assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
+      base(`\n## Results\n\n${claim}`)), /cannot supply/);
+    assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure} ${claim}`), /cannot supply/);
+    assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure}${claim}`), /cannot supply/);
+  }
+  for (const negative of [
+    "两篇论文来自 bioRxiv，尚未正式发表。",
+    "两篇论文来自 bioRxiv，未经过同行评审。",
+    "两篇论文来自 bioRxiv，无异常。",
+    "两篇论文来自 bioRxiv，并非新发现。",
+    "两篇论文是来自于 bioRxiv 的，尚未正式发表。",
+    "两篇论文是来自于 bioRxiv 的，未被引用。",
+  ]) {
+    assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
+      base(`\n## Results\n\n${negative}`)), { status: "degraded", reasons: ["server-error"] });
+    assert.deepEqual(verify([pubmed, serverOutage], `${chineseDisclosure} ${negative}`),
+      { status: "degraded", reasons: ["server-error"] });
+  }
+});
+
 test("truthful Chinese negative bioRxiv wording is accepted while double negation remains a claim", () => {
   const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
   const negatives = [

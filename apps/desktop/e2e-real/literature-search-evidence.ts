@@ -126,10 +126,13 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     "iu",
   );
   // Bounded count-first 来自 source predicate claims, e.g. 两篇论文来自 bioRxiv,
-  // 两篇论文均来自 bioRxiv and 两篇论文是来自于 bioRxiv 的. End anchoring keeps
-  // trailing qualifiers such as 尚未正式发表 from being treated as result claims.
+  // 两篇论文均来自 bioRxiv and 两篇论文是来自于 bioRxiv 的. A trailing comma clause
+  // is a claim unless it is an explicitly negative/non-retrieval qualifier such as
+  // 尚未正式发表, 未经过同行评审, 无异常, 并非新发现 or 虽然检索失败但未纳入综述.
+  const chineseOriginQualifierNegation = "(?:尚未|未|没有?|并非|不是|不|无|非)";
+  const chineseOriginTrailing = `(?:\\s*[。.!?！？]*\\s*$|[，,]\\s*(?![^。！？；;.!?\\n]*${chineseOriginQualifierNegation})[^。！？；;.!?\\n]+[。.!?！？]*)`;
   const chineseOriginPredicateClaim = new RegExp(
-    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?:是\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}(?:于)?\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:的)?\\s*[。.!?！？]*\\s*$`,
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?:是\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}(?:于)?\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:的)?${chineseOriginTrailing}`,
     "iu",
   );
   const chineseVerbFirstClaim = new RegExp(
@@ -230,12 +233,14 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const coordinatedSources = new RegExp(`\\b${sourcePhrase}(?:\\s*${sourceSeparator}${sourcePhrase})+`, "iu");
   // Only a bounded Chinese count/subject/attributive/focus or verb-first prefix
   // belongs with a following coordinated source list. Keep independent English/PubMed clauses separate.
+  // Bounded leading subject (e.g. 研究人员/本文) before a coordinated source claim.
+  const chineseLeadingSubject = "[^\\s，,。！？；;.!?\\n]{1,10}\\s*";
   const chineseCoordinatedCountPrefix = new RegExp(
-    `^\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:${chineseResultNoun}\\s*)?${chineseAdverbs}(?:(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*)?${chineseAdverbs}(?:被\\s*)?(?:是\\s*)?${chineseAdverbs}(?:(?:${chineseOriginConnector}|自|${chineseConnector})\\s*)?(?:被\\s*)?(?:${chineseConnector}\\s*)?${chineseAdverbs}$`,
+    `^\\s*(?:${chineseLeadingSubject})?${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:${chineseResultNoun}\\s*)?${chineseAdverbs}(?:(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*)?${chineseAdverbs}(?:被\\s*)?(?:是\\s*)?${chineseAdverbs}(?:(?:${chineseOriginConnector}|自|${chineseConnector})\\s*)?(?:被\\s*)?(?:${chineseConnector}\\s*)?${chineseAdverbs}$`,
     "iu",
   );
   const chineseCoordinatedVerbPrefix = new RegExp(
-    `^\\s*${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:所\\s*)?${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:(?:${chineseOriginConnector}|自|${chineseConnector})\\s*)?$`,
+    `^\\s*(?:${chineseLeadingSubject})?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:所\\s*)?${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:(?:${chineseOriginConnector}|自|${chineseConnector})\\s*)?$`,
     "iu",
   );
   const chineseCoordinatedPrefix = (text: string) => chineseCoordinatedCountPrefix.test(text)
