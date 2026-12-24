@@ -233,8 +233,10 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const coordinatedSources = new RegExp(`\\b${sourcePhrase}(?:\\s*${sourceSeparator}${sourcePhrase})+`, "iu");
   // Only a bounded Chinese count/subject/attributive/focus or verb-first prefix
   // belongs with a following coordinated source list. Keep independent English/PubMed clauses separate.
-  // Bounded leading subject (e.g. 研究人员/本文) before a coordinated source claim.
-  const chineseLeadingSubject = "[^\\s，,。！？；;.!?\\n]{1,10}\\s*";
+  // Explicit positive leading subjects before a coordinated source claim.
+  // Negation words must not match here, or truthful negated claims such as
+  // 没有共同检索到两篇 PubMed 和 bioRxiv 论文。 would be attributed to bioRxiv.
+  const chineseLeadingSubject = "(?:研究人员|研究者|作者|我们|本文|本研究|本综述|本工作)\\s*";
   const chineseCoordinatedCountPrefix = new RegExp(
     `^\\s*(?:${chineseLeadingSubject})?${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:${chineseResultNoun}\\s*)?${chineseAdverbs}(?:(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*)?${chineseAdverbs}(?:被\\s*)?(?:是\\s*)?${chineseAdverbs}(?:(?:${chineseOriginConnector}|自|${chineseConnector})\\s*)?(?:被\\s*)?(?:${chineseConnector}\\s*)?${chineseAdverbs}$`,
     "iu",
