@@ -191,6 +191,16 @@ async function startResearch(product: Product, sessionId: string, objective: str
   return list.items[0]!.research.id;
 }
 
+// Research completion wakes the idle Agent on the next notification tick.
+// Keep the provider alive through that turn, including the gap before it queues.
+async function waitForResearchWake(product: Product, sessionId: string, researchId: string) {
+  await expect.poll(async () => {
+    const runs = await product.api(`/api/sessions/${sessionId}/runs`) as SessionRun[];
+    return runs.find(run => run.automaticWake && run.notificationDelivery?.notifications
+      .some(notice => notice.kind === "background" && notice.sourceId === researchId))?.status;
+  }, { message: "Research completion notification delivered" }).toBe("completed");
+}
+
 async function openResearch(page: Page, objective: string) {
   await page.reload();
   await expect(page.locator(".app-shell")).toBeVisible();
@@ -225,6 +235,7 @@ test("Desktop shows the general assessor label from the running Swarm research e
     expect((await researchView(product, workspace.sessionId, id)).research.template?.id).toBe(general);
     provider.release();
     await expect(progress).toContainText("Research completed", { timeout: 30_000 });
+    await waitForResearchWake(product, workspace.sessionId, id);
   } finally { await provider.close(); }
 });
 
@@ -245,6 +256,7 @@ test("Desktop lists a Swarm research's measured candidate and the evidence from 
     await row.click();
     await expect(panel).toContainText(assessment);
     await expect(panel.locator(".idea-node-detail")).toContainText(hypothesis);
+    await waitForResearchWake(product, workspace.sessionId, id);
   } finally { await provider.close(); }
 });
 
@@ -264,6 +276,7 @@ test("Desktop surfaces a real Swarm research's spent-budget explanation and offe
     await expect(panel.locator(".idea-panel-reason")).toContainText("0 tokens used, limit 1 tokens");
     await expect(panel.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
     await expect(panel.getByRole("button", { name: "Pause", exact: true })).toHaveCount(0);
+    await waitForResearchWake(product, workspace.sessionId, id);
   } finally { await provider.close(); }
 });
 
@@ -295,6 +308,7 @@ test("Desktop resumes the same paused Swarm research without repeating its saved
     const research = await product.api(researchList(workspace.sessionId)) as { items: IdeaResearchSummary[] };
     expect(research.items.map(item => item.research.id)).toEqual([id]);
     expect(provider.receipts).toHaveLength(1);
+    await waitForResearchWake(product, workspace.sessionId, id);
   } finally { await provider.close(); }
 });
 

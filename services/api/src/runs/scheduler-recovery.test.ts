@@ -24,7 +24,7 @@ import { setImmediate } from "node:timers/promises";
 import type { TestContext } from "node:test";
 import { SessionStore } from "../store.js";
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
-import { scheduleSessionRuns, streamStoredRunEvents } from "./index.js";
+import { retireSessionSchedulers, scheduleSessionRuns, streamStoredRunEvents } from "./index.js";
 
 function refusal() {
   return Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
@@ -67,8 +67,8 @@ async function fixture(context: TestContext) {
     store.close();
     await rm(root, { recursive: true, force: true });
   });
-  const start = () => {
-    const task = scheduleSessionRuns(store, undefined as never, undefined as never, undefined as never,
+  const start = (target = store) => {
+    const task = scheduleSessionRuns(target, undefined as never, undefined as never, undefined as never,
       undefined as never, undefined as never, undefined as never, undefined as never, undefined as never,
       undefined as never, undefined as never, undefined as never, undefined as never, undefined as never,
       undefined as never, session.id, undefined as never, null, undefined, { sandboxed: async () => true });
@@ -184,6 +184,53 @@ test("persistent transition and recovery failures back off, retain ownership, an
   await task;
   assert.equal((await store.getSessionRun(session.id, run.id))?.status, "interrupted");
   assert.equal(attempts, 10, "recovery continues beyond five failures without replaying execution");
+});
+
+test("API shutdown waits for an in-flight scheduler write and does not retry it on a retired store", async (context) => {
+  const { store, start } = await fixture(context);
+  const write = Promise.withResolvers<void>();
+  const append = context.mock.method(store, "appendSessionRunEvent", async () => {
+    await write.promise;
+    throw refusal();
+  });
+  const task = start();
+  await until(() => append.mock.callCount() === 1);
+  let closed = false;
+  const closing = retireSessionSchedulers(store).then(() => { closed = true; });
+  try {
+    await settle();
+    assert.equal(closed, false, "the store must remain available while the write is pending");
+  } finally {
+    write.resolve();
+    await closing;
+  }
+  await task;
+  assert.equal(append.mock.callCount(), 1);
+});
+
+test("a closed API releases its session to a replacement store even during scheduler backoff", async (context) => {
+  const { store, session, run, start, enableTimers } = await fixture(context);
+  await store.updateSessionRunStatus(session.id, run.id, "completed");
+  const timers = enableTimers();
+  const reads = context.mock.method(store, "listSessionRuns", async () => { throw refusal(); });
+  const oldTask = start();
+  await until(() => timers.mock.callCount() === 1);
+  await retireSessionSchedulers(store);
+  store.close();
+
+  const replacement = new SessionStore(store.dataDir);
+  try {
+    await replacement.load();
+    const resumed = context.mock.method(replacement, "listSessionRuns");
+    await start(replacement);
+    assert.ok(resumed.mock.callCount() > 0, "the new scheduler must start before the old retry fires");
+    context.mock.timers.tick(500);
+    await oldTask;
+    await start();
+    assert.equal(reads.mock.callCount(), 1, "neither a retry nor a late wake may read the retired store");
+  } finally {
+    replacement.close();
+  }
 });
 
 test("a final queue re-read failure is retried instead of silently abandoning scheduling", async (context) => {

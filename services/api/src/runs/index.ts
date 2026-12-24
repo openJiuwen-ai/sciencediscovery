@@ -480,7 +480,31 @@ function disclosureLedger(sessionId: string) {
 export function forgetSessionDisclosures(sessionId: string): void {
   schemaDisclosures.delete(sessionId);
 }
-const scheduledSessions = new Map<string, symbol>();
+interface SchedulerOwner {
+  store: SessionStore;
+  runId?: string;
+  task?: Promise<void>;
+}
+const scheduledSessions = new Map<string, SchedulerOwner>();
+const retiredStores = new WeakSet<SessionStore>();
+
+// A server can reopen the same sessions in this process. Its predecessor must
+// neither retain the queue nor retry writes against a permanently closed store.
+export async function retireSessionSchedulers(store: SessionStore): Promise<void> {
+  retiredStores.add(store);
+  // Allow the current turn to finish recording before closing its dependencies.
+  // Don't wait on retry backoff or let a stalled provider block shutdown.
+  const running = [...scheduledSessions.values()].filter(owner => owner.store === store && owner.runId);
+  if (running.length) await awaitStopExecutions(Promise.all(running.map(owner => owner.task)));
+  for (const [sessionId, owner] of scheduledSessions) {
+    if (owner.store !== store) continue;
+    scheduledSessions.delete(sessionId);
+    if (!owner.runId) continue;
+    activeRunAbortControllers.get(owner.runId)?.abort();
+    if (activeSessions.get(sessionId)?.runId === owner.runId) activeSessions.delete(sessionId);
+  }
+}
+
 // Live diagnostics survive reconnects while their durable write is unavailable.
 // They never claim that a terminal state has already reached disk.
 const pendingRunInterruptions = new WeakMap<SessionStore, Map<string, SessionRun>>();
@@ -580,7 +604,7 @@ function beginStopRunExecutions(
     });
 }
 
-async function awaitStopExecutions(work: Promise<void>): Promise<void> {
+async function awaitStopExecutions(work: Promise<unknown>): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([work, new Promise<void>((resolve) => { timer = setTimeout(resolve, STOP_EXECUTION_CANCEL_WAIT_MS); timer.unref(); })]);
@@ -5315,12 +5339,12 @@ export function scheduleSessionRuns(
   evolve: EvolveRuntimeFactory | undefined,
   executionGovernance?: ExecutionGovernance,
 ): Promise<void> {
-  if (isEvidenceSessionReadOnly(store.getSession(sessionId)) || scheduledSessions.has(sessionId)) return Promise.resolve();
-  const owner = Symbol(sessionId);
+  if (retiredStores.has(store) || isEvidenceSessionReadOnly(store.getSession(sessionId)) || scheduledSessions.has(sessionId)) return Promise.resolve();
+  const owner: SchedulerOwner = { store };
   scheduledSessions.set(sessionId, owner);
   // The caller starting a scheduler can await recovery and the final re-read.
   // The rejection boundary below also protects callers that dispatch and return.
-  return (async () => {
+  owner.task = (async () => {
     let currentRun: SessionRun | undefined;
     let recovery: { run: SessionRun; error: string; finishedAt: string } | undefined;
     let failures = 0;
@@ -5343,8 +5367,9 @@ export function scheduleSessionRuns(
     };
     const drain = async (): Promise<void> => {
       while (true) {
-        if (isEvidenceSessionReadOnly(store.getSession(sessionId))) return;
+        if (retiredStores.has(store) || isEvidenceSessionReadOnly(store.getSession(sessionId))) return;
         const runs = await store.listSessionRuns(sessionId);
+        if (retiredStores.has(store)) return;
         if (runs.some((run) => run.status === "blocked" && run.configurationWait)) return;
         // Skip the gate read unless a queued row could actually run: canWake
         // touches SQLite, and a fire-and-forget schedule may reach here after
@@ -5420,12 +5445,15 @@ export function scheduleSessionRuns(
         }
         const startedAt = new Date().toISOString();
         const requestAbortController = new AbortController();
+        if (retiredStores.has(store)) return;
+        owner.runId = next.id;
         activeRunAbortControllers.set(next.id, requestAbortController);
         const started = await store.updateSessionRunStatusIfCurrent(sessionId, next.id, "queued", "running", {
           blockedReason: undefined,
           startedAt,
         });
-        if (!started) {
+        if (!started || retiredStores.has(store)) {
+          owner.runId = undefined;
           activeRunAbortControllers.delete(next.id);
           currentRun = undefined;
           sdPerfScheduleClose();
@@ -5596,6 +5624,7 @@ export function scheduleSessionRuns(
             });
           }
           endChatTiming(next.id);
+          owner.runId = undefined;
           currentRun = undefined;
           failures = 0;
         }
@@ -5604,7 +5633,7 @@ export function scheduleSessionRuns(
     try {
       for (;;) {
         try {
-          if (!store.getSession(sessionId) || isEvidenceSessionReadOnly(store.getSession(sessionId))) return;
+          if (retiredStores.has(store) || !store.getSession(sessionId) || isEvidenceSessionReadOnly(store.getSession(sessionId))) return;
           if (recovery) {
             // Persist the interruption before dispatching more work. Never replay
             // a model/tool turn whose side effects may already have happened.
@@ -5629,17 +5658,23 @@ export function scheduleSessionRuns(
             failures = 0;
           }
           await drain();
+          if (retiredStores.has(store)) return;
           // A run may have been queued while the final read was in flight.
           // Release before re-reading so another HTTP wake can take ownership.
           scheduledSessions.delete(sessionId);
           const remaining = await store.listSessionRuns(sessionId);
-          if (scheduledSessions.has(sessionId)) return;
+          if (retiredStores.has(store) || scheduledSessions.has(sessionId)) return;
           scheduledSessions.set(sessionId, owner);
           if (remaining.some((run) => run.status === "blocked" && run.configurationWait)) return;
           if (!remaining.some(isSchedulableRun)) return;
           const remainingCanWake = store.notifications.canWake(sessionId);
           if (!remaining.some((run) => isRunnableQueuedRun(run, remainingCanWake))) return;
         } catch (reason) {
+          if (retiredStores.has(store)) {
+            if (owner.runId) activeRunAbortControllers.delete(owner.runId);
+            return;
+          }
+          owner.runId = undefined;
           // A new owner may have started during the final re-read. Its recovery
           // is independent; this old task must not reschedule or clear its lock.
           if (scheduledSessions.has(sessionId) && scheduledSessions.get(sessionId) !== owner) return;
@@ -5690,6 +5725,7 @@ export function scheduleSessionRuns(
       sessionId, errorMessage: shortErrorMessage(runFailureMessage(reason)),
     });
   });
+  return owner.task;
 }
 
 export async function recoverSessionRuns(store: SessionStore, memoryGraphClient: MemoryGraphClient | null = null): Promise<void> {
