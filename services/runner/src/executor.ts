@@ -2864,6 +2864,15 @@ export async function executeShell(
   if (request.environmentId && runtime?.environment.id !== request.environmentId) {
     throw new Error("Selected environment requires an active Runner environment lease");
   }
+  // W18, D3 F-D: the coordinator pinned the environment's current revision at
+  // dispatch. The lease re-resolved it above; a mismatch means the environment
+  // moved while this request waited in queue (install/uninstall finished in
+  // between). Fail visibly instead of silently running a prefix the dispatch
+  // never intended — the model retries and the API resolves the new revision.
+  // Absent on legacy dispatches, so lease-only resolution keeps working.
+  if (request.environmentRevisionId && runtime?.revision.id !== request.environmentRevisionId) {
+    throw new Error("Environment revision changed while the shell request was queued; retry the command to run it on the current revision");
+  }
   let chdir = await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot);
   if (request.cwd !== undefined) {
     if (isAbsolute(request.cwd)) throw new Error("cwd must be workspace-relative");
@@ -3211,6 +3220,12 @@ async function executeEnvironmentShell(
     }
     resolved = environmentStore.resolveRuntime(undefined, "python");
   }
+  // W18, D3 F-D: same queue-drift check as the sandboxed branch. The runtime
+  // is resolved under the lease here, so a revision the dispatch did not name
+  // means the environment moved while this request waited.
+  if (request.environmentRevisionId && resolved.revision.id !== request.environmentRevisionId) {
+    throw new Error("Environment revision changed while the shell request was queued; retry the command to run it on the current revision");
+  }
   // An external environment is the user's own venv or conda prefix and usually
   // has no m2-bash. The shell still has to start somewhere: borrow the managed
   // environment's m2-bash and put the external environment's paths first, so
@@ -3269,6 +3284,11 @@ async function executeHostShell(
   runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
 ): Promise<ShellExecutionResult> {
+  // W18, D3 F-D: same queue-drift check as the sandboxed branch (see
+  // executeShell). POSIX direct runs see the runtime resolved under the lease.
+  if (request.environmentRevisionId && runtime && runtime.revision.id !== request.environmentRevisionId) {
+    throw new Error("Environment revision changed while the shell request was queued; retry the command to run it on the current revision");
+  }
   const executable = "/bin/bash";
   try {
     await access(executable, constants.X_OK);

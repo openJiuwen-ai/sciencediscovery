@@ -561,3 +561,44 @@ test("persistent managers refuse to start sessions inside AppContainer", async (
     /Persistent shell sessions are not available in the AppContainer sandbox; use ephemeral shell execution/,
   );
 });
+
+test("executeShell rejects a queued request whose environment revision moved (W18, F-D)", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const gateways = new EgressGatewayRegistry(dataDir, () => undefined);
+  context.after(() => gateways.close());
+  const config = {
+    bwrapPath: "unused", dataDir, sandboxProvider: "appcontainer" as const,
+    execTimeoutMs: 5_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0,
+  };
+  await mkdir(resolve(dataDir, "managed-env"), { recursive: true });
+  await writeFile(resolve(dataDir, "managed-env", "python.exe"), "");
+  // The store resolves the environment's CURRENT revision — after the
+  // install finished — while the request still names the revision the API
+  // saw at dispatch time. This is exactly the queue-drift window F-D closes.
+  const store = {
+    capability: { available: true },
+    resolveRuntime: () => ({
+      environment: { id: "env-moved" },
+      interpreterPath: resolve(dataDir, "managed-env", "python.exe"),
+      prefixPath: resolve(dataDir, "managed-env"),
+      revision: { id: "rev-current" },
+    }),
+  } as unknown as EnvironmentStore;
+  await assert.rejects(
+    executeShell(config, {
+      agentId: "main", code: "echo hi", environmentRevisionId: "rev-dispatch", executionId: "shell-drifted",
+      permissionEpoch: epoch(), workspaceRoot,
+    }, undefined, undefined, gateways, undefined, undefined, store),
+    /Environment revision changed while the shell request was queued; retry the command/,
+  );
+  // No pinned revision (legacy dispatch) keeps lease-only resolution: the
+  // mismatch never fires, and the failure below is the launch path, not the
+  // drift check.
+  await assert.rejects(
+    executeShell(config, {
+      agentId: "main", code: "echo hi", executionId: "shell-legacy",
+      permissionEpoch: epoch(), workspaceRoot,
+    }, undefined, undefined, gateways, undefined, undefined, store),
+    (error: Error) => !/Environment revision changed/.test(error.message),
+  );
+});
