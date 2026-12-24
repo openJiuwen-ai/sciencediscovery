@@ -99,7 +99,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     const before = text.slice(0, match.index).trim();
     const core = before.replace(/[\s,;:(\[]+$/u, "");
     const authorLike = /\b(?:[A-Z][a-z]+(?:\s+[A-Z]\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
-      && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our)$/iu.test(core);
+      && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|early|late|mid|midyear|spring|summer|autumn|winter|throughout|as|q[1-4]|fy)$/iu.test(core);
     return core === "" || /[,;:]\s*$/u.test(before) || authorLike
       || /\b(?:paper|preprint|review|study|article|reference)\s*[,;:]?\s*$/iu.test(core);
   };
@@ -110,7 +110,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const sourceToken = "(?:bioRxiv|pubmed|europe pmc|medrxiv|arxiv)";
   const sourceSuffix = "(?:\\s+(?:search(?:es)?|quer(?:y|ies)|provider(?:s)?|api(?:s)?|service(?:s)?|database(?:s)?|index(?:es)?|results?))?";
   const sourcePhrase = `(?:(?:both\\s+)?(?:the\\s+)?)${sourceToken}${sourceSuffix}`;
-  const sourceSeparator = "(?:\\s*[,，、]\\s*(?:and\\s+)?|\\s+(?:and|&|or|together\\s+with|along\\s+with)\\s+|\\s*(?:和|与|及|以及)\\s*)";
+  const sourceSeparator = "(?:\\s*[,，、]\\s*(?:(?:and|or|together\\s+with|along\\s+with|as\\s+well\\s+as)\\s+)?|\\s+(?:and|&|or|together\\s+with|along\\s+with|as\\s+well\\s+as)\\s+|\\s*(?:和|与|及|以及)\\s*)";
   const coordinatedSources = new RegExp(`\\b${sourcePhrase}(?:\\s*${sourceSeparator}${sourcePhrase})+`, "iu");
 
   // Attribute sentences/clauses to their sources, keeping coordinated source
@@ -127,11 +127,22 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       }
       let inheritedSource: string | undefined;
       let sentenceSource: string | undefined;
-      const parts = sentence.split(/[;；]|,?\s+\b(?:but|whereas|while|although|though|however)\b\s+|,\s*and\s+/iu).filter(Boolean);
+      const parts = sentence.split(/[;；]|,?\s+\b(?:but|whereas|while|although|though|however)\b\s+/iu).filter(Boolean);
       for (const clause of parts) {
         const coordinated = coordinatedSources.exec(clause);
         if (coordinated && /\bbiorxiv\b/iu.test(coordinated[0])) {
-          clauses.push({ source: "biorxiv", text: clause.slice(coordinated.index) });
+          const start = coordinated.index ?? 0;
+          const listEnd = start + coordinated[0].length;
+          const rest = clause.slice(listEnd);
+          let end = clause.length;
+          for (const next of rest.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)) {
+            const beforeNext = rest.slice(0, next.index ?? 0);
+            if (/[;；]|,?\s+\b(?:and|but|whereas|while|although|though|however)\b\s+/iu.test(beforeNext)) {
+              end = listEnd + (next.index ?? 0);
+              break;
+            }
+          }
+          clauses.push({ source: "biorxiv", text: clause.slice(start, end) });
           inheritedSource = "biorxiv";
           sentenceSource = "biorxiv";
         }
