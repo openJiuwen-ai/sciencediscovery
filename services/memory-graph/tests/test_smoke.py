@@ -3554,6 +3554,52 @@ def test_get_subgraph_hides_soft_marked_artifact_versions(live_client: TestClien
     _wipe_session(sid)
 
 
+def test_move_artifacts_repoints_project_and_old_cleanup_keeps_them(local_client: TestClient) -> None:
+    """A Session moving between Projects repoints its Artifact nodes: the old
+    Project's graph deletion must not sweep them away."""
+    from sciencediscovery_memory_graph.backend import handle
+
+    headers = {"authorization": "Bearer test-token"}
+    sid = "sess-move-artifacts"
+    _wipe_session(sid)
+    local_client.post("/observe/execution", json={
+        "execution_id": "exec-move-art", "session_id": sid, "turn_id": "turn-move-art",
+        "tool": "run_python", "language": "python", "code_hash": "hash-move-art",
+        "exit_code": 0, "status": "succeeded",
+        "started_at": "2026-08-20T00:01:00Z", "finished_at": "2026-08-20T00:01:00Z",
+        "produced_artifacts": [{
+            "artifact_id": "art-move", "path": "r.md", "logical_name": "r.md",
+            "version": 1, "media_type": "text/markdown", "project_id": "proj-move-from",
+        }],
+    }, headers=headers)
+
+    moved = local_client.post("/move/artifacts", json={
+        "project_id": "proj-move-to", "artifact_ids": ["art-move"],
+    }, headers=headers)
+    assert moved.status_code == 200
+    assert moved.json()["status"] == "healthy"
+    assert moved.json()["updated"] >= 1
+
+    with handle().session() as s:
+        rec = s.run("MATCH (a:Artifact {artifact_id:$a, version:1}) RETURN a.project_id AS p",
+                    a="art-move").single()
+        assert rec is not None and rec["p"] == "proj-move-to"
+
+    # Deleting the old Project sweeps by project_id; the moved node is gone
+    # from that sweep and still present.
+    local_client.post("/cleanup/project", json={
+        "project_id": "proj-move-from", "session_ids": [],
+    }, headers=headers)
+    with handle().session() as s:
+        assert s.run("MATCH (a:Artifact {artifact_id:$a, version:1}) RETURN count(a) AS c",
+                     a="art-move").single()["c"] == 1
+    _wipe_session(sid)
+
+
+def test_move_artifacts_rejects_missing_token(client: TestClient) -> None:
+    assert client.post("/move/artifacts", json={"project_id": "p", "artifact_ids": ["a"]}).status_code == 401
+
+
 def test_cleanup_project_falls_back_to_project_id_when_sessions_already_deleted(local_client: TestClient) -> None:
     """The session-sweep alone cannot clean Artifact version nodes whose
     session was deleted EARLIER: the store no longer knows that session, so

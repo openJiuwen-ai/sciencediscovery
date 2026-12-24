@@ -72,6 +72,7 @@ from .persistence import (
     delete_project_graph,
     delete_session_graph,
     link_claims_to_report,
+    reproject_artifacts_graph,
     upsert_artifact_version,
     upsert_execution,
     upsert_session_first_message,
@@ -1729,6 +1730,29 @@ def cleanup_session(req: CleanupSessionRequest) -> dict[str, Any]:
 class CleanupProjectRequest(BaseModel):
     project_id: str
     session_ids: list[str] = Field(default_factory=list)
+
+
+class ReprojectArtifactsRequest(BaseModel):
+    project_id: str
+    artifact_ids: list[str] = Field(default_factory=list)
+
+
+@app.post("/move/artifacts", dependencies=[Depends(require_internal_token)])
+def move_artifacts(req: ReprojectArtifactsRequest) -> dict[str, Any]:
+    driver = handle()
+    log.info("move/artifacts in: project=%s artifacts=%d", req.project_id, len(req.artifact_ids))
+    if not driver.is_reachable():
+        log.warning("move/artifacts skipped: graph unreachable (project=%s)", req.project_id)
+        return {"status": "degraded", "reason": "memory_graph_unreachable", "updated": 0}
+    try:
+        result = reproject_artifacts_graph(artifact_ids=req.artifact_ids, project_id=req.project_id)
+        log.info("move/artifacts done: project=%s updated=%s", req.project_id, result.get("updated"))
+        return result
+    except CypherBudgetExceeded:
+        raise
+    except Exception as exc:  # pragma: no cover - belt-and-suspenders
+        log.exception("move/artifacts failed: project=%s: %s", req.project_id, exc)
+        raise HTTPException(status_code=500, detail=f"move artifacts failed: {exc}")
 
 
 # --- Delete: one explicitly named record ------------------------------------

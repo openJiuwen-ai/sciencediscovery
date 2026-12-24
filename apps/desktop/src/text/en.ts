@@ -440,6 +440,7 @@ export const EN: Text = {
 
   menu: {
     rename: "Rename",
+    moveToProject: "Move to project",
     delete: "Delete",
     archive: "Archive",
     restore: "Restore",
@@ -3740,7 +3741,12 @@ export const EN: Text = {
     archivedBackToSessions: "Back to session management",
     archivedComposer: "An archived session cannot send messages. Restore it to continue.",
     draftNotSent: "The message was not sent: the conversation changed, and the text already in the composer was left untouched.",
-    archiveBlockedByRun: "This session still has an unfinished run (running, waiting for approval, or queued). Wait for it to finish or stop before archiving or restoring.",
+    archiveBlockedByRun: "This session still has an unfinished run (running, waiting for approval, or queued). Wait for it to finish or stop before archiving, restoring, or moving.",
+    moveBlockedByRun: "This session still has an unfinished run (running, waiting for approval, or queued). Wait for it to finish or stop before moving it.",
+    moveBlockedReadOnly: "A read-only snapshot cannot be moved to another project.",
+    moveBlockedArchived: "An archived session cannot be moved. Restore it first.",
+    moveBlockedExternal: "Projects with an external workspace folder do not support moving sessions yet.",
+    moveNoTargets: "There is no other project to move this session to.",
     archiveTearsDownKernel: "Archiving stops the scientific kernels it is running, and memory not yet on disk does not come back with it.",
     deleteProjectWarning: (name: string) =>
       `Deleting the project "${name}" also removes its sessions, their workspaces and their artifacts, and cannot be undone.`,

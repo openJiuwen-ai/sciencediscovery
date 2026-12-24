@@ -288,11 +288,12 @@ test("session menu exports research with two scope cards", async ({ page }, info
     await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
     await expect(page.locator(".research-package-bar")).toHaveCount(0);
     await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }));
-    // 归档 sits between 重命名 and 导出: it is a Session action like the other
-    // three, so it belongs on this menu rather than in a toolbar of its own.
-    // 导出 groups the two exports, so the conversation export opens from its panel.
-    // The trigger carries a chevron, so its textContent ends with it.
-    await expect(page.getByRole("menuitem")).toHaveText(["✎重命名", "归档", "导出›", "🗑删除"]);
+    // 移动到项目 and 归档 sit between 重命名 and 导出: they are Session actions
+    // like the other three, so they belong on this menu rather than in a
+    // toolbar of its own. 导出 groups the two exports, so the conversation
+    // export opens from its panel. The trigger carries a chevron, so its
+    // textContent ends with it.
+    await expect(page.getByRole("menuitem")).toHaveText(["✎重命名", "移动到项目›", "归档", "导出›", "🗑删除"]);
     await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
     await expect(page.getByRole("menuitem", { name: "导出轨迹" })).toBeVisible();
     await page.getByRole("menuitem", { name: "导出会话" }).click();

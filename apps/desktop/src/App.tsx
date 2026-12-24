@@ -2242,6 +2242,7 @@ export function App({ initialToken }: Props) {
             activeSessionId={state.sessionId}
             onToggleSidebar={() => setSidebarOpen(false)}
             projects={state.projects}
+            inboxProjectId={state.inboxProject?.id}
             recent={state.recent}
             resize={sidebar}
             sessionRuns={state.sessionRuns}
