@@ -4106,6 +4106,8 @@ export const ZH = {
       decrease: "减少",
       increase: "增加",
     },
+    unavailableTitle: "任务详情",
+    unavailableBody: "任务已不可用，可能已被删除",
     card: {
       open: "打开",
       openLabel: (title: string) => `打开「${title}」`,

@@ -172,6 +172,7 @@ export function App({ initialToken }: Props) {
   const [accountOpen, setAccountOpen] = useState(() => returnToAccount.current);
   const [automationOpen, setAutomationOpen] = useState(false);
   const [automationTask, setAutomationTask] = useState<ScheduleTask>();
+  const [automationScheduleId, setAutomationScheduleId] = useState<string>();
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
   /** Set once when the unknown-event card asks About to run its update check. */
   const [aboutUpdateCheckPending, setAboutUpdateCheckPending] = useState(false);
@@ -2407,8 +2408,11 @@ export function App({ initialToken }: Props) {
                   </>}
                   onOpenSchedule={(scheduleId) => {
                     if (state.sessionId === undefined) return;
+                    setAutomationTask(undefined);
+                    setAutomationScheduleId(scheduleId);
+                    setAutomationOpen(true);
                     void getSchedule(client, state.sessionId, scheduleId)
-                      .then((task) => { setAutomationTask(task); setAutomationOpen(true); })
+                      .then((task) => setAutomationTask(task))
                       .catch(() => undefined);
                   }}
                   loading={state.loadingSession}
@@ -2511,15 +2515,17 @@ export function App({ initialToken }: Props) {
           tool={openTool}
         />
       </div>
-      {automationOpen && automationTask ? (
+      {automationOpen && (automationTask || automationScheduleId) ? (
         <AutomationPage
           client={client}
+          initialScheduleId={automationScheduleId}
           initialTask={automationTask}
-          key={`${state.sessionId}:${automationTask.id}`}
-          onClose={() => { setAutomationOpen(false); setAutomationTask(undefined); }}
+          key={`${state.sessionId}:${automationTask?.id ?? automationScheduleId ?? ""}`}
+          onClose={() => { setAutomationOpen(false); setAutomationTask(undefined); setAutomationScheduleId(undefined); }}
           onOpenSession={(sessionId) => {
             setAutomationOpen(false);
             setAutomationTask(undefined);
+            setAutomationScheduleId(undefined);
             void actions.openSession(sessionId);
           }}
           sessionId={state.sessionId}

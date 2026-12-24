@@ -18,6 +18,7 @@ import type { ApiClient } from "../api/client.js";
 import {
   createSchedule,
   deleteSchedule,
+  getSchedule,
   listScheduleHistory,
   listSchedules,
   updateSchedule,
@@ -40,6 +41,7 @@ import { formatStamp, TEXT } from "../text.js";
 interface Props {
   client: ApiClient;
   initialTask?: ScheduleTask;
+  initialScheduleId?: string;
   sessionId?: string;
   sessionTitle?: string;
   onOpenSession?: (sessionId: string) => void;
@@ -247,7 +249,7 @@ function targetOf(form: FormState): ScheduleTarget {
   return form.targetMode === "related" ? "this_session" : form.independentTarget;
 }
 
-export function AutomationPage({ client, initialTask, sessionId, sessionTitle, onOpenSession, onClose }: Props) {
+export function AutomationPage({ client, initialTask, initialScheduleId, sessionId, sessionTitle, onOpenSession, onClose }: Props) {
   const [schedules, setSchedules] = useState<ScheduleTask[]>(initialTask ? [initialTask] : []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
@@ -262,6 +264,7 @@ export function AutomationPage({ client, initialTask, sessionId, sessionTitle, o
   const [historyLoading, setHistoryLoading] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [missing, setMissing] = useState(false);
   const deleteTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const selected = useMemo(() => schedules.find((task) => task.id === selectedId), [schedules, selectedId]);
@@ -284,6 +287,19 @@ export function AutomationPage({ client, initialTask, sessionId, sessionTitle, o
     void load(controller.signal);
     return () => controller.abort();
   }, [load]);
+
+  useEffect(() => {
+    if (initialTask !== undefined || initialScheduleId === undefined || sessionId === undefined) return undefined;
+    const controller = new AbortController();
+    void getSchedule(client, sessionId, initialScheduleId).then((task) => {
+      if (controller.signal.aborted) return;
+      setSchedules([task]);
+      openTask(task);
+    }).catch(() => {
+      if (!controller.signal.aborted) setMissing(true);
+    });
+    return () => controller.abort();
+  }, [client, initialScheduleId, initialTask, sessionId]);
 
   useEffect(() => {
     if (mode !== "list" || sessionId === undefined) return undefined;
@@ -418,6 +434,22 @@ export function AutomationPage({ client, initialTask, sessionId, sessionTitle, o
     const list = [form.timezone, "Asia/Shanghai", "Etc/GMT-8", "UTC", "Asia/Tokyo", "Europe/London", "America/New_York"];
     return [...new Set(list.filter((zone) => zone.trim() !== ""))];
   }, [form.timezone]);
+
+  if (missing) {
+    return (
+      <aside aria-label={TEXT.automation.title} className="automation-panel" role="complementary">
+        <div className="automation-tabstrip">
+          <div className="automation-window-tab"><span>{TEXT.automation.unavailableTitle}</span></div>
+        </div>
+        <div className="automation-unavailable">
+          <svg aria-hidden="true" fill="none" height="22" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" viewBox="0 0 24 24" width="22">
+            <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+          </svg>
+          <p>{TEXT.automation.unavailableBody}</p>
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <aside aria-label={TEXT.automation.title} className="automation-panel" role="complementary">
