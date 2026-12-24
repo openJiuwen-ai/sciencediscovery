@@ -173,3 +173,46 @@ test("an empty landing session shows no scheduled task card", { tag: ["@ui-st", 
   await expect(page.locator(".schedule-trigger-card")).toHaveCount(0);
   await expect(page.locator(".schedule-task-card")).toHaveCount(0);
 });
+
+test("a scheduled delivery refreshes into an open conversation without reload", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {
+  const session = makeSession({ title: "实时刷新会话", messages: [
+    { content: "管理定时任务", createdAt: CREATED_AT, id: "m1", role: "user" },
+    { content: "好的。", createdAt: CREATED_AT, id: "m2", role: "assistant" },
+  ] });
+  let messages = [...session.messages!];
+  let runs: unknown[] = [];
+  await installMockApi(page, { sessions: [session] });
+  await page.route("**/api/sessions/*/idea-tree/research", (route) => route.fulfill({ json: { items: [] } }));
+  await page.route("**/api/sessions/*/idea-tree/graph*", (route) => route.fulfill({ json: { graph: null, hasIdeaTreeRun: false, treeIds: [] } }));
+  await page.route(`**/api/sessions/${session.id}`, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({ json: { ...session, messages } });
+  });
+  await page.route(`**/api/sessions/${session.id}/runs`, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({ json: runs });
+  });
+  await page.route("**/api/sessions/*/schedules**", (route) => route.fulfill({ json: { schedules: [{
+    id: "task-live", sessionId: session.id, agentId: "main", projectId: session.projectId,
+    title: "实时监控任务", prompt: "检查状态",
+    timing: { kind: "every", expression: "60", intervalSeconds: 60 },
+    target: "this_session", state: "active", createdAt: CREATED_AT, updatedAt: CREATED_AT,
+    nextAt: new Date(Date.now() + 60_000).toISOString(),
+  }], total: 1 } }));
+  await page.goto("/");
+  await expect(page.locator(".task-head-title")).toHaveText("实时刷新会话");
+  await expect(page.locator(".schedule-trigger-card")).toHaveCount(0);
+  // A scheduled delivery lands on the server while the conversation stays open.
+  messages = [...messages,
+    { content: "检查后台命令状态", createdAt: CREATED_AT, id: "m-schedule", role: "user" },
+    { content: "已检查。", createdAt: CREATED_AT, id: "m4", role: "assistant" },
+  ];
+  runs = [{
+    id: "run-live-1", sessionId: session.id, status: "completed", prompt: "检查后台命令状态",
+    queueOrder: 1, createdAt: CREATED_AT, userMessageId: "m-schedule",
+    scheduleDelivery: { scheduleId: "task-live", scheduleTitle: "实时监控任务", dueAt: CREATED_AT },
+    settingsSnapshot: {},
+  }];
+  await expect(page.locator(".schedule-trigger-card")).toHaveCount(1, { timeout: 8_000 });
+  await expect(page.locator(".schedule-trigger-card")).toContainText("自动化任务");
+});

@@ -429,6 +429,9 @@ export interface WorkspaceActions {
   /** `projectId` is the Project the row came from: naming it lets the app file
    *  later writes under it before the Session read comes back. */
   openSession: (sessionId: string, projectId?: string) => Promise<void>;
+  /** Quietly re-read the open Session's transcript and runs (used while a
+   *  scheduled task may deliver new turns into it). */
+  refreshOpenSession: () => Promise<void>;
   /** Publish one workspace file a stopped run's notice listed as an Artifact.
    *  `runId` is that notice's run; the service records the version under the
    *  file's recorded producer when it names a Session run. */
@@ -1579,6 +1582,23 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    * Returns `undefined` when no session could be had, having already reported
    * why; the caller has nothing useful left to do.
    */
+  const refreshOpenSession = useCallback(async () => {
+    const id = sessionRef.current;
+    if (id === undefined || runningRef.current) return;
+    try {
+      const [fresh, runs] = await Promise.all([getSession(client, id), listRuns(client, id)]);
+      if (sessionRef.current !== id || runningRef.current) return;
+      rememberBounded(detailsBySession.current, id, fresh);
+      setDetail(fresh);
+      commitQueuedRuns(() => awaitingQueueRuns(runs));
+      commitRunRecords(runs);
+      const batch = await buildReplays(id, runs);
+      if (sessionRef.current === id) commitReplays(id, batch);
+    } catch {
+      // Background refresh is best effort; the next poll retries.
+    }
+  }, [awaitingQueueRuns, buildReplays, client, commitQueuedRuns, commitReplays, commitRunRecords]);
+
   const createOpenSession = useCallback((carryDraft = true): Promise<string | undefined> => {
     const projectId = projectRef.current;
     if (!projectId) {
@@ -4327,6 +4347,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       openFile,
       openFileDiff,
       openSession,
+      refreshOpenSession,
       workspaceMediaFor,
       publishWorkspaceArtifact,
       renameProject: async (project, name) => {
