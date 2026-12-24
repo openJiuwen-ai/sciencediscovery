@@ -1038,10 +1038,12 @@ export function App({ initialToken }: Props) {
   // ignores it would otherwise navigate away from the app entirely.
   const readOnly = sessionReadOnly(state.detail);
   const bootReady = boot === "ready";
-  const canUpload = bootReady && readOnly === undefined;
+  const canUpload = bootReady && readOnly === undefined && !state.copyWriteBlocked;
   /** The same reason the upload refusal gives, so the plus, a paste and the drop
    *  card cannot disagree about why nothing can be attached. */
-  const attachBlocked = uploadBlocked(bootReady, readOnly);
+  const attachBlocked = state.copyWriteBlocked
+    ? TEXT.researchPackage.copyPollingFailed
+    : uploadBlocked(bootReady, readOnly);
 
   /**
    * Upload, then show where the file went.
@@ -1059,6 +1061,10 @@ export function App({ initialToken }: Props) {
    */
   const upload = useCallback(
     async (files: File[]) => {
+      if (state.copyWriteBlocked) {
+        actions.toast(TEXT.researchPackage.copyPollingFailed, "error");
+        return;
+      }
       await startUpload(files, {
         bootReady,
         readOnly,
@@ -1071,7 +1077,7 @@ export function App({ initialToken }: Props) {
         uploading: state.uploading,
       });
     },
-    [actions, bootReady, readOnly, state.uploading],
+    [actions, bootReady, readOnly, state.copyWriteBlocked, state.uploading],
   );
 
   const dragging = useFileDrop((files) => void upload(files), canUpload);
@@ -1349,6 +1355,9 @@ export function App({ initialToken }: Props) {
   };
 
   const sendMessage = (content: string, command?: string, direction?: EvolveDirectionInput, clientOrigin?: ClientTurnOrigin): boolean | Promise<boolean> => {
+    // Keep the draft. Returning false leaves the composer text in place, and
+    // this press is not held to fire after the copy GET lands.
+    if (state.copyWriteBlocked || actions.copyWritesBlocked()) return false;
     if (isEvidenceSessionReadOnly(state.detail)) { actions.toast(TEXT.researchPackage.readOnly, "error"); return true; }
     // An archived Session is read-only on the server, and the composer alone is
     // not enough: a Session with no transcript opens on the welcome page, whose

@@ -253,6 +253,9 @@ export interface WorkspaceState {
    *  shows a bare answer with none of the work that produced it behind it. */
   replays: RunReplay[];
   loadingSession: boolean;
+  /** True while a research copy is open but its destination GET has not
+   *  confirmed ownership. Writes must wait; a failed read keeps this set. */
+  copyWriteBlocked: boolean;
   models: ModelProfile[];
   outputs: SessionArtifactOutput[];
   /** The open session's recorded executions. Each one says which workspace
@@ -447,6 +450,8 @@ export interface WorkspaceActions {
   stopReview: () => Promise<void>;
   selectModel: (modelId: string) => Promise<void>;
   send: (content: string, clientOrigin?: ClientTurnOrigin) => Promise<void>;
+  /** Reads the live copy-write gate, including the tick before React paints it. */
+  copyWritesBlocked: () => boolean;
   /** Cancel one queued run of the open session. The server refuses it once
    *  the run has started, so the answer's status decides the notice: a
    *  cancelled queue slot is quiet, anything else tells the reader to use
@@ -627,6 +632,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const draftKey = (): string => `draft-${draftEpochRef.current}`;
   const [detail, setDetail] = useState<SessionDetail>();
   const [loadingSession, setLoadingSession] = useState(false);
+  const [copyWriteBlocked, setCopyWriteBlocked] = useState(false);
   const [models, setModels] = useState<ModelProfile[]>([]);
   /** The catalog as the latest render sees it. The 5 s catalog refresh installs a
    *  fresh array even when nothing changed, and a callback that closed over that
@@ -859,6 +865,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   // Retrying the same row keeps its draft and view number, but replaces
   // the request. A late sibling response belongs to its original attempt.
   const opening = useRef<{ client: ApiClient; id: string; view: number; state: "reading" | "missing" | "ready" } | undefined>(undefined);
+  // The destination id stays here from the copy open until the final GET
+  // confirms ownership. sessionRef already names that destination, so writes
+  // cannot use the open Session alone as proof that it is safe to send.
+  const pendingCopyWrite = useRef<string | undefined>(undefined);
+  const writesBlocked = () => pendingCopyWrite.current !== undefined
+    && sessionRef.current === pendingCopyWrite.current;
+  const markCopyWrite = (id: string | undefined) => {
+    pendingCopyWrite.current = id;
+    setCopyWriteBlocked(id !== undefined);
+  };
   /** Bumped by every send. A run's `settle` issues its reads when the turn
    *  ends and writes what they return once they land — a whole round trip
    *  later, and with the composer already usable again (`running` is cleared
@@ -1582,7 +1598,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const ensureSession = useCallback(async (carryDraft = true): Promise<string | undefined> => {
     const open = sessionRef.current;
-    if (open !== undefined) return open;
+    if (open !== undefined) return writesBlocked() ? undefined : open;
     return createOpenSession(carryDraft);
   }, [createOpenSession]);
 
@@ -1817,6 +1833,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const sendAttachments = useCallback(
     async (sent: readonly Attachment[]): Promise<boolean> => {
       if (sent.length === 0) return false;
+      if (writesBlocked()) return false;
       const ids = sent.map((item) => item.id);
       const view = viewEpoch.current;
       setUploading(true);
@@ -1869,6 +1886,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const uploadFiles = useCallback(
     async (files: File[]): Promise<boolean> => {
       if (files.length === 0) return false;
+      if (writesBlocked()) return false;
       // Both limits are local decisions, made before anything is drawn: a file
       // the route would refuse must not appear as a card that is uploading.
       const { accepted, oversized } = uploadLimit === undefined
@@ -2225,7 +2243,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const sendQueuedRunNow = useCallback(
     async (runId: string) => {
       const target = sessionRef.current;
-      if (!target) return;
+      if (!target || writesBlocked()) return;
       const run = queuedRunsRef.current.find((entry) => entry.id === runId);
       if (!run || run.status !== "queued") return;
       // The bubble is drawn from this, and the row leaves the queue with it:
@@ -2524,6 +2542,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (content: string, clientOrigin?: ClientTurnOrigin) => {
       const text = content.trim();
       if (text === "") return;
+      // Do not queue this send for after verification: an auto-continue that
+      // arrived too early must be dropped, not delayed onto the copy.
+      if (writesBlocked()) return;
       // A run in flight does not swallow this message: the server queues it
       // behind the active run and executes it when the turn ends. The queue
       // branch sends the same request but owns none of the live-run state —
@@ -2787,6 +2808,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     clearSession();
     setSessionId(undefined);
     sessionRef.current = undefined;
+    markCopyWrite(undefined);
     draftModelOverride.current = undefined;
     modelSelectionEpoch.current += 1;
     setSelectedModelId(undefined);
@@ -2903,6 +2925,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (copy) retirePreview(id);
         setSessionId(id);
         sessionRef.current = id;
+        markCopyWrite(copy ? id : undefined);
         // A Session this window has already shown paints at once; the read below
         // replaces it as soon as the server answers. The cached copy is only a
         // head start, never the last word — `settle` writes back a coarse one.
@@ -2918,6 +2941,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           setMediaListings((current) => (current[id] === cachedFiles ? current : { ...current, [id]: cachedFiles }));
         }
       }
+      if (copy) markCopyWrite(id);
       const view = viewEpoch.current;
       const attempt: NonNullable<typeof opening.current> = { client, id, view, state: "reading" };
       opening.current = attempt;
@@ -2960,6 +2984,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           report(new Error(TEXT.researchPackage.copyPollingFailed));
           return open(copy.sourceId);
         }
+        if (copy) markCopyWrite(undefined);
         awaitingDetail = false;
         attempt.state = "ready";
         rememberBounded(detailsBySession.current, id, fresh);
@@ -4228,6 +4253,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       selectProject,
       selectSpecialist,
       send,
+      copyWritesBlocked: writesBlocked,
       setApprovalMode,
       setAutomaticReview,
       setDefaultModel,
@@ -4309,6 +4335,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     draftEpoch,
     inboxProject,
     loadingSession,
+    copyWriteBlocked,
     models,
     outputs,
     executionRuns,
