@@ -4111,6 +4111,10 @@ export const ZH = {
     card: {
       open: "打开",
       openLabel: (title: string) => `打开「${title}」`,
+      deleted: "已删除",
+    },
+    trigger: {
+      explanation: "这条通知触发了本轮回复。",
     },
     history: {
       title: "任务运行记录",

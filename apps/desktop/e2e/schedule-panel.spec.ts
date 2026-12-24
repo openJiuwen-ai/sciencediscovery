@@ -45,7 +45,7 @@ test("a scheduled delivery turn card opens the right-side detail directly", { ta
   const session = makeSession({ title: "定时任务验收会话", messages: [
     { content: "管理定时任务", createdAt: CREATED_AT, id: "m1", role: "user" },
     { content: "好的。", createdAt: CREATED_AT, id: "m2", role: "assistant" },
-    { content: scheduledPrompt, createdAt: CREATED_AT, id: "m-schedule", role: "user" },
+    { content: "监控后台命令 sleep 300 的执行状态", createdAt: CREATED_AT, id: "m-schedule", role: "user" },
     { content: "已检查最新文献。", createdAt: CREATED_AT, id: "m3", role: "assistant" },
   ] });
   let tasks: Task[] = [{
@@ -105,14 +105,31 @@ test("a scheduled delivery turn card opens the right-side detail directly", { ta
   await page.goto("/");
   await expect(page.locator(".task-head-title")).toHaveText("定时任务验收会话");
   await expect(page.locator(".rail-item", { hasText: "自动化" })).toHaveCount(0);
+  // Two distinct cards: the created-task card and the scheduled-delivery turn card.
+  const creation = page.locator(".schedule-task-card");
+  await expect(creation).toHaveCount(1);
+  await expect(creation).toContainText("每天 8:30 检查最新文献并推送");
+  await expect(creation).toContainText("打开");
   const trigger = page.locator(".schedule-trigger-card");
   await expect(trigger).toHaveCount(1);
   await expect(trigger).toContainText("自动化任务");
   await expect(trigger).toContainText(/\d{2}:\d{2}/u);
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator("body")).not.toContainText("not mocked");
   await page.screenshot({ path: "test-results/schedule-trigger.png", fullPage: true });
 
+  // The delivery card expands its notice body in place (even after the task is gone).
   await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  const triggerBody = page.locator(".schedule-trigger-body");
+  await expect(triggerBody).toContainText("这条通知触发了本轮回复。");
+  await expect(triggerBody).toContainText("监控后台命令 sleep 300 的执行状态");
+  await page.screenshot({ path: "test-results/schedule-trigger-open.png", fullPage: true });
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+  // The created-task card opens the right-side detail directly.
+  await creation.locator(".schedule-task-card-open").click();
   const panel = page.locator(".automation-panel");
   await expect(panel).toBeVisible();
   await expect(panel.locator(".automation-card")).toHaveCount(0);
@@ -141,6 +158,8 @@ test("a scheduled delivery turn card opens the right-side detail directly", { ta
   await menuDelete.click();
   await expect(panel).toHaveCount(0);
   expect(requests.some((entry) => entry.method === "DELETE")).toBe(true);
+  await expect(creation).toContainText("已删除", { timeout: 8_000 });
+  await expect(creation.locator("button")).toHaveCount(0);
 });
 
 test("an empty landing session shows no scheduled task card", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {

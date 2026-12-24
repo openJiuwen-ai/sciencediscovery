@@ -42,6 +42,7 @@ import {
 import { TEXT } from "../src/text.js";
 import { AutomationPage } from "../src/views/AutomationPage.js";
 import { Rail } from "../src/views/Rail.js";
+import { ScheduleTaskCards } from "../src/views/ScheduleTaskCards.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -366,5 +367,37 @@ test("opening a task directly starts in the detail editor, not the list", async 
     assert.ok(nodeText(view.root).includes("每天 8:30 检查最新文献并推送"));
   } finally {
     await act(async () => { view.unmount(); });
+  }
+});
+
+test("a created-task card opens the task and keeps a deleted marker after it disappears", async () => {
+  const storage = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+    removeItem: (key: string) => { storage.delete(key); },
+  } });
+  const { client } = fakeClient({ tasks: [sampleTask()] });
+  const opened: ScheduleTask[] = [];
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<ScheduleTaskCards client={client} onOpen={(task) => opened.push(task)} sessionId="s1" />); await flush(); });
+  try {
+    const card = view.root.findAll((node) => node.type === "button").find((node) => node.props["aria-label"] === TEXT.automation.card.openLabel("每天 8:30 检查最新文献并推送"));
+    assert.ok(card, "the created-task card is missing");
+    assert.ok(nodeText(view.root).includes(TEXT.automation.card.open));
+    await click(view, card);
+    assert.deepEqual(opened.map((task) => task.id), ["task-1"]);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+  // If the schedule has gone when the card reloads, the cached card marks itself deleted and is not a button.
+  const gone = fakeClient({ tasks: [] });
+  await act(async () => { view = create(<ScheduleTaskCards client={gone.client} onOpen={() => {}} sessionId="s1" />); await flush(); });
+  try {
+    assert.ok(nodeText(view.root).includes(TEXT.automation.card.deleted));
+    assert.equal(view.root.findAll((node) => node.type === "button").length, 0);
+  } finally {
+    await act(async () => { view.unmount(); });
+    delete (globalThis as { localStorage?: unknown }).localStorage;
   }
 });
