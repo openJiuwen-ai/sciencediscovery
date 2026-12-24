@@ -26,11 +26,11 @@ const approve = (framework: ConversationalConfigurationFramework, view: Configur
 
 test("CFG-X09a: manual global off preserves feedback/session settings and remains off after reload", async context => {
   const h = await harness(context);
-  await h.store.updateReviewerSpecialistSettings({ enabled: true, feedbackPolicy: "repair" });
+  await h.store.updateReviewerSpecialistSettings({ enabled: true });
   const before = h.store.getReviewerSpecialistSettings(), sessionBefore = h.store.getSessionSettings(h.session.id), otherBefore = h.store.getSessionReviewerSpecialistSettings(h.other.id);
   const view = await h.propose({ enabled: false });
   assert.equal(view.scope.kind, "global"); assert.equal(view.autoApplyAt, undefined); assert.equal(view.verificationPlan.maxRequests, 0);
-  assert.match(view.impact.message, /repair/); assert.match(view.impact.message, /may charge/); assert.match(view.impact.message, /queued reviews/);
+  assert.match(view.impact.message, /read-only/); assert.match(view.impact.message, /deprecated/); assert.match(view.impact.message, /may charge/); assert.match(view.impact.message, /queued reviews/);
   const result = await approve(h.framework, view); assert.equal(result.state, "applied");
   assert.equal(result.activation.mode, "next_request"); assert.equal(result.activation.state, "needs_user_action"); assert.equal(result.resumption.state, "not_requested");
   assert.equal((await approve(h.framework, view)).state, "applied");
@@ -60,11 +60,12 @@ test("CFG-X09a: refusal and Stop preserve the global flag without resuming work"
   await assert.rejects(approve(h.framework, view)); assert.deepEqual(h.store.getReviewerSpecialistSettings(), before);
 });
 
-test("CFG-X09a: global feedback changes fence approval; other-session review preferences do not", async context => {
-  const h = await harness(context), before = h.store.getReviewerSpecialistSettings(); let view = await h.propose({ enabled: !before.enabled });
-  await h.store.updateReviewerSpecialistSettings({ enabled: before.enabled, feedbackPolicy: before.feedbackPolicy === "repair" ? "record" : "repair" });
+test("CFG-X09a: global switch changes fence approval; other-session review preferences do not", async context => {
+  const h = await harness(context), before = h.store.getReviewerSpecialistSettings();
+  let view = await h.propose({ enabled: !before.enabled });
+  await h.store.updateReviewerSpecialistSettings({ enabled: !before.enabled });
   await assert.rejects(approve(h.framework, view), { code: "RESOURCE_VERSION_CONFLICT" });
-  view = await h.framework.preview(h.session.id, view.id, { expectedRevision: view.revision, selectedOptionId: "persist", values: { enabled: !before.enabled } });
+  view = await h.framework.preview(h.session.id, view.id, { expectedRevision: view.revision, selectedOptionId: "persist", values: { enabled: before.enabled } });
   await h.store.updateSessionReviewerSpecialistSettings(h.other.id, { level: "deep", automaticReviewEnabled: false });
   assert.equal((await approve(h.framework, view)).state, "applied");
   assert.equal(h.store.getSessionReviewerSpecialistSettings(h.other.id).automaticReviewEnabled, false);

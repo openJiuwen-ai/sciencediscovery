@@ -543,6 +543,9 @@ export interface WorkspaceAgentOptions {
   seedModelContext?: boolean;
   /** Reviewer findings for this turn, kept out of JiuwenSwarm's saved conversation. */
   turnReviewFeedback?: string;
+  /** Pull review feedback that completed after this Run started, at the next
+   *  main-model turn. Wire-only: it is never persisted into model history. */
+  takeReviewFeedback?: () => string | undefined;
   artifactDownload?: WorkspaceToolOptions["artifactDownload"];
   materializeArtifact?: WorkspaceToolOptions["materializeArtifact"];
   declareArtifact?: WorkspaceToolOptions["declareArtifact"];

@@ -450,11 +450,36 @@ export interface ReviewerAuditTask {
   toolCallId: string;
 }
 
+/** Whether completed review feedback reached the lead Agent's model input. */
+export type ReviewFeedbackDeliveryStatus = "deferred" | "dropped" | "injected";
+
+/**
+ * Persistent delivery decision for one completed review batch. Every batch ends
+ * with one of these records so a ready record that never reached a model has an
+ * explicit, inspectable reason.
+ */
+export interface ReviewFeedbackDelivery {
+  decidedAt: string;
+  reason:
+    | "live_run_waiting_for_turn_boundary"
+    | "policy"
+    | "run_ended_before_consumption"
+    | "run_not_live"
+    | "run_ended_before_injection"
+    | "run_start"
+    | "run_suspended"
+    | "turn_boundary";
+  runId?: string;
+  status: ReviewFeedbackDeliveryStatus;
+}
+
 /** Bounded, structured review output that can be safely handed to the lead Agent. */
 export interface ReviewFeedback {
   artifactVersionIds: string[];
   consumedAt?: string;
   createdAt: string;
+  /** Final/most recent delivery decision; absent only on legacy rows. */
+  delivery?: ReviewFeedbackDelivery;
   feedbackFingerprint: string;
   id: string;
   /** Legacy metadata; newly completed reviews are always read-only. */

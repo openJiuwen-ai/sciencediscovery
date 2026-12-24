@@ -1320,10 +1320,13 @@ test("SessionStore persists the global Reviewer switch and per-Session automatic
   await store.load();
   assert.deepEqual(store.getReviewerSpecialistSettings(), { enabled: true, feedbackPolicy: "record" });
 
-  await store.updateReviewerSpecialistSettings({ enabled: true, feedbackPolicy: "suggest" });
-  assert.deepEqual(store.getReviewerSpecialistSettings(), { enabled: true, feedbackPolicy: "suggest" });
+  await assert.rejects(
+    store.updateReviewerSpecialistSettings({ enabled: true, feedbackPolicy: "suggest" }),
+    /feedback policy is read-only; completed reviews always use record/,
+  );
+  assert.deepEqual(store.getReviewerSpecialistSettings(), { enabled: true, feedbackPolicy: "record" });
   assert.equal((await readPersistedCatalog(tempRoot)).reviewerSpecialistEnabled, true);
-  assert.equal((await readPersistedCatalog(tempRoot)).reviewerSpecialistFeedbackPolicy, "suggest");
+  assert.equal((await readPersistedCatalog(tempRoot)).reviewerSpecialistFeedbackPolicy, "record");
   const project = await store.createProject("Reviewer settings");
   const session = await store.createSession(project.id, "Quick by default", {}, {}, { allowUnconfiguredModel: true });
   assert.deepEqual(store.getSessionReviewerSpecialistSettings(session.id), {
@@ -1344,13 +1347,13 @@ test("SessionStore persists the global Reviewer switch and per-Session automatic
 
   const reopened = new SessionStore(tempRoot);
   await reopened.load();
-  assert.deepEqual(reopened.getReviewerSpecialistSettings(), { enabled: true, feedbackPolicy: "suggest" });
+  assert.deepEqual(reopened.getReviewerSpecialistSettings(), { enabled: true, feedbackPolicy: "record" });
   assert.deepEqual(reopened.getSessionReviewerSpecialistSettings(session.id), {
     automaticReviewEnabled: false,
     level: "deep",
   });
   await reopened.updateReviewerSpecialistSettings({ enabled: false });
-  assert.deepEqual(reopened.getReviewerSpecialistSettings(), { enabled: false, feedbackPolicy: "suggest" });
+  assert.deepEqual(reopened.getReviewerSpecialistSettings(), { enabled: false, feedbackPolicy: "record" });
   const disabledReload = new SessionStore(tempRoot);
   await disabledReload.load();
   assert.equal(disabledReload.getReviewerSpecialistSettings().enabled, false);
@@ -1366,6 +1369,31 @@ test("SessionStore persists the global Reviewer switch and per-Session automatic
     store.updateReviewerSpecialistSettings({ enabled: true, feedbackPolicy: "unsafe" }),
     /feedback policy must be record, explain, suggest, or repair/,
   );
+  store.close(); reopened.close(); disabledReload.close();
+});
+
+test("legacy Reviewer feedback policy stays readable but cannot be changed", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `reviewer-legacy-policy-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const catalog = await readPersistedCatalog(tempRoot);
+  catalog.reviewerSpecialistFeedbackPolicy = "suggest";
+  const database = new DatabaseSync(resolve(tempRoot, "catalog.sqlite"));
+  database.prepare("UPDATE catalog_state SET json = ? WHERE id = 1").run(JSON.stringify(catalog));
+  database.close();
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.deepEqual(reopened.getReviewerSpecialistSettings(), { enabled: true, feedbackPolicy: "suggest" });
+  await assert.rejects(
+    reopened.updateReviewerSpecialistSettings({ enabled: true, feedbackPolicy: "repair" }),
+    /feedback policy is read-only; completed reviews always use record/,
+  );
+  assert.deepEqual(reopened.getReviewerSpecialistSettings(), { enabled: true, feedbackPolicy: "suggest" });
+  await reopened.updateReviewerSpecialistSettings({ enabled: true, feedbackPolicy: "suggest" });
+  assert.deepEqual(reopened.getReviewerSpecialistSettings(), { enabled: true, feedbackPolicy: "suggest" });
+  reopened.close(); store.close();
 });
 
 test("catalogs without a Reviewer switch enable automatic review on migration", async (context) => {
