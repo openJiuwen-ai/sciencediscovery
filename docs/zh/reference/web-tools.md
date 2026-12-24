@@ -1,6 +1,6 @@
 # Web Search 与 Web Fetch
 
-本文描述**产品自有**的 `web_search` 和 `web_fetch` 工具。native 与 JiuwenSwarm 两个后端默认都用它们：在 JiuwenSwarm 下替代它的 `free_search`/`paid_search` 和 `fetch_webpage`，要改回 Swarm 自带的网页工具可设置 `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm`；`SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours` 则选择整套产品工具。Hyperbot 后端在会话启用 Web 时，Bot 授权的原生 `web_search` / `fetch_webpage` 各自替换对应的产品工具；没有对应授权的产品工具照常提交。以下权限、供应商、缓存、审计与斜杠命令细节针对产品 Web 调用，不能直接套用到 Hyperbot 或 Swarm 自有工具。见 [Agent 后端](agent-backends.md)。
+本文描述**产品自有**的 `web_search` 和 `web_fetch` 工具。JiuwenSwarm 后端默认使用它们，由它们替代 Swarm 的 `free_search`/`paid_search` 和 `fetch_webpage`，要改回 Swarm 自带的网页工具可设置 `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm`；`SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours` 则选择整套产品工具。Hyperbot 后端在会话启用 Web 时，Bot 授权的原生 `web_search` / `fetch_webpage` 各自替换对应的产品工具；没有对应授权的产品工具照常提交。以下权限、供应商、缓存、审计与斜杠命令细节针对产品 Web 调用，不能直接套用到 Hyperbot 或 Swarm 自有工具。见 [Agent 后端](agent-backends.md)。
 
 ## 边界
 
@@ -15,7 +15,7 @@ Agent tool → WebBroker ──────────────→ NativeWeb
 ```
 
 不再有 Python 侧车这一跳:`POST /internal/web/invoke` 与 gateway 的 web 路由
-已随本次原生化删除,`deerflow` 依赖也已从 gateway 环境中移除。Node 仍是产品
+已随 Web 工具改为 Node 实现而删除,`deerflow` 依赖也已从 gateway 环境中移除。Node 仍是产品
 配置的唯一事实来源;各厂商出网地址集中声明在 `config/external-urls.json` 的
 `web.*` 键下,便于镜像或受限网络环境改指向。
 
@@ -43,7 +43,7 @@ Keenable 用自己的 JSON 索引返回结果，不需要 key，只在请求头�
 
 ## Provider 与配置
 
-在 Native 后端下，**设置 → 联网搜索** 提供：
+在 JiuwenSwarm 后端选择产品 Web 工具时，**设置 → 联网搜索** 提供：
 
 - 付费搜索 Provider：Tavily、Exa、Brave Search API、DeepSeek，各有开关，key 在下方输入；
 - 免费搜索引擎：Keenable、DuckDuckGo、Bing、Brave（免费），只有开关，不需要 key；
@@ -96,8 +96,8 @@ custom/direct 模式也不再需要隔离进程，代理作用域天然限制在
 - search 片段不等于全文，只有 fetch 后才能声称读过网页；普通网页不会
   自动转换成科研 Evidence。
 
-Node 原生 Agent Loop 会在远程工具结果进入历史和 UI 之前净化其中的框架标签
-（见[原生 Agent 后端](../developer-docs/agent-backend.md)）。JiuwenSwarm 使用不同的工具与结果路径，此处的原生行为不保证适用于它。未公开或敏感信息是否可以出站属于调用前授权问题；
+产品工具层会在远程工具结果进入历史和 UI 之前净化其中的框架标签
+（见 [Agent 后端](../developer-docs/agent-backend.md)）。JiuwenSwarm 自有 Web 工具使用不同的工具与结果路径，因此上述保证不适用于它们。未公开或敏感信息是否可以出站属于调用前授权问题；
 网页内容本身的科研质量仍由后续 Review 判断。
 
 ## 斜杠命令
@@ -112,7 +112,7 @@ Node 原生 Agent Loop 会在远程工具结果进入历史和 UI 之前净化�
 
 ## 各后端接入 DeepSeek
 
-在 Native 后端下，在 **设置 → 联网搜索** 保存 **DeepSeek API key**，打开 **启用 DeepSeek 搜索与抓取**（默认关闭）；在付费搜索列表中勾选 DeepSeek 后可用 Search，在抓取来源中显式选择 **DeepSeek** 后可用 Fetch。只保存密钥不会启用 Native 请求；总开关关闭或删除密钥后，Native 不会发出 DeepSeek 请求；抓取没有选择 DeepSeek 时不会调用它。JiuwenSwarm 后端保存 DeepSeek 密钥即启用其搜索（页面只显示兼容子集，抓取来源可选 **JiuwenSwarm 默认** 或 **DeepSeek**）。Hyperbot 后端在 **Hyperbot 搜索** 中保存的 DeepSeek/Jina 密钥直接供其原生工具使用；移除密钥后回退到其他已配置密钥或免费引擎，见上文。
+在 JiuwenSwarm 后端选择产品 Web 工具时，在 **设置 → 联网搜索** 保存 **DeepSeek API key**，打开 **启用 DeepSeek 搜索与抓取**（默认关闭）；在付费搜索列表中勾选 DeepSeek 后可用 Search，在抓取来源中显式选择 **DeepSeek** 后可用 Fetch。只保存密钥不会通过产品 Web 工具发出 DeepSeek 请求；总开关关闭或删除密钥后，产品 Web 工具不会发出 DeepSeek 请求；抓取没有选择 DeepSeek 时不会调用它。JiuwenSwarm 使用自带 Web 工具（`SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=jiuwenswarm`）时，保存 DeepSeek 密钥即启用其搜索（页面只显示兼容子集，抓取来源可选 **JiuwenSwarm 默认** 或 **DeepSeek**）。Hyperbot 后端在 **Hyperbot 搜索** 中保存的 DeepSeek/Jina 密钥直接供其原生工具使用；移除密钥后回退到其他已配置密钥或免费引擎，见上文。
 
 可以通过 `PUT /api/web/settings` 发送以下局部更新，携带实例正常使用的鉴权 header。请仅在本机替换占位符，不要将真实密钥提交到仓库：
 
@@ -125,16 +125,16 @@ Node 原生 Agent Loop 会在远程工具结果进入历史和 UI 之前净化�
 }
 ```
 
-如需保留全部 Native 付费搜索，使用 `["tavily", "exa", "brave", "deepseek"]`，顺序保持不变。免费引擎依现有设置继续兜底。设置 `"deepseekEnabled": false` 可关闭两种操作并保留加密密钥；将 `"fetchProvider"` 改为 `"jina"` 可继续使用原默认抓取行为。
+如需保留全部产品付费搜索，使用 `["tavily", "exa", "brave", "deepseek"]`，顺序保持不变。免费引擎依现有设置继续兜底。设置 `"deepseekEnabled": false` 可关闭两种操作并保留加密密钥；将 `"fetchProvider"` 改为 `"jina"` 可继续使用原默认抓取行为。
 
 | 后端 | 搜索与抓取调用链 |
 | --- | --- |
 | 产品自有工具 | `WebBroker` 调用 Node DeepSeek provider，沿用权限、已解析代理策略、缓存、CAS 和 `web_invocations` 审计。搜索把 `summary`（缺少时用 `snippet`）映射为现有 `content`，同时保留 `title` 与 `url`；抓取返回标题和 Markdown 正文。 |
-| JiuwenSwarm 默认工具 | 同一设置经 `jiuwenSwarmWebConfig`、adapter 的 `config.set` 写入 `DEEPSEEK_API_KEY`、`DEEPSEEK_SEARCH_ENABLED`、`DEEPSEEK_FETCH_ENABLED`。随产品交付的 `workswarm0.2.6` 兼容补丁扩展默认 Agent 真正使用的 `paid_search`、`fetch_webpage` 和 MCP 对应工具。`auto` 保持 Bocha → Perplexity → Serper → Jina，再尝试 DeepSeek；只配置 DeepSeek 时直接使用。Swarm 自有传输不复用产品 broker 的缓存和审计。 |
+| JiuwenSwarm 自带 Web 工具 | 同一设置经 `jiuwenSwarmWebConfig`、adapter 的 `config.set` 写入 `DEEPSEEK_API_KEY`、`DEEPSEEK_SEARCH_ENABLED`、`DEEPSEEK_FETCH_ENABLED`。随产品交付的 `workswarm0.2.6` 兼容补丁扩展默认 Agent 真正使用的 `paid_search`、`fetch_webpage` 和 MCP 对应工具。`auto` 保持 Bocha → Perplexity → Serper → Jina，再尝试 DeepSeek；只配置 DeepSeek 时直接使用。Swarm 自有传输不复用产品 broker 的缓存和审计。 |
 | Hyperbot 原生工具 | 会话启用 Web 时使用 Bot 的原生 `web_search` / `fetch_webpage`。搜索经 Hyperbot 搜索网关按「保存的 DeepSeek → 保存的 Jina → 部署端密钥」选择，未配置付费密钥时按顺序尝试已启用的 DuckDuckGo/Bing 免费引擎；抓取使用 **Hyperbot 搜索** 中保存的密钥或部署端配置。产品 Web 的权限卡、缓存、CAS 与 `web_invocations` 审计不适用于这条路径。 |
 
-JiuwenSwarm 默认工具无需 `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours`。升级后重新运行 `scripts/jiuwenswarm.sh setup` 并重启 Swarm；Docker 和二进制包自动构建补丁 wheel。既有 Bocha/Perplexity/Serper/Jina 代码路径保持不变；未选 DeepSeek 时，抓取仍直接获取网页并按原规则回退 Jina。Tavily/Exa 抓取选项仍只适用于 Native。
+JiuwenSwarm 自带 Web 工具无需 `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours`。升级后重新运行 `scripts/jiuwenswarm.sh setup` 并重启 Swarm；Docker 和二进制包自动构建补丁 wheel。既有 Bocha/Perplexity/Serper/Jina 代码路径保持不变；未选 DeepSeek 时，抓取仍直接获取网页并按原规则回退 Jina。Tavily/Exa 抓取选项仍只适用于产品 Web 工具。
 
-Native 与 JiuwenSwarm 两条路径均按[官方 Search 与 Fetch 文档](https://api-docs.deepseek.com/zh-cn/guides/search/)发送 Bearer 鉴权：搜索调用 `POST https://api.deepseek.com/v1/tools/search`，body 为 `query`、`count`；抓取调用 `POST https://api.deepseek.com/v1/tools/fetch`，body 只有 `url`。搜索 query 最多 128 个 Unicode 字符。空 `results` 继续现有免费兜底；Swarm 返回无匹配并建议 `free_search`，不视为服务商故障。
+产品 Web 与 JiuwenSwarm 两条路径均按[官方 Search 与 Fetch 文档](https://api-docs.deepseek.com/zh-cn/guides/search/)发送 Bearer 鉴权：搜索调用 `POST https://api.deepseek.com/v1/tools/search`，body 为 `query`、`count`；抓取调用 `POST https://api.deepseek.com/v1/tools/fetch`，body 只有 `url`。搜索 query 最多 128 个 Unicode 字符。空 `results` 继续现有免费兜底；Swarm 返回无匹配并建议 `free_search`，不视为服务商故障。
 
-错误提示区分：缺凭证 `MISSING_CREDENTIALS`、401 鉴权失败 `UNAUTHORIZED`、402 余额不足 `INSUFFICIENT_BALANCE`、429 限流 `RATE_LIMITED`、408/504 或传输截止时间 `TIMEOUT`、403 安全策略拒绝、404 或无可用 Markdown `FETCH_FAILED`。Native 抓取被关闭时报告 `PROVIDER_DISABLED`。搜索可由其他已启用的供应商恢复，Native 审计保留各次尝试。工具错误不包含密钥或上游原始错误正文。
+错误提示区分：缺凭证 `MISSING_CREDENTIALS`、401 鉴权失败 `UNAUTHORIZED`、402 余额不足 `INSUFFICIENT_BALANCE`、429 限流 `RATE_LIMITED`、408/504 或传输截止时间 `TIMEOUT`、403 安全策略拒绝、404 或无可用 Markdown `FETCH_FAILED`。产品 Web 抓取被关闭时报告 `PROVIDER_DISABLED`。搜索可由其他已启用的供应商恢复，产品 Web 审计保留各次尝试。工具错误不包含密钥或上游原始错误正文。
