@@ -83,6 +83,15 @@ describe("the Specialist routes answer a rejected input as a client error", () =
     assert.equal(response.body.error, "Built-in specialists are read-only; only their enabled flag can be toggled");
   });
 
+  test("changing the Reviewer feedback policy is a 400 that says it is read-only", async () => {
+    const response = await request("PUT", "/api/reviewer-specialist/settings", { enabled: true, feedbackPolicy: "repair" });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error, "Reviewer Specialist feedback policy is read-only; completed reviews always use record and the field cannot be changed");
+    const current = await request("GET", "/api/reviewer-specialist/settings");
+    assert.equal(current.status, 200);
+    assert.deepEqual(current.body, { enabled: true, feedbackPolicy: "record" });
+  });
+
   test("toggling a built-in Specialist's enabled flag still answers 200 and flips it", async () => {
     const response = await request("PUT", "/api/specialists/builtin-assessment-screener", { enabled: false });
     assert.equal(response.status, 200, "the enabled toggle stays the documented writable field");

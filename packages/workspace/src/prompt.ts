@@ -546,6 +546,8 @@ export interface WorkspaceAgentOptions {
   /** Pull review feedback that completed after this Run started, at the next
    *  main-model turn. Wire-only: it is never persisted into model history. */
   takeReviewFeedback?: () => string | undefined;
+  /** Called only after a model call returned a turn carrying the pulled feedback. */
+  reviewFeedbackDelivered?: (feedback: string) => void | Promise<void>;
   artifactDownload?: WorkspaceToolOptions["artifactDownload"];
   materializeArtifact?: WorkspaceToolOptions["materializeArtifact"];
   declareArtifact?: WorkspaceToolOptions["declareArtifact"];

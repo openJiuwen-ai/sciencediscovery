@@ -26,6 +26,7 @@ import type { AgentTool } from "@sciencediscovery/tools";
 import { Type } from "typebox";
 
 import {
+  appendReviewFeedbackToLastUser,
   configuredMaxParallelToolCalls,
   createNativeAgent,
   setModelTurnStreamerForTest,
@@ -1552,4 +1553,16 @@ test("native model input observations describe the actual client input", async (
     assert.equal(metrics[0]?.systemPromptBytes, Buffer.byteLength(calls[0]?.systemPrompt ?? "", "utf8"));
     assert.equal(metrics[0]?.selectedSkillCount, 0);
   } finally { restore(); }
+});
+
+test("review feedback appends a text part without flattening image parts", () => {
+  const image = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } };
+  const feedback = "Audit audit-task-1: Reviewer findings stay on the wire.";
+  const history: AgentHistoryMessage[] = [
+    { role: "user", content: "First turn" },
+    { role: "user", content: [image] },
+  ];
+  const next = appendReviewFeedbackToLastUser(history, feedback);
+  assert.deepEqual(next[1]!.content, [image, { type: "text", text: feedback }]);
+  assert.deepEqual(history[1]!.content, [image], "the input history is not mutated");
 });

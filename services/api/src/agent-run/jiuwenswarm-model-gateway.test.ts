@@ -2006,13 +2006,15 @@ test("sd-perf pairs on a failed first model request: dispatch/first-byte close, 
   }
 });
 
-test("Hyperbot gateway attaches a registered image after the tool-result block", async () => {
+test("Hyperbot gateway keeps a registered image after the tool-result block when appending live review feedback", async () => {
   const root = await mkdtemp(join(tmpdir(), "gateway-vision-"));
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
   await writeFile(join(root, "photo.png"), png);
   const marker = await registerVisionImage(join(root, "photo.png"));
   assert.ok(marker);
   const seen: unknown[][] = [];
+  const feedback = "Audit audit-task-1:\nReviewer findings: check the attached image.";
+  const delivered: string[] = [];
   const streamer = (async (_endpoint: unknown, _system: unknown, history: unknown[]) => {
     seen.push(history);
     return {
@@ -2023,7 +2025,11 @@ test("Hyperbot gateway attaches a registered image after the tool-result block",
   }) as typeof streamModelTurn;
   const controller = new AbortController();
   const token = "tokentokentokentokentoken";
-  const gateway = prepareModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, undefined, token, undefined, true);
+  const gateway = prepareModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, {
+    progress() {},
+    takeReviewFeedback: () => feedback,
+    reviewFeedbackDelivered: (value) => { delivered.push(value); },
+  }, token, undefined, true);
   const server = createServer((request, response) => { void gateway.handle(request, response); });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const port = (server.address() as { port: number }).port;
@@ -2050,8 +2056,11 @@ test("Hyperbot gateway attaches a registered image after the tool-result block",
     assert.deepEqual(history.map((message) => message.role), ["user", "assistant", "tool", "tool", "user"]);
     const imageMessage = history[4]!;
     assert.ok(Array.isArray(imageMessage.content));
-    const parts = imageMessage.content as Array<{ type: string; image_url?: { url?: string } }>;
+    const parts = imageMessage.content as Array<{ type: string; text?: string; image_url?: { url?: string } }>;
     assert.equal(parts.some((part) => part.type === "image_url" && part.image_url?.url?.startsWith("data:image/png;base64,")), true);
+    assert.equal(parts.at(-1)?.type, "text");
+    assert.equal(parts.at(-1)?.text, feedback);
+    assert.deepEqual(delivered, [feedback]);
     const toolText = history[2]!.content;
     assert.equal(typeof toolText === "string" && toolText.includes("sd-vision-image"), false);
   } finally {

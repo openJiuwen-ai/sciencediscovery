@@ -45,9 +45,14 @@ test("R2-CAPI-014 actual Runner report publication preserves historical verdicts
   // Subsequent real generation runs consume ready feedback. Consumption does
   // not retarget the receipt to the new review or rewrite its original result.
   assert.equal(feedbackAfter.status, "consumed"); assert.ok(feedbackAfter.consumedAt);
-  const { status: consumedStatus, consumedAt, ...stableFeedback } = feedbackAfter;
-  const { status: originalStatus, consumedAt: originalConsumedAt, ...originalFeedback } = feedback1;
+  const { status: consumedStatus, consumedAt, delivery: consumedDelivery, ...stableFeedback } = feedbackAfter;
+  const { status: originalStatus, consumedAt: originalConsumedAt, delivery: originalDelivery, ...originalFeedback } = feedback1;
   assert.deepEqual(stableFeedback, originalFeedback);
+  assert.equal(originalDelivery?.status, "deferred");
+  assert.equal(originalDelivery?.reason, "run_not_live");
+  assert.equal(consumedDelivery?.status, "injected");
+  assert.equal(consumedDelivery?.reason, "run_start");
+  assert.equal(typeof consumedDelivery?.runId, "string");
   const durableAfter = JSON.parse(await readFile(reviewPath, "utf8")) as ArtifactReviewRun[];
   assert.deepEqual(durableAfter.find(item => item.id === original.id), original);
   await f.api.stop(); await f.api.start(); assert.deepEqual(await f.reviews(), after);

@@ -3670,7 +3670,7 @@ export class SessionStore {
       // always read-only `record`. Reject any attempt to change the field so
       // the stored metadata cannot advertise a behavior the runtime no longer has.
       if (value.feedbackPolicy !== this.catalog.reviewerSpecialistFeedbackPolicy) {
-        throw new Error("Reviewer Specialist feedback policy is read-only; completed reviews always use record");
+        throw new Error("Reviewer Specialist feedback policy is read-only; completed reviews always use record and the field cannot be changed");
       }
     }
     this.catalog.reviewerSpecialistEnabled = value.enabled;
