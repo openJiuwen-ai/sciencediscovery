@@ -28,6 +28,7 @@ import {
   downgradeUnsupportedNetworkPolicy,
   executePython,
   executeShell,
+  parseAppContainerShellOutput,
   prepareSandboxEgress,
   prepareSandboxLaunch,
   type PreparedSandboxOptions,
@@ -315,7 +316,57 @@ test("executePython and executeShell refuse the routes AppContainer v1 does not 
     executeShell(config, {
       agentId: "main", code: "echo hi", executionId: "shell-refused", permissionEpoch: epoch(), workspaceRoot,
     }, undefined, undefined, gateways),
-    /requires the scientific environment capability|requires m2-bash/,
+    /requires the scientific environment capability \(python in the managed environment\)/,
+  );
+});
+
+test("parseAppContainerShellOutput splits child output from the exit sentinel", () => {
+  // Normal run: child output then the sentinel with a nonzero code. The
+  // child's own bytes (CRLF and all) pass through untouched; only the
+  // sentinel line is stripped.
+  const parsed = parseAppContainerShellOutput("hello\r\n\r\n__SD_EXIT__:5\r\n");
+  assert.equal(parsed.exitCode, 5);
+  assert.equal(parsed.stdout, "hello\r\n\r\n");
+  // Zero exit and empty child output.
+  const quiet = parseAppContainerShellOutput("\r\n__SD_EXIT__:0\r\n");
+  assert.equal(quiet.exitCode, 0);
+  assert.equal(quiet.stdout, "\r\n");
+  // The child itself printed something that looks like a sentinel: only the
+  // wrapper's copy — the LAST one — counts.
+  const spoofed = parseAppContainerShellOutput("__SD_EXIT__:1\r\nreal\r\n\r\n__SD_EXIT__:2\r\n");
+  assert.equal(spoofed.exitCode, 2);
+  assert.equal(spoofed.stdout, "__SD_EXIT__:1\r\nreal\r\n\r\n");
+  // Wrapper died before the sentinel (interpreter crash / hard kill): the
+  // stdout stays intact and the exit code is left to the process-level path.
+  const dead = parseAppContainerShellOutput("partial output, no sentinel");
+  assert.equal(dead.exitCode, undefined);
+  assert.equal(dead.stdout, "partial output, no sentinel");
+});
+
+test("AppContainer shell no longer requires m2-bash in the environment", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const gateways = new EgressGatewayRegistry(dataDir, () => undefined);
+  context.after(() => gateways.close());
+  const store = pythonEnvironmentStore(resolve(dataDir, "managed-env", "python.exe"), resolve(dataDir, "managed-env"));
+  await mkdir(resolve(dataDir, "managed-env"), { recursive: true });
+  await writeFile(resolve(dataDir, "managed-env", "python.exe"), "");
+  // No bash.exe is created anywhere: W15 removed the m2-bash requirement
+  // (MSYS2 cannot start in the container; the python wrapper replaces it).
+  // The failure must be about launching the sandbox / interpreter, never
+  // about a missing m2-bash.
+  await assert.rejects(
+    executeShell({
+      bwrapPath: "unused", dataDir, sandboxProvider: "appcontainer" as const,
+      execTimeoutMs: 5_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0,
+    }, {
+      agentId: "main", code: "echo hi", executionId: "shell-no-m2bash", permissionEpoch: epoch(), workspaceRoot,
+    }, undefined, undefined, gateways, undefined, undefined, store),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.doesNotMatch(error.message, /m2-bash/i);
+      return true;
+    },
+    "the AppContainer shell must not demand m2-bash anymore",
   );
 });
 
