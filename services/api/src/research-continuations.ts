@@ -338,6 +338,20 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
       finally { active.delete(operation.id); }
     }
   };
+  // Only POST derives the id from the full request. GET must not reveal
+  // another source's catalog membership when its receipt is unavailable.
+  const findExistingForStart = async (sourceSessionId: string, id: string) => {
+    try { return await getContinuation(sourceSessionId, id); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || needsRepair(id) || active.has(id)) throw error;
+      // A missing file alone does not authorize a second restore. Neither
+      // partial nor published rows can reconstruct a trusted receipt.
+      try {
+        if (store.researchOperationSessions(id).length === 0) return undefined;
+      } catch { /* An unavailable catalog cannot establish absence. */ }
+      throw new SessionStoreHttpError(RECEIPT_UNREAD, 503);
+    }
+  };
   const startContinuation = (sourceSessionId: string, requestId: string): Promise<ResearchContinuationOperation> => {
     if (!/^[a-zA-Z0-9-]{16,128}$/.test(requestId)) return Promise.reject(new SessionStoreHttpError("Invalid request id", 400));
     const id = createHash("sha256").update(`${sourceSessionId}:${requestId}`).digest("hex");
@@ -349,10 +363,8 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
       if (!source || snapshot?.role !== "imported_snapshot" || snapshot.state !== "ready" || !snapshot.continuationAvailable || !snapshot.storagePath) {
         throw new SessionStoreHttpError("只有完整恢复的导入证据快照可以创建研究会话。", 409);
       }
-      try { return await getContinuation(sourceSessionId, id); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || needsRepair(id) || active.has(id)) throw error;
-      }
+      const existing = await findExistingForStart(sourceSessionId, id);
+      if (existing) return existing;
       const operation: ResearchContinuationOperation = { id, sourceSessionId, state: "copying", createdAt: new Date().toISOString() };
       await write(operation);
       // Acknowledge the durable task before expensive IO/validation; disconnects cannot cancel it.
@@ -393,10 +405,8 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
     if (pending) return pending;
     const start = (async () => {
       // A lost response must return the same operation, even if the source has since changed.
-      try { return await getContinuation(sourceSessionId, id); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || needsRepair(id) || active.has(id)) throw error;
-      }
+      const existing = await findExistingForStart(sourceSessionId, id);
+      if (existing) return existing;
       const before = await assertBranchSourceIdle(sourceSessionId);
       const source = store.getSession(sourceSessionId)!;
       const messages = await store.readMessages(sourceSessionId);
