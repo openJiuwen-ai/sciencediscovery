@@ -397,6 +397,15 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       if (!previewIsCurrent(seq, requestedSession, requestedRun, requestedRound, requestedArtifact, requestedVersion)) {
         return;
       }
+      // Bind the preview to the queried version and the known plan/task scope.
+      // Hits may still cite another historical version.
+      if (next?.object?.versionId !== requestedVersion
+        || typeof next.scopeId !== "string" || !next.scopeId.trim()
+        || (plan?.researchScopeId != null && next.scopeId !== plan.researchScopeId)
+        || (run.researchScopeId != null && next.scopeId !== run.researchScopeId)) {
+        setPreviewFailed(true);
+        return;
+      }
       setPreview(next);
     } catch (reason: unknown) {
       if (!previewIsCurrent(seq, requestedSession, requestedRun, requestedRound, requestedArtifact, requestedVersion)) {
@@ -405,7 +414,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       setPreviewFailed(true);
       onErrorRef.current(reason instanceof Error ? reason.message : String(reason));
     }
-  }, [artifactId, client, retrievalEnabled, run.id, run.sessionId, versionId, versions]);
+  }, [artifactId, client, plan?.researchScopeId, retrievalEnabled, run.id, run.researchScopeId, run.sessionId, versionId, versions]);
 
   const submit = useCallback(async (): Promise<void> => {
     // Only a successful POST sets this ref. Reading a parent's receipt on a

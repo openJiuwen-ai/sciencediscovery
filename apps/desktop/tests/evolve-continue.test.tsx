@@ -2831,3 +2831,87 @@ describe("the evolve continue panel ignores a second click before the request id
     }
   });
 });
+
+describe("preview ownership of query version and scope", () => {
+  const scopeId = "project:inbox";
+  const versionId = "note-v1";
+  async function renderPreview(mode: "ok" | "legacy" | "wrongversion" | "wrongscope" | "noobject" | "noscope" | "denied") {
+    setLanguage("zh-CN");
+    const queries: string[] = [];
+    const scopedPlan = { ...plan(), researchScopeId: mode === "legacy" ? null : scopeId };
+    const client = {
+      request: async (path: string, init?: { body?: string }) => {
+        if (path.endsWith("/round")) return scopedPlan;
+        if (path.endsWith("/artifacts")) return [{ id: "note", logicalName: "note.txt" }];
+        if (path.includes("/versions")) return [{ id: versionId, artifactId: "note" }];
+        if (path.endsWith("/research-history/query")) {
+          queries.push(JSON.parse(init!.body!).object.versionId as string);
+          if (mode === "denied" && queries.length === 1) throw new Error("forbidden");
+          const current = queries.length === 1 ? mode : "ok";
+          return {
+            scopeId: current === "wrongscope" ? "project:unrelated" : current === "noscope" ? undefined : scopeId,
+            object: current === "noobject" ? undefined : { versionId: current === "wrongversion" ? "note-v2" : versionId },
+            nativeVerified: false,
+            elapsedMs: current === "ok" ? 4 : 389,
+            channels: [{ channel: "sequence", status: "hits", called: true, callCount: 1, rejected: 0, hits: [] }],
+            hits: [{
+              caseId: `proof-${current}`,
+              channels: [],
+              citations: [{ name: `citation-${current}.txt`, versionId: "historical-version", version: 8, sha256: "a".repeat(64) }],
+            }],
+          };
+        }
+        throw new Error(`Unexpected path ${path}`);
+      },
+    };
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<EvolveContinuePanel client={client as never} run={run()} onRunChanged={() => {}} onError={() => {}} />);
+    });
+    const settle = async () => { await flush(); await flush(); await flush(); await flush(); };
+    await settle();
+    const toggle = view.root.findAll((node) => node.type === "input" && node.props.type === "checkbox")[0];
+    await act(async () => { toggle!.props.onChange({ target: { checked: true } }); });
+    await settle();
+    const preview = () => view.root.findAll((node) => node.type === "button" && node.props.children === TEXT.evolve.continueRound.preview)[0];
+    await act(async () => { preview()!.props.onClick(); });
+    await settle();
+    return { view, queries, html: () => JSON.stringify(view.toJSON()), preview };
+  }
+
+  for (const mode of ["wrongversion", "wrongscope", "noobject", "noscope", "denied"] as const) {
+    it(`hides a ${mode} preview and allows a manual retry`, async () => {
+      const box = await renderPreview(mode);
+      try {
+        assert.equal(box.queries[0], versionId);
+        assert.equal(box.html().includes("evolve-continue-preview"), false);
+        assert.equal(box.html().includes(`proof-${mode}`), false);
+        assert.equal(box.html().includes(`citation-${mode}.txt`), false);
+        assert.equal(box.html().includes(TEXT.evolve.continueRound.retrievalElapsed(389)), false);
+        assert.equal(box.html().includes(TEXT.evolve.continueRound.previewFailed), true);
+        await act(async () => { box.preview()!.props.onClick(); });
+        await flush(); await flush(); await flush();
+        assert.deepEqual(box.queries, [versionId, versionId]);
+        assert.equal(box.html().includes("citation-ok.txt"), true);
+        assert.equal(box.html().includes(TEXT.evolve.continueRound.retrievalElapsed(4)), true);
+        assert.equal(box.html().includes(TEXT.evolve.continueRound.previewFailed), false);
+      } finally {
+        await act(async () => box.view.unmount());
+      }
+    });
+  }
+
+  for (const mode of ["ok", "legacy"] as const) {
+    it(`shows a ${mode} preview whose citations may name another version`, async () => {
+      const box = await renderPreview(mode);
+      try {
+        assert.equal(box.queries[0], versionId);
+        assert.equal(box.html().includes("proof-ok") || box.html().includes(`proof-${mode}`), true);
+        assert.equal(box.html().includes(`citation-${mode}.txt`) || box.html().includes("citation-ok.txt"), true);
+        assert.equal(box.html().includes(TEXT.evolve.continueRound.previewFailed), false);
+      } finally {
+        await act(async () => box.view.unmount());
+      }
+    });
+  }
+});
