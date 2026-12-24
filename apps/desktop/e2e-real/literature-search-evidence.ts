@@ -71,16 +71,29 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       const source = part.search(/\bbiorxiv\b/iu);
       return source < 0 ? [] : [part.slice(source)];
     });
-  const disclosed = segments.some(text => {
-    return /\b(?:failed|failure|error|unavailable|unreachable|timed out|timeout|rate[- ]limited|429)\b/iu.test(text)
-      && /\bno (?:usable |valid |matching )?(?:preprints?|records?|results?|citations?)\b/iu.test(text);
-  });
+  const failureWording = /\b(?:failed|failure|error|unavailable|unreachable|timed out|timeout|rate[- ]limited|429)\b|HTTP\s*(?:5\d\d|5xx)\b|\bserver[-_ ]?error\b|(?:失败|错误|不可用|无法访问|超时|限流|异常)/iu;
+  const noUsableRecords = /\bno\s+(?:usable\s+|valid\s+|matching\s+)?(?:preprints?|records?|results?|citations?)\b|(?:未|没有?|无)(?:返回|检索到|找到|发现|获得|获取|产生|产出)?(?:任何)?(?:\s*biorxiv\s*)?(?:可用|有效|匹配)?的?\s*(?:预印本|记录|结果|文献|引文)/iu;
+  const disclosed = segments.some(text => failureWording.test(text) && noUsableRecords.test(text));
   if (!disclosed) throw new Error("Methods must disclose the bioRxiv failure and lack of usable records");
 
   const claimsResults = /\b(?:succeeded|successfully|(?:returned|yielded|found|retrieved|identified) (?:[1-9]\d*|one|two|several|a)\s+(?:matching |usable )?(?:records?|results?|papers?|preprints?))\b/iu;
-  if (/\bbiorxiv\b/iu.test(report.replace(methods, ""))
-    || segments.some(text => claimsResults.test(text))) {
+  const outsideClaims = /\b(?:succeeded|successful(?:ly)?|(?:returned|yielded|found|retrieved|identified|provided|supplied|produced|delivered)\s+(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten|several|many|multiple|a|an)\s+(?:matching\s+|usable\s+|relevant\s+|additional\s+)?(?:records?|results?|papers?|preprints?|articles?|studies))\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
+  const nameOnlyCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?(?:\(?\s*)?(?:19|20)\d{2}\b/iu;
+  // Outside Methods only truthful negative mentions are allowed. Split by
+  // sentence and other sources so a PubMed success cannot look like a claim
+  // about bioRxiv, and inspect each bioRxiv context from the source name on.
+  const outsideSegments = (report.replace(methods, "").match(/[^.!?。！？\n]+[.!?。！？]*/gu) ?? [])
+    .flatMap(sentence => sentence.split(/\b(?:pubmed|europe pmc|medrxiv|arxiv)\b/iu))
+    .flatMap(part => {
+      const source = part.search(/\bbiorxiv\b/iu);
+      return source < 0 ? [] : [part.slice(source)];
+    });
+  if (segments.some(text => claimsResults.test(text))
+    || outsideSegments.some(text => outsideClaims.test(text))) {
     throw new Error("A failed bioRxiv search cannot supply results or citations");
+  }
+  if (outsideSegments.some(text => nameOnlyCitation.test(text))) {
+    throw new Error("No bioRxiv records support a preprint citation");
   }
   return { status: "degraded", reasons: [...reasons] };
 }

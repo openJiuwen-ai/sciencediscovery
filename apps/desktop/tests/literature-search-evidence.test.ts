@@ -25,6 +25,16 @@ const outage: Search = {
   attempts: [attempt], error: { code: "UPSTREAM_UNAVAILABLE", message: "Invalid JSON", retryable: false },
 };
 const disclosure = "The bioRxiv provider failed and returned no usable preprint records.";
+const serverFailure: McpFailureEnvelope = {
+  ...failure, kind: "http", failureKind: "server-error", phase: "response",
+  endpoint: "https://api.biorxiv.org", statusCode: 500,
+};
+const serverOutage: Search = {
+  sourceId: "biorxiv", toolId: "search_preprints", status: "failed", resultCount: 0,
+  attempts: [{ ...attempt, status: "server-error", failure: serverFailure }],
+  error: { code: "UPSTREAM_UNAVAILABLE", message: "HTTP 500 Internal Server Error", upstreamCode: "SERVER_ERROR", retryable: false },
+};
+const chineseDisclosure = "**bioRxiv 检索失败。** bioRxiv 服务返回 HTTP 500，未返回任何可用记录。因此本综述不引用任何 bioRxiv 预印本；bioRxiv 证据流被明确记录为覆盖缺口。";
 
 function verify(calls: Search[], methods = disclosure, extra = "") {
   return verifyLiteratureSearches(calls, methods, "## Methods\n" + methods + "\n## References\nPMID: 12345678\n" + extra);
@@ -101,6 +111,44 @@ test("a disclosed gap cannot coexist with a claim of success or unsupported prep
   assert.throws(() => verify([pubmed, outage], disclosure + " bioRxiv returned two papers."), /cannot supply/);
   for (const citation of ["10.1101/example", "10.64898/example", "https://www.biorxiv.org/content/example", "Paper. bioRxiv (2025)."]) {
     assert.throws(() => verify([pubmed, outage], disclosure, citation), /citation/);
+  }
+});
+
+test("Chinese HTTP 500 failure and no-usable-records disclosure satisfies the degraded bioRxiv check", () => {
+  const report = `## Methods\n\n${chineseDisclosure}\n\n## Results\n\n本综述仅总结 PubMed 记录。\n\n## References\n\nPMID: 12345678\n`;
+  assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, report),
+    { status: "degraded", reasons: ["server-error"] });
+  assert.throws(() => verify([pubmed, serverOutage], "bioRxiv 检索。PubMed 检索失败，未返回任何可用记录。"), /disclose/);
+  assert.throws(() => verify([pubmed, serverOutage], "bioRxiv 检索失败。"), /disclose/);
+  for (const methods of [
+    "bioRxiv search failed with HTTP 5xx and returned no usable records.",
+    "bioRxiv server-error left no usable records.",
+  ]) {
+    assert.deepEqual(verify([pubmed, serverOutage], methods), { status: "degraded", reasons: ["server-error"] });
+  }
+});
+
+test("truthful negative bioRxiv mentions in Results and Limitations are allowed outside Methods", () => {
+  const methods = "The bioRxiv provider failed with HTTP 500 (UPSTREAM_UNAVAILABLE) and returned no usable records.";
+  const report = `## Methods\n\n${methods}\n\n## Results\n\nThe comparison relies on PubMed records; the attempted bioRxiv search supplied no evidence.\n\n## Limitations\n\nThe PubMed coverage window and the bioRxiv provider failure further limit coverage.\n\n## References\n\nPMID: 12345678\n`;
+  assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], methods, report),
+    { status: "degraded", reasons: ["server-error"] });
+});
+
+test("bioRxiv mentions outside Methods still reject result claims and name-only citations", () => {
+  const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
+  for (const extra of [
+    "\n## Results\n\nThe bioRxiv search returned two papers.",
+    "\n## Results\n\nThe bioRxiv search succeeded.",
+    "\n## Results\n\nbioRxiv 检索成功，返回了两篇预印本。",
+  ]) {
+    assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /cannot supply/);
+  }
+  for (const extra of [
+    "\n## References\n\nPaper. bioRxiv (2025).",
+    "\n## Results\n\nSmith et al. bioRxiv (2025).",
+  ]) {
+    assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
   }
 });
 
