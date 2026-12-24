@@ -84,9 +84,9 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseCount = "(?:[1-9]\\d*|[一二两三四五六七八九十百千几数多]+)";
   const chineseMeasure = "(?:\\s*(?:篇|条|项))?";
   const chineseResultNoun = "(?:预印本|论文|记录|结果|文献|文章)";
-  const chineseResultVerb = "(?:检索到|查询到|查到|找到|发现|获取到|获得|检出|返回|产出|产生|搜到)";
-  const chineseSourceToken = "(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)";
-  const chineseConnector = "(?:通过|从|在|由|经|于)";
+  const chineseResultVerb = "(?:检索获取到|检索获得|检索得到|查询获取到|查询获得|查询得到|检索到|查询到|查到|找到|发现|获取到|获得|检出|返回|产出|产生|搜到)";
+  const chineseSourceToken = "(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\\s*[上中里])?";
+  const chineseConnector = "(?:通过|经由|从|在|由|经|于)";
   const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共|总共|一共)";
   const chineseAdverbs = `(?:${chineseAdverb}\\s*)*`;
   const chinesePassive = `${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseSourceToken}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
@@ -104,7 +104,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
   const leadingYearCitation = /\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
-  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以)\s*)?(?:(?:成功|顺利)\s*)?(?:(?:通过|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)\s*)?(?:(?:通过|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
+  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以)\s*)?(?:(?:成功|顺利)\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:获取到|获得|得到|到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
