@@ -5,6 +5,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { readDeclaredArtifact, type DeclaredArtifactOutputLike } from "../e2e/declared-artifact.ts";
+import {
+  analyzeDeclareArtifactEvents,
+  collectEventSnapshots,
+  decideDeliveryRecovery,
+  DEFAULT_DELIVERY_REPAIR_TIMEOUT_MS,
+  MAX_DELIVERY_REPAIR_TIMEOUT_MS,
+  postBoundedRepairMessage,
+  resolveDeliveryRepairTimeoutMs,
+} from "../e2e/packaged-delivery-recovery.ts";
 
 interface Fixture {
   contentById?: Record<string, { body?: string; status?: number }>;
@@ -224,4 +233,321 @@ test("auth and custom headers are forwarded to both packaged client API requests
     assert.equal(call.headers.authorization, "Bearer packaged-token");
     assert.equal(call.headers["x-e2e-case"], "j5");
   }
+});
+
+test("event snapshot helper collects per-run and subagent streams and preserves request failures", async () => {
+  const calls: string[] = [];
+  const snapshots = await collectEventSnapshots({
+    children: [{ id: "child-1" }],
+    prefix: "/api/sessions/session-1",
+    runs: [{ id: "run-1" }, { id: "run-2" }],
+    api: async (path) => {
+      calls.push(path);
+      if (path === "/api/sessions/session-1/runs/run-2/events") throw new Error("events failed");
+      if (path.includes("/streams/")) {
+        return [{
+          event: {
+            step: { id: "call-s", kind: "tool", status: "completed", toolCallId: "call-s", toolName: "declare_artifact" },
+            subagentId: "child-1",
+            type: "subagent.step",
+          },
+        }];
+      }
+      return [{
+        event: {
+          trace: {
+            details: { ok: true, artifact: { memory_uri: "artifact://trace.md" } },
+            name: "declare_artifact",
+            status: "completed",
+          },
+          type: "tool.completed",
+        },
+      }];
+    },
+  });
+
+  assert.deepEqual(calls, [
+    "/api/sessions/session-1/runs/run-1/events",
+    "/api/sessions/session-1/runs/run-1/streams/subagent-child-1/events",
+    "/api/sessions/session-1/runs/run-2/events",
+    "/api/sessions/session-1/runs/run-2/streams/subagent-child-1/events",
+  ]);
+  assert.ok(Array.isArray(snapshots["run-1"]));
+  assert.ok(Array.isArray(snapshots["run-1/subagent-child-1"]));
+  assert.deepEqual(snapshots["run-2"], { error: "events failed" });
+  assert.ok(Array.isArray(snapshots["run-2/subagent-child-1"]));
+});
+
+test("declare_artifact event analysis distinguishes unavailable, error, permission-denied, non-invocation and success", () => {
+  const unavailable = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: { error: { code: "UNKNOWN_TOOL", message: "Unknown tool: declare_artifact" }, ok: false },
+          id: "call-unavailable",
+          name: "declare_artifact",
+          output: "Unknown tool: declare_artifact",
+          status: "failed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+  assert.equal(unavailable.classification, "tool-unavailable");
+  assert.equal(unavailable.toolAvailable, false);
+  assert.equal(unavailable.primaryFailure?.id, "call-unavailable");
+  assert.equal(unavailable.primaryFailure?.name, "declare_artifact");
+  assert.match(unavailable.primaryFailure?.error ?? "", /Unknown tool/u);
+
+  const failed = analyzeDeclareArtifactEvents({
+    "run-1": [
+      { event: { trace: { id: "call-err", name: "declare_artifact", status: "running" }, type: "tool.started" } },
+      {
+        event: {
+          trace: {
+            details: { error: { code: "ARTIFACT_NAME_COLLISION", message: "Name collision" }, ok: false },
+            id: "call-err",
+            name: "declare_artifact",
+            status: "failed",
+          },
+          type: "tool.completed",
+        },
+      },
+    ],
+  });
+  assert.equal(failed.classification, "tool-error");
+  assert.equal(failed.toolAvailable, true);
+  assert.equal(failed.calls.length, 1, "started and completed events for one call merge into one record");
+  assert.equal(failed.primaryFailure?.id, "call-err");
+  assert.match(failed.primaryFailure?.error ?? "", /Name collision/u);
+
+  const denied = analyzeDeclareArtifactEvents({
+    "run-1": [
+      {
+        event: {
+          request: {
+            decision: "denied",
+            description: { kind: "tool-call", toolName: "declare_artifact" },
+            id: "perm-1",
+            resource: "workspace-code",
+            state: "denied",
+            summary: "Denied by the user.",
+            toolCallId: "call-denied",
+          },
+          type: "permission.resolved",
+        },
+      },
+      {
+        event: {
+          trace: { id: "call-denied", name: "declare_artifact", output: "Denied by the user.", status: "failed" },
+          type: "tool.completed",
+        },
+      },
+    ],
+  });
+  assert.equal(denied.classification, "permission-denied");
+  assert.equal(denied.primaryFailure?.id, "call-denied");
+  assert.equal(denied.primaryFailure?.name, "declare_artifact");
+  assert.match(denied.primaryFailure?.error ?? "", /Denied by the user/u);
+  assert.equal(denied.permissionDenials.length, 1);
+
+  const subagentDenied = analyzeDeclareArtifactEvents({
+    "run-1/subagent-child-1": [{
+      event: {
+        step: {
+          content: "Denied by the user.",
+          details: { error: { code: "PERMISSION_DENIED", message: "Denied by the user." }, ok: false },
+          id: "call-sub",
+          kind: "tool",
+          status: "failed",
+          toolCallId: "call-sub",
+          toolName: "declare_artifact",
+        },
+        subagentId: "child-1",
+        type: "subagent.step",
+      },
+    }],
+  });
+  assert.equal(subagentDenied.classification, "permission-denied");
+  assert.equal(subagentDenied.primaryFailure?.id, "call-sub");
+  assert.match(subagentDenied.primaryFailure?.error ?? "", /Denied by the user/u);
+
+  const nonInvocation = analyzeDeclareArtifactEvents({
+    "run-1": [
+      { event: { trace: { id: "call-shell", name: "run_shell", status: "completed" }, type: "tool.completed" } },
+      { event: { type: "assistant.snapshot", content: "All done." } },
+    ],
+    "run-1/subagent-child-1": { error: "HTTP 500" },
+  });
+  assert.equal(nonInvocation.classification, "model-non-invocation");
+  assert.equal(nonInvocation.invoked, false);
+  assert.equal(nonInvocation.calls.length, 0);
+  assert.equal(nonInvocation.toolAvailable, undefined);
+  assert.deepEqual(nonInvocation.snapshotErrors, [{ error: "HTTP 500", key: "run-1/subagent-child-1" }]);
+
+  const declaredOther = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: { ok: true, artifact: { name: "chart.png" } },
+          id: "call-other",
+          name: "declare_artifact",
+          output: "Artifact declared",
+          status: "completed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+  assert.equal(declaredOther.classification, "declared-without-required-files");
+  assert.equal(declaredOther.toolAvailable, true);
+  assert.equal(declaredOther.primaryFailure, undefined);
+  assert.equal(declaredOther.calls[0]?.outcome, "completed");
+});
+
+test("delivery recovery fails on recorded tool failure and sends at most one bounded repair otherwise", () => {
+  const unavailable = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: {
+        trace: {
+          details: { error: { code: "TOOL_UNAVAILABLE", message: "declare_artifact is unavailable" }, ok: false },
+          id: "call-u",
+          name: "declare_artifact",
+          status: "failed",
+        },
+        type: "tool.completed",
+      },
+    }],
+  });
+  const fail = decideDeliveryRecovery({ diagnostics: unavailable, missing: ["trace.md", "answer.txt"] });
+  assert.equal(fail.action, "fail");
+  assert.equal(fail.call?.id, "call-u");
+  assert.equal(fail.exhausted, undefined);
+  assert.match(fail.reason, /call-u/u);
+
+  const nonInvocation = analyzeDeclareArtifactEvents({});
+  const repair = decideDeliveryRecovery({
+    diagnostics: nonInvocation,
+    missing: ["trace.md", "answer.txt"],
+    repairAttempts: 0,
+  });
+  assert.equal(repair.action, "repair");
+  assert.equal(repair.attempt, 1);
+  assert.match(repair.prompt ?? "", /declare_artifact/u);
+  assert.match(repair.prompt ?? "", /trace\.md/u);
+  assert.match(repair.prompt ?? "", /answer\.txt/u);
+  assert.match(repair.prompt ?? "", /exact logical name "trace\.md"/u);
+  assert.match(repair.prompt ?? "", /exact logical name "answer\.txt"/u);
+
+  const exhausted = decideDeliveryRecovery({
+    diagnostics: nonInvocation,
+    missing: ["answer.txt"],
+    repairAttempts: 1,
+  });
+  assert.equal(exhausted.action, "fail");
+  assert.equal(exhausted.exhausted, true);
+  assert.equal(exhausted.prompt, undefined);
+  assert.equal(exhausted.call, undefined);
+  assert.match(exhausted.reason, /still missing after 1 bounded repair/u);
+
+  const declaredOther = analyzeDeclareArtifactEvents({
+    "run-1": [{
+      event: { trace: { id: "call-ok", name: "declare_artifact", status: "completed" }, type: "tool.completed" },
+    }],
+  });
+  const repairOther = decideDeliveryRecovery({
+    diagnostics: declaredOther,
+    missing: ["answer.txt"],
+    repairAttempts: 0,
+  });
+  assert.equal(repairOther.action, "repair");
+  assert.match(repairOther.prompt ?? "", /answer\.txt/u);
+  assert.doesNotMatch(repairOther.prompt ?? "", /trace\.md/u);
+  assert.match(repairOther.reason, /completed without declaring/u);
+
+  const completedZeroOutput = decideDeliveryRecovery({
+    diagnostics: nonInvocation,
+    missing: ["trace.md", "answer.txt"],
+    repairAttempts: 1,
+  });
+  assert.equal(completedZeroOutput.action, "fail", "a completed run with zero declarations is never accepted after the single repair");
+  assert.equal(decideDeliveryRecovery({ diagnostics: nonInvocation, missing: [] }).action, "delivered");
+});
+
+test("bounded repair POST sends the repair prompt once with run id and times out through its abort signal", async () => {
+  let seen: { init?: RequestInit; url?: string } = {};
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    seen = { init, url: typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url };
+    return new Response("event-stream", {
+      headers: { "x-sciencediscovery-run-id": "run-repair-1" },
+      status: 200,
+    });
+  }) as typeof fetch;
+
+  const result = await postBoundedRepairMessage({
+    content: "Repair missing trace.md and answer.txt with declare_artifact",
+    fetchImpl: fakeFetch,
+    headers: { authorization: "Bearer local-token" },
+    timeoutMs: 1_234,
+    url: "http://127.0.0.1:43210/api/sessions/session-1/messages",
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 200);
+  assert.equal(result.runId, "run-repair-1");
+  assert.equal(seen.url, "http://127.0.0.1:43210/api/sessions/session-1/messages");
+  assert.equal(seen.init?.method, "POST");
+  const headers = new Headers(seen.init?.headers);
+  assert.equal(headers.get("content-type"), "application/json");
+  assert.equal(headers.get("authorization"), "Bearer local-token");
+  assert.deepEqual(JSON.parse(String(seen.init?.body)), {
+    content: "Repair missing trace.md and answer.txt with declare_artifact",
+  });
+
+  const nonOk = await postBoundedRepairMessage({
+    content: "repair",
+    fetchImpl: (async () => new Response("Session not found", { status: 404 })) as typeof fetch,
+    headers: {},
+    timeoutMs: 1_000,
+    url: "http://127.0.0.1:43210/api/sessions/missing/messages",
+  });
+  assert.equal(nonOk.ok, false);
+  assert.equal(nonOk.status, 404);
+  assert.match(nonOk.error ?? "", /HTTP 404/u);
+
+  let signalSeen: AbortSignal | undefined;
+  let aborted = false;
+  const hangingFetch = ((_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    signalSeen = init?.signal ?? undefined;
+    return new Promise<Response>((_resolve, reject) => {
+      signalSeen?.addEventListener("abort", () => {
+        aborted = true;
+        reject(new Error("aborted"));
+      }, { once: true });
+    });
+  }) as typeof fetch;
+  const started = Date.now();
+  const timedOut = await postBoundedRepairMessage({
+    content: "repair",
+    fetchImpl: hangingFetch,
+    headers: {},
+    timeoutMs: 25,
+    url: "http://127.0.0.1:43210/api/sessions/session-1/messages",
+  });
+  assert.ok(Date.now() - started < 1_000, "bounded repair must return promptly after its timeout");
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.timedOut, true);
+  assert.equal(signalSeen?.aborted, true);
+  assert.equal(aborted, true);
+  assert.match(timedOut.error ?? "", /timed out after 25ms/u);
+});
+
+test("repair timeout resolution defaults to the bounded 600_000 ms ceiling and honours smaller overrides", () => {
+  assert.equal(DEFAULT_DELIVERY_REPAIR_TIMEOUT_MS, 600_000);
+  assert.equal(MAX_DELIVERY_REPAIR_TIMEOUT_MS, 600_000);
+  assert.equal(resolveDeliveryRepairTimeoutMs(undefined), 600_000);
+  assert.equal(resolveDeliveryRepairTimeoutMs(""), 600_000);
+  assert.equal(resolveDeliveryRepairTimeoutMs("not-a-number"), 600_000);
+  assert.equal(resolveDeliveryRepairTimeoutMs("-5"), 600_000);
+  assert.equal(resolveDeliveryRepairTimeoutMs("120000"), 120_000);
+  assert.equal(resolveDeliveryRepairTimeoutMs("9999999"), 600_000);
 });
