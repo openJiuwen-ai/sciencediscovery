@@ -344,6 +344,12 @@ export class ScheduleService {
     this.deliver = handler;
   }
 
+  /** A Session moved to another Project: its schedules deliver into the
+   *  Session's current Project from now on. */
+  reassignSessionProject(sessionId: string, projectId: string): void {
+    this.db.prepare("UPDATE schedules SET project = ? WHERE session = ?").run(projectId, sessionId);
+  }
+
   setSessionStatus(check: ((sessionId: string) => ScheduleSessionAvailability) | undefined): void {
     this.sessionStatus = check;
   }

@@ -2331,6 +2331,42 @@ def delete_session_graph(*, session_id: str) -> dict[str, Any]:
         raise
 
 
+def reproject_artifacts_graph(*, artifact_ids: list[str], project_id: str) -> dict[str, Any]:
+    """Repoint Artifact version nodes at the Project their Session moved to.
+
+    Artifact nodes are project-scoped (carry ``project_id``) while private
+    nodes follow their Session by ``session_id``. A moved Session keeps its
+    private nodes; only its Artifact nodes need the new project id, otherwise
+    deleting the old Project's graph would sweep them away.
+    """
+    driver = handle()
+    if not driver.is_reachable():
+        log.warning("reproject_artifacts_graph skipped: graph unreachable (project=%s artifacts=%d)",
+                    project_id, len(artifact_ids))
+        return {"status": "degraded", "reason": "memory_graph_unreachable", "updated": 0}
+    if not artifact_ids:
+        return {"status": "healthy", "updated": 0}
+    try:
+        with driver.session() as session:
+            rec = session.run(
+                """
+                UNWIND $ids AS aid
+                MATCH (a:Artifact {artifact_id: aid})
+                SET a.project_id = $pid
+                RETURN count(a) AS updated
+                """,
+                ids=artifact_ids,
+                pid=project_id,
+            ).single()
+            updated = int(rec["updated"]) if rec else 0
+        log.info("reproject_artifacts_graph done: project=%s artifacts=%d updated=%d",
+                 project_id, len(artifact_ids), updated)
+        return {"status": "healthy", "updated": updated}
+    except Exception as exc:
+        log.exception("reproject_artifacts_graph failed: project=%s: %s", project_id, exc)
+        raise
+
+
 def delete_project_graph(*, project_id: str, session_ids: list[str]) -> dict[str, Any]:
     """Physically delete every node belonging to a project.
 

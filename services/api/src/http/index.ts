@@ -4551,6 +4551,39 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
+      const sessionMoveMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/move$/);
+      if (sessionMoveMatch && request.method === "POST") {
+        const sessionId = decodePathParam(sessionMoveMatch[1]!, "sessionId");
+        const existingSession = store.getSession(sessionId);
+        if (!existingSession) return sendError(response, 404, "Session not found");
+        const body = await readJson<{ projectId?: unknown }>(request);
+        if (typeof body.projectId !== "string" || !body.projectId.trim()) {
+          return sendError(response, 400, "projectId is required");
+        }
+        const targetProjectId = body.projectId.trim();
+        if (!store.getProject(targetProjectId)) return sendError(response, 404, "Project not found");
+        if (targetProjectId === existingSession.projectId) {
+          return sendError(response, 409, "The Session is already in this Project", "SESSION_MOVE_SAME_PROJECT");
+        }
+        if (await sessionHasActiveRun(store, sessionId)) {
+          return sendError(response, 409, "Cannot move a Session during an active run", "SESSION_MOVE_ACTIVE_RUN");
+        }
+        if (await packageExports.hasActiveExport(existingSession.projectId, sessionId)) {
+          return sendError(response, 409, "Cannot move a Session while a research package export is running for it", "SESSION_MOVE_ACTIVE_EXPORT");
+        }
+        if ((await evolutionStore.listActiveRunsForSessions([sessionId])).length > 0) {
+          return sendError(response, 409, "Cannot move a Session while an evolution search is running", "SESSION_MOVE_ACTIVE_EVOLUTION");
+        }
+        // The workspace path and persistent kernels move with the Session's
+        // Project; leave no kernel bound to the old directory.
+        await teardownSessionKernels(sessionId, "Session moved to another Project; persistent memory was lost");
+        const moved = await store.moveSession(sessionId, targetProjectId);
+        exportPreviews.cancel(existingSession.projectId, sessionId);
+        memoryGraphSink.reprojectArtifacts(targetProjectId, moved.movedArtifactIds);
+        sendJson(response, 200, moved.session);
+        return;
+      }
+
       const sessionArchiveMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/(archive|restore)$/);
       if (sessionArchiveMatch && request.method === "POST") {
         if (await sessionHasActiveRun(store, sessionArchiveMatch[1]!)) {
@@ -4678,6 +4711,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const sessionId = sessionMatch[1]!;
         const existingSession = store.getSession(sessionId);
         if (!existingSession) return sendError(response, 404, "Session not found");
+        if (Object.hasOwn(body as object, "projectId")) {
+          return sendError(
+            response,
+            400,
+            "Use POST /api/sessions/<id>/move to change a Session's Project",
+            "SESSION_MOVE_REQUIRED",
+          );
+        }
         const requestedApprovalMode = body.approvalMode;
         const { approvalMode: _approvalMode, ...remaining } = body;
         const hasRemainingChanges = Object.values(remaining).some((value) => value !== undefined);

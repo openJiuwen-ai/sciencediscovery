@@ -150,6 +150,20 @@ export function updateSession(
   });
 }
 
+/** Move a Session (with its workspace, artifacts and live state) to another
+ *  Project, including the inbox Project. The server validates the target and
+ *  refuses a read-only Session, an active run, or a running export. */
+export function moveSession(
+  client: ApiClient,
+  sessionId: string,
+  projectId: string,
+): Promise<Session> {
+  return client.request<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/move`, {
+    body: JSON.stringify({ projectId }),
+    method: "POST",
+  });
+}
+
 /** The Session's own settings record: `overrides` is what it has pinned,
  *  `sources` says which layer each field came from. The Idea Tree card reads
  *  this so it opens on the values in force rather than on the global ones. */

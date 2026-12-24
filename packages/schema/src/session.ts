@@ -1014,6 +1014,11 @@ export interface CreateSessionRequest {
   title?: string;
 }
 
+/** `POST /api/sessions/<id>/move` body: the Project the Session moves to. */
+export interface MoveSessionRequest {
+  projectId: string;
+}
+
 export interface UpdateSessionRequest {
   approvalMode?: ApprovalMode;
   autoApplyLowRiskConfiguration?: boolean;

@@ -1151,6 +1151,29 @@ test("MemoryGraphSink.cleanupProject posts the right shape and never throws when
   }
 });
 
+test("MemoryGraphSink.reprojectArtifacts posts the moved artifact ids and never throws", async () => {
+  let captured: { path: string; body: unknown } | null = null;
+  const server = await startFakeMemoryGraph((_path, body) => {
+    captured = { path: _path, body };
+    return { status: 500, json: { detail: "boom" } };
+  });
+  const url = `http://127.0.0.1:${portOf(server)}`;
+  try {
+    const client = new MemoryGraphClient({ url, token: "test-token" });
+    const sink = new MemoryGraphSink(client, () => true);
+    sink.reprojectArtifacts("proj-new", ["art-1", "art-2"]);
+    for (let attempt = 0; attempt < 50 && !captured; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(captured, "the sink should have posted to the sidecar");
+    const c = captured as { path: string; body: unknown };
+    assert.equal(c.path, "/move/artifacts");
+    assert.deepEqual(c.body, { artifact_ids: ["art-1", "art-2"], project_id: "proj-new" });
+  } finally {
+    await close(server);
+  }
+});
+
 test("MemoryGraphSink.cleanup* is a no-op when disabled (no network call)", async () => {
   let calls = 0;
   const server = await startFakeMemoryGraph(() => { calls += 1; return { status: 200, json: { status: "healthy" } }; });

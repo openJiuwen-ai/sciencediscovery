@@ -83,6 +83,8 @@ interface Props {
   /** The Projects the user made, oldest first. The inbox is not among them:
    *  its Sessions are the `recent` list, and it gets no fold. */
   projects: Project[];
+  /** The inbox Project's id, so a Session in a Project can be moved back to 会话. */
+  inboxProjectId?: string;
   /** The Sessions that belong to no Project, newest first. */
   recent: Session[];
   /** Every Session's own unfinished run, keyed by Session id. A row shows its
@@ -123,6 +125,37 @@ export function archiveActionFor(
   // while the pointer is on 归档, not left sitting in the menu.
   if (session.archivedAt !== undefined) return { disabled: false, label: TEXT.menu.restore };
   return { disabled: false, label: TEXT.menu.archive, hint: TEXT.errors.archiveTearsDownKernel };
+}
+
+export interface MoveTarget {
+  id: string;
+  label: string;
+}
+
+/**
+ * What the Session row's 移动到项目 entry offers, and when it is inert.
+ *
+ * Mirrors what the service refuses (`moveSession`): a read-only snapshot, an
+ * archived Session, an active run, or an external-workspace Project on either
+ * side. The same function feeds the menu's standing note.
+ */
+export function moveActionFor(
+  session: Pick<Session, "archivedAt" | "researchSnapshot">,
+  running: boolean,
+  targets: readonly MoveTarget[],
+  sourceExternal = false,
+): { disabled: boolean; note?: string; targets: readonly MoveTarget[] } {
+  if (session.archivedAt !== undefined) {
+    return { disabled: true, note: TEXT.errors.moveBlockedArchived, targets };
+  }
+  const snapshot = session.researchSnapshot;
+  if (snapshot && (snapshot.role === "imported_snapshot" || snapshot.state !== "ready")) {
+    return { disabled: true, note: TEXT.errors.moveBlockedReadOnly, targets };
+  }
+  if (running) return { disabled: true, note: TEXT.errors.moveBlockedByRun, targets };
+  if (sourceExternal) return { disabled: true, note: TEXT.errors.moveBlockedExternal, targets };
+  if (targets.length === 0) return { disabled: true, note: TEXT.errors.moveNoTargets, targets };
+  return { disabled: false, targets };
 }
 
 function basename(session: Session): string {
@@ -212,6 +245,7 @@ export function Sidebar({
   activeSessionId,
   onToggleSidebar,
   projects,
+  inboxProjectId,
   recent,
   resize,
   sessionRuns,
@@ -388,6 +422,16 @@ export function Sidebar({
     // indicator, and its 归档 entry is inert for the same reason. One read for
     // the menu's four uses, so the label, hint and note cannot disagree.
     const archive = archiveActionFor(session, activeRun !== undefined);
+    const sourceExternal = projects.find((project) => project.id === session.projectId)?.workspaceKind === "external";
+    const moveTargets: MoveTarget[] = [
+      ...projects
+        .filter((project) => project.id !== session.projectId && project.workspaceKind !== "external")
+        .map((project) => ({ id: project.id, label: project.name })),
+      ...(inboxProjectId !== undefined && inboxProjectId !== session.projectId
+        ? [{ id: inboxProjectId, label: TEXT.sidebar.recent }]
+        : []),
+    ];
+    const move = moveActionFor(session, activeRun !== undefined, moveTargets, sourceExternal);
     return (
       <div className={`side-row side-sub${active ? " is-active" : ""}`} key={session.id}>
         <button
@@ -445,6 +489,23 @@ export function Sidebar({
                     label: TEXT.menu.rename,
                     onSelect: () => setRenaming({ kind: "session", session, value: sessionTitle(session.title) }),
                   },
+                  {
+                    // A folder with an arrow: filing the Session somewhere else.
+                    icon: (
+                      <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
+                        <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+                        <path d="M12 11v5m-2.5-2.5L12 16l2.5-2.5" />
+                      </svg>
+                    ),
+                    disabled: move.disabled,
+                    ...(move.disabled ? {} : {
+                      submenu: move.targets.map((target) => ({
+                        label: target.label,
+                        onSelect: () => void actions.moveSession(session, target.id),
+                      })),
+                    }),
+                    label: TEXT.menu.moveToProject,
+                  },
                   // Archiving is reversible — the Session waits in 设置 → 会话管理
                   // and can be restored — so it runs without a confirmation
                   // dialog. What it does *not* give back is a hint on this entry,
@@ -492,7 +553,7 @@ export function Sidebar({
                     onSelect: () => void actions.deleteSession(session),
                   },
                 ],
-                ...(archive.note !== undefined ? { note: archive.note } : {}),
+                ...((archive.note ?? move.note) !== undefined ? { note: archive.note ?? move.note } : {}),
               })
             }
             title={TEXT.sessionBar.sessionMenu}

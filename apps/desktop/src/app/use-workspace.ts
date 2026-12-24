@@ -77,6 +77,7 @@ import {
   listRuns,
   listSessions,
   listWorkspaceFiles,
+  moveSession as moveSessionRequest,
   publishWorkspaceArtifact as publishWorkspaceArtifactRequest,
   reorderSessionRunQueue,
   readArtifactVersion,
@@ -440,6 +441,9 @@ export interface WorkspaceActions {
   applyQuotaSettings: (settings: import("../api/types.js").SystemQuotaSettings) => void;
   /** Reconcile a saved card and follow its server-created continuation. */
   refreshConfiguration: (request: DesktopConfigurationRequest) => void;
+  /** File a Session into another Project (including 会话). The lists, the
+   *  open detail and the artifact/workspace panels follow the new Project. */
+  moveSession: (session: Session, projectId: string) => Promise<void>;
   /** Re-read session rows after research import, continuation or branching. */
   refreshSessions: () => Promise<void>;
   /** Take one card out of the composer. The file stays in the workspace: the
@@ -4278,6 +4282,22 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           id: session.id,
           operation: async () => adoptSessionReply(await restoreSessionRequest(client, session.id)),
         }),
+      moveSession: (session, projectId) =>
+        mutate({
+          id: session.id,
+          operation: async () => {
+            const updated = await moveSessionRequest(client, session.id, projectId);
+            adoptSessionReply(updated);
+            if (sessionRef.current === updated.id) {
+              projectRef.current = updated.projectId;
+              setActiveProjectId(updated.projectId);
+              writeRememberedProject(modelStorage(), updated.projectId);
+            }
+          },
+          after: () => {
+            if (sessionRef.current === session.id) void refreshPanel(session.id);
+          },
+        }),
       deleteSession: (session, onSettled) =>
         confirmAction({
           accept: TEXT.menu.delete,
@@ -4392,6 +4412,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       publishWorkspaceArtifact,
       refreshCatalog,
       refreshConfiguration,
+      refreshPanel,
       refreshSessionLists,
       removeAttachment,
       report,
