@@ -1209,6 +1209,17 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         });
       }
 
+      const sessionMove = /^\/api\/sessions\/([^/]+)\/move$/.exec(path);
+      if (sessionMove && method === "POST") {
+        const id = sessionMove[1]!;
+        const index = state.sessions.findIndex((entry) => entry.id === id);
+        if (index === -1) return json(route, 404, { error: "session not found" });
+        const input = JSON.parse(body ?? "{}") as { projectId?: string };
+        if (!input.projectId) return json(route, 400, { error: "projectId is required" });
+        state.sessions[index] = { ...state.sessions[index]!, projectId: input.projectId, updatedAt: newUpdatedAt() };
+        return json(route, 200, state.sessions[index]);
+      }
+
       const sessionRoute = /^\/api\/sessions\/([^/]+)$/.exec(path);
       if (sessionRoute) {
         const id = sessionRoute[1]!;

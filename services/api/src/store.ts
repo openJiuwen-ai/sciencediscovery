@@ -359,6 +359,39 @@ interface StagedDeletion {
   committed?: boolean;
 }
 
+type MoveStorageKind = "session" | "idea-research" | "idea-trees";
+
+/** One rename in a Session move. A crash between the rename and the catalog
+ *  flip is resolved by reading which Project the catalog names for the
+ *  Session: committed means finish into `target`, otherwise restore `source`. */
+interface StagedMoveEntry {
+  kind: MoveStorageKind;
+  source: string;
+  staged: string;
+  target: string;
+}
+
+interface StagedMove {
+  entries: StagedMoveEntry[];
+  fromProjectId: string;
+  root: string;
+  sessionId: string;
+  toProjectId: string;
+}
+
+export interface MoveSessionResult {
+  movedArtifactIds: string[];
+  session: Session;
+}
+
+/** Post-commit side effects for a moved Session; mirrors are idempotent. */
+export interface MoveCommittedEvent {
+  artifactIds: string[];
+  fromProjectId: string;
+  sessionId: string;
+  toProjectId: string;
+}
+
 /**
  * A Project starts with every installed skill on.
  *
@@ -554,6 +587,9 @@ interface CatalogRollback {
   deletedSubagents: string[];
   deletedWorkspaceFiles: string[];
   deletedWorkspaceRevisions: string[];
+  pendingSubagents: Array<[string, Subagent]>;
+  pendingWorkspaceFiles: Array<[string, WorkspaceFileRecord]>;
+  pendingWorkspaceRevisions: Array<[string, WorkspaceFileRevision]>;
   persisted: PersistedCatalog;
   subagents: Subagent[];
   workspaceFileRecords: WorkspaceFileRecord[];
@@ -1030,6 +1066,30 @@ export class SessionStore {
   private transferStore?: WorkspaceTransfers;
   private loaded = false;
   private saveQueue = Promise.resolve();
+  private readonly moveListeners = new Set<(event: MoveCommittedEvent) => void>();
+  private readonly pendingMoveEvents: MoveCommittedEvent[] = [];
+  private readonly movingSessions = new Set<string>();
+
+  /** Subscribe to committed moves (normal and startup recovery). Returns an
+   *  unsubscribe function. Events that arrived before the first listener are
+   *  replayed when it subscribes. */
+  addMoveListener(listener: (event: MoveCommittedEvent) => void): () => void {
+    this.moveListeners.add(listener);
+    for (const event of this.pendingMoveEvents.splice(0)) {
+      try { listener(event); } catch (error) { console.warn("Could not deliver pending move side effect:", error); }
+    }
+    return () => { this.moveListeners.delete(listener); };
+  }
+
+  private notifyMoveCommitted(event: MoveCommittedEvent): void {
+    if (this.moveListeners.size === 0) {
+      this.pendingMoveEvents.push(event);
+      return;
+    }
+    for (const listener of this.moveListeners) {
+      try { listener(event); } catch (error) { console.warn("Could not deliver move side effect:", error); }
+    }
+  }
   /** Physical reclamation outlives the request that asked for it; deletes queue
    *  here so two large Workspaces are never hashed at the same time. */
   private deletionWork: Promise<void> = Promise.resolve();
@@ -1108,6 +1168,9 @@ export class SessionStore {
   /** Idea Tree researches whose completion must reach the Agent even if the
    *  client that started them restarted before the engine finished. */
   recordIdeaBackgroundTarget(sessionId: string, researchId: string): void {
+    if (this.movingSessions.has(sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     if (!this.database) return;
     this.database.prepare("INSERT OR IGNORE INTO idea_background_targets(session, research) VALUES (?, ?)").run(sessionId, researchId);
   }
@@ -1927,20 +1990,24 @@ export class SessionStore {
       const deletedAt = typeof legacy.deletedAt === "string" && legacy.deletedAt ? legacy.deletedAt : undefined;
       const baseName = (legacy.name ?? legacy.logicalName).trim();
       let name = baseName;
-      let key = `${projectId}\0${name}`;
+      // Artifact identity is per Session: two Sessions in one Project may each
+      // publish `report.md` (new_artifact), and moving a Session into a Project
+      // that already has that name must not rename it on the next load.
+      let key = `${projectId}\0${createdInSessionId}\0${name}`;
       if (!deletedAt) {
         if (usedArtifactNames.has(key)) {
           name = `${baseName} (s-${createdInSessionId.slice(0, 8)})`;
-          key = `${projectId}\0${name}`;
+          key = `${projectId}\0${createdInSessionId}\0${name}`;
           if (usedArtifactNames.has(key)) name = `${name}-${legacy.id.slice(0, 8)}`;
         }
-        usedArtifactNames.add(`${projectId}\0${name}`);
+        usedArtifactNames.add(`${projectId}\0${createdInSessionId}\0${name}`);
       }
       const firstVersion = savedVersionsByArtifactId.get(legacy.id)?.toSorted((left, right) => left.version - right.version)[0];
       const origin: ArtifactOrigin = legacy.origin
         ?? (firstVersion?.executionRunIds?.length ? "legacy_auto" : "user_upload");
       return [{
         createdAt: legacy.createdAt,
+        createdInProjectId: legacy.createdInProjectId ?? projectId,
         createdInSessionId,
         createdInSessionTitle: legacy.createdInSessionTitle ?? session?.title ?? "Deleted Session",
         currentVersion: legacy.currentVersion,
@@ -2108,6 +2175,7 @@ export class SessionStore {
       await this.saveCatalog();
     }
     await this.recoverTrashOperations();
+    await this.recoverMoveOperations();
     await this.rebuildActiveRunIndex();
     this.loaded = true;
   }
@@ -2131,9 +2199,9 @@ export class SessionStore {
    * from memory but not committed. A failed write restores the pre-mutate
    * catalog, including rows added while this save waited for the queue.
    */
-  private async saveCatalog(mutate?: () => void): Promise<void> {
+  private async saveCatalog(mutate?: () => void, inTransaction?: (database: DatabaseSync) => void): Promise<void> {
     const apply = () => {
-      const previous = mutate ? this.snapshotCatalogForRollback() : undefined;
+      const previous = mutate || inTransaction ? this.snapshotCatalogForRollback() : undefined;
       try {
         mutate?.();
         const database = this.database;
@@ -2143,6 +2211,7 @@ export class SessionStore {
         // a file whose row is not there yet.
         database.exec("BEGIN IMMEDIATE");
         try {
+          inTransaction?.(database);
           database.prepare("INSERT INTO catalog_state (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json")
             .run(JSON.stringify(this.persistedCatalog()));
           this.flushSideTables(database);
@@ -2219,6 +2288,9 @@ export class SessionStore {
       deletedSubagents: [...this.deletedSubagents],
       deletedWorkspaceFiles: [...this.deletedWorkspaceFiles],
       deletedWorkspaceRevisions: [...this.deletedWorkspaceRevisions],
+      pendingSubagents: [...this.pendingSubagents.entries()],
+      pendingWorkspaceFiles: [...this.pendingWorkspaceFiles.entries()],
+      pendingWorkspaceRevisions: [...this.pendingWorkspaceRevisions.entries()],
       persisted: structuredClone(this.persistedCatalog()),
       subagents: [...this.catalog.subagents],
       workspaceFileRecords: [...this.catalog.workspaceFileRecords],
@@ -2241,6 +2313,15 @@ export class SessionStore {
     for (const id of snapshot.deletedWorkspaceFiles) this.deletedWorkspaceFiles.add(id);
     this.deletedWorkspaceRevisions.clear();
     for (const id of snapshot.deletedWorkspaceRevisions) this.deletedWorkspaceRevisions.add(id);
+    // Rows staged by the failed mutation must not be flushed by the next save:
+    // the catalog arrays are back on the old values, and the side-table upserts
+    // must be back to whatever was already pending before this transaction.
+    this.pendingSubagents.clear();
+    for (const [id, value] of snapshot.pendingSubagents) this.pendingSubagents.set(id, value);
+    this.pendingWorkspaceFiles.clear();
+    for (const [id, value] of snapshot.pendingWorkspaceFiles) this.pendingWorkspaceFiles.set(id, value);
+    this.pendingWorkspaceRevisions.clear();
+    for (const [id, value] of snapshot.pendingWorkspaceRevisions) this.pendingWorkspaceRevisions.set(id, value);
     this.dropWorkspaceProvenanceCache();
   }
 
@@ -2436,6 +2517,9 @@ export class SessionStore {
   }
 
   private async withWorkspaceFileMutation<T>(sessionId: string, mutation: () => Promise<T>): Promise<T> {
+    if (this.movingSessions.has(sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     const previous = this.workspaceFileMutationQueues.get(sessionId) ?? Promise.resolve();
     let release!: () => void;
     const next = new Promise<void>((resolveRelease) => {
@@ -2445,6 +2529,9 @@ export class SessionStore {
     this.workspaceFileMutationQueues.set(sessionId, queued);
     try {
       await previous.catch(() => {});
+      if (this.movingSessions.has(sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       return await mutation();
     } finally {
       release();
@@ -2952,6 +3039,650 @@ export class SessionStore {
       }
     }
   }
+
+  /** Move journal validation: every path must stay inside the data directory
+   *  and every staging path inside its own `.moves/<id>` root. */
+  private moveOperation(root: string, parsed: unknown): StagedMove | undefined {
+    if (!parsed || typeof parsed !== "object") return undefined;
+    const candidate = parsed as Partial<StagedMove>;
+    if (typeof candidate.sessionId !== "string" || typeof candidate.fromProjectId !== "string"
+      || typeof candidate.toProjectId !== "string" || !Array.isArray(candidate.entries)) return undefined;
+    const entries: StagedMoveEntry[] = [];
+    for (const entry of candidate.entries) {
+      if (!entry || !["session", "idea-research", "idea-trees"].includes(String(entry.kind))
+        || typeof entry.source !== "string" || typeof entry.staged !== "string" || typeof entry.target !== "string") return undefined;
+      if (!isStrictlyInside(this.dataDir, entry.source) || !isStrictlyInside(this.dataDir, entry.target)
+        || !isStrictlyInside(root, entry.staged)) return undefined;
+      entries.push({ kind: entry.kind as MoveStorageKind, source: entry.source, staged: entry.staged, target: entry.target });
+    }
+    return { entries, fromProjectId: candidate.fromProjectId, root, sessionId: candidate.sessionId, toProjectId: candidate.toProjectId };
+  }
+
+  /** Finish a committed move: place staged trees at their target paths and
+   *  repoint Idea Tree research documents at the new Project. Idempotent, so
+   *  recovery can retry it after a crash. */
+  private async finishMoveOperation(operation: StagedMove): Promise<void> {
+    for (const entry of operation.entries) {
+      if (await this.pathExists(entry.staged)) {
+        if (await this.pathExists(entry.target)) {
+          throw new Error(`Cannot finish moving Session data because ${entry.target} already exists`);
+        }
+        await mkdir(dirname(entry.target), { recursive: true });
+        await this.moveFile(entry.staged, entry.target);
+      }
+    }
+    for (const entry of operation.entries) {
+      if (entry.kind === "idea-research" && await this.pathExists(entry.target)) {
+        await this.rewriteIdeaResearchProject(entry.target, operation.toProjectId);
+      }
+    }
+    await rm(operation.root, { force: true, recursive: true });
+  }
+
+  /** Undo an uncommitted move: put every staged tree back where it came from. */
+  private async restoreMoveOperation(operation: StagedMove): Promise<void> {
+    for (const entry of operation.entries.toReversed()) {
+      if (!await this.pathExists(entry.staged)) continue;
+      if (await this.pathExists(entry.source)) {
+        throw new Error(`Cannot restore moved Session data because ${entry.source} already exists`);
+      }
+      await mkdir(dirname(entry.source), { recursive: true });
+      await this.moveFile(entry.staged, entry.source);
+    }
+    await rm(operation.root, { force: true, recursive: true });
+  }
+
+  private async ideaResearchDocuments(directory: string): Promise<Array<{ name: string; state: Record<string, unknown> }>> {
+    let names: string[];
+    try {
+      names = (await readdir(directory, { withFileTypes: true }))
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+        .map((entry) => entry.name);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    const documents: Array<{ name: string; state: Record<string, unknown> }> = [];
+    for (const name of names) {
+      let state: unknown;
+      try { state = JSON.parse(await readFile(resolve(directory, name), "utf8")); }
+      catch (error) {
+        throw new Error(`Cannot read Idea Tree research document ${name}: ${errorDetail(error)}`);
+      }
+      if (!isRecord(state)) throw new Error(`Idea Tree research document ${name} is not an object`);
+      documents.push({ name, state });
+    }
+    return documents;
+  }
+
+  private async assertIdeaResearchReadable(directory: string): Promise<void> {
+    try {
+      await this.ideaResearchDocuments(directory);
+    } catch (error) {
+      throw new SessionStoreHttpError(
+        `The Session's Idea Tree research data could not be read; repair it before moving the Session. (${errorDetail(error)})`,
+        409,
+        "SESSION_MOVE_UNREADABLE_RESEARCH",
+      );
+    }
+  }
+
+  /** Idea Tree research documents carry `projectId` inside each JSON; its
+   *  `list` projection also mirrors it. Each rewrite is temp-write + fsync +
+   *  rename, matching the research store, and its summary is removed because
+   *  the old size/mtime marker no longer names the replaced document. */
+  private async rewriteIdeaResearchProject(directory: string, projectId: string): Promise<void> {
+    for (const { name, state } of await this.ideaResearchDocuments(directory)) {
+      if (state.projectId === projectId) continue;
+      const file = resolve(directory, name);
+      const temporary = resolve(directory, `.research-${randomUUID()}.tmp`);
+      try {
+        const handle = await open(temporary, "w");
+        try {
+          await handle.writeFile(JSON.stringify({ ...state, projectId }), "utf8");
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        await this.moveFile(temporary, file);
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        throw error;
+      }
+      await rm(resolve(directory, ".summaries", name), { force: true });
+    }
+  }
+
+  /** Finish or roll back moves that a crash left in `.moves`. The catalog is
+   *  the commit point: its Session row names the destination Project only
+   *  after the same SQLite transaction rewrote the artifacts, versions and
+   *  provenance rows. */
+  private async recoverMoveOperations(): Promise<void> {
+    const movesRoot = resolve(this.dataDir, ".moves");
+    let directories;
+    try {
+      directories = await readdir(movesRoot, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    for (const directory of directories.filter((entry) => entry.isDirectory())) {
+      const root = resolve(movesRoot, directory.name);
+      try {
+        const operation = this.moveOperation(root, JSON.parse(await readFile(resolve(root, "operation.json"), "utf8")));
+        if (!operation) throw new Error("Invalid move operation manifest");
+        const sourceSessionDir = resolve(this.dataDir, "projects", operation.fromProjectId, "sessions", operation.sessionId);
+        const targetSessionDir = resolve(this.dataDir, "projects", operation.toProjectId, "sessions", operation.sessionId);
+        await withWorkspaceRetirement(
+          new VersionStore(this.dataDir),
+          [sourceSessionDir, targetSessionDir],
+          root,
+          async (_roots, reopen) => {
+            const session = this.getSession(operation.sessionId);
+            if (session && session.projectId === operation.toProjectId) {
+              await this.finishMoveOperation(operation);
+              this.dropWorkspaceProvenanceCache();
+              this.notifyMoveCommitted({
+                artifactIds: this.catalog.artifacts
+                  .filter((artifact) => artifact.projectId === operation.toProjectId && artifact.createdInSessionId === operation.sessionId)
+                  .map((artifact) => artifact.id),
+                fromProjectId: operation.fromProjectId,
+                sessionId: operation.sessionId,
+                toProjectId: operation.toProjectId,
+              });
+            } else if (!session) {
+              await rm(root, { force: true, recursive: true });
+            } else if (session.projectId === operation.fromProjectId) {
+              await this.restoreMoveOperation(operation);
+            } else {
+              throw new Error(`Session ${operation.sessionId} is in an unexpected Project`);
+            }
+            reopen();
+          },
+          () => this.moveWorkspaceRoots(operation.sessionId, operation.fromProjectId),
+          {
+            isDanglingOwner: (owner) => this.isDanglingMoveOwner(owner),
+            lockTimeoutMs: this.deletionLockTimeoutMs,
+          },
+        );
+      } catch (error) {
+        console.warn(`Could not recover move staging directory ${root}:`, error);
+      }
+    }
+  }
+
+  /** Workspace roots the move fence must lock: the Session workspace and any
+   *  subagent child workspaces under its source directory. */
+  private async moveWorkspaceRoots(sessionId: string, projectId: string): Promise<string[]> {
+    const sessionDir = resolve(this.dataDir, "projects", projectId, "sessions", sessionId);
+    const roots: string[] = [];
+    const workspace = resolve(sessionDir, "workspace");
+    if (await this.pathExists(workspace)) roots.push(workspace);
+    const children = resolve(sessionDir, "agent-workspaces");
+    if (await this.pathExists(children)) {
+      for (const child of await readdir(children, { withFileTypes: true })) {
+        if (child.isDirectory()) roots.push(resolve(children, child.name));
+      }
+    }
+    return roots;
+  }
+
+  /** A fence owned by a move journal is dead once that journal is gone or
+   *  unreadable; only then may another operation take it over. */
+  private async isDanglingMoveOwner(owner: string): Promise<boolean> {
+    const movesRoot = resolve(this.dataDir, ".moves");
+    if (!isStrictlyInside(movesRoot, owner)) return false;
+    let manifest: string;
+    try {
+      manifest = await readFile(resolve(owner, "operation.json"), "utf8");
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+    try {
+      return this.moveOperation(owner, JSON.parse(manifest)) === undefined;
+    } catch {
+      return true;
+    }
+  }
+
+  /** Re-run the active-work guards under the workspace fence and session lock;
+   *  catches a run or metadata write admitted between the first check and the
+   *  directory rename. */
+  private async assertMoveStillAdmitted(sessionId: string, sourceProjectId: string): Promise<void> {
+    const current = this.assertSessionWritable(sessionId);
+    if (current.projectId !== sourceProjectId) throw new Error("Session changed while the move was running");
+    const pendingRuns = this.arrayMutationQueues.get(this.sessionRunsPath(sessionId));
+    if (pendingRuns) await pendingRuns.catch(() => undefined);
+    const pendingWorkspaceFiles = this.workspaceFileMutationQueues.get(sessionId);
+    if (pendingWorkspaceFiles) await pendingWorkspaceFiles.catch(() => undefined);
+    const runs = await this.listSessionRuns(sessionId);
+    if (runs.some((run) => run.status === "running" || run.status === "blocked" || run.status === "queued")) {
+      throw new SessionStoreHttpError("Cannot move a Session during an active run", 409, "SESSION_MOVE_ACTIVE_RUN");
+    }
+    if (this.listIdeaBackgroundTargets().some((targetResearch) => targetResearch.sessionId === sessionId)) {
+      throw new SessionStoreHttpError(
+        "Cannot move a Session while its Idea Tree research is running",
+        409,
+        "SESSION_MOVE_ACTIVE_RESEARCH",
+      );
+    }
+    const jobs = await this.listArtifactJobs(sessionId).catch(() => [] as ArtifactJob[]);
+    if (jobs.some((job) => ["queued", "retrying", "running", "verifying"].includes(job.state))) {
+      throw new SessionStoreHttpError(
+        "Cannot move a Session while an Artifact download is in progress",
+        409,
+        "SESSION_MOVE_ACTIVE_ARTIFACT_JOB",
+      );
+    }
+  }
+
+  private moveBoundaryError(error: unknown): SessionStoreHttpError {
+    if (error instanceof SessionStoreHttpError) return error;
+    if (error instanceof WorkspaceRetirementConflictError || error instanceof WorkspaceRetirementBusyError || isSqliteBusy(error)) {
+      return new SessionStoreHttpError(
+        "The Session workspace is busy with another operation that has not finished. Stop running tasks and try again; if it still fails, restart the app.",
+        409,
+        "SESSION_MOVE_WORKSPACE_BUSY",
+      );
+    }
+    if (isTransientFileBusy(error)) {
+      return new SessionStoreHttpError(
+        `Some files of this Session are in use, so it could not be moved. Close anything using those files (or stop the running task), wait a few seconds, then try again. (${errorDetail(error)})`,
+        409,
+        "SESSION_MOVE_FILES_BUSY",
+      );
+    }
+    if (error instanceof AggregateError) {
+      return new SessionStoreHttpError(
+        "The Session could not be moved and its files could not be restored. Restart the app so recovery can restore or finish the move on startup, then try again.",
+        503,
+        "SESSION_MOVE_ROLLBACK_FAILED",
+      );
+    }
+    return new SessionStoreHttpError(`The Session could not be moved. (${errorDetail(error)})`, 503, "SESSION_MOVE_FAILED");
+  }
+
+  /** The permission_authorizations table stores both a project_id column and
+   *  the full authorization JSON; both must name the Session's new Project. */
+  private updateSessionPermissionAuthorizations(database: DatabaseSync, sessionId: string, projectId: string): void {
+    const rows = database.prepare("SELECT id, record_json FROM permission_authorizations WHERE session_id = ?")
+      .all(sessionId) as Array<{ id: string; record_json: string }>;
+    for (const row of rows) {
+      let recordJson = row.record_json;
+      try {
+        const record = JSON.parse(row.record_json) as { projectId?: string };
+        record.projectId = projectId;
+        recordJson = JSON.stringify(record);
+      } catch { /* Keep the original JSON when it is unreadable. */ }
+      database.prepare("UPDATE permission_authorizations SET project_id = ?, record_json = ? WHERE id = ?")
+        .run(projectId, recordJson, row.id);
+    }
+  }
+
+  /** Keep configuration request views attached to the Session's new Project.
+   *  Session/global-scope requests follow the Session by projectId. A
+   *  project-scoped request that targeted the old Project cannot be rewritten
+   *  to the target without changing the user's decision, so an editable or
+   *  in-flight one is retired as cancelled (its scope and projectId stay the
+   *  old Project); terminal history stays untouched too. */
+  private updateSessionConfigurationProject(
+    database: DatabaseSync,
+    sessionId: string,
+    fromProjectId: string,
+    projectId: string,
+    now: string,
+  ): void {
+    const tables = new Set((database.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>)
+      .map((row) => row.name));
+    if (tables.has("configuration_requests_v2")) {
+      const repo = new ConfigurationRepository(database);
+      const liveStates = new Set(["collecting_input", "awaiting_confirmation", "needs_fix", "validating", "applying", "stale", "failed"]);
+      for (const record of repo.list(sessionId)) {
+        const view = record.view;
+        const projectScopedOld = view.scope.kind === "project" && view.scope.id === fromProjectId;
+        if (projectScopedOld) {
+          if (!liveStates.has(view.state)) continue;
+          const version = view.stateVersion;
+          view.projectId = fromProjectId;
+          view.state = "cancelled";
+          view.stateVersion++;
+          view.updatedAt = now;
+          view.activation = { ...view.activation, state: "suppressed" };
+          view.resumption = { ...view.resumption, state: "suppressed" };
+          delete view.autoApplyAt;
+          view.error = {
+            code: "SESSION_PROJECT_CHANGED",
+            message: "The Session moved to another Project; this proposal targeted the previous Project.",
+            retryable: false,
+          };
+          repo.save(record, version);
+          for (const item of repo.listOutbox({ sessionId })) {
+            if (item.requestId === view.id && ["pending", "claimed"].includes(item.state)) {
+              repo.updateOutbox({ ...item, state: "suppressed", updatedAt: now }, item.state);
+            }
+          }
+          continue;
+        }
+        if (view.projectId === projectId) continue;
+        const version = view.stateVersion;
+        view.projectId = projectId;
+        view.stateVersion++;
+        view.updatedAt = now;
+        repo.save(record, version);
+      }
+      if (tables.has("configuration_revisions_v2")) {
+        const rows = database.prepare("SELECT request_id, revision, record_json FROM configuration_revisions_v2 WHERE request_id IN (SELECT id FROM configuration_requests_v2 WHERE session_id = ?)")
+          .all(sessionId) as Array<{ request_id: string; revision: number; record_json: string }>;
+        for (const row of rows) {
+          try {
+            const record = JSON.parse(row.record_json) as { view?: { projectId?: string; scope?: { kind?: string; id?: string } } };
+            if (!record.view || record.view.projectId === projectId) continue;
+            if (record.view.scope?.kind === "project" && record.view.scope.id === fromProjectId) continue;
+            record.view.projectId = projectId;
+            database.prepare("UPDATE configuration_revisions_v2 SET record_json = ? WHERE request_id = ? AND revision = ?")
+              .run(JSON.stringify(record), row.request_id, row.revision);
+          } catch { /* An unreadable revision stays as persisted. */ }
+        }
+      }
+    }
+    if (tables.has("connector_configuration_requests")) {
+      const rows = database.prepare("SELECT id, record_json FROM connector_configuration_requests WHERE session_id = ?")
+        .all(sessionId) as Array<{ id: string; record_json: string }>;
+      for (const row of rows) {
+        try {
+          const record = JSON.parse(row.record_json) as { projectId?: string };
+          if (record.projectId === projectId) continue;
+          record.projectId = projectId;
+          database.prepare("UPDATE connector_configuration_requests SET record_json = ? WHERE id = ? AND session_id = ?")
+            .run(JSON.stringify(record), row.id, sessionId);
+        } catch { /* An unreadable row stays as persisted. */ }
+      }
+    }
+  }
+
+  /**
+   * Move a Session (and the data that belongs to it) to another Project.
+   *
+   * The catalog commit is one transaction: the Session row, its Artifacts and
+   * versions, workspace-file provenance, Session permission rows, configuration
+   * views and schedules all flip together. The workspace and Idea Tree trees
+   * sit in staging under `.moves` around that commit and are finished after it,
+   * with the journal resolving either crash point on the next start.
+   */
+  async moveSession(
+    sessionId: string,
+    toProjectIdInput: string,
+    options: { beforeStage?: () => Promise<void> } = {},
+  ): Promise<MoveSessionResult> {
+    return this.withSettingsMutation(async () => {
+      if (this.movingSessions.has(sessionId)) {
+        throw new SessionStoreHttpError("The Session is already being moved; wait for the current move to finish", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
+      this.movingSessions.add(sessionId);
+      try {
+        return await this.moveSessionLocked(sessionId, toProjectIdInput, options);
+      } finally {
+        this.movingSessions.delete(sessionId);
+      }
+    });
+  }
+
+  private async moveSessionLocked(
+    sessionId: string,
+    toProjectIdInput: string,
+    options: { beforeStage?: () => Promise<void> } = {},
+  ): Promise<MoveSessionResult> {
+    const session = this.assertSessionWritable(sessionId);
+      const toProjectId = typeof toProjectIdInput === "string" ? toProjectIdInput.trim() : "";
+      if (!toProjectId) throw new SessionStoreHttpError("projectId is required", 400);
+      const target = this.getProject(toProjectId);
+      if (!target) throw new SessionStoreHttpError("Project not found", 404);
+      const source = this.getProject(session.projectId);
+      if (!source) throw new SessionStoreHttpError("Project not found", 404);
+      if (target.id === source.id) {
+        throw new SessionStoreHttpError("The Session is already in this Project", 409, "SESSION_MOVE_SAME_PROJECT");
+      }
+      if (source.workspaceKind === "external" || target.workspaceKind === "external") {
+        throw new SessionStoreHttpError(
+          "Sessions in a Project with an external workspace folder cannot be moved yet",
+          409,
+          "SESSION_MOVE_EXTERNAL_PROJECT",
+        );
+      }
+      const activeRuns = await this.listSessionRuns(session.id);
+      if (activeRuns.some((run) => run.status === "running" || run.status === "blocked" || run.status === "queued")) {
+        throw new SessionStoreHttpError("Cannot move a Session during an active run", 409, "SESSION_MOVE_ACTIVE_RUN");
+      }
+      if (this.listIdeaBackgroundTargets().some((targetResearch) => targetResearch.sessionId === session.id)) {
+        throw new SessionStoreHttpError(
+          "Cannot move a Session while its Idea Tree research is running",
+          409,
+          "SESSION_MOVE_ACTIVE_RESEARCH",
+        );
+      }
+      const artifactJobs = await this.listArtifactJobs(session.id).catch(() => [] as ArtifactJob[]);
+      if (artifactJobs.some((job) => ["queued", "retrying", "running", "verifying"].includes(job.state))) {
+        throw new SessionStoreHttpError(
+          "Cannot move a Session while an Artifact download is in progress",
+          409,
+          "SESSION_MOVE_ACTIVE_ARTIFACT_JOB",
+        );
+      }
+
+      const movedArtifacts = this.catalog.artifacts.filter((artifact) =>
+        artifact.projectId === source.id && artifact.createdInSessionId === session.id);
+      const movedArtifactIds = new Set(movedArtifacts.map((artifact) => artifact.id));
+      const movedVersionIds = new Set(this.catalog.artifactVersions
+        .filter((version) => movedArtifactIds.has(version.artifactId))
+        .map((version) => version.id));
+      const blockingSessions = new Set<string>();
+      for (const version of this.catalog.artifactVersions) {
+        if (version.projectId === source.id && version.sessionId !== session.id && movedArtifactIds.has(version.artifactId)) {
+          blockingSessions.add(version.sessionId);
+        }
+      }
+      for (const revision of this.catalog.workspaceFileRevisions) {
+        if (revision.projectId === source.id && revision.sessionId !== session.id
+          && revision.artifactVersionIds.some((id) => movedVersionIds.has(id))) {
+          blockingSessions.add(revision.sessionId);
+        }
+      }
+      if (blockingSessions.size > 0) {
+        const names = [...blockingSessions]
+          .map((id) => this.getSession(id)?.title ?? id)
+          .toSorted()
+          .join(", ");
+        throw new SessionStoreHttpError(
+          `Cannot move this Session because other Sessions in the source Project share its Artifacts (${names}). Resolve those references first.`,
+          409,
+          "SESSION_MOVE_SHARED_ARTIFACTS",
+        );
+      }
+      const foreignArtifacts = new Set<string>();
+      const foreignSessions = new Set<string>();
+      const versionsById = new Map(this.catalog.artifactVersions.map((version) => [version.id, version]));
+      const revisionsById = new Map(this.catalog.workspaceFileRevisions.map((revision) => [revision.id, revision]));
+      for (const revision of this.catalog.workspaceFileRevisions) {
+        if (revision.projectId !== source.id || revision.sessionId !== session.id) continue;
+        for (const versionId of revision.artifactVersionIds) {
+          const version = versionsById.get(versionId);
+          if (version && version.projectId === source.id && !movedArtifactIds.has(version.artifactId)) {
+            foreignArtifacts.add(version.artifactId);
+          }
+        }
+        const parent = revision.parentRevisionId ? revisionsById.get(revision.parentRevisionId) : undefined;
+        if (parent && parent.projectId === source.id && parent.sessionId !== session.id) {
+          foreignSessions.add(parent.sessionId);
+        }
+      }
+      if (foreignArtifacts.size > 0 || foreignSessions.size > 0) {
+        const names = [...foreignSessions]
+          .map((id) => this.getSession(id)?.title ?? id)
+          .toSorted()
+          .concat([...foreignArtifacts].map((id) => this.catalog.artifacts.find((artifact) => artifact.id === id)?.name ?? id))
+          .join(", ");
+        throw new SessionStoreHttpError(
+          `This Session's workspace files reference Artifacts or files created in another Session (${names}). Republish those files before moving the Session.`,
+          409,
+          "SESSION_MOVE_FOREIGN_ARTIFACTS",
+        );
+      }
+
+      const moveRoot = resolve(this.dataDir, ".moves", randomUUID());
+      const stageSource = (kind: MoveStorageKind, sourcePath: string, targetPath: string): StagedMoveEntry => ({
+        kind,
+        source: sourcePath,
+        staged: resolve(moveRoot, "data", relative(this.dataDir, sourcePath)),
+        target: targetPath,
+      });
+      const candidates: StagedMoveEntry[] = [
+        stageSource("session",
+          resolve(this.dataDir, "projects", source.id, "sessions", session.id),
+          resolve(this.dataDir, "projects", target.id, "sessions", session.id)),
+        stageSource("idea-research",
+          resolve(this.dataDir, "idea-research", source.id, session.id),
+          resolve(this.dataDir, "idea-research", target.id, session.id)),
+        stageSource("idea-trees",
+          resolve(this.dataDir, "idea-trees", source.id, session.id),
+          resolve(this.dataDir, "idea-trees", target.id, session.id)),
+      ];
+      const entries: StagedMoveEntry[] = [];
+      for (const candidate of candidates) {
+        if (await this.pathExists(candidate.source)) entries.push(candidate);
+      }
+      for (const entry of entries) {
+        if (entry.kind === "idea-research") await this.assertIdeaResearchReadable(entry.source);
+      }
+      const operation: StagedMove = {
+        entries,
+        fromProjectId: source.id,
+        root: moveRoot,
+        sessionId: session.id,
+        toProjectId: target.id,
+      };
+      try {
+        await mkdir(moveRoot, { recursive: true });
+        await writeFile(resolve(moveRoot, "operation.json"), `${JSON.stringify(operation, null, 2)}\n`, "utf8");
+      } catch (error) {
+        await rm(moveRoot, { force: true, recursive: true }).catch(() => undefined);
+        throw new SessionStoreHttpError(
+          `Could not write the move record for this Session. Check that the disk has free space and the data folder is writable, then try again. (${errorDetail(error)})`,
+          503,
+          "SESSION_MOVE_JOURNAL_FAILED",
+        );
+      }
+
+      const sourceSessionDir = resolve(this.dataDir, "projects", source.id, "sessions", session.id);
+      const targetSessionDir = resolve(this.dataDir, "projects", target.id, "sessions", session.id);
+      let result: MoveSessionResult;
+      try {
+        result = await withWorkspaceRetirement(
+          new VersionStore(this.dataDir),
+          [sourceSessionDir, targetSessionDir],
+          moveRoot,
+          async (_roots, reopen) => {
+            let committed = false;
+            let movedArtifactIdsResult: string[] = [];
+            const committedAt = new Date().toISOString();
+            try {
+              await this.assertMoveStillAdmitted(session.id, source.id);
+              await options.beforeStage?.();
+              for (const entry of entries) {
+                await mkdir(dirname(entry.staged), { recursive: true });
+                await this.moveFile(entry.source, entry.staged);
+              }
+              await this.saveCatalog(
+                () => {
+                  const current = this.getSession(session.id);
+                  if (!current || current.projectId !== source.id) throw new Error("Session changed while the move was running");
+                  const now = new Date().toISOString();
+                  const artifacts = this.catalog.artifacts.filter((artifact) =>
+                    artifact.projectId === source.id && artifact.createdInSessionId === current.id);
+                  const artifactIds = new Set(artifacts.map((artifact) => artifact.id));
+                  movedArtifactIdsResult = [...artifactIds];
+                  for (const artifact of artifacts) {
+                    artifact.createdInProjectId ??= source.id;
+                    artifact.projectId = target.id;
+                  }
+                  for (const version of this.catalog.artifactVersions) {
+                    if (artifactIds.has(version.artifactId)) version.projectId = target.id;
+                  }
+                  // Copy-on-write: the rollback snapshot holds the original row
+                  // objects, so replace the session's rows instead of mutating them.
+                  this.catalog.workspaceFileRecords = this.catalog.workspaceFileRecords.map((record) =>
+                    record.sessionId === current.id ? { ...record, projectId: target.id } : record);
+                  for (const record of this.catalog.workspaceFileRecords) {
+                    if (record.sessionId === current.id) this.stageWorkspaceFile(record);
+                  }
+                  this.catalog.workspaceFileRevisions = this.catalog.workspaceFileRevisions.map((revision) =>
+                    revision.sessionId === current.id ? { ...revision, projectId: target.id } : revision);
+                  for (const revision of this.catalog.workspaceFileRevisions) {
+                    if (revision.sessionId === current.id) this.stageWorkspaceRevision(revision);
+                  }
+                  for (const request of this.catalog.permissionRequests) {
+                    if (request.sessionId === current.id) request.projectId = target.id;
+                  }
+                  for (const grant of this.catalog.permissionGrants) {
+                    if (grant.sessionId === current.id) grant.projectId = target.id;
+                  }
+                  current.projectId = target.id;
+                  current.updatedAt = now;
+                  this.syncSessionCompatibility(current);
+                },
+                (database) => {
+                  this.updateSessionPermissionAuthorizations(database, session.id, target.id);
+                  this.updateSessionConfigurationProject(database, session.id, source.id, target.id, committedAt);
+                  this.scheduleStore?.reassignSessionProject(session.id, target.id);
+                },
+              );
+              committed = true;
+              this.notifyMoveCommitted({
+                artifactIds: [...movedArtifactIdsResult],
+                fromProjectId: source.id,
+                sessionId: session.id,
+                toProjectId: target.id,
+              });
+              await this.finishMoveOperation(operation);
+              this.dropWorkspaceProvenanceCache();
+              this.pluginControl?.changed(source.id, session.id);
+              this.pluginControl?.changed(target.id, session.id);
+              reopen();
+              return { movedArtifactIds: movedArtifactIdsResult, session: structuredClone(this.getSession(session.id)!) };
+            } catch (error) {
+              if (committed) {
+                // The catalog already names the target Project. Keep the journal
+                // and the workspace fence until startup recovery finishes the renames.
+                throw new SessionStoreHttpError(
+                  `The Session was moved, but its files could not be placed yet. Restart the app so recovery can finish the move. (${errorDetail(error)})`,
+                  503,
+                  "SESSION_MOVE_RECOVERY_PENDING",
+                );
+              }
+              try {
+                await this.restoreMoveOperation(operation);
+              } catch (rollbackError) {
+                throw new SessionStoreHttpError(
+                  `The Session could not be moved and its files could not be restored. Restart the app so recovery can restore the Session, then try again. (${errorDetail(rollbackError)})`,
+                  503,
+                  "SESSION_MOVE_ROLLBACK_FAILED",
+                );
+              }
+              reopen();
+              if (error instanceof SessionStoreHttpError) throw error;
+              throw new SessionStoreHttpError(`The Session could not be moved. (${errorDetail(error)})`, 503, "SESSION_MOVE_FAILED");
+            }
+          },
+          () => this.moveWorkspaceRoots(session.id, source.id),
+          {
+            isDanglingOwner: (owner) => this.isDanglingMoveOwner(owner),
+            lockTimeoutMs: this.deletionLockTimeoutMs,
+          },
+        );
+      } catch (error) {
+        throw this.moveBoundaryError(error);
+      }
+      return result;
+    }
 
   private async readArray<T>(path: string): Promise<T[]> {
     // The retry (and the rule that only `ENOENT` means "empty") lives in
@@ -4447,11 +5178,17 @@ export class SessionStore {
   /** One durable decision handoff for every registered capability. */
   async ensureConfigurationContinuationRun(input: { sessionId: string; requestId: string }): Promise<SessionRun | undefined> {
     this.assertSessionWritable(input.sessionId);
+    if (this.movingSessions.has(input.sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     const record = nativeConfigurationChoiceRecord(this, input.sessionId, input.requestId);
     if (!record) return this.ensureConnectorContinuationRun(input); // historical protocol only
     if (!record.view.runId || !configurationDecisionReady(record)) return undefined;
     const runId = record.view.runId;
     const resumed = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), runs => {
+      if (this.movingSessions.has(input.sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       const current = nativeConfigurationChoiceRecord(this, input.sessionId, input.requestId);
       const source = runs.find(run => run.id === runId);
       if (!current || !configurationDecisionReady(current) || current.view.runId !== runId
@@ -4479,6 +5216,9 @@ export class SessionStore {
   async ensureConnectorContinuationRun(input: {
     sessionId: string; requestId: string;
   }): Promise<SessionRun | undefined> {
+    if (this.movingSessions.has(input.sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     if (nativeConfigurationChoiceRecord(this, input.sessionId, input.requestId)) return this.ensureConfigurationContinuationRun(input);
     this.assertSessionWritable(input.sessionId);
     const proposal = this.getConnectorConfigurationRequest(input.sessionId, input.requestId);
@@ -4500,6 +5240,9 @@ export class SessionStore {
     const paused = await this.getSessionRun(input.sessionId, proposal.runId);
     if (paused?.configurationCheckpoint?.requestId === proposal.id) {
       const resumed = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
+        if (this.movingSessions.has(input.sessionId)) {
+          throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+        }
         const source = runs.find((candidate) => candidate.id === proposal.runId);
         if (!source || source.configurationCheckpoint?.requestId !== proposal.id) throw new Error("Configuration checkpoint is unavailable");
         if (source.status !== "blocked" || !source.configurationWait) return structuredClone(source);
@@ -4539,6 +5282,9 @@ export class SessionStore {
     if (proposal.state !== "applied") return undefined;
     const continuationId = `configuration-${proposal.id}`;
     const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
+      if (this.movingSessions.has(input.sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       const existing = runs.find((candidate) => candidate.id === continuationId);
       if (existing) return structuredClone(existing);
       if (!this.notifications.canWake(input.sessionId)
@@ -7106,6 +7852,7 @@ export class SessionStore {
     if (!artifact) {
       artifact = {
         createdAt: now,
+        createdInProjectId: projectId,
         createdInSessionId: input.sessionId,
         createdInSessionTitle: session.title,
         currentVersion: 0,
@@ -8919,6 +9666,9 @@ export class SessionStore {
     webForceRefresh?: boolean;
   }): Promise<SessionRun> {
     this.assertSessionWritable(input.sessionId);
+    if (this.movingSessions.has(input.sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("Message content is required");
     // The whole read-modify-write must stay inside mutateArray: concurrent
@@ -8926,6 +9676,9 @@ export class SessionStore {
     // other with stale snapshots (lost update). queueOrder is derived from the
     // latest array inside the barrier for the same reason.
     const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
+      if (this.movingSessions.has(input.sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       const run: SessionRun = {
         ...(input.notificationDelivery ? { notificationDelivery: structuredClone(input.notificationDelivery) } : {}),
         ...(input.automaticWake ? { automaticWake: true } : {}),
@@ -9301,6 +10054,10 @@ export class SessionStore {
   ): Promise<SessionRun> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      if (this.movingSessions.has(sessionId)
+        && (changes.status === "running" || changes.status === "blocked" || changes.status === "queued")) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       const next = { ...runs[index]!, ...structuredClone(changes) };
@@ -9329,6 +10086,8 @@ export class SessionStore {
   ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     const run = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+      if (this.movingSessions.has(sessionId)
+        && (status === "running" || status === "blocked" || status === "queued")) return undefined;
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       if (runs[index]!.status !== expectedStatus) return undefined;
@@ -9653,7 +10412,13 @@ export class SessionStore {
 
   async appendArtifactJob(job: ArtifactJob): Promise<void> {
     this.assertSessionWritable(job.sessionId);
+    if (this.movingSessions.has(job.sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     await this.mutateArray<ArtifactJob, void>(this.artifactJobsPath(job.sessionId), (values) => {
+      if (this.movingSessions.has(job.sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       values.push(job);
     });
   }
@@ -9665,7 +10430,13 @@ export class SessionStore {
 
   async replaceArtifactJob(job: ArtifactJob): Promise<void> {
     this.assertSessionWritable(job.sessionId);
+    if (this.movingSessions.has(job.sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     await this.mutateArray<ArtifactJob, void>(this.artifactJobsPath(job.sessionId), (values) => {
+      if (this.movingSessions.has(job.sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       const index = values.findIndex((candidate) => candidate.id === job.id);
       if (index < 0) throw new Error("Artifact job not found");
       values[index] = job;

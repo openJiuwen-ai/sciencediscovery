@@ -450,6 +450,7 @@ export const ZH = {
 
   menu: {
     rename: "重命名",
+    moveToProject: "移动到项目",
     delete: "删除",
     archive: "归档",
     restore: "恢复",
@@ -3798,7 +3799,12 @@ export const ZH = {
     archivedBackToSessions: "返回会话管理",
     archivedComposer: "已归档的会话不能发消息，恢复后即可继续。",
     draftNotSent: "这条消息没有发送：会话已切换，当前输入框里已有内容，未被覆盖。",
-    archiveBlockedByRun: "会话还有未结束的任务（运行中、等待授权或排队），结束或停止后再归档或恢复。",
+    archiveBlockedByRun: "会话还有未结束的任务（运行中、等待授权或排队），结束或停止后再归档、恢复或移动。",
+    moveBlockedByRun: "会话还有未结束的任务（运行中、等待授权或排队），结束或停止后再移动。",
+    moveBlockedReadOnly: "只读快照不能移动到其他项目。",
+    moveBlockedArchived: "归档的会话不能移动，请先恢复。",
+    moveBlockedExternal: "使用外部工作文件夹的项目暂不支持移动会话。",
+    moveNoTargets: "没有可移入的其他项目。",
     archiveTearsDownKernel: "归档会停掉它在运行的科研内核，尚未落盘的内存不会随之恢复。",
     /** A Project takes its Sessions with it, so the sentence has to say so —
      *  deleting one Session is not what the reader is agreeing to. */
@@ -3814,7 +3820,7 @@ export const ZH = {
 
   /** 用户反馈：填表、历史与回执。与 Web 端共用同一份共享层契约。 */
   feedback: {
-    entry: "我要反馈",
+    entry: "信息反馈",
     dialogTitle: "提交反馈",
     selectPlaceholder: "请选择",
     requiredHint: "出现频率和影响程度为必填项",

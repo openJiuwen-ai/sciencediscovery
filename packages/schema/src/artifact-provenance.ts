@@ -22,6 +22,10 @@ export type ArtifactOriginMeta = Record<string, boolean | number | string | null
 
 export interface ScientificArtifact {
   createdAt: string;
+  /** The Project the Artifact was first created in. Set at creation and
+   *  backfilled for existing rows; a Session move rewrites `projectId` but
+   *  never this origin field. */
+  createdInProjectId?: string;
   createdInSessionId: string;
   createdInSessionTitle: string;
   currentVersion: number;

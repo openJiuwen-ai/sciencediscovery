@@ -52,7 +52,8 @@ async function localRelay(page: Page, callback: (route: Route, count: number) =>
 }
 
 async function openDialog(page: Page) {
-  await page.getByRole("button", { name: "Send feedback", exact: true }).click();
+  await page.getByRole("button", { name: "Feedback", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Compose", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Send feedback" });
   await expect(dialog).toBeVisible();
   return dialog;

@@ -230,6 +230,11 @@ export function createPlatformServices(
   });
   const memoryGraphSink = new MemoryGraphSink(memoryGraphClient, () => store.getMemoryGraphSettings().enabled);
   const memoryGraphEnabled = () => store.getMemoryGraphSettings().enabled;
+  // Runs for a committed move from the HTTP route and for a move finished by
+  // startup recovery; both are idempotent.
+  store.addMoveListener(({ artifactIds, toProjectId }) => {
+    memoryGraphSink.reprojectArtifacts(toProjectId, artifactIds);
+  });
   const ideaTreeRepository = (sessionId: string) => {
     const session = store.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);

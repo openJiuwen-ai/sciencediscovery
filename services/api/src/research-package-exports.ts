@@ -39,7 +39,7 @@ export type ResearchPackageExportStatus = {
    */
   bytesWritten?: number;
 };
-type StoredTask = ResearchPackageExportStatus & { projectId: string; outputPath?: string };
+type StoredTask = ResearchPackageExportStatus & { projectId: string; sessionId?: string; outputPath?: string };
 const RETENTION_MS = 24 * 60 * 60 * 1000;
 /** How often a running writer's byte count is copied onto the task. The status
  *  route is polled about once a second, so this only has to be finer than that. */
@@ -133,7 +133,7 @@ export class ResearchPackageExports {
     const now = this.timestamp(), id = randomUUID();
     const active = [...this.tasks.values()].filter((task) => task.status === "queued" || task.status === "running").length;
     if (active >= 8) throw new Error("后台证据包导出任务较多，请稍后重试。");
-    const task: StoredTask = { id, status: "queued", projectId: options.projectId, filename, createdAt: now, updatedAt: now, bytesWritten: 0 };
+    const task: StoredTask = { id, status: "queued", projectId: options.projectId, ...(options.sessionId ? { sessionId: options.sessionId } : {}), filename, createdAt: now, updatedAt: now, bytesWritten: 0 };
     this.tasks.set(id, task);
     await this.persist(task);
     const work = this.queue.then(() => this.run(task, structuredClone(options)));
@@ -207,6 +207,16 @@ export class ResearchPackageExports {
       else { task.status = "failed"; task.error = reason instanceof Error ? reason.message : "证据包导出失败，请重试。"; task.updatedAt = this.timestamp(); }
     }
     try { await this.persist(task); } catch { /* Task result remains available for this process. */ }
+  }
+
+  /** Whether a live export task would be invalidated by moving this Session:
+   *  its own export, or a Project-wide export that packages it. */
+  async hasActiveExport(projectId: string, sessionId: string): Promise<boolean> {
+    await this.initialize();
+    await this.pruneExpiredTasks();
+    return [...this.tasks.values()].some((task) =>
+      (task.status === "queued" || task.status === "running")
+      && task.projectId === projectId && (task.sessionId === undefined || task.sessionId === sessionId));
   }
 
   /** Cancel a queued/running export; a terminal task is returned unchanged. */

@@ -93,6 +93,28 @@ test("revision changes fail the affected export without publishing a stale downl
   } finally { await exports.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("hasActiveExport blocks a Session while its own or a project-wide export is queued or running", async () => {
+  const root = await mkdtemp(join(tmpdir(), "research-exports-"));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const started = Promise.withResolvers<void>();
+  const exports = new ResearchPackageExports(root, async () => "r1", async (_input, destination) => {
+    started.resolve();
+    await gate;
+    await pipeline(Readable.from([Buffer.from([1])]), destination);
+  });
+  try {
+    await exports.start(options, "busy.sdresearch");
+    await started.promise;
+    assert.equal(await exports.hasActiveExport("project", "session"), true);
+    assert.equal(await exports.hasActiveExport("project", "another-session"), false);
+    assert.equal(await exports.hasActiveExport("another-project", "session"), false);
+    release();
+    await exports.close();
+    assert.equal(await exports.hasActiveExport("project", "session"), false);
+  } finally { release(); await exports.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test("restart reports interrupted exports as failed rather than leaving them permanently running", async () => {
   const root = await mkdtemp(join(tmpdir(), "research-exports-"));
   const id = "12345678-1234-1234-1234-123456789abc";

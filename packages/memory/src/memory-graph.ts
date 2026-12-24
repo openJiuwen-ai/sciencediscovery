@@ -794,6 +794,20 @@ export class MemoryGraphClient {
     return { status: "degraded", reason: reason ?? "memory_graph_unreachable", deleted: 0 };
   }
 
+  /** Repoint the moved Session's Artifact nodes at the target Project. */
+  async reprojectArtifacts(projectId: string, artifactIds: string[]): Promise<void> {
+    if (artifactIds.length === 0) return;
+    mgLog.info("reprojectArtifacts in: project=%s artifacts=%d", projectId, artifactIds.length);
+    try {
+      await this.post("/move/artifacts", { project_id: projectId, artifact_ids: artifactIds });
+      mgLog.info("reprojectArtifacts done: project=%s artifacts=%d", projectId, artifactIds.length);
+    } catch (error) {
+      mgLog.warn("reprojectArtifacts failed: project=%s, error %s",
+        projectId, error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  }
+
   /** Delete a session's graph footprint: soft-mark its Artifact versions +
    *  physically delete its private nodes. Called by the sink after
    *  deleteSession commits on the store. Mirrors observe*'s contract — a
@@ -1832,6 +1846,25 @@ export class MemoryGraphSink {
       .catch((error: unknown) => {
         mgLog.warn("cleanup failed: session=%s, error %s",
           sessionId, error instanceof Error ? error.message : String(error));
+      }));
+  }
+
+  /** Repoint a moved Session's Artifact nodes at its new Project.
+   *  Fire-and-forget like the other mirrors; a degraded or unreachable graph
+   *  never blocks the move. */
+  reprojectArtifacts(projectId: string, artifactIds: string[]): void {
+    if (this.closed) return;
+    if (!this.enabled || !this.client) {
+      mgLog.debug("reproject skipped: memory graph not enabled (project=%s)", projectId);
+      return;
+    }
+    if (artifactIds.length === 0) return;
+    this.track(this.client
+      .reprojectArtifacts(projectId, artifactIds)
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        mgLog.warn("reproject failed: project=%s, error %s",
+          projectId, error instanceof Error ? error.message : String(error));
       }));
   }
 

@@ -110,6 +110,9 @@ interface Props {
   onShowGuide: () => void;
   /** See `ModelSettings.signedIn`: the credits model is unavailable without it. */
   signedIn: boolean;
+  /** Bumped when an outside entry (the rail's 设置) asks the directory to be
+   *  on screen again after it was folded away (#2188). */
+  directoryEpoch?: number;
   /** A one-shot request from another surface to run About's update check. */
   aboutAutoCheck?: boolean;
   /** Clears that request once About has handled it. */
@@ -127,6 +130,7 @@ interface Props {
  * its own fields as they are left.
  */
 export function SystemSettingsDialog({
+  directoryEpoch,
   aboutAutoCheck,
   onAboutAutoCheck,
   onTrySpecialist,
@@ -160,6 +164,14 @@ export function SystemSettingsDialog({
   useEffect(() => {
     setCollapsed((current) => ({ ...current, [categoryOf(group)]: false }));
   }, [group]);
+
+  // Selecting the rail's 设置 entry while the directory is folded away is the
+  // settings counterpart of selecting 会话 with the session column folded:
+  // the entry named after the surface brings its column back (#2188).
+  useEffect(() => {
+    if (directoryEpoch === undefined) return;
+    setNavOpen(true);
+  }, [directoryEpoch]);
 
   // Switching panes closes whatever form the previous one had open; the form
   // state lives in the pane and unmounts here.

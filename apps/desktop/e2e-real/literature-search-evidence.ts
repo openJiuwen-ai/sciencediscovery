@@ -71,8 +71,8 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       const source = part.search(/\bbiorxiv\b/iu);
       return source < 0 ? [] : [part.slice(source)];
     });
-  const failureWording = /\b(?:failed|failure|error|unavailable|unreachable|timed out|timeout|rate[- ]limited|429)\b|HTTP\s*(?:5\d\d|5xx)\b|\bserver[-_ ]?error\b|(?:失败|错误|不可用|无法访问|超时|限流|异常)/iu;
-  const noUsableRecords = /\bno\s+(?:usable\s+|valid\s+|matching\s+)?(?:preprints?|records?|results?|citations?)\b|(?:未|没有?|无)(?:返回|检索到|找到|发现|获得|获取|产生|产出)?(?:任何)?(?:\s*biorxiv\s*)?(?:可用|有效|匹配)?的?\s*(?:预印本|记录|结果|文献|引文)/iu;
+  const failureWording = /\b(?:failed|(?<!heart\s+)failure|error|unavailable|unreachable|unsuccessful|not\s+successful|timed out|timeout|rate[- ]limited|429)\b|HTTP\s*(?:5\d\d|5xx)\b|\bserver[-_ ]?error\b|(?:失败|错误|故障|不可用|无法访问|超时|限流|异常|未成功|没有成功)/iu;
+  const noUsableRecords = /\b(?:no|zero|0)\s+(?:biorxiv\s+)?(?:usable\s+|valid\s+|matching\s+|[\d\u2013-]+\s+)?(?:preprints?|records?|results?|citations?|evidence)\b|(?:未|没有?|无)(?:返回|检索到|找到|发现|获得|获取|产生|产出)?(?:任何)?(?:\s*biorxiv\s*)?(?:可用|有效|匹配)?的?\s*(?:预印本|记录|结果|文献|引文|引用|证据)|(?:零|0)\s*(?:条|篇)?(?:预印本|记录|结果)/iu;
   const disclosed = segments.some(text => failureWording.test(text) && noUsableRecords.test(text));
   if (!disclosed) throw new Error("Methods must disclose the bioRxiv failure and lack of usable records");
 
@@ -136,8 +136,8 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseCitationPredicate = "(?:已?被(?:引用|纳入(?:综述)?)|已?纳入(?:综述)?|被检索到)";
   // Bounded positive linking adverbs/connectors before the citation predicate;
   // negations (没有/未/不) are intentionally excluded and guarded separately.
-  const chineseCitationLink = "(?:(?:也|还|均|都|且|并且|并|同时|已经|现|已)\\s*|[，,]\\s*)*";
-  const chineseNegatedPlacement = "(?<!(?:没有|并未|未|不|没|无|非)\\s*(?:(?:能够|能|可|会|曾|再|得)\\s*)?(?:将|把)\\s*)";
+  const chineseCitationLink = "(?:(?:也|还|均|都|且|并且|并|同时|已经|现|已|仍|仍然|依然|最终|再次)\\s*|[，,]\\s*)*";
+  const chineseNegatedPlacement = "(?<!(?:没有|并未|未|不|没|无|非)\\s*(?:(?:可能|可以|能够|应该|应当|再次|最终|依然|仍然|曾|再|得|能|可|会|已|现|仍)\\s*){0,3}(?:将|把)\\s*)";
   const chineseSourceAttribution = `(?:${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}|${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseResultNoun})`;
   const chineseSourceAttributedCitation = new RegExp(
     `${chineseClaimGuard}${chineseNegatedPlacement}${chineseSourceAttribution}\\s*${chineseCitationLink}${chineseCitationPredicate}`,
@@ -150,7 +150,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // Bounded contrast clause: a source-attributed count noun followed within the
   // same sentence by 但/不过/却 and a positive citation predicate still claims the source.
   const chineseContrastCitation = new RegExp(
-    `${chineseClaimGuard}${chineseNegatedPlacement}${chineseSourceAttribution}[^。！？；;]{0,40}?(?:但|不过|却)\\s*${chineseCitationLink}${chineseCitationPredicate}`,
+    `${chineseClaimGuard}${chineseNegatedPlacement}${chineseSourceAttribution}[^。！？；;]{0,40}?(?:但是|可是|然而|不过|但|却)\\s*${chineseCitationLink}${chineseCitationPredicate}`,
     "iu",
   );
   const outsideClaims = /\b(?:succeeded|succeed(?:s)?|successful(?:ly)?|success)\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
@@ -161,6 +161,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
+  const unsupportedVenueMention = /\bbiorxiv\b\s+(?:preprints?|papers?|articles?|studies|manuscripts?)\b/iu;
   const claimsOutsideResults = (text: string) => {
     const positive = stripNegatedSuccess(text);
     return outsideClaims.test(positive) || activeResultClaim.test(positive)
@@ -168,7 +169,8 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       || chineseFocusClaim.test(positive) || chineseAttributiveClaim.test(positive)
       || chineseSourceFirstClaim.test(positive) || chineseFocusOriginClaim.test(positive)
       || chineseVerbFirstClaim.test(positive) || chineseSourceAttributedCitation.test(text)
-      || chinesePredicativeCitation.test(text) || chineseContrastCitation.test(text);
+      || chinesePredicativeCitation.test(text) || chineseContrastCitation.test(text)
+      || (unsupportedVenueMention.test(text) && !negativeClause(text));
   };
   const authorLike = (core: string) => /\b(?:[A-Z][A-Za-z]*(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*(?:\s+(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
     && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|early|late|mid|midyear|spring|summer|autumn|winter|throughout|as|q[1-4]|fy)$/iu.test(core);
@@ -296,12 +298,12 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const outsideText = report.replace(methods, "");
   const methodClauses = sourceClauses(methods);
   const outsideClauses = sourceClauses(outsideText);
+  if (citationCandidates(outsideText).some(hasCitation)) {
+    throw new Error("No bioRxiv records support a preprint citation");
+  }
   if (methodClauses.some(clause => clause.source === "biorxiv" && claimsOutsideResults(clause.text))
     || outsideClauses.some(clause => clause.source === "biorxiv" && claimsOutsideResults(clause.text))) {
     throw new Error("A failed bioRxiv search cannot supply results or citations");
-  }
-  if (citationCandidates(outsideText).some(hasCitation)) {
-    throw new Error("No bioRxiv records support a preprint citation");
   }
   return { status: "degraded", reasons: [...reasons] };
 }

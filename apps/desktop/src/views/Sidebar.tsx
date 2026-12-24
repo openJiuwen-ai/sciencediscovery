@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { commitsOnEnter } from "../app/ime-enter.js";
 import { PANEL_NUDGE_STEP, PANEL_NUDGE_STRIDE, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from "../app/panel-width.js";
@@ -21,7 +21,7 @@ import type { WorkspaceActions } from "../app/use-workspace.js";
 import { sessionBackgroundStatus } from "../app/background-tasks.js";
 import { byRecency, untitled } from "../app/session-order.js";
 import { formatStars, REPO_URL, useGithubStars } from "../app/use-github-stars.js";
-import { openFeedback } from "../feedback/open.js";
+import { openFeedbackTab } from "../feedback/open.js";
 import type { Project, Session, SessionActiveRun, WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/types.js";
 import { hasOpenSurface } from "./dialog-escape.js";
 import { SearchDialog, type SearchKindFilter } from "./SearchDialog.js";
@@ -34,6 +34,21 @@ import { SidebarToggle } from "./SidebarToggle.js";
 const searchIcon = new URL("../assets/icons/search.svg", import.meta.url).href;
 const newSessionIcon = new URL("../assets/icons/new-session.svg", import.meta.url).href;
 const migrationIcon = new URL("../assets/icons/migration.svg", import.meta.url).href;
+
+const feedbackComposeIcon = (
+  <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="14">
+    <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+    <path d="M18.4 2.6a1.9 1.9 0 0 1 2.7 2.7l-8.7 8.7-3.4.7.7-3.4z" />
+  </svg>
+);
+
+const feedbackHistoryIcon = (
+  <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="14">
+    <path d="M3 12a9 9 0 1 0 9-9 9.8 9.8 0 0 0-6.7 2.7L3 8" />
+    <path d="M3 3v5h5" />
+    <path d="M12 7v5l4 2" />
+  </svg>
+);
 
 /** One rename in progress, whichever kind of row it started from. A Project
  *  and a Session both rename from a double-click and from their `⋯` menu, and
@@ -68,6 +83,8 @@ interface Props {
   /** The Projects the user made, oldest first. The inbox is not among them:
    *  its Sessions are the `recent` list, and it gets no fold. */
   projects: Project[];
+  /** The inbox Project's id, so a Session in a Project can be moved back to 会话. */
+  inboxProjectId?: string;
   /** The Sessions that belong to no Project, newest first. */
   recent: Session[];
   /** Every Session's own unfinished run, keyed by Session id. A row shows its
@@ -108,6 +125,37 @@ export function archiveActionFor(
   // while the pointer is on 归档, not left sitting in the menu.
   if (session.archivedAt !== undefined) return { disabled: false, label: TEXT.menu.restore };
   return { disabled: false, label: TEXT.menu.archive, hint: TEXT.errors.archiveTearsDownKernel };
+}
+
+export interface MoveTarget {
+  id: string;
+  label: string;
+}
+
+/**
+ * What the Session row's 移动到项目 entry offers, and when it is inert.
+ *
+ * Mirrors what the service refuses (`moveSession`): a read-only snapshot, an
+ * archived Session, an active run, or an external-workspace Project on either
+ * side. The same function feeds the menu's standing note.
+ */
+export function moveActionFor(
+  session: Pick<Session, "archivedAt" | "researchSnapshot">,
+  running: boolean,
+  targets: readonly MoveTarget[],
+  sourceExternal = false,
+): { disabled: boolean; note?: string; targets: readonly MoveTarget[] } {
+  if (session.archivedAt !== undefined) {
+    return { disabled: true, note: TEXT.errors.moveBlockedArchived, targets };
+  }
+  const snapshot = session.researchSnapshot;
+  if (snapshot && (snapshot.role === "imported_snapshot" || snapshot.state !== "ready")) {
+    return { disabled: true, note: TEXT.errors.moveBlockedReadOnly, targets };
+  }
+  if (running) return { disabled: true, note: TEXT.errors.moveBlockedByRun, targets };
+  if (sourceExternal) return { disabled: true, note: TEXT.errors.moveBlockedExternal, targets };
+  if (targets.length === 0) return { disabled: true, note: TEXT.errors.moveNoTargets, targets };
+  return { disabled: false, targets };
 }
 
 function basename(session: Session): string {
@@ -197,6 +245,7 @@ export function Sidebar({
   activeSessionId,
   onToggleSidebar,
   projects,
+  inboxProjectId,
   recent,
   resize,
   sessionRuns,
@@ -211,6 +260,33 @@ export function Sidebar({
   sessionsByProject,
 }: Props) {
   const [menu, setMenu] = useState<MenuState>();
+  const feedbackTrigger = useRef<HTMLButtonElement>(null);
+  const feedbackMenuOpen = menu?.className === "feedback-menu";
+
+  const openFeedbackMenu = (trigger: HTMLButtonElement, initialFocus: "first" | "last") => {
+    const rect = trigger.getBoundingClientRect();
+    const activate = (tab: "compose" | "history") => {
+      // The dialog remembers what had focus when it renders. Hand it the entry
+      // rather than the item that is about to unmount, so closing returns the
+      // focus to the entry instead of body.
+      feedbackTrigger.current?.focus();
+      openFeedbackTab(tab);
+    };
+    setMenu({
+      above: true,
+      anchor: trigger,
+      className: "feedback-menu",
+      initialFocus,
+      items: [
+        { icon: feedbackComposeIcon, label: TEXT.feedback.tab.compose, onSelect: () => activate("compose") },
+        { icon: feedbackHistoryIcon, label: TEXT.feedback.tab.history, onSelect: () => activate("history") },
+      ],
+      keyboard: true,
+      width: rect.width,
+      x: rect.left,
+      y: rect.top,
+    });
+  };
   const [renaming, setRenaming] = useState<Renaming>();
   const [creating, setCreating] = useState(false);
   /** Folded-up Projects, by id. Empty means every fold is open — the state a
@@ -346,6 +422,16 @@ export function Sidebar({
     // indicator, and its 归档 entry is inert for the same reason. One read for
     // the menu's four uses, so the label, hint and note cannot disagree.
     const archive = archiveActionFor(session, activeRun !== undefined);
+    const sourceExternal = projects.find((project) => project.id === session.projectId)?.workspaceKind === "external";
+    const moveTargets: MoveTarget[] = [
+      ...projects
+        .filter((project) => project.id !== session.projectId && project.workspaceKind !== "external")
+        .map((project) => ({ id: project.id, label: project.name })),
+      ...(inboxProjectId !== undefined && inboxProjectId !== session.projectId
+        ? [{ id: inboxProjectId, label: TEXT.sidebar.recent }]
+        : []),
+    ];
+    const move = moveActionFor(session, activeRun !== undefined, moveTargets, sourceExternal);
     return (
       <div className={`side-row side-sub${active ? " is-active" : ""}`} key={session.id}>
         <button
@@ -403,6 +489,23 @@ export function Sidebar({
                     label: TEXT.menu.rename,
                     onSelect: () => setRenaming({ kind: "session", session, value: sessionTitle(session.title) }),
                   },
+                  {
+                    // A folder with an arrow: filing the Session somewhere else.
+                    icon: (
+                      <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
+                        <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+                        <path d="M12 11v5m-2.5-2.5L12 16l2.5-2.5" />
+                      </svg>
+                    ),
+                    disabled: move.disabled,
+                    ...(move.disabled ? {} : {
+                      submenu: move.targets.map((target) => ({
+                        label: target.label,
+                        onSelect: () => void actions.moveSession(session, target.id),
+                      })),
+                    }),
+                    label: TEXT.menu.moveToProject,
+                  },
                   // Archiving is reversible — the Session waits in 设置 → 会话管理
                   // and can be restored — so it runs without a confirmation
                   // dialog. What it does *not* give back is a hint on this entry,
@@ -450,7 +553,7 @@ export function Sidebar({
                     onSelect: () => void actions.deleteSession(session),
                   },
                 ],
-                ...(archive.note !== undefined ? { note: archive.note } : {}),
+                ...((archive.note ?? move.note) !== undefined ? { note: archive.note ?? move.note } : {}),
               })
             }
             title={TEXT.sessionBar.sessionMenu}
@@ -683,15 +786,45 @@ export function Sidebar({
           {stars === undefined ? null : <span className="side-star-count">{formatStars(stars)}</span>}
         </a>
         <button
+          aria-expanded={feedbackMenuOpen}
+          aria-haspopup="menu"
           aria-label={TEXT.feedback.entry}
           className="side-feedback"
-          onClick={() => openFeedback()}
+          onClick={(event) => {
+            const trigger = event.currentTarget;
+            if (menu?.anchor === trigger) {
+              setMenu(undefined);
+              return;
+            }
+            openFeedbackMenu(trigger, "first");
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
+            event.preventDefault();
+            const trigger = event.currentTarget;
+            if (menu?.anchor === trigger) {
+              const entries = [...document.querySelectorAll<HTMLButtonElement>(
+                '.feedback-menu button[role="menuitem"]:not([disabled])',
+              )];
+              const target = event.key === "ArrowUp" || event.key === "End" ? entries.length - 1 : 0;
+              entries[target]?.focus();
+              return;
+            }
+            openFeedbackMenu(trigger, event.key === "ArrowUp" || event.key === "End" ? "last" : "first");
+          }}
+          ref={feedbackTrigger}
           title={TEXT.feedback.entry}
           type="button"
         >
-          <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="16">
-            <path d="M4 6h16v10H8l-4 4z" />
-          </svg>
+          {feedbackMenuOpen ? (
+            <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
+              <path d="m6 15 6-6 6 6" />
+            </svg>
+          ) : (
+            <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="16">
+              <path d="M4 6h16v10H8l-4 4z" />
+            </svg>
+          )}
           <span>{TEXT.feedback.entry}</span>
         </button>
       </div>

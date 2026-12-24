@@ -136,8 +136,8 @@ test("我的反馈 shows the real processing state and reports a failed lookup",
 
   await installMockApi(page, { sessions: [] });
   await page.goto("/");
-  await page.getByRole("button", { name: "我要反馈" }).click();
-  await page.getByRole("tab", { name: "我的反馈" }).click();
+  await page.getByRole("button", { name: "信息反馈" }).click();
+  await page.getByRole("menuitem", { name: "我的反馈" }).click();
 
   const resolvedRow = page.locator(".feedback-history-item").filter({ hasText: "导出流程卡住" });
   await expect(resolvedRow).toContainText("已完成");
