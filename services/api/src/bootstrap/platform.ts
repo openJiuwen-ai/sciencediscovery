@@ -410,7 +410,13 @@ export function createPlatformServices(
     // and the default must stay "no".
     () => probeEvolveSandbox(
       process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
-      { unisolated: config.evolve.unisolated },
+      {
+        unisolated: config.evolve.unisolated,
+        // The same variable that names the launcher for the Runner, so both
+        // are probed against one binary; unset falls back to the launcher's
+        // name on PATH.
+        sdboxPath: process.env.SCIENCE_AGENT_SDBOX_PATH?.trim() || undefined,
+      },
     ),
     evolveRunTokens,
     // The sidecar reaches the model proxy at this origin. `0.0.0.0` is a bind
