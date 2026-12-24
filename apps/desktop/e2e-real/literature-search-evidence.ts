@@ -94,7 +94,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseOriginConnector = "来自";
   const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共|总共|一共)";
   const chineseAdverbs = `(?:${chineseAdverb}\\s*)*`;
-  const chinesePassive = `${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
+  const chinesePassive = `${chineseAdverbs}(?:是\\s*)?(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
   const chineseVerbPrefix = `${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}`;
   const chineseClaimGuard = "(?<!(?:没有|并未|并非|不是|没|无|未)\\s?)";
   const chineseCountFirstClaim = new RegExp(
@@ -111,6 +111,18 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // e.g. 两篇从 bioRxiv 获取的预印本被检索到 and 两篇自 bioRxiv 获取的预印本被检索到。
   const chineseAttributiveClaim = new RegExp(
     `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:(?:${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}\\s*(?:被\\s*)?${chineseCoordinatedSource})|(?:${chineseAdverbs}(?:被\\s*)?(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?)|(?:${chineseAdverbs}(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*(?:自|${chineseConnector})\\s*${chineseCoordinatedSource}))\\s*的\\s*${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
+    "iu",
+  );
+  // Bounded Chinese source-first attributive result claims,
+  // e.g. 从 bioRxiv 检索到的两篇论文被引用 and 由 bioRxiv 返回的两篇论文。
+  const chineseSourceFirstClaim = new RegExp(
+    `${chineseClaimGuard}${chineseAdverbs}(?:被\\s*)?(?:(?:${chineseOriginConnector}|${chineseConnector})\\s*)?(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:被\\s*)?(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*的\\s*${chineseCount}${chineseMeasure}\\s*${chineseResultNoun}`,
+    "iu",
+  );
+  // Bounded Chinese 是...的 focus predicate with 来自 attribution,
+  // e.g. 两篇论文是来自 bioRxiv 的 and 两篇论文都是来自 bioRxiv 的。
+  const chineseFocusOriginClaim = new RegExp(
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}的`,
     "iu",
   );
   const chineseVerbFirstClaim = new RegExp(
@@ -130,6 +142,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     return outsideClaims.test(positive) || activeResultClaim.test(positive)
       || passiveResultClaim.test(positive) || chineseCountFirstClaim.test(positive)
       || chineseFocusClaim.test(positive) || chineseAttributiveClaim.test(positive)
+      || chineseSourceFirstClaim.test(positive) || chineseFocusOriginClaim.test(positive)
       || chineseVerbFirstClaim.test(positive);
   };
   const authorLike = (core: string) => /\b(?:[A-Z][A-Za-z]*(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*(?:\s+(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
