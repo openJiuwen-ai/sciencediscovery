@@ -108,7 +108,15 @@ test("a disclosed gap cannot coexist with a claim of success or unsupported prep
   for (const text of ["bioRxiv was searched.", "bioRxiv had zero results.", "bioRxiv was searched. PubMed failed with no records."]) {
     assert.throws(() => verify([pubmed, outage], text), /disclose/);
   }
-  assert.throws(() => verify([pubmed, outage], disclosure + " bioRxiv returned two papers."), /cannot supply/);
+  for (const claim of [
+    " bioRxiv returned two papers.",
+    " Two bioRxiv papers were found.",
+    " Two papers were found in the bioRxiv search.",
+    " Both bioRxiv and PubMed returned two papers.",
+    " The bioRxiv and PubMed searches returned two papers.",
+  ]) {
+    assert.throws(() => verify([pubmed, outage], disclosure + claim), /cannot supply/);
+  }
   for (const citation of ["10.1101/example", "10.64898/example", "https://www.biorxiv.org/content/example", "Paper. bioRxiv (2025)."]) {
     assert.throws(() => verify([pubmed, outage], disclosure, citation), /citation/);
   }
@@ -146,6 +154,9 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## Results\n\nTwo papers were found in the bioRxiv search.",
     "\n## Results\n\nTwo papers were found via bioRxiv.",
     "\n## Results\n\nbioRxiv: two papers were found.",
+    "\n## Results\n\nBoth bioRxiv and PubMed returned two papers.",
+    "\n## Results\n\nBoth PubMed and bioRxiv returned two papers.",
+    "\n## Results\n\nThe bioRxiv and PubMed searches returned two papers.",
     "\n## Results\n\nThe bioRxiv search was not successful. It returned two papers.",
     "\n## Results\n\nbioRxiv 检索成功，返回了两篇预印本。",
   ]) {
@@ -156,6 +167,9 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## References\n\nPaper, 2025, bioRxiv.",
     "\n## References\n\nSmith et al., 2025, bioRxiv.",
     "\n## Results\n\nSmith et al. bioRxiv (2025).",
+    "\n## Results\n\nThe failed search still cites bioRxiv (2025).",
+    "\n## Limitations\n\nThe bioRxiv provider failed, see Paper, 2025, bioRxiv.",
+    "\n## Results\n\nThe bioRxiv search failed, Paper 2025 bioRxiv.",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
   }
@@ -170,6 +184,12 @@ test("truthful negative bioRxiv wording outside Methods is not mistaken for a re
     "\n## Limitations\n\nbioRxiv 2025 was not successful.",
     "\n## Results\n\nbioRxiv 检索未成功，未返回可用记录。",
     "\n## Results\n\nbioRxiv 检索没有成功。",
+    "\n## Results\n\nThe bioRxiv search never succeeded.",
+    "\n## Results\n\nThe bioRxiv search has not succeeded.",
+    "\n## Results\n\nThe bioRxiv search never succeeds.",
+    "\n## Results\n\nThe bioRxiv search couldn't succeed.",
+    "\n## Limitations\n\nThe bioRxiv search did not complete successfully.",
+    "\n## Limitations\n\nThe bioRxiv search did not achieve success.",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });
