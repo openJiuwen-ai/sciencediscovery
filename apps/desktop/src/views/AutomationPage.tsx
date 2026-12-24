@@ -41,6 +41,7 @@ interface Props {
   client: ApiClient;
   sessionId?: string;
   sessionTitle?: string;
+  onOpenSession?: (sessionId: string) => void;
   onClose: () => void;
 }
 
@@ -245,7 +246,7 @@ function targetOf(form: FormState): ScheduleTarget {
   return form.targetMode === "related" ? "this_session" : form.independentTarget;
 }
 
-export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Props) {
+export function AutomationPage({ client, sessionId, sessionTitle, onOpenSession, onClose }: Props) {
   const [schedules, setSchedules] = useState<ScheduleTask[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
@@ -698,7 +699,13 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
                   {form.targetMode === "related" && sessionTitle ? (
                     <div className="automation-linked-row">
                       <span>{TEXT.automation.fields.linkedSession}</span>
-                      <button onClick={onClose} type="button">
+                      <button
+                        onClick={() => {
+                          if (sessionId && onOpenSession) onOpenSession(sessionId);
+                          else onClose();
+                        }}
+                        type="button"
+                      >
                         <span>{title}</span>
                         <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
                           <path d="m9 6 6 6-6 6" />
