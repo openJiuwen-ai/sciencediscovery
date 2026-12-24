@@ -34,7 +34,8 @@ import { sendWithFreshSession } from "./auth/run-session.js";
 import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
 import { AccountPage, SignedOutAccount } from "./views/AccountPage.js";
 import { AutomationPage } from "./views/AutomationPage.js";
-import { getSchedule, type ScheduleTask } from "./api/schedules.js";
+import { ScheduleTaskCards } from "./views/ScheduleTaskCards.js";
+import type { ScheduleTask } from "./api/schedules.js";
 import { cancelRun, createSession, ensureInbox, getSubagent } from "./api/sessions.js";
 import { controlIdeaResearch } from "./api/idea-tree.js";
 import { listSpecialists } from "./api/settings.js";
@@ -2221,6 +2222,14 @@ export function App({ initialToken }: Props) {
     accountOpen ? "account-open" : "",
   ].filter(Boolean).join(" ");
 
+  const scheduleCards = state.sessionId === undefined ? undefined : (
+    <ScheduleTaskCards
+      client={client}
+      onOpen={(task) => { setAutomationTask(task); setAutomationScheduleId(undefined); setAutomationOpen(true); }}
+      sessionId={state.sessionId}
+    />
+  );
+
   return (
     <CheckpointReplyProvider value={checkpointReply}>
       <div className={shellClass} style={shellStyle}>
@@ -2406,15 +2415,7 @@ export function App({ initialToken }: Props) {
                       runs={evolve.runs}
                     />
                   </>}
-                  onOpenSchedule={(scheduleId) => {
-                    if (state.sessionId === undefined) return;
-                    setAutomationTask(undefined);
-                    setAutomationScheduleId(scheduleId);
-                    setAutomationOpen(true);
-                    void getSchedule(client, state.sessionId, scheduleId)
-                      .then((task) => setAutomationTask(task))
-                      .catch(() => undefined);
-                  }}
+                  scheduleCards={scheduleCards}
                   loading={state.loadingSession}
                   onDecidePermission={decidePermission}
                   permissionHost={permissionHost}

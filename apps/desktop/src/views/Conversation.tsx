@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ConfigurationRequestCard, genericConfigurationPresentation, type ConfigurationProcessRecordProps } from "@sciencediscovery/configuration-ui";
 import type { ConfigurationRequestView, ConnectorConfigurationRequest } from "@sciencediscovery/schema";
@@ -156,8 +156,8 @@ interface Props {
   /** What the conversation produced that outlives it: the session's searches,
    *  drawn after the last turn and after the Idea Tree surfaces. */
   evolve?: ReactNode;
-  /** Open a scheduled task's detail from a scheduled-delivery turn card. */
-  onOpenSchedule?: (scheduleId: string) => void;
+  /** The session's created scheduled-task cards, drawn in the conversation flow. */
+  scheduleCards?: ReactNode;
 }
 
 const NO_OUTPUTS: readonly SessionArtifactOutput[] = [];
@@ -364,32 +364,45 @@ export function UserRow({ content, files, onReferenceClick, references, workspac
   );
 }
 
-/** A Host scheduled-task delivery in the conversation: the compact row naming
- *  the automation and firing time; opening it shows the task detail. */
-function ScheduleTriggerCard({ delivery, onOpen }: {
+/** A Host scheduled-task delivery in the conversation: the compact turn-trigger
+ *  row naming the automation and firing time. Expanding it shows the notice
+ *  body, even after the task has ended or been deleted. */
+function ScheduleTriggerCard({ delivery, content }: {
   delivery: NonNullable<SessionRun["scheduleDelivery"]>;
-  onOpen?: (scheduleId: string) => void;
+  content: string;
 }) {
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
   const time = formatClock(delivery.dueAt);
   return (
     <div className="message assistant is-notice is-schedule-trigger">
-      <button
-        aria-label={TEXT.automation.card.openLabel(delivery.scheduleTitle)}
-        className="schedule-trigger-card"
-        onClick={() => onOpen?.(delivery.scheduleId)}
-        type="button"
-      >
-        <span aria-hidden="true" className="schedule-trigger-icon">
-          <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="16">
-            <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+      <section className="schedule-trigger">
+        <button
+          aria-controls={bodyId}
+          aria-expanded={open}
+          aria-label={delivery.scheduleTitle}
+          className="schedule-trigger-card"
+          onClick={() => setOpen((value) => !value)}
+          type="button"
+        >
+          <span aria-hidden="true" className="schedule-trigger-icon">
+            <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="16">
+              <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+            </svg>
+          </span>
+          <span className="schedule-trigger-title">{TEXT.automation.title}</span>
+          <span className="schedule-trigger-time">{time}</span>
+          <svg aria-hidden="true" className={`schedule-trigger-chevron${open ? " is-open" : ""}`} fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
+            <path d="m6 9 6 6 6-6" />
           </svg>
-        </span>
-        <span className="schedule-trigger-title">{TEXT.automation.title}</span>
-        <span className="schedule-trigger-time">{time}</span>
-        <svg aria-hidden="true" className="schedule-trigger-chevron" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
-          <path d="m6 9 6 6 6-6" />
-        </svg>
-      </button>
+        </button>
+        {open ? (
+          <div className="schedule-trigger-body" id={bodyId}>
+            <p>{TEXT.automation.trigger.explanation}</p>
+            <pre>{content}</pre>
+          </div>
+        ) : null}
+      </section>
     </div>
   );
 }
@@ -404,14 +417,12 @@ function MessageRow({
   uploads,
   workspaceMedia,
   scheduleDelivery,
-  onOpenSchedule,
 }: {
   usage?: ReactNode;
   answered?: boolean;
   message: ChatMessage;
   onBranch?: () => void;
   scheduleDelivery?: SessionRun["scheduleDelivery"];
-  onOpenSchedule?: (scheduleId: string) => void;
   onOpenSettings?: (group: RunFailureSettings) => void;
   onReferenceClick?: (reference: ComposerReference) => void;
   uploads?: readonly UploadedFile[];
@@ -449,7 +460,7 @@ function MessageRow({
   if (message.kind && message.kind !== "message") return <NoticeRow message={message} onOpenSettings={onOpenSettings} />;
   if (message.role === "user") {
     if (scheduleDelivery !== undefined) {
-      return <ScheduleTriggerCard delivery={scheduleDelivery} onOpen={onOpenSchedule} />;
+      return <ScheduleTriggerCard content={message.content} delivery={scheduleDelivery} />;
     }
     return (
       <UserRow
@@ -775,7 +786,7 @@ export function Conversation({
   ideaLegacy,
   ideaNotice,
   evolve,
-  onOpenSchedule,
+  scheduleCards,
   workspaceFiles,
 }: Props) {
   const language = useLanguage();
@@ -1211,7 +1222,6 @@ export function Conversation({
                   answered={answeredAfter[index]}
                   message={message}
                   scheduleDelivery={runs.find((run) => run.userMessageId === message.id && run.scheduleDelivery !== undefined)?.scheduleDelivery}
-                  onOpenSchedule={onOpenSchedule}
                   onBranch={onBranch && message.role === "assistant" ? () => onBranch(message.id) : undefined}
                   onOpenSettings={onOpenConfigurationSettings}
                   onReferenceClick={referenceClick}
@@ -1418,6 +1428,7 @@ export function Conversation({
           </div>
         ) : null}
         {evolve}
+        {scheduleCards}
         {loading ? <div className="status-strip">{TEXT.boot.checking}</div> : null}
         </div>
       </section>

@@ -4050,6 +4050,10 @@ export const EN: Text = {
     card: {
       open: "Open",
       openLabel: (title: string) => `Open "${title}"`,
+      deleted: "Deleted",
+    },
+    trigger: {
+      explanation: "This notice triggered this reply.",
     },
     history: {
       title: "Run history",
