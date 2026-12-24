@@ -4168,6 +4168,18 @@ async function executeAgentRun(
       }
     }
     await flushWorkspaceRefresh();
+    // Settle this run's review-feedback delivery records before its end becomes
+    // visible. The terminal event and the status write below are what a reader
+    // polls to learn that the run is over — the scheduler starts the next run on
+    // the status, and a client that sees the end reads the feedback rows at once
+    // — so a batch announced to a model request that never completed must
+    // already record `run_ended_before_injection` by then, not a moment later.
+    // Stopping the poll first keeps a refresh from racing this settle; the
+    // teardown below keeps its own call, which `finalizeUnconsumedReviewFeedback`
+    // turns into a no-op.
+    stopReviewFeedbackPoll();
+    await reviewFeedbackRefreshRunning;
+    await finalizeUnconsumedReviewFeedback("failed");
     await emit({
       error: runFailureMessage(error),
       errorCode: classifyRunFailure(error),
