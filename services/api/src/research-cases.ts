@@ -366,6 +366,7 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
   const augmentedScores = augmented.scores;
   const hits: Array<Record<string, unknown> & { caseId: string; matches: string[]; matchType: string;
     semanticScore?: number; indexed?: boolean }> = [];
+  const notedAt = new Map<string, string>();
   const seen = new Set<string>();
   let unavailable = 0;
   for (const artifact of store.listProjectArtifacts(session.projectId)) {
@@ -405,15 +406,24 @@ export async function recallCases(store: SessionStore, cas: CasStore, sessionId:
       // Which channel produced this hit, so a reader can tell a literal match from
       // a semantic one and weigh them differently.
       matchType: matches.length ? (semanticallyFound ? "text+semantic" : "text") : "semantic" });
+    notedAt.set(card.caseId, version.createdAt);
   }
-  // Two groups. Everything the terms matched sorts together by term count — a hit
-  // found by both channels is not worse than one found by terms alone, and putting
-  // it in its own tier demoted it below a weaker text-only hit. Semantic-only hits
-  // follow, ordered by the channel's score, which is the only signal they have.
-  const isSemanticOnly = (hit: typeof hits[number]): boolean => hit.matchType === "semantic";
-  hits.sort((a, b) => Number(isSemanticOnly(a)) - Number(isSemanticOnly(b))
-    || (isSemanticOnly(a) ? (b.semanticScore ?? 0) - (a.semanticScore ?? 0) : b.matches.length - a.matches.length)
-    || a.caseId.localeCompare(b.caseId));
+  // An empty or whitespace query lists recent notes: newest version first, then a
+  // stable identity so equal timestamps do not reshuffle. Keyword queries keep
+  // the existing term-count and semantic-score order.
+  if (!terms.length) {
+    hits.sort((a, b) => (notedAt.get(b.caseId) ?? "").localeCompare(notedAt.get(a.caseId) ?? "")
+      || a.caseId.localeCompare(b.caseId));
+  } else {
+    // Two groups. Everything the terms matched sorts together by term count — a hit
+    // found by both channels is not worse than one found by terms alone, and putting
+    // it in its own tier demoted it below a weaker text-only hit. Semantic-only hits
+    // follow, ordered by the channel's score, which is the only signal they have.
+    const isSemanticOnly = (hit: typeof hits[number]): boolean => hit.matchType === "semantic";
+    hits.sort((a, b) => Number(isSemanticOnly(a)) - Number(isSemanticOnly(b))
+      || (isSemanticOnly(a) ? (b.semanticScore ?? 0) - (a.semanticScore ?? 0) : b.matches.length - a.matches.length)
+      || a.caseId.localeCompare(b.caseId));
+  }
   const degraded = index?.unavailable ?? augmented.degraded;
   return { hits: hits.slice(0, input.limit ?? 5), total: hits.length, unavailable,
     ...(degraded ? { degraded } : {}) };
