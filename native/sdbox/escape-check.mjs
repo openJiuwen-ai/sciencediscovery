@@ -13,7 +13,15 @@
 //   4. an outbound socket attempt fails (zero capabilities);
 //   5. --probe reports appcontainer=ok;
 //   6. --timeout-ms returns 124 and kills the child;
-//   7. a sandboxed process cannot read another --rw root it was not given.
+//   7. a sandboxed process cannot read another --rw root it was not given;
+//   8. the interpreter's C-library extensions still load (ssl, ctypes, hashlib).
+//
+// Check 8 is a regression guard. A process-creation mitigation policy that
+// was once enabled here (WIN32K_SYSTEM_CALL_DISABLE) made every extension
+// that links a library with its own initialiser fail with
+// STATUS_DLL_INIT_FAILED, while pure extensions loaded normally — so a probe
+// that only used `os` and `socket` passed and `import ssl` was broken inside
+// the sandbox. The launcher's source explains why that policy stays off.
 //
 // Requires sdbox.exe (node scripts/build-sdbox.mjs) and a python executable
 // reachable on PATH (set SD_CHECK_PYTHON to override).
@@ -127,6 +135,22 @@ for k, v in out.items():
     "--cwd", work,
   ], ["--", python.executable, "-c", "import time; time.sleep(30)"]);
   check("timeout returns 124", timeoutRun.status === 124, `status=${timeoutRun.status}`);
+
+  // 8. Extensions that link OpenSSL / libffi must initialise inside the
+  //    container. Plain `-c` source keeps this independent of the child script.
+  const extensionRun = sdboxRun([
+    "--profile", profile,
+    ...pythonRoots,
+    "--cwd", work,
+  ], ["--", python.executable, "-c", [
+    "import ctypes, hashlib, ssl",
+    "print('ssl=' + ssl.OPENSSL_VERSION)",
+    "print('sha256=' + hashlib.sha256(b'x').hexdigest()[:8])",
+  ].join("; ")]);
+  const extensionText = extensionRun.stdout || "";
+  check("ssl/ctypes/hashlib load", /ssl=OpenSSL/.test(extensionText),
+    `${extensionText.trim()} ${extensionRun.stderr || ""}`.trim());
+  check("hashlib digests", /sha256=2d7116/.test(extensionText), extensionText.trim());
 } finally {
   try { rmSync(work, { recursive: true, force: true }); } catch { /* Windows may hold the python file briefly */ }
   try { rmSync(other, { recursive: true, force: true }); } catch { /* ignore */ }
