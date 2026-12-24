@@ -2253,12 +2253,19 @@ export const ZH = {
          *  [F16] 行的状态由开关与探测共同推导：开关 OFF 时 ok/failed 如实
          *  描述探测与会话模式；开关 ON 时一律 optedOut——会话实际是无沙箱
          *  直跑，行必须如实说，回退方式是关闭开关重启（不是"恢复沙箱后
-         *  重启"）。[F14] not-applicable/unknown 两态已删：IPC 层把非
-         *  darwin 探测结果归一为 null，行不渲染。failCause 按 detail.
+         *  重启"）。[F14] not-applicable/unknown 两态已删：没有桌面沙箱的
+         *  平台（Linux 开发机）IPC 回 null，行不渲染。[windows-desktop]
+         *  Windows 默认沙箱（AppContainer，#1690），与 macOS 一致；它没有
+         *  直跑开关，所以用 okWindows/failedWindows 两句——不指向"下方开关"。
+         *  Windows 上程序演进的候选程序不在沙箱内（Python 边车尚无
+         *  AppContainer 后端），这两句如实说明。failCause 按 detail.
          *  failCode 本地化成因。 */
         status: {
           field: "沙箱状态",
           ok: "✓ macOS 沙箱（Seatbelt）运行中，本地代码执行经过沙箱",
+          /** [windows-desktop] Windows has no opt-in switch, so a green
+           *  row is simply "sandboxed"; the evolution scope note follows. */
+          okWindows: "✓ Windows 沙箱（AppContainer）运行中，本地代码执行经过沙箱；程序演进的候选程序不在沙箱内，每次运行前仍会单独确认。",
           /** [F26] The adopted-stack window: this session attached to an
            *  already-running backend, so the mode the ok/optedOut sentences
            *  would assert is an inference from this shell's inputs, not the
@@ -2284,12 +2291,18 @@ export const ZH = {
            *  dot's tooltip with the diagnostics. R execution needs a sandbox
            *  and is refused in this session too (F17). */
           failed: "沙箱不可用：本次会话以无沙箱模式运行本地代码，R 语言执行与持久 Shell 会话/持久内核不可用（详见下方开关说明）；程序演进每次运行前仍会单独确认。",
+          /** [windows-desktop] The same honest statement for Windows, which
+           *  has no switch below to point at. The way back is a repair. */
+          failedWindows: "沙箱不可用：本次会话以无沙箱模式运行本地代码，R 语言执行与持久 Shell 会话/持久内核不可用；程序演进每次运行前仍会单独确认。修复或重新安装应用后可恢复沙箱。",
           /** Composed from detail.failCode — zh sentences for the three
-           *  structured causes (spawn-error / signal / exit-code). */
+           *  structured causes (spawn-error / signal / exit-code) plus the two
+           *  the Windows launcher adds (launcher-refused / timeout). */
           failCause: {
             "spawn-error": "原因：找不到 sandbox-exec 命令。",
             signal: "原因：探测进程被信号终止，无法确认 Seatbelt 可用。",
             "exit-code": "原因：在 MDM 受控或嵌套虚拟化环境中 Seatbelt 可能被禁用。",
+            "launcher-refused": "原因：Windows 沙箱启动器（sdbox.exe）无法建立 AppContainer 隔离环境。",
+            timeout: "原因：Windows 沙箱启动器在限定时间内没有返回结果。",
             },
         },
       },

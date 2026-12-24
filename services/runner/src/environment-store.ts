@@ -675,8 +675,9 @@ export class EnvironmentStore {
     }
     const support = externalEnvironmentSupport(this.platform);
     // Linux promises read-only reuse through bubblewrap and macOS through
-    // Seatbelt; each needs its own sandbox executable. Windows has no sandbox
-    // and says so up front, so it does not need one.
+    // Seatbelt; each needs its own sandbox executable. Windows (AppContainer,
+    // issue #1690) does not mount an external prefix read-only, so its
+    // capability says readOnlyEnforced:false up front and needs no probe here.
     if (support.supported && support.readOnlyEnforced && !this.externalIsolationAvailable) {
       return {
         ...support,
@@ -1203,9 +1204,9 @@ export class EnvironmentStore {
       prefixPath: details.prefixPath,
       // Authorized installs run outside the sandbox. Where the platform can
       // mount a prefix (Linux/macOS) execution mounts it read-only so ordinary
-      // code cannot rewrite the interpreter; the direct-execution provider
-      // (Windows) has no sandbox, so a session can write there — the capability
-      // reports readOnlyEnforced: false and settings say so.
+      // code cannot rewrite the interpreter; AppContainer v1 on Windows does
+      // not mount the prefix read-only, so a session can write there — the
+      // capability reports readOnlyEnforced: false and settings say so.
       writable: false,
       revision: {
         channels: [],

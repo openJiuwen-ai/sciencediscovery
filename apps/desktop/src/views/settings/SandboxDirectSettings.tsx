@@ -45,12 +45,28 @@ import { Group, Row, Switch } from "./rows.js";
  * [U5c] The status row — the ONE place sandbox health is shown
  * (owner decision 2026-11-23: 初始化不拦截不提示，沙箱监测只在
  * 设置).
+ *
+ * [windows-desktop] Windows is sandboxed by default too (AppContainer,
+ * issue #1690), so its status row renders here as well — but Windows has
+ * no opt-in switch (its only reason to run direct is a failed probe), so
+ * on win32 the block is the status row alone: no switch, no blast-radius
+ * details. The group therefore renders for a darwin shell (switch +
+ * status) OR for a win32 shell once the probe answered (status only). A
+ * plain browser, Linux and a win32 shell whose probe has not answered yet
+ * render nothing — a settings page cannot state a sandbox nobody probed.
  */
 export function SandboxDirectSettings() {
   const direct = useShellDirectExecution();
   const { status: sandbox } = useSeatbeltStatus();
+  const windows = sandbox?.platform === "win32";
+  const okSentence = windows
+    ? TEXT.settings.network.sandbox.status.okWindows
+    : TEXT.settings.network.sandbox.status.ok;
+  const failedSentence = windows
+    ? TEXT.settings.network.sandbox.status.failedWindows
+    : TEXT.settings.network.sandbox.status.failed;
 
-  return direct.available ? (
+  return direct.available || windows ? (
     <Group heading={TEXT.settings.network.sandbox.directExecution.heading}>
       {/* [U5c] The status row. [F16] The row's state is derived from BOTH
           inputs — the probe verdict AND the session's effective mode —
@@ -76,7 +92,7 @@ export function SandboxDirectSettings() {
       {sandbox ? (
         sandbox.kind === "failed" ? (
           <Row
-            hint={`${TEXT.settings.network.sandbox.status.failed} ${TEXT.settings.network.sandbox.status.failCause[sandbox.detail.failCode] ?? ""}`.trim()}
+            hint={`${failedSentence} ${TEXT.settings.network.sandbox.status.failCause[sandbox.detail.failCode] ?? ""}`.trim()}
             tone="status"
             title={TEXT.settings.network.sandbox.status.field}
           >
@@ -110,7 +126,7 @@ export function SandboxDirectSettings() {
           </Row>
         ) : (
           <Row
-            hint={TEXT.settings.network.sandbox.status.ok}
+            hint={okSentence}
             tone="status"
             title={TEXT.settings.network.sandbox.status.field}
           >
@@ -118,43 +134,50 @@ export function SandboxDirectSettings() {
           </Row>
         )
       ) : null}
-      {/* [hint-split] The lead sentence stays in the Row's hint; the full
-          blast radius moves into a native <details> block below it. Two
-          readers, two layers: someone deciding reads the expanded list
-          once, someone passing by pays only one sentence. <details> keeps
-          this state-free (no React state, no focus management) and
-          accessible by default; the copy red line (review 2026-11-23) is
-          preserved verbatim — every point of the old single-paragraph hint
-          is one bullet in hintDetails, and the [U5c] copy tests assert
-          over hint + hintDetails combined.
-          [F29] The restart clause is the one point that stays in the lead
-          hint instead: flipping the switch gives no immediate feedback
-          (the status row keeps stating the spawn-time mode until the
-          next spawn), so that clause is the only thing that explains the
-          window right after the flip — the one moment it matters, it
-          must be always visible (review 2026-11-24). */}
-      <Row
-        hint={TEXT.settings.network.sandbox.directExecution.hint}
-        hintVisible
-        title={TEXT.settings.network.sandbox.directExecution.field}
-      >
-        <Switch
-          label={TEXT.settings.network.sandbox.directExecution.field}
-          onChange={direct.setEnabled}
-          value={direct.enabled}
-        />
-      </Row>
-      <details className="direct-execution-details">
-        <summary>
-          <span className="direct-execution-details-show">{TEXT.settings.network.sandbox.directExecution.showDetails}</span>
-          <span className="direct-execution-details-hide">{TEXT.settings.network.sandbox.directExecution.hideDetails}</span>
-        </summary>
-        <ul>
-          {TEXT.settings.network.sandbox.directExecution.hintDetails.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
-      </details>
+      {/* [windows-desktop] The opt-in switch and its blast-radius details
+          exist only where the switch exists (darwin). A win32 block is the
+          status row alone, so it never shows a toggle that does nothing. */}
+      {direct.available ? (
+        <>
+          {/* [hint-split] The lead sentence stays in the Row's hint; the full
+              blast radius moves into a native <details> block below it. Two
+              readers, two layers: someone deciding reads the expanded list
+              once, someone passing by pays only one sentence. <details> keeps
+              this state-free (no React state, no focus management) and
+              accessible by default; the copy red line (review 2026-11-23) is
+              preserved verbatim — every point of the old single-paragraph hint
+              is one bullet in hintDetails, and the [U5c] copy tests assert
+              over hint + hintDetails combined.
+              [F29] The restart clause is the one point that stays in the lead
+              hint instead: flipping the switch gives no immediate feedback
+              (the status row keeps stating the spawn-time mode until the
+              next spawn), so that clause is the only thing that explains the
+              window right after the flip — the one moment it matters, it
+              must be always visible (review 2026-11-24). */}
+          <Row
+            hint={TEXT.settings.network.sandbox.directExecution.hint}
+            hintVisible
+            title={TEXT.settings.network.sandbox.directExecution.field}
+          >
+            <Switch
+              label={TEXT.settings.network.sandbox.directExecution.field}
+              onChange={direct.setEnabled}
+              value={direct.enabled}
+            />
+          </Row>
+          <details className="direct-execution-details">
+            <summary>
+              <span className="direct-execution-details-show">{TEXT.settings.network.sandbox.directExecution.showDetails}</span>
+              <span className="direct-execution-details-hide">{TEXT.settings.network.sandbox.directExecution.hideDetails}</span>
+            </summary>
+            <ul>
+              {TEXT.settings.network.sandbox.directExecution.hintDetails.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </details>
+        </>
+      ) : null}
     </Group>
   ) : null;
 }

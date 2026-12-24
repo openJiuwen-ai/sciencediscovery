@@ -154,13 +154,17 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
     throw new Error(`The data directory ${options.dataDir} is not writable by this user.`);
   }
 
+  // `auto` is the platform's own sandbox everywhere, Windows included: the
+  // installer carries sdbox.exe and start-stack.mjs points SCIENCE_AGENT_SDBOX_PATH
+  // at it, so a Windows install is sandboxed by default like macOS and Linux.
   const provider = options.sandboxProvider === "auto"
     ? ((options.platform ?? process.platform) === "darwin" ? "seatbelt"
-      : (options.platform ?? process.platform) === "win32" ? "none" : "bubblewrap")
+      : (options.platform ?? process.platform) === "win32" ? "appcontainer" : "bubblewrap")
     : options.sandboxProvider ?? "bubblewrap";
   if (provider === "none") {
-    // [windows-desktop] F4.3: direct execution has no sandbox dependency;
-    // preflight is a no-op beyond the data-directory writability check above.
+    // Direct execution, chosen explicitly with SCIENCE_AGENT_SANDBOX_PROVIDER=none
+    // (or the Runner's own fallback from an unusable sandbox): no sandbox
+    // dependency, so preflight is a no-op beyond the data-directory check above.
     return {
       disableUserns: false,
       procFallback: false,
@@ -170,13 +174,12 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
     };
   }
   if (provider === "appcontainer") {
-    // Windows 原生沙箱（issue #1690）：由 sdbox.exe 启动 AppContainer 进程。
-    // 随包安装已携带 sdbox.exe（assemble-backend.mjs stage 到
-    // <backend>/native/sdbox），但 auto 仍落到直跑、appcontainer 是显式选项
-    // （设计决策 D6：默认提供器是产品决策）。与另外两个平台不同，这里不因探针失败而中止
-    // serve：管理界面仍要能启动，runner 自己会在启动时复核能力并在不可用时
-    // 诚实回退直跑（F16 会随即锁住 always_allow 等无沙箱审批模式），所以
-    // preflight 只负责把可用性如实报给 banner，与 bubblewrap 的
+    // Windows 原生沙箱（issue #1690）：由 sdbox.exe 启动 AppContainer 进程，是
+    // Windows 上 `auto` 的默认提供器（与 macOS 的 Seatbelt、Linux 的 bubblewrap
+    // 对应）。与另外两个平台不同，这里不因探针失败而中止 serve：管理界面仍要
+    // 能启动，runner 自己会在启动时复核能力，不可用时诚实回退直跑（F16 会随即
+    // 锁住 always_allow 等无沙箱审批模式），并把失败的尝试如实报在 /health 上。
+    // 所以 preflight 只负责把可用性如实报给 banner，与 bubblewrap 的
     // `--skip-sandbox-check` 口径一致。
     if ((options.platform ?? process.platform) !== "win32") {
       throw new Error("AppContainer sandbox is available only on Windows");
@@ -188,7 +191,7 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
         "WARNING: Windows AppContainer launcher ("
           + requested
           + ") is missing; the Runner will fall back to unsandboxed direct execution. "
-          + "Build sdbox.exe with `node scripts/build-sdbox.mjs` and point SCIENCE_AGENT_SDBOX_PATH at it to get sandboxed execution.",
+          + "Reinstall to restore the bundled launcher, or set SCIENCE_AGENT_SDBOX_PATH to a sdbox.exe built with `node scripts/build-sdbox.mjs`.",
       );
       return {
         disableUserns: false,
