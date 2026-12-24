@@ -430,9 +430,10 @@ def _appcontainer_command(
     name keeps one run's grants from ever being another run's.
 
     ``--timeout-ms`` is passed as well as the caller's own deadline. The
-    caller's deadline kills the launcher, and the launcher's exit closes the
-    job object that holds the candidate; the launcher's own timeout is what
-    ends a candidate whose launcher was itself killed before it could clean up.
+    caller ends the candidate and waits for the launcher when its deadline
+    arrives (``sandbox_run.end_confined_run``), which lets the launcher revoke
+    its grants and delete its profile; the launcher's own timeout covers the
+    case where the caller itself was killed and never gets that far.
     """
     env = dict(_THREAD_ENV)
     # `tempfile` checks TMPDIR first and falls back to TEMP/TMP; all three point

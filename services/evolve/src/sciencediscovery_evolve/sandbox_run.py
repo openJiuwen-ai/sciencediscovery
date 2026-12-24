@@ -44,6 +44,12 @@ _POLL_SECONDS = 0.25
 #: How long a killed process gets to be reaped before we stop waiting for it.
 _REAP_SECONDS = 5.0
 
+#: How long the AppContainer launcher gets to revoke its grants and delete its
+#: profile before the tree kill below stops waiting for it. Cleanup takes well
+#: under a second on a healthy host; the wait is bounded so a wedged launcher
+#: cannot hold a stop hostage.
+_LAUNCHER_CLEANUP_SECONDS = 10.0
+
 StopCheck = Optional[Callable[[], bool]]
 
 
@@ -74,7 +80,8 @@ def run_killable(
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         # Its own group, so a kill reaches the sandbox and everything under it
         # without touching this service. Windows has no process groups to
-        # signal; `_kill` walks the tree with `taskkill /T` there instead.
+        # signal; `end_confined_run` ends the candidate and lets the launcher
+        # clean up there instead, forcing the tree only if it will not exit.
         start_new_session=True,
     )
     deadline = time.monotonic() + timeout
@@ -84,10 +91,10 @@ def run_killable(
             stdout, stderr = process.communicate(timeout=max(0.0, min(_POLL_SECONDS, remaining)))
         except subprocess.TimeoutExpired:
             if should_stop is not None and should_stop():
-                _kill(process)
+                _end_run(process)
                 raise RunStopped("the search was stopped") from None
             if time.monotonic() >= deadline:
-                _kill(process)
+                _end_run(process)
                 raise subprocess.TimeoutExpired(list(argv), timeout) from None
             continue
         return subprocess.CompletedProcess(list(argv), process.returncode, stdout, stderr)
@@ -131,3 +138,100 @@ def _kill_tree_windows(process: "subprocess.Popen[str]") -> None:
         # taskkill itself failed (missing from PATH, or wedged). Ending the
         # direct child is still better than leaving it running.
         process.kill()
+
+
+def _end_run(process: "subprocess.Popen[str]") -> None:
+    """End a run on any platform: the launcher gets to clean up where it has one."""
+    if os.name == "nt":
+        end_confined_run(process)
+        return
+    _kill(process)
+
+
+def end_confined_run(process: "subprocess.Popen[str]") -> None:
+    """End a confined run on Windows so the launcher still cleans up after itself.
+
+    ``sdbox.exe`` revokes the access it granted and deletes the AppContainer
+    profile it created only once the candidate it started has ended — that
+    cleanup is what keeps one run's grants from outliving it. A tree kill
+    (``taskkill /T /F``) takes the launcher with the candidate, so neither
+    happens: every stop and every timeout would leave a profile behind.
+
+    So the candidate is ended alone first. It is the launcher's direct child
+    and runs in the launcher's job object, so ending it is all the launcher
+    waits for; it then revokes, deletes and exits. Only if it does not exit in
+    time is the tree killed after all — a confined process must never outlive
+    the call that started it, cleanup or not.
+    """
+    if os.name != "nt" or process.poll() is not None:
+        return
+    _end_direct_children(process.pid)
+    try:
+        process.wait(timeout=_LAUNCHER_CLEANUP_SECONDS)
+    except subprocess.TimeoutExpired:
+        log.warning(
+            "the AppContainer launcher did not exit within %.0fs of its candidate; "
+            "forcing the tree, which may leave its profile behind",
+            _LAUNCHER_CLEANUP_SECONDS,
+        )
+        _kill_tree_windows(process)
+        try:
+            process.communicate(timeout=_REAP_SECONDS)
+        except Exception:  # noqa: BLE001 - reaping is best effort
+            pass
+
+
+def _end_direct_children(pid: int) -> None:
+    """End the direct children of ``pid`` and nothing else.
+
+    The children of the launcher are the candidates it confined, and they are
+    found through the toolhelp snapshot rather than ``taskkill /T`` because the
+    latter takes the parent as well.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == wintypes.HANDLE(-1).value:
+        return
+    children: list = []
+    try:
+        entry = ProcessEntry32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.th32ParentProcessID == pid:
+                children.append(entry.th32ProcessID)
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    for child in children:
+        handle = kernel32.OpenProcess(0x0001, False, child)  # PROCESS_TERMINATE
+        if not handle:
+            continue
+        kernel32.TerminateProcess(handle, 1)
+        kernel32.CloseHandle(handle)
