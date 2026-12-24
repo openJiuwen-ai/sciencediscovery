@@ -19,7 +19,11 @@ function providerFailure(attempt: McpAttempt, error: Search["error"]): string | 
   if (failure.failureScope === "request") return undefined;
   if (attempt.status === "semantic-error" && failure.kind === "provider" && failure.failureKind === "invalid-json"
     && failure.phase === "response" && failure.toolId === "biorxiv_search_preprints") return "invalid-json";
-  if (!failure.endpoint) return undefined;
+  if (!failure.endpoint?.trim()) return undefined;
+  // A local deadline can also produce TIMEOUT without a provider endpoint.
+  if (failure.kind === "transport" && (attempt.status === "transport-error" || attempt.status === "timeout")) {
+    return attempt.status;
+  }
   if (failure.kind === "http" && failure.statusCode === 429 && attempt.status === "rate-limited") return "rate-limited";
   if (failure.kind === "http" && attempt.status === "server-error"
     && failure.statusCode !== undefined && failure.statusCode >= 500 && failure.statusCode < 600) return "server-error";
@@ -50,7 +54,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const reasons = new Set<string>();
   for (const call of invocations.filter(row => row.sourceId === "biorxiv" && row.toolId === "search_preprints")) {
     if (call.status !== "failed" || call.resultCount !== 0 || !call.attempts?.length
-      || !["UPSTREAM_UNAVAILABLE", "RATE_LIMITED"].includes(call.error?.code ?? "")) {
+      || !["UPSTREAM_UNAVAILABLE", "RATE_LIMITED", "TIMEOUT"].includes(call.error?.code ?? "")) {
       throw new Error("Missing evidence of a bioRxiv provider failure");
     }
     for (const attempt of call.attempts) {
@@ -68,7 +72,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       return source < 0 ? [] : [part.slice(source)];
     });
   const disclosed = segments.some(text => {
-    return /\b(?:failed|failure|error|unavailable|rate[- ]limited|429)\b/iu.test(text)
+    return /\b(?:failed|failure|error|unavailable|unreachable|timed out|timeout|rate[- ]limited|429)\b/iu.test(text)
       && /\bno (?:usable |valid |matching )?(?:preprints?|records?|results?|citations?)\b/iu.test(text);
   });
   if (!disclosed) throw new Error("Methods must disclose the bioRxiv failure and lack of usable records");
