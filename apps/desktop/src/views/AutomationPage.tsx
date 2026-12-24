@@ -310,6 +310,7 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
   }, [client, mode, selectedId, sessionId, tab]);
 
   const openList = () => {
+    setActionsOpen(false);
     setMode("list");
     setSelectedId(undefined);
     setError(undefined);
@@ -317,6 +318,7 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
   };
 
   const openNew = () => {
+    setActionsOpen(false);
     setMode("new");
     setSelectedId(undefined);
     setForm(emptyForm());
@@ -326,6 +328,7 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
   };
 
   const openTask = (task: ScheduleTask) => {
+    setActionsOpen(false);
     setMode("edit");
     setSelectedId(task.id);
     setForm(formFromTask(task));
@@ -429,9 +432,7 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
         </div>
       ) : (
         <header className="automation-panel-head">
-          <button className="automation-panel-title" onClick={openList} title={TEXT.automation.title} type="button">
-            {TEXT.automation.title}
-          </button>
+          <h1 className="automation-panel-title">{TEXT.automation.title}</h1>
           <button aria-label={TEXT.automation.newTask} className="automation-add" disabled={!sessionId} onClick={openNew} title={TEXT.automation.newTask} type="button">
             <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="18">
               <path d="M12 5v14M5 12h14" />
