@@ -481,6 +481,54 @@ test("active work and starts admitted while a move is in flight are fenced", asy
 });
 
 
+test("a connector continuation already awaiting getSessionRun cannot insert a run during a move", async (t) => {
+  const { store } = await fixture(t);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  const session = await store.createSession(source.id, "Continuation race", {}, {}, { allowUnconfiguredModel: true });
+  const sourceRun = await store.createSessionRun({
+    prompt: "Finished",
+    sessionId: session.id,
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+  });
+  await store.updateSessionRunStatus(session.id, sourceRun.id, "completed");
+  const connectorId = store.resolveRuntimeSettings(session.id).effective.enabledConnectorIds[0] ?? "web";
+  const proposalId = "legacy-config-race";
+  const now = new Date().toISOString();
+  const database = (store as unknown as { database: import("node:sqlite").DatabaseSync }).database;
+  const proposal = {
+    baselineConnectorIds: [], connectorId, connectorName: "Installed", createdAt: now,
+    id: proposalId, projectId: source.id, reason: "Race", runId: sourceRun.id, sessionId: session.id,
+    state: "applied", stopGeneration: store.notifications.generation(session.id), updatedAt: now,
+  };
+  database.prepare("INSERT INTO connector_configuration_requests(id,session_id,run_id,connector_id,state,record_json) VALUES (?,?,?,?,?,?)")
+    .run(proposalId, session.id, sourceRun.id, connectorId, "applied", JSON.stringify(proposal));
+
+  const originalGetSessionRun = store.getSessionRun;
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let held = false;
+  store.getSessionRun = async (sessionId, runId) => {
+    if (!held && sessionId === session.id && runId === sourceRun.id) {
+      held = true;
+      reached.resolve();
+      await release.promise;
+    }
+    return await originalGetSessionRun.call(store, sessionId, runId);
+  };
+  const continuation = store.ensureConnectorContinuationRun({ sessionId: session.id, requestId: proposalId });
+  await reached.promise;
+  const move = store.moveSession(session.id, target.id, {
+    beforeStage: async () => { release.resolve(); },
+  });
+  await assert.rejects(continuation, (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.code === "SESSION_MOVE_IN_PROGRESS");
+  const moved = await move;
+  assert.equal(moved.session.projectId, target.id);
+  const runs = await store.listSessionRuns(session.id);
+  assert.deepEqual(runs.map((run) => run.id), [sourceRun.id]);
+});
+
 test("unreadable Idea Tree research refuses the move before anything is staged", async (t) => {
   const { data, store } = await fixture(t);
   const source = await store.createProject("Source");
