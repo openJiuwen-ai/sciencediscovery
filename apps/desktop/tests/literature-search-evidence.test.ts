@@ -178,6 +178,17 @@ test("Chinese preposed result claims are rejected in Methods and outside Methods
     "两篇论文是从 PubMed 和 bioRxiv 获取的。",
     "两篇自 bioRxiv 获取的预印本被检索到。",
     "两篇论文是自 bioRxiv 获取的。",
+    "两篇从 PubMed 和 bioRxiv 获取的预印本被检索到。",
+    "两篇从 bioRxiv 和 PubMed 获取的预印本被检索到。",
+    "两篇自 PubMed 和 bioRxiv 获取的预印本被检索到。",
+    "两篇在 PubMed 和 bioRxiv 检索到的论文被返回。",
+    "两篇获取自 PubMed 和 bioRxiv 的预印本被检索到。",
+    "两篇论文在 PubMed 和 bioRxiv 检索到。",
+    "两篇从 bioRxiv 所获取的预印本被检索到。",
+    "两篇在 bioRxiv 所检索到的论文被返回。",
+    "两篇论文是从 bioRxiv 所获取的。",
+    "两篇论文是在 bioRxiv 所检索到的。",
+    "两篇论文是在 PubMed 和 bioRxiv 所获取的。",
     "bioRxiv 检索成功，返回了两篇预印本。",
   ];
   for (const claim of claims) {
@@ -220,6 +231,8 @@ test("truthful Chinese negative bioRxiv wording is accepted while double negatio
     "两篇从 bioRxiv 获取的预印本没有被检索到。",
     "两篇论文不是从 bioRxiv 获取的。",
     "两篇论文不是从 PubMed 和 bioRxiv 获取的。",
+    "两篇论文不是从 bioRxiv 所获取的。",
+    "两篇从 bioRxiv 所获取的预印本没有被检索到。",
   ];
   for (const negative of negatives) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,

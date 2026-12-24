@@ -93,27 +93,27 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseConnector = "(?:通过|经由|从|在|由|经|于)";
   const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共|总共|一共)";
   const chineseAdverbs = `(?:${chineseAdverb}\\s*)*`;
-  const chinesePassive = `${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseSourceToken}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
-  const chineseVerbPrefix = `${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseSourceToken}\\s*)?${chineseAdverbs}`;
+  const chinesePassive = `${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
+  const chineseVerbPrefix = `${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}`;
   const chineseClaimGuard = "(?<!(?:没有|并未|并非|不是|没|无|未)\\s?)";
   const chineseCountFirstClaim = new RegExp(
-    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
     "iu",
   );
   // Bounded Chinese 是...的 focus construction, e.g. 两篇论文是在 bioRxiv 检索到的。
   // The mandatory source token (including bounded coordinated lists) keeps the match scoped to source attribution.
   const chineseFocusClaim = new RegExp(
-    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:被\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*的`,
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:被\\s*)?(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*的`,
     "iu",
   );
   // Bounded count-first attributive claims where source/result verb precedes the noun,
   // e.g. 两篇从 bioRxiv 获取的预印本被检索到 and 两篇自 bioRxiv 获取的预印本被检索到。
   const chineseAttributiveClaim = new RegExp(
-    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:(?:${chineseAdverbs}(?:被\\s*)?(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}${chineseAttributiveVerb}(?:了|过)?)|(?:${chineseAdverbs}${chineseAttributiveVerb}(?:了|过)?\\s*(?:自|${chineseConnector})\\s*${chineseCoordinatedSource}))\\s*的\\s*${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:(?:${chineseAdverbs}(?:被\\s*)?(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?)|(?:${chineseAdverbs}(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*(?:自|${chineseConnector})\\s*${chineseCoordinatedSource}))\\s*的\\s*${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
     "iu",
   );
   const chineseVerbFirstClaim = new RegExp(
-    `${chineseClaimGuard}${chineseVerbPrefix}${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:可用|有效|匹配|相关)?的?\\s*${chineseResultNoun}`,
+    `${chineseClaimGuard}${chineseVerbPrefix}${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?(?:可用|有效|匹配|相关)?的?\\s*${chineseResultNoun}`,
     "iu",
   );
   const outsideClaims = /\b(?:succeeded|succeed(?:s)?|successful(?:ly)?|success)\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
@@ -163,10 +163,10 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const sourcePhrase = `(?:(?:both\\s+)?(?:the\\s+)?)${sourceToken}${sourceSuffix}`;
   const sourceSeparator = "(?:\\s*[,，、]\\s*(?:(?:and|or|together\\s+with|along\\s+with|as\\s+well\\s+as)\\s+)?|\\s+(?:and|&|or|together\\s+with|along\\s+with|as\\s+well\\s+as)\\s+|\\s*(?:和|与|及|以及)\\s*)";
   const coordinatedSources = new RegExp(`\\b${sourcePhrase}(?:\\s*${sourceSeparator}${sourcePhrase})+`, "iu");
-  // Only a Chinese 是...的 subject/focus prefix belongs with a following
-  // coordinated source list. Keep independent English/PubMed clauses separate.
-  const chineseFocusPrefix = new RegExp(
-    `^\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?$`,
+  // Only a bounded Chinese count/subject/attributive/focus prefix belongs with
+  // a following coordinated source list. Keep independent English/PubMed clauses separate.
+  const chineseCoordinatedPrefix = new RegExp(
+    `^\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:${chineseResultNoun}\\s*)?${chineseAdverbs}(?:(?:所\\s*)?${chineseAttributiveVerb}(?:了|过)?\\s*)?${chineseAdverbs}(?:被\\s*)?(?:是\\s*)?${chineseAdverbs}(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?(?:${chineseConnector}\\s*)?${chineseAdverbs}$`,
     "iu",
   );
 
@@ -192,7 +192,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
           const listStart = coordinated.index ?? 0;
           const listEnd = listStart + coordinated[0].length;
           const hasEarlierSource = matches.some(match => (match.index ?? 0) < listStart);
-          const start = !hasEarlierSource && chineseFocusPrefix.test(clause.slice(0, listStart)) ? 0 : listStart;
+          const start = !hasEarlierSource && chineseCoordinatedPrefix.test(clause.slice(0, listStart)) ? 0 : listStart;
           const rest = clause.slice(listEnd);
           let end = clause.length;
           for (const next of rest.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)) {
