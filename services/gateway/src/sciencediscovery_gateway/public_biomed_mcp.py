@@ -45,6 +45,7 @@ from .http_errors import (
     UnreachableProvider,
     attach_tool_failure_envelopes,
     describe_transport_failure,
+    failure_envelope,
     raise_for_status as _raise_for_status,
 )
 from .external_urls import external_url, format_external_url
@@ -1184,6 +1185,19 @@ async def _preprint_search(server: str, query: str, days: int, limit: int, categ
             for attempt in range(2):
                 try:
                     return await _get_json(url, params=params, client=client)
+                except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                    # Retry the same page within the scan deadline. Never expose
+                    # provider response text or turn a parse failure into zero hits.
+                    if attempt:
+                        message = f"{server} returned invalid JSON for a preprint search page after retry"
+                        raise StructuredToolFailure(
+                            message,
+                            envelope=failure_envelope(
+                                "provider", message=message, failure_kind="invalid-json",
+                                phase="response", tool_id=f"{server}_search_preprints",
+                            ),
+                            cause=error,
+                        ) from error
                 except (UnreachableProvider, httpx.TransportError) as error:
                     # A decorated failure keeps the provider-side exception on
                     # `cause`; a transport error raised at this seam directly
