@@ -223,3 +223,73 @@ test("a scheduled delivery refreshes into an open conversation without reload", 
   });
   expect(creationStays).toBe(true);
 });
+
+test("a task created in the panel is reachable from the conversation after the panel closes", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {
+  const session = makeSession({ title: "面板创建任务", messages: [
+    { content: "管理定时任务", createdAt: CREATED_AT, id: "m1", role: "user" },
+    { content: "好的。", createdAt: CREATED_AT, id: "m2", role: "assistant" },
+  ] });
+  let tasks: Task[] = [];
+  let counter = 0;
+  await installMockApi(page, { sessions: [session] });
+  await page.route("**/api/sessions/*/idea-tree/research", (route) => route.fulfill({ json: { items: [] } }));
+  await page.route("**/api/sessions/*/idea-tree/graph*", (route) => route.fulfill({ json: { graph: null, hasIdeaTreeRun: false, treeIds: [] } }));
+  await page.route("**/api/sessions/*/schedules**", async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const path = new URL(request.url()).pathname;
+    const body = method === "GET" ? undefined : request.postDataJSON() as Record<string, unknown>;
+    if (method === "GET" && path.includes("/history")) return route.fulfill({ json: { deliveries: [] } });
+    if (method === "GET" && path.endsWith("/schedules")) return route.fulfill({ json: { schedules: tasks, total: tasks.length } });
+    if (method === "GET") {
+      const found = tasks.find((entry) => entry.id === decodeURIComponent(path.split("/").at(-1)!));
+      return route.fulfill({ status: found ? 200 : 404, json: found ?? { error: "missing" } });
+    }
+    if (method === "POST") {
+      const created: Task = {
+        id: `created-${++counter}`, sessionId: session.id, agentId: "main", projectId: session.projectId,
+        title: String(body?.title), prompt: String(body?.prompt), target: "this_session",
+        timing: { kind: "every", expression: "60", intervalSeconds: 60 }, state: "active",
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        nextAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+      tasks = [...tasks, created];
+      return route.fulfill({ status: 201, json: created });
+    }
+    if (method === "PATCH") {
+      const id = decodeURIComponent(path.split("/").at(-1)!);
+      const current = tasks.find((task) => task.id === id)!;
+      const updated = body?.action === "pause" ? { ...current, state: "paused" } : body?.action === "resume" ? { ...current, state: "active" } : current;
+      tasks = tasks.map((task) => task.id === id ? updated : task);
+      return route.fulfill({ json: updated });
+    }
+    if (method === "DELETE") {
+      const id = decodeURIComponent(path.split("/").at(-1)!);
+      tasks = tasks.filter((task) => task.id !== id);
+      return route.fulfill({ json: { deleted: true } });
+    }
+    return route.fulfill({ status: 404, json: { error: "not mocked" } });
+  });
+
+  await page.goto("/");
+  tasks = [{ id: "seed-task", sessionId: session.id, agentId: "main", projectId: session.projectId, title: "已有任务", prompt: "已有", target: "this_session", timing: { kind: "every", expression: "60", intervalSeconds: 60 }, state: "active", createdAt: CREATED_AT, updatedAt: CREATED_AT, nextAt: new Date(Date.now() + 60_000).toISOString() }];
+  await expect(page.locator(".schedule-task-card")).toHaveCount(1, { timeout: 6_000 });
+  await page.locator(".schedule-task-card-open").first().click();
+  const panel = page.locator(".automation-panel");
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "新建定时任务" }).click();
+  await panel.locator('input[placeholder*="每 5 分钟"]').fill("面板创建任务");
+  await panel.locator("textarea").fill("检查状态");
+  await panel.getByRole("button", { name: "创建任务", exact: true }).click();
+  await expect(page.locator(".automation-window-tab")).toHaveCount(2);
+  for (let index = 0; index < 3; index += 1) {
+    const close = page.locator(".automation-tab-close").first();
+    if (await close.count()) await close.click();
+  }
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator(".schedule-task-card")).toHaveCount(2, { timeout: 8_000 });
+  const created = page.locator(".schedule-task-card").filter({ hasText: "面板创建任务" });
+  await expect(created).toHaveCount(1);
+  await created.locator(".schedule-task-card-open").click();
+  await expect(page.locator(".automation-detail-title")).toHaveText("面板创建任务");
+});

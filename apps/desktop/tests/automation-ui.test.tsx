@@ -484,3 +484,19 @@ test("discarding a new tab closes only that tab", async () => {
     await act(async () => { view.unmount(); });
   }
 });
+
+test("changing only the timezone of an after task does not rewrite its timing", async () => {
+  const task = sampleTask({ id: "after-task", timing: { kind: "after", expression: "300" }, title: "一次性提醒" });
+  const { client, calls } = fakeClient({ tasks: [task] });
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} initialTask={task} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    await change(view, input(view, TEXT.automation.fields.timezone), "UTC");
+    await click(view, button(view, TEXT.automation.actions.save));
+    const patch = calls.find((call) => call.method === "PATCH");
+    assert.ok(patch);
+    assert.equal(patch.body?.timing, undefined, "timezone is not a timing field for interval/after");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
