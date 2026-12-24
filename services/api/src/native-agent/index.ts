@@ -883,7 +883,9 @@ class NativeAgent implements NativeAgentHandle {
           contextId: this.contextId,
           mode: contextMode,
           onTrace: (trace) => this.withoutIdleDeadline(async () => {
-            if (!trace.error && trace.modelInput) applyReviewFeedbackToModelInput(trace.modelInput);
+            // Shadow mode sends the legacy request even when dynamic assembly
+            // failed, so the feedback must reach whichever model input is sent.
+            if (trace.modelInput && (!trace.error || trace.used === "legacy")) applyReviewFeedbackToModelInput(trace.modelInput);
             // The trace budget describes the assembly attempt. Shadow mode
             // attempts dynamic assembly but sends the legacy request, so only
             // the request path actually used may feed `model.usage` evidence.
