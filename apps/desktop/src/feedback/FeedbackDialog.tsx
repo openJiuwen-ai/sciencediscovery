@@ -42,7 +42,7 @@ import { useTabs } from "../views/use-tabs.js";
 import { useTopmostEscapeWhileOpen } from "../views/use-dialog-escape.js";
 import { FeedbackHistoryRow } from "./FeedbackHistoryRow.js";
 import { DIALOG_FOCUSABLE, useDialogFocusTrap } from "../views/use-dialog-focus-trap.js";
-import { openFeedback, subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
+import { openFeedback, subscribeFeedbackOpen, takeFeedbackTab, type FeedbackSeed } from "./open.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
   buildFeedbackRecord,
@@ -196,7 +196,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
     setSeed(incoming);
     setFollowUpReceipt(incoming?.followUpReceipt);
     setOpen(true);
-    setTab("compose");
+    setTab(takeFeedbackTab());
     setSubmitState({ state: "idle" });
     setPiiConfirmed(false);
     setCopyState("idle");

@@ -3814,7 +3814,7 @@ export const ZH = {
 
   /** 用户反馈：填表、历史与回执。与 Web 端共用同一份共享层契约。 */
   feedback: {
-    entry: "我要反馈",
+    entry: "信息反馈",
     dialogTitle: "提交反馈",
     selectPlaceholder: "请选择",
     requiredHint: "出现频率和影响程度为必填项",

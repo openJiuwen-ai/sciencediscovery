@@ -21,9 +21,11 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { takeFeedbackTab } from "../src/feedback/open.js";
 import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { EN } from "../src/text/en.js";
 import { TEXT } from "../src/text.js";
+import { RowMenu } from "../src/views/RowMenu.js";
 import { searchShortcutLabel, Sidebar } from "../src/views/Sidebar.js";
 
 import { act, create } from "./support/dom-renderer.js";
@@ -445,6 +447,197 @@ test("pressing a project's name folds and unfolds its sessions, and aria-expande
   } finally {
     if (renderer) await act(async () => renderer!.unmount());
     globalThis.fetch = realFetch;
+  }
+});
+
+test("信息反馈 opens a two-item menu whose rows pick the dialog's view", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: false })) as unknown as typeof fetch;
+  let renderer: ReactTestRenderer | undefined;
+  try {
+    await act(async () => {
+      renderer = create(
+        <Sidebar actions={actions} projects={[]} recent={[]} resize={sidebarResize()} sessionsByProject={{}} />,
+      );
+    });
+    const entry = () => renderer!.root.findAllByType("button")
+      .find((node) => node.props.className === "side-feedback");
+    assert.ok(entry(), "the sidebar lost its feedback entry");
+    assert.equal(entry()!.props["aria-label"], "信息反馈");
+    assert.equal(entry()!.props["aria-haspopup"], "menu");
+
+    const clickEntry = async () => {
+      await act(async () => {
+        entry()!.props.onClick({
+          currentTarget: { getBoundingClientRect: () => ({ left: 24, top: 640, width: 96, height: 32 }) },
+        });
+      });
+    };
+    await clickEntry();
+    assert.equal(entry()!.props["aria-expanded"], true, "the entry does not report its menu as open");
+    const menuNode = renderer!.root.findAllByProps({ className: "ctx-menu feedback-menu" })[0]!;
+    assert.equal(menuNode.props.style.width, 96, "the panel does not share the entry's width");
+    assert.equal(menuNode.props.style.minWidth, 0);
+    const items = () => renderer!.root.findAllByProps({ role: "menuitem" });
+    assert.equal(items().length, 2, "the menu does not offer exactly two rows");
+    assert.ok(JSON.stringify(renderer!.toJSON()).includes("填写反馈"));
+    assert.ok(JSON.stringify(renderer!.toJSON()).includes("我的反馈"));
+
+    await act(async () => { items()[1]!.props.onClick(); });
+    assert.equal(takeFeedbackTab(), "history", "我的反馈 did not open the history view");
+
+    await clickEntry();
+    await act(async () => { items()[0]!.props.onClick(); });
+    assert.equal(takeFeedbackTab(), "compose", "填写反馈 did not open the compose view");
+  } finally {
+    if (renderer) await act(async () => renderer!.unmount());
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("ArrowDown and ArrowUp open the feedback menu at the first or last entry", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: false })) as unknown as typeof fetch;
+  let renderer: ReactTestRenderer | undefined;
+  try {
+    await act(async () => {
+      renderer = create(
+        <Sidebar actions={actions} projects={[]} recent={[]} resize={sidebarResize()} sessionsByProject={{}} />,
+      );
+    });
+    const entry = () => renderer!.root.findAllByType("button")
+      .find((node) => node.props.className === "side-feedback");
+    const press = async (key: string) => {
+      let prevented = 0;
+      const trigger = { getBoundingClientRect: () => ({ left: 24, top: 640, width: 96, height: 32 }) };
+      await act(async () => {
+        entry()!.props.onKeyDown({
+          currentTarget: trigger,
+          key,
+          preventDefault() { prevented += 1; },
+        });
+      });
+      return prevented;
+    };
+    const currentMenu = () => renderer!.root.findByType(RowMenu).props.menu;
+
+    assert.equal(await press("ArrowDown"), 1);
+    assert.equal(currentMenu().keyboard, true);
+    assert.equal(currentMenu().initialFocus, "first");
+    assert.equal(currentMenu().width, 96);
+
+    assert.equal(await press("ArrowUp"), 1);
+    assert.equal(currentMenu().initialFocus, "last");
+
+    assert.equal(await press("End"), 1);
+    assert.equal(currentMenu().initialFocus, "last");
+
+    assert.equal(await press("Home"), 1);
+    assert.equal(currentMenu().initialFocus, "first");
+  } finally {
+    if (renderer) await act(async () => renderer!.unmount());
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a keyboard feedback menu focuses, cycles entries, and Escape returns focus to the trigger", async () => {
+  let active: { focus(): void } | undefined;
+  const focused: string[] = [];
+  const entries: Array<{ focus(): void }> = [];
+  for (const name of ["compose", "history"]) {
+    const entry = { focus() { active = entry; focused.push(name); } };
+    entries.push(entry);
+  }
+  const anchor = { focus() { focused.push("trigger"); } };
+  const rootNode = {
+    getBoundingClientRect: () => ({ bottom: 73, height: 73, left: 0, right: 96, top: 0, width: 96 }),
+    querySelectorAll: () => entries,
+    style: {} as CSSStyleDeclaration,
+  };
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const menu = (initialFocus?: "first" | "last") => ({
+    above: true,
+    anchor: anchor as unknown as HTMLElement,
+    className: "feedback-menu",
+    initialFocus,
+    items: [
+      { label: "填写反馈", onSelect: () => {} },
+      { label: "我的反馈", onSelect: () => {} },
+    ],
+    keyboard: true,
+    width: 96,
+    x: 20,
+    y: 20,
+  });
+  const mountOptions = {
+    createNodeMock: (node: { props: { className?: string } }) =>
+      node.props.className === "ctx-menu feedback-menu" ? rootNode : undefined,
+  };
+  let view: ReactTestRenderer | undefined;
+  let lastView: ReactTestRenderer | undefined;
+  let closed = 0;
+  try {
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { innerHeight: 800, innerWidth: 1200 },
+    });
+    await act(async () => {
+      view = create(<RowMenu menu={menu()} onClose={() => { closed += 1; }} />, mountOptions);
+    });
+    assert.deepEqual(focused, ["compose"], "the first entry does not take focus on open");
+
+    await act(async () => {
+      lastView = create(<RowMenu menu={menu("last")} onClose={() => {}} />, mountOptions);
+    });
+    assert.deepEqual(focused, ["compose", "history"], "initialFocus=last does not focus the last entry");
+    await act(async () => lastView!.unmount());
+    active = entries[0];
+
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: {
+        get activeElement() { return active; },
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    });
+    const panel = () => view!.root.findAllByProps({ role: "menu" })[0]!;
+    const press = async (key: string) => {
+      let prevented = 0;
+      let stopped = 0;
+      await act(async () => {
+        panel().props.onKeyDown({
+          key,
+          preventDefault() { prevented += 1; },
+          stopPropagation() { stopped += 1; },
+        });
+      });
+      return { prevented, stopped };
+    };
+
+    await press("ArrowDown");
+    assert.equal(active, entries[1], "ArrowDown did not move to the second entry");
+    await press("ArrowDown");
+    assert.equal(active, entries[0], "ArrowDown did not wrap to the first entry");
+    await press("ArrowUp");
+    assert.equal(active, entries[1], "ArrowUp did not wrap to the last entry");
+    await press("Home");
+    assert.equal(active, entries[0], "Home did not move to the first entry");
+    await press("End");
+    assert.equal(active, entries[1], "End did not move to the last entry");
+    const escape = await press("Escape");
+    assert.equal(escape.prevented, 1);
+    assert.equal(escape.stopped, 1);
+    assert.equal(closed, 1, "Escape did not close the menu");
+    assert.equal(focused.at(-1), "trigger", "Escape did not return focus to the trigger");
+  } finally {
+    if (lastView) await act(async () => lastView!.unmount());
+    if (view) await act(async () => view!.unmount());
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else delete (globalThis as { window?: unknown }).window;
+    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+    else delete (globalThis as { document?: unknown }).document;
   }
 });
 

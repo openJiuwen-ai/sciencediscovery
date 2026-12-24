@@ -3753,7 +3753,7 @@ export const EN: Text = {
   },
 
   feedback: {
-    entry: "Send feedback",
+    entry: "Feedback",
     dialogTitle: "Send feedback",
     selectPlaceholder: "Select one",
     requiredHint: "Frequency and impact are required",
