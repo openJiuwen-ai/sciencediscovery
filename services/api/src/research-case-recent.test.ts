@@ -54,7 +54,19 @@ async function settle(context: Fixture) {
   await context.cas.storedSize(probe.hash);
 }
 
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// Override only the fixture's view of note creation times. No timer or random
+// relationship between the generated IDs and the order of publication is needed.
+function assignTimes(store: SessionStore, notes: SavedNote[], equal = false) {
+  const stamps = new Map<string, string>();
+  notes.forEach((note, rank) => {
+    note.createdAt = new Date(Date.UTC(2026, 11, 24, 12, 0, equal ? 0 : rank)).toISOString();
+    stamps.set(note.versionId, note.createdAt);
+  });
+  const read = store.listArtifactVersions.bind(store);
+  store.listArtifactVersions = (session, artifact) => read(session, artifact).map((version) => ({
+    ...version, createdAt: stamps.get(version.id) ?? version.createdAt,
+  }));
+}
 
 function noteInput(versionId: string, goal: string, conditions = "batch A") {
   return {
@@ -94,8 +106,8 @@ test("an empty or blank query lists visible notes newest first before the limit"
     const notes: SavedNote[] = [];
     for (let index = 1; index <= 8; index++) {
       notes.push(await saveNote(context, session.id, evidence, `ledger note ${index}`, index === 8 ? "batch B" : "batch A"));
-      await pause(8);
     }
+    assignTimes(store, hashOrder(notes));
     const recent = newestFirst(notes);
     const hashed = hashOrder(notes);
     assert.notDeepEqual(recent.map((note) => note.caseId), hashed.map((note) => note.caseId),
@@ -121,6 +133,7 @@ test("an empty or blank query lists visible notes newest first before the limit"
     assert.deepEqual(hitIds(filtered), newestFirst(notes.filter((note) => note.goal !== "ledger note 8")).map((note) => note.caseId));
     const keyword = await recallCases(store, cas, session.id, { query: "ledger" });
     assert.equal(keyword.total, 8);
+    assert.deepEqual(hitIds(keyword), hashed.slice(0, 5).map((note) => note.caseId));
     assert.ok(keyword.hits.every((hit) => ((hit as { matches: string[] }).matches ?? []).includes("ledger")));
   } finally {
     await settle(context);
@@ -137,11 +150,7 @@ test("notes saved at the same time keep a stable caseId order", async () => {
     const evidence = await publish(context, session.id, "invoice lines\n");
     const first = await saveNote(context, session.id, evidence, "same instant A");
     const second = await saveNote(context, session.id, evidence, "same instant B");
-    const stamp = "2026-12-24T12:00:00.000Z";
-    const catalog = (store as unknown as { catalog: { artifactVersions: Array<{ id: string; createdAt: string }> } }).catalog;
-    for (const version of catalog.artifactVersions) {
-      if (version.id === first.versionId || version.id === second.versionId) version.createdAt = stamp;
-    }
+    assignTimes(store, [first, second], true);
     const expected = [first, second].sort((left, right) => left.caseId.localeCompare(right.caseId)).map((note) => note.caseId);
     const once = await recallCases(store, cas, session.id, { query: "", limit: 10 });
     const twice = await recallCases(store, cas, session.id, { query: "\t", limit: 10 });
