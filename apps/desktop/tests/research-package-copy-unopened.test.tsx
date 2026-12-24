@@ -216,3 +216,94 @@ for (const [mode, label] of scenarios) {
     }
   });
 }
+
+for (const fault of [404, 410, 403, 503, "missing-project", "other-project", "fresh-404"] as const) {
+  test("an unopened copy stays bound to its attempt on a later detail read: " + fault, async context => {
+    const reset = browserStubs();
+    const catalog = workspaceCatalog([source, "away"]);
+    const requests = new Map<string, string>();
+    const posts: string[] = [], opened: string[] = [];
+    let accept!: () => void, complete!: () => void;
+    const response = new Promise<void>(resolve => { accept = resolve; });
+    const check = new Promise<void>(resolve => { complete = resolve; });
+    let reads = 0;
+    let ui!: ReactTestRenderer, workspace!: ReturnType<typeof useWorkspace>;
+    context.after(async () => {
+      accept(); complete();
+      try { await settle(() => ui?.unmount()); } finally { reset(); }
+    });
+    async function request(path: string, init?: RequestInit) {
+      const method = init?.method ?? "GET";
+      if (method === "POST" && path === "/api/sessions/" + source + "/research-continuations") {
+        const key = JSON.parse(String(init?.body)).requestId as string;
+        posts.push(key);
+        if (!requests.has(key)) requests.set(key, "copy-" + (requests.size + 1));
+        const entry = requests.get(key)!;
+        const row = catalog.remember(entry);
+        row.researchSnapshot = { role: "research_copy", state: "ready", operationId: "op-" + entry,
+          createdAt, packageChecksum: "fixture", sessionIds: [entry] };
+        if (posts.length === 1) await response;
+        return { id: "op-" + entry, state: "ready", sourceSessionId: source, entrySessionId: entry, createdAt };
+      }
+      const listed = catalog.reply(path, method);
+      if (listed !== undefined) return listed;
+      const id = /^\/api\/sessions\/([^/]+)$/.exec(path)?.[1];
+      if (method === "GET" && id) {
+        const row = catalog.remember(id);
+        if (id === first && ++reads === 1) {
+          await check;
+          if (typeof fault === "number" || fault === "fresh-404") {
+            if (fault === "fresh-404") catalog.sessions.delete(first);
+            throw new ApiRequestError("synthetic target detail", typeof fault === "number" ? fault : 404);
+          }
+          return { ...row, projectId: fault === "missing-project" ? undefined : "another", messages: [] };
+        }
+        if (id === source) return { ...row, messages: [], copyRetryScope: "a".repeat(64),
+          researchSnapshot: { role: "imported_snapshot", state: "ready", operationId: "op-source",
+            createdAt, packageChecksum: "fixture", sessionIds: [source], continuationAvailable: true } };
+        return { ...row, messages: [] };
+      }
+      if (path === "/api/providers") return { presets: [], providers: [] };
+      if (path.endsWith("/settings")) return { overrides: {}, effective: {} };
+      if (method !== "GET") throw new Error("unexpected write");
+      return [];
+    }
+    const client = { token: "", request } as unknown as ApiClient;
+    const auth = () => assert.fail("unexpected auth");
+    function Parent() {
+      workspace = useWorkspace(client, auth);
+      const { actions, state } = workspace;
+      return <ResearchPackage client={client} projects={state.projects} detail={state.detail}
+        copyOwner="0ccc806f-c85b-412b-bcd8-c3187f0871f8" onRefresh={actions.refreshSessions}
+        onOpen={key => { opened.push(key); void actions.openSession(key); }} />;
+    }
+    const select = (id: string) => settle(() => workspace.actions.openSession(id, "p"));
+    const click = async () => {
+      const button = ui.root.findAll(n => n.type === "button" && n.props.children === TEXT.researchPackage.continue)[0];
+      assert.ok(button && !button.props.disabled, "expected enabled action");
+      await settle(() => { (button.props.onClick as () => void)(); (button.props.onClick as () => void)(); });
+    };
+    await settle(() => { ui = create(<Parent />); });
+    await select(source);
+    await click();
+    assert.equal(posts.length, 1);
+    await select("away");
+    await settle(accept);
+    await select(source);
+    assert.deepEqual(opened, []);
+    await click();
+    assert.equal(reads, 1);
+    assert.equal(posts.length, 1);
+    if (typeof fault === "number") {
+      await select("away");
+      await select(source);
+    }
+    await settle(complete);
+    assert.deepEqual(opened, [], "a stale or unverified detail must not open a session");
+    assert.equal(workspace.state.detail?.id, source);
+    await click();
+    const gone = fault === "fresh-404";
+    assert.deepEqual({ opens: opened, posts: posts.length, copies: requests.size },
+      { opens: [gone ? "copy-2" : first], posts: gone ? 2 : 1, copies: gone ? 2 : 1 });
+  });
+}

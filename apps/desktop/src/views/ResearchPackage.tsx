@@ -927,6 +927,9 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
           destination = await copyStep(() => getSession(client, target));
         } catch (reason) {
           if (!current()) return;
+          // A late failure from a previous visit cannot retire the stored
+          // request. The current view must confirm deletion on its own.
+          if (copyView.current !== view) return publish(prior);
           // Only a missing destination ends this attempt. Never create a new
           // copy in the same click or rotate on a permission/transport failure.
           if (reason instanceof ApiRequestError && (reason.status === 404 || reason.status === 410)) {
@@ -935,7 +938,9 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
           return fail(packageFailure(reason));
         }
         if (!current()) return;
-        if (destination.archivedAt !== undefined || destination.conversationBranch || !matchesReadyCopy(unopened, destination) || (destination.projectId && destination.projectId !== source.projectId)) return fail(t.failed);
+        if (copyView.current !== view) return publish(prior);
+        if (destination.archivedAt !== undefined || destination.conversationBranch
+          || !matchesReadyCopy(unopened, destination) || destination.projectId !== source.projectId) return fail(t.failed);
         publish({ ...task, pending: false, awaitingOpen: true });
         if (copyView.current === view) onOpen(target);
         return;
