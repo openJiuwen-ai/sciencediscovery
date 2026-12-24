@@ -160,6 +160,13 @@ test("Quick citation review ignores numbered findings lists and ASCII equation l
     "# Results\n\n1. The mean increased.\n2. The variance decreased.",
     "As shown in equation (1), the fit converges.",
     "Figure (2) plots the residuals.",
+    "见公式（1）。",
+    "见图（1）。",
+    "（1）均值上升。（2）方差下降。",
+    "The regularization term (L2) is added.",
+    "L01: control sample.",
+    "The distance² term dominates.",
+    "The radius<sup>2</sup> term dominates.",
   ]) {
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "SKIPPED", body);
