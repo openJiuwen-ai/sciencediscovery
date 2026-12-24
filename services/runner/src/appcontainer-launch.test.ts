@@ -25,6 +25,7 @@ import type { PermissionEpoch, SandboxNetworkAccess } from "@sciencediscovery/sc
 import {
   APP_CONTAINER_PROFILE_PREFIX,
   appContainerProfileName,
+  downgradeUnsupportedNetworkPolicy,
   executePython,
   executeShell,
   prepareSandboxEgress,
@@ -330,6 +331,66 @@ test("prepareSandboxEgress fails closed for allowlist and open modes on AppConta
   await assert.rejects(
     prepareSandboxEgress(dataDir, { ...access, mode: "domain-allowlist" }, gateways, "appcontainer"),
     /the AppContainer sandbox enforces only the no-network mode; domain-allowlist and open are not supported on it yet/,
+  );
+});
+
+test("downgradeUnsupportedNetworkPolicy downgrades only AppContainer with a non-none policy", () => {
+  const allowlist: SandboxNetworkAccess = {
+    allowPrivateNetwork: false, allowedDomains: ["example.com"], egressProxyPolicy: "inherit",
+    mode: "domain-allowlist", revision: "rev-allowlist",
+  };
+  // AppContainer + non-none: downgraded to none, flag set, revision preserved
+  // so the result can still name the snapshot that was downgraded.
+  const downgraded = downgradeUnsupportedNetworkPolicy(allowlist, "appcontainer");
+  assert.equal(downgraded.access.mode, "none");
+  assert.equal(downgraded.access.revision, "rev-allowlist");
+  assert.equal(downgraded.downgraded, true);
+  // AppContainer + none: nothing to downgrade, the object is returned as-is.
+  const offlineAccess: SandboxNetworkAccess = { ...allowlist, mode: "none" };
+  const offline = downgradeUnsupportedNetworkPolicy(offlineAccess, "appcontainer");
+  assert.equal(offline.downgraded, false);
+  assert.equal(offline.access, offlineAccess);
+  // Other sandboxes keep their policy even when non-none: they enforce it
+  // through the egress gateway, and silently loosening them would be wrong.
+  for (const kind of ["bubblewrap", "seatbelt"] as const) {
+    const kept = downgradeUnsupportedNetworkPolicy(allowlist, kind);
+    assert.equal(kept.downgraded, false);
+    assert.equal(kept.access.mode, "domain-allowlist");
+    assert.equal(kept.access, allowlist);
+  }
+});
+
+test("executePython in AppContainer runs offline instead of failing closed on a non-none epoch policy", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const gateways = new EgressGatewayRegistry(dataDir, () => undefined);
+  context.after(() => gateways.close());
+  const store = pythonEnvironmentStore(resolve(dataDir, "managed-env", "python.exe"), resolve(dataDir, "managed-env"));
+  await mkdir(resolve(dataDir, "managed-env"), { recursive: true });
+  await writeFile(resolve(dataDir, "managed-env", "python.exe"), "");
+  const config = {
+    bwrapPath: "unused", dataDir, sandboxProvider: "appcontainer" as const,
+    execTimeoutMs: 5_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0,
+  };
+  // The epoch snapshotted a non-none policy (W16): before the fix this failed
+  // closed with EgressBridgeUnavailableError ~47ms into dispatch. Now the
+  // egress bridge is never reached — the failure, when there is one, must be
+  // about launching the sandbox itself, never about the network policy.
+  const allowlistEpoch: PermissionEpoch = {
+    ...epoch("epoch-allowlist"),
+    networkPolicy: "domain-allowlist",
+  };
+  await assert.rejects(
+    executePython(config, {
+      agentId: "main", code: "print(1)", executionId: "downgraded-policy",
+      permissionEpoch: allowlistEpoch, workspaceRoot,
+    }, undefined, store, undefined, gateways),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.doesNotMatch(error.message, /enforces only the no-network mode|EgressBridge/i);
+      assert.match(error.message, /sdbox|launcher|sandbox|spawn|python/i);
+      return true;
+    },
+    "the execution must reach the launcher stage, not fail on the egress bridge",
   );
 });
 
