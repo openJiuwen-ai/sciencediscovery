@@ -140,16 +140,31 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
   for (const extra of [
     "\n## Results\n\nThe bioRxiv search returned two papers.",
     "\n## Results\n\nThe bioRxiv search succeeded.",
+    "\n## Results\n\nTwo bioRxiv papers were found.",
     "\n## Results\n\nbioRxiv 检索成功，返回了两篇预印本。",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /cannot supply/);
   }
   for (const extra of [
     "\n## References\n\nPaper. bioRxiv (2025).",
+    "\n## References\n\nSmith et al., 2025, bioRxiv.",
     "\n## Results\n\nSmith et al. bioRxiv (2025).",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
   }
+});
+
+test("truthful negative bioRxiv wording outside Methods is not mistaken for a result claim", () => {
+  const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
+  for (const extra of [
+    "\n## Results\n\nThe bioRxiv search was not successful.",
+    "\n## Limitations\n\nThe bioRxiv search wasn't successful; PubMed records cover the review.",
+  ]) {
+    assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
+      { status: "degraded", reasons: ["server-error"] });
+  }
+  assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
+    base("\n## Results\n\nThe bioRxiv search was not successful but returned two papers.")), /cannot supply/);
 });
 
 test("a PubMed success in the same paragraph does not contradict a bioRxiv outage", () => {

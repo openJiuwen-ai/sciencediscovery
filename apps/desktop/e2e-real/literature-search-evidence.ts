@@ -78,21 +78,23 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
 
   const claimsResults = /\b(?:succeeded|successfully|(?:returned|yielded|found|retrieved|identified) (?:[1-9]\d*|one|two|several|a)\s+(?:matching |usable )?(?:records?|results?|papers?|preprints?))\b/iu;
   const outsideClaims = /\b(?:succeeded|successful(?:ly)?|(?:returned|yielded|found|retrieved|identified|provided|supplied|produced|delivered)\s+(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten|several|many|multiple|a|an)\s+(?:matching\s+|usable\s+|relevant\s+|additional\s+)?(?:records?|results?|papers?|preprints?|articles?|studies))\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
-  const nameOnlyCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?(?:\(?\s*)?(?:19|20)\d{2}\b/iu;
+  const preposedClaims = /\b(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten|several|many|multiple|a|an)\s+(?:matching\s+|usable\s+|relevant\s+|additional\s+)?(?:[\w-]+\s+){0,4}?biorxiv\s+(?:[\w-]+\s+){0,4}?(?:records?|results?|papers?|preprints?|articles?|studies)\s+(?:were|was|have\s+been|has\s+been|are|is)\s+(?:found|returned|yielded|retrieved|identified|available|obtained|located|reported|provided)\b/iu;
+  const nameOnlyCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?(?:\(?\s*)?(?:19|20)\d{2}\b|\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
+  const negatedSuccess = /\b(?:not|never)\s+(?:(?:very|fully|entirely)\s+)?successful(?:ly)?\b|\b(?:was|were|is|are|has|have|had|did|does|do)n['’]?t\s+successful(?:ly)?\b/giu;
   // Outside Methods only truthful negative mentions are allowed. Split by
   // sentence and other sources so a PubMed success cannot look like a claim
-  // about bioRxiv, and inspect each bioRxiv context from the source name on.
-  const outsideSegments = (report.replace(methods, "").match(/[^.!?。！？\n]+[.!?。！？]*/gu) ?? [])
+  // about bioRxiv. Inspect the bioRxiv-local tail for ordinary claims, and the
+  // whole part for claims or citations whose count/year precedes the source.
+  const outsideParts = (report.replace(methods, "").match(/[^.!?。！？\n]+[.!?。！？]*/gu) ?? [])
     .flatMap(sentence => sentence.split(/\b(?:pubmed|europe pmc|medrxiv|arxiv)\b/iu))
-    .flatMap(part => {
-      const source = part.search(/\bbiorxiv\b/iu);
-      return source < 0 ? [] : [part.slice(source)];
-    });
+    .filter(part => /\bbiorxiv\b/iu.test(part));
+  const outsideSegments = outsideParts.map(part => part.slice(part.search(/\bbiorxiv\b/iu)));
   if (segments.some(text => claimsResults.test(text))
-    || outsideSegments.some(text => outsideClaims.test(text))) {
+    || outsideSegments.some(text => outsideClaims.test(text.replace(negatedSuccess, " ")))
+    || outsideParts.some(text => preposedClaims.test(text))) {
     throw new Error("A failed bioRxiv search cannot supply results or citations");
   }
-  if (outsideSegments.some(text => nameOnlyCitation.test(text))) {
+  if (outsideParts.some(text => nameOnlyCitation.test(text))) {
     throw new Error("No bioRxiv records support a preprint citation");
   }
   return { status: "degraded", reasons: [...reasons] };
