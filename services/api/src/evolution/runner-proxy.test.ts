@@ -100,10 +100,36 @@ test("a malformed run id is the caller's mistake, not a URIError", async () => {
   );
 });
 
-test("a conversation with only the local runner is refused", () => {
-  assert.deepEqual(connectedRunner(["local"], () => true), {
-    error: "this conversation has no remote runner selected",
+test("an empty selection disables execution and a remote outage does not enable local fallback", () => {
+  assert.deepEqual(connectedRunner([], () => true), { error: "this conversation has no runner selected" });
+  assert.deepEqual(connectedRunner(["local", "offline"], id => id === "local"), {
+    error: "the selected runner is not connected",
   });
+  assert.deepEqual(connectedRunner(["local", "lab"], () => true), { runnerId: "lab" });
+});
+
+test("local-only scoring uses the session workspace, permission epoch and selected local devices", async () => {
+  const context = deps();
+  context.sessions.effectiveRunnerIds = () => ["local"];
+  context.sessions.getRemoteHost = () => assert.fail("local has no remote host");
+  context.sessions.npuDeviceSelection = id => {
+    assert.equal(id, "local");
+    return [3];
+  };
+  const token = context.grants.issue("run-1", "session", 30);
+  assert.equal((await submit(context, token)).status, 202);
+  const [request] = context.started;
+  assert.ok(request);
+  assert.equal(request.workspaceRoot, "/data/workspace");
+  assert.equal("runnerWorkspaceKey" in request, false);
+  assert.equal(request.permissionEpoch, EPOCH);
+  assert.deepEqual(request.npuDevices, [3]);
+
+  context.sessions.npuDeviceSelection = () => [];
+  const refused = await submit(context, token, "evolve-two");
+  assert.equal(refused.status, 409);
+  assert.match((refused.payload as { error: string }).error, /NPU card/);
+  assert.equal(context.started.length, 1);
 });
 
 test("the first connected remote runner is the one that scores", () => {
@@ -181,9 +207,9 @@ async function submit(context: EvolveRunnerDeps, token: string, id = "evolve-one
   return response;
 }
 
-test("poll and cancel stay on the accepting runner after runner and card selection changes", async () => {
+async function checkExecutionOwner(runner: string) {
   const calls: string[] = [];
-  let selected = ["lab"];
+  let selected = [runner];
   let cards = [2];
   const context = deps();
   context.sessions.effectiveRunnerIds = () => selected;
@@ -202,9 +228,12 @@ test("poll and cancel stay on the accepting runner after runner and card selecti
     await handleEvolveRunner(requestOf(cancel ? "POST" : "GET", `Bearer ${token}`), response, endpoint("run-1", "evolve-one", cancel), context);
     assert.equal(response.status, cancel ? 202 : 200);
   }
-  assert.deepEqual(calls, ["start:lab:2", "get:lab:evolve-one:session", "cancel:lab:evolve-one"]);
+  assert.deepEqual(calls, [`start:${runner}:2`, `get:${runner}:evolve-one:session`, `cancel:${runner}:evolve-one`]);
   assert.equal((await submit(context, token, "evolve-two")).status, 409);
-});
+}
+
+test("poll and cancel stay local after runner and card selection changes", () => checkExecutionOwner("local"));
+test("poll and cancel stay remote after runner and card selection changes", () => checkExecutionOwner("lab"));
 
 test("an uncertain submit keeps its route and cannot be submitted again on a different runner", async () => {
   const calls: string[] = [];

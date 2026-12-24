@@ -85,14 +85,14 @@ export interface EvolveRunnerDeps {
   sessions: EvolveRunnerSession;
 }
 
-/** The first selected remote runner that is connected, or why there is none. */
+/** Keep remote priority. A remote outage must never move work to the API host. */
 export function connectedRunner(
   ids: readonly string[],
   connected: (id: string) => boolean,
 ): { runnerId: string } | { error: string } {
   const remote = ids.filter((id) => id !== "local");
-  if (!remote.length) return { error: "this conversation has no remote runner selected" };
-  for (const id of remote) {
+  if (!ids.length) return { error: "this conversation has no runner selected" };
+  for (const id of remote.length ? remote : ids) {
     if (connected(id)) return { runnerId: id };
   }
   return { error: "the selected runner is not connected" };
@@ -124,7 +124,7 @@ function placement(deps: EvolveRunnerDeps, grant: RunnerGrant): {
   cards: number[];
   epoch: PermissionEpoch;
   runnerId: string;
-  workspaceKey: string;
+  workspaceKey?: string;
   workspaceRoot: string;
 } | { error: string } {
   const session = deps.sessions.getSession(grant.sessionId);
@@ -138,8 +138,9 @@ function placement(deps: EvolveRunnerDeps, grant: RunnerGrant): {
     }
   });
   if ("error" in picked) return picked;
-  const host = deps.sessions.getRemoteHost(picked.runnerId);
-  if (!host) return { error: "the selected runner is not connected" };
+  const local = picked.runnerId === "local";
+  const host = local ? undefined : deps.sessions.getRemoteHost(picked.runnerId);
+  if (!local && !host) return { error: "the selected runner is not connected" };
   const cards = deps.sessions.npuDeviceSelection(picked.runnerId);
   if (!cards.length) return { error: "tick at least one NPU card on the selected runner" };
   const epoch = deps.sessions.getSessionPermissionEpoch(grant.sessionId);
@@ -148,7 +149,7 @@ function placement(deps: EvolveRunnerDeps, grant: RunnerGrant): {
     cards,
     epoch,
     runnerId: picked.runnerId,
-    workspaceKey: remoteWorkspaceKey(session.projectId, grant.sessionId, host.workspaceNamespace),
+    ...(host ? { workspaceKey: remoteWorkspaceKey(session.projectId, grant.sessionId, host.workspaceNamespace) } : {}),
     workspaceRoot: deps.sessions.workspacePath(grant.sessionId),
   };
 }
@@ -208,7 +209,7 @@ export async function handleEvolveRunner(
         kernelMode: "ephemeral",
         npuDevices: where.cards,
         permissionEpoch: where.epoch,
-        runnerWorkspaceKey: where.workspaceKey,
+        ...(where.workspaceKey ? { runnerWorkspaceKey: where.workspaceKey } : {}),
         workspaceRoot: where.workspaceRoot,
       });
       sendJson(response, 202, submitted);
