@@ -133,18 +133,33 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // retrieval predicates (e.g. 来自 bioRxiv 的两篇预印本被引用 and
   // 两篇论文来自 bioRxiv，并被引用) without letting an unrelated negation in the
   // same clause suppress the positive predicate.
-  const chineseCitationPredicate = "(?:已?被(?:引用|纳入(?:综述)?)|已?纳入(?:综述)?|被检索到)";
+  const chineseDoubleNegation = "(?:并不是|并非|不是)";
+  // A predicate negation immediately before a citation predicate is not a claim;
+  // the lookbehind is also reused to keep negated inclusion out of the positive gap match.
+  const chineseNegationBefore = "(?:没有|并未|并非|不是|未|不|没|无|非)\\s*(?:(?:可能|可以|能够|应该|应当|再次|最终|依然|仍然|曾|再|得|能|可|会|已|现|仍)\\s*){0,3}(?:被\\s*)?";
+  const chineseCitationPredicate = `(?<!${chineseNegationBefore})(?:已?被(?:引用|纳入(?:综述)?)|已?纳入(?:综述)?|被检索到)`;
   // Bounded positive linking adverbs/connectors before the citation predicate;
   // negations (没有/未/不) are intentionally excluded and guarded separately.
   const chineseCitationLink = "(?:(?:也|还|均|都|且|并且|并|同时|已经|现|已|仍|仍然|依然|最终|再次)\\s*|[，,]\\s*)*";
-  const chineseNegatedPlacement = "(?<!(?:没有|并未|未|不|没|无|非)\\s*(?:(?:可能|可以|能够|应该|应当|再次|最终|依然|仍然|曾|再|得|能|可|会|已|现|仍)\\s*){0,3}(?:将|把)\\s*)";
+  // A bounded gap without sentence/clause punctuation lets a time or failure clause
+  // sit between source attribution and a positive citation predicate.
+  const chineseCitationGap = "[^。！？；;.!?\\n]{0,40}?";
+  // An inner negation of a placement verb is cancelled by an outer 并非/不是/并不是.
+  const chineseNegatedPlacement = `(?<!(?<!${chineseDoubleNegation})(?:没有|并未|未|不|没|无|非)\\s*(?:(?:可能|可以|能够|应该|应当|再次|最终|依然|仍然|曾|再|得|能|可|会|已|现|仍)\\s*){0,3}(?:将|把)\\s*)`;
   const chineseSourceAttribution = `(?:${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}|${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseResultNoun})`;
+  const chinesePredicativeAttribution = `${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseOriginConnector}\\s*${chineseCoordinatedSource}`;
   const chineseSourceAttributedCitation = new RegExp(
-    `${chineseClaimGuard}${chineseNegatedPlacement}${chineseSourceAttribution}\\s*${chineseCitationLink}${chineseCitationPredicate}`,
+    `${chineseClaimGuard}${chineseNegatedPlacement}${chineseSourceAttribution}${chineseCitationGap}${chineseCitationPredicate}`,
     "iu",
   );
   const chinesePredicativeCitation = new RegExp(
-    `${chineseClaimGuard}${chineseNegatedPlacement}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*${chineseCitationLink}${chineseCitationPredicate}`,
+    `${chineseClaimGuard}${chineseNegatedPlacement}${chinesePredicativeAttribution}${chineseCitationGap}${chineseCitationPredicate}`,
+    "iu",
+  );
+  // Double negation on the citation predicate itself is a positive claim,
+  // e.g. 来自 bioRxiv 的两篇预印本并非未被纳入综述.
+  const chineseDoubleNegatedCitation = new RegExp(
+    `${chineseClaimGuard}${chineseNegatedPlacement}(?:${chineseSourceAttribution}|${chinesePredicativeAttribution})${chineseCitationGap}${chineseDoubleNegation}\\s*(?:未|没有?|没|无|不)\\s*(?:(?:能|会|可|得|曾|再|已)\\s*)*(?:被\\s*)?(?:引用|纳入(?:综述)?|检索到)`,
     "iu",
   );
   // Bounded contrast clause: a source-attributed count noun followed within the
@@ -169,7 +184,8 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       || chineseFocusClaim.test(positive) || chineseAttributiveClaim.test(positive)
       || chineseSourceFirstClaim.test(positive) || chineseFocusOriginClaim.test(positive)
       || chineseVerbFirstClaim.test(positive) || chineseSourceAttributedCitation.test(text)
-      || chinesePredicativeCitation.test(text) || chineseContrastCitation.test(text)
+      || chinesePredicativeCitation.test(text) || chineseDoubleNegatedCitation.test(text)
+      || chineseContrastCitation.test(text)
       || (unsupportedVenueMention.test(text) && !negativeClause(text));
   };
   const authorLike = (core: string) => /\b(?:[A-Z][A-Za-z]*(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*(?:\s+(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)

@@ -309,6 +309,11 @@ test("truthful Chinese negative bioRxiv wording is accepted while double negatio
     "没有再次将来自 bioRxiv 的两篇预印本纳入综述。",
     "并未再次将来自 bioRxiv 的两篇预印本纳入综述。",
     "未曾再次将来自 bioRxiv 的两篇预印本纳入综述。",
+    "来自 bioRxiv 的两篇预印本在检索失败后未被纳入综述。",
+    "来自 bioRxiv 的两篇预印本在检索失败后没有被纳入综述。",
+    "两篇来自 bioRxiv 的预印本在 bioRxiv 检索失败后没有被引用。",
+    "两篇来自 bioRxiv 的预印本在 bioRxiv 检索失败后未被引用。",
+    "两篇论文来自 bioRxiv，虽然检索失败但未纳入综述。",
   ];
   for (const negative of negatives) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
@@ -323,10 +328,29 @@ test("truthful Chinese negative bioRxiv wording is accepted while double negatio
     "bioRxiv 不是不能检索到两篇预印本。",
     "bioRxiv 并不是不能检索到两篇预印本。",
     "bioRxiv 并非不能从 bioRxiv 检索到两篇预印本。",
+    "并非不能将来自 bioRxiv 的两篇预印本纳入综述。",
+    "并不是不能将来自 bioRxiv 的两篇预印本纳入综述。",
+    "并非不会将来自 bioRxiv 的两篇预印本纳入综述。",
+    "不是不能把两篇来自 bioRxiv 的预印本纳入综述。",
+    "来自 bioRxiv 的两篇预印本并非未被纳入综述。",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
       base(`\n## Results\n\n${claim}`)), /cannot supply/);
     assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure} ${claim}`), /cannot supply/);
+  }
+});
+
+test("Chinese post-failure citation claims separated by a bounded gap are rejected in Methods and outside Methods", () => {
+  const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
+  for (const claim of [
+    "来自 bioRxiv 的两篇预印本在检索失败后仍被纳入综述。",
+    "两篇来自 bioRxiv 的预印本在 bioRxiv 检索失败后仍然被引用。",
+    "两篇论文来自 bioRxiv，虽然检索失败但仍被纳入综述。",
+  ]) {
+    assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
+      base(`\n## Results\n\n${claim}`)), /cannot supply/);
+    assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure} ${claim}`), /cannot supply/);
+    assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure}${claim}`), /cannot supply/);
   }
 });
 
