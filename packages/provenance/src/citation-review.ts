@@ -111,11 +111,47 @@ const SUPERSCRIPT_UNIT_TOKENS = new Set([
   "J", "kJ", "MJ", "W", "kW", "MW", "V", "mV", "kV", "A", "mA",
   "K", "N", "kN", "L", "mL", "dL", "ppm", "ppb",
 ]);
+// Common math functions and physical quantities whose word-attached ²/³ is
+// exponent notation rather than a citation. Every ¹ on an ordinary word stays
+// a citation, including `accuracy¹` and `residual¹`.
+const SUPERSCRIPT_MATH_FUNCTIONS = new Set([
+  "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
+  "sinh", "cosh", "tanh", "log", "ln", "exp", "sqrt", "abs", "det", "dim",
+  "deg", "max", "min", "gcd", "lcm",
+]);
+const SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS = new Set([
+  "distance", "radius", "diameter", "area", "volume", "length", "width", "height",
+  "depth", "thickness", "time", "duration", "period", "frequency", "wavelength",
+  "amplitude", "speed", "velocity", "acceleration", "mass", "force", "energy",
+  "power", "pressure", "density", "temperature", "charge", "current", "voltage",
+  "resistance", "field", "dose", "error", "residual", "variance", "deviation",
+  "uncertainty", "sum", "difference", "product", "quotient",
+]);
+const SUPERSCRIPT_CHINESE_EXPONENT_TOKENS = new Set([
+  "误差", "距离", "方差", "残差", "偏差", "半径", "直径", "面积", "体积", "长度",
+  "宽度", "高度", "时间", "周期", "频率", "波长", "振幅", "速度", "加速度", "质量",
+  "能量", "功率", "压力", "密度", "温度", "电荷", "电流", "电压", "电阻", "磁场",
+  "电场", "剂量", "不确定度", "和", "差", "积", "商", "比",
+]);
 // A word-attached superscript is normally a citation (folds¹, model¹). Treat
 // it as an exponent only in an explicit exponent context such as `² term` or
 // `²/`, in addition to unit prefixes and signed charges such as `cm⁻²` /
 // `Ca²⁺`; a superscript `¹` is never an exponent on an ordinary word.
 const SUPERSCRIPT_EXPONENT_FOLLOW = /^\s*(?:terms?\b|units?\b|factors?\b|scales?\b|laws?\b|decays?\b|[/^·•*])/iu;
+
+function superscriptStartsWithOne(raw: string): boolean {
+  const html = raw.match(/^<sup>\s*(\d+)/iu);
+  if (html) return html[1] === "1";
+  return raw.startsWith("¹");
+}
+
+function superscriptExponentValue(raw: string): number | undefined {
+  const html = raw.match(/^<sup>\s*(\d+)\s*<\/sup>$/iu);
+  if (html) return Number(html[1]);
+  if (raw === "²") return 2;
+  if (raw === "³") return 3;
+  return undefined;
+}
 
 function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
   const rawBefore = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
@@ -124,29 +160,57 @@ function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
   // are variable exponents, not citations.
   if (/<\/sub>\s*$/iu.test(rawBefore)) return false;
   const before = rawBefore.replace(/<[^>]*>/gu, "");
-  const token = before.match(/([A-Za-z0-9_]+)$/u)?.[1];
-  if (!token) return true;
-  if (/\d/u.test(token) || token.includes("_")) return false;
-  if (token.length === 1) return false;
-  if (SUPERSCRIPT_UNIT_TOKENS.has(token)) return false;
+  const token = before.match(/([\p{L}\p{N}_]+)$/u)?.[1];
+  if (token && (/\d/u.test(token) || token.includes("_"))) return false;
+  if (token && SUPERSCRIPT_UNIT_TOKENS.has(token)) return false;
   const after = prose.slice(match.index + match[0].length);
   if (/^[⁻⁺]/u.test(after)) return false;
-  if (/^(?:<sup>\s*1\s*<\/sup>|¹)$/u.test(match[0].trim())) return true;
+  if (superscriptStartsWithOne(match[0].trim())) return true;
+  if (!token || token.length === 1) return false;
+  const exponent = superscriptExponentValue(match[0].trim());
+  if (exponent === 2 || exponent === 3) {
+    if (SUPERSCRIPT_MATH_FUNCTIONS.has(token)) return false;
+    if (SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS.has(token)) return false;
+    if (SUPERSCRIPT_CHINESE_EXPONENT_TOKENS.has(token)) return false;
+    if (/\p{Script=Greek}/u.test(token)) return false;
+    const prefix = before.slice(0, before.length - token.length);
+    if (/(?:[=+−*/^×·<>≤≥≈]|\s[-−]|[-−]\s)\s*$/u.test(prefix)) return false;
+  }
   return !SUPERSCRIPT_EXPONENT_FOLLOW.test(after);
 }
 
-const CHINESE_LABEL_CONTEXT = /(?:^|[\s，,、；;：:。！？!?（(]|见|如|参看|参见|参考|结合|按照|参照|对照|对应|通过|对比|根据|依据|对于|按|依照|和|与|及|或|在|是|为|由|从|到|至)\s*(?:(?:[上下左右前后]|上述|下述|前面|后面|以上|以下)\s*)?(?:附\s*)?(?:公式|图|表|式|步骤|方法|第|方案|阶段|部分|章节|附录)\s*[:：]?\s*$/u;
+const CHINESE_LABEL_CONTEXT = /(?:^|[\s，,、；;：:。！？!?（(]|见|如|参看|参见|参考|结合|按照|参照|对照|对应|通过|对比|根据|依据|基于|据|显示|对于|按|依照|和|与|及|或|在|是|为|由|从|到|至)\s*(?:(?:[上下左右前后]|上述|下述|前面|后面|以上|以下)\s*)?(?:附\s*)?(?:公式|图|表|式|步骤|方法|第|方案|阶段|部分|章节|附录)\s*[:：]?\s*$/u;
 
 function isChineseLabelReference(before: string): boolean {
   return CHINESE_LABEL_CONTEXT.test(before);
 }
 
+// Conjunction-separated markers (`（1）和（2）`) are only a numbered list when
+// they follow a real list lead-in; otherwise they are citation pairs. `或`
+// joins alternatives, not list items, so it is deliberately excluded.
+const CHINESE_LIST_LEAD_IN = /(?:结果|数据|指标|数值|样本|组别|类别|项目|步骤|条目|条件|因素|包括|如下|分别|依次|以下|下列)\s*$/u;
+
+function hasChineseListContext(prefix: string): boolean {
+  const trimmed = prefix.trimEnd();
+  if (trimmed === "") return true;
+  if (/[。！？；;：:，,\n]$/u.test(trimmed)) return true;
+  return CHINESE_LIST_LEAD_IN.test(trimmed);
+}
+
 function isInlineChineseEnumeration(prose: string, match: RegExpExecArray): boolean {
+  const lineStart = prose.lastIndexOf("\n", match.index) + 1;
+  const before = prose.slice(lineStart, match.index);
   const after = prose.slice(match.index + match[0].length);
-  if (/^\s*(?:[、，,;；]|和|与|及|或)\s*（\s*\d{1,3}\s*）/u.test(after)) return true;
-  const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
-  return /(?:[、，,;；]|和|与|及|或)\s*$/u.test(before)
-    && /（\s*\d{1,3}\s*）[^（\n]*$/u.test(before);
+  if (/^\s*[、，,;；]\s*（\s*\d{1,3}\s*）/u.test(after)) return true;
+  if (/(?:[、，,;；])\s*$/u.test(before)
+    && /（\s*\d{1,3}\s*）[^（\n]*$/u.test(before)) return true;
+  if (/^\s*(?:和|与|及)\s*（\s*\d{1,3}\s*）/u.test(after)
+    && hasChineseListContext(before)) return true;
+  if (/(?:和|与|及)\s*$/u.test(before)) {
+    const previous = before.match(/^(.*)（\s*\d{1,3}\s*）[^（\n]*$/u);
+    if (previous && hasChineseListContext(previous[1] ?? "")) return true;
+  }
+  return false;
 }
 
 /**

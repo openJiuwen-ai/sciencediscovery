@@ -167,6 +167,10 @@ test("Quick citation review ignores numbered findings lists and ASCII equation l
     "通过表（1）可以发现。",
     "对比图（1）可知。",
     "见附图（1）。",
+    "基于图（1）的结果。",
+    "据图（1）可知。",
+    "据表（1）可知。",
+    "数据显示表（1）中的结果。",
     "（1）均值上升。（2）方差下降。",
     "结果如下：（1）均值上升。",
     "结果（1）、（2）均上升。",
@@ -190,6 +194,25 @@ test("Quick citation review ignores numbered findings lists and ASCII equation l
     "The resistance² term dominates.",
     "The dose² term dominates.",
     "The time<sup>2</sup> term dominates.",
+    "E = mc².",
+    "E = mc<sup>2</sup>.",
+    "sin² x + cos² x = 1.",
+    "sin<sup>2</sup> x + cos<sup>2</sup> x = 1.",
+    "log² x",
+    "log<sup>2</sup> x",
+    "α² + β² = 1.",
+    "α<sup>2</sup> + β<sup>2</sup> = 1.",
+    "χ² test",
+    "χ<sup>2</sup> test",
+    "误差² 与样本量有关。",
+    "误差<sup>2</sup> 与样本量有关。",
+    "The distance² is proportional to time.",
+    "The variance² equals zero.",
+    "We minimized the residual².",
+    "The residual² is small.",
+    "The error² decreases.",
+    "The area² increases.",
+    "The distance² dominates.",
   ]) {
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "SKIPPED", body);
@@ -201,6 +224,11 @@ test("Quick citation review reports Chinese sentence-final full-width citation m
   for (const body of [
     "我们使用了该方法（1）。",
     "我们采用本研究方案（1）。",
+    "我们使用了该方法（1）和（2）。",
+    "已有研究（1）和（2）表明该结论。",
+    "研究（1）与（2）均支持该结论。",
+    "相关工作（1）及（2）提出了类似方法。",
+    "结果（1）或（2）均支持该假设。",
   ]) {
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "REVISE_AND_RETRY", body);
@@ -249,6 +277,11 @@ test("Quick citation review detects superscript citations on quantity nouns", ()
     "The distance² term dominates.",
     "The rate is 5 cm⁻².",
     "The ion is Ca²⁺.",
+    "We minimized the residual².",
+    "The residual² is small.",
+    "The error² decreases.",
+    "The area² increases.",
+    "The distance² dominates.",
   ]) {
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "SKIPPED", body);
