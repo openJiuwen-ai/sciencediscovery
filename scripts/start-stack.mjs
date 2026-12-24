@@ -28,7 +28,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, isMac, isWindows,
+  absoluteFromRepository, apiHeapBudgetMb, bundledSdboxPath, findHostPython, findOnPath, isMac, isWindows,
   loadDotEnv, portAvailability, portOccupant, probeTcp, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
 import { applyHyperbotConnectionEnv } from "./lib/hyperbot-connection.mjs";
@@ -230,11 +230,12 @@ else if (isWindows) {
 }
 
 // Sandbox provider resolution: `auto` follows the runner's default per host.
-// Windows resolves to direct execution (`none`) until the packaging path stages
-// sdbox.exe (design decision D6): the runner probes its own capability at
-// startup and falls back to direct execution when the launcher cannot start a
-// container, so the startup chain never exits here. AppContainer is opt-in with
-// SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer. `none` is also the macOS
+// Windows resolves to direct execution (`none`) by design decision D6 — the
+// packaged install does carry sdbox.exe, but the default provider is a product
+// decision, so AppContainer stays opt-in. The runner probes its own capability
+// at startup and falls back to direct execution when the launcher cannot start
+// a container, so the startup chain never exits here. AppContainer is opt-in
+// with SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer. `none` is also the macOS
 // direct-execution opt-in ([mac-direct]): the shell passes it only for an
 // installation that turned the switch on, and the evolve side still enforces
 // the per-run confirmation on top.
@@ -641,7 +642,15 @@ const runnerEnv = {
   SCIENCE_AGENT_BWRAP_PATH: process.env.SCIENCE_AGENT_BWRAP_PATH ?? "bwrap",
   ...(sandboxProvider ? { SCIENCE_AGENT_SANDBOX_PROVIDER: sandboxProvider } : {}),
   SCIENCE_AGENT_SEATBELT_PATH: process.env.SCIENCE_AGENT_SEATBELT_PATH ?? "/usr/bin/sandbox-exec",
-  ...(process.env.SCIENCE_AGENT_SDBOX_PATH ? { SCIENCE_AGENT_SDBOX_PATH: process.env.SCIENCE_AGENT_SDBOX_PATH } : {}),
+  ...(() => {
+    const sdbox = bundledSdboxPath({
+      explicit: process.env.SCIENCE_AGENT_SDBOX_PATH,
+      packaged,
+      platform: process.platform,
+      repositoryRoot,
+    });
+    return sdbox ? { SCIENCE_AGENT_SDBOX_PATH: sdbox } : {};
+  })(),
   SCIENCE_AGENT_PYTHON_PATH: process.env.SCIENCE_AGENT_PYTHON_PATH,
   SCIENCE_AGENT_DATA_DIR: dataDir,
   SCIENCE_AGENT_RUNNER_HOST: process.env.SCIENCE_AGENT_RUNNER_HOST ?? "127.0.0.1",

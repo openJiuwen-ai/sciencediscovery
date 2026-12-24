@@ -384,11 +384,12 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
   if (!["auto", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(requestedProvider)) {
     throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none");
   }
-  // [windows-desktop] `auto` stays on the direct provider on Windows until the
-  // packaging path stages the bundled sdbox.exe (review item 7): a packaged
-  // install does not carry the launcher yet, so defaulting to AppContainer
-  // would always probe a missing binary and silently fall back. AppContainer
-  // is opt-in with SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer.
+  // [windows-desktop] `auto` stays on the direct provider on Windows (design
+  // D6): making AppContainer the default is a product decision for the shipped
+  // installer, not a side effect of the launcher being present. The packaged
+  // install does carry sdbox.exe now (assemble-backend.mjs stages it), so
+  // AppContainer is opt-in with SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer
+  // and needs no extra path configuration.
   const sandboxProvider = requestedProvider === "auto"
     ? (process.platform === "darwin" ? "seatbelt" : process.platform === "win32" ? "none" : "bubblewrap")
     : requestedProvider as "bubblewrap" | "seatbelt" | "appcontainer" | "none";

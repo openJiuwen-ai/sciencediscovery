@@ -79,7 +79,7 @@ sdbox --profile <name> [--ro DIR]... [--rw DIR]... [--env K=V]... [--cwd DIR]
 | D3 | CI 通道 | 新增 `os: windows` tagged profile 与路径过滤 PR job；全量放 daily/release | PR profile 目前固定 linux（F19） |
 | D4 | 设计文档 | 本文（en + zh）随实现 PR 落 `docs/*/design/` | 旧设计提交 `2c3ee942` 不可达（F23） |
 | D5 | ACE 回收 | 每次执行使用唯一的 AppContainer profile/SID；`sdbox.exe` 在启动退出时回收本次添加的 ACE 并删除它创建的 profile；只有 `--probe` 保留固定 profile（同样删除） | 解决评审问题：授权不再在单次执行结束后残留，也不会泄漏给共享同一 SID 的并发或后续启动 |
-| D6 | Windows 默认提供器 | 在打包路径接入 `sdbox.exe` 之前，`auto` 在 Windows 上仍走直跑（`none`）；`appcontainer` 通过 `SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer`（或 `--sandbox-provider appcontainer --sdbox <路径>`）显式启用 | 本仓库的 Windows 安装包尚未构建/携带 `sdbox.exe`；让 `auto` 默认选一个总是探到缺失二进制再回退直跑的提供器，会把实际交付行为说错。在 `scripts/package-sd-windows.sh`、`assemble-backend.mjs` 与 Windows CI lane 中装好 `sdbox.exe` 后，`auto` 才能改选 AppContainer |
+| D6 | Windows 默认提供器 | `auto` 在 Windows 上仍走直跑（`none`）；`appcontainer` 通过 `SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer` 显式启用。安装包已携带 `sdbox.exe`，无需另配路径（源码运行时可用 `--sdbox <路径>` 或 `SCIENCE_AGENT_SDBOX_PATH` 指定） | 默认提供器是产品决策，不因启动器是否存在而改变：让 `auto` 默认选 AppContainer，会让每台探针失败的机器都静默回退直跑，把实际交付行为说错。安装包由 `scripts/package-sd-windows.sh`（dist 阶段编译）与 `assemble-backend.mjs`（`--expect-sdbox` 门禁）携带 `sdbox.exe`；改默认值需另行评审 |
 
 ## 验收标准
 

@@ -171,8 +171,9 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
   }
   if (provider === "appcontainer") {
     // Windows 原生沙箱（issue #1690）：由 sdbox.exe 启动 AppContainer 进程。
-    // 随包产物尚未携带 sdbox.exe，所以 auto 仍落到直跑、appcontainer 是显式
-    // 选项（review item 7）。与另外两个平台不同，这里不因探针失败而中止
+    // 随包安装已携带 sdbox.exe（assemble-backend.mjs stage 到
+    // <backend>/native/sdbox），但 auto 仍落到直跑、appcontainer 是显式选项
+    // （设计决策 D6：默认提供器是产品决策）。与另外两个平台不同，这里不因探针失败而中止
     // serve：管理界面仍要能启动，runner 自己会在启动时复核能力并在不可用时
     // 诚实回退直跑（F16 会随即锁住 always_allow 等无沙箱审批模式），所以
     // preflight 只负责把可用性如实报给 banner，与 bubblewrap 的
