@@ -15,7 +15,11 @@ import { formatBytes } from "../app/format-bytes.js";
 import { TEXT } from "../text.js";
 import { untitled } from "../app/session-order.js";
 import { useTopmostEscapeWhileOpen } from "./use-dialog-escape.js";
+import { useResumedCopy } from "./use-resumed-copy.js";
 import { copyPollStep, type CopyPollStep } from "./research-package-copy-poll.js";
+import {
+  beginSnapshotRetry, clearSnapshotRetry, finishSnapshotCheck, peekSnapshotRetry, snapshotOperationId, snapshotRetryKey, snapshotRetryLifetime,
+} from "./research-package-copy-retry.js";
 import { exportPollStep } from "./research-package-poll.js";
 import { omissionRows } from "./research-package-omissions.js";
 import "../styles/research-package.css";
@@ -211,6 +215,9 @@ interface ExportFlash { id: number; tone: "success" | "error" | "neutral"; messa
 
 interface Props {
   client: ApiClient; request?: PackageRequest; detail?: SessionDetail;
+  copyOwner?: string;
+  copyGeneration?: number;
+  copyResumed?: boolean;
   projects: Project[];
   onOpen: (session: string) => void; onRefresh: () => Promise<void>;
 }
@@ -219,9 +226,18 @@ interface Props {
 const copyKey = (sessionId: string, messageId?: string) => JSON.stringify([sessionId, messageId ?? null]);
 interface CopyTask {
   requestId: string;
+  retryKey?: string;
   pending: boolean;
   copy?: CopyOperation;
+  awaitingOpen?: boolean;
   error?: string;
+}
+
+function matchesReadyCopy(copy: CopyOperation | undefined, detail: SessionDetail): boolean {
+  const snapshot = detail.researchSnapshot;
+  return copy?.state === "ready" && copy.entrySessionId === detail.id
+    && snapshot?.role === "research_copy" && snapshot.state === "ready"
+    && !!snapshot.operationId && copy.id === snapshot.operationId;
 }
 
 /** What the copy line says, if anything. A ready copy is reached through 继续聊天,
@@ -270,7 +286,7 @@ export function taskErrorMessage(error?: string): string | undefined {
  * all reference-shaped must not read as complete.
  */
 
-export function ResearchPackage({ client, request, projects, detail: activeDetail, onOpen, onRefresh }: Props) {
+export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed, request, projects, detail: activeDetail, onOpen, onRefresh }: Props) {
   const t = TEXT.researchPackage;
   const [dialog, setDialog] = useState<"export" | "import" | "branch">();
   const [detail, setDetail] = useState<SessionDetail>();
@@ -340,6 +356,9 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const [messageId, setMessageId] = useState("");
   const readOnly = isEvidenceSessionReadOnly(activeDetail);
   const canContinue = activeDetail?.researchSnapshot?.role === "imported_snapshot" && activeDetail.researchSnapshot.state === "ready" && activeDetail.researchSnapshot.continuationAvailable === true;
+  const retryKey = canContinue
+    ? snapshotRetryKey(copyOwner, (activeDetail as SessionDetail & { copyRetryScope?: string }).copyRetryScope)
+    : undefined;
   const branch = activeDetail?.conversationBranch;
   const [sourceTitle, setSourceTitle] = useState<string>();
   useEffect(() => {
@@ -355,31 +374,59 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   // one task never replaces another task's timer or captures an old map.
   const [copies, setCopies] = useState(new Map<string, CopyTask>());
   const copyTasks = useRef(copies);
+  const openedCopies = useRef<Array<{ operationId: string; projectId: string; sessionId: string; onlyMember: boolean; expiresAt: number }>>([]);
   const copyCancels = useRef(new Set<() => void>());
-  const copyView = useRef({ sessionId: activeDetail?.id, request });
+  const copyView = useRef({ sessionId: activeDetail?.id, request, client, copyOwner, copyGeneration, retryKey });
   useLayoutEffect(() => {
-    const switched = copyView.current.sessionId !== activeDetail?.id;
-    copyView.current = { sessionId: activeDetail?.id, request };
+    const switched = copyView.current.sessionId !== activeDetail?.id
+      || copyView.current.client !== client || copyView.current.copyOwner !== copyOwner
+      || copyView.current.copyGeneration !== copyGeneration;
+    copyView.current = { sessionId: activeDetail?.id, request, client, copyOwner, copyGeneration, retryKey };
     if (switched && dialogRef.current === "branch") close();
-  }, [activeDetail?.id, request]);
+    // A different authenticated snapshot may reuse a local session id. Do not
+    // let the previous task mutate this view, even if its POST returns late.
+    if (canContinue && activeDetail) {
+      const key = copyKey(activeDetail.id);
+      const previous = copyTasks.current.get(key);
+      if (previous && previous.retryKey !== retryKey) {
+        const next = new Map(copyTasks.current);
+        next.delete(key);
+        copyTasks.current = next;
+        setCopies(next);
+      }
+    }
+  }, [activeDetail?.id, request, client, copyOwner, copyGeneration, retryKey, canContinue]);
   useLayoutEffect(() => {
     setCopies(copyTasks.current);
     return () => {
       copyTasks.current = new Map();
+      openedCopies.current = [];
       for (const cancel of copyCancels.current) cancel();
       copyCancels.current.clear();
     };
-  }, [client]);
-  // A timed-out refresh can still leave a verified ready copy. Retire that
-  // retry id only after the user actually opens the matching ready detail.
+  }, [client, copyOwner, copyGeneration]);
+  // A list refresh or navigation request does not prove that the destination
+  // opened. Consume the retry id only on the matching ready detail.
   useEffect(() => {
     const snapshot = activeDetail?.researchSnapshot;
     if (!activeDetail || snapshot?.role !== "research_copy" || snapshot.state !== "ready" || !snapshot.operationId) return;
+    // After a reload the user may reach the copy through the sidebar before
+    // retrying. Keep only a bounded, in-memory record of actual ready details.
+    if (activeDetail.projectId && /^[a-f0-9]{64}$/.test(snapshot.operationId)) {
+      const now = Date.now();
+      const opened = { projectId: activeDetail.projectId, operationId: snapshot.operationId,
+        sessionId: activeDetail.id,
+        onlyMember: snapshot.sessionIds?.length === 1 && snapshot.sessionIds[0] === activeDetail.id,
+        expiresAt: now + snapshotRetryLifetime };
+      openedCopies.current = [opened, ...openedCopies.current.filter(item =>
+        item.expiresAt > now && (item.projectId !== opened.projectId || item.operationId !== opened.operationId
+          || item.sessionId !== opened.sessionId))].slice(0, 32);
+    }
     let changed = false;
     const all = new Map(copyTasks.current);
     for (const [key, task] of all) {
-      const ready = task.copy;
-      if (ready?.state === "ready" && ready.entrySessionId === activeDetail.id && ready.id === snapshot.operationId) {
+      if (matchesReadyCopy(task.copy, activeDetail)) {
+        clearSnapshotRetry(task.retryKey, task.requestId);
         all.delete(key);
         changed = true;
       }
@@ -393,6 +440,16 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const selectedCopy = activeDetail && (readOnly || branchMessage)
     ? copies.get(copyKey(activeDetail.id, branchMessage)) : undefined;
   const copy = selectedCopy?.copy;
+  const resumed = useResumedCopy(client, activeDetail?.id,
+    copyResumed && !selectedCopy ? retryKey : undefined, copyGeneration);
+  // An open from the sidebar can precede the returning status read.
+  const watching = copyResumed && retryKey && !selectedCopy && resumed
+    && !openedCopies.current.some(item => item.operationId === resumed.operation.id
+      && item.projectId === activeDetail?.projectId && item.sessionId === resumed.operation.entrySessionId
+      && item.expiresAt > Date.now()) ? resumed : undefined;
+  const progress = watching?.operation.state === "ready" ? t.copyReady
+    : watching?.operation.state === "failed" ? t.copyRetryFailed
+    : copyStatusLine(copy ?? watching?.operation, t);
   const busy = packageBusy || (dialog === "branch" && !!selectedCopy?.pending && !copy);
   const error = packageError || (!dialog || dialog === "branch" ? selectedCopy?.error : undefined);
   const branchReady = !!detail && detail.id === activeDetail?.id && !readOnly
@@ -782,15 +839,30 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     const source = id ? detail : activeDetail;
     const view = copyView.current;
     if (!source || source.id !== view.sessionId || busyRef.current) return;
+    if (client !== view.client || copyOwner !== view.copyOwner
+      || copyGeneration !== view.copyGeneration || retryKey !== view.retryKey) return;
     if (id ? !branchReady || id !== messageId || dialogRef.current !== "branch" || request !== view.request : !canContinue) return;
     const key = copyKey(source.id, id);
-    const prior = copyTasks.current.get(key);
+    let prior = copyTasks.current.get(key);
+    // Only the explicit click may adopt an observed receipt. Recheck the live
+    // slot first so an expired or replaced id can never open the old target.
+    if (!id && !prior && watching && retryKey && peekSnapshotRetry(retryKey)?.requestId === watching.requestId) {
+      if (watching.operation.state === "ready") {
+        prior = { copy: watching.operation, requestId: watching.requestId, retryKey, pending: false, awaitingOpen: true };
+      } else if (watching.operation.state === "failed") {
+        clearSnapshotRetry(retryKey, watching.requestId);
+      }
+    }
     if (prior?.pending) return;
+    const unopened = !id && prior?.awaitingOpen ? prior.copy : undefined;
     // A same-id retry must keep the verified ready receipt. Dropping it would
     // hide the destination from a later matching open, and a late failure
     // could then restore the already consumed request id.
+    const storageKey = id ? undefined : retryKey;
+    const retry = beginSnapshotRetry(storageKey, prior?.requestId);
     let task: CopyTask = {
-      requestId: prior?.requestId ?? crypto.randomUUID(),
+      requestId: retry.requestId,
+      ...(storageKey ? { retryKey: storageKey } : {}),
       pending: true,
       ...(prior?.copy?.state === "ready" ? { copy: prior.copy } : {}),
     };
@@ -806,17 +878,67 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       // Ambiguous POST/GET failures must not allocate a second durable copy.
       // A verified ready receipt stays on the task so a later matching open
       // can retire this retry id without treating a list refresh as adoption.
+      if (terminal) clearSnapshotRetry(task.retryKey, task.requestId);
       publish({
         pending: false,
         error: message,
         requestId: terminal ? crypto.randomUUID() : task.requestId,
+        ...(storageKey ? { retryKey: storageKey } : {}),
         ...(!terminal && task.copy?.state === "ready" ? { copy: task.copy } : {}),
+        ...(!terminal && unopened ? { awaitingOpen: true } : {}),
       });
     };
-    const matches = (value: CopyOperation) => value.sourceSessionId === source.id
-      && value.sourceMessageId === id;
+    const matches = (value: CopyOperation & { requestId?: string }) => value.sourceSessionId === source.id
+      && value.sourceMessageId === id && !!value.id
+      && (value.requestId === undefined || value.requestId === task.requestId)
+      && (!prior?.copy || prior.copy.id === value.id);
     publish(task);
     try {
+      // Only a user click with an existing stored id can enter this path.
+      // The synchronous lock above also covers a double click during digest.
+      if (storageKey && retry.recovered && !prior?.copy && openedCopies.current.some(item =>
+        item.projectId === source.projectId && item.expiresAt > Date.now())) {
+        const expected = await copyStep(() => snapshotOperationId(source.id, task.requestId)).catch(() => undefined);
+        if (!current()) return;
+        if (copyView.current !== view) return publish(prior);
+        const visited = openedCopies.current.filter(item => item.projectId === source.projectId
+          && item.operationId === expected && item.expiresAt > Date.now());
+        let opened = visited.length === 1 && visited[0]!.onlyMember;
+        // A group may contain other sessions from the same copy operation.
+        // Resolve its actual entry before replacing a lost request id.
+        if (expected && !opened && visited.length) {
+          const receipt = await copyStep(signal => readCopy(client, source.id, expected, signal)).catch(() => undefined);
+          if (!current()) return;
+          if (copyView.current !== view) return publish(prior);
+          opened = !!receipt && matches(receipt) && receipt.id === expected && receipt.state === "ready"
+            && visited.some(item => item.sessionId === receipt.entrySessionId && item.expiresAt > Date.now());
+        }
+        const requestId = finishSnapshotCheck(storageKey, task.requestId, opened);
+        if (!requestId) return publish();
+        if (requestId !== task.requestId) publish({ ...task, requestId });
+      }
+      // onOpen is fire-and-forget. If the previous navigation never loaded a
+      // matching detail, retry that destination without creating another copy.
+      if (unopened?.entrySessionId) {
+        const target = unopened.entrySessionId;
+        let destination: SessionDetail;
+        try {
+          destination = await copyStep(() => getSession(client, target));
+        } catch (reason) {
+          if (!current()) return;
+          // Only a missing destination ends this attempt. Never create a new
+          // copy in the same click or rotate on a permission/transport failure.
+          if (reason instanceof ApiRequestError && (reason.status === 404 || reason.status === 410)) {
+            return fail(t.copyMissing, true);
+          }
+          return fail(packageFailure(reason));
+        }
+        if (!current()) return;
+        if (!matchesReadyCopy(unopened, destination) || (destination.projectId && destination.projectId !== source.projectId)) return fail(t.failed);
+        publish({ ...task, pending: false, awaitingOpen: true });
+        if (copyView.current === view) onOpen(target);
+        return;
+      }
       let operation = await copyStep(signal => startCopy(client, source.id, task.requestId, id, signal));
       if (!current()) return;
       if (!matches(operation)) return fail(t.failed);
@@ -845,15 +967,20 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
         operation = step.copy;
       }
       if (operation.state === "failed") return fail(operation.error ?? t.failed, true);
-      if (!operation.entrySessionId) return fail(t.failed);
-      // Keep the verified ready receipt while the list refresh is outstanding,
-      // including after that refresh times out.
-      publish({ ...task, pending: true, copy: operation });
+      if (operation.state !== "ready" || !operation.entrySessionId || operation.entrySessionId === source.id) return fail(t.failed);
+      // The user may already have opened this destination from the sidebar
+      // while the POST or poll was still outstanding. A sibling from the same
+      // operation is insufficient now that we know the exact entry session.
+      const alreadyOpened = !id && openedCopies.current.some(item => item.projectId === source.projectId
+        && item.operationId === operation.id && item.sessionId === operation.entrySessionId && item.expiresAt > Date.now());
+      if (alreadyOpened) clearSnapshotRetry(task.retryKey, task.requestId);
+      // Consume before refreshing so even a failed refresh cannot revive it.
+      publish(alreadyOpened ? undefined : { ...task, pending: true, copy: operation });
       // Refresh the list for background successes as well. Only the initiating
       // view may navigate, even if the user switched away and back meanwhile.
       await copyStep(() => onRefresh());
       if (!current()) return;
-      publish();
+      publish(id ? undefined : { ...task, pending: false, awaitingOpen: true });
       if (copyView.current === view) onOpen(operation.entrySessionId);
     } catch (reason) {
       if (current()) fail(packageFailure(reason));
@@ -961,7 +1088,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   return <>
     {readOnly ? <div className="research-package-resume"><div><strong>{t.readOnlyTitle}</strong><p className="research-package-notice">{canContinue ? t.readOnly : t.continueUnavailable}</p>{missingEvidence.length ? <div className="research-package-degraded" role="status"><p className="research-package-notice">{t.continuationDowngraded(missingEvidence.length)}</p><ul aria-label={t.continuationDowngraded(missingEvidence.length)} className="research-package-degraded-list" tabIndex={0}>{missingEvidence.map((row) => <li key={row.key} title={row.hint}>{row.label}</li>)}</ul></div> : null}</div><button className="primary-button" disabled={!canContinue || busy || !!selectedCopy?.pending} onClick={() => void copyResearch()} type="button">{t.continue}</button></div> : null}
     {branch ? <div className="research-package-source">{t.contextFrom} <button aria-label={t.source} onClick={() => onOpen(branch.sourceSessionId)} type="button">{sourceTitle ?? t.source}</button></div> : null}
-    {copyStatusLine(copy, t) !== undefined ? <div className="research-package-status" role="status">{copyStatusLine(copy, t)}</div> : null}
+    {progress !== undefined ? <div className="research-package-status" role="status">{progress}</div> : null}
     {activeExports.length > 0 || flashQueue.length ? <div className="research-toast-stack">
       {activeExports.length > 0 ? <div className="research-toast is-neutral research-export-progress" role="status"><span aria-hidden="true" className="spinner" /><div className="research-export-summary"><button className="research-package-progress-toggle" onClick={() => setProgressExpanded(value => !value)} type="button">{t.exportsInProgress(activeExports.length)}</button>{activeExports.length === 1 ? <><span className="research-export-stage">{exportStageLabel(activeExports[0]!, t)}</span><ExportProgressBar record={activeExports[0]!} /></> : null}</div>{progressExpanded ? <ul className="research-package-progress-list">{activeExports.map(record => <li key={record.id}><span>{record.task.filename}</span><span className="research-export-stage">{exportPercent(record) !== undefined ? `${exportPercent(record)}% · ${exportStageLabel(record, t)}` : exportStageLabel(record, t)}</span>{canCancel(record) ? <button onClick={() => void cancelOne(record)} type="button">{TEXT.menu.cancel}</button> : null}</li>)}</ul> : null}</div> : null}
       {flashQueue.map(flash => <div className={`research-toast is-${flash.tone}`} key={flash.id} role="status">

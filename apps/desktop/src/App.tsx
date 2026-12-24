@@ -15,6 +15,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,7 +29,8 @@ import { TOKEN_STORAGE_KEY } from "./state/storage.js";
 import { AccountApiError, accountsConfigured, revokeAccountSession } from "./auth/account.js";
 import { ensureCreditsModel, isCreditsProvider } from "./auth/credits-model.js";
 import { requiresLocalToken } from "./auth/gate.js";
-import { clearSession, readSession, saveSession, startSessionRefreshLoop, type UserSession } from "./auth/session.js";
+import { clearSession, parseSession, readSession, saveSession, SESSION_STORAGE_KEY, startSessionRefreshLoop, type UserSession } from "./auth/session.js";
+import { CopyOwners, sameCopyAccount, type CopyIdentity } from "./app/copy-owner.js";
 import { ensureFreshAccountSession, subscribeSessionWake } from "./auth/session-refresh.js";
 import { sendWithFreshSession } from "./auth/run-session.js";
 import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
@@ -73,6 +75,7 @@ import { PANEL_COMPACT_WIDTH, panelCanShow, panelStandsOpen } from "./app/panel-
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useSidebarWidth } from "./app/use-sidebar-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
+import { useWorkspaceClient } from "./app/use-workspace-client.js";
 import { useConfigurationRequests } from "./app/use-configuration-requests.js";
 import { formatByteLimit } from "./app/upload.js";
 import {
@@ -149,7 +152,6 @@ interface Props {
 
 export function App({ initialToken }: Props) {
   const [packageRequest, setPackageRequest] = useState<PackageRequest>();
-  const [token, setToken] = useState(initialToken);
   const [accountSession, setAccountSession] = useState<UserSession | undefined>(() => readSession());
   /** The HUAWEI callback is consumed on mount, before `replaceState` strips the
    *  fragment: a workspace that already holds a local token would otherwise
@@ -249,30 +251,88 @@ export function App({ initialToken }: Props) {
   const language = useLanguage();
   useEffect(applyDocumentLanguage, [language]);
 
-  const onAuthRejected = useCallback(() => {
+  // Credential lifetime and account lifetime differ. Rotate this partition
+  // independently of the ApiClient, including when both owners are unavailable.
+  const [copyOwners] = useState(() => new CopyOwners());
+  const [copyIdentity, setCopyIdentity] = useState<CopyIdentity>({ owner: undefined, generation: 0 });
+  const initialCopyMode = useRef<"account" | "local" | undefined>(
+    !initialToken || settlingAuth ? undefined : accountSession ? "account" : "local",
+  );
+  // A delayed setup callback belongs to one sign-in attempt. A newer
+  // choice must also invalidate the callback on its temporary API client.
+  const signInVersion = useRef(0);
+  const onClientRejected = useCallback(() => {
+    signInVersion.current++;
+    setCopyIdentity(copyOwners.rotate());
     setRejected(true);
-    setToken("");
     try {
       localStorage.removeItem(TOKEN_STORAGE_KEY);
     } catch {
       // A credential we could not clear is still one we do not use.
     }
-  }, []);
+  }, [copyOwners]);
   // The latest account, read by callbacks that must not change identity when
   // the account page updates the record (a new callback would restart its load).
   const accountSessionRef = useRef(accountSession);
   accountSessionRef.current = accountSession;
+  useLayoutEffect(() => {
+    let reload = false;
+    try {
+      const navigation = window.performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+      reload = navigation?.type === "reload" && window.opener == null;
+    } catch { /* Without navigation evidence start a new tab owner. */ }
+    setCopyIdentity(copyOwners.start(initialCopyMode.current, reload));
+    const check = () => setCopyIdentity(copyOwners.check());
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === SESSION_STORAGE_KEY) {
+        // A refresh or profile rename can also change the account storage.
+        // Compare the already-delivered principals only, never persist them.
+        const active = accountSessionRef.current;
+        if (sameCopyAccount(active, parseSession(event.oldValue)) && sameCopyAccount(active, parseSession(event.newValue))) {
+          check();
+          return;
+        }
+      } else if (event.key !== null && event.key !== TOKEN_STORAGE_KEY) {
+        const next = copyOwners.changed(event.key);
+        if (next) setCopyIdentity(next);
+        return;
+      }
+      signInVersion.current++;
+      setCopyIdentity(copyOwners.detach());
+    };
+    const onHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) copyOwners.leave();
+    };
+    window.addEventListener("pagehide", onHide);
+    window.addEventListener("pageshow", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      signInVersion.current++;
+      window.removeEventListener("pagehide", onHide);
+      window.removeEventListener("pageshow", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [copyOwners]);
+  const adoptSession = useCallback((next: UserSession) => {
+    if (!sameCopyAccount(accountSessionRef.current, next)) {
+      signInVersion.current++;
+      setCopyIdentity(copyOwners.rotate("account"));
+    }
+    setAccountSession(next);
+  }, [copyOwners]);
   // The page reads the account back after every change, so the record it hands
   // over is written through to storage as well: a rename must survive a reload.
   const updateAccountSession = useCallback((next: UserSession) => {
-    setAccountSession(next);
+    adoptSession(next);
     saveSession(next);
-  }, []);
+  }, [adoptSession]);
 
   // The client is rebuilt with the token, because every request carries it. A
   // token change is rare enough that re-creating it is cheaper than threading
   // a mutable header through every call site.
-  const client = useMemo(() => new ApiClient(token, onAuthRejected), [onAuthRejected, token]);
+  const { client, onAuthRejected, setToken, token } = useWorkspaceClient(initialToken, onClientRejected);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
   useEffect(() => {
     setSessionView("conversation");
@@ -297,6 +357,8 @@ export function App({ initialToken }: Props) {
       eyebrow: "",
       onAccept: () => {
         const current = accountSessionRef.current;
+        signInVersion.current++;
+        setCopyIdentity(copyOwners.rotate("local"));
         if (current) void revokeAccountSession(current.accessToken).catch(() => undefined);
         clearSession();
         setAccountSession(undefined);
@@ -305,7 +367,7 @@ export function App({ initialToken }: Props) {
       title: TEXT.account.signOutTitle,
       warning: true,
     });
-  }, [actions]);
+  }, [actions, copyOwners]);
   const creditsModelToken = useRef<string | undefined>(undefined);
   /** Provider syncs run one at a time. Deduping by token alone would let a
    *  rotation start a second update while the first is still in flight, and
@@ -355,8 +417,10 @@ export function App({ initialToken }: Props) {
     const loop = startSessionRefreshLoop({
       session: accountSession,
       ensureFresh: ensureFreshAccountSession,
-      onSession: setAccountSession,
+      onSession: adoptSession,
       onDenied: () => {
+        signInVersion.current++;
+        setCopyIdentity(copyOwners.rotate());
         clearSession();
         setAccountSession(undefined);
         setToken("");
@@ -386,7 +450,7 @@ export function App({ initialToken }: Props) {
       document.removeEventListener("visibilitychange", onVisibility);
       loop.stop();
     };
-  }, [accountSession]);
+  }, [accountSession, adoptSession, copyOwners]);
 
   // The task column is the first column of the shell's flex row, and its width
   // is a user preference. The panel's ceiling depends on how wide it currently
@@ -1052,7 +1116,11 @@ export function App({ initialToken }: Props) {
     actions.startDraft();
   }, [actions, guideOpen, landing, state.running]);
 
-  const acceptToken = (next: string) => {
+  const acceptToken = (next: string, duringSignIn = false) => {
+    if (!duringSignIn) {
+      signInVersion.current++;
+      setCopyIdentity(copyOwners.rotate(accountSessionRef.current ? "account" : "local"));
+    }
     try {
       localStorage.setItem(TOKEN_STORAGE_KEY, next);
     } catch {
@@ -1073,15 +1141,26 @@ export function App({ initialToken }: Props) {
    *  never briefly empty (which would show the model wizard for a user who
    *  already chose to pay with credits). */
   const authenticate = useCallback(async (session: UserSession, localToken: string) => {
+    const attempt = ++signInVersion.current;
+    const signingIn = copyOwners.rotate();
+    setCopyIdentity(signingIn);
     let creditsModelReady = false;
     if (accountsConfigured()) {
       try {
-        await ensureCreditsModel(new ApiClient(localToken, onAuthRejected), session);
+        await ensureCreditsModel(new ApiClient(localToken, () => {
+          if (attempt !== signInVersion.current) return;
+          setSettlingAuth(false);
+          onAuthRejected();
+        }), session);
         creditsModelReady = true;
       } catch {
         // The gateway may be unreachable; the model wizard is the fallback.
       }
     }
+    if (attempt !== signInVersion.current) return;
+    // Seal the temporary client too. A parallel request can fail after a
+    // sibling has already finished the setup promise.
+    signInVersion.current++;
     // Otherwise this build has no account service to bill credits to: no
     // provider is registered, so the custom-model wizard is the way in.
     // A signed-out workspace already holds this machine's token: re-accepting
@@ -1089,7 +1168,7 @@ export function App({ initialToken }: Props) {
     // that came from that panel lands on the panel itself. Only the catalog
     // needs refreshing, which keeps the account details on screen.
     if (localToken !== token) {
-      acceptToken(localToken);
+      acceptToken(localToken, true);
     } else if (creditsModelReady) {
       // Re-run the bootstrap so a freshly registered credits model opens the
       // workspace. This is deliberately not gated on the `boot` value captured
@@ -1100,10 +1179,12 @@ export function App({ initialToken }: Props) {
     } else {
       void actions.refreshCatalog();
     }
+    // An intervening rejection or sign-out must not resurrect this partition.
+    setCopyIdentity(copyOwners.check() === signingIn ? copyOwners.rotate("account") : copyOwners.detach());
     setAccountSession(session);
     setSettlingAuth(false);
     setAccountOpen(returnToAccount.current);
-  }, [actions, onAuthRejected, token]);
+  }, [actions, copyOwners, onAuthRejected, token]);
 
   // A restored account settles the callback latch as well: the ticket is no
   // longer the reason this render is a sign-in page.
@@ -1229,7 +1310,7 @@ export function App({ initialToken }: Props) {
       ensureFreshSession: ensureFreshAccountSession,
       onSessionRenewed: (session) => {
         // A refresh that outlived a sign-out must not sign the user back in.
-        if (accountSessionRef.current?.refreshToken === refreshToken) setAccountSession(session);
+        if (accountSessionRef.current?.refreshToken === refreshToken) adoptSession(session);
       },
       // The composer holds the draft until the run starts; the run itself then
       // owns the turn, so this resolves at the start, not at its end.
@@ -2425,7 +2506,7 @@ export function App({ initialToken }: Props) {
           )}
             </>
           )}
-          <ResearchPackage client={client} request={packageRequest} projects={state.projects} detail={state.detail} onOpen={(id) => void actions.openSession(id)} onRefresh={actions.refreshSessions} />
+          <ResearchPackage client={client} copyOwner={copyIdentity.owner} copyGeneration={copyIdentity.generation} copyResumed={copyIdentity.resumed} request={packageRequest} projects={state.projects} detail={state.detail} onOpen={(id) => void actions.openSession(id)} onRefresh={actions.refreshSessions} />
         </main>
 
         <WorkspacePanel

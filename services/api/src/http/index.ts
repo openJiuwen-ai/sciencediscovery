@@ -17,6 +17,7 @@ import { diagnosticIds, diagnosticLogPaths, errorDiagnosticSnapshot } from "./er
 import { decodePathParam } from "./path-params.js";
 import { isLoopbackHost, verifyAccountAccessToken } from "./account-verification.js";
 import { randomUUID } from "node:crypto";
+import { createCopyRetryScope } from "./copy-retry-scope.js";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
@@ -1613,6 +1614,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   const settleWithin = <T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> =>
     Promise.race([promise, new Promise<T>(resolve => setTimeout(() => resolve(fallback), ms))]);
 
+  const copyRetryScopeFor = createCopyRetryScope();
   const server = createServer(async (request, response) => {
     const requestId = randomUUID();
     response.setHeader("x-request-id", requestId);
@@ -4493,7 +4495,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // five full preview profiles per read and per 3 s tick, exhausting the
         // default heap on large projects (#1085). The export dialog warms on
         // its own `defaults` request instead.
-        sendJson(response, 200, session);
+        const copyRetryScope = copyRetryScopeFor(session);
+        sendJson(response, 200, copyRetryScope ? { ...session, copyRetryScope } : session);
         return;
       }
       if (sessionMatch && request.method === "PATCH") {

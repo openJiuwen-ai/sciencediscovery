@@ -335,6 +335,8 @@ export interface ChatMessage {
 }
 
 export interface SessionDetail extends Session {
+  /** Opaque retry namespace for a continuable imported snapshot, valid for one API instance. */
+  copyRetryScope?: string;
   messages: ChatMessage[];
 }
 
