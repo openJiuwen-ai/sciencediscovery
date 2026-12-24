@@ -100,7 +100,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     const core = before.replace(/[\s,;:(\[]+$/u, "");
     const authorLike = /\b(?:[A-Z][a-z]+(?:\s+[A-Z]\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
       && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|early|late|mid|midyear|spring|summer|autumn|winter|throughout|as|q[1-4]|fy)$/iu.test(core);
-    return core === "" || /[,;:]\s*$/u.test(before) || authorLike
+    return core === "" || authorLike
       || /\b(?:paper|preprint|review|study|article|reference)\s*[,;:]?\s*$/iu.test(core);
   };
   const hasCitation = (text: string) => explicitCitation.test(text)
@@ -137,8 +137,9 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
           let end = clause.length;
           for (const next of rest.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)) {
             const beforeNext = rest.slice(0, next.index ?? 0);
-            if (/[;；]|,?\s+\b(?:and|but|whereas|while|although|though|however)\b\s+/iu.test(beforeNext)) {
-              end = listEnd + (next.index ?? 0);
+            const boundary = beforeNext.search(/[;；:：—–()（）,]|\s+-\s+|\b(?:and|but|whereas|while|although|though|however)\b/iu);
+            if (boundary >= 0) {
+              end = listEnd + boundary;
               break;
             }
           }

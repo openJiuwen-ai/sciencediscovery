@@ -188,6 +188,13 @@ test("coordinated source searches do not attribute separate PubMed results to bi
     "\n## Results\n\nBoth bioRxiv and PubMed were searched and PubMed returned 25 papers.",
     "\n## Results\n\nThe bioRxiv and PubMed searches were conducted and PubMed returned 25 papers.",
     "\n## Results\n\nThe PubMed search and the bioRxiv search were performed and PubMed returned 25 papers.",
+    "\n## Results\n\nBoth bioRxiv and PubMed were searched, and 25 papers were returned by PubMed.",
+    "\n## Results\n\nThe bioRxiv and PubMed searches were conducted, and 25 papers were retrieved from PubMed.",
+    "\n## Results\n\nBoth bioRxiv and PubMed were searched: PubMed returned 25 papers.",
+    "\n## Results\n\nThe bioRxiv and PubMed searches were run: PubMed returned 25 papers.",
+    "\n## Results\n\nBoth bioRxiv and PubMed were searched — PubMed returned 25 papers.",
+    "\n## Results\n\nBoth bioRxiv and PubMed were searched (PubMed returned 25 papers).",
+    "\n## Results\n\nThe bioRxiv and PubMed searches were performed, PubMed returned 25 papers.",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });
@@ -241,6 +248,9 @@ test("truthful negative bioRxiv wording outside Methods is not mistaken for a re
     "\n## Results\n\nLate 2025, bioRxiv was not successful.",
     "\n## Limitations\n\nAs of January 2025, bioRxiv was unavailable.",
     "\n## Limitations\n\nThroughout 2025, bioRxiv was unavailable.",
+    "\n## Results\n\nOn Jan. 15, 2025, bioRxiv was not successful.",
+    "\n## Results\n\nIn January, 2025, bioRxiv was not successful.",
+    "\n## Limitations\n\nAs of January, 2025, bioRxiv was unavailable.",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });
