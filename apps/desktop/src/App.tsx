@@ -2443,6 +2443,7 @@ export function App({ initialToken }: Props) {
         <WorkspacePanel
           actions={actions}
           activeGroup={panelGroup}
+          artifactsLoading={state.artifactsLoading}
           files={state.panelFiles}
           onCloseDetail={closePanelDetail}
           onCollapse={collapsePanel}

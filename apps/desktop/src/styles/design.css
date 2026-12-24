@@ -3917,6 +3917,37 @@ button.upload-card:focus-visible {
   text-align: center;
 }
 
+.panel-loading {
+  display: grid;
+  gap: 12px;
+  padding: 16px 12px;
+}
+
+.panel-loading-label {
+  color: #a6a6a6;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.panel-loading-skeleton {
+  display: grid;
+  gap: 8px;
+}
+
+.panel-skeleton-head {
+  height: 14px;
+  width: 62%;
+}
+
+.panel-skeleton-row {
+  height: 28px;
+  width: 100%;
+}
+
+.panel-skeleton-row.is-short {
+  width: 78%;
+}
+
 .panel-doc {
   flex: 1;
   min-width: 0;

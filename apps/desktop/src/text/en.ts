@@ -3072,6 +3072,7 @@ export const EN: Text = {
       files: "Workspace",
     },
     empty: "No artifacts yet.",
+    artifactsLoading: "Loading artifacts...",
     filesEmpty: "No files in the workspace yet.",
     /** The heading over the open Session's group of artifacts. */
     currentSession: "Current session",

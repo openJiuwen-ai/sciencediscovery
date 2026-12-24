@@ -52,6 +52,8 @@ export type { PanelGroup } from "../app/panel-compact.js";
 interface Props {
   actions: WorkspaceActions;
   activeGroup: PanelGroup;
+  /** Whether one or more Session artifact catalog reads are still in flight. */
+  artifactsLoading?: boolean;
   files: WorkspaceFile[];
   /** Leaves a child's or a tool's record for the panel's own groups. It is the
    *  way out of the mode `subagent` and `tool` open. */
@@ -192,6 +194,7 @@ function ArtifactList({
   activeId,
   groups,
   hints,
+  loading = false,
   query,
 }: {
   actions: WorkspaceActions;
@@ -200,6 +203,8 @@ function ArtifactList({
   groups: ArtifactGroup[];
   /** What tells each colliding row apart — see `artifactHints`. */
   hints: Map<string, string>;
+  /** Whether artifact catalog reads are still in flight. */
+  loading?: boolean;
   query: string;
 }) {
   // A Session's group folds away, the way a folder does in the tree beside it.
@@ -222,6 +227,18 @@ function ArtifactList({
     }))
     .filter(({ outputs }) => outputs.length > 0);
   if (shown.length === 0) {
+    if (needle === "" && loading) {
+      return (
+        <div aria-busy="true" className="panel-loading" role="status">
+          <div className="panel-loading-label">{TEXT.workspace.artifactsLoading}</div>
+          <div aria-hidden="true" className="panel-loading-skeleton">
+            <span className="settings-skeleton-block panel-skeleton-head" />
+            <span className="settings-skeleton-block panel-skeleton-row" />
+            <span className="settings-skeleton-block panel-skeleton-row is-short" />
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="panel-empty">
         {needle === "" ? TEXT.workspace.empty : TEXT.workspace.searchEmpty}
@@ -534,6 +551,7 @@ function VersionPicker({
 export function WorkspacePanel({
   actions,
   activeGroup,
+  artifactsLoading = false,
   files,
   onCloseDetail,
   onCollapse,
@@ -1085,6 +1103,7 @@ export function WorkspacePanel({
                   activeId={active?.artifactId}
                   groups={artifactSections}
                   hints={hints}
+                  loading={artifactsLoading}
                   query={artifactQuery}
                 />
               </div>

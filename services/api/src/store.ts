@@ -6666,6 +6666,27 @@ export class SessionStore {
   }
 
   /**
+   * Every version of every Artifact visible in this Session's catalog.
+   *
+   * Returns the same `{ artifact, version }` pairs a client previously built by
+   * calling `listArtifacts` and then `listArtifactVersions` once per Artifact,
+   * avoiding the N×M request fan-out when listing many Sessions.
+   */
+  listSessionArtifactDirectory(sessionId: string): SessionArtifactOutput[] {
+    const session = this.getSession(sessionId);
+    if (!session) throw new SessionStoreHttpError("Session not found", 404);
+    const artifactsById = new Map(this.listArtifacts(sessionId).map((artifact) => [artifact.id, artifact]));
+    const outputs = this.catalog.artifactVersions.flatMap((version) => {
+      const artifact = artifactsById.get(version.artifactId);
+      return artifact ? [{ artifact, version } satisfies SessionArtifactOutput] : [];
+    });
+    return structuredClone(outputs).toSorted((left, right) =>
+      left.version.createdAt.localeCompare(right.version.createdAt)
+      || left.version.version - right.version.version,
+    );
+  }
+
+  /**
    * Declared Artifact versions that this Session's agent or subagents produced.
    *
    * The project-level Artifact catalog intentionally represents the latest

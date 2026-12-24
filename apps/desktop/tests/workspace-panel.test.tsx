@@ -920,3 +920,15 @@ test("the panel's left edge is a separator that reports the width it is at", () 
   assert.match(markup, new RegExp(`aria-valuemax="${PANEL_MAX_WIDTH}"`, "u"));
   assert.match(markup, /tabindex="0"/u);
 });
+
+test("artifacts tab shows a loading state instead of the empty message while reads are in flight", () => {
+  const loading = render(initialTabState(), { activeGroup: "artifacts", artifactsLoading: true, outputs: [] });
+  assert.match(loading, /role="status"/u);
+  assert.match(loading, /aria-busy="true"/u);
+  assert.match(loading, /正在加载产物/u);
+  assert.doesNotMatch(loading, /还没有产物/u);
+
+  const settled = render(initialTabState(), { activeGroup: "artifacts", artifactsLoading: false, outputs: [] });
+  assert.match(settled, /还没有产物/u);
+  assert.doesNotMatch(settled, /panel-loading/u);
+});
