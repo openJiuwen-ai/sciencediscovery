@@ -5282,6 +5282,9 @@ export class SessionStore {
     if (proposal.state !== "applied") return undefined;
     const continuationId = `configuration-${proposal.id}`;
     const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
+      if (this.movingSessions.has(input.sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       const existing = runs.find((candidate) => candidate.id === continuationId);
       if (existing) return structuredClone(existing);
       if (!this.notifications.canWake(input.sessionId)
