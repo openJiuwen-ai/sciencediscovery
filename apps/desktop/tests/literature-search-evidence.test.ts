@@ -210,6 +210,14 @@ test("Chinese preposed result claims are rejected in Methods and outside Methods
     "两篇来自 bioRxiv 的预印本已纳入综述。",
     "两篇论文来自 bioRxiv，并被引用。",
     "两篇来自 bioRxiv 的论文已纳入综述。",
+    "bioRxiv 检索未成功，但来自 bioRxiv 的两篇预印本被引用。",
+    "bioRxiv 未返回可用记录，但来自 bioRxiv 的两篇预印本已纳入综述。",
+    "bioRxiv 检索失败，未返回可用记录，但两篇来自 bioRxiv 的预印本被引用。",
+    "bioRxiv 没有返回记录，但两篇来自 bioRxiv 的预印本被引用。",
+    "来自 bioRxiv 的两篇预印本被引用，不影响结论。",
+    "两篇来自 bioRxiv 的预印本已纳入综述，不受 PubMed 覆盖率限制。",
+    "两篇论文来自 bioRxiv，并被引用，不依赖 PubMed。",
+    "来自 bioRxiv 的两篇预印本已纳入综述，无补充。",
     "bioRxiv 检索成功，返回了两篇预印本。",
   ];
   for (const claim of claims) {
@@ -280,6 +288,22 @@ test("truthful Chinese negative bioRxiv wording is accepted while double negatio
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
       base(`\n## Results\n\n${claim}`)), /cannot supply/);
     assert.throws(() => verify([pubmed, serverOutage], `${chineseDisclosure} ${claim}`), /cannot supply/);
+  }
+});
+
+test("truthful Chinese review-scope sentences mentioning a bioRxiv failure remain degraded", () => {
+  const base = (extra: string) => `## Methods\n\n${chineseDisclosure}\n${extra}\n## References\n\nPMID: 12345678\n`;
+  for (const sentence of [
+    "bioRxiv 检索失败，因此本综述仅纳入两篇论文。",
+    "bioRxiv 检索失败，本文仅分析两篇论文。",
+    "bioRxiv 检索失败，综述仅总结两篇论文。",
+    "bioRxiv 检索失败，本综述讨论了两篇论文的方法。",
+    "bioRxiv 检索请求列出了两篇论文的标题。",
+  ]) {
+    assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
+      base(`\n## Results\n\n${sentence}`)), { status: "degraded", reasons: ["server-error"] });
+    assert.deepEqual(verify([pubmed, serverOutage], `${chineseDisclosure} ${sentence}`),
+      { status: "degraded", reasons: ["server-error"] });
   }
 });
 
