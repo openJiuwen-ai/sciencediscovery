@@ -55,8 +55,8 @@ export interface CaseIndexRetryResult {
 const caseIndexPath = (sessionId: string) =>
   `/api/sessions/${encodeURIComponent(sessionId)}/research-cases/index`;
 
-export function readCaseIndexStatus(client: ApiClient, sessionId: string): Promise<CaseIndexScopeStatus> {
-  return client.request<CaseIndexScopeStatus>(caseIndexPath(sessionId));
+export function readCaseIndexStatus(client: ApiClient, sessionId: string, signal?: AbortSignal): Promise<CaseIndexScopeStatus> {
+  return client.request<CaseIndexScopeStatus>(caseIndexPath(sessionId), signal ? { signal } : undefined);
 }
 
 export function retryCaseIndex(client: ApiClient, sessionId: string): Promise<CaseIndexRetryResult> {

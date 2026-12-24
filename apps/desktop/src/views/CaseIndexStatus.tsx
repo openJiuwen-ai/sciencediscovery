@@ -36,6 +36,7 @@ import {
   type CaseIndexScopeStatus,
 } from "../api/case-index.js";
 import { TEXT } from "../text.js";
+import { readMemoryMetadata } from "./memory-metadata.js";
 
 /** How often the line re-reads while work remains. A finished index stops it. */
 const CASE_INDEX_POLL_MS = 4_000;
@@ -77,6 +78,10 @@ export function caseIndexSummary(status: CaseIndexScopeStatus, disabled: boolean
   return text.indexIdle;
 }
 
+// Collapsing the right card unmounts this component. Retain just a completion
+// signal for a running write, never its result or permissions across mounts.
+const retryFlights = new WeakMap<ApiClient, Map<string, Promise<void>>>();
+
 export function CaseIndexStatus({ client, sessionId, disabled = false, readOnly = false, refreshToken }: Props) {
   const [status, setStatus] = useState<CaseIndexScopeStatus | undefined>();
   const [retrying, setRetrying] = useState(false);
@@ -84,59 +89,81 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, readOnly 
 
   // A retry may settle after the panel is gone. Invalidate its follow-up
   // status read at commit time, before another session can be displayed.
-  const owner = useRef<{ client: ApiClient; sessionId: string; busy: boolean } | null>(null);
+  const owner = useRef<{
+    client: ApiClient;
+    sessionId: string;
+    phase: "idle" | "writing" | "checking";
+  } | null>(null);
+  const refreshNow = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     setRetrying(false);
     setOutcome(undefined);
     if (disabled || readOnly) return;
-    owner.current = { client, sessionId, busy: false };
+    const flight = retryFlights.get(client)?.get(sessionId);
+    const request: NonNullable<typeof owner.current> = { client, sessionId, phase: flight ? "writing" : "idle" };
+    owner.current = request;
+    if (flight) {
+      setRetrying(true);
+      void flight.then(() => {
+        if (owner.current !== request) return;
+        request.phase = "checking";
+        refreshNow.current?.();
+      });
+    }
     return () => { owner.current = null; };
   }, [client, disabled, readOnly, sessionId]);
 
   useLayoutEffect(() => { setStatus(undefined); }, [client, disabled, sessionId]);
 
-  const read = useCallback(async (): Promise<CaseIndexScopeStatus | undefined> => {
+  const read = useCallback(async (signal: AbortSignal): Promise<CaseIndexScopeStatus | undefined> => {
     try {
-      return await readCaseIndexStatus(client, sessionId);
+      return await readMemoryMetadata(signal, request => readCaseIndexStatus(client, sessionId, request));
     } catch {
       // A read that fails is not an answer, so the previous one stays on screen.
       return undefined;
     }
   }, [client, sessionId]);
 
-  // Retire the timer during the switch itself, before the next panel can
-  // observe a poll for the previous session or refresh token.
+  // There is one timer and one authoritative status read across polling,
+  // new messages and retry follow-ups. A superseded GET cannot publish or
+  // schedule another poll, even if it finishes after a newer GET.
   useLayoutEffect(() => {
     if (disabled) return;
-    let cancelled = false;
+    let generation = 0;
+    let readController: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // Tracked locally rather than through state: the effect decides whether to
-    // poll again from the answer it just received, and reading state here would
-    // either restart the effect on every answer or read a stale closure.
-    let work = Number.POSITIVE_INFINITY;
-
-    // One read at a time, the next scheduled by this one's answer, so a slow
-    // backend cannot stack requests. Polling stops once nothing is unfinished.
     const tick = async (): Promise<void> => {
-      if (cancelled) return;
-      const next = await read();
-      if (cancelled) return;
-      if (next) {
-        setStatus(next);
-        // A deployment that never switched the index on has nothing to poll for
-        // and nothing to retry; counting its "off" as unfinished work would make
-        // every default install poll forever and show a fault it does not have.
-        work = next.configuredOff ? 0 : caseIndexWork(next) + (next.unavailable ? 1 : 0);
-      }
-      if (work > 0) timer = setTimeout(() => void tick(), CASE_INDEX_POLL_MS);
-    };
+      if (timer !== undefined) clearTimeout(timer);
+      const current = ++generation;
+      // Only status reads belong to this panel. A retry write survives collapse.
+      readController?.abort();
+      readController = new AbortController();
+      const next = await read(readController.signal);
+      if (current !== generation) return;
+      if (next) setStatus(next);
 
+      // A newer message can replace the retry's status GET. Let the winning
+      // read release the button, but never release it during the POST.
+      const request = owner.current;
+      if (request?.phase === "checking") {
+        request.phase = "idle";
+        setRetrying(false);
+      }
+
+      // Recover from a transient read failure without replaying a write.
+      if (!next || (!next.configuredOff && (caseIndexWork(next) > 0 || next.unavailable))) {
+        timer = setTimeout(() => void tick(), CASE_INDEX_POLL_MS);
+      }
+    };
+    refreshNow.current = () => void tick();
     void tick();
     return () => {
-      cancelled = true;
+      refreshNow.current = null;
+      generation += 1;
+      readController?.abort();
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [client, sessionId, disabled, read, refreshToken]);
+  }, [disabled, read, refreshToken]);
 
   if (disabled) return null;
   if (!status) return null;
@@ -151,8 +178,16 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, readOnly 
   const work = caseIndexWork(status);
   const onRetry = async (): Promise<void> => {
     const request = owner.current;
-    if (!request || request.client !== client || request.sessionId !== sessionId || request.busy) return;
-    request.busy = true;
+    if (!request || request.client !== client || request.sessionId !== sessionId || request.phase !== "idle") return;
+    let writes = retryFlights.get(client);
+    if (writes?.has(sessionId)) return;
+    if (!writes) {
+      writes = new Map();
+      retryFlights.set(client, writes);
+    }
+    const finished = Promise.withResolvers<void>();
+    writes.set(sessionId, finished.promise);
+    request.phase = "writing";
     setRetrying(true);
     setOutcome(undefined);
     try {
@@ -166,16 +201,19 @@ export function CaseIndexStatus({ client, sessionId, disabled = false, readOnly 
         : semantic && semantic.failed
           ? TEXT.researchCase.semanticPending(semantic.failed)
           : TEXT.researchCase.indexRetryDone(result.ready, result.failed));
-      const next = await read();
-      if (next && owner.current === request) setStatus(next);
+      request.phase = "checking";
+      refreshNow.current?.();
     } catch {
       // The line keeps reporting what it last saw; the failure is not the
       // reader's to interpret as "cases are gone".
-    } finally {
       if (owner.current === request) {
-        request.busy = false;
+        request.phase = "idle";
         setRetrying(false);
       }
+    } finally {
+      writes.delete(sessionId);
+      if (!writes.size) retryFlights.delete(client);
+      finished.resolve();
     }
   };
 
