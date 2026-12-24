@@ -42,7 +42,6 @@ import {
 import { TEXT } from "../src/text.js";
 import { AutomationPage } from "../src/views/AutomationPage.js";
 import { Rail } from "../src/views/Rail.js";
-import { ScheduleTaskCards } from "../src/views/ScheduleTaskCards.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -356,28 +355,6 @@ test("load and save failures stay visible and the form is preserved", async () =
 
 export type _ScheduleTask = ScheduleTask;
 export type _ScheduleDelivery = ScheduleDelivery;
-
-test("a scheduled task card lives in the conversation flow and opens its detail", async () => {
-  const { client } = fakeClient({ tasks: [sampleTask()] });
-  const opened: ScheduleTask[] = [];
-  let view!: ReactTestRenderer;
-  await act(async () => { view = create(<ScheduleTaskCards client={client} onOpen={(task) => opened.push(task)} sessionId="s1" />); await flush(); });
-  try {
-    const card = view.root.findAll((node) => node.type === "button").find((node) => node.props["aria-label"] === TEXT.automation.card.openLabel("每天 8:30 检查最新文献并推送"));
-    assert.ok(card, "the conversation card is missing");
-    assert.ok(nodeText(view.root).includes(TEXT.automation.card.open));
-    await click(view, card);
-    assert.equal(opened.length, 1);
-    assert.equal(opened[0]!.id, "task-1");
-  } finally {
-    await act(async () => { view.unmount(); });
-  }
-  // No tasks -> no card.
-  const empty = fakeClient({ tasks: [] });
-  await act(async () => { view = create(<ScheduleTaskCards client={empty.client} onOpen={() => {}} sessionId="s1" />); await flush(); });
-  assert.equal(view.root.findAll((node) => node.props?.className === "schedule-task-card").length, 0);
-  await act(async () => { view.unmount(); });
-});
 
 test("opening a task directly starts in the detail editor, not the list", async () => {
   const { client } = fakeClient({ tasks: [sampleTask()] });

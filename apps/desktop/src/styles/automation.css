@@ -524,3 +524,41 @@
   color: #3e4249;
   font-size: 12px;
 }
+
+/* Scheduled delivery row in the conversation flow (DSH turn card style). */
+
+.message.is-schedule-trigger {
+  display: block;
+  margin: 10px 0;
+}
+
+.schedule-trigger-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid #e1e4e8;
+  border-radius: 12px;
+  background: #f7f8fa;
+  color: #3e4249;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.schedule-trigger-card:hover { background: #eff1f4; }
+
+.schedule-trigger-icon {
+  display: grid;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  background: #eceff3;
+  color: #6b7078;
+}
+
+.schedule-trigger-title { color: #5f636b; font-size: 13px; line-height: 19px; }
+.schedule-trigger-time { margin-left: auto; color: #8a8e96; font-size: 12.5px; }
+.schedule-trigger-chevron { color: #8a8e96; }

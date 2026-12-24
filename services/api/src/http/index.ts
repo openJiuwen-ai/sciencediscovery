@@ -6732,7 +6732,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     if (!targetSession) throw new ScheduleTargetUnavailableError("Target Session was not found");
     if (targetSession.archivedAt) throw new ScheduleTargetUnavailableError("Target Session is archived");
     const run = await createQueuedRun(store, skillCatalog, skillLibraryCatalog, ideaTreeAuthorities, targetSessionId,
-      { content: request.prompt }, ideaTreeRepository(targetSessionId));
+      { content: request.prompt }, ideaTreeRepository(targetSessionId),
+      { scheduleId: request.schedule.id, scheduleTitle: request.schedule.title, dueAt: new Date(request.dueAt).toISOString() });
     scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker,
       mcpRegistry, mcpCatalog, artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
       ideaTreeAuthorities, ideaTreeRepository(targetSessionId), memoryGraphSink, targetSessionId, config, memoryGraphClient, evolveRuntimeFactory);

@@ -714,6 +714,8 @@ export interface SessionRun {
    *  Persisted rather than kept in memory so a restart between the press and
    *  the boundary does not silently drop the request. */
   sendNowRequestedAt?: string;
+  /** Set when this run was queued by a Host scheduled task delivery. */
+  scheduleDelivery?: { scheduleId: string; scheduleTitle: string; dueAt: string };
   /** Set when the Session's queue is held (Stop closed the wake gate and
    *  waiting rows remain) and this run was sent while it was: a new message
    *  typed during the hold, or a waiting row whose 立即发送 was pressed.
