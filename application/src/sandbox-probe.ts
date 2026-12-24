@@ -228,14 +228,17 @@ export const BUNDLED_SDBOX_RELATIVE = join("native", "sdbox", "sdbox.exe");
  * launch script makes (`scripts/lib/stack-platform.mjs`), so that the two
  * cannot disagree about whether this machine has a sandbox.
  *
- * An explicit `SCIENCE_AGENT_SDBOX_PATH` wins: operators point it at a
- * differently built launcher, and the preflight's recovery message tells them
- * to. It is honoured only when it names an existing file, though. A path that
- * is set but wrong is a configuration mistake, and probing it would report the
- * sandbox as broken and put the session in direct mode for the wrong reason;
- * falling through to the bundled launcher is the honest reading. Without an
- * explicit path, a packaged install uses the launcher the installer carried,
- * when it is there.
+ * An explicit `SCIENCE_AGENT_SDBOX_PATH` always wins, set or not to a file
+ * that exists: operators point it at a differently built launcher, and the
+ * launch script hands the value to the Runner and the API as it stands. A
+ * path that is set but wrong is therefore probed as it is. The probe fails,
+ * the settings row says the sandbox is unusable, and the session runs direct
+ * for the reason the user can see and fix. Falling back to the bundled
+ * launcher here would probe a launcher the run never uses, and report the
+ * sandbox fine while the run falls back to direct execution on its own.
+ *
+ * Without an explicit path, a packaged install uses the launcher the
+ * installer carried, when it is there.
  *
  * Pure: the packaged backend, the platform and the file check are all
  * arguments, so the choice is testable off Windows.
@@ -253,7 +256,7 @@ export function appContainerLauncherToProbe({
 } = {}): string | undefined {
   if (platform !== "win32") return undefined;
   const requested = typeof explicit === "string" ? explicit.trim() : "";
-  if (requested && exists(requested)) return requested;
+  if (requested) return requested;
   if (!packagedBackend) return undefined;
   const bundled = join(packagedBackend, BUNDLED_SDBOX_RELATIVE);
   return exists(bundled) ? bundled : undefined;

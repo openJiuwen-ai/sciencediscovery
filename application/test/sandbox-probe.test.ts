@@ -362,11 +362,13 @@ test("runAppContainerProbe: never spawns off Windows", async () => {
   assert.equal(spawned, false);
 });
 
-// --- which launcher the desktop probes (review F23) ----------------------------
+// --- which launcher the desktop probes (review F23, F30) ------------------------
 // The desktop probe and the stack launch script must pick the same launcher:
 // SCIENCE_AGENT_SDBOX_PATH is what the preflight's recovery message tells an
 // operator to set, and a desktop that ignored it would run the session in
-// direct mode with a launcher that works sitting right there.
+// direct mode with a launcher that works sitting right there. The same holds
+// when the value is wrong: the launch script passes it on unchecked, so the
+// probe must name it too rather than a bundled launcher the run never uses.
 
 const BACKEND = "C:\\Program Files\\ScienceDiscovery\\resources\\backend";
 const BUNDLED = `${BACKEND}\\native\\sdbox\\sdbox.exe`;
@@ -408,22 +410,20 @@ test("desktop probe launcher: an explicit path is honoured in a source checkout 
   );
 });
 
-test("desktop probe launcher: an explicit path that names no file falls back to the bundled launcher", () => {
-  // A wrong value is a configuration mistake. Probing it would report the
-  // sandbox broken and run the session direct for the wrong reason.
+test("desktop probe launcher: an explicit path is probed as it stands, set or not to a file", () => {
+  // The launch script hands an explicit path to the Runner and the API without
+  // checking it, so a wrong one reaches the run. Probing the bundled launcher
+  // instead would report the sandbox fine while that run falls back to direct
+  // execution: the two layers must name the same launcher, right or wrong.
   assert.equal(
     appContainerLauncherToProbe({
       explicit: "Z:\\missing\\sdbox.exe", packagedBackend: BACKEND, platform: "win32", exists: existing(BUNDLED),
     }),
-    BUNDLED,
+    "Z:\\missing\\sdbox.exe",
   );
 });
 
 test("desktop probe launcher: no launcher anywhere is undefined, never a guess", () => {
-  assert.equal(
-    appContainerLauncherToProbe({ explicit: "Z:\\missing\\sdbox.exe", platform: "win32", exists: existing() }),
-    undefined,
-  );
   assert.equal(
     appContainerLauncherToProbe({ packagedBackend: BACKEND, platform: "win32", exists: existing() }),
     undefined,
@@ -433,6 +433,10 @@ test("desktop probe launcher: no launcher anywhere is undefined, never a guess",
     appContainerLauncherToProbe({ explicit: "   ", platform: "win32", exists: existing(CUSTOM) }),
     undefined,
     "a blank explicit path is not a path",
+  );
+  assert.equal(
+    appContainerLauncherToProbe({ platform: "win32", exists: existing(CUSTOM) }),
+    undefined,
   );
 });
 
