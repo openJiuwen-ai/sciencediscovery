@@ -398,8 +398,19 @@ def _appcontainer_read_roots() -> List[str]:
     executable = Path(sys.executable).resolve()
     roots = {str(executable.parent)}
     # `pyvenv.cfg` sits in the venv's root, one level above `Scripts`.
-    base = executable.parent.parent / "pyvenv.cfg"
+    venv = executable.parent.parent
+    base = venv / "pyvenv.cfg"
     if base.exists():
+        # The venv's root is granted too, and not only read here. Python finds
+        # its packages by reading this file at startup; denied it, the
+        # interpreter inside the container comes up as the bare base
+        # installation, with the venv's site-packages missing from sys.path,
+        # and a candidate that imports numpy fails with ModuleNotFoundError
+        # rather than a permission error. The root holds that file, `Scripts`
+        # and `Lib` alone — a project's own source lives outside it — so
+        # granting it widens nothing but the packages the candidate is meant
+        # to have.
+        roots.add(str(venv))
         for line in base.read_text(encoding="utf-8").splitlines():
             key, separator, value = line.partition("=")
             if separator and key.strip().lower() == "home" and value.strip():
