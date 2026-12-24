@@ -20,13 +20,17 @@
  * Windows cases be decided here on a Linux or macOS runner, where the
  * AppContainer launcher does not exist — the alternative is a branch that only
  * Windows CI can ever fail.
+ *
+ * The probe that produces the verdict is another matter: it runs the launcher,
+ * so its case lives in `sandbox-windows-probe.test.ts`, selected on Windows
+ * alone.
  */
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { probeEvolveSandbox, sandboxForPlatform, toSidecarCapability } from "./sandbox.js";
+import { sandboxForPlatform, toSidecarCapability } from "./sandbox.js";
 
 const SDBOX = "C:\\Program Files\\ScienceDiscovery\\resources\\backend\\native\\sdbox\\sdbox.exe";
 
@@ -77,18 +81,4 @@ test("the wire shape of the other backends is unchanged", () => {
   const direct = sandboxForPlatform("win32", { unisolated: true });
   assert.ok(direct);
   assert.equal("sdbox_path" in toSidecarCapability(direct), false);
-});
-
-test("the probe never hands down a launcher it could not verify", async (t) => {
-  // Only meaningful where the probe runs: on Windows it is the real thing, and
-  // elsewhere the decision is covered by the cases above. The skip is decided
-  // inside the case so that the registration itself stays static.
-  if (process.platform !== "win32") {
-    t.skip("the AppContainer probe exists on Windows alone");
-    return;
-  }
-  // A path that is not a launcher: the probe must refuse it rather than trust it.
-  const capability = await probeEvolveSandbox("bwrap", { sdboxPath: "Z:\\does-not-exist\\sdbox.exe" });
-  assert.equal(capability.backend, null);
-  assert.match(capability.reason ?? "", /could not verify its AppContainer sandbox launcher/);
 });
