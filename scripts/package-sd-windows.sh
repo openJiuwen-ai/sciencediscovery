@@ -79,6 +79,10 @@
 #      否则会每轮都全量重建一次却什么也改变不了。签名记录「哪些包因何陈旧」
 #      和两侧的时间戳：没重写任何文件的重建得到同一个签名，而换入更旧的产物
 #      会得到不同的签名。
+#      还有一个重建修不好的死角：tsc 从不删产物。rebase 带入上游删源的重构后，
+#      旧的 dist/<name>.js 留在原地；code 阶段容忍它（warn 后照样盖章），dist
+#      阶段却按新鲜度门禁 die，按提示「先跑 code 重建」也清不掉。所以 code 阶段
+#      在 build 之前先跑一次 --prune-orphans，把门禁自己会点名的孤儿删掉。
 #
 # 版本号备忘：产物名 = artifactName 模板（electron-builder.yml），其中 ${version} 直接
 # 展开 application/package.json 的 version（含 rc 连字符形式，如 0.5.0-rc1）。
@@ -309,6 +313,25 @@ gate_artifact_freshness() {
   return "$rc"
 }
 
+# 清理「源已不存在的产物」（孤儿）。只删门禁自己会点名的那一类文件，所以不会
+# 误伤有源产物；删除失败（rc=2）必须 die——那不是重建能修的问题，照「陈旧」处理
+# 只会让每一轮都卡在同一个地方。老 checkout 没有这个参数时静默跳过。
+prune_orphaned_output() {
+  local checker="$REPO/scripts/check-artifact-freshness.mjs"
+  [[ -f "$checker" ]] || return 0
+  local out rc=0
+  out="$(node "$checker" --root "$REPO" --prune-orphans 2>&1)" || rc=$?
+  if [[ $rc -eq 2 ]]; then
+    printf '%s\n' "$out" >&2
+    die "孤儿产物清理没能完成（见上）。有文件删不掉时手工删除后重跑。"
+  fi
+  # `|| true`: a run with nothing to remove is the common case, and grep
+  # exiting 1 on "no match" must not abort the script under set -e/pipefail.
+  printf '%s\n' "$out" | grep -E '^check-artifact-freshness: removed ' | while IFS= read -r line; do
+    log "产物清理: ${line#check-artifact-freshness: removed }（源已不存在，tsc 不会删）"
+  done || true
+}
+
 # --------------------------------------------------------------------------
 # code —— 同步代码并全量构建
 do_code() {
@@ -355,6 +378,12 @@ do_code() {
 
   log "== code: pnpm install（根仓库） =="
   pnpm -C "$REPO" install --frozen-lockfile
+  # 清掉「源已不存在的产物」再构建。tsc 是增量的且从不删文件：rebase 带入上游
+  # 删源的重构后，旧的 dist/<name>.js 留在原地，重建多少次都清不掉——code 阶段
+  # 会容忍它（warn 后照样盖章），dist 阶段却按新鲜度门禁直接 die，出包卡死在
+  # 一个「按提示重建也修不好」的死循环里（2026-12-24 实测：services/api 的
+  # agent-watches.js/.d.ts）。清理范围严格等于门禁会点名的孤儿，不会碰有源产物。
+  prune_orphaned_output
   log "== code: pnpm build（全 workspace，约 2-4 分钟） =="
   # 坑 1 的完整形态：shim 拦的不只是 assemble 的批量删除。vite build 每次都会
   # 清空 outDir（Desktop renderer dist/assets 实测 88 个文件），超过每轮 50 个的额度就

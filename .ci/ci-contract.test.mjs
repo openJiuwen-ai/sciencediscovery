@@ -538,6 +538,17 @@ test("Windows distribution gate builds the native Electron installer", async () 
   // Without the flag, electron-builder may attempt an implicit GitHub publish.
   assert.match(packagingScript, /pnpm -C "\$WIN_DESKTOP" dist --publish never/,
     "the shared installer entry point must build only (#1187)");
+  // `tsc` never deletes output, so an orphan left by an upstream source removal
+  // survives every rebuild; the code stage tolerated it while the dist stage's
+  // freshness gate refused it, and packaging dead-ended (2026-12-24). The
+  // prune must run before the build, and a prune that could not run (exit 2)
+  // must stop the run rather than be read as "stale, rebuild".
+  assert.match(packagingScript, /pnpm -C "\$REPO" install --frozen-lockfile\n(?:[ \t]*#[^\n]*\n)*[ \t]*prune_orphaned_output\n/,
+    "orphaned output must be pruned before the build, not after it");
+  assert.match(packagingScript, /node "\$checker" --root "\$REPO" --prune-orphans/,
+    "the prune must go through the freshness checker's own orphan rule");
+  assert.match(packagingScript, /if \[\[ \$rc -eq 2 \]\]; then\s+printf '%s\\n' "\$out" >&2\s+die "/,
+    "a prune that could not run must die instead of handing a dead-end to the dist stage");
   // ?. because the two single-file uploads below carry no `name:`.
   const installer = artifactUploads(job).find((upload) => upload.artifact?.includes("windows-desktop-installer"));
   assert.ok(installer, "Windows installer artifact was not found");
