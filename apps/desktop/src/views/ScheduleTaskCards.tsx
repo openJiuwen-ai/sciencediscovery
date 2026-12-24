@@ -19,52 +19,62 @@ import { listSchedules, type ScheduleTask } from "../api/schedules.js";
 import { scheduleTimingLabel } from "../app/schedules.js";
 import { TEXT } from "../text.js";
 
-interface Props {
-  client: ApiClient;
-  sessionId?: string;
-  onOpen: (task: ScheduleTask) => void;
-  /** Whether this Session currently has active tasks that may deliver turns. */
-  onScheduleActive?: (active: boolean) => void;
+export interface ScheduleCreateCardModel {
+  id: string;
+  title: string;
+  timing: ScheduleTask["timing"];
+  createdAt: string;
+  deleted: boolean;
+  task?: ScheduleTask;
 }
-
-interface CardRecord { id: string; title: string; timing: ScheduleTask["timing"]; deleted: boolean }
 
 function storageKey(sessionId: string): string { return `schedule-create-cards:${sessionId}`; }
 
-function readCached(sessionId: string): CardRecord[] {
+function readCached(sessionId: string): ScheduleCreateCardModel[] {
   if (typeof localStorage === "undefined") return [];
   try {
     const parsed = JSON.parse(localStorage.getItem(storageKey(sessionId)) ?? "[]") as unknown;
-    return Array.isArray(parsed) ? parsed.filter((item): item is CardRecord => typeof item === "object" && item !== null && typeof (item as CardRecord).id === "string") : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is ScheduleCreateCardModel => typeof item === "object" && item !== null && typeof (item as ScheduleCreateCardModel).id === "string")
+        .map((item) => ({ ...item, createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(), deleted: item.deleted || item.task === undefined }))
+      : [];
   } catch { return []; }
 }
 
-function writeCached(sessionId: string, cards: CardRecord[]): void {
+function writeCached(sessionId: string, cards: ScheduleCreateCardModel[]): void {
   if (typeof localStorage === "undefined") return;
-  try { localStorage.setItem(storageKey(sessionId), JSON.stringify(cards)); } catch { /* best effort */ }
+  try {
+    localStorage.setItem(storageKey(sessionId), JSON.stringify(cards.map(({ task: _task, ...card }) => card)));
+  } catch { /* best effort */ }
 }
 
-/** Created scheduled tasks as transcript cards; a card stays with the task after
- *  it is deleted and marks itself 已删除, like the reference turn-tail card. */
-export function ScheduleTaskCards({ client, sessionId, onOpen, onScheduleActive }: Props) {
-  const [cards, setCards] = useState<CardRecord[]>(() => sessionId ? readCached(sessionId) : []);
-  const [live, setLive] = useState<ScheduleTask[]>([]);
+/** Poll a session's scheduled tasks into creation cards; a card stays with the
+ *  task after it is deleted and marks itself 已删除, like the reference turn-tail card. */
+export function useScheduleCards(client: ApiClient, sessionId: string | undefined, onScheduleActive?: (active: boolean) => void): ScheduleCreateCardModel[] {
+  const [cards, setCards] = useState<ScheduleCreateCardModel[]>(() => {
+    const cached = sessionId ? readCached(sessionId) : [];
+    return cached.map((card) => ({ ...card, task: undefined }));
+  });
 
   useEffect(() => {
-    if (!sessionId) { setCards([]); setLive([]); onScheduleActive?.(false); return undefined; }
-    setCards(readCached(sessionId));
+    if (!sessionId) { setCards([]); onScheduleActive?.(false); return undefined; }
+    setCards(readCached(sessionId).map((card) => ({ ...card, task: undefined })));
     const controller = new AbortController();
     const load = async () => {
       try {
         const result = await listSchedules(client, sessionId, controller.signal);
         if (controller.signal.aborted) return;
-        setLive(result.schedules);
         onScheduleActive?.(result.schedules.some((task) => task.state === "active"));
         setCards((current) => {
-          const next = new Map<string, CardRecord>();
-          for (const card of current) next.set(card.id, { ...card, deleted: true });
+          const previous = new Map(current.map((card) => [card.id, card]));
+          const next = new Map<string, ScheduleCreateCardModel>();
+          for (const card of current) next.set(card.id, { ...card, deleted: true, task: undefined });
           for (const task of result.schedules) {
-            next.set(task.id, { id: task.id, title: task.title, timing: task.timing, deleted: false });
+            const old = previous.get(task.id);
+            next.set(task.id, {
+              id: task.id, title: task.title, timing: task.timing,
+              createdAt: old?.createdAt ?? task.createdAt, deleted: false, task,
+            });
           }
           const list = [...next.values()];
           writeCached(sessionId, list);
@@ -77,42 +87,53 @@ export function ScheduleTaskCards({ client, sessionId, onOpen, onScheduleActive 
     return () => { controller.abort(); clearInterval(timer); };
   }, [client, onScheduleActive, sessionId]);
 
+  return cards;
+}
+
+interface Props {
+  client: ApiClient;
+  sessionId?: string;
+  onOpen: (task: ScheduleTask) => void;
+  onScheduleActive?: (active: boolean) => void;
+}
+
+/** Standalone list form of the cards (used by tests); the conversation anchors
+ *  the same records beside the turn that created each task. */
+export function ScheduleTaskCards({ client, sessionId, onOpen, onScheduleActive }: Props) {
+  const cards = useScheduleCards(client, sessionId, onScheduleActive);
   if (cards.length === 0) return null;
   return (
     <div className="schedule-card-list">
-      {cards.map((card) => {
-        const task = live.find((entry) => entry.id === card.id);
-        return (
-          <div className="schedule-task-card" data-schedule-id={card.id} key={card.id}>
-            {task && !card.deleted ? (
-              <button aria-label={TEXT.automation.card.openLabel(card.title)} className="schedule-task-card-open" onClick={() => onOpen(task)} type="button">
-                <span aria-hidden="true" className="schedule-task-card-icon">
-                  <svg fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="17">
-                    <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
-                  </svg>
-                </span>
-                <span className="schedule-task-card-body">
-                  <span className="schedule-task-card-title">{card.title}</span>
-                  <span className="schedule-task-card-frequency">{scheduleTimingLabel(card.timing)}</span>
-                </span>
-                <span className="schedule-task-card-action">{TEXT.automation.card.open}</span>
-              </button>
-            ) : (
-              <div className="schedule-task-card-open is-deleted">
-                <span aria-hidden="true" className="schedule-task-card-icon">
-                  <svg fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="17">
-                    <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
-                  </svg>
-                </span>
-                <span className="schedule-task-card-body">
-                  <span className="schedule-task-card-title">{card.title}</span>
-                  <span className="schedule-task-card-frequency">{TEXT.automation.card.deleted}</span>
-                </span>
-              </div>
-            )}
-          </div>
-        );
-      })}
+      {cards.map((card) => (
+        <div className="schedule-task-card" data-schedule-id={card.id} key={card.id}>
+          {card.task && !card.deleted ? (
+            <button aria-label={TEXT.automation.card.openLabel(card.title)} className="schedule-task-card-open" onClick={() => onOpen(card.task!)} type="button">
+              <span aria-hidden="true" className="schedule-task-card-icon">
+                <svg fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="17">
+                  <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+                </svg>
+              </span>
+              <span className="schedule-task-card-body">
+                <span className="schedule-task-card-title">{card.title}</span>
+                <span className="schedule-task-card-frequency">{scheduleTimingLabel(card.timing)}</span>
+              </span>
+              <span className="schedule-task-card-action">{TEXT.automation.card.open}</span>
+            </button>
+          ) : (
+            <div className="schedule-task-card-open is-deleted">
+              <span aria-hidden="true" className="schedule-task-card-icon">
+                <svg fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="17">
+                  <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+                </svg>
+              </span>
+              <span className="schedule-task-card-body">
+                <span className="schedule-task-card-title">{card.title}</span>
+                <span className="schedule-task-card-frequency">{TEXT.automation.card.deleted}</span>
+              </span>
+            </div>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
