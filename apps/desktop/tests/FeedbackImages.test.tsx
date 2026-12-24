@@ -28,7 +28,7 @@ import React from "react";
 
 import { FeedbackDialog } from "../src/feedback/FeedbackDialog.js";
 import { prepareFeedbackImages } from "../src/feedback/feedback-images.js";
-import { openFeedback } from "../src/feedback/open.js";
+import { openFeedback, openFeedbackTab } from "../src/feedback/open.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -212,6 +212,40 @@ describe("the feedback image picker", () => {
     } finally {
       restoreDecoding();
       restoreSurface();
+    }
+  });
+});
+
+describe("the feedback dialog's opening view", () => {
+  it("opens on 我的反馈 when the menu asks for the history view", async () => {
+    const restore = installBrowserSurface();
+    setLanguage("zh-CN");
+    try {
+      let view: ReactTestRenderer;
+      await act(async () => { view = create(<FeedbackDialog />); });
+      await act(async () => { openFeedbackTab("history"); });
+      assert.equal(view!.root.findAllByProps({ className: "feedback-history modal-body" }).length, 1);
+      assert.equal(view!.root.findAllByProps({ className: "feedback-form modal-body" }).length, 0);
+      await act(async () => { view!.unmount(); });
+    } finally {
+      restore();
+      setLanguage("zh-CN");
+    }
+  });
+
+  it("still opens on 填写反馈 when no view is requested", async () => {
+    const restore = installBrowserSurface();
+    setLanguage("zh-CN");
+    try {
+      let view: ReactTestRenderer;
+      await act(async () => { view = create(<FeedbackDialog />); });
+      await act(async () => { openFeedback(); });
+      assert.equal(view!.root.findAllByProps({ className: "feedback-form modal-body" }).length, 1);
+      assert.equal(view!.root.findAllByProps({ className: "feedback-history modal-body" }).length, 0);
+      await act(async () => { view!.unmount(); });
+    } finally {
+      restore();
+      setLanguage("zh-CN");
     }
   });
 });

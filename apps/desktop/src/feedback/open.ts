@@ -12,14 +12,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { createFeedbackOpenHook } from "@sciencediscovery/operational-logging/feedback-client";
+import {
+  createFeedbackOpenHook,
+  type FeedbackSeed,
+} from "@sciencediscovery/operational-logging/feedback-client";
 
 const hook = createFeedbackOpenHook();
 
+/** Which view the feedback dialog opens on. */
+export type FeedbackTab = "compose" | "history";
+
+/** The view requested by the most recent open, read and reset by the dialog. */
+let pendingTab: FeedbackTab = "compose";
+
 /** Imperative open hook used by entry points that are not the dialog itself. */
-export const openFeedback = hook.openFeedback;
+export function openFeedback(seed?: FeedbackSeed): void {
+  pendingTab = "compose";
+  hook.openFeedback(seed);
+}
+
+/** Open the dialog straight on one of its two views. */
+export function openFeedbackTab(tab: FeedbackTab): void {
+  pendingTab = tab;
+  hook.openFeedback();
+}
+
+/** The view the dialog should open on; consuming it restores the default. */
+export function takeFeedbackTab(): FeedbackTab {
+  const tab = pendingTab;
+  pendingTab = "compose";
+  return tab;
+}
 
 /** The single mounted dialog subscribes here; returns an unsubscribe function. */
 export const subscribeFeedbackOpen = hook.subscribeFeedbackOpen;
 
-export type { FeedbackSeed } from "@sciencediscovery/operational-logging/feedback-client";
+export type { FeedbackSeed };

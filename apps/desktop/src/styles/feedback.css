@@ -335,3 +335,68 @@
   color: #191919;
 }
 .side-feedback svg { flex: 0 0 auto; }
+
+/* Expanded, the entry and its menu read as one card: the entry keeps its box
+   (only the two top corners flatten and the top border turns transparent so no
+   seam line is drawn), while the menu above shares the outline and shadow. */
+.side-feedback[aria-expanded="true"] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-color: #e3e3e3;
+  border-top-color: transparent;
+  background: #fff;
+  color: #4b5563;
+  box-shadow: 0 6px 12px rgba(15, 23, 42, .08);
+}
+.side-feedback[aria-expanded="true"]:hover {
+  border-color: #e3e3e3;
+  border-top-color: transparent;
+  background: #fff;
+  color: #4b5563;
+}
+
+/* Same width as the entry (inline min-width), zero gap, square seam, and the
+   shadow only thrown upward so it never falls back onto the entry below. */
+.feedback-menu {
+  padding: 4px;
+  border-color: #e3e3e3;
+  border-radius: 12px 12px 0 0;
+  border-bottom: 0;
+  box-shadow: 0 -6px 16px rgba(15, 23, 42, .09);
+  animation: feedback-menu-in .12s ease;
+}
+@keyframes feedback-menu-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.feedback-menu .ctx-item {
+  gap: 6px;
+  padding: 7px;
+  font-size: 12px;
+}
+.feedback-menu .ctx-item-icon {
+  width: 14px;
+  height: 14px;
+  color: #6b7280;
+}
+.feedback-menu .ctx-item-label { white-space: nowrap; }
+.feedback-menu .ctx-item:focus-visible {
+  background: var(--surface-hover);
+  box-shadow: none;
+  outline: none;
+}
+
+/* "My feedback" is wider than the English entry, so the English menu trims its
+   own inset and type a step to stay the same width as the entry below it. */
+html[lang="en"] .feedback-menu { padding: 3px 2px; }
+html[lang="en"] .feedback-menu .ctx-item {
+  gap: 3px;
+  padding: 7px 3px;
+  font-size: 11px;
+  letter-spacing: -0.1px;
+}
+html[lang="en"] .feedback-menu .ctx-item-icon,
+html[lang="en"] .feedback-menu .ctx-item-icon svg {
+  width: 12px;
+  height: 12px;
+}

@@ -4,8 +4,9 @@
  * Steps:
  *   1. Open the Desktop browser entry with the deterministic API fixture and one Session.
  *   2. Open the new-project prompt from the sidebar `+`, require 项目名称 — not the header's × — to hold the focus and receive typing, then press Escape and require the 新建项目 control to have it back.
- *   3. Open 我要反馈 and require its body field to hold the focus and receive typing.
+ *   3. Open 信息反馈 → 填写反馈 and require its body field to hold the focus and receive typing.
  *   4. Delete the last feedback record and require the keyboard to stay inside the dialog after a Tab.
+ *   5. Operate the feedback menu with Enter/Arrow/Home/End/Escape, require closing either it or the dialog to return focus to the entry, and require the menu to match the entry width in both locales.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -81,6 +82,7 @@ test("the feedback dialog opens on its body field, not on its close button", asy
   // so it is clicked where it stands instead of being revealed by a hover.
   const opener = page.locator(".side-feedback");
   await opener.click();
+  await page.getByRole("menuitem", { name: "填写反馈" }).click();
 
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -89,6 +91,67 @@ test("the feedback dialog opens on its body field, not on its close button", asy
 
   await body.pressSequentially("第一条反馈");
   await expect(body).toHaveValue("第一条反馈");
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
+
+test("the feedback menu is keyboard-operable and returns focus on Escape", async ({ page }) => {
+  await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+  const trigger = page.locator(".side-feedback");
+  const compose = page.getByRole("menuitem", { name: "填写反馈" });
+  const history = page.getByRole("menuitem", { name: "我的反馈" });
+
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await expect(compose).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(history).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(compose).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(history).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(compose).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  await page.keyboard.press("ArrowUp");
+  await expect(history).toBeFocused();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("tab", { name: "我的反馈" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
+
+test("the feedback menu matches its trigger width in both locales", async ({ page }) => {
+  await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+  for (const locale of ["zh-CN", "en"] as const) {
+    await page.evaluate((value) => localStorage.setItem("sciencediscovery-desktop:locale", value), locale);
+    await page.reload();
+    const trigger = page.locator(".side-feedback");
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    // The panel slides up 4px over 120ms when it opens; measure where it lands.
+    await menu.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    const triggerBox = await trigger.boundingBox();
+    const menuBox = await menu.boundingBox();
+    expect(triggerBox).not.toBeNull();
+    expect(menuBox).not.toBeNull();
+    expect(Math.abs(menuBox!.x - triggerBox!.x)).toBeLessThan(1);
+    expect(Math.abs(menuBox!.width - triggerBox!.width)).toBeLessThan(1);
+    expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(triggerBox!.y + 1);
+    await page.keyboard.press("Escape");
+  }
 });
 
 test("deleting the last feedback record keeps the keyboard in the dialog", { tag: "@ui-st" }, async ({ page }) => {
@@ -108,8 +171,8 @@ test("deleting the last feedback record keeps the keyboard in the dialog", { tag
   await installMockApi(page, { sessions: [makeSession()] });
   await page.goto("/");
 
-  await page.getByRole("button", { name: "我要反馈" }).click();
-  await page.getByRole("tab", { name: "我的反馈" }).click();
+  await page.getByRole("button", { name: "信息反馈" }).click();
+  await page.getByRole("menuitem", { name: "我的反馈" }).click();
   await page.getByRole("button", { name: "删除" }).click();
   await expect(page.getByText("还没有提交过反馈")).toBeVisible();
 

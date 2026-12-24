@@ -62,8 +62,8 @@ test("补充信息 appends to the same report", { tag: "@ui-st" }, async ({ page
 
   await installMockApi(page, { sessions: [] });
   await page.goto("/");
-  await page.getByRole("button", { name: "我要反馈" }).click();
-  await page.getByRole("tab", { name: "我的反馈" }).click();
+  await page.getByRole("button", { name: "信息反馈" }).click();
+  await page.getByRole("menuitem", { name: "我的反馈" }).click();
   await page.getByRole("button", { name: "补充信息" }).click();
 
   await expect(page.getByText("这条补充会追加到 FB-AAAA-2345")).toBeVisible();
