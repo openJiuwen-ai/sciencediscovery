@@ -77,6 +77,7 @@ function deps(overrides: Partial<EvolveRunnerDeps> = {}): EvolveRunnerDeps & { s
     }),
     sessions: {
       effectiveRunnerIds: () => ["local", "lab"],
+      externalRootForSession: () => undefined,
       getRemoteHost: () => ({ workspaceNamespace: "ns" }),
       getSession: () => ({ projectId: "project" }),
       getSessionPermissionEpoch: () => EPOCH,
@@ -121,6 +122,7 @@ test("local-only scoring uses the session workspace, permission epoch and select
   const [request] = context.started;
   assert.ok(request);
   assert.equal(request.workspaceRoot, "/data/workspace");
+  assert.equal("workspaceExternalRoot" in request, false);
   assert.equal("runnerWorkspaceKey" in request, false);
   assert.equal(request.permissionEpoch, EPOCH);
   assert.deepEqual(request.npuDevices, [3]);
@@ -132,12 +134,34 @@ test("local-only scoring uses the session workspace, permission epoch and select
   assert.equal(context.started.length, 1);
 });
 
+test("local scoring authorizes the external workspace registered for the granted session", async () => {
+  const context = deps();
+  context.sessions.effectiveRunnerIds = () => ["local"];
+  context.sessions.workspacePath = () => "/external/project";
+  context.sessions.externalRootForSession = id => id === "session" ? "/external/project" : undefined;
+  const token = context.grants.issue("run-1", "session", 30);
+  const response = capture();
+  await handleEvolveRunner(
+    requestOf("POST", `Bearer ${token}`, { code: "print(1)", executionId: "evolve-one", workspaceExternalRoot: "/untrusted" }),
+    response,
+    endpoint("run-1"),
+    context,
+  );
+  assert.equal(response.status, 202);
+  const [request] = context.started;
+  assert.ok(request);
+  assert.equal(request.workspaceRoot, "/external/project");
+  assert.equal(request.workspaceExternalRoot, "/external/project");
+  assert.equal("runnerWorkspaceKey" in request, false);
+});
+
 test("the first connected remote runner is the one that scores", () => {
   assert.deepEqual(connectedRunner(["local", "offline", "lab"], (id) => id === "lab"), { runnerId: "lab" });
 });
 
 test("a score uses the session's cards and a fresh shell, not the sidecar's devices", async () => {
   const context = deps();
+  context.sessions.externalRootForSession = () => assert.fail("remote submissions must not look up local roots");
   const token = context.grants.issue("run-1", "session", 30);
   const response = capture();
   const handled = await handleEvolveRunner(
@@ -156,6 +180,7 @@ test("a score uses the session's cards and a fresh shell, not the sidecar's devi
   assert.deepEqual(submitted.npuDevices, [0, 2]);
   assert.equal(submitted.permissionEpoch, EPOCH);
   assert.equal(submitted.runnerWorkspaceKey, "project/session/runners/ns");
+  assert.equal("workspaceExternalRoot" in submitted, false);
   assert.equal(submitted.workspaceRoot, "/data/workspace");
   assert.equal(submitted.kernelMode, "ephemeral");
   assert.match(submitted.code, /^python3 -c /);

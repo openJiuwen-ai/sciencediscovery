@@ -66,6 +66,7 @@ export class RunnerGrantRegistry {
 
 export interface EvolveRunnerSession {
   effectiveRunnerIds(sessionId: string): string[];
+  externalRootForSession(sessionId: string): string | undefined;
   getRemoteHost(hostId: string): { workspaceNamespace?: string } | undefined;
   getSession(sessionId: string): { projectId: string } | undefined;
   getSessionPermissionEpoch(sessionId: string): PermissionEpoch | undefined;
@@ -124,6 +125,7 @@ function placement(deps: EvolveRunnerDeps, grant: RunnerGrant): {
   cards: number[];
   epoch: PermissionEpoch;
   runnerId: string;
+  workspaceExternalRoot?: string;
   workspaceKey?: string;
   workspaceRoot: string;
 } | { error: string } {
@@ -145,10 +147,12 @@ function placement(deps: EvolveRunnerDeps, grant: RunnerGrant): {
   if (!cards.length) return { error: "tick at least one NPU card on the selected runner" };
   const epoch = deps.sessions.getSessionPermissionEpoch(grant.sessionId);
   if (!epoch) return { error: "this conversation has no permission epoch" };
+  const externalRoot = local ? deps.sessions.externalRootForSession(grant.sessionId) : undefined;
   return {
     cards,
     epoch,
     runnerId: picked.runnerId,
+    ...(externalRoot ? { workspaceExternalRoot: externalRoot } : {}),
     ...(host ? { workspaceKey: remoteWorkspaceKey(session.projectId, grant.sessionId, host.workspaceNamespace) } : {}),
     workspaceRoot: deps.sessions.workspacePath(grant.sessionId),
   };
@@ -209,6 +213,7 @@ export async function handleEvolveRunner(
         kernelMode: "ephemeral",
         npuDevices: where.cards,
         permissionEpoch: where.epoch,
+        ...(where.workspaceExternalRoot ? { workspaceExternalRoot: where.workspaceExternalRoot } : {}),
         ...(where.workspaceKey ? { runnerWorkspaceKey: where.workspaceKey } : {}),
         workspaceRoot: where.workspaceRoot,
       });
