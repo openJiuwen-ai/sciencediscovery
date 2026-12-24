@@ -72,7 +72,10 @@ test("full-width and numbered markers plus Sources/文献 reference lists are bl
     ["markdown", "The conversion rate is 63%（1）.\n\n1. A study."],
     ["markdown", "A claim [L01].\n\n## Sources\n\nL01: A study."],
     ["markdown", "A claim （L01）.\n\n文献\n\nL01：一项研究。"],
-    ["report", "A claim (1).\n\n1) A study."],
+    ["markdown", "A claim [L01].\n\n## 参考文献（本报告引用的核心证据）\n\n- A study."],
+    ["markdown", "A claim [L01].\n\n## Sources\n\n1. A study."],
+    ["markdown", "A claim （L01）.\n\n文献\n\n1、一项研究。"],
+    ["markdown", "The conversion rate is 63%（１）."],
   ] as const) {
     assert.throws(() => assertReportCitationContract(kind, body, [], true), error => {
       assert.ok(error instanceof ArtifactPublicationError);
@@ -89,18 +92,77 @@ test("full-width and numbered markers plus Sources/文献 reference lists are bl
 test("units, exponents, ordinary years, version numbers and numeric vectors are not citation structure", () => {
   for (const body of [
     "The area is 25 cm² and the volume is 12 cm³.",
+    "The area is 25 m² and the volume is 10 cm³.",
+    "The rate is 5 cm⁻² and the period is 2 s⁻¹.",
     "The term x<sup>2</sup> grows quadratically.",
+    "The coefficient R<sup>2</sup> is 0.94.",
     "Published (2024).",
+    "The study period was (2018–2022).",
     "Requires (version 2024.1).",
-    "The series [1, 2, 3] contains three values.",
+    "The series y_values [1, 2, 3] contains three values.",
     "We used y_values [1, 4, 9] and x<sup>3</sup> with cm² units.",
   ]) {
     assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
   }
 });
 
+test("ordinary numbered findings and steps lists are not reference entries", () => {
+  for (const body of [
+    "# Results\n\n1. The mean increased.\n2. The variance decreased.",
+    "# Steps\n\n1) Open the file.\n2) Save the result.",
+    "# 结果\n\n1、均值上升。\n2、方差下降。",
+  ]) {
+    assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
+  }
+});
+
+test("ASCII parenthesized equation and figure numbers are not citation markers", () => {
+  for (const body of [
+    "As shown in equation (1), the fit converges.",
+    "Figure (2) plots the residuals.",
+    "Table (1) lists the samples.",
+    "Step (2) repeats the measurement.",
+  ]) {
+    assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
+  }
+});
+
+test("comma-separated prose citations require platform aliases", () => {
+  for (const body of ["Several studies support this [1, 2].", "Several studies support this [1, 2, 3]."]) {
+    assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
+      assert.ok(error instanceof ArtifactPublicationError);
+      assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+      return true;
+    });
+  }
+});
+
+test("word-attached superscript citations require platform aliases", () => {
+  for (const body of [
+    "The protein folds¹ and binds².",
+    "The protein folds<sup>1</sup> and binds<sup>2</sup>.",
+  ]) {
+    assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
+      assert.ok(error instanceof ArtifactPublicationError);
+      assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+      return true;
+    });
+  }
+});
+
+test("months and Census labels are not author-year citations", () => {
+  for (const body of [
+    "The data were collected (January 2024).",
+    "The survey ran (Feb 2024).",
+    "The Census (2020) reported the population.",
+    "The census was taken in (Census 2020).",
+  ]) {
+    assert.doesNotThrow(() => assertReportCitationContract("markdown", body, [], true), body);
+  }
+});
+
 test("genuine author-year citations still require platform aliases", () => {
-  for (const body of ["A claim (Smith, 2024).", "A claim (Smith et al., 2024).", "Smith et al. (2024) reported a claim."]) {
+  for (const body of ["A claim (Smith, 2024).", "A claim (Smith et al., 2024).", "Smith et al. (2024) reported a claim.", "Smith (2020) reported a claim."]) {
     assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
       assert.ok(error instanceof ArtifactPublicationError);
       assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
@@ -119,6 +181,15 @@ test("full-width platform aliases are recognised and must resolve", () => {
   assert.doesNotThrow(() => assertReportCitationContract("markdown", "A claim 【evidence1】.", [
     { id: "ev-1", kind: "evidence", label: "evidence1" },
   ], true));
+  assert.doesNotThrow(() => assertReportCitationContract("markdown", "A claim ［evidence1］.", [
+    { id: "ev-1", kind: "evidence", label: "evidence1" },
+  ], true));
+  assert.throws(() => assertReportCitationContract("markdown", "A claim ［evidence1］.", [], true), error => {
+    assert.ok(error instanceof ArtifactPublicationError);
+    assert.equal(error.failure.code, "ARTIFACT_CITATION_UNRESOLVED");
+    assert.deepEqual(error.failure.missingAliases, ["evidence1"]);
+    return true;
+  });
 });
 
 test("numeric data vectors are not citation markers", () => {
