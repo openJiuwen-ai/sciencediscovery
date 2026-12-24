@@ -28,6 +28,7 @@ import {
   listScheduleHistory,
   listSchedules,
   updateSchedule,
+  type ScheduleDelivery,
   type ScheduleTask,
 } from "../src/api/schedules.js";
 import {
@@ -41,6 +42,124 @@ import {
 import { TEXT } from "../src/text.js";
 import { AutomationPage } from "../src/views/AutomationPage.js";
 import { Rail } from "../src/views/Rail.js";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+function nodeText(node: ReactTestInstance): string {
+  return node.children.map((child) => typeof child === "string" ? child : nodeText(child)).join("");
+}
+
+function button(view: ReactTestRenderer, label: string): ReactTestInstance {
+  const found = view.root.findAll((node) => node.type === "button").find((node) => nodeText(node).trim() === label || node.props["aria-label"] === label);
+  assert.ok(found, `button ${label} not found`);
+  return found;
+}
+
+function input(view: ReactTestRenderer, label: string): ReactTestInstance {
+  const found = view.root.findAll((node) => node.type === "input" || node.type === "textarea" || node.type === "select")
+    .find((node) => node.props["aria-label"] === label || node.props.placeholder === label || node.props.id === label);
+  assert.ok(found, `control ${label} not found`);
+  return found;
+}
+
+function fieldInput(view: ReactTestRenderer, label: string): ReactTestInstance {
+  const found = view.root.findAll((node) => node.type === "input")
+    .find((node) => node.props.placeholder === label);
+  assert.ok(found, `input with placeholder ${label} not found`);
+  return found;
+}
+
+async function change(view: ReactTestRenderer, control: ReactTestInstance, value: string) {
+  await act(async () => {
+    control.props.onChange({ target: { value } });
+    await flush();
+  });
+}
+
+async function click(view: ReactTestRenderer, control: ReactTestInstance) {
+  await act(async () => {
+    control.props.onClick();
+    await flush();
+  });
+}
+
+function sampleTask(over: Partial<ScheduleTask> = {}): ScheduleTask {
+  return {
+    id: "task-1",
+    sessionId: "s1",
+    agentId: "main",
+    projectId: "p1",
+    title: "每天 8:30 检查最新文献并推送",
+    prompt: "检查最新文献并推送",
+    timing: { kind: "cron", expression: "30 8 * * *", timezone: "Asia/Shanghai" },
+    target: "this_session",
+    state: "active",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    nextAt: "2026-01-02T00:30:00.000Z",
+    lastDelivery: { at: "2026-01-01T00:30:00.000Z", dueAt: "2026-01-01T00:30:00.000Z", state: "delivered", target: "this_session" },
+    ...over,
+  };
+}
+
+function fakeClient(options: { tasks?: ScheduleTask[]; deliveries?: ScheduleDelivery[]; failLoad?: boolean; failSave?: boolean } = {}) {
+  const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
+  let tasks = [...(options.tasks ?? [sampleTask()])];
+  let counter = 1;
+  const client = {
+    request: async <T,>(path: string, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      calls.push({ path, method, ...(body ? { body } : {}) });
+      if (method === "GET" && path.endsWith("/schedules")) {
+        if (options.failLoad) throw new Error("load failed");
+        return { schedules: tasks, total: tasks.length } as T;
+      }
+      if (method === "GET" && path.includes("/history")) return { deliveries: options.deliveries ?? [] } as T;
+      if (method === "POST" && path.endsWith("/schedules")) {
+        if (options.failSave) throw new Error("save failed");
+        const created = sampleTask({
+          id: `new-${counter++}`,
+          title: String(body?.title ?? ""),
+          prompt: String(body?.prompt ?? ""),
+          timing: { kind: "every", expression: String((body?.timing as { seconds?: number } | undefined)?.seconds ?? 60), intervalSeconds: (body?.timing as { seconds?: number } | undefined)?.seconds ?? 60 },
+          target: (body?.target as ScheduleTask["target"] ?? "this_session"),
+          lastDelivery: undefined,
+        });
+        tasks = [created, ...tasks];
+        return created as T;
+      }
+      if (method === "PATCH") {
+        const id = decodeURIComponent(path.split("/").slice(-1)[0]!);
+        const current = tasks.find((task) => task.id === id);
+        assert.ok(current);
+        const action = body?.action;
+        const updated: ScheduleTask = action === "pause" ? { ...current, state: "paused" }
+          : action === "resume" ? { ...current, state: "active" }
+            : {
+              ...current,
+              title: String(body?.title ?? current.title),
+              prompt: String(body?.prompt ?? current.prompt),
+              target: (body?.target as ScheduleTask["target"] ?? current.target),
+              timing: body?.timing === undefined ? current.timing : { kind: "cron", expression: String((body.timing as { expression?: string }).expression ?? ""), timezone: String((body.timing as { timezone?: string }).timezone ?? "") },
+              updatedAt: "2026-01-02T00:00:00.000Z",
+            };
+        tasks = tasks.map((task) => task.id === id ? updated : task);
+        return updated as T;
+      }
+      if (method === "DELETE") {
+        const id = decodeURIComponent(path.split("/")[6]!.split("?")[0]!);
+        tasks = tasks.filter((task) => task.id !== id);
+        return { deleted: true } as T;
+      }
+      throw new Error(`unexpected request ${method} ${path}`);
+    },
+  } as unknown as ApiClient;
+  return { client, calls, tasks: () => tasks };
+}
 
 test("schedule timing and status helpers produce localized summaries", () => {
   assert.equal(scheduleTimingLabel({ kind: "every", expression: "300", intervalSeconds: 300 }), TEXT.automation.timing.every(TEXT.automation.interval.minutes(5)));
@@ -95,6 +214,141 @@ test("the automation surface stylesheet is loaded", () => {
   const index = readFileSync(new URL("../src/styles/index.css", import.meta.url), "utf8");
   assert.ok(index.includes('@import "./automation.css";'));
   assert.match(css, /\.automation-panel\s*\{[\s\S]*?position:\s*fixed;/u);
+  assert.match(css, /\.automation-timing-card\s*\{/u);
+  assert.match(css, /\.automation-segment\s*\{/u);
+});
+
+test("the list opens the editor, returns to the list, and exposes the task tabs", async () => {
+  const { client } = fakeClient({ deliveries: [{ id: "d1", scheduleId: "task-1", dueAt: "2026-01-01T00:30:00.000Z", deliveredAt: "2026-01-01T00:30:01.000Z", state: "delivered", target: "this_session" }] });
+  let closed = 0;
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} onClose={() => { closed += 1; }} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    assert.ok(nodeText(view.root).includes("每天 8:30 检查最新文献并推送"));
+    await click(view, button(view, TEXT.automation.actions.edit));
+    assert.ok(nodeText(view.root).includes(TEXT.automation.fields.title));
+    assert.ok(nodeText(view.root).includes(TEXT.automation.fields.prompt));
+    assert.ok(nodeText(view.root).includes(TEXT.automation.fields.runTime));
+    // Info note, history tab, more menu and linked-session action.
+    await click(view, button(view, TEXT.automation.subtitle));
+    assert.ok(nodeText(view.root).includes(TEXT.automation.subtitle));
+    await click(view, view.root.findAll((node) => node.type === "button" && node.props.role === "tab")[1]!);
+    assert.ok(nodeText(view.root).includes(TEXT.automation.history.title));
+    assert.ok(nodeText(view.root).includes(TEXT.automation.deliveryState.delivered));
+    await click(view, view.root.findAll((node) => node.type === "button" && node.props.role === "tab")[0]!);
+    const linked = view.root.findAll((node) => node.type === "button").find((node) => nodeText(node).includes("验收会话"));
+    assert.ok(linked, "linked-session button missing");
+    assert.equal(closed, 0);
+    await click(view, linked);
+    assert.equal(closed, 1);
+    await click(view, button(view, TEXT.automation.actions.close));
+    assert.ok(nodeText(view.root).includes(TEXT.automation.actions.edit));
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("creating a task walks every repeat choice, stepper, target and timezone control", async () => {
+  const { client, calls, tasks } = fakeClient({ tasks: [] });
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    await click(view, button(view, TEXT.automation.newTask));
+    assert.equal(button(view, TEXT.automation.actions.create).props.disabled, true, "empty task cannot save");
+    await change(view, fieldInput(view, TEXT.automation.fields.titlePlaceholder), "每 5 分钟检查部署");
+    await change(view, view.root.findAll((node) => node.type === "textarea")[0]!, "检查部署状态并汇报");
+    assert.equal(button(view, TEXT.automation.actions.create).props.disabled, false);
+    // Target selector switches between related and independent targets.
+    await change(view, input(view, TEXT.automation.fields.target), "new_once");
+    await change(view, input(view, TEXT.automation.fields.target), "this_session");
+    // Every repeat option is offered; switching renders its controls.
+    const repeat = input(view, TEXT.automation.fields.repeat);
+    assert.deepEqual(repeat.findAll((node) => node.type === "option").map((node) => node.props.value), ["everyMinutes", "everyHours", "everyDays", "daily", "weekly", "cron"]);
+    await change(view, repeat, "everyHours");
+    await change(view, input(view, "automation-repeat-interval"), "2");
+    await click(view, button(view, TEXT.automation.actions.increase));
+    await click(view, button(view, TEXT.automation.actions.decrease));
+    await change(view, input(view, TEXT.automation.fields.timezone), "Asia/Shanghai");
+    await change(view, input(view, TEXT.automation.fields.repeat), "daily");
+    await change(view, input(view, TEXT.automation.fields.time), "08:30");
+    await change(view, input(view, TEXT.automation.fields.repeat), "weekly");
+    await change(view, input(view, TEXT.automation.fields.weekday), "1");
+    await change(view, input(view, TEXT.automation.fields.time), "09:00");
+    await change(view, input(view, TEXT.automation.fields.repeat), "cron");
+    await change(view, view.root.findAll((node) => node.type === "input").find((node) => node.props.placeholder === TEXT.automation.fields.cronPlaceholder)!, "0 8 * * *");
+    await click(view, button(view, TEXT.automation.actions.create));
+    const post = calls.find((call) => call.method === "POST");
+    assert.ok(post);
+    assert.equal(post.body?.title, "每 5 分钟检查部署");
+    assert.deepEqual(post.body?.target, "this_session");
+    assert.deepEqual(post.body?.timing, { kind: "cron", expression: "0 8 * * *", timezone: "Asia/Shanghai" });
+    assert.ok(tasks().length === 1);
+    assert.ok(nodeText(view.root).includes("每 5 分钟检查部署"));
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("editing validates fields, saves changed values and handles pause, resume, delete and failure", async () => {
+  const { client, calls } = fakeClient({ tasks: [sampleTask()] });
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    await click(view, button(view, TEXT.automation.actions.edit));
+    const save = button(view, TEXT.automation.actions.save);
+    assert.equal(save.props.disabled, true, "unchanged task disables save");
+    await change(view, fieldInput(view, TEXT.automation.fields.titlePlaceholder), "");
+    await click(view, button(view, TEXT.automation.actions.save));
+    assert.ok(nodeText(view.root).includes(TEXT.automation.errors.titleRequired));
+    await change(view, fieldInput(view, TEXT.automation.fields.titlePlaceholder), "改名后的任务");
+    await change(view, input(view, TEXT.automation.fields.repeat), "interval");
+    await change(view, input(view, "automation-repeat-interval"), "0");
+    await click(view, button(view, TEXT.automation.actions.save));
+    assert.ok(nodeText(view.root).includes(TEXT.automation.errors.intervalRequired));
+    await change(view, input(view, "automation-repeat-interval"), "5");
+    await click(view, button(view, TEXT.automation.actions.save));
+    const patch = calls.find((call) => call.method === "PATCH");
+    assert.ok(patch);
+    assert.equal(patch.body?.title, "改名后的任务");
+    assert.equal(patch.body?.action, "update");
+    assert.equal((patch.body?.timing as { kind: string }).kind, "every");
+    // Saving returns to the list; use list actions.
+    assert.ok(nodeText(view.root).includes("改名后的任务"));
+    await click(view, view.root.findAll((node) => node.type === "button").find((node) => nodeText(node).trim() === TEXT.automation.actions.pause)!!);
+    assert.ok(calls.some((call) => call.method === "PATCH" && call.body?.action === "pause"));
+    await click(view, view.root.findAll((node) => node.type === "button").find((node) => nodeText(node).trim() === TEXT.automation.actions.resume)!!);
+    assert.ok(calls.some((call) => call.method === "PATCH" && call.body?.action === "resume"));
+    // More menu -> delete -> two-press confirmation (reopen the menu for the second press).
+    await click(view, button(view, TEXT.automation.actions.edit));
+    await click(view, button(view, TEXT.automation.actions.more));
+    const menuDelete = () => view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem").find((node) => nodeText(node).trim() === TEXT.automation.actions.delete)!;
+    await click(view, menuDelete());
+    assert.equal(calls.filter((call) => call.method === "DELETE").length, 0, "the first delete press only arms");
+    await click(view, button(view, TEXT.automation.actions.more));
+    await click(view, menuDelete());
+    assert.equal(calls.filter((call) => call.method === "DELETE").length, 1);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("load and save failures stay visible and the form is preserved", async () => {
+  const failedLoad = fakeClient({ failLoad: true });
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={failedLoad.client} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); await flush(); });
+  assert.ok(nodeText(view.root).includes("load failed"));
+  await act(async () => { view.unmount(); });
+
+  const failedSave = fakeClient({ tasks: [], failSave: true });
+  await act(async () => { view = create(<AutomationPage client={failedSave.client} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  await click(view, button(view, TEXT.automation.newTask));
+  await change(view, fieldInput(view, TEXT.automation.fields.titlePlaceholder), "保留的任务");
+  await change(view, view.root.findAll((node) => node.type === "textarea")[0]!, "保留的内容");
+  await click(view, button(view, TEXT.automation.actions.create));
+  assert.ok(nodeText(view.root).includes("save failed"));
+  assert.ok(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value === "保留的任务");
+  await act(async () => { view.unmount(); });
 });
 
 export type _ScheduleTask = ScheduleTask;
+export type _ScheduleDelivery = ScheduleDelivery;
