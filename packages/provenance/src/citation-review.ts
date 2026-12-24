@@ -92,13 +92,14 @@ function parseReferenceEntry(line: string, inReferenceSection = false): { numeri
 
 const DOMAIN_LABEL_ENTRY_PATTERN = /^(?:[-*]\s+)?\[?(L\d{1,4})\]?\s*[:：]\s*\S/iu;
 const DOMAIN_LABEL_MARKER_PATTERN = /\[(L\d{1,4})\]|（(L\d{1,4})）|\((L\d{2,4})\)/giu;
+const ZERO_PADDED_DOMAIN_LABEL = /^L0\d{1,3}$/u;
 
 function parseDomainEntry(line: string): string | undefined {
   const id = line.trim().match(DOMAIN_LABEL_ENTRY_PATTERN)?.[1];
   return id?.toUpperCase();
 }
 
-const SUPERSCRIPT_PATTERN = /<sup>\s*(\d+(?:\s*[-–—,]\s*\d+)*)\s*<\/sup>|([¹²³⁴⁵⁶⁷⁸⁹⁰]+)/gu;
+const SUPERSCRIPT_PATTERN = /<sup>\s*(\d+(?:\s*[-–—,]\s*\d+)*)\s*<\/sup>|((?:[¹²³⁴⁵⁶⁷⁸⁹⁰]+)(?:[⁻⁺–—,\-][¹²³⁴⁵⁶⁷⁸⁹⁰]+)*)/gu;
 // A superscript glued to a word is normally a citation (folds¹), while a unit or
 // a single-letter variable/exponent (cm², x<sup>2</sup>, R<sup>2</sup>) is not.
 const SUPERSCRIPT_UNIT_TOKENS = new Set([
@@ -124,12 +125,16 @@ const SUPERSCRIPT_QUANTITY_TOKENS = new Set([
   "amplitude", "phase", "quantum", "yield", "load", "stress", "strain",
   "moment", "inertia", "momentum", "entropy", "enthalpy", "capacity",
   "conductance", "reactance", "impedance", "activity",
+  "loss", "reward", "penalty", "residual", "norm", "covariance", "correlation",
+  "probability", "likelihood", "hessian", "jacobian", "laplacian", "operator",
+  "matrix", "vector", "tensor", "scalar", "weight", "bias", "kernel", "logit",
+  "margin", "threshold", "accuracy", "precision", "recall", "metric",
 ]);
-// A word-attached superscript is a citation only when it sits in a citation
-// position (sentence punctuation, line end, or a following connective), so a
-// novel quantity noun followed by a noun ("time² term") is not guessed from an
-// incomplete quantity list.
-const SUPERSCRIPT_CITATION_FOLLOW = /^(?:[ \t]*(?:$|\r?\n|[.,;:!?)\]}'"»”’，。；：！？、]|\b(?:and|or|but|as|which|that|who|whose|when|while|whereas|after|before|during|respectively|also|however|therefore|thus|then|et\s+al)\b))/iu;
+// A word-attached superscript is normally a citation (folds¹, model¹). Treat
+// it as an exponent only in an explicit exponent context such as `² term` or
+// `²/`, in addition to the unit and quantity tokens above and signed charges
+// such as `cm⁻²` / `Ca²⁺`.
+const SUPERSCRIPT_EXPONENT_FOLLOW = /^\s*(?:terms?\b|units?\b|factors?\b|scales?\b|laws?\b|decays?\b|[/^·•*])/iu;
 
 function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
   const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
@@ -140,10 +145,11 @@ function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
   if (token.length === 1) return false;
   if (SUPERSCRIPT_UNIT_TOKENS.has(token) || SUPERSCRIPT_QUANTITY_TOKENS.has(token.toLowerCase())) return false;
   const after = prose.slice(match.index + match[0].length);
-  return SUPERSCRIPT_CITATION_FOLLOW.test(after);
+  if (/^[⁻⁺]/u.test(after)) return false;
+  return !SUPERSCRIPT_EXPONENT_FOLLOW.test(after);
 }
 
-const CHINESE_LABEL_CONTEXT = /(?:^|[\s，,、；;：:。！？!?（(]|见|如|参看|参见|参考|和|与|及|或|在|是|为|按|根据|依据|对于|由|从|到|至)\s*(?:公式|图|表|式|步骤|方法|第|方案|阶段|部分|章节|附录)\s*[:：]?\s*$/u;
+const CHINESE_LABEL_CONTEXT = /(?:^|[\s，,、；;：:。！？!?（(]|见|如|参看|参见|参考|结合|按照|参照|对照|对应|和|与|及|或|在|是|为|按|根据|依据|对于|由|从|到|至)\s*(?:(?:[上下左右前后]|上述|下述|前面|后面|以上|以下)\s*)?(?:公式|图|表|式|步骤|方法|第|方案|阶段|部分|章节|附录)\s*[:：]?\s*$/u;
 
 function isChineseLabelReference(before: string): boolean {
   return CHINESE_LABEL_CONTEXT.test(before);
@@ -201,10 +207,21 @@ export function citationStructure(content: string): CitationStructure {
     bodyLines.push(rawLine);
   }
   const prose = bodyLines.join("\n");
+  // Domain labels use the zero-padded L01 citation convention in ASCII
+  // parentheses; a non-padded label such as `(L10)` is only a citation when a
+  // matching `L10:` definition exists, so ordinary layer names stay readable.
+  const bodyDomainDefinitions = new Set<string>();
+  for (const rawLine of bodyLines) {
+    const id = parseDomainEntry(rawLine);
+    if (id) bodyDomainDefinitions.add(id);
+  }
   const domainLabelMarkers: string[] = [];
   for (const match of prose.matchAll(DOMAIN_LABEL_MARKER_PATTERN)) {
     const id = (match[1] ?? match[2] ?? match[3] ?? "").toUpperCase();
-    if (id && !domainLabelMarkers.includes(id)) domainLabelMarkers.push(id);
+    if (!id) continue;
+    if (match[3] !== undefined && !ZERO_PADDED_DOMAIN_LABEL.test(id)
+      && !domainDefinitions.has(id) && !bodyDomainDefinitions.has(id)) continue;
+    if (!domainLabelMarkers.includes(id)) domainLabelMarkers.push(id);
   }
   const domainMarkerSet = new Set(domainLabelMarkers);
   if (domainMarkerSet.size > 0) {
@@ -216,11 +233,9 @@ export function citationStructure(content: string): CitationStructure {
       }
     }
   }
-  const hasReferenceStructure = hasReferenceHeading || hasReferenceEntry
-    || numericDefinitions.size > 0 || footnoteDefinitions.size > 0
-    || domainDefinitions.size > 0;
   const numericMarkers = [...prose.matchAll(/(?:\[|（)\s*(\d{1,3}(?:\s*[-–—]\s*\d{1,3})?(?:\s*[,，]\s*\d{1,3})*)\s*(?:\]|）)/gu)]
     .filter((match) => {
+      const numbers = match[1]!.split(/\s*[-–—,，]\s*/u);
       // Full-width parentheses are citation markers in Chinese prose, but an
       // ASCII parenthesized number is an equation/figure/step reference.
       if (match[0].startsWith("（")) {
@@ -228,14 +243,14 @@ export function citationStructure(content: string): CitationStructure {
         if (/[A-Za-z0-9_]$/u.test(before)) return false;
         if (isChineseLabelReference(before)) return false;
         // `（1）...`, `结果如下：（1）...` and `（1）、（2）...` are numbered
-        // lists unless the report actually has reference structure.
-        if (!hasReferenceStructure && (
-          before.trim() === "" ||
-          /[。！？；;，,.:：、]\s*$/u.test(before) ||
-          isInlineChineseEnumeration(prose, match)
-        )) return false;
+        // lists when the marker has no numeric definition, regardless of
+        // unrelated reference structure elsewhere in the report.
+        const undefinedMarker = numbers.every((number) => !numericDefinitions.has(number));
+        const enumerationContext = before.trim() === ""
+          || /[。！？；;，,.:：、]\s*$/u.test(before)
+          || isInlineChineseEnumeration(prose, match);
+        if (undefinedMarker && enumerationContext) return false;
       }
-      const numbers = match[1]!.split(/\s*[-–—,，]\s*/u);
       if (numbers.length < 2) return true;
       // A data vector such as `y_values [1, 4, 9]` or a table row is not a
       // citation marker, while prose `[1, 2]` and `[1, 2, 3]` are.

@@ -102,6 +102,17 @@ test("parenthesized domain labels require platform aliases without a reference h
   }
 });
 
+test("non-zero-padded ASCII domain labels are ordinary prose unless defined", () => {
+  assert.doesNotThrow(() => assertReportCitationContract("markdown",
+    "The layer (L10) uses 128 units.", [], true));
+  assert.throws(() => assertReportCitationContract("markdown",
+    "A claim (L10).\n\nL10: A study.", [], true), error => {
+    assert.ok(error instanceof ArtifactPublicationError);
+    assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+    return true;
+  });
+});
+
 test("units, exponents, ordinary years, version numbers and numeric vectors are not citation structure", () => {
   for (const body of [
     "The area is 25 cm² and the volume is 12 cm³.",
@@ -137,6 +148,8 @@ test("Chinese equation labels and numbered lists are not citation markers", () =
   for (const body of [
     "见公式（1）。",
     "见图（1）和图（2）。",
+    "见下表（1）。",
+    "结合图（1）。",
     "（1）均值上升。（2）方差下降。",
     "（1）均值上升。\n（2）方差下降。",
     "结果如下：（1）均值上升。",
@@ -206,6 +219,25 @@ test("word-attached superscript citations require platform aliases", () => {
       return true;
     });
   }
+});
+
+test("English superscript citations and superscript ranges require platform aliases", () => {
+  for (const body of [
+    "The model¹ improves accuracy.",
+    "Protein folding¹ is essential.",
+    "Previous work¹ reported similar results.",
+    "Results¹ indicate a trend.",
+    "The protein folds¹ (Vaswani).",
+    "Results¹⁻³ show an effect.",
+  ]) {
+    assert.throws(() => assertReportCitationContract("markdown", body, [], true), error => {
+      assert.ok(error instanceof ArtifactPublicationError);
+      assert.equal(error.failure.code, "ARTIFACT_CITATION_REQUIRED");
+      return true;
+    });
+  }
+  assert.doesNotThrow(() => assertReportCitationContract("markdown",
+    "The rate is 5 cm⁻².", [], true));
 });
 
 test("months and Census labels are not author-year citations", () => {

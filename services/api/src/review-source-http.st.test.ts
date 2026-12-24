@@ -15,7 +15,7 @@ test("R2-CAPI-012 automatic Deep uses frozen source model and connector over act
   await settings(f.profiles.A!.id, ["pubmed"]);
   assert.equal((await api.json(`/api/sessions/${sessionId}`, { approvalMode: "always_allow" }, "PATCH")).status, 200);
   assert.equal((await api.json(`/api/sessions/${sessionId}/reviewer-specialist/settings`, { level: "deep", automaticReviewEnabled: true })).status, 200);
-  const report = "# Owned prospective enrollment report\nThe study assessed feasibility of prospective enrollment [1].\n\n[1] Owned prospective enrollment. PMID: 12345678\n";
+  const report = "# Owned prospective enrollment report\nThe study assessed feasibility of prospective enrollment.\n\nOwned prospective enrollment. PMID: 12345678\n";
   const form = new FormData(); form.append("files", new Blob([report], { type: "text/markdown" }), "input-report.md");
   const upload = await api.request(`/api/sessions/${sessionId}/workspace/upload?conflict=rename`, { method: "POST", body: form }); assert.equal(upload.status, 201);
   const sourcePath = (await upload.json() as { uploaded: Array<{ path: string }> }).uploaded[0]!.path;

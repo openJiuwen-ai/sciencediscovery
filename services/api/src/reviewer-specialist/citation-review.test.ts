@@ -162,10 +162,13 @@ test("Quick citation review ignores numbered findings lists and ASCII equation l
     "Figure (2) plots the residuals.",
     "见公式（1）。",
     "见图（1）。",
+    "见下表（1）。",
+    "结合图（1）。",
     "（1）均值上升。（2）方差下降。",
     "结果如下：（1）均值上升。",
     "结果（1）、（2）均上升。",
     "The regularization term (L2) is added.",
+    "The layer (L10) uses 128 units.",
     "L01: control sample.",
     "The distance² term dominates.",
     "The radius<sup>2</sup> term dominates.",
@@ -195,6 +198,31 @@ test("Quick citation review reports Chinese sentence-final full-width citation m
     assert.equal(result.decision, "REVISE_AND_RETRY", body);
     assert.ok(result.findings.some((finding) => finding.code === "CITATION_REFERENCE_MISSING"), body);
   }
+});
+
+test("Quick citation review detects English superscript citations and ranges", () => {
+  for (const body of [
+    "The model¹ improves accuracy.",
+    "Protein folding¹ is essential.",
+    "Previous work¹ reported similar results.",
+    "Results¹ indicate a trend.",
+    "The protein folds¹ (Vaswani).",
+    "Results¹⁻³ show an effect.",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "ACCEPT_AND_PROCEED", body);
+    assert.deepEqual(result.findings, [], body);
+  }
+  const squared = offlineCitationPrecheck(Buffer.from("The rate is 5 cm⁻²."), "version-1");
+  assert.equal(squared.decision, "SKIPPED");
+});
+
+test("Quick citation review keeps Chinese enumerations out of numeric markers beside domain references", () => {
+  const result = offlineCitationPrecheck(Buffer.from(
+    "结果（1）、（2）均上升。\n\nA claim （L01）.\n\nL01：一项研究。",
+  ), "version-1");
+  assert.equal(result.decision, "ACCEPT_AND_PROCEED");
+  assert.deepEqual(result.findings, []);
 });
 
 test("Quick citation review recognizes parenthesized domain labels without a reference heading", () => {

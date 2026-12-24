@@ -26,7 +26,7 @@ export async function automaticDeepFixture(context: { after(fn: () => Promise<un
   const readRun = async (sessionId: string, id: string) => await (await f.api.request(`/api/sessions/${sessionId}/runs/${id}`)).json() as SessionRun;
   const publish = async (sessionId: string, name: string, holdFinal = false) => {
     const sourceName = `input-${randomUUID()}.md`;
-    const report = `# ${name}\nThe study assessed feasibility of prospective enrollment in the ${name} analysis [1].\n\n[1] Owned study. PMID: 12345678\n`;
+    const report = `# ${name}\nThe study assessed feasibility of prospective enrollment in the ${name} analysis.\n\nOwned study. PMID: 12345678\n`;
     const form = new FormData(); form.append("files", new Blob([report], { type: "text/markdown" }), sourceName);
     const upload = await f.api.request(`/api/sessions/${sessionId}/workspace/upload?conflict=rename`, { method: "POST", body: form }); assert.equal(upload.status, 201, await upload.clone().text()); const path = (await upload.json() as { uploaded: Array<{ path: string }> }).uploaded[0]!.path;
     const prompt = `Publish the owned ${name} report.`;
