@@ -135,3 +135,5 @@ application/build/freeze-work/
 
 # [AgentRuleMacPerf] 任务实例知识库（本地工作档案，不随 PR 交付）
 /AgentRule*/
+
+test-results/
