@@ -3881,24 +3881,24 @@ async function executeAgentRun(
     // Retain ready feedback across a failed run so the next user request can
     // retry delivery. Once the lead Agent has completed a turn with it in
     // context, mark the record consumed to prevent unrelated future turns
-    // from receiving the same diagnostic again. Feedback that completed while
-    // this run was live and reached a wire request at its turn boundary is
-    // consumed as injected; feedback that never reached a request stays ready.
+    // from receiving the same diagnostic again. Only live feedback acknowledged
+    // as injected by a completed model turn is consumed; feedback that was
+    // merely announced or never reached a request stays ready.
     const deliveredAt = new Date().toISOString();
-    const announcedLiveFeedback = [...announcedLiveReviewFeedbackIds]
+    const injectedLiveFeedback = [...injectedLiveReviewFeedbackIds]
       .map((feedbackId) => liveReviewFeedbacks.get(feedbackId))
       .filter((feedback): feedback is ReviewFeedback => Boolean(feedback));
-    const unannouncedLiveFeedback = [...liveReviewFeedbacks.values()]
-      .filter((feedback) => !announcedLiveReviewFeedbackIds.has(feedback.id));
+    const deferredLiveFeedback = [...liveReviewFeedbacks.values()]
+      .filter((feedback) => !injectedLiveReviewFeedbackIds.has(feedback.id));
     reviewFeedbackFinalized = true;
     await Promise.all([
       ...readyReviewFeedback.map((feedback) => store.consumeReviewFeedback(sessionId, feedback.id, {
         decidedAt: deliveredAt, reason: "run_start", runId, status: "injected",
       }).catch(() => undefined)),
-      ...announcedLiveFeedback.map((feedback) => store.consumeReviewFeedback(sessionId, feedback.id, {
+      ...injectedLiveFeedback.map((feedback) => store.consumeReviewFeedback(sessionId, feedback.id, {
         decidedAt: deliveredAt, reason: "turn_boundary", runId, status: "injected",
       }).catch(() => undefined)),
-      ...unannouncedLiveFeedback.map((feedback) => decideReviewFeedback(feedback.id, {
+      ...deferredLiveFeedback.map((feedback) => decideReviewFeedback(feedback.id, {
         decidedAt: deliveredAt, reason: "run_ended_before_injection", runId, status: "deferred",
       })),
     ]);
