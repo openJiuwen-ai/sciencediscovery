@@ -2121,7 +2121,7 @@ async function executeAgentRun(
         name: input.name?.trim() || defaultName,
         path: input.path,
         parentSubagentId,
-        referenceSnapshot: (turnId, artifactId) => reportReferences.snapshot(turnId, artifactId),
+        referenceSnapshot: (turnId, artifactId, bodyAliases) => reportReferences.snapshot(turnId, artifactId, bodyAliases),
         validateReport: async ({ kind, body, references }) => {
           assertReportCitationContract(kind, body, references, citationsEnabled);
           if (!citationsEnabled || !memoryGraphClient) return;
@@ -2367,7 +2367,7 @@ async function executeAgentRun(
         for (const [alias, entry] of Object.entries(result.chipMap)) {
           reportReferences.addReference(runId, chipReference(alias, entry));
         }
-        reportReferences.addClaim(runId, result.claimId);
+        reportReferences.addClaim(runId, result.claimId, Object.keys(result.chipMap));
       }
       return result;
     },
@@ -2940,7 +2940,7 @@ async function executeAgentRun(
                     for (const [alias, entry] of Object.entries(result.chipMap)) {
                       reportReferences.addReference(childExecution.identity.executionId, chipReference(alias, entry));
                     }
-                    reportReferences.addClaim(childExecution.identity.executionId, result.claimId);
+                    reportReferences.addClaim(childExecution.identity.executionId, result.claimId, Object.keys(result.chipMap));
                   }
                   return result;
                 },

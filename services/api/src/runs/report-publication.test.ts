@@ -26,7 +26,13 @@ async function fixture() {
   const root = store.workspacePath(session.id);
   await mkdir(root, { recursive: true });
   const buffer = new ReportReferenceBuffer();
-  const recorder = new ProvenanceRecorder(dataDir, store);
+  const claimLinks: Array<{ artifactId: string; artifactVersion: number; claimIds: string[]; sessionId: string }> = [];
+  const recorder = new ProvenanceRecorder(dataDir, store, {
+    linkClaimsToReport: (artifactId: string, artifactVersion: number, claimIds: string[], sessionId: string) => {
+      claimLinks.push({ artifactId, artifactVersion, claimIds: [...claimIds], sessionId });
+    },
+    reconcileArtifactVersion: () => undefined,
+  } as never);
   let observed = 0;
   let emitted = 0;
   recorder.setArtifactRegisteredHandler(async () => { observed++; });
@@ -35,7 +41,7 @@ async function fixture() {
     declareArtifact: async input => {
       const result = await recorder.declareWorkspaceArtifact({ ...input, name: input.name ?? input.path,
         sourcePath: input.path, sessionId: session.id, turnId: "main", workspaceRoot: root,
-        referenceSnapshot: (turnId, artifactId) => buffer.snapshot(turnId, artifactId),
+        referenceSnapshot: (turnId, artifactId, bodyAliases) => buffer.snapshot(turnId, artifactId, bodyAliases),
         validateReport: ({ kind, body, references }) => assertReportCitationContract(kind, body, references, true),
       });
       emitted++;
@@ -46,6 +52,7 @@ async function fixture() {
   assert.ok(declare);
   return { dataDir, store, project, session, root, buffer, recorder, declare,
     effects: () => ({ observed, emitted }),
+    claimLinks: () => claimLinks,
     cleanup: async () => { store.close(); await rm(dataDir, { recursive: true, force: true }); },
   };
 }
@@ -150,7 +157,7 @@ test("validation covers immutable published bytes even when the workspace change
   f.buffer.addReference("main", reference);
   const result = await f.recorder.declareWorkspaceArtifact({ name: "report.md", path: "report.md", sourcePath: "report.md",
     sessionId: f.session.id, workspaceRoot: f.root, turnId: "main",
-    referenceSnapshot: (turnId, artifactId) => f.buffer.snapshot(turnId, artifactId),
+    referenceSnapshot: (turnId, artifactId, bodyAliases) => f.buffer.snapshot(turnId, artifactId, bodyAliases),
     validateReport: async ({ kind, body, references }) => {
       assert.equal(body, original);
       assertReportCitationContract(kind, body, references, true);
@@ -160,6 +167,53 @@ test("validation covers immutable published bytes even when the workspace change
   const published = await new CasStore(f.dataDir, "data").read(result.version.content.hash);
   assert.equal(published.toString("utf8"), original);
   assert.equal(await readFile(resolve(f.root, "report.md"), "utf8"), sourced);
+});
+
+test("a later artifact in the same run can reserve the same reference and claim again", async t => {
+  const f = await fixture(); t.after(f.cleanup);
+  f.buffer.addReference("main", reference);
+  f.buffer.addClaim("main", "claim-1", ["evidence1"]);
+  await writeFile(resolve(f.root, "report.md"), sourced + " [evidence1]");
+  assert.notEqual((await f.declare.execute("first", { path: "report.md" })).isError, true);
+  const first = f.store.listArtifacts(f.session.id)[0]; assert.ok(first);
+  // Re-declaring the same evidence and claim after the first artifact was
+  // published must create a fresh reservation for the next artifact.
+  f.buffer.addReference("main", reference);
+  f.buffer.addClaim("main", "claim-1", ["evidence1"]);
+  await writeFile(resolve(f.root, "second.md"), sourced + " [evidence1]");
+  const secondResult = await f.declare.execute("second", { path: "second.md" });
+  assert.notEqual(secondResult.isError, true);
+  const second = f.store.listArtifacts(f.session.id).find(item => item.id !== first.id);
+  assert.ok(second);
+  assert.deepEqual(f.store.listArtifactVersions(f.session.id, second.id)[0]?.references, [reference]);
+  assert.deepEqual(f.claimLinks().at(-1), {
+    artifactId: second.id, artifactVersion: 1, claimIds: ["claim-1"], sessionId: f.session.id,
+  });
+});
+
+test("revisions replay only references and claim links still named by the revised body", async t => {
+  const f = await fixture(); t.after(f.cleanup);
+  const secondReference = { id: "registered-evidence-2", kind: "evidence" as const, label: "evidence2" };
+  f.buffer.addReference("main", reference);
+  f.buffer.addReference("main", secondReference);
+  f.buffer.addClaim("main", "claim-1", ["evidence1"]);
+  f.buffer.addClaim("main", "claim-2", ["evidence2"]);
+  await writeFile(resolve(f.root, "report.md"), sourced + " [evidence1] [evidence2]");
+  assert.notEqual((await f.declare.execute("first", { path: "report.md" })).isError, true);
+  const artifact = f.store.listArtifacts(f.session.id)[0]; assert.ok(artifact);
+  const first = f.store.listArtifactVersions(f.session.id, artifact.id)[0]; assert.ok(first);
+  assert.deepEqual(first.references?.map(ref => ref.label), ["evidence1", "evidence2"]);
+  assert.deepEqual(f.claimLinks().at(-1), {
+    artifactId: artifact.id, artifactVersion: 1, claimIds: ["claim-1", "claim-2"], sessionId: f.session.id,
+  });
+  await writeFile(resolve(f.root, "report.md"), sourced + " Revised [evidence1]");
+  assert.notEqual((await f.declare.execute("revision", { path: "report.md" })).isError, true);
+  const revised = f.store.listArtifactVersions(f.session.id, artifact.id).at(-1); assert.ok(revised);
+  assert.equal(revised.version, 2);
+  assert.deepEqual(revised.references?.map(ref => ref.label), ["evidence1"]);
+  assert.deepEqual(f.claimLinks().at(-1), {
+    artifactId: artifact.id, artifactVersion: 2, claimIds: ["claim-1"], sessionId: f.session.id,
+  });
 });
 
 test("explicit cross-session revisions retain the base version's reference ownership", async t => {
