@@ -14,7 +14,7 @@
 
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { MemoryGraphClient } from "@sciencediscovery/memory";
 import { sha256 } from "@sciencediscovery/research-package";
@@ -36,9 +36,11 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
   const root = resolve(store.dataDir, "research-continuations");
   const starting = new Map<string, Promise<ResearchContinuationOperation>>();
   const active = new Set<string>();
-  // Operations isolated by a temporary receipt read fault during this instance's
-  // startup scan. Later polls may finish a published copy without a restart.
+  // Only a startup recovery or a known failed commit may finish a copying
+  // receipt. A normal poll must never infer success just from a catalog row.
   const startupIoIsolated = new Set<string>();
+  const uncommitted = new Map<string, { terminal: ResearchContinuationOperation; legacy: boolean }>();
+  const needsRepair = (id: string) => startupIoIsolated.has(id) || uncommitted.has(id);
   const publishing = new Map<string, Promise<ResearchContinuationOperation>>();
   const compensate = async (operationId: string) => {
     const sessions = store.researchOperationSessions(operationId);
@@ -50,11 +52,44 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
     await store.discardResearchCopies(operationId);
   };
   const write = async (operation: ResearchContinuationOperation) => {
-    await mkdir(root, { recursive: true });
     const path = resolve(root, `${operation.id}.json`);
     const temporary = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temporary, JSON.stringify(operation));
-    await rename(temporary, path);
+    try {
+      await mkdir(root, { recursive: true });
+      await writeFile(temporary, JSON.stringify(operation));
+      await rename(temporary, path);
+    } catch {
+      await unlink(temporary).catch(() => undefined);
+      throw new SessionStoreHttpError("Continuation receipt could not be written", 503);
+    }
+  };
+  const commitTerminal = async (operation: ResearchContinuationOperation, legacy = false) => {
+    try { await write(operation); }
+    catch {
+      // Keep the durable acknowledgement. Retry only the final write on demand,
+      // never the restore, cleanup or a premature notification.
+      uncommitted.set(operation.id, { terminal: operation, legacy });
+      apiLog.warn("research_continuation_receipt_write_failed", { operationId: operation.id });
+      return false;
+    }
+    uncommitted.delete(operation.id);
+    startupIoIsolated.delete(operation.id);
+    const entry = operation.entrySessionId;
+    if (operation.state === "ready" && entry && onRestored) {
+      // Neither synchronous nor asynchronous callback failures undo publication.
+      void Promise.resolve().then(() => {
+        // The receipt is historical. Its entry may have been deleted or reused
+        // for another import while the write was pending. Notify only its owner.
+        const target = store.researchOperationSessions(operation.id).find(session => session.id === entry);
+        const snapshot = target?.researchSnapshot;
+        if (snapshot?.role === "research_copy" && snapshot.state === "ready" && snapshot.operationId === operation.id) {
+          return onRestored(entry);
+        }
+      })
+        .catch((error: unknown) => apiLog.warn("research_continuation_index_rebuild_failed",
+          { operationId: operation.id, errorMessage: shortErrorMessage(error) }));
+    }
+    return true;
   };
   const RECEIPT_UNREADABLE = "Continuation receipt is unreadable";
   const RECEIPT_UNREAD = "Continuation receipt could not be read";
@@ -116,9 +151,9 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
     if (!/^[a-f0-9]{64}$/.test(id)) throw new SessionStoreHttpError("Invalid operation id", 400);
     let operation: ResearchContinuationOperation;
     try { operation = await readReceipt(id, 2); }
-    catch (error) { sanitizeReceiptReadError(error, startupIoIsolated.has(id)); }
+    catch (error) { sanitizeReceiptReadError(error, needsRepair(id) || active.has(id)); }
     if (operation!.sourceSessionId !== sourceSessionId) throw new SessionStoreHttpError("Operation not found", 404);
-    return await publishIsolatedReadyCopy(operation!);
+    return await repairReceipt(operation!);
   };
   const sameSessionIds = (left: string[] | undefined, right: string[]) =>
     Array.isArray(left) && left.length === right.length && left.every((id, index) => id === right[index]);
@@ -166,6 +201,22 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
       // Archive read failures stay unpublished; they must not look like a missing receipt.
       return undefined;
     }
+  };
+  // A readable startup receipt may have one already-published legacy member
+  // with a direct local source link but no surviving source or archive. Only
+  // that exact shape (or a retry of its failed write) may use this path.
+  const legacyStartupCopy = (operation: ResearchContinuationOperation) => {
+    const group = store.researchOperationSessions(operation.id);
+    const copy = group.length === 1 ? group[0] : undefined;
+    const snapshot = copy?.researchSnapshot;
+    if (!copy || !copy.id || copy.id === operation.sourceSessionId || !copy.projectId
+      || operation.sourceMessageId !== undefined || copy.conversationBranch
+      || snapshot?.role !== "research_copy" || snapshot.state !== "ready" || snapshot.operationId !== operation.id
+      || snapshot.sourceSnapshotSessionId !== operation.sourceSessionId || !sameSessionIds(snapshot.sessionIds, [copy.id])
+      || !snapshot.createdAt || !/^[a-f0-9]{64}$/.test(snapshot.packageChecksum ?? "")
+      || snapshot.snapshotChecksum !== undefined || snapshot.storagePath !== undefined
+      || store.getSession(operation.sourceSessionId)) return undefined;
+    return { sessionIds: [copy.id], entrySessionId: copy.id };
   };
   const publishedCopySet = async (operation: ResearchContinuationOperation) => {
     const sessions = store.researchOperationSessions(operation.id);
@@ -224,37 +275,37 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
     // a verified remap uses the declared order, never catalog order.
     return { sessionIds: declared, entrySessionId: localEntry?.id ?? declared[0]! };
   };
-  const publishIsolatedReadyCopy = async (operation: ResearchContinuationOperation): Promise<ResearchContinuationOperation> => {
-    if (operation.state !== "copying" || active.has(operation.id) || !startupIoIsolated.has(operation.id)) return operation;
+  const sameRequest = (a: ResearchContinuationOperation, b: ResearchContinuationOperation) =>
+    a.id === b.id && a.sourceSessionId === b.sourceSessionId && a.sourceMessageId === b.sourceMessageId && a.createdAt === b.createdAt;
+  const repairReceipt = async (operation: ResearchContinuationOperation, readableStartup = false): Promise<ResearchContinuationOperation> => {
+    if (operation.state !== "copying" || active.has(operation.id) || !needsRepair(operation.id)) return operation;
+    const deferred = uncommitted.get(operation.id);
+    const expected = deferred?.terminal;
+    if (expected && !sameRequest(operation, expected)) throw new Error(RECEIPT_UNREADABLE);
     const pending = publishing.get(operation.id);
-    if (pending) return pending;
+    if (pending) {
+      const result = await pending;
+      if (!sameRequest(operation, result)) throw new Error(RECEIPT_UNREADABLE);
+      return result;
+    }
     const work = (async () => {
       let current: ResearchContinuationOperation;
       try { current = await readReceipt(operation.id, 2); }
       catch (error) { sanitizeReceiptReadError(error, true); }
-      if (current!.sourceSessionId !== operation.sourceSessionId) throw new SessionStoreHttpError("Operation not found", 404);
-      if (current!.state !== "copying" || active.has(current!.id) || !startupIoIsolated.has(current!.id)) return current!;
-      const published = await publishedCopySet(current!);
-      if (!published) return current!;
-      const ready: ResearchContinuationOperation = {
-        ...current!,
-        state: "ready",
-        sessionIds: published.sessionIds,
-        entrySessionId: published.entrySessionId,
-      };
-      try { await write(ready); }
-      catch (error) {
-        apiLog.warn("research_continuation_receipt_unreadable", {
-          operationId: current!.id,
-          errorMessage: RECEIPT_UNREAD,
-        });
-        return current!;
+      if (!sameRequest(current!, operation)) throw new Error(RECEIPT_UNREADABLE);
+      if (current!.state !== "copying" || active.has(operation.id) || !needsRepair(operation.id)) return current!;
+      if (expected?.state === "failed") {
+        // Compensation was already attempted. Do not repeat it on a poll or
+        // turn a published copy into a failed operation.
+        if (store.researchOperationSessions(operation.id).some(row => row.researchSnapshot?.state === "ready")) return current!;
+        return await commitTerminal(expected) ? expected : current!;
       }
-      startupIoIsolated.delete(current!.id);
-      void Promise.resolve(onRestored?.(published.entrySessionId))
-        .catch((error: unknown) => apiLog.warn("research_continuation_index_rebuild_failed",
-          { operationId: current!.id, errorMessage: shortErrorMessage(error) }));
-      return ready;
+      const legacy = readableStartup || deferred?.legacy ? legacyStartupCopy(current!) : undefined;
+      const published = legacy ?? await publishedCopySet(current!);
+      if (!published || (expected && (expected.entrySessionId !== published.entrySessionId
+        || !sameSessionIds(expected.sessionIds, published.sessionIds)))) return current!;
+      const ready: ResearchContinuationOperation = { ...current!, state: "ready", ...published };
+      return await commitTerminal(ready, !!legacy) ? ready : current!;
     })();
     publishing.set(operation.id, work);
     try { return await work; }
@@ -274,12 +325,6 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
       operation.entrySessionId = restored.sessionMapping[operation.sourceSessionId] ?? restored.importedSessionIds[0];
       if (!operation.entrySessionId) throw new Error("Continuation entry session missing");
       operation.state = "ready";
-      // The copy is usable now; its derived indexes catch up afterwards. A rebuild
-      // failure must not turn a successful copy into a failed one, so it is logged
-      // and left for the status surface's retry.
-      void Promise.resolve(onRestored?.(operation.entrySessionId))
-        .catch((error: unknown) => apiLog.warn("research_continuation_index_rebuild_failed",
-          { operationId: operation.id, errorMessage: shortErrorMessage(error) }));
     } catch (error) {
       apiLog.warn("research_continuation_failed", { operationId: operation.id, errorMessage: shortErrorMessage(error) });
       operation.state = "failed";
@@ -289,7 +334,7 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
         : `创建研究会话失败（${phase}）：${detail}。原始导入快照保持不变。`;
       await compensate(operation.id).catch((cleanupError) => apiLog.warn("research_continuation_cleanup_pending", { operationId: operation.id, errorMessage: shortErrorMessage(cleanupError) }));
     } finally {
-      try { await write(operation); }
+      try { await commitTerminal(operation); }
       finally { active.delete(operation.id); }
     }
   };
@@ -306,7 +351,7 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
       }
       try { return await getContinuation(sourceSessionId, id); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || startupIoIsolated.has(id)) throw error;
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || needsRepair(id) || active.has(id)) throw error;
       }
       const operation: ResearchContinuationOperation = { id, sourceSessionId, state: "copying", createdAt: new Date().toISOString() };
       await write(operation);
@@ -350,7 +395,7 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
       // A lost response must return the same operation, even if the source has since changed.
       try { return await getContinuation(sourceSessionId, id); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || startupIoIsolated.has(id)) throw error;
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || needsRepair(id) || active.has(id)) throw error;
       }
       const before = await assertBranchSourceIdle(sourceSessionId);
       const source = store.getSession(sourceSessionId)!;
@@ -399,27 +444,21 @@ export function createContinuationOperations({ store, memoryGraphClient, onResto
       if (active.has(operation.id) || operation.state === "ready") continue;
       if (operation.state === "failed") { await compensate(operation.id).catch(() => undefined); continue; }
       const sessions = store.researchOperationSessions(operation.id);
-      if (sessions.length && sessions.every((session) => session.researchSnapshot?.state === "ready")) {
-        operation.state = "ready"; operation.sessionIds = sessions.map((session) => session.id);
-        // Match the live restore path: an imported package still carries its
-        // original source IDs, while this operation names the local snapshot
-        // Session. In that case its first restored Session is the entry.
-        operation.entrySessionId = sessions.find((session) => session.researchSnapshot?.sourceSnapshotSessionId === operation.sourceSessionId)?.id
-          ?? sessions[0]?.id;
-        if (!operation.entrySessionId) {
-          operation.state = "failed";
-          operation.error = "找不到复制后的入口会话，请检查会话列表。";
-        } else {
-          void Promise.resolve(onRestored?.(operation.entrySessionId))
-            .catch((error: unknown) => apiLog.warn("research_continuation_index_rebuild_failed",
-              { operationId: operation.id, errorMessage: shortErrorMessage(error) }));
-        }
-      } else {
-        operation.state = "failed"; operation.error = "服务重启中断了复制，请重试。未完成的会话保持锁定。";
-        if (sessions.length) await store.setResearchSnapshots(sessions.map((session) => ({ sessionId: session.id, snapshot: { ...session.researchSnapshot!, state: "failed" } })));
-        await compensate(operation.id).catch(() => undefined);
+      if (uncommitted.has(fileId) || sessions.some(session => session.researchSnapshot?.state === "ready"
+        || session.researchSnapshot?.role !== "research_copy")) {
+        // Validate complete groups as for previously busy receipts. Never
+        // downgrade ready members of a mixed group or block their neighbours.
+        const readableStartup = !needsRepair(fileId);
+        startupIoIsolated.add(fileId);
+        unread.add(fileId);
+        await repairReceipt(operation, readableStartup).catch(() =>
+          apiLog.warn("research_continuation_receipt_unreadable", { operationId: fileId, errorMessage: RECEIPT_UNREAD }));
+        continue;
       }
-      await write(operation);
+      operation.state = "failed"; operation.error = "服务重启中断了复制，请重试。未完成的会话保持锁定。";
+      if (sessions.length) await store.setResearchSnapshots(sessions.map((session) => ({ sessionId: session.id, snapshot: { ...session.researchSnapshot!, state: "failed" } })));
+      await compensate(operation.id).catch(() => undefined);
+      await commitTerminal(operation);
     }
     for (const project of store.listProjects()) {
       const interrupted = store.researchSessions(project.id).filter((session) =>
