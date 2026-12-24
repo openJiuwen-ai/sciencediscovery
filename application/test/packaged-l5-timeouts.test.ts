@@ -14,28 +14,45 @@ import {
   formatPendingExecutionBlockFailure,
   formatRunTimeoutMessage,
   maxRunEventTurn,
+  PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS,
   PACKAGED_L5_J5_READINESS_TIMEOUT_MS,
   PACKAGED_L5_J5_RUN_WAIT_MS,
   PACKAGED_L5_J5_TEST_TIMEOUT_MS,
+  PACKAGED_L5_J5_TIMEOUT_MARGIN_MS,
   PACKAGED_L5_TIMEOUT_SCREENSHOT,
   pendingExecutionBlocks,
   readRunnerShellReadiness,
   waitForRunnerShellReadiness,
 } from "../e2e/packaged-l5-timeouts.ts";
+import { STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS } from "../../packages/schema/src/starter-bootstrap-timing.ts";
 
 const specPath = resolve(dirname(fileURLToPath(import.meta.url)), "../e2e/packaged-l5-windows-test.spec.ts");
 const specSource = readFileSync(specPath, "utf8");
 
-test("J5 packaged Windows L5 bounds are 600_000 ms wait and 900_000 ms enclosing timeout", () => {
+test("J5 packaged Windows L5 bounds cover startup, full bootstrap readiness window and run wait", () => {
   assert.equal(PACKAGED_L5_J5_RUN_WAIT_MS, 600_000);
-  assert.equal(PACKAGED_L5_J5_TEST_TIMEOUT_MS, 900_000);
-  assert.ok(PACKAGED_L5_J5_RUN_WAIT_MS > 240_000, "J5 wait must exceed the old 240_000 ms bound");
-  assert.ok(PACKAGED_L5_J5_TEST_TIMEOUT_MS > 360_000, "J5 test timeout must exceed the old 360_000 ms bound");
-  assert.ok(PACKAGED_L5_J5_TEST_TIMEOUT_MS > PACKAGED_L5_J5_RUN_WAIT_MS, "test timeout must leave margin above the run wait");
-  assert.ok(PACKAGED_L5_J5_READINESS_TIMEOUT_MS > 0, "readiness wait must be bounded and positive");
+  assert.equal(PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS, 240_000);
   assert.ok(
-    PACKAGED_L5_J5_READINESS_TIMEOUT_MS + PACKAGED_L5_J5_RUN_WAIT_MS <= PACKAGED_L5_J5_TEST_TIMEOUT_MS,
-    "readiness wait plus run wait must fit inside the unchanged J5 test timeout",
+    PACKAGED_L5_J5_READINESS_TIMEOUT_MS >= STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS + 30_000,
+    "readiness must cover the full starter bootstrap retry window with margin",
+  );
+  assert.ok(
+    PACKAGED_L5_J5_READINESS_TIMEOUT_MS > 180_000,
+    "readiness must outlast a single 180_000 ms starter bootstrap attempt",
+  );
+  assert.equal(
+    PACKAGED_L5_J5_TEST_TIMEOUT_MS,
+    PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS
+      + PACKAGED_L5_J5_READINESS_TIMEOUT_MS
+      + PACKAGED_L5_J5_RUN_WAIT_MS
+      + PACKAGED_L5_J5_TIMEOUT_MARGIN_MS,
+    "J5 test timeout must cover startup, readiness, run wait and diagnostics",
+  );
+  assert.ok(PACKAGED_L5_J5_TEST_TIMEOUT_MS > PACKAGED_L5_J5_RUN_WAIT_MS, "test timeout must leave margin above the run wait");
+  assert.ok(
+    PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS + PACKAGED_L5_J5_READINESS_TIMEOUT_MS + PACKAGED_L5_J5_RUN_WAIT_MS
+      <= PACKAGED_L5_J5_TEST_TIMEOUT_MS,
+    "startup, readiness and run wait must fit inside the J5 test timeout",
   );
 
   assert.doesNotMatch(specSource, /\b240_000\b/u, "the old J5 run wait literal must not remain in the spec");
@@ -357,6 +374,67 @@ test("waitForRunnerShellReadiness polls until managed Shell is ready", async () 
   const capabilityCall = calls.find(call => call.url.endsWith("/api/runners/local/execution-capability"));
   assert.equal(capabilityCall?.method, "POST");
   assert.equal(capabilityCall?.authorization, "Bearer packaged-token");
+});
+
+test("waitForRunnerShellReadiness keeps polling installing setup with pending retries across the full bootstrap window", async () => {
+  let clock = 0;
+  const readyAt = 540_000;
+  let setupPolls = 0;
+  let capabilityPolls = 0;
+  const fakeFetch = (async (input: string | URL | Request): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/api/environment-setup")) {
+      setupPolls += 1;
+      if (clock < readyAt) {
+        return new Response(JSON.stringify({
+          state: "installing",
+          message: "Creating the managed Python base environment",
+          error: null,
+          components: {
+            conda: { retry: { attempt: 1, maxAttempts: 3, lastError: "provisioning timed out" } },
+          },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        state: "ready",
+        message: "Python base environment is ready",
+        error: null,
+      }), { status: 200 });
+    }
+    if (url.endsWith("/api/runners/local/execution-capability")) {
+      capabilityPolls += 1;
+      const shellAvailable = clock >= readyAt;
+      return new Response(JSON.stringify({
+        runnerId: "local",
+        connected: true,
+        capability: {
+          ready: true,
+          reason: shellAvailable ? "ready" : "shell-unavailable",
+          readyFor: { python: true, shell: shellAvailable },
+          shell: shellAvailable
+            ? { available: true, name: "bash", utilities: ["bash"] }
+            : { available: false, name: "bash", utilities: [], unavailableReason: "Managed Bash is unavailable: not configured" },
+        },
+      }), { status: 200 });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  }) as typeof fetch;
+
+  const result = await waitForRunnerShellReadiness({
+    apiOrigin: "http://127.0.0.1:43210",
+    fetchImpl: fakeFetch,
+    headers: {},
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+  });
+
+  assert.equal(result.shellReady, true);
+  assert.equal(result.setupState, "ready");
+  assert.equal(clock, readyAt);
+  assert.ok(clock < PACKAGED_L5_J5_READINESS_TIMEOUT_MS);
+  assert.equal(setupPolls, readyAt / 5_000 + 1);
+  assert.equal(capabilityPolls, setupPolls);
+  assert.ok(setupPolls > 180_000 / 5_000, "readiness must keep polling beyond one 180 s bootstrap attempt");
 });
 
 test("waitForRunnerShellReadiness times out with bounded capability and setup diagnostics", async () => {
