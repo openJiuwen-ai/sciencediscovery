@@ -95,7 +95,11 @@ describe("user-selected read-only context mounts", () => {
     assert.equal(homeContextPathDenial("/home/me", "/home/me/.ssh"), "the credential location ~/.ssh");
     assert.equal(homeContextPathDenial("/home/me", "/home/me/.ssh/id_ed25519"), "the credential location ~/.ssh");
     assert.equal(homeContextPathDenial("/home/me", "/home/me/.config/gcloud/credentials.db"), "the credential location ~/.config/gcloud");
+    assert.equal(homeContextPathDenial("/home/me", "/home/me/.config"), "an ancestor of the credential location ~/.config/gcloud");
+    assert.equal(homeContextPathDenial("/home/me", "/home/me/Library"), "an ancestor of the credential location ~/Library/Keychains");
     assert.equal(homeContextPathDenial("/home/me", "/home/me/.ssh2"), undefined);
+    assert.equal(homeContextPathDenial("/home/me", "/home/me/.config/other"), undefined);
+    assert.equal(homeContextPathDenial("/home/me", "/home/me/Documents"), undefined);
     assert.equal(homeContextPathDenial("/home/me", "/home/me/Documents/data.csv"), undefined);
     assert.equal(homeContextPathDenial("/home/me", "/home/other/Documents/data.csv"), undefined);
   });

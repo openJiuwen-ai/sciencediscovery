@@ -231,6 +231,48 @@ Windows (provider `none`) does not resolve POSIX mounts and is unchanged; on
 macOS the Seatbelt side adds consented directories to `readPaths`, preserving
 the readable-not-writable cross-platform semantics.
 
+#### Local context selected in the composer (read-only Session mounts)
+
+This is separate from Agent-initiated D1 consent above. When the user attaches a
+local file or folder through the composer's **Files** / **Folder** picker, the
+desktop records a `local_path` composer reference. The path is read-only context,
+not a workspace copy: `localContextMountsFromReferences` validates the approved
+spelling and its canonical target (absolute, no `.`/`..` segments, length and
+control-character limits, exists, file/folder kind matches, not a denied root or
+reserved sandbox path, and not a home/credential refusal), then the API adds
+`{ kind, path }` entries to the Session's Permission Epoch through
+`extendSessionPermissionEpoch`.
+
+- **Home rule.** The user-selected path may be under the service account's home
+  directory. The home directory itself, any ancestor of home, and every
+  credential subtree in `DENIED_HOME_CONTEXT_SUBTREES` (`.ssh`, `.gnupg`, `.aws`,
+  `.azure`, `.kube`, `.docker`, `.config/gcloud`, `.config/gh`, `.netrc`,
+  `.git-credentials`, `.npmrc`, `.pypirc`, `Library/Keychains`) are refused,
+  together with any ancestor of a credential subtree: `~/.config` and `~/Library`
+  are refused because binding them would expose `~/.config/gcloud`,
+  `~/.config/gh` or `~/Library/Keychains`. Paths such as `~/.config/other` and
+  `~/Documents` remain allowed. `homeContextPathDenial` in the schema package is
+  the single shared gate used by the API admission check and the Runner guard.
+- **When it is added.** A normal run extends the epoch only after validation and
+  just before the message is persisted, so a rejected message (including one over
+  the 16-item cap) widens nothing. A queued message consumed by a running turn
+  never starts its own run; its delivery path validates the references and
+  extends the Session epoch before the message is handed to the model at the next
+  turn boundary. If validation or extension fails, the queued run fails with
+  that error and the message is not written. Mounts are Session-scoped,
+  deduplicated by kind and path, pruned when a file is already inside a mounted
+  folder, and limited to 16 items. Removing a composer chip does not revoke a
+  mount, and later epoch rotations keep the accumulated set.
+- **Runner and remote filtering.** The local Runner re-validates every mount
+  before binding: `realpath`, existence and kind must match; D1 denied roots,
+  reserved sandbox paths, home/credential denials and the Runner dataDir overlap
+  are refused; bind is `--ro-bind <realpath> <approved path>` on Linux and
+  read-only Seatbelt paths on macOS. `permissionEpochForRunner` hands the epoch
+  unchanged only to the local Runner (`LOCAL_RUNNER_ID`); a remote Runner gets the
+  epoch with `directoryMounts` entries that have `kind` stripped, leaving only
+  D1 ticket mounts. Windows (provider `none`) has no OS sandbox and cannot
+  enforce read-only, which the composer warns about.
+
 ### 3.2 Ascend NPU inside the sandbox
 
 Selected Ascend chips are handed to the sandbox. An earlier revision of this document said they could not be, because a probe inside the bwrap namespace failed with `Container ID verify failed (session ct_id=0; device ct_id=...)`. That was measured while the host's whole `/dev` was visible, and it is what the driver does in that situation rather than a limit on device passthrough: inside a mount namespace the driver enumerates the cards it can see under the caller's `/dev`, all-or-nothing, so one card claimed by another tenant fails the call for every card. Exposing only the selected chips removes the condition, and `npu-smi info` and MindSpore both run inside the sandbox on a 910B3.

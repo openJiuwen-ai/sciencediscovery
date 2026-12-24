@@ -101,6 +101,19 @@ test("local context mounts refuse malformed paths, protected trees, and missing 
   await reject(localPath(homedir()), /home directory itself|sensitive root/);
   await reject(localPath(join(homedir(), ".ssh")), /credential location|sensitive root/);
   await reject(localPath(join(homedir(), ".git-credentials")), /credential location|sensitive root/);
+  await reject(localPath(join(homedir(), ".config")), /credential location|sensitive root/);
+  await reject(localPath(join(homedir(), "Library")), /credential location|sensitive root/);
+  for (const allowed of [join(homedir(), ".config", "other"), join(homedir(), "Documents")]) {
+    try {
+      await localContextMountsFromReferences([localPath(allowed)]);
+    } catch (error) {
+      assert.doesNotMatch(
+        (error as Error).message,
+        /credential location|sensitive root|home directory itself/,
+        `${allowed} must pass the home credential check even when the target is missing`,
+      );
+    }
+  }
   await reject(localPath(file, "socket"), /file or directory/);
   await reject(localPath(join(root, "missing.txt")), /does not exist/);
   await reject(localPath(file, "directory"), /not a folder/);
