@@ -308,14 +308,23 @@ test("coordinated source searches do not attribute separate PubMed results to bi
     "\n## Results\n\nBoth bioRxiv and PubMed were searched — PubMed returned 25 papers.",
     "\n## Results\n\nBoth bioRxiv and PubMed were searched (PubMed returned 25 papers).",
     "\n## Results\n\nThe bioRxiv and PubMed searches were performed, PubMed returned 25 papers.",
+    "\n## Results\n\nTwo papers were returned by PubMed, and both bioRxiv and PubMed were searched.",
+    "\n## Results\n\n25 papers were returned by PubMed, and the bioRxiv and PubMed searches were conducted.",
+    "\n## Results\n\nTwo papers were found in PubMed, and both bioRxiv and PubMed searches were run.",
     "\n## Results\n\nbioRxiv 和 PubMed 均已检索，PubMed 返回了两篇论文。",
   ]) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)),
       { status: "degraded", reasons: ["server-error"] });
   }
-  assert.deepEqual(verify([pubmed, serverOutage],
-    `${chineseDisclosure} bioRxiv 和 PubMed 均已检索，PubMed 返回了两篇论文。`),
-    { status: "degraded", reasons: ["server-error"] });
+  for (const methods of [
+    `${chineseDisclosure} bioRxiv 和 PubMed 均已检索，PubMed 返回了两篇论文。`,
+    `${chineseDisclosure} Two papers were returned by PubMed, and both bioRxiv and PubMed were searched.`,
+    `${chineseDisclosure} 25 papers were returned by PubMed, and the bioRxiv and PubMed searches were conducted.`,
+    `${chineseDisclosure} Two papers were found in PubMed, and both bioRxiv and PubMed searches were run.`,
+  ]) {
+    assert.deepEqual(verify([pubmed, serverOutage], methods),
+      { status: "degraded", reasons: ["server-error"] });
+  }
 });
 
 test("coordinated bioRxiv and PubMed claims are rejected in Methods and outside Methods", () => {

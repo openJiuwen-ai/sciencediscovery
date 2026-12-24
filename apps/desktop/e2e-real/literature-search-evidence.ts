@@ -163,6 +163,12 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const sourcePhrase = `(?:(?:both\\s+)?(?:the\\s+)?)${sourceToken}${sourceSuffix}`;
   const sourceSeparator = "(?:\\s*[,，、]\\s*(?:(?:and|or|together\\s+with|along\\s+with|as\\s+well\\s+as)\\s+)?|\\s+(?:and|&|or|together\\s+with|along\\s+with|as\\s+well\\s+as)\\s+|\\s*(?:和|与|及|以及)\\s*)";
   const coordinatedSources = new RegExp(`\\b${sourcePhrase}(?:\\s*${sourceSeparator}${sourcePhrase})+`, "iu");
+  // Only a Chinese 是...的 subject/focus prefix belongs with a following
+  // coordinated source list. Keep independent English/PubMed clauses separate.
+  const chineseFocusPrefix = new RegExp(
+    `^\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?(?:(?:自|${chineseConnector})\\s*)?(?:被\\s*)?$`,
+    "iu",
+  );
 
   // Attribute sentences/clauses to their sources, keeping coordinated source
   // lists together and preserving the whole bioRxiv clause so positive claims
@@ -186,7 +192,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
           const listStart = coordinated.index ?? 0;
           const listEnd = listStart + coordinated[0].length;
           const hasEarlierSource = matches.some(match => (match.index ?? 0) < listStart);
-          const start = hasEarlierSource ? listStart : 0;
+          const start = !hasEarlierSource && chineseFocusPrefix.test(clause.slice(0, listStart)) ? 0 : listStart;
           const rest = clause.slice(listEnd);
           let end = clause.length;
           for (const next of rest.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)) {
