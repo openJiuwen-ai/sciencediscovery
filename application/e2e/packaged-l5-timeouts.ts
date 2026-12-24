@@ -48,6 +48,14 @@ export const PACKAGED_L5_READINESS_POLL_INTERVAL_MS = 5_000;
 export const PACKAGED_L5_READINESS_REQUEST_TIMEOUT_MS = 10_000;
 /** Bound for polling and cancelling pending execution blocks in the J5 wait loop. */
 export const PACKAGED_L5_PENDING_BLOCK_REQUEST_TIMEOUT_MS = 5_000;
+/** Overall readiness budget for the authenticated model catalog poll. */
+export const PACKAGED_L5_MODEL_CATALOG_READY_TIMEOUT_MS = 15_000;
+/** Bound for one authenticated model catalog readiness request before it is retried. */
+export const PACKAGED_L5_MODEL_CATALOG_REQUEST_TIMEOUT_MS = 3_000;
+/** Delay between model catalog readiness attempts after a timeout or non-200 status. */
+export const PACKAGED_L5_MODEL_CATALOG_POLL_INTERVAL_MS = 250;
+/** Readiness failure message shared by the Windows L5 model catalog checks. */
+export const PACKAGED_L5_MODEL_CATALOG_READY_MESSAGE = "The authenticated model catalog must be ready";
 /** Maximum diagnostic text carried into readiness and timeout failures. */
 export const PACKAGED_L5_DIAGNOSTIC_LIMIT = 500;
 
@@ -405,6 +413,124 @@ export async function waitForRunnerShellReadiness(
     }
     await sleep(Math.min(pollIntervalMs, remainingMs));
   }
+}
+
+export interface ModelCatalogResponse {
+  ok(): boolean;
+  status(): number;
+  json(): Promise<unknown>;
+  dispose(): Promise<void> | void;
+}
+
+export interface ModelCatalogRequestInit {
+  headers: Record<string, string>;
+  timeout: number;
+}
+
+export interface WaitForModelCatalogReadyOptions {
+  apiOrigin: string;
+  headers: Record<string, string>;
+  request: (
+    url: string,
+    init: ModelCatalogRequestInit,
+  ) => Promise<ModelCatalogResponse>;
+  timeoutMs?: number;
+  requestTimeoutMs?: number;
+  pollIntervalMs?: number;
+  message?: string;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface ModelCatalogReadyResult {
+  status: number;
+  catalog: unknown;
+  attempts: number;
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string") return message;
+  }
+  return String(error);
+}
+
+function errorName(error: unknown): string | undefined {
+  if (error instanceof Error) return error.name;
+  if (error && typeof error === "object" && "name" in error) {
+    const name = (error as { name?: unknown }).name;
+    return typeof name === "string" ? name : undefined;
+  }
+  return undefined;
+}
+
+/** Whether a model catalog request failure is a retryable timeout. */
+export function isModelCatalogRequestTimeout(error: unknown): boolean {
+  if (errorName(error) === "TimeoutError") return true;
+  const message = errorMessage(error);
+  return /\btime\s*out\b/iu.test(message) || /\btimed\s*out\b/iu.test(message);
+}
+
+/**
+ * Poll the authenticated model catalog until it returns HTTP 200, retrying
+ * transient request timeouts and non-200 responses inside the readiness
+ * deadline. Every response is disposed, unexpected errors surface immediately,
+ * and persistent failures keep the final timeout/status diagnostic.
+ */
+export async function waitForModelCatalogReady(
+  options: WaitForModelCatalogReadyOptions,
+): Promise<ModelCatalogReadyResult> {
+  const timeoutMs = options.timeoutMs ?? PACKAGED_L5_MODEL_CATALOG_READY_TIMEOUT_MS;
+  const requestTimeoutMs = options.requestTimeoutMs ?? PACKAGED_L5_MODEL_CATALOG_REQUEST_TIMEOUT_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? PACKAGED_L5_MODEL_CATALOG_POLL_INTERVAL_MS;
+  const message = options.message ?? PACKAGED_L5_MODEL_CATALOG_READY_MESSAGE;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const url = `${options.apiOrigin.replace(/\/+$/u, "")}/api/models`;
+  const label = `GET ${url}`;
+  const deadline = now() + timeoutMs;
+  let attempts = 0;
+  let lastDiagnostic = "no readiness attempt completed";
+  while (true) {
+    const remainingBeforeAttempt = deadline - now();
+    if (attempts > 0 && remainingBeforeAttempt <= 0) break;
+    attempts += 1;
+    const requestBudgetMs = Math.max(
+      1,
+      Math.floor(Math.min(
+        requestTimeoutMs,
+        remainingBeforeAttempt > 0 ? remainingBeforeAttempt : requestTimeoutMs,
+      )),
+    );
+    try {
+      const response = await options.request(url, {
+        headers: options.headers,
+        timeout: requestBudgetMs,
+      });
+      try {
+        const status = response.status();
+        if (response.ok() && status === 200) {
+          const catalog = await response.json();
+          return { status, catalog, attempts };
+        }
+        lastDiagnostic = `${label} returned HTTP ${status}`;
+      } finally {
+        await response.dispose();
+      }
+    } catch (error) {
+      if (!isModelCatalogRequestTimeout(error)) throw error;
+      lastDiagnostic = `${label} timed out after ${requestBudgetMs}ms: ${errorMessage(error)}`;
+    }
+    const remainingAfterAttempt = deadline - now();
+    if (remainingAfterAttempt <= 0) break;
+    await sleep(Math.min(pollIntervalMs, remainingAfterAttempt));
+  }
+  throw new Error(
+    `${message}: timed out after ${timeoutMs}ms after ${attempts} attempt(s) (${lastDiagnostic})`,
+  );
 }
 
 /** Every well-formed pending execution block in a GET execution-blocks body. */

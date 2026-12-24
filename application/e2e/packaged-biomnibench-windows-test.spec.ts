@@ -21,6 +21,12 @@ import {
   postBoundedRepairMessage,
   resolveDeliveryRepairTimeoutMs,
 } from "./packaged-delivery-recovery.ts";
+import {
+  PACKAGED_L5_MODEL_CATALOG_READY_MESSAGE,
+  PACKAGED_L5_MODEL_CATALOG_READY_TIMEOUT_MS,
+  PACKAGED_L5_MODEL_CATALOG_REQUEST_TIMEOUT_MS,
+  waitForModelCatalogReady,
+} from "./packaged-l5-timeouts.ts";
 import { openWorkspaceArtifacts } from "./packaged-windows-real.ts";
 import {
   configureModelThroughFirstRunUi,
@@ -302,19 +308,16 @@ for (const id of ids) {
         localStorage.setItem("sciencediscovery-desktop:guide", "1");
       });
       await win.reload({ waitUntil: "domcontentloaded" });
-      let catalog: unknown;
-      await expect.poll(async () => {
-        const models = await win.request.get(`${client!.apiOrigin}/api/models`, {
-          headers: { authorization: `Bearer ${client!.apiToken}` }, timeout: 3_000,
-        });
-        try {
-          if (models.ok()) catalog = await models.json();
-          return models.status();
-        } finally {
-          await models.dispose();
-        }
-      }, { message: "The authenticated model catalog must be ready", timeout: 15_000 }).toBe(200);
-      expect(catalog, "The test must start with an empty model catalog").toEqual([]);
+      const modelCatalog = await waitForModelCatalogReady({
+        apiOrigin: client!.apiOrigin,
+        headers: { authorization: `Bearer ${client!.apiToken}` },
+        request: (url, init) => win.request.get(url, init),
+        message: PACKAGED_L5_MODEL_CATALOG_READY_MESSAGE,
+        timeoutMs: PACKAGED_L5_MODEL_CATALOG_READY_TIMEOUT_MS,
+        requestTimeoutMs: PACKAGED_L5_MODEL_CATALOG_REQUEST_TIMEOUT_MS,
+      });
+      expect(modelCatalog.status, PACKAGED_L5_MODEL_CATALOG_READY_MESSAGE).toBe(200);
+      expect(modelCatalog.catalog, "The test must start with an empty model catalog").toEqual([]);
       await configureModelThroughFirstRunUi(win, creds);
       const modelProfileId = await readConfiguredModelProfileId(client, creds.model);
       await configureModelThinkingThroughSettingsUi(win, creds.model, "low");
