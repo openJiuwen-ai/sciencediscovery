@@ -222,18 +222,20 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
     // Ship the new desktop UI as the renderer payload.
     SCIENCE_AGENT_WEB_DIR: "apps/desktop/dist",
   };
-  // Windows code execution (run_python / run_shell) is sandboxed by default
-  // now (issue #1690): the installer carries the AppContainer launcher and the
-  // runner resolves `auto` to it. Program EVOLUTION is a different path — its
-  // Python sidecar has backends for bwrap and Seatbelt only, no AppContainer —
-  // so on Windows it still runs candidates directly, under the per-run
-  // confirmation the API enforces (`--allow-direct`). Until the sidecar gains
-  // an AppContainer backend this opt-in stays the Windows default for that one
-  // path; it does not affect run_python / run_shell, which never read it.
-  // darwin never sets it here: the shell injects the pair per spawn only for
-  // an installation that turned the switch on, or a session whose Seatbelt
-  // probe failed ([F25], U5c owner decision 2026-11-23).
-  if (platform === "win32") env.SCIENCE_AGENT_EVOLVE_UNISOLATED = "1";
+  // Program EVOLUTION on Windows is confined through the same AppContainer
+  // launcher as run_python / run_shell (issue #1690): the api probes
+  // SCIENCE_AGENT_SDBOX_PATH and hands the sidecar the `appcontainer` backend,
+  // which is the Windows counterpart of the Seatbelt answer darwin gets below.
+  // Nothing here opts a platform into direct execution. The unisolated escape
+  // hatch is injected per spawn by main.ts in exactly two cases, on both
+  // platforms: an installation (darwin only) that turned the switch on, or a
+  // session whose sandbox probe FAILED — [U5c, owner decision 2026-11-23] a
+  // probe failure must not keep the user out and must not surface anywhere in
+  // the boot flow; the stack runs direct and 设置 › 连接 › 沙箱网络's sandbox
+  // status row is the one place that says so. Both stay absent on an install
+  // whose probe passed. Read per spawn (not cached): the settings row can flip
+  // while a stack is running, and the next spawn — not this one — is what the
+  // row's "applies on restart" copy promises.
   // [mac-desktop] W22: the jw venv runs straight out of the sealed .app
   // bundle. Python writes __pycache__/.pyc next to imported sources on
   // first import — inside the bundle, each write breaks the codesign seal
