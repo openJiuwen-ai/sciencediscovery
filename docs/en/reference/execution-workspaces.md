@@ -90,17 +90,42 @@ that needs changing should be copied into the workspace first.
   consent instead.
 - Persistent sessions (persistent kernels/shells) do not accept one-use directory tokens; directory
   consent applies to one-shot executions.
-- **Scope: the Runner service account's entire home tree (and any parent of it) is not grantable.**
-  That boundary is designed for a lab server, where the account holds SSH keys, cloud credentials and
-  Agent sockets, and one grant must never expose the whole home (including `.ssh`) to the sandbox.
-  The desktop app runs the Runner as the logged-in user, so `~/Documents`, `~/Desktop` and project
-  folders under the home are refused for the same reason. There is no home-subtree exception today
-  because deciding which subtrees to allow needs a credential blacklist (`.ssh`, `.aws`, `.gnupg`,
-  `~/Library/Keychains`, `.netrc`, ...) that would go stale, and one missing entry leaks a
-  credential. On a desktop, put the directory to grant on a data volume outside the home (for
-  example `/Volumes/...` or `/data/...`), or copy it into the workspace first.
+- **Scope for Agent-initiated grants: the Runner service account's entire home tree (and any parent
+  of it) is not grantable.** That boundary is designed for a lab server, where the account holds SSH
+  keys, cloud credentials and Agent sockets, and one grant must never expose the whole home
+  (including `.ssh`) to the sandbox. There is no home-subtree exception for
+  `request_directory_access` because deciding which subtrees to allow needs a credential blacklist
+  that would go stale, and one missing entry leaks a credential. On a desktop, put a directory an
+  Agent should request on a data volume outside the home (for example `/Volumes/...` or `/data/...`),
+  or copy it into the workspace first. The composer's explicit local file/folder selection is a
+  separate, user-initiated path with its own narrower home rule; see the next section.
 - Details (validation, denied roots and their subtrees, epoch snapshot semantics) live in
   [Sandbox execution](../developer-docs/sandbox-execution.md) 3.1.5.
+
+### Local files and folders selected in the composer (read-only Session mounts)
+
+When the user attaches a local file or folder through the composer's **Files** / **Folder** picker,
+the path is recorded as a read-only context reference and is **not copied** into the Session
+workspace. On send, the API validates the path (the approved spelling and its canonical target) and
+adds it to the Session's Permission Epoch as a read-only mount:
+
+- On a sandboxed local Runner, the selected file or folder is mounted read-only at the approved path;
+  writes are refused (EROFS on Linux, read-only paths on macOS Seatbelt). Windows runs without an
+  operating-system sandbox, so the desktop warns that read-only cannot be enforced there.
+- Mounts are Session-scoped and accumulate across sends (up to 16 distinct items, deduplicated, with a
+  file inside an already-mounted folder folded into the folder). Removing a chip from the composer does
+  not revoke already-added mounts, and later epoch rotations preserve them.
+- Unlike Agent-initiated `request_directory_access`, a user-selected path may live under the home
+  directory, but the home directory itself, its ancestors, and the credential subtrees listed in the
+  schema package (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.docker`,
+  `~/.config/gcloud`, `~/.config/gh`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`,
+  `~/Library/Keychains`) are refused, along with any ancestor of a credential subtree (for example
+  `~/.config` or `~/Library`).
+- Only the local Runner receives these file/directory mounts. A remote Runner receives D1 ticket
+  mounts but never the user's local context paths; the API filters them out before dispatch.
+
+Details (validation, denied roots, epoch atomicity and remote filtering) live in
+[Sandbox execution](../developer-docs/sandbox-execution.md#local-context-selected-in-the-composer-read-only-session-mounts).
 
 ## Environment changes
 

@@ -84,7 +84,8 @@ test("add context Files and Folder become local_path chips, send without upload,
     await expect(menu).toContainText("文件");
     await expect(menu).toContainText("文件夹");
     await expect(menu).toContainText("Windows 上运行的命令没有操作系统级沙箱隔离");
-    await expect(menu).toContainText("#1767");
+    await expect(menu).toContainText("本地路径只作为只读上下文引用，不会复制到会话工作区");
+    await expect(menu).toContainText("远程机器不会挂载这些本地路径");
     await menu.getByRole("menuitem", { name: /^文件 /u }).click();
     await expect(page.locator(".context-chip-name")).toHaveText("measurements.csv");
 

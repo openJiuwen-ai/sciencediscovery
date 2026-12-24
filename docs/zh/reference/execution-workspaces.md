@@ -73,14 +73,35 @@ Agent 该路径。沙箱默认看不到它（挂载白名单隔离）；Agent �
   明确报告读取被阻塞。
 - 不提供读写挂载：需要写宿主时走 `request_direct_execution` 的显式直连授权。
 - 持久会话（`persistent` 内核/Shell）不接受一次性目录令牌；目录授权对临时执行生效。
-- **适用范围：Runner 服务账号的整个 home 树（及其任何父目录）不可授权。** 这是为实验室
-  服务器设计的边界：该账号持有 SSH 密钥、云凭据、Agent socket 等，一次授权绝不能把
-  home 整棵树（包括 `.ssh`）暴露给沙箱。桌面版以登录用户身份运行 Runner，因此
-  `~/Documents`、`~/Desktop`、home 下的项目目录同样会被拒绝——当前不提供 home 子目录的
-  例外，因为可以放行哪些子目录需要一份会过时的凭据黑名单（`.ssh`、`.aws`、`.gnupg`、
-  `~/Library/Keychains`、`.netrc`……漏一项就等于泄漏一把凭据）。桌面场景请在 home 之外
-  的数据盘（如 `/Volumes/...`、`/data/...`）上放置要授权的目录，或先复制进工作区。
+- **适用范围（Agent 发起的授权）：Runner 服务账号的整个 home 树（及其任何父目录）不可授权。**
+  这是为实验室服务器设计的边界：该账号持有 SSH 密钥、云凭据、Agent socket 等，一次授权绝不能把
+  home 整棵树（包括 `.ssh`）暴露给沙箱。`request_directory_access` 当前不提供 home 子目录例外，
+  因为可以放行哪些子目录需要一份会过时的凭据黑名单（`.ssh`、`.aws`、`.gnupg`、
+  `~/Library/Keychains`、`.netrc`……漏一项就等于泄漏一把凭据）。桌面场景请让 Agent 请求的数据目录
+  放在 home 之外的数据盘（如 `/Volumes/...`、`/data/...`），或先复制进工作区。输入框中由用户显式
+  选择的本地文件/文件夹是另一条用户发起路径，有单独且更窄的 home 规则，见下一节。
 - 细节（校验、敏感根及其子目录拒绝、Epoch 快照语义）见开发者文档《沙箱执行》3.1.5。
+
+### 在输入框中选择的本地文件与文件夹（只读 Session 挂载）
+
+用户在输入框的**文件**/**文件夹**选择器中选择本地路径后，它只作为只读上下文引用记录，**不会复制**
+到会话工作区。发送时 API 会校验该路径（批准时的写法及其 canonical 目标），并以只读挂载加入 Session
+的 Permission Epoch：
+
+- 在支持沙箱的本机 Runner 上，选中的文件或文件夹以只读方式挂载在批准路径位置；写操作会被拒绝
+  （Linux 上为 EROFS，macOS Seatbelt 上为只读路径）。Windows 没有操作系统级沙箱，桌面端会明确提示
+  无法强制只读。
+- 挂载属于 Session 级，会跨多次发送累积（最多 16 个不同条目，按路径去重；已挂载文件夹内的文件会
+  并入该文件夹）。从输入框移除 chip 不会撤销已经加入的挂载，后续 Epoch 轮转也会保留它们。
+- 与 Agent 发起的 `request_directory_access` 不同，用户显式选择的路径可以位于 home 下，但 home
+  目录本身、其祖先目录，以及 schema 包列出的敏感凭据子树（`~/.ssh`、`~/.gnupg`、`~/.aws`、
+  `~/.azure`、`~/.kube`、`~/.docker`、`~/.config/gcloud`、`~/.config/gh`、`~/.netrc`、
+  `~/.git-credentials`、`~/.npmrc`、`~/.pypirc`、`~/Library/Keychains`）都会被拒绝，这些凭据子树的
+  任何祖先目录（例如 `~/.config` 或 `~/Library`）也会被拒绝。
+- 只有本机 Runner 会收到这些文件/文件夹挂载；远端 Runner 仍只收到不带 `kind` 的 D1 ticket 挂载，
+  收不到用户本地上下文路径，API 在派发前会将其过滤掉。
+
+细节（校验、敏感根、Epoch 原子性与远端过滤）见开发者文档《沙箱执行》。
 
 ## 环境管理
 

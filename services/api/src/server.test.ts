@@ -4684,6 +4684,111 @@ test("a pressed run that carries a composer reference reaches the turn that read
   );
 });
 
+test("a pressed run with a local_path reference registers the read-only mount before the running turn reads it", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-local-context-${Date.now()}-${process.pid}`);
+  const contextRoot = resolve(process.cwd(), ".tmp", `pressed-run-local-context-file-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  await mkdir(contextRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  context.after(() => removeTestRoot(contextRoot));
+  const contextFile = resolve(contextRoot, "notes.txt");
+  await writeFile(contextFile, "local context for the running turn\n");
+  // A queued send-now message is consumed by the running turn instead of starting
+  // its own run, so it is the delivery path that must extend the Session epoch;
+  // without that the running turn reads a local_path reference the sandbox never
+  // mounts. Hold the first request open so the message is written and named
+  // before the boundary can hand it over.
+  const modelServer = await startToolThenAnswerModel(context);
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin, { baseUrl: modelServer.baseUrl });
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Pressed local context project" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Pressed local context session" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const json = { ...authorization, "content-type": "application/json" };
+
+  const readCurrentEpoch = (): PermissionEpoch | undefined => {
+    const database = new DatabaseSync(resolve(tempRoot, "catalog.sqlite"), { readOnly: true });
+    try {
+      const row = database.prepare("SELECT json FROM catalog_state WHERE id = 1").get() as { json: string };
+      const catalog = JSON.parse(row.json) as {
+        permissionEpochs: PermissionEpoch[];
+        sessions: Array<{ id: string; permissionEpochId?: string }>;
+      };
+      const currentSession = catalog.sessions.find((entry) => entry.id === session.body.id);
+      return catalog.permissionEpochs.find((epoch) => epoch.id === currentSession?.permissionEpochId);
+    } finally {
+      database.close();
+    }
+  };
+
+  const running = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({ content: "Hold the first answer." }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(running.response.status, 201);
+  await waitForRunStatus(origin, session.body.id, running.body.id, "running");
+  await modelServer.requested;
+
+  const pressed = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs`, {
+    body: JSON.stringify({
+      content: "Read the attached file now.",
+      references: [{ id: contextFile, kind: "local_path", label: "notes.txt", path: contextFile, pathKind: "file" }],
+    }),
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(pressed.response.status, 201);
+  assert.equal(pressed.body.status, "queued");
+  const before = readCurrentEpoch();
+  assert.ok(before, "the Session has a current Permission Epoch before delivery");
+  assert.deepEqual(before.directoryMounts ?? [], [], "queueing alone does not mount the selected path");
+
+  const delivery = await jsonRequest<SessionRun>(`${origin}/api/sessions/${session.body.id}/runs/${pressed.body.id}/deliver`, {
+    headers: json,
+    method: "POST",
+  });
+  assert.equal(delivery.response.status, 200);
+  await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }),
+    ({ body }) => body.find((run) => run.id === pressed.body.id)?.userMessageId !== undefined,
+    { description: "the pressed run's message to be written and named", describe: ({ body }) => JSON.stringify(body) },
+  );
+  const mounted = readCurrentEpoch();
+  assert.ok(mounted, "the Session still has a current Permission Epoch after delivery");
+  assert.notEqual(mounted.id, before.id, "delivery creates a new Permission Epoch carrying the mount");
+  assert.deepEqual(
+    mounted.directoryMounts,
+    [{ kind: "file", path: contextFile }],
+    "the pressed local_path is mounted on the Session epoch before the boundary reads the message",
+  );
+
+  modelServer.release();
+  await waitForRunStatus(origin, session.body.id, running.body.id, "completed");
+  const settled = (await jsonRequest<SessionRun[]>(`${origin}/api/sessions/${session.body.id}/runs`, { headers: authorization }))
+    .body.find((run) => run.id === pressed.body.id)!;
+  assert.equal(settled.status, "cancelled", "the pressed run is consumed by the running turn");
+  assert.equal(settled.consumedByRunId, running.body.id);
+  assert.equal(settled.startedAt, undefined);
+
+  assert.equal(modelServer.requests.length, 2, "one request per turn, and no second run");
+  const reading = modelServer.requests[1]!;
+  const readSentence = reading.filter((message) => message.role === "user"
+    && typeof message.content === "string" && message.content.includes("Read the attached file now."));
+  assert.equal(readSentence.length, 1, "the turn that read it carries the sentence once");
+  assert.match(String(readSentence[0]!.content), /Structured context references:/);
+  assert.ok(String(readSentence[0]!.content).includes(contextFile), "the reading turn sees the attached path");
+  assert.deepEqual(readCurrentEpoch()?.directoryMounts, [{ kind: "file", path: contextFile }],
+    "the mount stays on the Session epoch after the turn");
+});
+
 test("a press made while JiuwenSwarm's own sub-agents share the gateway stays queued and writes no message", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-swarm-subagents-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

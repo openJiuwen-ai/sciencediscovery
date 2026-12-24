@@ -144,9 +144,12 @@ function normalizeMountPath(path: string): string {
  * Why a canonicalized POSIX path may not be granted as read-only context
  * through the user's home directory, or `undefined` when it is allowed.
  * Refuses the home directory itself, any ancestor of it, and the credential
- * subtrees listed in {@link DENIED_HOME_CONTEXT_SUBTREES}. The home argument
- * is explicit so this stays a pure function shared by the API and Runner
- * without either layer importing the other, and callers pass `os.homedir()`.
+ * subtrees listed in {@link DENIED_HOME_CONTEXT_SUBTREES}. An ancestor of a
+ * credential subtree (for example `~/.config` or `~/Library`) is refused too:
+ * binding it would expose the credential path nested inside it. The home
+ * argument is explicit so this stays a pure function shared by the API and
+ * Runner without either layer importing the other, and callers pass
+ * `os.homedir()`.
  */
 export function homeContextPathDenial(home: string, path: string): string | undefined {
   if (typeof home !== "string" || !home.startsWith("/") || home === "/") return undefined;
@@ -159,6 +162,7 @@ export function homeContextPathDenial(home: string, path: string): string | unde
     const relative = target.slice(homePath.length + 1);
     for (const denied of DENIED_HOME_CONTEXT_SUBTREES) {
       if (relative === denied || relative.startsWith(`${denied}/`)) return `the credential location ~/${denied}`;
+      if (denied.startsWith(`${relative}/`)) return `an ancestor of the credential location ~/${denied}`;
     }
   }
   return undefined;

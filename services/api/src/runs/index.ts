@@ -2123,6 +2123,43 @@ async function executeAgentRun(
           // leaves the sentence recoverable rather than lost or doubled.
           const claimed = await store.claimSessionRunDelivery(sessionId, entry.id);
           if (claimed === undefined || claimed.deliveryMessageId === undefined) continue;
+          // A queued message consumed by the running answer never starts its own
+          // run, so this is its only chance to register composer local context
+          // on the Session. Validate the references again (the targets may have
+          // moved since queueing) and extend the epoch before the boundary can
+          // hand the message to the model. A refused path fails this queued run
+          // without writing the sentence, matching a normal run whose composer
+          // context is rejected before execution.
+          try {
+            const contextMounts = await localContextMountsFromReferences(entry.references ?? []);
+            if (contextMounts.length) {
+              await store.extendSessionPermissionEpoch(sessionId, contextMounts, "Local context added to the Session");
+            }
+          } catch (error) {
+            runLog.warn("queued_delivery_local_context_failed", {
+              errorMessage: shortErrorMessage(error),
+              deliveredRunId: entry.id,
+              runId,
+              sessionId,
+            });
+            try {
+              const failed = await store.updateSessionRun(sessionId, entry.id, {
+                deliveryMessageId: undefined,
+                error: runFailureMessage(error),
+                finishedAt: new Date().toISOString(),
+                status: "failed",
+              });
+              await publishRunEvent(store, sessionId, entry.id, { run: failed, status: failed.status, type: "run.status" });
+            } catch (failError) {
+              runLog.warn("queued_delivery_local_context_fail_record_failed", {
+                errorMessage: shortErrorMessage(failError),
+                deliveredRunId: entry.id,
+                runId,
+                sessionId,
+              });
+            }
+            continue;
+          }
           const message = await store.appendDeliveredMessage(sessionId, claimed.deliveryMessageId,
             entry.prompt, entry.references);
           // The reader took the press back while this write was in flight: the

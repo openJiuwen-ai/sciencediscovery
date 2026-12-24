@@ -227,6 +227,34 @@ Epoch / 旧 Runner（无 `directoryMounts` 字段）行为不变（读取函数�
 Windows（provider `none`）不解析 POSIX 挂载，行为不变；macOS Seatbelt 侧授权目录并入
 `readPaths`，保持“可读不可写”的跨平台语义。
 
+#### 在输入框中选择的本地上下文（只读 Session 挂载）
+
+这条路径与上面的 Agent 发起 D1 授权相互独立。用户在输入框的**文件**/**文件夹**选择器中选择
+本地路径后，桌面端记录一条 `local_path` 上下文引用；它是只读上下文，不会复制到工作区。
+`localContextMountsFromReferences` 会同时校验批准时的写法及其 canonical 目标（绝对路径、不含
+`.`/`..` 段、长度与控制字符限制、存在且 file/folder 类型匹配、不是敏感根或沙箱保留路径、不触发
+home/凭据拒绝），随后 API 通过 `extendSessionPermissionEpoch` 把 `{ kind, path }` 条目加入
+Session 的 Permission Epoch。
+
+- **home 规则。** 用户显式选择的路径可以位于服务账号 home 目录下；但 home 目录本身、home 的任何
+  祖先，以及 `DENIED_HOME_CONTEXT_SUBTREES` 中的凭据子树（`.ssh`、`.gnupg`、`.aws`、`.azure`、
+  `.kube`、`.docker`、`.config/gcloud`、`.config/gh`、`.netrc`、`.git-credentials`、`.npmrc`、
+  `.pypirc`、`Library/Keychains`）都会被拒绝，这些凭据子树的任何祖先目录也会被拒绝：`~/.config`
+  会暴露 `~/.config/gcloud`、`~/.config/gh`，`~/Library` 会暴露 `~/Library/Keychains`，因此两者
+  同样被拒。`~/.config/other` 与 `~/Documents` 仍然允许。schema 包的 `homeContextPathDenial` 是
+  API admission 与 Runner 守卫共用的唯一校验入口。
+- **何时加入。** 普通 run 会在校验通过后、消息持久化前扩展 Epoch，因此被拒绝的消息（包括超过 16
+  项上限的）不会扩大权限。被运行中回答消费的 queued 消息不会启动自己的 run；其投递路径会在消息于
+  下一个回合边界交给模型之前校验引用并扩展 Session Epoch。校验或扩展失败时，该 queued run 以该错误
+  失败，消息不会写入。挂载是 Session 级、按类型与路径去重，已挂载文件夹内的文件会被剪枝，总数最多
+  16 项；从输入框移除 chip 不撤销挂载，后续 Epoch 轮转保留累积集合。
+- **Runner 与远端过滤。** 本机 Runner 在绑定前会重新校验每个挂载：`realpath`、存在性与类型必须
+  匹配；D1 敏感根、沙箱保留路径、home/凭据拒绝以及 Runner dataDir 重叠都会被拒绝；Linux 使用
+  `--ro-bind <realpath> <批准路径>`，macOS 使用只读 Seatbelt 路径。`permissionEpochForRunner` 只把
+  Epoch 原样交给本机 Runner（`LOCAL_RUNNER_ID`）；远端 Runner 收到的 Epoch 会去掉 `directoryMounts`
+  中带 `kind` 的条目，只保留 D1 ticket 挂载。Windows（provider `none`）没有操作系统级沙箱，无法
+  强制只读，输入框会明确提示这一点。
+
 ### 3.2 沙箱内的 Ascend NPU
 
 选中的昇腾芯片会被交进沙箱。这份文档早先写的是做不到——因为在 bwrap namespace 里探测会报 `Container ID verify failed (session ct_id=0; device ct_id=...)`。那次测量是在宿主整个 `/dev` 都可见的情况下做的，这个报错是驱动在那种情况下的正常反应，而不是设备直通的限制：进入 mount namespace 后，驱动按调用者 `/dev` 里可见的卡枚举，且是 all-or-nothing，只要有一张卡被别的租户占着，整次调用就对所有卡失败。只暴露选中的芯片就不再满足这个条件，910B3 上沙箱内的 `npu-smi info` 与 MindSpore 都能正常跑。
