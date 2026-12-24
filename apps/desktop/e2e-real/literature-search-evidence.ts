@@ -92,9 +92,9 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseCoordinatedSource = `${chineseSourceToken}(?:${chineseSourceSeparator}${chineseSourceToken})*`;
   const chineseConnector = "(?:通过|经由|从|在|由|经|于)";
   const chineseOriginConnector = "来自";
-  const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共|总共|一共)";
+  const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共同|分别|一起|共|总共|一共)";
   const chineseAdverbs = `(?:${chineseAdverb}\\s*)*`;
-  const chinesePassive = `${chineseAdverbs}(?:是\\s*)?(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}`;
+  const chinesePassive = `${chineseAdverbs}(?:是\\s*)?(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:所\\s*)?`;
   const chineseVerbPrefix = `${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}`;
   const chineseClaimGuard = "(?<!(?:没有|并未|并非|不是|没|无|未)\\s?)";
   const chineseCountFirstClaim = new RegExp(
@@ -122,7 +122,14 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // Bounded Chinese 是...的 focus predicate with 来自 attribution,
   // e.g. 两篇论文是来自 bioRxiv 的 and 两篇论文都是来自 bioRxiv 的。
   const chineseFocusOriginClaim = new RegExp(
-    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}的`,
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}(?:于)?\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}的`,
+    "iu",
+  );
+  // Bounded count-first 来自 source predicate claims, e.g. 两篇论文来自 bioRxiv,
+  // 两篇论文均来自 bioRxiv and 两篇论文是来自于 bioRxiv 的. End anchoring keeps
+  // trailing qualifiers such as 尚未正式发表 from being treated as result claims.
+  const chineseOriginPredicateClaim = new RegExp(
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?:是\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}(?:于)?\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:的)?\\s*[。.!?！？]*\\s*$`,
     "iu",
   );
   const chineseVerbFirstClaim = new RegExp(
@@ -183,7 +190,8 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       || passiveResultClaim.test(positive) || chineseCountFirstClaim.test(positive)
       || chineseFocusClaim.test(positive) || chineseAttributiveClaim.test(positive)
       || chineseSourceFirstClaim.test(positive) || chineseFocusOriginClaim.test(positive)
-      || chineseVerbFirstClaim.test(positive) || chineseSourceAttributedCitation.test(text)
+      || chineseVerbFirstClaim.test(positive) || chineseOriginPredicateClaim.test(text)
+      || chineseSourceAttributedCitation.test(text)
       || chinesePredicativeCitation.test(text) || chineseDoubleNegatedCitation.test(text)
       || chineseContrastCitation.test(text)
       || (unsupportedVenueMention.test(text) && !negativeClause(text));
