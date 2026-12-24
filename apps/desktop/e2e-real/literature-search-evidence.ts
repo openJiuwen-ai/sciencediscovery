@@ -133,17 +133,24 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // retrieval predicates (e.g. 来自 bioRxiv 的两篇预印本被引用 and
   // 两篇论文来自 bioRxiv，并被引用) without letting an unrelated negation in the
   // same clause suppress the positive predicate.
-  const chineseCitationPredicate = "(?:已?被引用|已?纳入(?:综述)?|被检索到)";
+  const chineseCitationPredicate = "(?:已?被(?:引用|纳入(?:综述)?)|已?纳入(?:综述)?|被检索到)";
   // Bounded positive linking adverbs/connectors before the citation predicate;
   // negations (没有/未/不) are intentionally excluded and guarded separately.
-  const chineseCitationLink = "(?:(?:也|还|均|都|且|并且|并|同时|已经|已)\\s*|[，,]\\s*)*";
-  const chineseNegatedPlacement = "(?<!(?:没有|并未|未|不|没|无|非)\\s*(?:将|把)\\s*)";
+  const chineseCitationLink = "(?:(?:也|还|均|都|且|并且|并|同时|已经|现|已)\\s*|[，,]\\s*)*";
+  const chineseNegatedPlacement = "(?<!(?:没有|并未|未|不|没|无|非)\\s*(?:(?:能够|能|可|会|曾|再|得)\\s*)?(?:将|把)\\s*)";
+  const chineseSourceAttribution = `(?:${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}|${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseResultNoun})`;
   const chineseSourceAttributedCitation = new RegExp(
-    `${chineseClaimGuard}${chineseNegatedPlacement}(?:${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}|${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseResultNoun})\\s*${chineseCitationLink}${chineseCitationPredicate}`,
+    `${chineseClaimGuard}${chineseNegatedPlacement}${chineseSourceAttribution}\\s*${chineseCitationLink}${chineseCitationPredicate}`,
     "iu",
   );
   const chinesePredicativeCitation = new RegExp(
     `${chineseClaimGuard}${chineseNegatedPlacement}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*${chineseCitationLink}${chineseCitationPredicate}`,
+    "iu",
+  );
+  // Bounded contrast clause: a source-attributed count noun followed within the
+  // same sentence by 但/不过/却 and a positive citation predicate still claims the source.
+  const chineseContrastCitation = new RegExp(
+    `${chineseClaimGuard}${chineseNegatedPlacement}${chineseSourceAttribution}[^。！？；;]{0,40}?(?:但|不过|却)\\s*${chineseCitationLink}${chineseCitationPredicate}`,
     "iu",
   );
   const outsideClaims = /\b(?:succeeded|succeed(?:s)?|successful(?:ly)?|success)\b|(?<![未不没])(?:检索|查询)成功|(?<![未不没])成功(?:检索|返回|获取)|返回了?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)|(?:检索到|找到|发现|获取到|获得)(?:了)?\s*(?:[1-9]\d*|[一二两三四五六七八九十]+)\s*(?:篇|条|项)?\s*(?:可用|有效|匹配|相关)?的?\s*(?:预印本|记录|结果|论文|文献)/iu;
@@ -161,7 +168,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       || chineseFocusClaim.test(positive) || chineseAttributiveClaim.test(positive)
       || chineseSourceFirstClaim.test(positive) || chineseFocusOriginClaim.test(positive)
       || chineseVerbFirstClaim.test(positive) || chineseSourceAttributedCitation.test(text)
-      || chinesePredicativeCitation.test(text);
+      || chinesePredicativeCitation.test(text) || chineseContrastCitation.test(text);
   };
   const authorLike = (core: string) => /\b(?:[A-Z][A-Za-z]*(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*(?:\s+(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
     && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|early|late|mid|midyear|spring|summer|autumn|winter|throughout|as|q[1-4]|fy)$/iu.test(core);

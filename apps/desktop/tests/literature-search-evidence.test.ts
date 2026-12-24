@@ -222,6 +222,13 @@ test("Chinese preposed result claims are rejected in Methods and outside Methods
     "两篇论文来自 bioRxiv 且被引用。",
     "两篇论文来自 bioRxiv，并且被引用。",
     "两篇论文来自 bioRxiv 且已纳入综述。",
+    "来自 bioRxiv 的两篇预印本也被纳入综述。",
+    "来自 bioRxiv 的两篇预印本还被纳入综述。",
+    "两篇论文来自 bioRxiv，并被纳入综述。",
+    "两篇论文来自 bioRxiv 且被纳入综述。",
+    "来自 bioRxiv 的两篇预印本虽然未被引用，但已纳入综述。",
+    "来自 bioRxiv 的两篇预印本此前未被引用，但现已纳入综述。",
+    "来自 bioRxiv 的两篇预印本因为检索失败未被列入，但已纳入综述。",
     "bioRxiv 检索成功，返回了两篇预印本。",
   ];
   for (const claim of claims) {
@@ -279,6 +286,15 @@ test("truthful Chinese negative bioRxiv wording is accepted while double negatio
     "没有把两篇来自 bioRxiv 的预印本纳入综述。",
     "未将两篇来自 bioRxiv 的预印本纳入综述。",
     "未把来自 bioRxiv 的两篇预印本纳入分析。",
+    "不会将来自 bioRxiv 的两篇预印本纳入综述。",
+    "不能将来自 bioRxiv 的两篇预印本纳入综述。",
+    "不会把两篇来自 bioRxiv 的预印本纳入综述。",
+    "不能把来自 bioRxiv 的两篇预印本纳入综述。",
+    "不得将来自 bioRxiv 的两篇预印本纳入综述。",
+    "不可将来自 bioRxiv 的两篇预印本纳入综述。",
+    "未曾将来自 bioRxiv 的两篇预印本纳入综述。",
+    "两篇来自 bioRxiv 的预印本没有被纳入综述。",
+    "来自 bioRxiv 的两篇预印本未纳入综述。",
   ];
   for (const negative of negatives) {
     assert.deepEqual(verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure,
