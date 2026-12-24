@@ -90,6 +90,18 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseSourceToken = "(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\\s*[上中里])?";
   const chineseSourceSeparator = "(?:\\s*(?:和|与|及|以及|、)\\s*)";
   const chineseCoordinatedSource = `${chineseSourceToken}(?:${chineseSourceSeparator}${chineseSourceToken})*`;
+  // Clause-level fallback for Chinese source-attributed result claims that may
+  // not put a result verb directly after a count+noun phrase (e.g. 来自 bioRxiv 的两篇预印本被引用).
+  // Requires a bounded source token, a measured count and a result noun, and
+  // skips clauses carrying any Chinese negation marker.
+  const chineseRequiredMeasure = "(?:\\s*(?:篇|条|项))";
+  const chineseMeasuredCount = new RegExp(`${chineseCount}${chineseRequiredMeasure}`, "u");
+  const chineseClauseSource = new RegExp(chineseCoordinatedSource, "iu");
+  const chineseClauseResultNoun = new RegExp(chineseResultNoun, "u");
+  const chineseNegationMarker = /[未不没无非]/u;
+  const chineseClauseClaim = (text: string) => !chineseNegationMarker.test(text)
+    && chineseClauseSource.test(text) && chineseMeasuredCount.test(text)
+    && chineseClauseResultNoun.test(text);
   const chineseConnector = "(?:通过|经由|从|在|由|经|于)";
   const chineseOriginConnector = "来自";
   const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共|总共|一共)";
@@ -143,7 +155,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       || passiveResultClaim.test(positive) || chineseCountFirstClaim.test(positive)
       || chineseFocusClaim.test(positive) || chineseAttributiveClaim.test(positive)
       || chineseSourceFirstClaim.test(positive) || chineseFocusOriginClaim.test(positive)
-      || chineseVerbFirstClaim.test(positive);
+      || chineseVerbFirstClaim.test(positive) || chineseClauseClaim(text);
   };
   const authorLike = (core: string) => /\b(?:[A-Z][A-Za-z]*(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*(?:\s+(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
     && !/\b(?:in|during|by|since|from|the|a|an|this|that|these|those|on|at|for|to|of|between|after|before|until|through|over|under|it|its|their|our|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|early|late|mid|midyear|spring|summer|autumn|winter|throughout|as|q[1-4]|fy)$/iu.test(core);
