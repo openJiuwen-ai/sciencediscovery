@@ -220,6 +220,12 @@ export interface RecordExecutionOptions {
 
 export type RecordShellExecutionOptions = Omit<RecordExecutionOptions, "environmentRevisionId" | "language"> & import("@sciencediscovery/schema").ShellRecoveryOptions & {
   environmentId?: string;
+  /**
+   * Dispatch-time revision of `environmentId`, resolved by the coordinator and
+   * forwarded so the Runner can reject a request whose environment moved while
+   * it waited in queue (W18, D3 F-D). Absent keeps lease-only resolution.
+   */
+  environmentRevisionId?: string;
   cwd?: string;
   /** Trusted coordinator supplies a durable identity and joins the Runner result. */
   executionId?: string;
@@ -1036,6 +1042,7 @@ export class ProvenanceRecorder {
         ...(options.recoveryMetadataPath ? { recoveryMetadataPath: options.recoveryMetadataPath } : {}),
         ...(options.recoveryContext ? { recoveryContext: options.recoveryContext } : {}),
         ...(options.environmentId ? { environmentId: options.environmentId } : {}),
+        ...(options.environmentRevisionId ? { environmentRevisionId: options.environmentRevisionId } : {}),
         ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
         ...(options.executionTimeoutMs !== undefined ? { executionTimeoutMs: options.executionTimeoutMs } : {}),
         ...(options.kernelIdleTimeoutMs !== undefined ? { kernelIdleTimeoutMs: options.kernelIdleTimeoutMs } : {}),
