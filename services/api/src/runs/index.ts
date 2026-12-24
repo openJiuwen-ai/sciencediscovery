@@ -4168,6 +4168,13 @@ async function executeAgentRun(
       }
     }
     await flushWorkspaceRefresh();
+    // Settle unconsumed review feedback before the terminal failed event and
+    // status become observable. Otherwise a client that sees `failed` can read
+    // the transient `live_run_waiting_for_turn_boundary` decision announced
+    // while this run was still alive instead of its final delivery outcome.
+    stopReviewFeedbackPoll();
+    await reviewFeedbackRefreshRunning;
+    await finalizeUnconsumedReviewFeedback("failed");
     await emit({
       error: runFailureMessage(error),
       errorCode: classifyRunFailure(error),

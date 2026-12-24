@@ -10,6 +10,7 @@ import type { ModelClientPolicy, streamModelTurn } from "@sciencediscovery/model
 import { registerVisionImage } from "@sciencediscovery/workspace";
 import { prepareModelGateway } from "./agent-run/jiuwenswarm-model-gateway.js";
 import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { SessionStore } from "./store.js";
 
 test("R2-CAPI-015 automatic feedback is read-only, survives a failed Lead turn and is consumed only by a successful new user task", { timeout: 130000 }, async context => {
   const f = await nativeArtifactFixture(context);
@@ -120,6 +121,71 @@ test("R2-CAPI-015 live feedback is not recorded as injected when the model reque
     assert.equal(retained.delivery?.runId, run.id);
   } finally {
     f.control.holdAt = 0; f.control.fail = false; f.release();
+  }
+});
+
+test("R2-CAPI-015 live feedback delivery is finalized before the failed run becomes observable", { timeout: 130000 }, async context => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const f = await nativeArtifactFixture(context, {}, undefined, undefined, {
+    createSessionStore: (root, config) => {
+      const store = new SessionStore(root, {
+        gatewayIdleTimeoutMs: config.gatewayIdleTimeoutMs,
+        gatewayTurnTimeoutMs: config.gatewayTurnTimeoutMs,
+        kernelIdleTimeoutMs: config.kernelIdleTimeoutMs,
+        permissionWaitTimeoutMs: config.permissionWaitTimeoutMs,
+        runnerExecTimeoutMs: config.runnerExecTimeoutMs,
+      }, {
+        runnerMaxOutputBytes: config.runnerMaxOutputBytes,
+        runnerMaxWorkspaceBytes: config.runnerMaxWorkspaceBytes,
+        uploadMaxFileBytes: config.workspaceUpload.maxFileBytes,
+        uploadMaxRequestBytes: config.workspaceUpload.maxRequestBytes,
+      }, config.memoryGraph.neo4jPassword, config.memoryGraph.available !== false, config.accountsBaseUrl);
+      const record = store.recordReviewFeedbackDelivery.bind(store);
+      store.recordReviewFeedbackDelivery = async (sessionId, feedbackId, delivery) => {
+        if (delivery.reason === "run_ended_before_injection") {
+          entered.resolve();
+          await release.promise;
+        }
+        return record(sessionId, feedbackId, delivery);
+      };
+      return store;
+    },
+  });
+  const firstPath = await f.upload(`ordered-${Date.now()}-a.md`, "# First ordered artifact\n");
+  const secondPath = await f.upload(`ordered-${Date.now()}-b.md`, "# Second ordered artifact\n");
+  f.planned.push(
+    { name: "declare_artifact", arguments: { path: firstPath, name: "ordered-first.md" } },
+    { name: "declare_artifact", arguments: { path: secondPath, name: "ordered-second.md" } },
+  );
+  f.control.holdAt = 2;
+  try {
+    const run = await f.start("Publish both prepared files in this turn.");
+    const task = (await waitFor(f.tasks, rows => rows.some(row => row.status === "completed"), 90000))[0]!;
+    const ready = (await waitFor(f.feedback, rows => rows.some(row => row.taskId === task.id && row.status === "ready"), 30000))
+      .find(row => row.taskId === task.id)!;
+    assert.equal(ready.delivery?.reason, "live_run_waiting_for_turn_boundary");
+    await new Promise(done => setTimeout(done, 900));
+    f.control.holdAt = 0;
+    f.control.fail = true;
+    f.release();
+    await Promise.race([
+      entered.promise,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("feedback delivery finalization never started")), 30000).unref()),
+    ]);
+    const observed = await (await f.api.request(`/api/sessions/${f.sessionId}/runs/${run.id}`)).json() as SessionRun;
+    assert.notEqual(observed.status, "failed", "a failed run status must not be visible before feedback delivery is finalized");
+    const events = await (await f.api.request(`/api/sessions/${f.sessionId}/runs/${run.id}/events`)).json() as Array<{ event: { type: string } }>;
+    assert.equal(events.some(row => row.event.type === "run.failed"), false, "run.failed must not be emitted before feedback delivery is finalized");
+    release.resolve();
+    assert.equal((await f.settle(run, 30000)).status, "failed");
+    const retained = (await f.feedback()).find(row => row.taskId === task.id)!;
+    assert.equal(retained.status, "ready");
+    assert.equal(retained.delivery?.status, "deferred");
+    assert.equal(retained.delivery?.reason, "run_ended_before_injection");
+    assert.equal(retained.delivery?.runId, run.id);
+  } finally {
+    f.control.holdAt = 0; f.control.fail = false; release.resolve(); f.release();
   }
 });
 

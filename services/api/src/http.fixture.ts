@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { closeApiServer, createApiServer, type ServerConfig, type ApiServerDependencies } from "./http/index.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
+import type { SessionStore } from "./store.js";
 
 export async function ownedHttp(handler: RequestListener) {
   const server = createServer(handler);
@@ -43,7 +44,10 @@ export async function apiFixture(
   context: { after(fn: () => Promise<unknown>): void },
   overrides: Partial<ServerConfig> = {},
   dependencies: ApiServerDependencies = {},
-  options: { createServer?: typeof createApiServer } = {},
+  options: {
+    createServer?: typeof createApiServer;
+    createSessionStore?: (root: string, config: ServerConfig) => SessionStore;
+  } = {},
 ) {
   const createServerImpl = options.createServer ?? createApiServer;
   const root = await mkdtemp(resolve(tmpdir(), "round2-http-"));
@@ -52,10 +56,15 @@ export async function apiFixture(
   let server: Server | undefined;
   let origin = "";
   const stop = async () => { if (server) { const current = server; server = undefined; await closeApiServer(current); } };
+  const startDependencies = () => {
+    const sessionStore = options.createSessionStore?.(root, config);
+    return { mcpTransport: offlineMcpTransport,
+      measureResearchPackageCapacity: async () => ({ freeDiskBytes: Infinity, freeMemoryBytes: Infinity }),
+      ...dependencies, ...(sessionStore ? { sessionStore } : {}) };
+  };
   const start = async () => {
     if (!allocateCallbackPort) {
-      server = createServerImpl(config, { mcpTransport: offlineMcpTransport,
-        measureResearchPackageCapacity: async () => ({ freeDiskBytes: Infinity, freeMemoryBytes: Infinity }), ...dependencies });
+      server = createServerImpl(config, startDependencies());
       await new Promise<void>(done => server!.listen(config.port, "127.0.0.1", done));
       origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       return;
@@ -68,8 +77,7 @@ export async function apiFixture(
       const candidatePort = (reservation.server.address() as AddressInfo).port;
       await reservation.close();
       config.port = candidatePort;
-      const candidate = createServerImpl(config, { mcpTransport: offlineMcpTransport,
-        measureResearchPackageCapacity: async () => ({ freeDiskBytes: Infinity, freeMemoryBytes: Infinity }), ...dependencies });
+      const candidate = createServerImpl(config, startDependencies());
       try {
         await new Promise<void>((resolve, reject) => {
           candidate.once("error", reject);

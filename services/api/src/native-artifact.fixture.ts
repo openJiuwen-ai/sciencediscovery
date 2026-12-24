@@ -4,6 +4,7 @@ import type { ServerResponse } from "node:http";
 import type { ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
 import { apiFixture, discoverOwnedModelTool, ownedHttp } from "./http.fixture.js";
 import type { ApiServerDependencies, ServerConfig } from "./http/index.js";
+import type { SessionStore } from "./store.js";
 
 
 export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => boolean, timeoutMs = 15000): Promise<T> {
@@ -29,7 +30,12 @@ function currentPrompt(body: Record<string, unknown>): string {
 
 export async function nativeArtifactFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {},
   respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies,
-  { discoverDeferredTools = false, isolateBackgroundWakes = false } = {}) {
+  { discoverDeferredTools = false, isolateBackgroundWakes = false,
+    createSessionStore }: {
+    discoverDeferredTools?: boolean;
+    isolateBackgroundWakes?: boolean;
+    createSessionStore?: (root: string, config: ServerConfig) => SessionStore;
+  } = {}) {
   type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string; discover?: boolean; prompt?: string };
   const planned: Array<PlannedTool | PlannedTool[]> = [];
   const discoveryAttempts = new WeakSet<object>();
@@ -93,7 +99,7 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
     const finish = () => send(delta, reply?.finishReason ?? (tools.length ? "tool_calls" : "stop"));
     if (control.hold || (control.holdAt > 0 && modelRequests.length >= control.holdAt)) pending.push(finish); else finish();
   }); context.after(model.close);
-  const api = await apiFixture(context, overrides, dependencies);
+  const api = await apiFixture(context, overrides, dependencies, { createSessionStore });
   const profile = await api.json("/api/models", { name: "owned native artifact", model: "owned-native", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-native-token", baseUrl: `${model.url}/v1` }, "POST");
   assert.equal(profile.status, 201);
   const created = await api.json("/api/projects", { name: "owned native artifact lifecycle" }, "POST");
