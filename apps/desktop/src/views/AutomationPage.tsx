@@ -185,6 +185,52 @@ function timingPreview(form: FormState): string {
   return TEXT.automation.timing.cron(form.cron.trim() || "…", form.timezone.trim() || "UTC");
 }
 
+function timezoneLabel(zone: string): string {
+  try {
+    const offsetName = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortOffset" }).formatToParts(new Date())
+      .find((part) => part.type === "timeZoneName")?.value ?? "GMT";
+    const match = /GMT([+-])(\d{1,2})(?::(\d{2}))?/u.exec(offsetName);
+    let offset = "UTC+00:00";
+    if (match) {
+      const sign = match[1] === "-" ? "-" : "+";
+      offset = `UTC${sign}${match[2]!.padStart(2, "0")}:${(match[3] ?? "00").padStart(2, "0")}`;
+    } else if (/GMT|UTC/u.test(offsetName)) {
+      offset = "UTC+00:00";
+    }
+    const name = new Intl.DateTimeFormat(TEXT.languageTag, { timeZone: zone, timeZoneName: "long" }).formatToParts(new Date())
+      .find((part) => part.type === "timeZoneName")?.value;
+    return name ? `${offset} · ${name}` : offset;
+  } catch {
+    return zone;
+  }
+}
+
+function repeatChoice(form: FormState): string {
+  if (form.kind === "daily") return "daily";
+  if (form.kind === "weekly") return "weekly";
+  if (form.kind === "cron") return "cron";
+  return form.intervalUnit === "hours" ? "everyHours" : form.intervalUnit === "days" ? "everyDays" : "everyMinutes";
+}
+
+function applyRepeatChoice(form: FormState, choice: string): FormState {
+  if (choice === "daily") return { ...form, kind: "daily" };
+  if (choice === "weekly") return { ...form, kind: "weekly" };
+  if (choice === "cron") return { ...form, kind: "cron" };
+  const unit: IntervalUnit = choice === "everyHours" ? "hours" : choice === "everyDays" ? "days" : "minutes";
+  return { ...form, kind: "interval", intervalUnit: unit };
+}
+
+function relativeFuture(value: string | undefined): string {
+  if (!value) return "";
+  const diff = Date.parse(value) - Date.now();
+  if (!Number.isFinite(diff) || diff <= 0) return "";
+  const seconds = Math.round(diff / 1000);
+  if (seconds < 60) return TEXT.automation.nextRelative.seconds(seconds);
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return TEXT.automation.nextRelative.minutes(minutes);
+  return TEXT.automation.nextRelative.hours(Math.round(minutes / 60));
+}
+
 function formatTime(value: string | undefined): string {
   if (!value) return "—";
   const date = new Date(value);
@@ -212,6 +258,8 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
   const [armedDelete, setArmedDelete] = useState<string>();
   const [deliveries, setDeliveries] = useState<ScheduleDelivery[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
   const deleteTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const selected = useMemo(() => schedules.find((task) => task.id === selectedId), [schedules, selectedId]);
@@ -354,19 +402,43 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
 
   const title = sessionTitle?.trim() || TEXT.automation.sessionUntitled;
   const editing = mode !== "list";
+  const dirty = mode === "new"
+    ? form.title.trim() !== "" || form.prompt.trim() !== ""
+    : selected !== undefined && JSON.stringify(form) !== JSON.stringify(formFromTask(selected));
+  const timezoneChoices = useMemo(() => {
+    const list = [form.timezone, "Asia/Shanghai", "Etc/GMT-8", "UTC", "Asia/Tokyo", "Europe/London", "America/New_York"];
+    return [...new Set(list.filter((zone) => zone.trim() !== ""))];
+  }, [form.timezone]);
 
   return (
     <aside aria-label={TEXT.automation.title} className="automation-panel" role="complementary">
-      <header className="automation-panel-head">
-        <button className="automation-panel-title" onClick={openList} title={TEXT.automation.title} type="button">
-          {TEXT.automation.title}
-        </button>
-        <button aria-label={TEXT.automation.newTask} className="automation-add" disabled={!sessionId} onClick={openNew} title={TEXT.automation.newTask} type="button">
-          <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="18">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-        </button>
-      </header>
+      {editing ? (
+        <div className="automation-tabstrip">
+          <div className="automation-window-tab">
+            <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" viewBox="0 0 24 24" width="14">
+              <circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" />
+            </svg>
+            <span>{form.title.trim() || selected?.title || TEXT.automation.editorTitleNew}</span>
+            <button aria-label={TEXT.automation.actions.close} className="automation-tab-close" onClick={openList} type="button">×</button>
+          </div>
+          <button aria-label={TEXT.automation.newTask} className="automation-add" disabled={!sessionId} onClick={openNew} title={TEXT.automation.newTask} type="button">
+            <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+        </div>
+      ) : (
+        <header className="automation-panel-head">
+          <button className="automation-panel-title" onClick={openList} title={TEXT.automation.title} type="button">
+            {TEXT.automation.title}
+          </button>
+          <button aria-label={TEXT.automation.newTask} className="automation-add" disabled={!sessionId} onClick={openNew} title={TEXT.automation.newTask} type="button">
+            <svg aria-hidden="true" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="18">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+        </header>
+      )}
 
       {!editing ? (
         <div className="automation-panel-body">
@@ -437,7 +509,34 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
             >
               {TEXT.automation.tabs.history}
             </button>
+            <span className="automation-tab-icons">
+              <button aria-label={TEXT.automation.subtitle} onClick={() => setInfoOpen((open) => !open)} title={TEXT.automation.subtitle} type="button">
+                <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" viewBox="0 0 24 24" width="16">
+                  <circle cx="12" cy="12" r="8.5" /><path d="M12 10.5v5M12 7.8v.2" />
+                </svg>
+              </button>
+              {mode === "edit" && selected ? (
+                <button aria-label={TEXT.automation.actions.more} onClick={() => setActionsOpen((open) => !open)} title={TEXT.automation.actions.more} type="button">
+                  <svg aria-hidden="true" fill="currentColor" viewBox="0 0 24 24" height="16" width="16">
+                    <circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" />
+                  </svg>
+                </button>
+              ) : null}
+            </span>
+            {actionsOpen && selected ? (
+              <div className="automation-actions-menu" role="menu">
+                {selected.state !== "ended" ? (
+                  <button onClick={() => { setActionsOpen(false); void togglePause(selected); }} role="menuitem" type="button">
+                    {selected.state === "active" ? TEXT.automation.actions.pause : TEXT.automation.actions.resume}
+                  </button>
+                ) : null}
+                <button className="is-danger" onClick={() => { setActionsOpen(false); void remove(selected); }} role="menuitem" type="button">
+                  {TEXT.automation.actions.delete}
+                </button>
+              </div>
+            ) : null}
           </div>
+          {infoOpen ? <div className="automation-info-note">{TEXT.automation.subtitle}</div> : null}
           <div className="automation-panel-body is-editor">
             {error ? <div className="automation-error" role="alert">{error}</div> : null}
             {tab === "history" && mode === "edit" ? (
@@ -456,136 +555,156 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
                 ))}
               </div>
             ) : (
-              <div className="automation-form">
-                <label className="automation-field">
-                  <span>{TEXT.automation.fields.title}</span>
-                  <input onChange={(event) => updateForm("title", event.target.value)} placeholder={TEXT.automation.fields.titlePlaceholder} value={form.title} />
-                </label>
-                <label className="automation-field">
-                  <span>{TEXT.automation.fields.prompt}</span>
-                  <textarea
-                    onChange={(event) => updateForm("prompt", event.target.value)}
-                    placeholder={TEXT.automation.fields.promptPlaceholder}
-                    rows={3}
-                    value={form.prompt}
-                  />
-                </label>
-                <div className="automation-field">
-                  <span>{TEXT.automation.fields.target}</span>
-                  <div className="automation-segment" role="group">
-                    {(["related", "independent"] as const).map((targetMode) => (
-                      <button
-                        aria-pressed={form.targetMode === targetMode}
-                        className={form.targetMode === targetMode ? "is-active" : ""}
-                        key={targetMode}
-                        onClick={() => updateForm("targetMode", targetMode)}
-                        type="button"
-                      >
-                        {TEXT.automation.targetMode[targetMode]}
-                      </button>
-                    ))}
-                  </div>
-                  {form.targetMode === "related" ? (
-                    <div className="automation-target-card">
-                      <span>{TEXT.automation.fields.relatedSession}</span>
-                      <strong>{title}</strong>
+              <div className="automation-detail">
+                {selected !== undefined || mode === "edit" ? (
+                  <>
+                    <h1 className="automation-detail-title">{form.title.trim() || selected?.title || TEXT.automation.editorTitleNew}</h1>
+                    <div className="automation-detail-subtitle">
+                      {selected?.nextAt
+                        ? TEXT.automation.nextRunRelative(formatTime(selected.nextAt), relativeFuture(selected.nextAt))
+                        : TEXT.automation.nextRunNone}
                     </div>
-                  ) : (
-                    <select onChange={(event) => updateForm("independentTarget", event.target.value as "new_once" | "new")} value={form.independentTarget}>
+                  </>
+                ) : null}
+                <div className="automation-form">
+                  <label className="automation-field">
+                    <span>{TEXT.automation.fields.title}</span>
+                    <input onChange={(event) => updateForm("title", event.target.value)} placeholder={TEXT.automation.fields.titlePlaceholder} value={form.title} />
+                  </label>
+                  <label className="automation-field">
+                    <span>{TEXT.automation.fields.prompt}</span>
+                    <textarea
+                      onChange={(event) => updateForm("prompt", event.target.value)}
+                      placeholder={TEXT.automation.fields.promptPlaceholder}
+                      rows={4}
+                      value={form.prompt}
+                    />
+                  </label>
+                  <label className="automation-setting-row">
+                    <span>{TEXT.automation.fields.target}</span>
+                    <select
+                      aria-label={TEXT.automation.fields.target}
+                      onChange={(event) => {
+                        const value = event.target.value as ScheduleTarget;
+                        if (value === "this_session") { updateForm("targetMode", "related"); return; }
+                        updateForm("targetMode", "independent");
+                        updateForm("independentTarget", value === "new" ? "new" : "new_once");
+                      }}
+                      value={targetOf(form)}
+                    >
+                      <option value="this_session">{scheduleTargetLabel("this_session")}</option>
                       <option value="new_once">{scheduleTargetLabel("new_once")}</option>
                       <option value="new">{scheduleTargetLabel("new")}</option>
                     </select>
-                  )}
-                </div>
-                <div className="automation-field">
-                  <span>{TEXT.automation.fields.timingKind}</span>
-                  <div className="automation-segment" role="group">
-                    {(["interval", "daily", "cron", "weekly"] as const).map((kind) => (
-                      <button
-                        aria-pressed={form.kind === kind}
-                        className={form.kind === kind ? "is-active" : ""}
-                        key={kind}
-                        onClick={() => updateForm("kind", kind)}
-                        type="button"
+                  </label>
+
+                  <div className="automation-section-label">{TEXT.automation.fields.runTime}</div>
+                  <div className="automation-timing-card">
+                    <label className="automation-setting-row">
+                      <span>{TEXT.automation.fields.repeat}</span>
+                      <select
+                        aria-label={TEXT.automation.fields.repeat}
+                        onChange={(event) => setForm((current) => applyRepeatChoice(current, event.target.value))}
+                        value={repeatChoice(form)}
                       >
-                        {TEXT.automation.timingKind[kind]}
+                        {(["everyMinutes", "everyHours", "everyDays", "daily", "weekly", "cron"] as const).map((choice) => (
+                          <option key={choice} value={choice}>{TEXT.automation.repeatChoice[choice]}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {form.kind === "interval" ? (
+                      <div className="automation-setting-row">
+                        <label htmlFor="automation-repeat-interval">{TEXT.automation.fields.interval}</label>
+                        <span className="automation-stepper">
+                          <button
+                            aria-label={TEXT.automation.actions.decrease}
+                            onClick={() => updateForm("intervalValue", String(Math.max(1, (Number(form.intervalValue) || 1) - 1)))}
+                            type="button"
+                          >−</button>
+                          <input
+                            id="automation-repeat-interval"
+                            min={1}
+                            onChange={(event) => updateForm("intervalValue", event.target.value)}
+                            step={1}
+                            type="number"
+                            value={form.intervalValue}
+                          />
+                          <button
+                            aria-label={TEXT.automation.actions.increase}
+                            onClick={() => updateForm("intervalValue", String((Number(form.intervalValue) || 0) + 1))}
+                            type="button"
+                          >+</button>
+                        </span>
+                      </div>
+                    ) : null}
+                    {form.kind === "daily" || form.kind === "weekly" ? (
+                      <label className="automation-setting-row">
+                        <span>{TEXT.automation.fields.time}</span>
+                        <input
+                          aria-label={TEXT.automation.fields.time}
+                          onChange={(event) => updateForm(form.kind === "daily" ? "dailyTime" : "weeklyTime", event.target.value)}
+                          placeholder="08:30"
+                          value={form.kind === "daily" ? form.dailyTime : form.weeklyTime}
+                        />
+                      </label>
+                    ) : null}
+                    {form.kind === "weekly" ? (
+                      <label className="automation-setting-row">
+                        <span>{TEXT.automation.fields.weekday}</span>
+                        <select
+                          aria-label={TEXT.automation.fields.weekday}
+                          onChange={(event) => updateForm("weeklyDay", event.target.value)}
+                          value={form.weeklyDay}
+                        >
+                          {["0", "1", "2", "3", "4", "5", "6"].map((day) => (
+                            <option key={day} value={day}>{(TEXT.automation.weekday as Record<string, string>)[day]}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+                    {form.kind === "cron" ? (
+                      <label className="automation-setting-row is-stacked">
+                        <span>{TEXT.automation.fields.cron}</span>
+                        <input
+                          onChange={(event) => updateForm("cron", event.target.value)}
+                          placeholder={TEXT.automation.fields.cronPlaceholder}
+                          value={form.cron}
+                        />
+                      </label>
+                    ) : null}
+                    <label className="automation-setting-row">
+                      <span>{TEXT.automation.fields.timezone}</span>
+                      <select
+                        aria-label={TEXT.automation.fields.timezone}
+                        onChange={(event) => updateForm("timezone", event.target.value)}
+                        value={form.timezone}
+                      >
+                        {timezoneChoices.map((zone) => (
+                          <option key={zone} value={zone}>{timezoneLabel(zone)}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {form.targetMode === "related" && sessionTitle ? (
+                    <div className="automation-linked-row">
+                      <span>{TEXT.automation.fields.linkedSession}</span>
+                      <button onClick={onClose} type="button">
+                        <span>{title}</span>
+                        <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="14">
+                          <path d="m9 6 6 6-6 6" />
+                        </svg>
                       </button>
-                    ))}
-                  </div>
-                </div>
-                {form.kind === "interval" ? (
-                  <div className="automation-field">
-                    <span>{TEXT.automation.fields.interval}</span>
-                    <div className="automation-repeat-row">
-                      <input
-                        min={1}
-                        onChange={(event) => updateForm("intervalValue", event.target.value)}
-                        step={1}
-                        type="number"
-                        value={form.intervalValue}
-                      />
-                      <select onChange={(event) => updateForm("intervalUnit", event.target.value as IntervalUnit)} value={form.intervalUnit}>
-                        {(["minutes", "hours", "days"] as const).map((unit) => (
-                          <option key={unit} value={unit}>{TEXT.automation.units[unit]}</option>
-                        ))}
-                      </select>
-                      <span className="automation-repeat-label">{TEXT.automation.fields.intervalCycle}</span>
                     </div>
-                  </div>
-                ) : null}
-                {form.kind === "daily" ? (
-                  <label className="automation-field">
-                    <span>{TEXT.automation.fields.time}</span>
-                    <input onChange={(event) => updateForm("dailyTime", event.target.value)} placeholder="08:30" value={form.dailyTime} />
-                  </label>
-                ) : null}
-                {form.kind === "weekly" ? (
-                  <div className="automation-field-row">
-                    <label className="automation-field">
-                      <span>{TEXT.automation.fields.weekday}</span>
-                      <select onChange={(event) => updateForm("weeklyDay", event.target.value)} value={form.weeklyDay}>
-                        {["0", "1", "2", "3", "4", "5", "6"].map((day) => (
-                          <option key={day} value={day}>{(TEXT.automation.weekday as Record<string, string>)[day]}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="automation-field">
-                      <span>{TEXT.automation.fields.time}</span>
-                      <input onChange={(event) => updateForm("weeklyTime", event.target.value)} placeholder="08:30" value={form.weeklyTime} />
-                    </label>
-                  </div>
-                ) : null}
-                {form.kind === "cron" ? (
-                  <label className="automation-field">
-                    <span>{TEXT.automation.fields.cron}</span>
-                    <input
-                      onChange={(event) => updateForm("cron", event.target.value)}
-                      placeholder={TEXT.automation.fields.cronPlaceholder}
-                      value={form.cron}
-                    />
-                  </label>
-                ) : null}
-                <label className="automation-field">
-                  <span>{TEXT.automation.fields.timezone}</span>
-                  <input
-                    onChange={(event) => updateForm("timezone", event.target.value)}
-                    placeholder={TEXT.automation.fields.timezonePlaceholder}
-                    value={form.timezone}
-                  />
-                </label>
-                <div className="automation-preview-text">{timingPreview(form)}</div>
-                {selected ? (
-                  <div className="automation-preview-text">
-                    {selected.nextAt ? TEXT.automation.nextRun(formatTime(selected.nextAt)) : TEXT.automation.nextRunNone}
-                  </div>
-                ) : null}
+                  ) : null}
+                </div>
               </div>
             )}
           </div>
           {tab === "rules" ? (
             <footer className="automation-panel-foot">
               <button className="automation-discard" disabled={saving} onClick={openList} type="button">{TEXT.automation.actions.cancel}</button>
-              <button className="automation-save" disabled={saving} onClick={() => void save()} type="button">
+              <button className="automation-save" disabled={saving || !dirty} onClick={() => void save()} type="button">
                 {saving ? TEXT.automation.actions.saving : mode === "new" ? TEXT.automation.actions.create : TEXT.automation.actions.save}
               </button>
             </footer>
