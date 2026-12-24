@@ -3102,6 +3102,7 @@ export const ZH = {
     /** The list shows every session's artifacts, so an empty list says the
      *  project has none rather than this session. */
     empty: "还没有产物。",
+    artifactsLoading: "正在加载产物…",
     filesEmpty: "工作区里还没有文件。",
     /** The note beside the heading of the open session's group. */
     currentSession: "当前会话",

@@ -3935,6 +3935,50 @@ test("listSessionArtifactOutputs returns only declared, live Artifact versions f
   assert.throws(() => store.listSessionArtifactOutputs("missing"), /Session not found/);
 });
 
+test("listSessionArtifactDirectory returns all live Artifact versions including uploads in one pass", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `artifact-directory-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(async () => {
+    await rm(tempRoot, { force: true, recursive: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EBUSY") throw error;
+    });
+  });
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Artifact directory");
+  const first = await store.createSession(project.id, "First", {}, {}, { allowUnconfiguredModel: true });
+  const second = await store.createSession(project.id, "Second", {}, {}, { allowUnconfiguredModel: true });
+  const runOutput = await store.createArtifactVersion({
+    content: { hash: "a".repeat(64), size: 1 }, kind: "dataset", logicalName: "result.csv", mediaType: "text/csv",
+    sessionId: first.id, turnId: "run-first",
+  });
+  const uploadV1 = await store.createArtifactVersion({
+    content: { hash: "b".repeat(64), size: 1 }, kind: "dataset", logicalName: "upload.csv", mediaType: "text/csv",
+    origin: "user_upload", sessionId: first.id,
+  });
+  const uploadV2 = await store.createArtifactVersion({
+    artifactId: uploadV1.artifact.id,
+    baseVersionId: uploadV1.version.id,
+    content: { hash: "c".repeat(64), size: 1 }, kind: "dataset", logicalName: "upload.csv", mediaType: "text/csv",
+    origin: "user_upload", sessionId: first.id,
+  });
+  await store.createArtifactVersion({
+    content: { hash: "d".repeat(64), size: 1 }, forceNewArtifact: true, kind: "dataset", logicalName: "other.csv",
+    mediaType: "text/csv", sessionId: second.id, turnId: "run-second",
+  });
+  const removed = await store.createArtifactVersion({
+    content: { hash: "e".repeat(64), size: 1 }, kind: "dataset", logicalName: "removed.csv", mediaType: "text/csv",
+    origin: "user_upload", sessionId: first.id,
+  });
+  await store.deleteArtifact(project.id, removed.artifact.id);
+
+  assert.deepEqual(
+    store.listSessionArtifactDirectory(first.id).map((item) => item.version.id).sort(),
+    [runOutput.version.id, uploadV1.version.id, uploadV2.version.id].sort(),
+  );
+  assert.throws(() => store.listSessionArtifactDirectory("missing"), /Session not found/);
+});
+
 test("a new Session cannot silently continue another Session's Artifact chain by path", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `artifact-session-conflict-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

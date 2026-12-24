@@ -349,6 +349,17 @@ export interface SessionArtifactDirectory {
   outputs: SessionArtifactOutput[];
 }
 
+/** Remembers whether a server answers the single-request directory route, so
+ *  talking to an older API does not probe a 404 for every listed Session. */
+const artifactDirectoryRoute = new WeakMap<ApiClient, boolean>();
+const artifactDirectoryProbe = new WeakMap<ApiClient, Promise<void>>();
+
+function isMissingArtifactDirectoryRoute(reason: unknown): boolean {
+  return reason instanceof ApiRequestError
+    && (reason.status === 405
+      || (reason.status === 404 && !/^session not found\b/i.test(reason.message.trim())));
+}
+
 /**
  * The Session's Artifact directory: every Artifact the Session created or
  * produced, paired with each of its versions.
@@ -356,15 +367,43 @@ export interface SessionArtifactDirectory {
  * 产物 used to be drawn from `artifact-outputs` alone, so an uploaded file —
  * registered as an Artifact when it arrives, but without a `turnId` — was in
  * the workspace and in `/artifacts` and still never appeared in the panel.
- * This reads the directory itself (`/artifacts` plus the versions route) at the
- * layer that draws the list, leaving the turn route's meaning untouched. One
- * artifact's failed versions read leaves that artifact out and reports its id
- * rather than discarding the versions the other reads returned.
+ * This reads the single-request `/artifact-directory` endpoint first so a
+ * workspace with many Sessions and Artifacts avoids an N×M fan-out of per-
+ * Artifact `/versions` calls, and falls back to `/artifacts` plus `/versions`
+ * when talking to an older server that lacks the route. In the fallback path,
+ * one artifact's failed versions read leaves that artifact out and reports its
+ * id rather than discarding the versions the other reads returned.
  */
 export async function listSessionArtifactDirectory(
   client: ApiClient,
   sessionId: string,
 ): Promise<SessionArtifactDirectory> {
+  const directoryPath = `/api/sessions/${encodeURIComponent(sessionId)}/artifact-directory`;
+  while (artifactDirectoryRoute.get(client) === undefined) {
+    const pending = artifactDirectoryProbe.get(client);
+    if (pending !== undefined) {
+      await pending;
+      continue;
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    artifactDirectoryProbe.set(client, gate);
+    try {
+      const outputs = await client.request<SessionArtifactOutput[]>(directoryPath);
+      artifactDirectoryRoute.set(client, true);
+      return { failedArtifactIds: [], outputs };
+    } catch (reason) {
+      if (!isMissingArtifactDirectoryRoute(reason)) throw reason;
+      artifactDirectoryRoute.set(client, false);
+    } finally {
+      artifactDirectoryProbe.delete(client);
+      release();
+    }
+  }
+  if (artifactDirectoryRoute.get(client) === true) {
+    const outputs = await client.request<SessionArtifactOutput[]>(directoryPath);
+    return { failedArtifactIds: [], outputs };
+  }
   const artifacts = await listArtifacts(client, sessionId);
   const versions = await Promise.allSettled(
     artifacts.map((artifact) => listArtifactVersions(client, sessionId, artifact.id)),

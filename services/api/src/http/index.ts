@@ -5567,6 +5567,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, store.listSessionArtifactOutputs(artifactOutputsMatch[1]!));
         return;
       }
+      const artifactDirectoryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/artifact-directory$/);
+      if (artifactDirectoryMatch && request.method === "GET") {
+        sendJson(response, 200, store.listSessionArtifactDirectory(artifactDirectoryMatch[1]!));
+        return;
+      }
       const artifactReviewsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/artifact-reviews$/);
       if (artifactReviewsMatch && request.method === "GET") {
         const sessionId = artifactReviewsMatch[1]!;

@@ -10746,6 +10746,13 @@ test("artifact outputs endpoint is Session-scoped and rejects an unknown Session
   assert.equal(outputs.response.status, 200, JSON.stringify(outputs.body));
   assert.deepEqual(outputs.body, []);
   assert.equal((await fetch(`${origin}/api/sessions/missing/artifact-outputs`, { headers: authorization })).status, 404);
+  const directory = await jsonRequest<SessionArtifactOutput[]>(
+    `${origin}/api/sessions/${session.body.id}/artifact-directory`,
+    { headers: authorization },
+  );
+  assert.equal(directory.response.status, 200, JSON.stringify(directory.body));
+  assert.deepEqual(directory.body, []);
+  assert.equal((await fetch(`${origin}/api/sessions/missing/artifact-directory`, { headers: authorization })).status, 404);
 });
 
 test("Artifact deletion endpoint logically deletes without removing history or workspace files", async (context) => {

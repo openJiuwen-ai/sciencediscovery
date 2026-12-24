@@ -5,7 +5,7 @@ import React from "react";
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
-import type { ApiClient } from "../src/api/client.js";
+import { ApiRequestError, type ApiClient } from "../src/api/client.js";
 import type {
   ComposerReference,
   ScientificArtifact,
@@ -149,7 +149,12 @@ interface Backend {
 }
 
 function backend(
-  options: { attributed?: boolean; failUploadVersions?: boolean; secondSession?: boolean } = {},
+  options: {
+    attributed?: boolean;
+    directoryEndpoint?: boolean;
+    failUploadVersions?: boolean;
+    secondSession?: boolean;
+  } = {},
 ): Backend {
   const calls: Backend["calls"] = [];
   const artifactsBySession: Record<string, ScientificArtifact[]> = {
@@ -201,6 +206,12 @@ function backend(
       const url = new URL(path, "http://test.invalid");
       const sessionId = url.pathname.split("/")[3] ?? "";
       if (url.pathname.endsWith("/artifact-outputs")) return outputsBySession[sessionId] ?? [];
+      if (url.pathname.endsWith("/artifact-directory")) {
+        if (options.directoryEndpoint !== true) throw new ApiRequestError("Not found", 404);
+        const artifacts = artifactsBySession[sessionId] ?? [];
+        return artifacts.flatMap((artifact) =>
+          (versions.get(artifact.id) ?? []).map((version) => ({ artifact, version })));
+      }
       if (url.pathname.endsWith("/artifact-reviews")) return [];
       if (url.pathname.endsWith("/reviewer-audit-tasks")) return [];
       if (url.pathname.endsWith("/reviewer-specialist/settings")) return { enabled: false };
@@ -477,5 +488,80 @@ test("a partial first read of a not-open Session is retried by the next listing"
       "a complete list is not re-read by every listing");
   } finally {
     await view.close();
+  }
+});
+
+test("artifact-directory loads all versions in one request without per-artifact /versions calls", async () => {
+  const api = backend({ directoryEndpoint: true, secondSession: true });
+  const view = await mountWorkspace(api.client);
+  try {
+    await act(async () => { await view.handle.actions.refreshSessions(); });
+    await flush();
+
+    assert.equal(api.calls.filter((call) => call.path.endsWith("/artifact-directory")).length, 2,
+      "each Session uses the single-request directory endpoint");
+    assert.equal(api.calls.some((call) => call.path.endsWith("/artifacts")), false,
+      "the legacy /artifacts route is not needed");
+    assert.equal(api.calls.some((call) => /\/artifacts\/[^/]+\/versions$/.test(call.path)), false,
+      "no per-artifact /versions fan-out occurs");
+    assert.deepEqual(
+      [...new Set(view.handle.state.outputs.map((output) => output.artifact.id))].sort(),
+      ["report-1", "upload-1", "upload-b"],
+      "all turn and uploaded artifacts across Sessions are listed",
+    );
+    assert.equal(view.handle.state.artifactsLoading, false, "loading clears once reads settle");
+  } finally {
+    await view.close();
+  }
+});
+
+test("missing artifact-directory route falls back once per ApiClient and handles loading state", async () => {
+  const api = backend({ secondSession: true });
+  const origRequest = api.client.request.bind(api.client);
+  let pendingResolve: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => { pendingResolve = resolve; });
+  api.client.request = (async <T,>(path: string, init?: RequestInit): Promise<T> => {
+    if (path.endsWith("/artifact-outputs")) await gate;
+    return origRequest(path, init);
+  }) as ApiClient["request"];
+
+  const view = await mountWorkspace(api.client);
+  try {
+    await act(async () => { await view.handle.actions.refreshSessions(); });
+    assert.equal(view.handle.state.artifactsLoading, true,
+      "artifactsLoading stays true while Session artifact reads are in flight");
+
+    await act(async () => {
+      pendingResolve?.();
+      await gate;
+    });
+    await flush();
+
+    assert.equal(view.handle.state.artifactsLoading, false,
+      "artifactsLoading clears after all Session artifact reads finish");
+    assert.equal(api.calls.filter((call) => call.path.endsWith("/artifact-directory")).length, 1,
+      "a 404 Not found disables the directory route for subsequent Sessions on the same client");
+    assert.ok(api.calls.some((call) => call.path === "/api/sessions/a/artifacts"),
+      "Session a falls back to /artifacts");
+    assert.ok(api.calls.some((call) => call.path === "/api/sessions/b/artifacts"),
+      "Session b goes directly to /artifacts without re-probing /artifact-directory");
+  } finally {
+    pendingResolve?.();
+    await view.close();
+  }
+});
+
+test("artifact-directory 404 Session not found and 500 do not trigger fallback or disable the route", async () => {
+  const { listSessionArtifactDirectory } = await import("../src/api/sessions.js");
+  for (const [status, message] of [[404, "Session not found"], [500, "boom"]] as const) {
+    const calls: string[] = [];
+    const client = {
+      request: async (path: string) => {
+        calls.push(path);
+        throw new ApiRequestError(message, status);
+      },
+    } as unknown as ApiClient;
+    await assert.rejects(() => listSessionArtifactDirectory(client, "missing"), { message });
+    assert.deepEqual(calls, ["/api/sessions/missing/artifact-directory"]);
   }
 });

@@ -273,6 +273,8 @@ export interface WorkspaceState {
   replays: RunReplay[];
   loadingSession: boolean;
   models: ModelProfile[];
+  /** Whether one or more Session artifact catalog reads are still in flight. */
+  artifactsLoading: boolean;
   outputs: SessionArtifactOutput[];
   /** The open session's recorded executions. Each one says which workspace
    *  files it created or modified, which is how a turn lists what it wrote
@@ -722,6 +724,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   }, [commitPendingDeliveries]);
   const [replays, setReplays] = useState<RunReplay[]>([]);
   const [outputs, setOutputs] = useState<SessionArtifactOutput[]>([]);
+  const [artifactsLoading, setArtifactsLoading] = useState(false);
   const [panelFiles, setPanelFiles] = useState<WorkspaceFile[]>([]);
   /** The workspace listing each Session's previews read images from. The open
    *  Session is refreshed with the panel; another Session's is read when a
@@ -1235,6 +1238,18 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const artifactsBySession = useRef<Record<string, SessionArtifactOutput[]>>({});
   const artifactsReading = useRef(new Set<string>());
+  /** Counts in-flight artifact catalog reads across both background listing and
+   *  open-Session panel refreshes so 产物 can show a loading state instead of
+   *  claiming there are no artifacts yet. */
+  const artifactsInFlight = useRef(0);
+  const beginArtifactRead = useCallback(() => {
+    artifactsInFlight.current += 1;
+    if (artifactsInFlight.current === 1) setArtifactsLoading(true);
+  }, []);
+  const endArtifactRead = useCallback(() => {
+    artifactsInFlight.current = Math.max(0, artifactsInFlight.current - 1);
+    if (artifactsInFlight.current === 0) setArtifactsLoading(false);
+  }, []);
   /** Sessions whose cache is incomplete — a rejected listing, or one Artifact's
    *  versions request failed — so the next listing reads them again instead of
    *  trusting the cache guard. Cleared only by a complete read. */
@@ -1263,6 +1278,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         && !artifactsPartial.current.has(target)) return;
       if (artifactsReading.current.has(target)) return;
       artifactsReading.current.add(target);
+      beginArtifactRead();
       void Promise.allSettled([
         listArtifactOutputs(client, target),
         listSessionArtifactDirectory(client, target),
@@ -1297,9 +1313,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // session action — tries this one again.
           artifactsPartial.current.add(target);
         })
-        .finally(() => artifactsReading.current.delete(target));
+        .finally(() => {
+          artifactsReading.current.delete(target);
+          endArtifactRead();
+        });
     },
-    [client, publishArtifacts],
+    [beginArtifactRead, client, endArtifactRead, publishArtifacts],
   );
 
   /** The open session's executions, read when the session opens and again by
@@ -1673,12 +1692,21 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // leave the workspace tree on the files it had before the run, and the
       // directory is a second way into 产物 because uploads have no turn for
       // `artifact-outputs` to list.
-      const [listed, directory, files, executions] = await Promise.allSettled([
-        listArtifactOutputs(client, target),
-        listSessionArtifactDirectory(client, target),
-        listWorkspaceFiles(client, target),
-        listExecutionRuns(client, target),
-      ]);
+      beginArtifactRead();
+      let listed: PromiseSettledResult<SessionArtifactOutput[]>;
+      let directory: PromiseSettledResult<Awaited<ReturnType<typeof listSessionArtifactDirectory>>>;
+      let files: PromiseSettledResult<WorkspaceFile[]>;
+      let executions: PromiseSettledResult<Awaited<ReturnType<typeof listExecutionRuns>>>;
+      try {
+        [listed, directory, files, executions] = await Promise.allSettled([
+          listArtifactOutputs(client, target),
+          listSessionArtifactDirectory(client, target),
+          listWorkspaceFiles(client, target),
+          listExecutionRuns(client, target),
+        ]);
+      } finally {
+        endArtifactRead();
+      }
       // The panel belongs to the Session it was read for; a read that lands
       // after the user has left it must not fill another Session's panel.
       if (sessionRef.current !== target) return;
@@ -1713,7 +1741,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       setMediaListings((current) => (current[target] === files.value ? current : { ...current, [target]: files.value }));
       reloadOpenFiles(target, changedFiles(previous, files.value));
     },
-    [client, publishArtifacts, reloadOpenFiles],
+    [beginArtifactRead, client, endArtifactRead, publishArtifacts, reloadOpenFiles],
   );
 
   /**
@@ -4411,6 +4439,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     inboxProject,
     loadingSession,
     models,
+    artifactsLoading,
     outputs,
     executionRuns,
     panelFiles,
