@@ -51,6 +51,12 @@ export interface ExecutionRun {
   modifiedFiles: string[];
   /** Sandbox network mode of this run; historical rows always carry `"none"`. */
   networkPolicy: SandboxNetworkMode | "host";
+  /**
+   * The runner downgraded this run's network policy to `none` before launch
+   * because the sandbox kind cannot enforce the snapshotted policy; see
+   * `ScientificExecutionResult.networkPolicyDowngraded`.
+   */
+  networkPolicyDowngraded?: boolean;
   /** Sandbox network policy revision, when the run had a policy snapshot. */
   networkAccessRevision?: string;
   permissionEpochId: string;
