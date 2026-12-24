@@ -137,3 +137,5 @@ application/build/freeze-work/
 /AgentRule*/
 
 test-results/
+
+/.e2e
