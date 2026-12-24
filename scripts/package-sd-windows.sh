@@ -405,6 +405,30 @@ ensure_services_pyinstaller() {
     || die "sd-services venv 安装后仍无法 import PyInstaller"
 }
 
+# Windows AppContainer 启动器（issue #1690，设计决策 D6）。安装包必须携带
+# sdbox.exe，否则随包 Runner 无法提供沙箱执行。它是编译产物（已 gitignore），
+# 不入库：每次出包前由 native/sdbox/sdbox.c 现场编译（单文件、数秒）。
+# 编译器：任意 x86_64-windows-gnu C 编译器，build-sdbox.mjs 默认找 zig
+# （ZIG 环境变量或 PATH 上的 zig），不需要 Visual Studio。CI 的 windows-desktop
+# job 先安装固定版本的 zig 再调用本脚本。
+# 没有 sdbox.c（旧分支/裁剪过的树）时跳过并说明；有源码但编不出来则中止：
+# 一个"声称支持 AppContainer 却没有启动器"的安装包不能发出去。
+ensure_sdbox() {
+  local src="$REPO/native/sdbox/sdbox.c"
+  if [[ ! -f "$src" ]]; then
+    warn "  [WARN] 未找到 $src —— 本次安装包不带 AppContainer 启动器"
+    return 1
+  fi
+  log "== dist: 编译 AppContainer 启动器 sdbox.exe =="
+  node "$REPO/scripts/build-sdbox.mjs" || die "sdbox.exe 编译失败：需要 zig（https://ziglang.org/download/）或设 ZIG 指向 zig 可执行文件"
+  [[ -f "$REPO/native/sdbox/sdbox.exe" ]] || die "build-sdbox.mjs 未生成 native/sdbox/sdbox.exe"
+  # 探针自检：证明这次编出来的二进制在构建机上真能起 AppContainer 进程。
+  # 只打印结果不据此中止——构建机可能禁止 AppContainer（如沙箱化的 CI 容器），
+  # 那属于运行环境限制，不是二进制损坏；runner 启动时会再做同一探针并如实回退。
+  node "$REPO/native/sdbox/escape-check.mjs" || warn "  [WARN] sdbox escape-check 未全过（见上方输出）；安装包仍会携带该二进制，Runner 启动时会复核能力"
+  return 0
+}
+
 # --------------------------------------------------------------------------
 # data —— 全新数据目录三件套
 do_data() {
@@ -711,8 +735,12 @@ do_dist() {
   log "== dist: 壳目录（$(basename "$WIN_DESKTOP")）依赖 =="
   pnpm -C "$WIN_DESKTOP" install --frozen-lockfile
 
+  # 先编启动器，再让 assemble 以 --expect-sdbox 语义组包：编不出来就在
+  # 跑完几十分钟的 NSIS 之前失败，而不是发一个不带启动器的安装包。
+  SD_EXPECT_SDBOX=1
+  ensure_sdbox || SD_EXPECT_SDBOX=0
   log "== dist: shell 打包、payload 组装和自检、NSIS 安装包 =="
-  pnpm -C "$WIN_DESKTOP" dist --publish never
+  SD_EXPECT_SDBOX="$SD_EXPECT_SDBOX" pnpm -C "$WIN_DESKTOP" dist --publish never
 
   local exe2=""
   if [[ -f "$(this_build_installer "$version")" ]]; then exe2="$(this_build_installer "$version")"; fi

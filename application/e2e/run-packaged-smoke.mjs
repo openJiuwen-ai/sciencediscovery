@@ -217,6 +217,26 @@ async function run() {
           throw new Error(`Installed frozen payload failed verification (${verification.problems.length}/${verification.checked}); ${examples}`);
         }
         console.log(`[packaged-smoke] Installed frozen payload verified (${verification.checked} files)`);
+
+        // Windows AppContainer launcher (issue #1690). The installer promises
+        // sandboxed execution, so prove the promise on the INSTALLED tree: the
+        // launcher is present where the packaged Runner resolves it, and that
+        // copy can start a real AppContainer process here. The compile-time
+        // gate in assemble-backend.mjs only proves a file was staged; this is
+        // the same binary after NSIS packaged and unpacked it. `--probe` is
+        // the launcher's own capability verdict and never launches user code.
+        const installedSdbox = join(resourcesPath, "backend", "native", "sdbox", "sdbox.exe");
+        if (!existsSync(installedSdbox)) {
+          throw new Error(`Installed payload is missing the Windows AppContainer launcher: ${installedSdbox}`);
+        }
+        const probe = spawnSync(installedSdbox, ["--probe"], { encoding: "utf8", timeout: 60_000 });
+        if (probe.status !== 0) {
+          throw new Error(`Installed AppContainer launcher failed its probe (exit ${probe.status}): ${(probe.stdout || probe.stderr || "").trim()}`);
+        }
+        if (!/appcontainer=ok/i.test(probe.stdout || "")) {
+          throw new Error(`Installed AppContainer launcher did not report appcontainer=ok: ${(probe.stdout || "").trim()}`);
+        }
+        console.log(`[packaged-smoke] Installed AppContainer launcher probe passed: ${(probe.stdout || "").trim().split(/\r?\n/)[0]}`);
       } else if (process.platform === "darwin") {
         macMountDir = join(workDir, "mnt");
         const appCopyDir = join(workDir, "app");
