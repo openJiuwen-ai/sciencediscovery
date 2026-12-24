@@ -174,6 +174,19 @@ jobs:
           npm ci --prefix .e2e
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node test/sync-e2e.mjs --link
+      - name: Prepare authorized GAIA PDF
+        id: gaia_prepare
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        shell: pwsh
+        run: |
+          $inputDir = Join-Path $env:RUNNER_TEMP "gaia-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          python -m pip install pyarrow==19.0.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test/benchmarks/gaia/windows_gaia.py prepare --input-dir $inputDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "GAIA_INPUT_DIR=$inputDir" >> $env:GITHUB_ENV
       - name: Create short Windows install path for L5
         shell: pwsh
         run: |
@@ -271,10 +284,41 @@ jobs:
           } else {
             Write-Host 'Deferred Windows L5 temp directory removed successfully'
           }
+      - name: Score the GAIA answer after Windows L5
+        if: ${{ !cancelled() && steps.gaia_prepare.outcome != 'skipped' && steps.gaia_prepare.outcome != '' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GAIA_ENFORCE: ${{ vars.E2E_GAIA_REQUIRE_CORRECT }}
+          GAIA_PREPARE: ${{ steps.gaia_prepare.outcome }}
+          WINDOWS_L5: ${{ steps.windows_l5_tests.outcome }}
+        shell: pwsh
+        run: |
+          if ($env:GAIA_PREPARE -ne 'success') {
+            if ($env:GAIA_ENFORCE -eq 'true') { throw 'Required GAIA input preparation failed' }
+            Write-Warning 'GAIA input preparation failed. Existing L5 cases ran without GAIA.'
+            'GAIA scoring: input unavailable (see the preparation step)' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          if ($env:WINDOWS_L5 -eq 'skipped') {
+            'GAIA scoring: Windows L5 did not start' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          $scorecard = Join-Path $env:CI_RESULTS_DIR 'gaia-scorecard.json'
+          $scoreOptions = @()
+          if ($env:GAIA_ENFORCE -eq 'true') { $scoreOptions += '--enforce' }
+          python test/benchmarks/gaia/windows_gaia.py score --input-dir $env:GAIA_INPUT_DIR --scorecard $scorecard @scoreOptions
+          $scoreExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath $scorecard) {
+            $result = Get-Content -LiteralPath $scorecard -Raw | ConvertFrom-Json
+            "GAIA scoring: $($result.status) (score=$($result.score), gating=$($result.gating))" >> $env:GITHUB_STEP_SUMMARY
+          }
+          exit $scoreExit
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: client-windows-l5-results
-          path: .ci-results/windows-l5
+          path: |
+            .ci-results/windows-l5
+            !.ci-results/windows-l5/desktop-runs/packaged/test-results/packaged-gaia-*/**
           include-hidden-files: true
           retention-days: 7
