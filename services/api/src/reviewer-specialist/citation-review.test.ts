@@ -220,6 +220,56 @@ test("Quick citation review ignores numbered findings lists and ASCII equation l
   }
 });
 
+test("Quick citation review ignores full-width English labels and three-item Chinese enumerations", () => {
+  for (const body of [
+    "Table（1） lists the samples.",
+    "Figure（1） plots the residuals.",
+    "Equation（1） describes the fit.",
+    "Section（1） covers the method.",
+    "Step（1） prepares the data.",
+    "结果（1）、（2）和（3）均上升。",
+    "结果（1）、（2）与（3）均上升。",
+    "结果（1）、（2）及（3）均上升。",
+    "结果（1）、（2）以及（3）均上升。",
+    "结果（1）和（2）和（3）均上升。",
+    "结果（1）以及（2）均上升。",
+    "结果（1）以及（2）以及（3）均上升。",
+    "（1）、（2）和（3）均上升。",
+    "如下：（1）、（2）和（3）均上升。",
+    "指标（1）、（2）和（3）均上升。",
+    "结果（1），（2）和（3）均上升。",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "SKIPPED", body);
+    assert.deepEqual(result.findings, [], body);
+  }
+});
+
+test("Quick citation review reports full-width markers after Latin technical terms", () => {
+  for (const body of [
+    "Transformer（1）模型表现更好。",
+    "研究采用 ResNet（1）作为骨干网络。",
+    "BERT（1）和 GPT（1）均表现良好。",
+    "已有研究使用 Transformer（1）。",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "REVISE_AND_RETRY", body);
+    assert.ok(result.findings.some((finding) => finding.code === "CITATION_REFERENCE_MISSING"), body);
+  }
+});
+
+test("Quick citation review reports multi-item Chinese citation chains without list lead-ins", () => {
+  for (const body of [
+    "我们使用了该方法（1）、（2）和（3）。",
+    "研究（1）、（2）和（3）表明。",
+    "我们使用了该方法（1）、（2）、（3）和（4）。",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "REVISE_AND_RETRY", body);
+    assert.ok(result.findings.some((finding) => finding.code === "CITATION_REFERENCE_MISSING"), body);
+  }
+});
+
 test("Quick citation review reports Chinese sentence-final full-width citation markers", () => {
   for (const body of [
     "我们使用了该方法（1）。",
@@ -233,6 +283,44 @@ test("Quick citation review reports Chinese sentence-final full-width citation m
     const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
     assert.equal(result.decision, "REVISE_AND_RETRY", body);
     assert.ok(result.findings.some((finding) => finding.code === "CITATION_REFERENCE_MISSING"), body);
+  }
+});
+
+test("Quick citation review ignores case-insensitive quantity exponents, mc² and CJK quantity suffixes", () => {
+  for (const body of [
+    "Distance² is proportional to time.",
+    "Area² increases.",
+    "Residual² is small.",
+    "Error² decreases.",
+    "Sin² x + Cos² x = 1.",
+    "Log² x",
+    "The rest energy is mc².",
+    "The term (mc²) appears.",
+    "The ratio² is 4.",
+    "The rate² is linear.",
+    "The concentration² increases.",
+    "Variance² equals zero.",
+    "sin² x + cos² x = 1.",
+    "E = mc².",
+    "α² + β² = 1.",
+    "The coefficient² is positive.",
+    "The slope² is small.",
+    "The ratio² is fixed.",
+    "The angle² is 90 degrees.",
+    "The mean² is 25.",
+    "浓度² 与样本量有关。",
+    "强度² 与样本量有关。",
+    "速率² 与样本量有关。",
+    "效率² 与样本量有关。",
+  ]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "SKIPPED", body);
+    assert.deepEqual(result.findings, [], body);
+  }
+  for (const body of ["The accuracy¹ improved.", "The accuracy² improved."]) {
+    const result = offlineCitationPrecheck(Buffer.from(body), "version-1");
+    assert.equal(result.decision, "ACCEPT_AND_PROCEED", body);
+    assert.deepEqual(result.findings, [], body);
   }
 });
 

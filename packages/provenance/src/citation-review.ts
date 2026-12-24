@@ -112,8 +112,9 @@ const SUPERSCRIPT_UNIT_TOKENS = new Set([
   "K", "N", "kN", "L", "mL", "dL", "ppm", "ppb",
 ]);
 // Common math functions and physical quantities whose word-attached ²/³ is
-// exponent notation rather than a citation. Every ¹ on an ordinary word stays
-// a citation, including `accuracy¹` and `residual¹`.
+// exponent notation rather than a citation. Their lookups are case-insensitive;
+// every ¹ on an ordinary word stays a citation, including `accuracy¹` and
+// `residual¹`, and `accuracy²` remains a citation because it is not listed.
 const SUPERSCRIPT_MATH_FUNCTIONS = new Set([
   "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
   "sinh", "cosh", "tanh", "log", "ln", "exp", "sqrt", "abs", "det", "dim",
@@ -125,14 +126,17 @@ const SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS = new Set([
   "amplitude", "speed", "velocity", "acceleration", "mass", "force", "energy",
   "power", "pressure", "density", "temperature", "charge", "current", "voltage",
   "resistance", "field", "dose", "error", "residual", "variance", "deviation",
-  "uncertainty", "sum", "difference", "product", "quotient",
+  "uncertainty", "sum", "difference", "product", "quotient", "ratio", "rate",
+  "concentration", "intensity", "coefficient", "slope", "angle", "mean",
+  "intercept", "magnitude", "norm", "correlation", "probability",
 ]);
-const SUPERSCRIPT_CHINESE_EXPONENT_TOKENS = new Set([
-  "误差", "距离", "方差", "残差", "偏差", "半径", "直径", "面积", "体积", "长度",
-  "宽度", "高度", "时间", "周期", "频率", "波长", "振幅", "速度", "加速度", "质量",
-  "能量", "功率", "压力", "密度", "温度", "电荷", "电流", "电压", "电阻", "磁场",
-  "电场", "剂量", "不确定度", "和", "差", "积", "商", "比",
-]);
+// Standalone or parenthesized mass-energy expressions such as `mc²` are
+// formula notation even though `mc` is not a quantity noun.
+const SUPERSCRIPT_KNOWN_EXPRESSIONS = new Set(["mc"]);
+// CJK physical-quantity compounds usually end with one of these suffixes
+// (`浓度`, `强度`, `速率`, `误差`, `不确定度`, ...), so use a suffix rule rather
+// than maintaining a finite word list.
+const SUPERSCRIPT_CHINESE_EXPONENT_SUFFIX = /(?:度|率|量|积|差|距|离|径|间|期|长|幅|力|流|压|阻|场|荷|数|值|和|商|比)$/u;
 // A word-attached superscript is normally a citation (folds¹, model¹). Treat
 // it as an exponent only in an explicit exponent context such as `² term` or
 // `²/`, in addition to unit prefixes and signed charges such as `cm⁻²` /
@@ -169,9 +173,11 @@ function isSuperscriptCitation(prose: string, match: RegExpExecArray): boolean {
   if (!token || token.length === 1) return false;
   const exponent = superscriptExponentValue(match[0].trim());
   if (exponent === 2 || exponent === 3) {
-    if (SUPERSCRIPT_MATH_FUNCTIONS.has(token)) return false;
-    if (SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS.has(token)) return false;
-    if (SUPERSCRIPT_CHINESE_EXPONENT_TOKENS.has(token)) return false;
+    const loweredToken = token.toLowerCase();
+    if (SUPERSCRIPT_MATH_FUNCTIONS.has(loweredToken)) return false;
+    if (SUPERSCRIPT_EXPONENT_QUANTITY_TOKENS.has(loweredToken)) return false;
+    if (SUPERSCRIPT_KNOWN_EXPRESSIONS.has(loweredToken)) return false;
+    if (SUPERSCRIPT_CHINESE_EXPONENT_SUFFIX.test(token)) return false;
     if (/\p{Script=Greek}/u.test(token)) return false;
     const prefix = before.slice(0, before.length - token.length);
     if (/(?:[=+−*/^×·<>≤≥≈]|\s[-−]|[-−]\s)\s*$/u.test(prefix)) return false;
@@ -185,15 +191,29 @@ function isChineseLabelReference(before: string): boolean {
   return CHINESE_LABEL_CONTEXT.test(before);
 }
 
+// Full-width parentheses after an explicit English label word (`Table（1）`,
+// `Figure（1）`, `Eq.（1）`) are labels, not citations. Other ASCII tokens
+// (`ResNet（1）`, `BERT（1）`) must remain citation markers.
+const ENGLISH_LABEL_CONTEXT = /(?<![A-Za-z0-9_])(?:Figure|Fig|Table|Tab|Equation|Eq|Section|Sec|Step|Chapter|Ch|Appendix|App|Algorithm|Alg)\.?\s*[:：]?\s*$/iu;
+
 // Conjunction-separated markers (`（1）和（2）`) are only a numbered list when
 // they follow a real list lead-in; otherwise they are citation pairs. `或`
 // joins alternatives, not list items, so it is deliberately excluded.
 const CHINESE_LIST_LEAD_IN = /(?:结果|数据|指标|数值|样本|组别|类别|项目|步骤|条目|条件|因素|包括|如下|分别|依次|以下|下列)\s*$/u;
 
 function hasChineseListContext(prefix: string): boolean {
-  const trimmed = prefix.trimEnd();
+  // A three-item list reaches this check with the earlier markers still in the
+  // prefix (`结果（1）、（2）和（3）`); remove those marker+separator tokens so
+  // the real lead-in is tested, instead of treating any `、` as list context
+  // and letting mid-sentence citation chains through.
+  let trimmed = prefix.trimEnd();
+  for (;;) {
+    const next = trimmed.replace(/（\s*\d{1,3}\s*）(?:以及|和|与|及|[、，,;；])?\s*$/u, "").trimEnd();
+    if (next === trimmed) break;
+    trimmed = next;
+  }
   if (trimmed === "") return true;
-  if (/[。！？；;：:，,\n]$/u.test(trimmed)) return true;
+  if (/[。！？；;：:，,、\n]$/u.test(trimmed)) return true;
   return CHINESE_LIST_LEAD_IN.test(trimmed);
 }
 
@@ -204,9 +224,9 @@ function isInlineChineseEnumeration(prose: string, match: RegExpExecArray): bool
   if (/^\s*[、，,;；]\s*（\s*\d{1,3}\s*）/u.test(after)) return true;
   if (/(?:[、，,;；])\s*$/u.test(before)
     && /（\s*\d{1,3}\s*）[^（\n]*$/u.test(before)) return true;
-  if (/^\s*(?:和|与|及)\s*（\s*\d{1,3}\s*）/u.test(after)
+  if (/^\s*(?:以及|和|与|及)\s*（\s*\d{1,3}\s*）/u.test(after)
     && hasChineseListContext(before)) return true;
-  if (/(?:和|与|及)\s*$/u.test(before)) {
+  if (/(?:以及|和|与|及)\s*$/u.test(before)) {
     const previous = before.match(/^(.*)（\s*\d{1,3}\s*）[^（\n]*$/u);
     if (previous && hasChineseListContext(previous[1] ?? "")) return true;
   }
@@ -293,7 +313,7 @@ export function citationStructure(content: string): CitationStructure {
       // ASCII parenthesized number is an equation/figure/step reference.
       if (match[0].startsWith("（")) {
         const before = prose.slice(prose.lastIndexOf("\n", match.index) + 1, match.index);
-        if (/[A-Za-z0-9_]$/u.test(before)) return false;
+        if (ENGLISH_LABEL_CONTEXT.test(before)) return false;
         if (isChineseLabelReference(before)) return false;
         // `（1）...`, `结果如下：（1）...` and `（1）、（2）...` are numbered
         // lists when the marker has no numeric definition, regardless of
