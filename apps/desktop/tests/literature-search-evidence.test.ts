@@ -175,6 +175,9 @@ test("bioRxiv mentions outside Methods still reject result claims and name-only 
     "\n## Results\n\nThe bioRxiv search failed, see Smith 2025, bioRxiv.",
     "\n## Results\n\nThe bioRxiv search failed, see Smith et al. (2025) bioRxiv.",
     "\n## Results\n\nThe bioRxiv search failed, citing Smith 2025 bioRxiv.",
+    "\n## References\n\nMcDonald, 2025, bioRxiv.",
+    "\n## References\n\nLeCun 2025 bioRxiv.",
+    "\n## References\n\nSmith JA, 2025, bioRxiv.",
   ]) {
     assert.throws(() => verifyLiteratureSearches([pubmed, serverOutage], chineseDisclosure, base(extra)), /citation/);
   }
