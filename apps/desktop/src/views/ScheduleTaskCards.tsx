@@ -25,17 +25,18 @@ export interface ScheduleCreateCardModel {
   timing: ScheduleTask["timing"];
   createdAt: string;
   deleted: boolean;
-  /** The assistant message whose turn created this task; fixed for the card's life. */
-  anchorMessageId?: string;
+  /** The assistant message whose turn created this task; fixed for the card's life.
+   *  `null` means no creating turn existed when first observed. */
+  anchorMessageId?: string | null;
   task?: ScheduleTask;
 }
 
 interface MessageRef { id: string; role: string; createdAt: string }
 
-function anchorFor(messages: readonly MessageRef[], createdAt: string): string | undefined {
+function anchorFor(messages: readonly MessageRef[], createdAt: string): string | null {
   const at = Date.parse(createdAt);
-  if (!Number.isFinite(at)) return undefined;
-  return messages.find((message) => message.role === "assistant" && Date.parse(message.createdAt) >= at)?.id;
+  if (!Number.isFinite(at)) return null;
+  return messages.find((message) => message.role === "assistant" && Date.parse(message.createdAt) >= at)?.id ?? null;
 }
 
 function storageKey(sessionId: string): string { return `schedule-create-cards:${sessionId}`; }
@@ -46,7 +47,11 @@ function readCached(sessionId: string): ScheduleCreateCardModel[] {
     const parsed = JSON.parse(localStorage.getItem(storageKey(sessionId)) ?? "[]") as unknown;
     return Array.isArray(parsed)
       ? parsed.filter((item): item is ScheduleCreateCardModel => typeof item === "object" && item !== null && typeof (item as ScheduleCreateCardModel).id === "string")
-        .map((item) => ({ ...item, createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(), deleted: item.deleted || item.task === undefined }))
+        .map((item) => ({
+          ...item,
+          createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+          deleted: item.deleted === true,
+        }))
       : [];
   } catch { return []; }
 }
@@ -54,7 +59,7 @@ function readCached(sessionId: string): ScheduleCreateCardModel[] {
 function writeCached(sessionId: string, cards: ScheduleCreateCardModel[]): void {
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.setItem(storageKey(sessionId), JSON.stringify(cards.map(({ task: _task, ...card }) => card)));
+    localStorage.setItem(storageKey(sessionId), JSON.stringify(cards));
   } catch { /* best effort */ }
 }
 
@@ -62,15 +67,14 @@ function writeCached(sessionId: string, cards: ScheduleCreateCardModel[]): void 
  *  task after it is deleted and marks itself 已删除, like the reference turn-tail card. */
 export function useScheduleCards(client: ApiClient, sessionId: string | undefined, messages: readonly MessageRef[], onScheduleActive?: (active: boolean) => void): ScheduleCreateCardModel[] {
   const [cards, setCards] = useState<ScheduleCreateCardModel[]>(() => {
-    const cached = sessionId ? readCached(sessionId) : [];
-    return cached.map((card) => ({ ...card, task: undefined }));
+    return sessionId ? readCached(sessionId) : [];
   });
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
   useEffect(() => {
     if (!sessionId) { setCards([]); onScheduleActive?.(false); return undefined; }
-    setCards(readCached(sessionId).map((card) => ({ ...card, task: undefined })));
+    setCards(readCached(sessionId));
     const controller = new AbortController();
     const load = async () => {
       try {
@@ -86,7 +90,7 @@ export function useScheduleCards(client: ApiClient, sessionId: string | undefine
             next.set(task.id, {
               id: task.id, title: task.title, timing: task.timing,
               createdAt: old?.createdAt ?? task.createdAt,
-              anchorMessageId: old?.anchorMessageId ?? anchorFor(messagesRef.current, task.createdAt),
+              anchorMessageId: old === undefined ? anchorFor(messagesRef.current, task.createdAt) : old.anchorMessageId,
               deleted: false, task,
             });
           }

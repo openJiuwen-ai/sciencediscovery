@@ -920,7 +920,7 @@ export function Conversation({
   const messages = detail?.messages ?? [];
   const scheduleCardsByMessage = new Map<string, ScheduleCreateCardModel[]>();
   for (const card of scheduleCards ?? []) {
-    if (card.anchorMessageId === undefined) continue;
+    if (typeof card.anchorMessageId !== "string") continue;
     const list = scheduleCardsByMessage.get(card.anchorMessageId) ?? [];
     list.push(card);
     scheduleCardsByMessage.set(card.anchorMessageId, list);
