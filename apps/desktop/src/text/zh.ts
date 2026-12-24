@@ -172,6 +172,17 @@ export const ZH = {
           unparsed: (raw: string) => `${raw}（不是可读文本）`,
         }, importHint: "恢复会话、文件和研究证据为只读快照。继续研究将创建独立的新会话。原始记录保留不变。", branchHint: "新分支保留所选回复及之前的对话与可恢复研究证据，不包含之后的内容；原会话保持不变。", reply: "分支起点", working: "正在处理…", startExport: "开始导出", cancelAction: "取消", chooseFile: "选择文件", reselect: "重新选择", retryInspect: "重新检查", confirmImport: "导入", importedSuccess: "研究包已导入。", importedSessionCount: (count: number) => `研究包已导入，共 ${count} 个会话。`, importedAlreadyInProject: "该研究包已导入到此项目，已打开原有会话，未重复创建副本。", exportSaving: "正在保存证据包…", exportSaved: "证据包已保存", exportSaveFailed: "保存证据包失败", exportCanceled: "已取消导出", openLocation: "打开文件位置", exportsInProgress: (count: number) => `${count} 个导出进行中`, exportStageQueued: "排队等待打包", exportStagePackaging: "正在打包…", exportRecords: "导出记录", retrySave: "重新保存",
   },
+  caseNotes: {
+    title: "案例记忆", search: "查找", hint: "输入关键词，留空查看最近记录", add: "记一条", cancel: "取消",
+    save: "保存记忆", saved: "已保存，可在当前范围内查找。", pending: "处理中…", retry: "重新加载",
+    source: "来源产物", version: "证据版本", choose: "请选择", noFiles: "需要有可引用的产物版本才能保存。",
+    goal: "目标", action: "做法", outcome: "结果", conditions: "适用条件", limitations: "局限",
+    check: "核对出处", missing: "出处已失效或无权读取。", checked: "已核对出处", empty: "没有匹配的记忆。",
+    count: (shown: number, total: number) => `显示 ${shown} 条，共 ${total} 条`,
+    unavailable: (n: number) => `${n} 条记忆的证据不可用，已排除。`,
+    degraded: "部分索引不可用，仍可按关键词查找。", failed: "读取失败，请重试。",
+    saveFailed: "未确认保存成功。请检查产物版本，或查找最近记录后重试。", locked: "只读快照，仅可查找和核对出处。",
+  },
   /** 研究案例的索引状态：保存即完成，增强索引另行构建。这一块只描述
    *  派生数据，所以任何失效都必须读成“可重建”，而不是“案例丢了”。 */
   researchCase: {

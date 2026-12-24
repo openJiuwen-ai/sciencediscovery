@@ -171,6 +171,17 @@ export const EN: Text = {
           unparsed: (raw: string) => `${raw} (not readable text)`,
         }, importHint: "Restore conversation, files and evidence as a read-only snapshot. Continuing research creates an independent new session. The original record is preserved.", branchHint: "Choose a completed reply. The branch inherits the prefix and recoverable evidence, excluding later research.", reply: "Branch starting point", working: "Working…", startExport: "Start export", cancelAction: "Cancel", chooseFile: "Choose a file", reselect: "Choose another", retryInspect: "Inspect again", confirmImport: "Import", importedSuccess: "Research package imported.", importedSessionCount: (count: number) => `Research package imported: ${count} sessions.`, importedAlreadyInProject: "This research package is already in this project. The original session was opened and no duplicate copy was created.", exportSaving: "Saving package…", exportSaved: "Package saved", exportSaveFailed: "Failed to save the package", exportCanceled: "Export canceled", openLocation: "Open file location", exportsInProgress: (count: number) => `${count} export${count === 1 ? "" : "s"} in progress`, exportStageQueued: "Queued to pack", exportStagePackaging: "Packing…", exportRecords: "Export records", retrySave: "Retry save",
   },
+  caseNotes: {
+    title: "Case notes", search: "Find", hint: "Keywords or leave blank for recent notes", add: "New note", cancel: "Cancel",
+    save: "Save note", saved: "Saved. You can find this note in the current scope.", pending: "Working…", retry: "Reload",
+    source: "Source artifact", version: "Evidence version", choose: "Select", noFiles: "Saving requires a source artifact version.",
+    goal: "Goal", action: "Action", outcome: "Outcome", conditions: "Conditions", limitations: "Limitations",
+    check: "Check source", missing: "Source missing or inaccessible.", checked: "Source verified", empty: "No matching notes.",
+    count: (shown: number, total: number) => `Showing ${shown} of ${total}`,
+    unavailable: (n: number) => `Excluded ${n} notes with unavailable evidence.`,
+    degraded: "Some indexes are unavailable. Keyword search still works.", failed: "Could not load. Try again.",
+    saveFailed: "Save unconfirmed. Check the version or find recent notes before retrying.", locked: "Read-only snapshot. Find notes and check sources only.",
+  },
   /** Research-case index status: saving is finished work, the enhanced index is
    *  built afterwards. Derived data only, so every failure must read as
    *  "rebuildable" rather than "the case is gone". */

@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { ApiClient } from "../../api/client.js";
 import { TEXT } from "../../text.js";
 import { CaseIndexStatus } from "../CaseIndexStatus.js";
+import { CaseNotes } from "../CaseNotes.js";
 import { HistoryChannelStatus } from "../HistoryChannelStatus.js";
 
 interface Props {
@@ -16,6 +17,7 @@ interface Props {
 
 export function EvolveMemoryCard({ client, sessionId, readOnly, refreshToken }: Props) {
   const [expanded, setExpanded] = useState(false);
+  const [saves, setSaves] = useState(0);
   return (
     <section className="evolve-memory-card">
       <button
@@ -29,10 +31,11 @@ export function EvolveMemoryCard({ client, sessionId, readOnly, refreshToken }: 
           <path d="m6 9 6 6 6-6" />
         </svg>
       </button>
-      {/* Both panels start reads on mount. Closing the card must also end their work. */}
+      {/* Closing the card also cancels pending reads. */}
       {expanded ? (
         <div className="evolve-memory-body">
-          <CaseIndexStatus client={client} sessionId={sessionId} readOnly={readOnly} refreshToken={refreshToken} />
+          <CaseNotes client={client} sessionId={sessionId} readOnly={readOnly} onSaved={() => setSaves(n => n + 1)} />
+          <CaseIndexStatus client={client} sessionId={sessionId} readOnly={readOnly} refreshToken={saves ? `${refreshToken}/${saves}` : refreshToken} />
           <HistoryChannelStatus client={client} sessionId={sessionId} />
         </div>
       ) : null}

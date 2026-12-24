@@ -15,7 +15,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
 test("Memory dictionaries expose matching keys, kinds and formatter arities", () => {
-  for (const section of ["researchHistory", "researchCase"] as const) {
+  for (const section of ["researchHistory", "researchCase", "caseNotes"] as const) {
     const en = EN[section] as Record<string, unknown>;
     const zh = ZH[section] as Record<string, unknown>;
     assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
