@@ -172,6 +172,7 @@ export function App({ initialToken }: Props) {
    *  replaced by the sign-in page while the ticket is being exchanged. */
   const [accountOpen, setAccountOpen] = useState(() => returnToAccount.current);
   const [automationTask, setAutomationTask] = useState<ScheduleTask>();
+  const [scheduleActive, setScheduleActive] = useState(false);
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("general");
   /** Set once when the unknown-event card asks About to run its update check. */
   const [aboutUpdateCheckPending, setAboutUpdateCheckPending] = useState(false);
@@ -281,6 +282,11 @@ export function App({ initialToken }: Props) {
   // a mutable header through every call site.
   const client = useMemo(() => new ApiClient(token, onAuthRejected), [onAuthRejected, token]);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
+  useEffect(() => {
+    if (!scheduleActive || state.sessionId === undefined) return undefined;
+    const timer = setInterval(() => { void actions.refreshOpenSession(); }, 3_000);
+    return () => clearInterval(timer);
+  }, [actions.refreshOpenSession, scheduleActive, state.sessionId]);
   useEffect(() => {
     setSessionView("conversation");
   }, [state.sessionId]);
@@ -2224,6 +2230,7 @@ export function App({ initialToken }: Props) {
     <ScheduleTaskCards
       client={client}
       onOpen={(task) => { setAutomationTask(task); setPanelGroup("task"); setWorkspaceOpen(true); }}
+      onScheduleActive={setScheduleActive}
       sessionId={state.sessionId}
     />
   );

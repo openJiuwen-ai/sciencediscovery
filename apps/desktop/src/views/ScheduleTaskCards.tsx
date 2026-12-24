@@ -23,6 +23,8 @@ interface Props {
   client: ApiClient;
   sessionId?: string;
   onOpen: (task: ScheduleTask) => void;
+  /** Whether this Session currently has active tasks that may deliver turns. */
+  onScheduleActive?: (active: boolean) => void;
 }
 
 interface CardRecord { id: string; title: string; timing: ScheduleTask["timing"]; deleted: boolean }
@@ -44,12 +46,12 @@ function writeCached(sessionId: string, cards: CardRecord[]): void {
 
 /** Created scheduled tasks as transcript cards; a card stays with the task after
  *  it is deleted and marks itself 已删除, like the reference turn-tail card. */
-export function ScheduleTaskCards({ client, sessionId, onOpen }: Props) {
+export function ScheduleTaskCards({ client, sessionId, onOpen, onScheduleActive }: Props) {
   const [cards, setCards] = useState<CardRecord[]>(() => sessionId ? readCached(sessionId) : []);
   const [live, setLive] = useState<ScheduleTask[]>([]);
 
   useEffect(() => {
-    if (!sessionId) { setCards([]); setLive([]); return undefined; }
+    if (!sessionId) { setCards([]); setLive([]); onScheduleActive?.(false); return undefined; }
     setCards(readCached(sessionId));
     const controller = new AbortController();
     const load = async () => {
@@ -57,6 +59,7 @@ export function ScheduleTaskCards({ client, sessionId, onOpen }: Props) {
         const result = await listSchedules(client, sessionId, controller.signal);
         if (controller.signal.aborted) return;
         setLive(result.schedules);
+        onScheduleActive?.(result.schedules.some((task) => task.state === "active"));
         setCards((current) => {
           const next = new Map<string, CardRecord>();
           for (const card of current) next.set(card.id, { ...card, deleted: true });
@@ -72,7 +75,7 @@ export function ScheduleTaskCards({ client, sessionId, onOpen }: Props) {
     void load();
     const timer = setInterval(() => { void load(); }, 3_000);
     return () => { controller.abort(); clearInterval(timer); };
-  }, [client, sessionId]);
+  }, [client, onScheduleActive, sessionId]);
 
   if (cards.length === 0) return null;
   return (
