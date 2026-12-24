@@ -127,10 +127,12 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   );
   // Bounded count-first 来自 source predicate claims, e.g. 两篇论文来自 bioRxiv,
   // 两篇论文均来自 bioRxiv and 两篇论文是来自于 bioRxiv 的. A trailing comma clause
-  // is a claim unless it is an explicitly negative/non-retrieval qualifier such as
-  // 尚未正式发表, 未经过同行评审, 无异常, 并非新发现 or 虽然检索失败但未纳入综述.
-  const chineseOriginQualifierNegation = "(?:尚未|未|没有?|并非|不是|不|无|非)";
-  const chineseOriginTrailing = `(?:\\s*[。.!?！？]*\\s*$|[，,]\\s*(?![^。！？；;.!?\\n]*${chineseOriginQualifierNegation})[^。！？；;.!?\\n]+[。.!?！？]*)`;
+  // is a claim unless the whole clause is an explicitly negative/non-retrieval
+  // qualifier such as 尚未正式发表, 未经过同行评审, 无异常, 并非新发现, 未被引用
+  // or 虽然检索失败但未纳入综述. A positive clause that merely contains a negation
+  // character such as 可用于不同实验 or 并用于分析，不过需要进一步验证 still throws.
+  const chineseOriginQualifier = "(?:(?:尚未|还未|并未|未|没有?)(?:正式)?(?:发表|经过?同行评审|被引用|被纳入(?:综述)?|纳入(?:综述)?)|(?:无|没有?)异常|并非新发现|虽然[^，,。]{0,16}但未(?:被)?(?:纳入(?:综述)?|引用))";
+  const chineseOriginTrailing = `(?:\\s*[。.!?！？]*\\s*$|[，,]\\s*(?!${chineseOriginQualifier}[。.!?！？]*\\s*$)[^。！？；;.!?\\n]+[。.!?！？]*)`;
   const chineseOriginPredicateClaim = new RegExp(
     `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?:是\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}(?:于)?\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}(?:的)?${chineseOriginTrailing}`,
     "iu",
@@ -182,7 +184,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const explicitCitation = /\bbiorxiv\b\s*(?:[.,:;]\s*)?\(\s*(?:19|20)\d{2}\s*\)|\bbiorxiv\b\s*[.,:;]\s*(?:19|20)\d{2}\b/iu;
   const bareAfterSourceCitation = /\bbiorxiv\b\s+(?:19|20)\d{2}\b/iu;
   const leadingYearCitation = /\b(?:19|20)\d{2}\s*\)?\s*[,;:]?\s*\(?\s*biorxiv\b/iu;
-  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以)\s*)?(?:(?:成功|顺利)\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:获取到|获得|得到|到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
+  const negatedSuccess = /\b(?:not|never|without|cannot|failed\s+to)\s+(?!(?:only|just)\b)(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\b(?:was|were|is|are|has|have|had|did|does|do|could|can|would|should|might|must)n['’]?t\s+(?:[\w-]+\s+){0,3}?(?:successful(?:ly)?|succeed(?:s|ed|ing)?|success)\b|\bno\s+(?:success|successful)\b|(?<!(?:并非|不是)\s?)(?:不能|没能|不会|不得|不可|无法|尚未|并没有|并未|没有?|并非|不是|并不是|未能|未|(?<![得能会可])不|没)\s*(?:(?:能够|能|可能|可以|分别|共同|一起|已经|已|均|都)\s*)*(?:(?:成功|顺利)\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?(?:\s*(?:和|与|及|以及|、)\s*(?:bioRxiv|PubMed|Europe PMC|medRxiv|arXiv)(?:\s*[上中里])?)*\s*)?(?:(?:通过|经由|从|在|由|经|于)\s*)?(?:被\s*)?(?:(?:检索|查询)(?:获取到|获得|得到|到|成功|返回|获取)?|(?:找到|发现|获得|获取到?|产生|产出|检出|返回)|(?:成功|返回|获取))(?:了)?/giu;
   const stripNegatedSuccess = (text: string) => text.replace(negatedSuccess, " ");
   const negativeClause = (text: string) => stripNegatedSuccess(text) !== text
     || failureWording.test(text) || noUsableRecords.test(text);
@@ -245,8 +247,14 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     `^\\s*(?:${chineseLeadingSubject})?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:所\\s*)?${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:(?:${chineseOriginConnector}|自|${chineseConnector})\\s*)?$`,
     "iu",
   );
+  // Keep a negated subject/adverb prefix with the coordinated source list so a
+  // truthful negative sentence is not split into a positive bioRxiv claim tail.
+  const chineseNegatedCoordinatedPrefix = new RegExp(
+    `^\\s*(?:${chineseLeadingSubject})?(?:并未|没有?|未|没能|不能|不会|不得|不可|无法|不曾|未曾)\\s*(?:${chineseAdverbs}\\s*)*(?:${chineseConnector}\\s*)?$`,
+    "iu",
+  );
   const chineseCoordinatedPrefix = (text: string) => chineseCoordinatedCountPrefix.test(text)
-    || chineseCoordinatedVerbPrefix.test(text);
+    || chineseCoordinatedVerbPrefix.test(text) || chineseNegatedCoordinatedPrefix.test(text);
 
   // Attribute sentences/clauses to their sources, keeping coordinated source
   // lists together and preserving the whole bioRxiv clause so positive claims
@@ -266,9 +274,11 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
       for (const clause of parts) {
         const matches = [...clause.matchAll(/\b(?:pubmed|europe pmc|medrxiv|arxiv|biorxiv)\b/giu)];
         const coordinated = coordinatedSources.exec(clause);
+        let coordinatedRange: [number, number] | undefined;
         if (coordinated && /\bbiorxiv\b/iu.test(coordinated[0])) {
           const listStart = coordinated.index ?? 0;
           const listEnd = listStart + coordinated[0].length;
+          coordinatedRange = [listStart, listEnd];
           const hasEarlierSource = matches.some(match => (match.index ?? 0) < listStart);
           const start = !hasEarlierSource && chineseCoordinatedPrefix(clause.slice(0, listStart)) ? 0 : listStart;
           const rest = clause.slice(listEnd);
@@ -295,12 +305,20 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
           }
           continue;
         }
-        for (let i = 0; i < matches.length; ) {
-          const start = i === 0 ? 0 : (matches[i].index ?? 0);
-          const source = matches[i][0].toLowerCase();
+        // Sources already grouped into a coordinated bioRxiv clause must not be
+        // re-split into a positive source tail (e.g. a negated coordinated claim).
+        const remainingMatches = coordinatedRange
+          ? matches.filter(match => {
+            const index = match.index ?? 0;
+            return index < coordinatedRange![0] || index >= coordinatedRange![1];
+          })
+          : matches;
+        for (let i = 0; i < remainingMatches.length; ) {
+          const start = i === 0 ? 0 : (remainingMatches[i].index ?? 0);
+          const source = remainingMatches[i][0].toLowerCase();
           let next = i + 1;
-          while (next < matches.length && matches[next][0].toLowerCase() === source) next += 1;
-          const end = next < matches.length ? (matches[next].index ?? clause.length) : clause.length;
+          while (next < remainingMatches.length && remainingMatches[next][0].toLowerCase() === source) next += 1;
+          const end = next < remainingMatches.length ? (remainingMatches[next].index ?? clause.length) : clause.length;
           clauses.push({ source, text: clause.slice(start, end) });
           inheritedSource = source;
           sentenceSource = source;
