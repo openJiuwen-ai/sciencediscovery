@@ -628,6 +628,8 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         // Swarm sub-agents, which share this gateway.
         ...(this.options.takeReviewFeedback && !jiuwenSwarmSubagents
           ? { takeReviewFeedback: this.options.takeReviewFeedback } : {}),
+        ...(this.options.reviewFeedbackDelivered && !jiuwenSwarmSubagents
+          ? { reviewFeedbackDelivered: this.options.reviewFeedbackDelivered } : {}),
         // JiuwenSwarm's own history cannot be written, so each task request
         // re-attaches every steer the user sent during this run.
         steerHistory: () => (this.options.steer?.all() ?? []).map(({ message }) => ({

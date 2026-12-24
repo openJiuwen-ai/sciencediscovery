@@ -263,13 +263,20 @@ function textOfMessageContent(content: unknown): string {
   return content.map(part => isRecord(part) && typeof part.text === "string" ? part.text : "").join("");
 }
 
-/** Wire-only review feedback: append it to the last user message of this request. */
-function appendReviewFeedbackToLastUser(history: WireMessage[], feedback: string): WireMessage[] {
+/** Wire-only review feedback: append it to the last user message of this request.
+ *  Exported for focused preservation tests; model callers use it through the
+ *  assembled model input. */
+export function appendReviewFeedbackToLastUser(history: WireMessage[], feedback: string): WireMessage[] {
   const index = history.findLastIndex(message => message.role === "user");
   if (index < 0) return history;
   const next = [...history];
   const message = next[index]!;
-  next[index] = { ...message, content: `${textOfMessageContent(message.content)}\n\n${feedback}` };
+  next[index] = {
+    ...message,
+    content: Array.isArray(message.content)
+      ? [...message.content, { type: "text", text: feedback }]
+      : `${textOfMessageContent(message.content)}\n\n${feedback}`,
+  };
   return next;
 }
 
@@ -839,11 +846,21 @@ class NativeAgent implements NativeAgentHandle {
           });
         });
       };
+      let turnReviewFeedback: string | undefined;
+      let reviewFeedbackApplied = false;
+      const applyReviewFeedbackToModelInput = (modelInput: ModelInput<WireMessage>) => {
+        if (!turnReviewFeedback) return;
+        const nextHistory = appendReviewFeedbackToLastUser(modelInput.history, turnReviewFeedback);
+        if (nextHistory === modelInput.history) return;
+        modelInput.history = nextHistory;
+        reviewFeedbackApplied = true;
+      };
       const contextAssembler = contextMode === "legacy"
         ? new DefaultContextAssembler<WireMessage>({
           budget: contextBudget,
           compactor,
           onAssembled: (assembly, turn) => this.withoutIdleDeadline(async () => {
+            applyReviewFeedbackToModelInput(assembly.modelInput);
             const budget = budgetForModelInput(assembly.modelInput);
             if (budget) lastContextBudget = budget;
             await writeTrace(turn, {
@@ -866,6 +883,7 @@ class NativeAgent implements NativeAgentHandle {
           contextId: this.contextId,
           mode: contextMode,
           onTrace: (trace) => this.withoutIdleDeadline(async () => {
+            if (!trace.error && trace.modelInput) applyReviewFeedbackToModelInput(trace.modelInput);
             // The trace budget describes the assembly attempt. Shadow mode
             // attempts dynamic assembly but sends the legacy request, so only
             // the request path actually used may feed `model.usage` evidence.
@@ -991,6 +1009,8 @@ class NativeAgent implements NativeAgentHandle {
         maxParallelToolCalls: configuredMaxParallelToolCalls(),
         contextAssembler: {
           assemble: async (input) => {
+            turnReviewFeedback = this.options.takeReviewFeedback?.();
+            reviewFeedbackApplied = false;
             // Overflow retries change the history window, not the underlying facts.
             if (!input.recovery || this.inputStateTurn !== input.turn || !this.inputState) {
               await this.withoutIdleDeadline(async () => {
@@ -1050,13 +1070,21 @@ class NativeAgent implements NativeAgentHandle {
         modelClient: {
           isInputTooLargeError: error => modelClient.isInputTooLargeError(error),
           invoke: async (input, signal, observer) => {
-            const reviewFeedback = this.options.takeReviewFeedback?.();
-            const wireInput = reviewFeedback
-              ? { ...input, history: appendReviewFeedbackToLastUser(input.history, reviewFeedback) }
-              : input;
-            this.emit({ type: "model_input", metrics: measureModelInput(wireInput.systemPrompt, wireInput.tools,
+            this.emit({ type: "model_input", metrics: measureModelInput(input.systemPrompt, input.tools,
               this.toolRegistry.deferredNames(), this.options.skills?.length ?? 0) });
-            const result = await modelClient.invoke(wireInput, signal, observer);
+            const result = await modelClient.invoke(input, signal, observer);
+            if (reviewFeedbackApplied && turnReviewFeedback) {
+              const feedback = turnReviewFeedback;
+              reviewFeedbackApplied = false;
+              try {
+                await this.options.reviewFeedbackDelivered?.(feedback);
+              } catch (error) {
+                runLog.warn("review_feedback_delivery_ack_failed", {
+                  errorMessage: error instanceof Error ? error.message : String(error),
+                  sessionId: this.options.sessionId,
+                });
+              }
+            }
             if (this.versionRecorder) {
               await this.withoutIdleDeadline(() => this.versionRecorder!.modelCompleted(result));
             }

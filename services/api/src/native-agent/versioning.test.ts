@@ -226,6 +226,56 @@ test("production AgentRun records exact contexts, complete observations, sequent
   } finally { reset(); refs?.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("live review feedback is recorded in the assembly trace and ModelContextSnapshot but not in persisted session history", async (t) => {
+  await mkdir(resolve(".tmp"), { recursive: true });
+  const root = await mkdtemp(resolve(".tmp/versioning-feedback-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = resolve(root, "workspace"); await mkdir(workspace);
+  const dataDir = resolve(root, "data");
+  const store = new VersionStore(dataDir);
+  const received: ModelInput[] = [];
+  const delivered: string[] = [];
+  const feedback = "Audit audit-task-1: Reviewer findings stay on the wire.";
+  const streamer: ModelTurnStreamer = async (_endpoint, systemPrompt, history, tools) => {
+    received.push(structuredClone({ systemPrompt, history, tools }));
+    return { assistantMessage: { role: "assistant", content: "done" }, toolCalls: [] };
+  };
+  const reset = setModelTurnStreamerForTest(streamer);
+  const profile = createMainAgentProfile({ connectorIds: [], gatewayThreadId: "session-feedback", runTimeoutMs: 0, workspaceRoot: workspace });
+  const bindings = {
+    createAgent: createNativeAgent,
+    workspace: {
+      config: { baseUrl: "http://model.test", dataDir, model: "stub", apiToken: "not-in-manifest" },
+      enabledConnectorIds: [], mcpTools: [], workspaceRoot: workspace,
+      executePython: async () => { throw new Error("not called"); },
+      executeShell: async () => { throw new Error("not called"); },
+      takeReviewFeedback: () => feedback,
+      reviewFeedbackDelivered: (value: string) => { delivered.push(value); },
+    },
+  };
+  let refs: RefStore | undefined;
+  try {
+    await createAgentRun(profile, bindings, {
+      agentRunId: "feedback-trajectory", requestExecutionId: "feedback-request",
+      history: [], prompt: "answer", purpose: "initial",
+    }).execute();
+    refs = await RefStore.open(store);
+    const head = refs.head(agentHeadName("main:session-feedback"))!;
+    const step = (await store.readRecord<TrajectoryStep>(head, "TrajectoryStep")).value;
+    const modelContext = (await store.readRecord<ModelContextSnapshot<ModelInput>>(step.modelContext, "ModelContextSnapshot")).value;
+    assert.ok(JSON.stringify(modelContext.input.history).includes(feedback));
+    assert.ok(JSON.stringify(received[0]!.history).includes(feedback));
+    const assembly = (await store.readRecord<ContextAssemblyRecord>(step.context)).value;
+    assert.ok(JSON.stringify((assembly.trace as { llmInput: unknown }).llmInput).includes(feedback));
+    const state = (await store.readRecord<AgentStateSnapshot>(step.after, "AgentStateSnapshot")).value;
+    assert.ok(!JSON.stringify(state.transcript).includes(feedback));
+    assert.ok(!JSON.stringify(state.history).includes(feedback));
+    assert.deepEqual(delivered, [feedback]);
+  } finally {
+    reset(); refs?.close(); await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("overflow retry retains both exact inputs and commits only the successful input", async () => {
   await mkdir(resolve(".tmp"), { recursive: true });
   const root = await mkdtemp(resolve(".tmp/versioning-recovery-"));

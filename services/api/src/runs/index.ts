@@ -1672,6 +1672,7 @@ async function executeAgentRun(
   const initialReviewFeedbackIds = new Set(readyReviewFeedback.map((feedback) => feedback.id));
   const liveReviewFeedbacks = new Map<string, ReviewFeedback>();
   const announcedLiveReviewFeedbackIds = new Set<string>();
+  const injectedLiveReviewFeedbackIds = new Set<string>();
   let reviewFeedbackPoll: ReturnType<typeof setInterval> | undefined;
   let reviewFeedbackRefreshRunning: Promise<void> | undefined;
   let reviewFeedbackFinalized = false;
@@ -1717,14 +1718,22 @@ async function executeAgentRun(
   const takeLiveReviewFeedback = (): string | undefined => {
     const pending = [...liveReviewFeedbacks.values()].filter((feedback) => !initialReviewFeedbackIds.has(feedback.id));
     if (!pending.length) return undefined;
-    for (const feedback of pending) {
-      if (announcedLiveReviewFeedbackIds.has(feedback.id)) continue;
-      announcedLiveReviewFeedbackIds.add(feedback.id);
-      void decideReviewFeedback(feedback.id, {
-        decidedAt: new Date().toISOString(), reason: "turn_boundary", runId, status: "injected",
-      });
-    }
+    for (const feedback of pending) announcedLiveReviewFeedbackIds.add(feedback.id);
     return formatReviewFeedbackContext(pending);
+  };
+  // Called only after a model call returned a turn that carried the live
+  // feedback. A failed or suspended run therefore downgrades announced but
+  // unacknowledged feedback instead of claiming it was injected.
+  const markLiveReviewFeedbackInjected = async (): Promise<void> => {
+    const decidedAt = new Date().toISOString();
+    await Promise.all([...announcedLiveReviewFeedbackIds]
+      .filter((feedbackId) => !injectedLiveReviewFeedbackIds.has(feedbackId))
+      .map((feedbackId) => {
+        injectedLiveReviewFeedbackIds.add(feedbackId);
+        return decideReviewFeedback(feedbackId, {
+          decidedAt, reason: "turn_boundary", runId, status: "injected",
+        });
+      }));
   };
   const finalizeUnconsumedReviewFeedback = async (outcome: "failed" | "suspended"): Promise<void> => {
     if (reviewFeedbackFinalized) return;
@@ -1739,6 +1748,11 @@ async function executeAgentRun(
         .filter((feedback) => !announcedLiveReviewFeedbackIds.has(feedback.id))
         .map((feedback) => decideReviewFeedback(feedback.id, {
           decidedAt, reason, runId, status: "deferred",
+        })),
+      ...[...announcedLiveReviewFeedbackIds]
+        .filter((feedbackId) => !injectedLiveReviewFeedbackIds.has(feedbackId))
+        .map((feedbackId) => decideReviewFeedback(feedbackId, {
+          decidedAt, reason: "run_ended_before_injection", runId, status: "deferred",
         })),
     ]);
   };
@@ -2320,6 +2334,7 @@ async function executeAgentRun(
     ...(bridgeExternalApprovals ? { requestApproval, externalApprovalWaits } : {}),
     ...(approvalsByJiuwenSwarm && reviewFeedbackContext ? { turnReviewFeedback: reviewFeedbackContext } : {}),
     takeReviewFeedback: takeLiveReviewFeedback,
+    reviewFeedbackDelivered: markLiveReviewFeedbackInjected,
     memoryGraphEnabled: memoryGraphSink.enabled,
     seedModelContext: Boolean(session.researchSnapshot && promptHistory.length),
     ...createArtifactBindings(store.workspacePath(sessionId), runId),

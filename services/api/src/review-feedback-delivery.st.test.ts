@@ -1,7 +1,14 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SessionRun } from "@sciencediscovery/schema";
+import type { ModelClientPolicy, streamModelTurn } from "@sciencediscovery/model";
+import { registerVisionImage } from "@sciencediscovery/workspace";
+import { prepareModelGateway } from "./agent-run/jiuwenswarm-model-gateway.js";
 import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
 
 test("R2-CAPI-015 automatic feedback is read-only, survives a failed Lead turn and is consumed only by a successful new user task", { timeout: 130000 }, async context => {
@@ -78,5 +85,105 @@ test("R2-CAPI-015 live run receives completed review feedback on its next model 
     assert.equal(delivered.delivery?.runId, run.id);
   } finally {
     f.control.holdAt = 0; f.release();
+  }
+});
+
+test("R2-CAPI-015 live feedback is not recorded as injected when the model request carrying it fails", { timeout: 130000 }, async context => {
+  const f = await nativeArtifactFixture(context);
+  const firstPath = await f.upload(`fail-${Date.now()}-a.md`, "# First live artifact\n");
+  const secondPath = await f.upload(`fail-${Date.now()}-b.md`, "# Second live artifact\n");
+  f.planned.push(
+    { name: "declare_artifact", arguments: { path: firstPath, name: "fail-first.md" } },
+    { name: "declare_artifact", arguments: { path: secondPath, name: "fail-second.md" } },
+  );
+  f.control.holdAt = 2;
+  try {
+    const run = await f.start("Publish both prepared files in this turn.");
+    const task = (await waitFor(f.tasks, rows => rows.some(row => row.status === "completed"), 90000))[0]!;
+    const ready = (await waitFor(f.feedback, rows => rows.some(row => row.taskId === task.id && row.status === "ready"), 30000))
+      .find(row => row.taskId === task.id)!;
+    assert.equal(ready.delivery?.status, "deferred");
+    assert.equal(ready.delivery?.reason, "live_run_waiting_for_turn_boundary");
+    await new Promise(done => setTimeout(done, 900));
+    const beforeRelease = f.modelRequests.length;
+    f.control.holdAt = 0;
+    f.control.fail = true;
+    f.release();
+    assert.equal((await f.settle(run, 30000)).status, "failed");
+    const attempted = f.modelRequests.slice(beforeRelease);
+    assert.ok(attempted.some(request => JSON.stringify(request).includes(`Audit ${task.id}:`)),
+      "the failed model request still carried the live feedback on the wire");
+    const retained = (await f.feedback()).find(row => row.taskId === task.id)!;
+    assert.equal(retained.status, "ready");
+    assert.equal(retained.delivery?.status, "deferred");
+    assert.equal(retained.delivery?.reason, "run_ended_before_injection");
+    assert.equal(retained.delivery?.runId, run.id);
+  } finally {
+    f.control.holdAt = 0; f.control.fail = false; f.release();
+  }
+});
+
+test("R2-CAPI-015 live feedback keeps a registered vision image after the tool-result block", { timeout: 30000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "feedback-vision-st-"));
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await writeFile(join(root, "photo.png"), png);
+  const marker = await registerVisionImage(join(root, "photo.png"));
+  assert.ok(marker);
+  const feedback = "Audit audit-task-1:\nReviewer findings: check the attached image.";
+  const seen: unknown[][] = [];
+  const delivered: string[] = [];
+  const streamer = (async (_endpoint: unknown, _system: unknown, history: unknown[]) => {
+    seen.push(history);
+    return {
+      assistantMessage: { role: "assistant", content: "ok" },
+      toolCalls: [],
+      streamDiagnostics: { protocol: "openai-chat-completions", unparseableSsePayloads: 0 },
+    };
+  }) as typeof streamModelTurn;
+  const policy: ModelClientPolicy = { maxRetries: 0, maxTokens: 1000, requestTimeoutMs: 1000 };
+  const controller = new AbortController();
+  const token = "tokentokentokentokentoken";
+  const gateway = prepareModelGateway({
+    baseUrl: "http://provider.test", model: "claude-x", apiProtocol: "anthropic-messages",
+  }, policy, controller.signal, streamer, undefined, {
+    progress() {},
+    takeReviewFeedback: () => feedback,
+    reviewFeedbackDelivered: (value) => { delivered.push(value); },
+  }, token, undefined, true);
+  const server = createServer((request, response) => { void gateway.handle(request, response); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-flash",
+        messages: [
+          { role: "user", content: "这是啥" },
+          { role: "assistant", content: "", tool_calls: [
+            { id: "c1", type: "function", function: { name: "read_file", arguments: "{}" } },
+            { id: "c2", type: "function", function: { name: "list_files", arguments: "{}" } },
+          ] },
+          { role: "tool", tool_call_id: "c1", content: `The image photo.png is attached.\n${marker}` },
+          { role: "tool", tool_call_id: "c2", content: "photo.png" },
+        ],
+      }),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+    const history = seen[0] as Array<{ role: string; content: unknown }>;
+    assert.deepEqual(history.map((message) => message.role), ["user", "assistant", "tool", "tool", "user"]);
+    const imageMessage = history[4]!;
+    assert.ok(Array.isArray(imageMessage.content));
+    const parts = imageMessage.content as Array<{ type: string; text?: string; image_url?: { url?: string } }>;
+    assert.equal(parts.some((part) => part.type === "image_url" && part.image_url?.url?.startsWith("data:image/png;base64,")), true);
+    assert.equal(parts.at(-1)?.type, "text");
+    assert.equal(parts.at(-1)?.text, feedback);
+    assert.deepEqual(delivered, [feedback]);
+  } finally {
+    server.close();
+    controller.abort();
+    await rm(root, { recursive: true, force: true });
   }
 });
