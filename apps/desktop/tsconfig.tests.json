@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "exclude": [],
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "tests/research-package-copy-write-guard.test.tsx",
+    "tests/research-package-copy-client-swap.test.tsx",
+    "tests/support/dom-renderer.ts",
+    "tests/support/react-test-renderer.d.ts",
+    "vite.config.ts"
+  ]
+}

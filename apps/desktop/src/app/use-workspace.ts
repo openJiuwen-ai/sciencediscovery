@@ -869,10 +869,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   // confirms ownership. sessionRef already names that destination, so writes
   // cannot use the open Session alone as proof that it is safe to send.
   const pendingCopyWrite = useRef<string | undefined>(undefined);
+  const pendingCopyGuard = useRef<CopyOpenGuard | undefined>(undefined);
   const writesBlocked = () => pendingCopyWrite.current !== undefined
     && sessionRef.current === pendingCopyWrite.current;
-  const markCopyWrite = (id: string | undefined) => {
+  const markCopyWrite = (id: string | undefined, copy?: CopyOpenGuard) => {
     pendingCopyWrite.current = id;
+    if (id === undefined) pendingCopyGuard.current = undefined;
+    else if (copy) pendingCopyGuard.current = copy;
     setCopyWriteBlocked(id !== undefined);
   };
   /** Bumped by every send. A run's `settle` issues its reads when the turn
@@ -1646,8 +1649,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     if (previous.id !== sessionRef.current || previous.view !== viewEpoch.current) return;
     // An interrupted open may already have painted its cached preview.
     // Let the next click verify it with the replacement client.
-    if (previous.state === "reading") {
-      retirePreview(previous.id, previous.view);
+    // Keep the copy write gate closed: swapping the client is not ownership.
+    if (previous.state === "reading" || previous.state === "missing") {
+      retirePreview(previous.id, previous.view, pendingCopyGuard.current ?? failedOpen.current?.copy);
       setLoadingSession(false);
     }
   }, [client, retirePreview]);
@@ -2908,7 +2912,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       }
       const retry = sessionRef.current === id;
       const failed = failedOpen.current;
-      const copy = expected ?? (retry && opening.current?.client === client ? failed?.copy : undefined);
+      const copy = expected
+        ?? (retry && pendingCopyWrite.current === id ? (failed?.copy ?? pendingCopyGuard.current) : undefined)
+        ?? (retry && opening.current?.client === client ? failed?.copy : undefined);
       const cached = copy ? undefined : detailsBySession.current.get(id);
       if (retry && (!failed || failed.id !== id || failed.view !== viewEpoch.current || cached)) return;
       // Consume the failure before awaiting anything. A retry reads into the
@@ -2925,7 +2931,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (copy) retirePreview(id);
         setSessionId(id);
         sessionRef.current = id;
-        markCopyWrite(copy ? id : undefined);
+        markCopyWrite(copy ? id : undefined, copy);
         // A Session this window has already shown paints at once; the read below
         // replaces it as soon as the server answers. The cached copy is only a
         // head start, never the last word — `settle` writes back a coarse one.
@@ -2941,7 +2947,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           setMediaListings((current) => (current[id] === cachedFiles ? current : { ...current, [id]: cachedFiles }));
         }
       }
-      if (copy) markCopyWrite(id);
+      if (copy) markCopyWrite(id, copy);
       const view = viewEpoch.current;
       const attempt: NonNullable<typeof opening.current> = { client, id, view, state: "reading" };
       opening.current = attempt;

@@ -14,7 +14,7 @@ import type { ApiClient } from "../src/api/client.js";
 import { useWorkspace } from "../src/app/use-workspace.js";
 import { TEXT } from "../src/text.js";
 import { ResearchPackage } from "../src/views/ResearchPackage.js";
-import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 import { workspaceCatalog } from "./support/workspace-catalog.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -144,7 +144,9 @@ async function mount(context: TestContext, options: {
         }
         const replace = id === first && posts.length && firstReads === (options.failRefresh || options.failFirstRead ? 2 : 1)
           ? options.replace : undefined;
-        return { ...catalog.remember(id), messages: [], researchSnapshot: {
+        const row = catalog.remember(id);
+        if (id !== source && !id.startsWith("copy-")) return { ...row, messages: [] };
+        return { ...row, messages: [], researchSnapshot: {
           role: id === source ? "imported_snapshot" : "research_copy",
           operationId: replace === "foreign" ? "another" : "operation-" + id, sessionIds: [id], createdAt: timestamp,
           state: "ready", packageChecksum: "fixture", continuationAvailable: id === source,
@@ -168,7 +170,7 @@ async function mount(context: TestContext, options: {
       onRefresh={actions.refreshSessions} />;
   }
   function button() {
-    return renderer.root.findAll((node) =>
+    return renderer.root.findAll((node: ReactTestInstance) =>
       node.type === "button" && String(node.props.children) === TEXT.researchPackage.continue)[0];
   }
   const select = (id: string) => settle(() => handle.actions.openSession(id, "p"));
@@ -254,10 +256,10 @@ test("copy navigation drops an early auto-send instead of delaying it", async co
   await ui.enterNavigation();
   assert.equal(ui.sendMessage("auto continue", "auto_continue"), false);
   await act(async () => { ui.send("auto continue", "auto_continue"); await tick(); });
-  assert.deepEqual(ui.writes, []);
+  assert.equal(ui.writes.length, 0);
   await ui.finishNavigation();
   await act(tick);
-  assert.deepEqual(ui.writes.filter(item => item.includes("/messages")), [],
+  assert.equal(ui.writes.filter(item => item.includes("/messages")).length, 0,
     "a send refused during verification must not fire after the copy is ready");
   await act(async () => {
     assert.equal(ui.sendMessage("typed after ready"), true);
@@ -299,16 +301,21 @@ test("a mismatched copy returns to the source and keeps the original request", a
   await ui.releaseFirstRead();
   await until(() => ui.state.detail?.id === source, "mismatch did not return to the source");
   assert.equal(ui.state.copyWriteBlocked, false);
-  await act(async () => { ui.send("source after mismatch"); await tick(); });
+  await ui.select(away);
+  await until(() => ui.state.detail?.id === away, "ordinary session did not open after mismatch");
+  await act(async () => { ui.send("ordinary after mismatch"); await tick(); });
   assert.deepEqual(ui.writes.filter(item => item.includes("/messages")),
-    ["POST /api/sessions/" + source + "/messages"]);
+    ["POST /api/sessions/" + away + "/messages"]);
   assert.equal(ui.posts.length, 1);
 });
 
 test("ordinary conversation send is unchanged", async context => {
   const ui = await mount(context);
+  await ui.select(away);
+  await until(() => ui.state.detail?.id === away && ui.state.detail.researchSnapshot === undefined,
+    "ordinary session row was not loaded");
   assert.equal(ui.state.copyWriteBlocked, false);
-  await act(async () => { ui.send("ordinary source"); await tick(); });
+  await act(async () => { ui.send("ordinary conversation"); await tick(); });
   assert.deepEqual(ui.writes.filter(item => item.includes("/messages")),
-    ["POST /api/sessions/" + source + "/messages"]);
+    ["POST /api/sessions/" + away + "/messages"]);
 });
