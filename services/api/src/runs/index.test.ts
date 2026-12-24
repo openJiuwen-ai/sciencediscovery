@@ -31,6 +31,7 @@ import {
   publishRunEvent,
   buildCompletedToolTrace,
   buildSubagentToolStep,
+  canUseJiuwenSwarmApproval,
   cloneRunEventDetails,
   computeSettingsSnapshot,
   firstUserAuthoredMessage,
@@ -45,6 +46,12 @@ import {
   splitArtifactVersionSuffix,
   webSearchReadyForRun,
 } from "./index.js";
+
+test("JiuwenSwarm shell approval does not cover the nested PTC connector", () => {
+  assert.equal(canUseJiuwenSwarmApproval("code", "workspace-code"), true);
+  assert.equal(canUseJiuwenSwarmApproval("connector", "ptc:0123456789abcdef01234567"), false);
+  assert.equal(canUseJiuwenSwarmApproval("connector", "arxiv:get_paper"), true);
+});
 
 test("uiLocale accepts the two interface locales and rejects anything else", () => {
   assert.equal(reportUiLocale(undefined), undefined);

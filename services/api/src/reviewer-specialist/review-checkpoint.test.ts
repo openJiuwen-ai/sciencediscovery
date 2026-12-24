@@ -2576,3 +2576,139 @@ test(".json is not a report candidate, so the structure check is not reachable",
   } as ScientificArtifactVersion;
   assert.equal(isReviewerReportCandidate(artifact, version), false);
 });
+
+test("Deep Citation excludes local evidence from batches and probes only missing keys individually", async () => {
+  const { cas, store, version } = fixture([
+    "Three references [1], [2], [3].",
+    "[1] Alpha (2020). PMID: 11111111",
+    "[2] Beta (2021). PMID: 22222222",
+    "[3] Gamma (2022). PMID: 33333333",
+  ].join("\n"));
+  const batches: string[][] = [];
+  const singles: string[] = [];
+  const reviewed: string[] = [];
+  const hit = (sourceId: string) => ({ content: `Verified metadata for ${sourceId}.`, sourceId, status: "available" as const });
+  await runReviewerCheckpoint({
+    artifactVersionIds: [version.id],
+    cas,
+    parentRunId: "run-1",
+    reason: "Batch citation review",
+    reviewLevel: "deep",
+    semanticReview: {
+      citationSkillHash: "citation-v1",
+      computationSkillHash: "computation-v1",
+      modelIdentity: "model-1",
+      probeLocalCitation: async ({ citation }) => citation?.key === "pmid:11111111" ? hit(citation.key) : undefined,
+      probeCitationBatch: async (requests) => {
+        batches.push(requests.map(({ citation }) => citation!.key));
+        return new Map([["pmid:33333333", hit("pmid:33333333")]]);
+      },
+      probeCitation: async ({ citation }) => {
+        singles.push(citation!.key);
+        return hit(citation!.key);
+      },
+      execute: async ({ citation }) => {
+        if (citation) reviewed.push(citation.key);
+        return JSON.stringify({ citation: { findings: [], status: "INCONCLUSIVE" } });
+      },
+    },
+    sessionId: "session-1",
+    store,
+  });
+  assert.deepEqual(batches, [["pmid:22222222", "pmid:33333333"]]);
+  assert.deepEqual(singles, ["pmid:22222222"]);
+  assert.deepEqual(reviewed, ["pmid:11111111", "pmid:22222222", "pmid:33333333"]);
+});
+
+test("Deep Citation falls back after a batch failure but stops on rate limits", async () => {
+  for (const rateLimited of [false, true]) {
+    const { cas, store, version } = fixture([
+      "Two references [1] and [2].",
+      "[1] Alpha (2020). PMID: 11111111",
+      "[2] Beta (2021). PMID: 22222222",
+    ].join("\n"));
+    let batches = 0;
+    let singles = 0;
+    const result = await runReviewerCheckpoint({
+      artifactVersionIds: [version.id],
+      cas,
+      parentRunId: "run-1",
+      reason: "Batch source failure",
+      reviewLevel: "deep",
+      semanticReview: {
+        citationSkillHash: "citation-v1",
+        computationSkillHash: "computation-v1",
+        modelIdentity: "model-1",
+        probeCitationBatch: async () => {
+          batches++;
+          throw new Error(rateLimited ? "HTTP 429" : "Unsupported combined query");
+        },
+        probeCitation: async () => {
+          singles++;
+          return { status: "unavailable", message: "No matching metadata." };
+        },
+        execute: async () => assert.fail("No source record is available"),
+      },
+      sessionId: "session-1",
+      store,
+    });
+    assert.equal(batches, 1);
+    assert.equal(singles, rateLimited ? 0 : 2);
+    assert.deepEqual(result.reviews[0]?.citationTasks?.map((task) => task.attempts), rateLimited ? [1, 0] : [1, 1]);
+  }
+});
+
+test("Deep Citation keeps local evidence before and after a speculative batch returns HTTP 429", async () => {
+  const ids = Array.from({ length: 9 }, (_, index) => String(index + 1).repeat(8));
+  const { cas, store, version } = fixture([
+    "References " + ids.map((_, i) => `[${i + 1}]`).join(", ") + ".",
+    ...ids.map((id, i) => `[${i + 1}] Paper ${i + 1} (2020). PMID: ${id}`),
+  ].join("\n"));
+  const localKeys = ["pmid:11111111", "pmid:33333333", "pmid:99999999"];
+  const reviewed: string[] = [];
+  const batches: string[][] = [];
+  let singles = 0;
+  const result = await runReviewerCheckpoint({
+    artifactVersionIds: [version.id],
+    cas, store, sessionId: "session-1", parentRunId: "run-1",
+    reason: "Local evidence during provider cooldown",
+    reviewLevel: "deep",
+    semanticReview: {
+      citationSkillHash: "citation-v1",
+      computationSkillHash: "computation-v1",
+      modelIdentity: "model-1",
+      probeLocalCitation: async ({ citation }) => citation && localKeys.includes(citation.key)
+        ? { status: "available", sourceId: citation.key, content: `Local metadata for ${citation.key}` }
+        : undefined,
+      probeCitationBatch: async requests => {
+        batches.push(requests.map(request => {
+          assert.ok(request.citation);
+          return request.citation.key;
+        }));
+        throw new Error("HTTP 429");
+      },
+      probeCitation: async () => {
+        singles++;
+        return { status: "unavailable" };
+      },
+      execute: async ({ citation, prompt }) => {
+        if (!citation) return JSON.stringify({ computation: { findings: [], status: "COMPLETED" } });
+        reviewed.push(citation.key);
+        assert.ok(prompt.includes(`Local metadata for ${citation.key}`));
+        const locatorId = prompt.match(/locator:[a-f0-9]+/u)?.[0];
+        assert.ok(locatorId);
+        return JSON.stringify({ citation: {
+          status: "COMPLETED", assessment: "SUPPORTED", findings: [],
+          locatorIds: [locatorId], rationale: "Local metadata confirms this reference.",
+        } });
+      },
+    },
+  });
+  assert.deepEqual(reviewed, localKeys);
+  assert.equal(singles, 0);
+  assert.deepEqual(batches, [ids.slice(0, 8).map(id => `pmid:${id}`).filter(key => !localKeys.includes(key))]);
+  const tasks = result.reviews[0]?.citationTasks ?? [];
+  assert.equal(tasks.length, ids.length);
+  assert.deepEqual(tasks.filter(t => t.status === "completed").map(t => t.key), localKeys);
+  assert.deepEqual(tasks.filter(t => t.status === "inconclusive").map(t => t.attempts), [1, 0, 0, 0, 0, 0]);
+});

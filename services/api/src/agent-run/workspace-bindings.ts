@@ -17,6 +17,7 @@ import type {
   RunnerRecoveryResult,
   RunnerRecoveryPolicy,
   SandboxKind,
+  SandboxPtcBridge,
   AgentShellExecution,
   Environment,
   KernelMode,
@@ -26,17 +27,20 @@ import type {
 } from "@sciencediscovery/schema";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
 import { RunnerUnavailableError } from "@sciencediscovery/workspace";
-import { epochDirectoryMounts, epochSandboxNetworkAccess, redactPermissionCommand } from "@sciencediscovery/schema";
+import { epochDirectoryMounts, epochSandboxNetworkAccess, normalizePermissionDescription, redactPermissionCommand } from "@sciencediscovery/schema";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 import { createOperationalLogger, shortErrorMessage } from "@sciencediscovery/operational-logging";
 
 import { prepareShellExecutionContext, type ProvenanceRecorder } from "@sciencediscovery/provenance";
+import type { McpGovernanceBroker } from "@sciencediscovery/data-source";
+import { listPtcAllowedTools, ptcToolKey, type McpSourceRegistry } from "@sciencediscovery/mcp-sources";
 import type { RunnerClient } from "@sciencediscovery/executor";
 import type { SessionStore } from "../store.js";
 import { resolveEnvironmentInstallRequest } from "../environment-sources.js";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
+import { defaultPtcSocketDir, startPtcBridge, type PtcBridgeOptions } from "../mcp/ptc-bridge.js";
 import { createSandboxNetworkConsent } from "./sandbox-network-consent.js";
 import { createDirectoryConsent } from "./directory-consent.js";
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
@@ -47,6 +51,25 @@ type ExecutionBindings = Pick<
   WorkspaceAgentOptions,
   "sandboxNetwork" | "directoryAccess" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "schedules" | "runnerReadiness"
 >;
+
+// Only dispatched executions own a listener. Admission can reject, replay an
+// existing record, or stop before dispatch, and background acceptance is not completion.
+async function withPtcBridge<T>(
+  options: PtcBridgeOptions | undefined,
+  execute: (bridge: { ptcBridge?: SandboxPtcBridge }) => Promise<T>,
+): Promise<T> {
+  if (!options) return execute({});
+  const handle = await startPtcBridge(options);
+  try {
+    const { endpoint, token } = handle;
+    const ptcBridge: SandboxPtcBridge = endpoint.kind === "unix"
+      ? { kind: "unix", socketPath: endpoint.socketPath, token }
+      : { kind: "tcp", port: endpoint.port, token };
+    return await execute({ ptcBridge });
+  } finally {
+    await handle.close();
+  }
+}
 
 function scheduleToolError(error: unknown): never {
   if (error instanceof ScheduleError) throw new Error(`${error.code}: ${error.message}`);
@@ -115,6 +138,13 @@ export interface WorkspaceExecutionBindingOptions {
    *  folder. Sent with every execution so the Runner can authorize it (and
    *  exempt it from the product workspace quota). */
   workspaceExternalRoot?: string;
+  /** Optional governed PTC bridge dependencies for `run_shell(ptc_sources=...)`. */
+  ptc?: {
+    broker: Pick<McpGovernanceBroker, "invoke">;
+    enabledSourceIds: readonly string[];
+    projectId: string;
+    registry: McpSourceRegistry;
+  };
   /** When set, this workspace runs inside a subagent: passed through to
    * provenanceRecorder.execute* so products hang off the subagent's child
    * SubTask instead of a per-execution SubTask. Absent in main-agent context. */
@@ -491,16 +521,56 @@ export function createWorkspaceExecutionBindings(
   const directoryConsent = createDirectoryConsent({ ...options,
     assertRunner: (runnerId) => { resolveExecutionTarget(runnerId); },
   });
+  const preflightPtc = async (
+    runnerId: string, requestedPtcSources: string[], code: string, cwd?: string, signal?: AbortSignal,
+  ) => {
+    if (runnerId !== "local") {
+      throw new Error("PTC_UNSUPPORTED: Programmatic Tool Calling is not supported on remote SSH Runners");
+    }
+    if (!options.ptc) {
+      throw new Error("PTC_UNSUPPORTED: Programmatic Tool Calling is not enabled on this runtime");
+    }
+    const enabledSet = new Set(options.ptc.enabledSourceIds);
+    const selectedSources = [...new Set(requestedPtcSources)].filter((sourceId) => enabledSet.has(sourceId));
+    const allowedTools = listPtcAllowedTools(options.ptc.registry, selectedSources);
+    if (allowedTools.length === 0) {
+      throw new Error(
+        `PTC_TOOL_NOT_ALLOWED: No enabled built-in read-only PTC tools match requested sources (${requestedPtcSources.join(", ")}). `
+        + "Custom MCP connectors and artifact-plan/download tools are excluded from PTC.",
+      );
+    }
+    const grantedToolKeys = allowedTools.map((tool) => ptcToolKey(tool.sourceId, tool.toolId));
+    const targetSandbox = await sandboxKindFor(runnerId, signal);
+    signal?.throwIfAborted();
+    if (targetSandbox !== "bubblewrap" && targetSandbox !== "seatbelt" && targetSandbox !== "none") {
+      throw new Error("PTC_UNSUPPORTED: Unable to determine target Runner sandbox kind for PTC bridge transport");
+    }
+    const description = normalizePermissionDescription({
+      kind: "ptc",
+      command: redactPermissionCommand(code),
+      cwd,
+      ...permissionScope(),
+      sandbox: targetSandbox,
+      tools: grantedToolKeys,
+    });
+    if (description?.kind !== "ptc") {
+      throw new Error("PTC_TOOL_NOT_ALLOWED: Cannot represent the requested scope on the approval card");
+    }
+    return { config: options.ptc, description, grantedToolKeys, selectedSources, targetSandbox };
+  };
   const prepareShell = async (
       code: string,
       kernelMode: KernelMode,
       signal?: AbortSignal,
       toolCallId?: string,
       machine?: string,
-      environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions,
+      environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions,
     ) => {
       options.store.assertSessionWritable(options.sessionId);
       let target = resolveExecutionTarget(machine);
+      const ptc = environment?.ptcSources?.length
+        ? await preflightPtc(target.runnerId, environment.ptcSources, code, environment.cwd, signal)
+        : undefined;
       const scope = { code, cwd: environment?.cwd ?? "" };
       // A one-use network token issued for the execution the user just approved
       // (same code, cwd and Runner, and not an Always Allow auto-approval)
@@ -543,14 +613,60 @@ export function createWorkspaceExecutionBindings(
       // user just gave.
       const selection = sessionEnvironment(target.runnerId);
       const environmentId = selection ? selection.environmentId : environment?.environmentId;
-      // D1: consume the directory ticket after the shell approval so a
-      // blocked/denied shell card never burns a one-use mount authorization.
-      // The mounts ride the epoch, not the request: the derived epoch is the
-      // standing snapshot the Runner validates and binds.
+      let ptcOptions: PtcBridgeOptions | undefined;
+      if (ptc) {
+        const { grantedToolKeys, selectedSources, targetSandbox } = ptc;
+        const directNotice = targetSandbox === "none"
+          ? " Direct (unsandboxed) execution enforces PTC governance at the API boundary (token, allowlist, pre-authorization, budgets, audit), not via OS isolation."
+          : "";
+        const parentToolCallId = toolCallId ?? `ptc-shell-${randomUUID()}`;
+        // Keep the hash in segment 2 because `permissionMatcherResource` and
+        // Desktop `permissionMatchingKey` match connectors on the first two
+        // colon-separated segments; `ptc:read-only:<hash>` would collapse
+        // distinct PTC executions onto one shared `ptc:read-only` key.
+        const ptcResource = `ptc:${createHash("sha256").update(JSON.stringify({
+          executionId: options.executionId,
+          parentToolCallId,
+          tools: grantedToolKeys,
+        })).digest("hex").slice(0, 24)}`;
+        const toolList = grantedToolKeys.join(", ");
+        const toolSummary = toolList.length <= 200 ? toolList : `${grantedToolKeys.length} tools (see permission details)`;
+        const ptcAuthorization = await options.permission.requirePrivilege({
+          action: "connector",
+          executionId: options.executionId,
+          resource: ptcResource,
+          signal,
+          ...(toolCallId ? { toolCallId } : {}),
+          summary: `Allow PTC for this run_shell execution. Independent of sandbox networkPolicy.${directNotice} Read-only tools: ${toolSummary}.`,
+          description: ptc.description,
+        });
+        if (ptcAuthorization.action !== "connector" || ptcAuthorization.resource !== ptcResource || ptcAuthorization.outcome !== "allowed") {
+          throw new Error("PTC authorization does not match the requested connector access");
+        }
+        ptcOptions = {
+          authorization: ptcAuthorization,
+          broker: ptc.config.broker,
+          enabledSourceIds: selectedSources,
+          grantedToolKeys,
+          ...(options.parentSubagentId ? { parentSubagentId: options.parentSubagentId } : {}),
+          parentToolCallId,
+          projectId: ptc.config.projectId,
+          registry: ptc.config.registry,
+          sessionId: options.sessionId,
+          signal: options.ownerSignal ?? signal,
+          transport: targetSandbox === "bubblewrap"
+            ? { kind: "unix", socketDir: defaultPtcSocketDir(options.store.dataDir) }
+            : { kind: "tcp" },
+          turnId: options.executionId,
+        };
+      }
+      // Spend a one-use ticket only after every required approval has succeeded.
       const permissionEpoch = environment?.directoryAuthorizationId !== undefined
         ? await directoryConsent.consume(environment.directoryAuthorizationId, target.runnerId, signal)
         : await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal);
-      return { prepared: {
+      return {
+        ptcOptions,
+        prepared: {
         agentId: options.agentId,
         code,
         ...(environment?.recoveryMetadataPath ? { recoveryMetadataPath: environment.recoveryMetadataPath } : {}),
@@ -994,14 +1110,15 @@ export function createWorkspaceExecutionBindings(
       });
     },
     executeShell: async (...args) => {
-      const { prepared, shellApprovalSource } = await prepareShell(...args);
-      return networkConsent.observe(await options.provenanceRecorder.executeShell(prepared), prepared.runnerId, args[2],
-        { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource);
+      const { ptcOptions, prepared, shellApprovalSource } = await prepareShell(...args);
+      return withPtcBridge(ptcOptions, async (bridge) =>
+        networkConsent.observe(await options.provenanceRecorder.executeShell({ ...prepared, ...bridge }), prepared.runnerId, args[2],
+          { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource));
     },
     sandboxKindFor,
     shellExecutions: {
       start: async (code, environment, signal, toolCallId, runnerId) => {
-        const { prepared, shellApprovalSource } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);
+        const { ptcOptions, prepared, shellApprovalSource } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);
         const workspaceId = options.store.workspaceIdentity(options.sessionId, options.agentId, prepared.runnerId).id;
         return delivered(await options.store.shellExecutions.start(executionOwner, {
           background: environment.background,
@@ -1009,8 +1126,9 @@ export function createWorkspaceExecutionBindings(
           runnerId: prepared.runnerId!, turnId: options.executionId,
           workspaceId,
         }, () => resolveExecutionTarget(runnerId).runnerClient,
-        async (id, dispatch, completionStatus) => networkConsent.observe(await options.provenanceRecorder.executeShell({ ...prepared, signal: undefined, executionId: id, dispatch, completionStatus }), prepared.runnerId, undefined,
-          { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource),
+        (id, dispatch, completionStatus) => withPtcBridge(ptcOptions, async (bridge) =>
+          networkConsent.observe(await options.provenanceRecorder.executeShell({ ...prepared, ...bridge, signal: undefined, executionId: id, dispatch, completionStatus }), prepared.runnerId, undefined,
+              { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource)),
         (id) => prepareShellExecutionContext({ ...prepared, executionId: id }),
         (context, failure) => options.provenanceRecorder.commitExistingShellExecutionFailure(context, failure),
         environment.recoveryContext ? { context: environment.recoveryContext,

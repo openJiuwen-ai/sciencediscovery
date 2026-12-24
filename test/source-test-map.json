@@ -3906,6 +3906,18 @@
       ]
     },
     {
+      "source": "packages/mcp-sources/src/ptc-allowlist.ts",
+      "risk": "P2",
+      "owner": "mcp-sources",
+      "tests": [
+        {
+          "source": "packages/mcp-sources/src/ptc-allowlist.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/mcp-sources/src/public-biomed.ts",
       "risk": "P2",
       "owner": "mcp-sources",
@@ -6050,6 +6062,18 @@
       ]
     },
     {
+      "source": "services/api/src/mcp/ptc-bridge.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/mcp/ptc-bridge.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/native-agent/index.ts",
       "risk": "P1",
       "owner": "api",
@@ -6988,6 +7012,23 @@
           "source": "services/runner/src/platform/win32.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/ptc-helper.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/ptc-helper.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/runner/src/ptc-sandbox-isolation.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },

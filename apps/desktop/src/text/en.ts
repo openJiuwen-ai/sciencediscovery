@@ -86,6 +86,11 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
   "skill-publish": ({ proposalCount, subagentId }) => subagentId
     ? `Publish ${proposalCount} Skill Library proposal(s) from subagent ${subagentId}`
     : `Publish ${proposalCount} Skill Library proposal(s) in this Session`,
+  ptc: ({ command, cwd, subagentId, tools, truncated }) =>
+    `${subagentId ? `The script from subagent ${subagentId}` : "The script"} requested read-only access to research databases for this run only.`
+    + `\nTools (${tools.length})\n${tools.join(", ")}`
+    + (cwd ? `\nWorking directory: ${cwd}` : "")
+    + `\nCommand${truncated ? " (truncated)" : ""}\n${command}`,
   "mcp-tool": ({ recovered, sourceId, toolId }) => `Call ${recovered ? "repaired " : ""}MCP tool ${sourceId}/${toolId}`,
   "artifact-download": ({ name, path }) => `Download ${name} to workspace path ${path}`,
   "remote-job": ({ command, hostAlias, mode }) => `Run ${mode.toUpperCase()} job on ${hostAlias}: ${command}`,
@@ -1525,6 +1530,19 @@ export const EN: Text = {
       host: "Connect to a host",
       remote_job: "Run a remote job",
       sandbox_network: "Sandbox network access",
+    },
+    ptc: {
+      question: "Allow the script to query research databases?",
+      scope: (names: string[], total: number) =>
+        `Read-only access to ${total > names.length ? `${total} sources including ` : ""}${names.join(", ")} for this run only.`,
+      details: (count: number) => `View permission details (${count} tool${count === 1 ? "" : "s"})`,
+      directNotice: "This script runs without a sandbox. Queries may be sent to external data sources.",
+      sandboxNotice: "Queries may reach external data sources even when sandbox networking is disabled.",
+      directPolicy: "The script runs directly on this computer. The API enforces tool permissions and limits.",
+      sandboxPolicy: "The script stays in the sandbox. The sandbox network policy does not apply to queries made by the API.",
+      subagent: "Subagent",
+      cwd: "Working directory",
+      command: (truncated: boolean): string => truncated ? "Command (truncated)" : "Command",
     },
     description: PERMISSION_DESCRIPTIONS,
   },

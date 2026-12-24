@@ -333,7 +333,7 @@ test("live catalog keeps only core and prompt-named tools eager, and Hyperbot om
   assert.equal(native.catalog.includes("idea_tree_finalize"), false, "legacy idea_tree_finalize is absent from live chat catalog");
 
   const host = await hostCatalog(options, signal, []);
-  assert.match(host.prompt, /prefer the `mcp__pubmed__search` tool\./);
+  assert.match(host.prompt, /Preferred operation for .*: pubmed\.search\./u);
   assert.doesNotMatch(host.prompt, /use `tool_search` to fetch `mcp__pubmed__search`/);
   assert.doesNotMatch(host.prompt, /prefer that MCP tool/);
 });

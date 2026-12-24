@@ -30,6 +30,32 @@ This skill writes and executes Python/R code to process, transform, and analyze 
 - User asks for code-level methodology documentation alongside results (method justification, data traceability, key function calls, limitations)
 - User wants a multi-step analysis pipeline with re-runnable code (Python or R scripts) rather than ad-hoc one-off answers
 
+## Enrich missing calculation inputs
+
+Keep self-contained calculations offline. When supplied IDs lack fields needed for analysis, deduplicate the IDs and retain their input row mapping.
+
+For multiple identifiers, use one local `run_shell` with `ptc_sources` restricted to the required connectors. Run discovery, enrichment and calculation together in Python (`python3` on Linux). For example, with `ptc_sources=["arxiv"]` and the supplied ID list `ids`:
+
+```python
+import sd_tools
+
+if not any(t["sourceId"] == "arxiv" and t["toolId"] == "get_paper" for t in sd_tools.list_tools()):
+    raise RuntimeError("arXiv lookup unavailable")
+calls = [{"sourceId": "arxiv", "toolId": "get_paper", "arguments": {"identifier": key}}
+         for key in dict.fromkeys(ids)]
+for call, item in zip(calls, sd_tools.batch_call(calls)):
+    key = call["arguments"]["identifier"]
+    if item["ok"]:
+        for row in item["result"]["records"]:
+            print(key, row["identifier"], row["title"], item["invocationId"])
+    else:
+        print(key, item["error"])
+```
+
+- For one lookup, call the enabled read-only MCP tool directly.
+- Check each outcome's `ok` flag. Match `result.records` by identifier, verify units and join cardinality, and report missing or ambiguous rows. Preserve invocation IDs and reuse the normalized data for Python or R.
+- Never bypass a denial or contact provider APIs directly.
+
 ## Python Package Installation
 
 If you need to install new Python packages, install them through the Tsinghua PyPI mirror for reliability:
@@ -47,6 +73,8 @@ Identify what the analysis task requires:
 - **Analysis objectives**: What computational results are expected
 - **Available data**: File paths, data descriptions, format details
 
+For a small calculation on IDs supplied in the request, compute and verify the result in the enrichment script and return the requested fields. The file inspection and bundled executor steps below apply to file-based analyses.
+
 ### Step 2: Use the Bundled Executor
 
 The complete frozen package is already available read-only at
@@ -58,7 +86,7 @@ The complete frozen package is already available read-only at
 Before writing analysis code, inspect the data to understand its schema and characteristics:
 
 ```bash
-python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
+python3 "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action inspect \
   --files /path/to/data.xlsx
 ```
@@ -77,7 +105,7 @@ Before writing the full analysis script for grouped comparisons or descriptive s
 - Save `grouping_plan.json` with `group_by` (the actual aggregation keys), `comparability_fields` (all fields that must stay constant within a group), and a `dimensions` mapping. Each of `measure`, `exposure`, `population`, `time_horizon`, `units` must map to `{"fields": ["actual_column"]}` included in `comparability_fields`, or `{"not_applicable": "scientific reason"}`. Exposure means the actual intervention/modifier and contrast, not a broad label such as "within-carrier"; population means comparable study conditions, not gene scope alone. Extra dimensions such as outcome or study design may also be declared. Normalize equivalent labels/units explicitly first; unknown conditions are evidence gaps, not interchangeable values. Use a small normalization/projection step and run the preflight on all rows to be aggregated BEFORE implementing the full analysis:
 
 ```bash
-python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/check_groups.py" --input grouping_input.csv --plan grouping_plan.json --output grouping_check.json --require-dimensions
+python3 "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/check_groups.py" --input grouping_input.csv --plan grouping_plan.json --output grouping_check.json --require-dimensions
 ```
 
 An exit code of 2 or `ok: false` requires correcting the grouping/data or excluding incomparable rows with an explicit reason before aggregation. A legacy `validation_scope: legacy_fields_only` result is not the strict preflight. Check every grouping family, not only ratio rows while leaving absolute risks unchecked. The check detects mixed or missing declared conditions; choosing scientifically adequate fields, reviewing inapplicable-dimension justifications and accounting for repeated/overlapping studies remain the engineer's and evaluator's responsibility. Pass the plan and check result alongside the analysis package and regenerate them in the one-command pipeline before its aggregation step. For non-grouped work, omit this step with a brief reason; do not add another specialist solely for a mechanical check.
@@ -87,7 +115,7 @@ Keep small descriptive work small: do not add plots, sensitivity studies or addi
 Prefer `write_file` to create scripts, `edit_file` for targeted script updates, and `list_files` / `read_file` to inspect files or outputs. Short one-off shell inspections and immediately executed inline scripts in `run_shell` are fine when faster. For changes that require parsing or computing from file contents, use a transformation script in `run_shell` when simpler than many text replacements, then verify the result.
 When several corrections to one file are already known, batch them with `edit_file`'s `additional_edits` if available, then validate the resulting script once. Fix newly discovered correctness failures as needed; do not use a fixed edit or execution cap that prevents completing the analysis.
 
-For long-running Python jobs, use `python -u` (or `PYTHONUNBUFFERED=1`) when
+For long-running Python jobs, use `python3 -u` (or `PYTHONUNBUFFERED=1`) when
 redirecting output to a log. Print meaningful progress with `flush=True` so
 progress is visible before the process exits. A quiet log alone does not prove
 that a job has stalled; inspect the running process before restarting it.
@@ -99,7 +127,7 @@ When `subagent_files` is available, call it with `operation="checkpoint"` and ex
 #### Execute Python Code
 
 ```bash
-python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
+python3 "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action run \
   --language python \
   --code-file /path/to/workspace/analysis_step1.py \
@@ -110,7 +138,7 @@ python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
 #### Execute R Code
 
 ```bash
-python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
+python3 "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action run \
   --language r \
   --code-file /path/to/workspace/analysis_step1.R \
@@ -121,7 +149,7 @@ python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
 #### Run Inline Code Snippet
 
 ```bash
-python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
+python3 "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action run \
   --language python \
   --code "import pandas as pd; df = pd.read_excel('/path/to/data.xlsx'); print(df.describe())" \
@@ -171,7 +199,7 @@ Task: "Analyze the correlation between variable X and Y in dataset.csv, and test
 ### Step 1: Inspect the data file
 
 ```bash
-python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
+python3 "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action inspect \
   --files /path/to/dataset.csv
 ```
@@ -179,7 +207,7 @@ python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
 ### Step 2: Write analysis code and execute
 
 ```bash
-python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
+python3 "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
   --action run \
   --language python \
   --code-file /path/to/workspace/correlation_analysis.py \

@@ -31,7 +31,7 @@ export type PermissionEnvironmentOperation = "create" | "delete" | "install" | "
  * account, a workspace path, a tool id. Nothing is localized server-side — the
  * API has no Session locale to translate with.
  *
- * The shell, python and tool-call variants carry the command text, and that
+ * The shell, PTC, python and tool-call variants carry the command text, and that
  * text is persisted with the request and the authorization. A permission
  * record is therefore not metadata-only: treat its `command`/`detail` as
  * potentially sensitive even after `redactPermissionCommand` has removed the
@@ -67,6 +67,15 @@ export type PermissionDescription =
   }
   | { direction: RemoteWorkspaceSyncDirection; kind: "workspace-sync"; paths: string[]; runnerId: string }
   | { kind: "skill-publish"; proposalCount: number; subagentId?: string }
+  | {
+    kind: "ptc";
+    command: string;
+    cwd?: string;
+    sandbox: "bubblewrap" | "seatbelt" | "none";
+    subagentId?: string;
+    tools: string[];
+    truncated?: boolean;
+  }
   | { kind: "mcp-tool"; recovered?: boolean; sourceId: string; toolId: string }
   | { kind: "artifact-download"; name: string; path: string }
   | { command: string; hostAlias: string; kind: "remote-job"; mode: string }
@@ -283,6 +292,24 @@ export function normalizePermissionDescription(value: unknown): PermissionDescri
       if (proposalCount === undefined) return undefined;
       const subagentId = text(raw.subagentId);
       return { kind: "skill-publish", proposalCount, ...(subagentId ? { subagentId } : {}) };
+    }
+    case "ptc": {
+      const { sandbox, tools } = raw;
+      if (sandbox !== "bubblewrap" && sandbox !== "seatbelt" && sandbox !== "none") return undefined;
+      // Never drop individual tools or truncate a key on an approval card.
+      if (!Array.isArray(tools) || !tools.length || tools.length > 128
+        || !tools.every(key => typeof key === "string" && key.length <= MAX_IDENTIFIER
+          && /^[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+$/u.test(key))) return undefined;
+      const command = boundedText(raw.command, MAX_COMMAND);
+      if (!command.text) return undefined;
+      const cwd = text(raw.cwd, MAX_PATH);
+      const subagentId = text(raw.subagentId);
+      return {
+        kind: "ptc", sandbox, tools: [...tools], command: command.text,
+        ...(cwd ? { cwd } : {}),
+        ...(subagentId ? { subagentId } : {}),
+        ...(command.truncated || raw.truncated === true ? { truncated: true } : {}),
+      };
     }
     case "mcp-tool": {
       const sourceId = text(raw.sourceId);

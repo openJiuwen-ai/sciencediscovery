@@ -348,9 +348,11 @@ export async function sessionTrajectory(
   for (const invocation of await store.listMcpInvocations(sessionId)) {
     // Swarm invokes under the child ID. Native records can carry the parent
     // Run ID, in which case the persisted tool step must identify one owner.
+    // Nested PTC calls link through their owning `run_shell` tool call.
+    const ownerToolCallId = invocation.parentToolCallId ?? invocation.toolCallId;
     const directOwner = children.find(item => item.id === invocation.turnId);
     const owners = directOwner ? [directOwner] : children.filter(item => item.parentTurnId === invocation.turnId
-      && item.steps.some(step => step.toolCallId === invocation.toolCallId));
+      && item.steps.some(step => step.toolCallId === ownerToolCallId));
     const child = owners.length === 1 ? owners[0] : undefined;
     const runId = child?.parentTurnId ?? invocation.turnId;
     if (archivedRuns.has(runId)) continue;

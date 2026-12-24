@@ -22,6 +22,7 @@ import { createSubagentProfile, type AgentEvent } from "@sciencediscovery/orches
 import type { AgentHistoryMessage, SubagentProfile } from "@sciencediscovery/orchestration";
 import {
   reviewerLog,
+  type CitationSourceProbe,
   type LiteratureCitationCandidate,
   type ReviewerLogContext,
   type SemanticReviewOptions,
@@ -233,6 +234,38 @@ export function createReviewAgentOptions(input: CreateReviewAgentOptionsInput): 
     citationSkillHash: citationSkill.hash,
     computationSkillHash: computationSkill.hash,
     modelIdentity: input.modelIdentity,
+    async probeCitationBatch(requests, signal) {
+      const hits = new Map<string, CitationSourceProbe>();
+      const tools = input.workspace.mcpTools ?? [];
+      // Only combine exact field searches. Free text and DOI substring matches
+      // must never select a different reference from a shared result set.
+      for (const sourceId of ["pubmed", "europe-pmc"]) {
+        const tool = tools.find((item) => item.sourceId === sourceId && item.toolId === "search");
+        if (!tool) continue;
+        const targets = requests.flatMap(({ citation }) => {
+          if (!citation || !/^(?:pmid:\d+|pmcid:pmc\d+)$/iu.test(citation.key)) return [];
+          if (citation.key.startsWith("pmcid:") && sourceId !== "europe-pmc") return [];
+          const first = citationSearchSources(citation).find((id) => tools.some((item) => item.sourceId === id && item.toolId === "search"));
+          return first === sourceId ? [citation] : [];
+        });
+        if (targets.length < 2) continue;
+        signal?.throwIfAborted();
+        const query = targets.map((item) => stableCitationQuery(item, sourceId)).join(" OR ");
+        const timeout = AbortSignal.timeout(CITATION_MCP_SEARCH_TIMEOUT_MS);
+        const result = await tool.execute(
+          `reviewer-citation-mcp-search:${randomUUID()}`,
+          { limit: targets.length, query },
+          signal ? AbortSignal.any([signal, timeout]) : timeout,
+        );
+        for (const target of targets) {
+          const snapshot = mcpSearchSnapshot(result, target);
+          if (snapshot) hits.set(target.key, {
+            ...snapshot, sourceId: target.key, sourceType: "paper_metadata", status: "available",
+          });
+        }
+      }
+      return hits;
+    },
     async probeCitation(request, signal) {
       const candidate = request.citation;
       if (!candidate) return { status: "unavailable", message: "No citation reference was supplied for source verification." };

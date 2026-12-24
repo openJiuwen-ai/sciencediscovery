@@ -312,3 +312,71 @@ test("the refusals of a turn are one folded line, not three buttons again", () =
 
   assert.equal(renderToStaticMarkup(<RefusedPermissionRow requests={[]} />), "");
 });
+
+test("PTC approval summarizes read-only access and groups all tools in closed details", () => {
+  const tools = Array.from({ length: 32 }, (_, i) => `${["arxiv", "pubmed", "chembl", "other"][i % 4]}:read_${i}`);
+  const approval: PermissionRequest = {
+    ...request({
+      kind: "ptc", tools, command: "MY_TOKEN=[REDACTED] python query.py", cwd: "papers",
+      sandbox: "none", subagentId: "researcher", truncated: true,
+    }, "Short fallback"),
+    action: "connector", resource: "ptc:batch",
+  };
+  for (const language of ["zh-CN", "en"] as const) {
+    setLanguage(language);
+    const html = card(approval);
+    const [visible, details] = html.split("<details><summary>");
+    assert.ok(visible && details);
+    assert.match(visible, language === "en" ? /Allow the script to query research databases/ : /允许脚本查询科研数据库吗/);
+    assert.match(visible, language === "en" ? /Read-only access to 4 sources.*for this run only/ : /只读访问.*4 个数据源，仅限本次运行/);
+    assert.match(visible, /arXiv.*PubMed.*ChEMBL/);
+    assert.match(visible, language === "en" ? /without a sandbox.*external data sources/ : /无沙箱隔离.*外部数据源/);
+    assert.doesNotMatch(visible, /networking is disabled|沙箱禁网|API/);
+    assert.doesNotMatch(visible, /read_|papers|MY_TOKEN|PTC|run_shell|researcher/);
+    assert.match(details, /researcher/);
+    assert.match(details, language === "en" ? /API enforces.*permissions and limits/ : /API.*权限和额度/);
+    assert.doesNotMatch(details, /stays in the sandbox|仍在沙箱内/);
+    assert.match(details, language === "en" ? /32 tools/ : /32 个工具/);
+    assert.match(details, language === "en" ? /Command \(truncated\)/ : /命令（已截断）/);
+    assert.match(details, /MY_TOKEN=\[REDACTED\] python query\.py/);
+    assert.match(details, /papers/);
+    const refused = renderToStaticMarkup(<RefusedPermissionRow requests={[approval]} />);
+    assert.match(refused, /researcher/);
+    assert.doesNotMatch(refused, /sandbox|沙箱|run_shell/i);
+    const rows = [...details.matchAll(/<div><dt>([^<]+)<\/dt><dd>(.*?)<\/dd><\/div>/gu)];
+    assert.deepEqual(rows.map(row => row[1]), ["arXiv", "PubMed", "ChEMBL", "other"]);
+    for (const [i, row] of rows.entries()) {
+      assert.deepEqual([...String(row[2]).matchAll(/<code>([^<]+)<\/code>/gu)].map(match => match[1]),
+        tools.filter((_, index) => index % 4 === i));
+    }
+  }
+});
+
+test("Sandboxed PTC cards disclose external queries before expansion without implying host execution", () => {
+  for (const language of ["zh-CN", "en"] as const) {
+    setLanguage(language);
+    for (const sandbox of ["bubblewrap", "seatbelt"] as const) {
+      const approval = request({ kind: "ptc", sandbox, tools: ["pubmed:search"], command: "python query.py" }, "Fallback");
+      const html = card({ ...approval, action: "connector" });
+      const [visible, details] = html.split("<details><summary>");
+      assert.ok(visible && details);
+      assert.match(visible, language === "en" ? /Read-only access to PubMed for this run only/ : /只读访问 PubMed，仅限本次运行/);
+      assert.match(visible, language === "en"
+        ? /external data sources even when sandbox networking is disabled/
+        : /即使沙箱禁网.*外部数据源/);
+      assert.doesNotMatch(visible, /API|pubmed:search|python query/);
+      assert.doesNotMatch(html, /without a sandbox|无沙箱隔离|Subagent|子代理/i);
+      assert.match(details, language === "en" ? /stays in the sandbox.*network policy does not apply.*API/ : /仍在沙箱内.*API.*不受沙箱网络策略限制/);
+      assert.doesNotMatch(html, /arXiv|ChEMBL|truncated|已截断|工作目录|Working directory/);
+      assert.match(details, language === "en" ? /1 tool\)/ : /1 个工具/);
+      assert.match(details, /pubmed:search/);
+    }
+  }
+});
+
+test("Invalid PTC keys keep the connector fallback and never show a partial grant", () => {
+  const approval = request({ kind: "ptc", sandbox: "none", tools: ["pubmed:search", "broken"], command: "hidden" }, "Fallback");
+  const html = card({ ...approval, action: "connector" });
+  assert.match(html, /使用连接器/);
+  assert.doesNotMatch(html, /PubMed|hidden|ptc-permission/);
+});

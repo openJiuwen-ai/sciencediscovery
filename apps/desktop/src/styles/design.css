@@ -2203,6 +2203,37 @@ button.upload-card:focus-visible {
 .permission-details summary { margin: 0; cursor: pointer; }
 .permission-details dl { margin: 8px 0 0; }
 
+.ptc-permission {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+.ptc-permission h4 { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.ptc-permission summary { cursor: pointer; margin-top: 6px; font-weight: 600; color: var(--text-strong); }
+.ptc-scope {
+  margin-top: 6px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid #ececec;
+  border-radius: 10px;
+  max-height: 45vh;
+  overflow: auto;
+}
+.ptc-scope dl { margin: 6px 0 0; }
+.ptc-scope dl, .ptc-scope dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 22%) minmax(0, 1fr);
+  gap: 3px 10px;
+}
+.ptc-scope dl > div { grid-column: 1 / -1; grid-template-columns: subgrid; }
+.ptc-scope dt { font-weight: 600; }
+.ptc-scope dd { margin: 0; }
+.ptc-scope dd code { display: inline-block; max-width: 100%; white-space: pre-wrap; word-break: normal; }
+.ptc-scope dl > div > dd { display: flex; flex-wrap: wrap; column-gap: 12px; }
+
 /* Expired requests retain an explanation below their summary. */
 .permission-wait {
   grid-column: 1 / -1;

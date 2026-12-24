@@ -27,6 +27,12 @@ const SECCOMP_RET_KILL_PROCESS = 0x80000000;
 export const SECCOMP_BASELINE_VERSION = "multiarch-v1-profile-aware";
 /** Variant used when the Permission Epoch grants `domain-allowlist` network access. */
 export const SECCOMP_NETWORK_VERSION = "multiarch-v1-egress-gateway";
+/** Variant used for governed PTC executions (`AF_UNIX` sockets only). */
+export const SECCOMP_PTC_VERSION = "multiarch-v1-ptc-af-unix";
+
+const AF_UNIX = 1;
+const SECCOMP_DATA_ARGS0_LO_OFFSET = 16;
+const SECCOMP_DATA_ARGS0_HI_OFFSET = 20;
 
 /**
  * Socket-family syscalls. The baseline denies them outright (`networkPolicy`
@@ -39,6 +45,17 @@ export const SECCOMP_NETWORK_VERSION = "multiarch-v1-egress-gateway";
 const NETWORK_SYSCALLS = {
   arm64: [198, 199, 200, 201, 202, 203, 242],
   x64: [41, 42, 43, 49, 50, 53, 288],
+} as const;
+
+/**
+ * Domain-bearing socket creation syscalls (`socket`, `socketpair`). In the
+ * `ptc` variant these are permitted only when `args[0] === AF_UNIX` (1), so
+ * sandboxed code can reach the bind-mounted PTC Unix socket while `AF_INET`,
+ * `AF_INET6`, `AF_NETLINK`, etc. still fail with `EPERM`.
+ */
+const SOCKET_DOMAIN_SYSCALLS = {
+  arm64: [198, 199],
+  x64: [41, 53],
 } as const;
 
 // These calls are not needed by the Python science slice and expand the kernel attack surface.
@@ -94,8 +111,11 @@ function seccompProfile(architecture: string) {
  * `network` allows socket-family syscalls for the audited egress bridge.
  * `npu` allows the same calls for CANN/TE Python-module initialization, but the
  * sandbox keeps its private network namespace and receives no egress bridge.
+ * `ptc` allows only `AF_UNIX` socket creation so scripts can reach the
+ * bind-mounted governed PTC bridge while keeping all other socket families
+ * denied with `EPERM`.
  */
-export type SeccompVariant = "baseline" | "network" | "npu";
+export type SeccompVariant = "baseline" | "network" | "npu" | "ptc";
 
 function deniedSyscalls(architecture: string, variant: SeccompVariant): readonly number[] {
   const profile = seccompProfile(architecture);
@@ -120,6 +140,21 @@ export function baselineSeccompFilter(
       instruction(BPF_JMP_JEQ_K, 0, 1, syscall),
       instruction(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO_EPERM),
     );
+  }
+  if (variant === "ptc") {
+    // Allow socket/socketpair only when args[0] == AF_UNIX (hi32 == 0, lo32 == 1).
+    // On syscall mismatch, jf=6 skips to the next check with A still holding nr.
+    for (const syscall of SOCKET_DOMAIN_SYSCALLS[architecture as SupportedSeccompArchitecture]) {
+      instructions.push(
+        instruction(BPF_JMP_JEQ_K, 0, 6, syscall),
+        instruction(BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_ARGS0_HI_OFFSET),
+        instruction(BPF_JMP_JEQ_K, 0, 2, 0),
+        instruction(BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_ARGS0_LO_OFFSET),
+        instruction(BPF_JMP_JEQ_K, 1, 0, AF_UNIX),
+        instruction(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO_EPERM),
+        instruction(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+      );
+    }
   }
   instructions.push(instruction(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
   return Buffer.concat(instructions);

@@ -25,6 +25,8 @@ export interface AgentTool<S extends TSchema = TSchema> {
   mcp?: { sourceId: string; toolId: string };
   name: string;
   parameters: S;
+  /** Explicit fail-closed read-only marker; omitted or false is treated as non-read-only. */
+  readOnly?: boolean;
   /**
    * The arguments a call cannot run without.
    *

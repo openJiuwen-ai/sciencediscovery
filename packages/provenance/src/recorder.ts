@@ -230,6 +230,12 @@ export type RecordShellExecutionOptions = Omit<RecordExecutionOptions, "environm
    */
   githubReadToken?: string;
   /**
+   * Ephemeral connection descriptor for the governed per-execution PTC bridge.
+   * Stripped from the persisted ShellExecutionContext so recovered contexts
+   * never carry the bearer token or stale socket/port.
+   */
+  ptcBridge?: import("@sciencediscovery/schema").SandboxPtcBridge;
+  /**
    * The caller's authoritative outcome for this execution. `unconfirmed` means
    * the outcome was never observed — the command may have run, but no
    * committed result proves how it ended.
@@ -271,7 +277,7 @@ function redactShellResultSecrets(result: ShellExecutionResult, secrets: readonl
  * secrets (proxy credentials, GitHub token) are deliberately excluded;
  * recovering this context never grants a new launch. */
 export type ShellExecutionContext = Omit<RecordShellExecutionOptions,
-  "runnerClient" | "signal" | "dispatch" | "completionStatus" | "sandboxEgressProxy" | "executionId" | "githubReadToken"
+  "runnerClient" | "signal" | "dispatch" | "completionStatus" | "sandboxEgressProxy" | "executionId" | "githubReadToken" | "ptcBridge"
 > & { executionId: string };
 
 /** Only an authoritative terminal Runner receipt may authorize this audit.
@@ -289,7 +295,7 @@ export function prepareShellExecutionContext(
 ): ShellExecutionContext {
   const { runnerClient: _runnerClient, signal: _signal, dispatch: _dispatch,
     completionStatus: _completionStatus, sandboxEgressProxy: _sandboxEgressProxy,
-    githubReadToken: _githubReadToken, ...context } = options;
+    githubReadToken: _githubReadToken, ptcBridge: _ptcBridge, ...context } = options;
   return structuredClone(context);
 }
 
@@ -1040,6 +1046,7 @@ export class ProvenanceRecorder {
         ...(options.skillPackagesRoot ? { skillPackagesRoot: options.skillPackagesRoot } : {}),
         ...(options.sandboxEgressProxy ? { sandboxEgressProxy: options.sandboxEgressProxy } : {}),
         ...(options.githubReadToken ? { githubReadToken: options.githubReadToken } : {}),
+        ...(options.ptcBridge ? { ptcBridge: options.ptcBridge } : {}),
         ...(options.runnerWorkspaceKey ? { runnerWorkspaceKey: options.runnerWorkspaceKey } : {}),
         ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
         ...(options.npuDevices?.length ? { npuDevices: options.npuDevices } : {}),
@@ -1090,7 +1097,10 @@ export class ProvenanceRecorder {
 
     return await this.commitExistingShellExecutionResult(
       prepareShellExecutionContext({ ...options, executionId }),
-      redactShellResultSecrets(result, options.githubReadToken ? [options.githubReadToken] : []),
+      redactShellResultSecrets(result, [
+        ...(options.githubReadToken ? [options.githubReadToken] : []),
+        ...(options.ptcBridge?.token ? [options.ptcBridge.token] : []),
+      ]),
       options.runnerClient, settledOutcome(result, options.completionStatus),
     );
   }

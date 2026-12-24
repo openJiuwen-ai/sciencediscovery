@@ -260,6 +260,21 @@ launch 具体做的事：
 - **残余风险**：沙箱内的进程本身能读到 `GH_TOKEN`，并可把它写进工作区文件或输出——令牌限定为只读、仅本仓库、可在设置页一键移除，泄露面因此受限；Linux 的 bwrap 参数会让同用户在进程存活期间于 cmdline 看到令牌（Runner 数据目录与主密钥本就可被同一用户读取，信任模型不变）；`adoptShellOutcome` 外部采用的结果没有令牌值可用于脱敏，只能依赖 Runner 侧已脱敏与 `GH_TOKEN` 等键名兜底。
 - **Auto 档只读 `gh` 白名单**：自动审批档（Auto approve）下，只读的 `gh` 子命令（`pr`/`issue` 的 list、view、status、diff、checks，`repo view`，`label`/`release`/`run`/`workflow`/`search`/`cache`/`variable`/`secret`/`project`/`gist`/`org` 等列表与查看，`auth status`，`status`）直接放行，规则为 `github-read-only`，不弹出权限卡片；写操作、`gh api` 的写方法与带字段的请求、`--web`、`--show-token`、未知参数一律仍按普通授权流程处理。默认的「请求批准」档不受影响；远端 Runner 的 shell 不参与该自动判定。
 
+### 3.5 受治理的程序化工具调用（PTC）
+
+当 `run_shell` 显式传入 `ptc_sources`（例如 `["pubmed", "pdb", "uniprot"]`）时，API 会为本次执行启动临时的 HTTP/1.1 JSON 桥接服务（后端直连 `McpGovernanceBroker`），并通过 `PYTHONPATH` 只读注入纯标准库 Python 客户端 `sd_tools`（不修改 `/opt/science-env`）。脚本即可在单次 shell 调用内批量查询、过滤并关联只读 MCP 数据，同时将凭证、限流、缓存和溯源保留在 API 侧。
+
+- **独立于 `networkPolicy`：** 即使 `networkPolicy` 为 `none`，PTC 仍经由 API 的 MCP broker 访问已启用的内置只读源。该能力默认关闭，按单次 `run_shell` 显式开启。授权卡默认提示即使沙箱禁网，查询内容仍可能发送给外部数据源。展开详情可了解 API 如何代为查询，脚本自身的网络权限保持不变。
+- **平台矩阵与传输协议：** 所有支持的本地 Runner 共用同一套 HTTP/1.1 JSON + 256-bit CSPRNG Bearer Token（`timingSafeEqual` 校验）协议：
+  - **Linux / Docker bubblewrap：** 以 `--bind` 挂载单次执行的 Unix domain socket（目录 `0700` / socket `0600`，校验 `sun_path` ≤100 字节）至 `/run/sciencediscovery/ptc.sock`，并以 `--ro-bind` 挂载辅助包至 `/opt/sciencediscovery-ptc`。seccomp 切换为 `"ptc"` 变体（`multiarch-v1-ptc-af-unix`），对 `socket` / `socketpair` 做参数级 BPF（同时校验 `args[0]` 高低 32 位），仅放行 `AF_UNIX`；仍保持 `--unshare-all` 且无 egress bridge，`AF_INET` / `AF_INET6` 继续被内核以 `EPERM` 拒绝。
+  - **macOS Seatbelt：** 使用 `127.0.0.1:0` 回环 TCP 监听，profile 仅放行 `(allow network-outbound (remote ip "localhost:<port>"))` 并只读开放暂存的辅助目录。
+  - **Windows / POSIX 直执（`sandbox: "none"`）：** 使用 `127.0.0.1:0` 回环 TCP 并设置 `NO_PROXY=127.0.0.1,localhost`。授权卡默认提示本次运行无沙箱隔离，查询内容可能发送给外部数据源。展开详情可了解工具权限和额度由 API 控制。
+  - **远程 SSH Runner 与未知 sandbox 类型：** 在弹卡和起桥前 fail-closed 报错 `PTC_UNSUPPORTED`。
+- **双门控启动前预授权：** 保持 `action: "code"`（`workspace-code`）与 `action: "connector"`（`ptc:<sha256-24>`）分离，遵循最小权限原则，避免 shell 的 `always_allow` 静默放行外部数据读取。哈希放在第二个冒号分段中，确保服务端的 `permissionMatcherResource` 与桌面端的 `permissionMatchingKey` 不会把不同 PTC 工具集合折叠到同一个 `ptc:read-only` 前缀；Auto 模式下 `ptc:<hash>` 始终弹卡询问。Hyperbot 与 JiuwenSwarm 均原样透传 `ptc_sources` 并经过同一 `prepareShell` 门控，脚本执行期间零弹窗。
+- **Fail-closed 只读白名单：** 仅放行经人工审校的内置 `sourceId:toolId`，且同时要求 `readOnly === true`、`kind !== "artifact-plan"`、`permission.action === "connector"`（见 `packages/mcp-sources/src/ptc-allowlist.ts`）。所有 `artifact-plan` / 下载准备工具、缺失或为 `false` 的 `readOnly` 工具以及自定义 MCP 连接器一律拒绝。
+- **预算、取消与脱敏：** API 侧默认限制单次执行最多 50 次调用、并发 4、单批 20、请求体 256 KiB、累计响应 10 MiB、单次超时 60 s、总 TTL 10 min。执行结束（`finally`）或父信号取消时关闭 bridge 并清理 UDS socket。`SD_PTC_SOCKET`、`SD_PTC_TOKEN`、`SD_PTC_URL` 已加入 `PROFILE_RESERVED_KEYS` 防止会话环境覆盖；`ptcBridge` 会从重启安全的 `ShellExecutionContext` 中剥离，token 在 Runner 与 `ProvenanceRecorder` 双层脱敏。
+- **审计与 Memory Graph：** 嵌套调用（成功、缓存命中、失败）均写入完整 `McpInvocation`，通过 `parentToolCallId`、`ptcExecutionId` 和唯一合成子 `toolCallId` 关联到父 `run_shell`；轨迹归属通过 `parentToolCallId` 解析且不伪造模型工具步骤。已在图谱注册的工具按调用顺序分配镜像额度，单次调用最多 20 条，每次执行共 200 条，缓存命中同样计入。PTC 对每次图写入最多等待 3 秒确认。超限或写入未确认时，查询结果仍会返回，并在 warnings 中提示。引用未覆盖的记录前，请通过已注册的工具单独检索。
+
 ## 4. 执行模型与配额
 
 工作区路径的写法取决于目标 Runner 的沙箱。bubblewrap 把工作区读写挂载到 `/workspace`，因此 `run_shell` 会把命令中的工作区宿主路径改写为该挂载路径。Seatbelt 与直接执行（`sandbox: "none"`，包括 Windows 桌面 Runner）不做任何挂载：`pwd`、`workingDirectory` 与会话环境 profile 携带工作区的宿主路径，`run_shell` 也原样透传宿主路径而不再改写成 `/workspace`（#2071、#2283）。在这类后端上使用宿主路径或相对于 cwd 的路径；bubblewrap 之外 `/workspace` 既不存在也不会被合成。

@@ -626,7 +626,7 @@ export interface WorkspaceToolOptions {
     }, signal?: AbortSignal): Promise<unknown>;
   };
   shellExecutions?: {
-    start(code: string, input: { background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
+    start(code: string, input: { background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     wait(id: string, waitMs: number, signal?: AbortSignal): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     list(): import("@sciencediscovery/schema").AgentShellExecution[];
     get(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
@@ -674,7 +674,7 @@ export interface WorkspaceToolOptions {
     signal?: AbortSignal,
     toolCallId?: string,
     machine?: string,
-    environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string },
+    environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] },
   ) => Promise<ShellExecutionResult>;
   executeScientific?: (
     language: ScientificLanguage,
@@ -2377,6 +2377,19 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       }, { description: "Explicit NEW continuation attempt from execution_status evidence. Same token/request returns the existing attempt, including unknown; change token only for an intentional new attempt. Runner rechecks all prerequisites; ordinary permissions still apply." })),
       network_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_sandbox_network for this Runner, Agent and run. Use it exactly once in a new execution; never reuse a consumed, failed, or older-run token." })),
       directory_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_directory_access for this Runner, Agent and run. Use it exactly once in a new run_shell call to mount the approved host directories read-only; never reuse a consumed, failed, or older-run token, and never combine it with network_authorization_id in the same call." })),
+      ptc_sources: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 64 }), {
+        maxItems: 16,
+        minItems: 1,
+        description: [
+          "Enable governed Programmatic Tool Calling (PTC) for enabled built-in read-only MCP sources on the local Runner only. Each execution requires one pre-authorization listing the exact tools, independent of sandbox networkPolicy.",
+          "Check result warnings before citing records. For graph limits, retrieve the selected records separately with a graph-registered tool.",
+          'For a batch, discover tools if needed with sd_tools.list_tools() and fetch results in the same script. Example with ptc_sources=["arxiv"] and input list ids:',
+          "import sd_tools",
+          'calls = [{"sourceId": "arxiv", "toolId": "get_paper", "arguments": {"identifier": i}} for i in ids]',
+          "for item in sd_tools.batch_call(calls):",
+          '    print((item["result"]["records"], item["result"]["warnings"]) if item["ok"] else item["error"])',
+        ].join("\n"),
+      })),
       background: Type.Optional(Type.Boolean({ description: "Return after acceptance without waiting (unless wait_ms > 0 is also given). Only use when you have independent non-shell work (e.g. subagent tasks or file reads) to run concurrently; workspace run_shell calls serialize on one write lock." })),
       wait_ms: Type.Optional(Type.Union([Type.Integer(), Type.String({ maxLength: 32 })], {
         description: `Wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms in foreground, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout. Accepts an integer or a numeric string (for example "30000") within 0..${MAX_SHELL_FOREGROUND_WAIT_MS}; anything outside that range is rejected before dispatch with the field, the received value and the 0..${MAX_SHELL_FOREGROUND_WAIT_MS} bound.`,
@@ -2396,7 +2409,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       ...machineParameter,
     });
     const runShell: AgentTool<typeof shellParameters> = {
-      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. scriptPath only accepts Bash scripts and is executed with /usr/bin/bash; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. When passing runner_id or environment_id, copy an exact id from its catalog (omit environment_id unless a specific environment is needed); environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
+      description: "Run code, tests or batched MCP lookups in a fresh Runner Shell. For multiple read-only lookups on a local Runner, set ptc_sources and use sd_tools.batch_call in Python. Supply exactly one of command or scriptPath. scriptPath only accepts Bash scripts and is executed with /usr/bin/bash; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". Use list_files / read_file for inspection and write_file / edit_file for longer scripts. When passing runner_id or environment_id, copy an exact id from its catalog (omit environment_id unless a specific environment is needed); environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
         + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command; stopping the run cancels this Agent's non-terminal executions, including background ones. Retain executionId and use execution_status(execution_id=...) / execution_logs / execution_cancel; do not resubmit a running or unknown command.` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         // #2468 A8: the wait bound is enforced here, not by the schema. The
@@ -2462,7 +2475,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             background: params.background ?? false,
             ...(params.recovery_metadata_path ? { recoveryMetadataPath: params.recovery_metadata_path } : {}),
             ...(params.recovery_context ? { recoveryContext: params.recovery_context as import("@sciencediscovery/schema").RecoveryContext } : {}),
-            environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}),
+            environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}), ...(params.ptc_sources?.length ? { ptcSources: params.ptc_sources } : {}),
           }, signal, toolCallId, params.runner_id);
           const explicitWaitMs = waitMs !== undefined ? Math.max(0, waitMs) : undefined;
           // `background: true` returns on acceptance, except when the caller also
@@ -2506,7 +2519,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         }
         if (params.background || params.wait_ms !== undefined || params.recovery_context || params.recovery_metadata_path) throw new Error("Managed Shell Execution is unavailable on this runtime");
         const result = await options.executeShell!(code, "ephemeral", signal, toolCallId, params.runner_id, {
-          environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}),
+          environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}), ...(params.ptc_sources?.length ? { ptcSources: params.ptc_sources } : {}),
         });
         // The command ran and returned; its exit code is the command's verdict.
         const modelView = shellExecutionModelView({ id: result.executionId, result, state: "completed" });
@@ -3297,7 +3310,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         minimum: 1,
       })),
       prompt: Type.String({
-        description: "Required self-contained task instructions; description never substitutes for prompt. Put execution details here; brief, if supplied, defines acceptance criteria.",
+        description: "Required self-contained task instructions; description never substitutes for prompt. Group related lookups in one task. Provide the inputs and desired fields. Leave routing to the specialist. Use brief for acceptance criteria.",
         maxLength: 20_000, minLength: 1,
       }),
       specialistId: Type.Optional(specialistIdSchema),

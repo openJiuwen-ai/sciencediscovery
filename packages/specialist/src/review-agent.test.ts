@@ -429,3 +429,31 @@ test("execute refuses to start once its signal is already aborted", async () => 
   );
   assert.equal(calls, 0);
 });
+
+test("batched metadata uses exact fields and isolates out-of-order hits from missing references", async () => {
+  const calls: string[] = [];
+  const pubmed = searchTool("pubmed", async (query, input) => {
+    calls.push(query);
+    assert.equal(input.limit, 3);
+    return { records: [{ identifier: "22222222" }, { identifier: "11111111" }, { identifier: "333333330" }] };
+  });
+  const agent = reviewAgent({ workspace: testWorkspace({ mcpTools: [pubmed] }) });
+  const keys = ["pmid:11111111", "pmid:22222222", "pmid:33333333", "doi:10.1000/example", "pmcid:pmc4567"];
+  const results = await agent.probeCitationBatch!(keys.map((key) => citationRequest(key)));
+  assert.deepEqual(calls, ["11111111[uid] OR 22222222[uid] OR 33333333[uid]"]);
+  assert.deepEqual([...results.keys()], keys.slice(0, 2));
+  assert.deepEqual(JSON.parse(results.get("pmid:22222222")!.content!), { records: [{ identifier: "22222222" }] });
+});
+
+test("Europe PMC batches exact IDs when PubMed is unavailable and respects cancellation", async () => {
+  const calls: string[] = [];
+  const europe = searchTool("europe-pmc", async (query) => {
+    calls.push(query);
+    return { records: [] };
+  });
+  const agent = reviewAgent({ workspace: testWorkspace({ mcpTools: [europe] }) });
+  const requests = [citationRequest("pmid:11111111"), citationRequest("pmcid:pmc12345")];
+  await agent.probeCitationBatch!(requests);
+  await assert.rejects(agent.probeCitationBatch!(requests, AbortSignal.abort()), { name: "AbortError" });
+  assert.deepEqual(calls, ["EXT_ID:11111111 OR PMCID:PMC12345"]);
+});

@@ -96,6 +96,11 @@ export interface McpToolManifest {
     summaryTemplate: string;
   };
   promptFragment?: string;
+  /**
+   * Explicit fail-closed read-only declaration for governed PTC batching.
+   * Omitted or false excludes the tool regardless of `kind` or `idempotent`.
+   */
+  readOnly?: boolean;
   resultType: "analysis-result" | "artifact-plan" | "evidence-records" | "structured-data";
   retryPolicy: McpRetryPolicy;
   routing: {

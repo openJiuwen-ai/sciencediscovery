@@ -65,6 +65,7 @@ import {
   egressEnvironmentForUrl,
   resolveEgressBridge,
 } from "./egress-bridge.js";
+import { prepareSandboxPtc, type SandboxPtcLaunch } from "./ptc-helper.js";
 import type { EgressGatewayRegistry } from "./egress-gateway.js";
 import { resolveExecutionNpu, type SandboxNpu } from "./npu-devices.js";
 import { ensureSeccompFilter, type SeccompVariant } from "./seccomp.js";
@@ -1498,9 +1499,10 @@ export async function prepareSandboxEgress(
   };
 }
 
-export function seccompVariantFor(access: SandboxNetworkAccess, npu = false): SeccompVariant {
+export function seccompVariantFor(access: SandboxNetworkAccess, npu = false, ptc = false): SeccompVariant {
   if (access.mode !== "none") return "network";
-  return npu ? "npu" : "baseline";
+  if (npu) return "npu";
+  return ptc ? "ptc" : "baseline";
 }
 
 /**
@@ -1561,6 +1563,7 @@ export function buildSandboxLaunch(options: {
   npu?: SandboxNpu;
   pathEnv: string;
   procMode: SandboxProcMode;
+  ptc?: SandboxPtcLaunch;
   pythonPathEnv?: string;
   skillRoots?: SandboxSkillRoots;
   workspaceBindArgs: string[];
@@ -1583,6 +1586,7 @@ export function buildSandboxLaunch(options: {
   const pythonPathEntries = [
     ...(options.pythonPathEnv ? [options.pythonPathEnv] : []),
     ...(options.npu?.pythonPath ?? []),
+    ...(options.ptc ? [options.ptc.pythonPath] : []),
   ];
   if (pythonPathEntries.length > 0) env.PYTHONPATH = pythonPathEntries.join(":");
   if (options.language === "python" || options.pythonPathEnv) env.PYTHONNOUSERSITE = "1";
@@ -1598,8 +1602,9 @@ export function buildSandboxLaunch(options: {
     if (profileKeyAllowed(name)) env[name] = value;
   }
   // Runner-owned after the profile: a session profile cannot overwrite or
-  // clear the token, and `GH_TOKEN` is also a reserved profile key.
+  // clear the token, and `GH_TOKEN` / `SD_PTC_*` are also reserved profile keys.
   if (options.githubReadToken) env.GH_TOKEN = options.githubReadToken;
+  if (options.ptc) Object.assign(env, options.ptc.env);
   return {
     args: [
       "--die-with-parent",
@@ -1623,6 +1628,7 @@ export function buildSandboxLaunch(options: {
       "--tmpfs", "/tmp",
       ...options.environmentBinds,
       ...(options.egress?.bindArgs ?? []),
+      ...(options.ptc?.bindArgs ?? []),
       ...options.workspaceBindArgs,
       // D1 host-directory mounts: validated, read-only, at their own paths.
       // Anything here went through resolveDirectoryMounts; a path that never
@@ -1654,6 +1660,7 @@ interface NativeSandboxLaunchOptions {
   githubReadToken?: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
+  ptc?: SandboxPtcLaunch;
   pythonPathEnv?: string;
   readOnlyWorkspaceRoot?: string;
   readPaths: string[];
@@ -1671,6 +1678,7 @@ export function launchEnvironment(options: {
   home: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
+  ptc?: SandboxPtcLaunch;
   pythonPathEnv?: string;
   /** Directory that `pip install --user` and `site --user-site` must share across runs. */
   pythonUserBase?: string;
@@ -1689,7 +1697,11 @@ export function launchEnvironment(options: {
   // `pip install --user` and `site --user-site` agree across executions without
   // giving the sandbox a persistent HOME.
   if (options.pythonUserBase) env.PYTHONUSERBASE = options.pythonUserBase;
-  if (options.pythonPathEnv) env.PYTHONPATH = options.pythonPathEnv;
+  const pythonPathEntries = [
+    ...(options.pythonPathEnv ? [options.pythonPathEnv] : []),
+    ...(options.ptc ? [options.ptc.pythonPath] : []),
+  ];
+  if (pythonPathEntries.length > 0) env.PYTHONPATH = pythonPathEntries.join(":");
   // A managed PYTHONPATH normally comes with the user site switched off, so the
   // two cannot disagree about what is importable. With a pinned user base the
   // user site is the thing doing the work: disabling it leaves the packages
@@ -1708,8 +1720,9 @@ export function launchEnvironment(options: {
     if (profileKeyAllowed(name)) env[name] = value;
   }
   // Runner-owned after the profile: a session profile cannot overwrite or
-  // clear the token, and `GH_TOKEN` is also a reserved profile key.
+  // clear the token, and `GH_TOKEN` / `SD_PTC_*` are also reserved profile keys.
   if (options.githubReadToken) env.GH_TOKEN = options.githubReadToken;
+  if (options.ptc) Object.assign(env, options.ptc.env);
   return env;
 }
 
@@ -1794,10 +1807,12 @@ async function buildSeatbeltLaunch(
   });
   const profile = await buildSeatbeltProfile({
     proxyPort: options.egress?.proxyPort,
+    ...(options.ptc?.port !== undefined ? { ptcPort: options.ptc.port } : {}),
     readPaths: [
       options.workspaceRoot,
       ...(options.readOnlyWorkspaceRoot ? [options.readOnlyWorkspaceRoot] : []),
       ...(options.skillRoots ? [options.skillRoots.packagesRoot] : []),
+      ...(options.ptc ? [options.ptc.helperDir] : []),
       ...options.readPaths,
     ],
     ...(options.directoryBinds?.length
@@ -1851,6 +1866,7 @@ export interface PreparedSandboxOptions {
   /** Selected NPU cards for this execution; absent keeps the sandbox without NPUs. */
   npu?: SandboxNpu;
   pathEnv: string;
+  ptc?: SandboxPtcLaunch;
   pythonPathEnv?: string;
   readOnlyWorkspaceRoot?: string;
   skillRoots?: SandboxSkillRoots;
@@ -1876,6 +1892,7 @@ export function buildDirectLaunch(options: {
   executable: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
+  ptc?: SandboxPtcLaunch;
   skillRoots?: SandboxSkillRoots;
   workspaceRoot: string;
 }): SandboxLaunch {
@@ -1896,13 +1913,18 @@ export function buildDirectLaunch(options: {
     env[SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE] = options.skillRoots.extensionsRoot;
   }
   Object.assign(env, options.egress?.env ?? {});
-  if (options.egress) env.NO_PROXY = "127.0.0.1,localhost";
+  if (options.egress || options.ptc?.port !== undefined) env.NO_PROXY = "127.0.0.1,localhost";
+  if (options.ptc) {
+    const existing = env.PYTHONPATH ? [env.PYTHONPATH] : [];
+    env.PYTHONPATH = [...existing, options.ptc.pythonPath].join(delimiter);
+  }
   for (const [name, value] of Object.entries(options.envProfile?.variables ?? {})) {
     if (profileKeyAllowed(name)) env[name] = value;
   }
   // Runner-owned after the profile: a session profile cannot overwrite or
-  // clear the token, and `GH_TOKEN` is also a reserved profile key.
+  // clear the token, and `GH_TOKEN` / `SD_PTC_*` are also reserved profile keys.
   if (options.githubReadToken) env.GH_TOKEN = options.githubReadToken;
+  if (options.ptc) Object.assign(env, options.ptc.env);
   return {
     args: [],
     chdir: options.chdir,
@@ -2470,9 +2492,10 @@ export async function executeShell(
     // /bin/bash, exactly as the Seatbelt path does, and only borrows a managed
     // environment's activation paths so its interpreter resolves.
     const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, "none", request.sandboxEgressProxy);
+    const ptc = await prepareSandboxPtc(config.dataDir, request.ptcBridge, "none");
     const result = await (process.platform === "win32"
-      ? executeEnvironmentShell(config, request, signal, envProfile, egress, runtime, onOutput, environmentStore)
-      : executeHostShell(config, request, signal, envProfile, egress, runtime, onOutput));
+      ? executeEnvironmentShell(config, request, signal, envProfile, egress, ptc, runtime, onOutput, environmentStore)
+      : executeHostShell(config, request, signal, envProfile, egress, ptc, runtime, onOutput));
     return { ...result, networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision) };
   }
 
@@ -2525,6 +2548,8 @@ export async function executeShell(
   const externalRoots = runtime?.revision.provisioner === "external"
     ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
     : [];
+  // Stage PTC before allocating temporary interpreter aliases so a failed setup leaves no aliases behind.
+  const ptc = await prepareSandboxPtc(config.dataDir, request.ptcBridge, sandbox);
   const shellAliases = runtime
     ? await shellPythonAliasShim(config.dataDir, runtime, sandbox, runtime.environment.language)
     : undefined;
@@ -2535,6 +2560,7 @@ export async function executeShell(
       chdir,
       directoryBinds: directoryMounts,
       egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
+      ptc,
       environmentBinds: runtime
         ? [...environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true, externalRoots), ...(shellAliases?.bindArgs ?? [])]
         : localPythonPackageBindArguments(localPythonPackages),
@@ -2592,7 +2618,10 @@ export async function executeShell(
     "-s",
   ];
 
-  const shellSecrets = request.githubReadToken ? [request.githubReadToken] : [];
+  const shellSecrets = [
+    ...(request.githubReadToken ? [request.githubReadToken] : []),
+    ...(request.ptcBridge?.token ? [request.ptcBridge.token] : []),
+  ];
   const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
@@ -2604,7 +2633,7 @@ export async function executeShell(
     "Shell execution",
     workspaceLimit,
     maxOutputBytes,
-    seccompVariantFor(networkAccess, Boolean(npu)),
+    seccompVariantFor(networkAccess, Boolean(npu), Boolean(ptc)),
     onOutput,
     undefined,
     shellSecrets,
@@ -2763,6 +2792,7 @@ async function executeEnvironmentShell(
   signal: AbortSignal | undefined,
   envProfile: SessionEnvProfile | undefined,
   egress: SandboxEgress | undefined,
+  ptc: SandboxPtcLaunch | undefined,
   runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
   environmentStore: Pick<EnvironmentStore, "capability" | "resolveRuntime"> | undefined,
@@ -2804,7 +2834,7 @@ async function executeEnvironmentShell(
       + `(expected at ${shellPath}). Recreate or update the starter environment to add it.`,
     );
   }
-  return await runDirectShell(config, request, signal, envProfile, egress, onOutput, {
+  return await runDirectShell(config, request, signal, envProfile, egress, ptc, onOutput, {
     environmentRevisionId: resolved.revision.id,
     executable: shellPath,
     pathEnv: [
@@ -2828,6 +2858,7 @@ async function executeHostShell(
   signal: AbortSignal | undefined,
   envProfile: SessionEnvProfile | undefined,
   egress: SandboxEgress | undefined,
+  ptc: SandboxPtcLaunch | undefined,
   runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
 ): Promise<ShellExecutionResult> {
@@ -2839,7 +2870,7 @@ async function executeHostShell(
       `Shell execution on the direct-execution provider requires an executable ${executable} on this host`,
     );
   }
-  return await runDirectShell(config, request, signal, envProfile, egress, onOutput, {
+  return await runDirectShell(config, request, signal, envProfile, egress, ptc, onOutput, {
     environmentRevisionId: runtime?.revision.id ?? SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
     executable,
     pathEnv: [
@@ -2867,6 +2898,7 @@ async function runDirectShell(
   signal: AbortSignal | undefined,
   envProfile: SessionEnvProfile | undefined,
   egress: SandboxEgress | undefined,
+  ptc: SandboxPtcLaunch | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
   source: DirectShellSource,
 ): Promise<ShellExecutionResult> {
@@ -2898,10 +2930,14 @@ async function runDirectShell(
     executable: source.executable,
     language: "shell",
     pathEnv: source.pathEnv,
+    ptc,
     skillRoots,
     workspaceRoot,
   });
-  const shellSecrets = request.githubReadToken ? [request.githubReadToken] : [];
+  const shellSecrets = [
+    ...(request.githubReadToken ? [request.githubReadToken] : []),
+    ...(request.ptcBridge?.token ? [request.ptcBridge.token] : []),
+  ];
   const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,

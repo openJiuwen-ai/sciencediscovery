@@ -323,11 +323,12 @@ function formatKeywordList(keywords: string[]): string {
 }
 
 export function routingHintsPromptSection(tools: Iterable<AgentTool>, deferredNames: ReadonlySet<string>): string {
-  const hints: Array<{ keywords: string[]; name: string; priority: number }> = [];
+  const hints: Array<{ keywords: string[]; mcp?: AgentTool["mcp"]; name: string; priority: number }> = [];
   for (const tool of tools) {
     const routing = tool.routing;
     if (!routing || routing.mode !== "prefer" || !routing.keywords.length) continue;
     hints.push({
+      mcp: tool.mcp,
       keywords: routing.keywords.map((keyword) => escapeHtml(String(keyword))),
       name: tool.name,
       priority: routing.priority,
@@ -338,6 +339,12 @@ export function routingHintsPromptSection(tools: Iterable<AgentTool>, deferredNa
   const lines = ["<mcp_routing_hints>"];
   for (const hint of hints) {
     const escapedName = escapeHtml(hint.name);
+    if (hint.mcp) {
+      const operation = `${escapeHtml(hint.mcp.sourceId)}.${escapeHtml(hint.mcp.toolId)}`;
+      const discovery = deferredNames.has(hint.name) ? ` (direct tool: ${escapedName} via tool_search)` : "";
+      lines.push(`Preferred operation for ${formatKeywordList(hint.keywords)}: ${operation}${discovery}.`);
+      continue;
+    }
     lines.push(`When the user's request involves ${formatKeywordList(hint.keywords)}:`);
     lines.push(hint.name && deferredNames.has(hint.name)
       ? `  if not already visible, use \`tool_search\` to fetch \`${escapedName}\`, then prefer that tool.`

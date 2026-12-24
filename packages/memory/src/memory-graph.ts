@@ -561,11 +561,11 @@ export class MemoryGraphClient {
     }
   }
 
-  async observeToolCall(payload: ObserveToolCallPayload): Promise<void> {
+  async observeToolCall(payload: ObserveToolCallPayload, confirmation?: { signal: AbortSignal }): Promise<void> {
     mgLog.info("observeToolCall in: task_id=%s session=%s tool=%s source=%s products=%d",
       payload.taskId, payload.sessionId, payload.toolName, payload.source ?? "<none>", payload.products.length);
     try {
-      await this.post("/observe/tool-call", {
+      const response = await this.post("/observe/tool-call", {
         task_id: payload.taskId,
         session_id: payload.sessionId,
         turn_id: payload.turnId,
@@ -592,7 +592,16 @@ export class MemoryGraphClient {
           content_hash: p.contentHash ?? null,
         })),
         parent_subagent_id: payload.parentSubagentId ?? null,
-      });
+      }, confirmation?.signal);
+      // A sidecar without a reachable backend returns HTTP 200 with zero writes.
+      if (confirmation) {
+        const ack: unknown = await response.json();
+        if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "healthy"
+          || !("written" in ack) || ack.written !== 1 + payload.products.length) {
+          throw new Error("Memory graph did not confirm the tool call and its products");
+        }
+      }
+
       mgLog.info("observeToolCall done: task_id=%s delivered (%d products)",
         payload.taskId, payload.products.length);
     } catch (error) {
@@ -1543,9 +1552,9 @@ export class MemoryGraphClient {
     }
   }
 
-  private async post(path: string, body: unknown): Promise<void> {
+  private async post(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
     const response = await fetch(`${this.baseUrl}${path}`, {
-      signal: this.shutdown.signal,
+      signal: signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal,
       method: "POST",
       headers: this.initHeaders(true),
       body: JSON.stringify(body),
@@ -1555,6 +1564,7 @@ export class MemoryGraphClient {
       throw new Error(`memory-graph ${path} failed: ${response.status}`);
     }
     this.recordSnapshotChange(body);
+    return response;
   }
 
   private initHeaders(json = false): Record<string, string> {
@@ -1708,21 +1718,31 @@ export class MemoryGraphSink {
    *  and the WebBroker emits web_search products — both
    *  funnel through this single write ticket. */
   observeToolCall(payload: ObserveToolCallPayload): void {
-    if (this.closed) return;
+    void this.scheduleToolCall(payload);
+  }
+
+  /** PTC needs an acknowledged write before the caller can cite the products. */
+  observeToolCallAndWait(payload: ObserveToolCallPayload, confirmation: { signal: AbortSignal }): Promise<boolean> {
+    return this.scheduleToolCall(payload, confirmation);
+  }
+
+  private scheduleToolCall(payload: ObserveToolCallPayload, confirmation?: { signal: AbortSignal }): Promise<boolean> {
     if (!this.enabled || !this.client) {
       mgLog.debug("mirror skipped: memory graph not enabled (tool_call=%s)", payload.taskId);
-      return;
+      return Promise.resolve(false);
     }
     mgLog.info("tool call finished, mirroring to memory graph: task_id=%s session=%s products=%d",
       payload.taskId, payload.sessionId, payload.products.length);
-    this.track(this.client
-      .observeToolCall(payload)
-      .then(() => undefined)
+    const work = this.client.observeToolCall(payload, confirmation)
+      .then(() => true)
       .catch((error: unknown) => {
         mgLog.warn("mirror failed: task_id=%s session=%s, error %s",
           payload.taskId, payload.sessionId,
           error instanceof Error ? error.message : String(error));
-      }));
+        return false;
+      });
+    this.track(work);
+    return work;
   }
 
   /** Mirror a subagent's lifecycle into one scope SubTask node. Never throws;

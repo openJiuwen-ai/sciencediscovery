@@ -125,3 +125,15 @@ test("a path longer than MAX_PATH is truncated, so the consent gate refuses it f
   assert.deepEqual(trimmedPaths, [fits]);
   assert.notEqual(trimmedPaths?.[0], tooLong);
 });
+
+test("PTC permission descriptions preserve command truncation on replay and reject incomplete tool lists", () => {
+  const input = { kind: "ptc", tools: ["pubmed:search"], command: "x".repeat(20_001), sandbox: "bubblewrap" };
+  const normalized = normalizePermissionDescription(input);
+  assert.ok(normalized?.kind === "ptc");
+  assert.equal(normalized.truncated, true);
+  assert.equal(normalized.command.length, 20_000);
+  assert.deepEqual(normalizePermissionDescription(normalized), normalized);
+  for (const tools of [[], ["pubmed:search", 42], ["invalid"], ["pubmed:search\nother"], ["x:" + "a".repeat(200)]]) {
+    assert.equal(normalizePermissionDescription({ ...input, tools }), undefined);
+  }
+});
