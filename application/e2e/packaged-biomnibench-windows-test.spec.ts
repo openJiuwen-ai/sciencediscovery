@@ -37,7 +37,7 @@ import {
 } from "./support.ts";
 
 const execute = promisify(execFile);
-const ids = ["da-13-3"];
+const ids = ["da-13-3", "da-5-1"];
 const scripts = resolve("test/benchmarks/biomnibench-da");
 const names = ["trace.md", "answer.txt"];
 const tags = ["@real", "@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:real", "@sandbox:none"];
