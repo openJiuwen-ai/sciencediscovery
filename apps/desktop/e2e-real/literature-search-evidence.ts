@@ -96,6 +96,19 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
     "iu",
   );
+  // Bounded Chinese 是...的 focus construction, e.g. 两篇论文是在 bioRxiv 检索到的。
+  // The mandatory source token keeps the match scoped to a source attribution.
+  const chineseFocusClaim = new RegExp(
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?(?:${chineseConnector}\\s*)?(?:被\\s*)?${chineseSourceToken}\\s*${chineseAdverbs}(?:被\\s*)?${chineseResultVerb}(?:了|过)?\\s*的`,
+    "iu",
+  );
+  // Bounded count-first attributive claims where source/result verb precedes the noun,
+  // e.g. 两篇从 bioRxiv 获取的预印本被检索到 and 两篇获取自 bioRxiv 的预印本被检索到。
+  const chineseAttributiveVerb = `(?:${chineseResultVerb}|获取|检索|查询)`;
+  const chineseAttributiveClaim = new RegExp(
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:(?:${chineseAdverbs}(?:被\\s*)?(?:${chineseConnector}\\s*)?(?:被\\s*)?${chineseSourceToken}\\s*${chineseAdverbs}${chineseAttributiveVerb}(?:了|过)?)|(?:${chineseAdverbs}${chineseAttributiveVerb}(?:了|过)?\\s*(?:自|${chineseConnector})\\s*${chineseSourceToken}))\\s*的\\s*${chineseResultNoun}\\s*${chinesePassive}${chineseResultVerb}`,
+    "iu",
+  );
   const chineseVerbFirstClaim = new RegExp(
     `${chineseClaimGuard}${chineseVerbPrefix}${chineseResultVerb}(?:了|过)?\\s*${chineseAdverbs}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseSourceToken}\\s*)?(?:的\\s*)?(?:可用|有效|匹配|相关)?的?\\s*${chineseResultNoun}`,
     "iu",
@@ -112,6 +125,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
     const positive = stripNegatedSuccess(text);
     return outsideClaims.test(positive) || activeResultClaim.test(positive)
       || passiveResultClaim.test(positive) || chineseCountFirstClaim.test(positive)
+      || chineseFocusClaim.test(positive) || chineseAttributiveClaim.test(positive)
       || chineseVerbFirstClaim.test(positive);
   };
   const authorLike = (core: string) => /\b(?:[A-Z][A-Za-z]*(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*(?:\s+(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})\.?)?(?:\s+et\s+al\.?)?|et\s+al\.?)$/u.test(core)
