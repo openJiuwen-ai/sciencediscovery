@@ -333,12 +333,18 @@ export function App({ initialToken }: Props) {
   // a mutable header through every call site.
   const { client, onAuthRejected, setToken, token } = useWorkspaceClient(initialToken, onClientRejected);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
-  // An import request belongs to one workspace visit. The dialog unmounts
-  // on sign-out or reload while App itself can survive both transitions.
+  // An import or export request belongs to one workspace visit. The dialog
+  // unmounts on sign-out or reload while App itself can survive both transitions.
+  // Clear during render so the next client never mounts with the previous request.
   const importVisit = useRef<object | undefined>(undefined);
+  const packageVisit = useRef({ client, boot });
+  if (packageVisit.current.client !== client || packageVisit.current.boot !== boot) {
+    packageVisit.current = { client, boot };
+    if (packageRequest?.kind === "import" || packageRequest?.kind === "export") setPackageRequest(undefined);
+  }
   useLayoutEffect(() => {
     importVisit.current = {};
-    setPackageRequest(current => current?.kind === "import" ? undefined : current);
+    setPackageRequest(current => current?.kind === "import" || current?.kind === "export" ? undefined : current);
     return () => { importVisit.current = undefined; };
   }, [client, boot]);
   useEffect(() => {

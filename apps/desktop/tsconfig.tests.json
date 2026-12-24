@@ -14,6 +14,7 @@
     "tests/research-package-snapshot-listed.test.tsx",
     "tests/research-package-import-owner.test.tsx",
     "tests/research-package-import-expired.test.tsx",
+    "tests/research-package-export-owner.test.tsx",
     "tests/workspace-refresh-owner.test.tsx",
     "tests/workspace-action-owner.test.tsx",
     "tests/workspace-confirm-owner.test.tsx",

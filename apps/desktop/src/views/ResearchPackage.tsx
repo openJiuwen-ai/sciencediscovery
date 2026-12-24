@@ -336,6 +336,19 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
   const [importScope, setImportScope] = useState<object>();
   const liveImport = useRef<object | undefined>(undefined);
   const ownsImport = () => importScope !== undefined && liveImport.current === importScope;
+  /** Export callbacks belong to the client that opened them. A swap or unmount
+   *  retires the visit before a late picker, submit, download or write can run. */
+  const liveExport = useRef(true);
+  const exportVisit = useRef(0);
+  const ownsExport = (visit: number) => liveExport.current && exportVisit.current === visit;
+  useLayoutEffect(() => {
+    liveExport.current = true;
+    exportVisit.current += 1;
+    return () => {
+      liveExport.current = false;
+      exportVisit.current += 1;
+    };
+  }, [client]);
   const [packageError, setError] = useState(""), [packageBusy, setBusy] = useState(false);
   /** Whether a dialog is on screen, for a callback that settles after it left. */
   const dialogRef = useRef(dialog);
@@ -533,6 +546,8 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
   // browser download (the browser's save prompt is that platform's destination
   // choice). Used for both auto-save and retry.
   const persistArchive = useCallback(async (record: ExportRecord) => {
+    const visit = exportVisit.current;
+    if (!ownsExport(visit)) return;
     patchExport(record.id, { phase: "saving" });
     /** True once the archive starts going to its destination. Before that a
      *  failure is a download failure; after it, it is a save failure, and the
@@ -541,6 +556,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
     let writing = false;
     try {
       const response = await openExportStreamWithRetry(client, record.project, record.task);
+      if (!ownsExport(visit)) return;
       const bridge = exportShellBridge();
       let savedToken: string | undefined;
       if (bridge && record.destinationToken && canStreamExport(bridge) && response.body) {
@@ -552,6 +568,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
           sessionId: record.sessionId,
           sessionTitle: record.sessionTitle,
         });
+        if (!ownsExport(visit)) return;
         savedToken = record.destinationToken;
         await refreshHistory();
       } else if (bridge && record.destinationToken) {
@@ -560,6 +577,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
         // before the write starts, so a failed read still counts as a download
         // failure.
         const archive = await (await readResearchPackageBlob(response)).arrayBuffer();
+        if (!ownsExport(visit)) return;
         writing = true;
         await bridge.write(record.destinationToken, archive, {
           level: record.level,
@@ -568,17 +586,21 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
           sessionId: record.sessionId,
           sessionTitle: record.sessionTitle,
         });
+        if (!ownsExport(visit)) return;
         savedToken = record.destinationToken;
         await refreshHistory();
       } else {
         const blob = await readResearchPackageBlob(response);
+        if (!ownsExport(visit)) return;
         const url = URL.createObjectURL(blob);
         const anchor = document.createElement("a"); anchor.href = url; anchor.download = record.task.filename;
         document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
+      if (!ownsExport(visit)) return;
       patchExport(record.id, { phase: "saved", savedToken });
       pushFlash("success", TEXT.researchPackage.exportSaved, savedToken);
     } catch (reason) {
+      if (!ownsExport(visit)) return;
       let timeoutDetail: string | undefined;
       if (reason instanceof ResearchPackageDownloadStalledError) {
         timeoutDetail = TEXT.researchPackage.exportDownloadStalled;
@@ -609,26 +631,29 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
   // legacy outage each settle that task instead of spinning forever.
   useEffect(() => {
     let cancelled = false;
+    const visit = exportVisit.current;
+    const current = () => !cancelled && ownsExport(visit);
     let timer: ReturnType<typeof setTimeout>;
     const settle = async (record: ExportRecord, task: ExportOperation): Promise<void> => {
+      if (!current()) return;
       if (task.status === "completed") { patchExport(record.id, { task }); await persistArchiveRef.current({ ...record, task }); }
       else if (task.status === "canceled") { patchExport(record.id, { task, phase: "canceled" }); pushFlash("neutral", TEXT.researchPackage.exportCanceled); }
       else { const message = taskErrorMessage(task.error); patchExport(record.id, { task, phase: "pack-failed", error: message ?? TEXT.researchPackage.failed, rawError: task.error }); pushFlash("error", message ?? TEXT.researchPackage.failed); }
     };
     const tick = async () => {
-      if (cancelled) return;
+      if (!current()) return;
       const active = exportsRef.current.filter(record => record.phase === "packaging" && (record.task.status === "queued" || record.task.status === "running"));
       for (const record of active) {
-        if (cancelled) return;
+        if (!current()) return;
         try {
           const next = await readExport(client, record.project, record.task.id, AbortSignal.timeout(EXPORT_STATUS_REQUEST_TIMEOUT_MS));
-          if (cancelled) return;
+          if (!current()) return;
           const step = exportPollStep(record.project, record.task, record.failures, { ok: true, task: next }, t);
           patchExport(record.id, { failures: step.failures, task: step.task.task });
           setExportNotice(step.error);
           if (step.terminate) await settle(record, step.task.task);
         } catch (reason) {
-          if (cancelled) return;
+          if (!current()) return;
           const step = exportPollStep(record.project, record.task, record.failures, { ok: false, reason }, t);
           patchExport(record.id, { failures: step.failures, task: step.task.task });
           setExportNotice(step.error);
@@ -641,9 +666,15 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
     return () => { cancelled = true; clearTimeout(timer); };
   }, [client, patchExport, pushFlash]);
 
+  const requestClient = useRef(client);
   useLayoutEffect(() => {
+    const swapped = requestClient.current !== client;
+    requestClient.current = client;
     if (dialogRef.current === "import") {
       releaseImport();
+      setDialog(undefined);
+      setError("");
+    } else if (dialogRef.current === "export") {
       setDialog(undefined);
       setError("");
     }
@@ -651,6 +682,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
     liveImport.current = scope;
     setImportScope(scope);
     if (!request) return;
+    if (swapped && request.kind === "export") return;
     const view = copyView.current;
     if (request.kind === "branch" && view.sessionId !== undefined && request.sessionId !== view.sessionId) return;
     let active = true;
@@ -661,7 +693,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
     // Every open starts a fresh bounded wait: a stalled preview from the previous
     // open must not greet the user as already exhausted (#1235 review 2, F11).
     pendingTries.current = 0; pendingScope.current = ""; setPreviewStalled(false);
-    if (request.sessionId) void getSession(client, request.sessionId).then(value => { if (current()) setDetail(value); }).catch(reason => { if (current()) setError(reason?.status === 404 ? t.sourceUnavailable : String(reason.message ?? reason)); });
+    if (request.sessionId) void getSession(client, request.sessionId).then(value => { if (current() && liveExport.current) setDetail(value); }).catch(reason => { if (current() && liveExport.current) setError(reason?.status === 404 ? t.sourceUnavailable : String(reason.message ?? reason)); });
     return () => {
       active = false;
       liveImport.current = undefined;
@@ -704,11 +736,11 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
       // has its own request and budget below.
       if (filesRef.current === undefined) { setEstimating(true); setPreviewStalled(false); }
       void packagePreviewPair(client, projectId, detail.id).then(result => {
-        if (!active) return;
+        if (!active || !liveExport.current) return;
         setPair(result);
         if (filesRef.current === undefined) { setEstimating(false); setPreviewStalled(false); }
       }).catch(reason => {
-        if (!active) return;
+        if (!active || !liveExport.current) return;
         if (reason?.code === "EXPORT_PREVIEW_PENDING") {
           // The paired request waits through a bounded number of pending answers and
           // keeps exactly one timer, so a permanently pending preview stops asking
@@ -1072,8 +1104,11 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
   // a successful package with "canceled" (or claim a cancellation that never
   // happened).
   async function cancelOne(record: ExportRecord) {
+    const visit = exportVisit.current;
+    if (!ownsExport(visit)) return;
     try {
       const next = await cancelExport(client, record.project, record.id);
+      if (!ownsExport(visit)) return;
       if (next.status === "canceled") {
         patchExport(record.id, { task: next, phase: "canceled" });
         pushFlash("neutral", t.exportCanceled);
@@ -1088,13 +1123,13 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
       } else {
         patchExport(record.id, { task: next });
       }
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    } catch (reason) { if (ownsExport(visit)) setError(reason instanceof Error ? reason.message : String(reason)); }
   }
   async function openLocation(token: string) {
     const bridge = exportShellBridge();
     if (bridge) { try { await bridge.showInFolder(token); } catch { /* reveal is best-effort */ } }
   }
-  function retrySave(record: ExportRecord) { void persistArchiveRef.current(record); }
+  function retrySave(record: ExportRecord) { if (ownsExport(exportVisit.current)) void persistArchiveRef.current(record); }
 
   /** The dialog's rows are this session's only. */
   /** The session the open dialog packages; without one there is no list to
@@ -1274,6 +1309,8 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
       <footer className="modal-footer"><button aria-label={dialog === "branch" ? t.closeBranch : undefined} className="secondary-button" disabled={busy} onClick={() => close()} type="button">{dialog === "branch" ? t.close : t.cancelAction}</button><button className="primary-button" disabled={busy || (dialog === "export" ? !preview?.revision || estimating || blockedByLimit || !previewMatchesSelection : dialog === "import" ? !inspection : !branchReady || !!selectedCopy?.pending)} type="button" onClick={() => {
         if (dialog === "branch") void copyResearch(messageId);
         else if (dialog === "export" && detail && projectId && preview?.revision) void perform(async () => {
+          const visit = exportVisit.current;
+          if (!ownsExport(visit)) return;
           // Choose the destination first; cancelling the dialog aborts the
           // export before any packaging task is started. Only the opaque token
           // crosses the bridge — the path stays in the main process.
@@ -1281,10 +1318,12 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
           let destinationToken: string | null = null;
           if (bridge) {
             const picked = await bridge.saveDialog(suggestedExportName(detail));
-            if (picked.canceled || !picked.token) return;
+            if (!ownsExport(visit) || picked.canceled || !picked.token) return;
             destinationToken = picked.token;
           }
+          if (!ownsExport(visit)) return;
           const task = await startExport(client, projectId, { sessionId: detail.id, revision: preview.revision!, level, includeFullTrajectory: false, includeFullMemoryGraph: level === "complete" && graph, filePaths: files, allowOverCap: overLimitAcknowledged });
+          if (!ownsExport(visit)) return;
           const record: ExportRecord = { id: task.id, project: projectId, filename: task.filename, destinationToken, phase: "packaging", task, failures: 0, error: taskErrorMessage(task.error), level: level as "necessary" | "complete", sessionId: request?.sessionId ?? detail?.id, sessionTitle: detail?.title, expectedBytes: preview?.downloadBytes };
           setExports(current => [...current, record]); setDialog(undefined);
           // startExport normally returns `queued`; a terminal answer still has
@@ -1293,7 +1332,7 @@ export function ResearchPackage({ client, copyOwner, copyGeneration, copyResumed
           if (task.status === "completed") { await persistArchiveRef.current(record); }
           else if (task.status === "failed") { const message = taskErrorMessage(task.error); patchExport(task.id, { phase: "pack-failed", error: message ?? t.failed, rawError: task.error }); pushFlash("error", message ?? t.failed); }
           else if (task.status === "canceled") { patchExport(task.id, { phase: "canceled" }); pushFlash("neutral", t.exportCanceled); }
-        });
+        }, () => ownsExport(exportVisit.current));
         else if (dialog === "import" && file && projectId && inspection && canUseImport()) void perform(async () => {
           const result = await importPackage(client, projectId, file,
             inspectedProject === projectId ? inspection.packageChecksum : undefined, ownsImport);
