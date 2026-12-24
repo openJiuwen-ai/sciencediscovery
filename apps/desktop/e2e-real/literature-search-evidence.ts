@@ -94,7 +94,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   const chineseOriginConnector = "来自";
   const chineseAdverb = "(?:已经|已|均|都|曾|可|成功|顺利|共同|分别|一起|共|总共|一共)";
   const chineseAdverbs = `(?:${chineseAdverb}\\s*)*`;
-  const chinesePassive = `${chineseAdverbs}(?:是\\s*)?(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:所\\s*)?`;
+  const chinesePassive = `${chineseAdverbs}(?:是\\s*)?(?:被\\s*)?${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:所\\s*)?${chineseAdverbs}(?:被\\s*)?${chineseAdverbs}(?:所\\s*)?`;
   const chineseVerbPrefix = `${chineseAdverbs}(?:${chineseConnector}\\s*)?(?:被\\s*)?(?:${chineseCoordinatedSource}\\s*)?${chineseAdverbs}`;
   const chineseClaimGuard = "(?<!(?:没有|并未|并非|不是|没|无|未)\\s?)";
   const chineseCountFirstClaim = new RegExp(
@@ -122,7 +122,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // Bounded Chinese 是...的 focus predicate with 来自 attribution,
   // e.g. 两篇论文是来自 bioRxiv 的 and 两篇论文都是来自 bioRxiv 的。
   const chineseFocusOriginClaim = new RegExp(
-    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}(?:于)?\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}的`,
+    `${chineseClaimGuard}${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?(?:${chineseCoordinatedSource}\\s*)?(?:的\\s*)?${chineseResultNoun}\\s*${chineseAdverbs}(?<!不)(?<!非)是\\s*${chineseAdverbs}(?:被\\s*)?${chineseOriginConnector}(?:于)?\\s*(?:被\\s*)?${chineseCoordinatedSource}\\s*${chineseAdverbs}的\\s*[。.!?！？]*\\s*$`,
     "iu",
   );
   // Bounded count-first 来自 source predicate claims, e.g. 两篇论文来自 bioRxiv,
@@ -154,7 +154,7 @@ export function verifyLiteratureSearches(invocations: Search[], methods: string,
   // An inner negation of a placement verb is cancelled by an outer 并非/不是/并不是.
   const chineseNegatedPlacement = `(?<!(?<!${chineseDoubleNegation})(?:没有|并未|未|不|没|无|非)\\s*(?:(?:可能|可以|能够|应该|应当|再次|最终|依然|仍然|曾|再|得|能|可|会|已|现|仍)\\s*){0,3}(?:将|把)\\s*)`;
   const chineseSourceAttribution = `(?:${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}|${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseOriginConnector}\\s*${chineseCoordinatedSource}\\s*的\\s*${chineseResultNoun})`;
-  const chinesePredicativeAttribution = `${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*${chineseOriginConnector}\\s*${chineseCoordinatedSource}`;
+  const chinesePredicativeAttribution = `${chineseCount}${chineseMeasure}\\s*(?:的\\s*)?${chineseResultNoun}\\s*(?:是\\s*)?${chineseOriginConnector}(?:于)?\\s*${chineseCoordinatedSource}`;
   const chineseSourceAttributedCitation = new RegExp(
     `${chineseClaimGuard}${chineseNegatedPlacement}${chineseSourceAttribution}${chineseCitationGap}${chineseCitationPredicate}`,
     "iu",
