@@ -15,7 +15,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
@@ -37,6 +37,7 @@ import { EgressGatewayRegistry } from "./egress-gateway.js";
 import type { EnvironmentStore } from "./environment-store.js";
 import { KernelManager } from "./kernel-manager.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
+import { appContainerLiveProbe, RunnerReadiness } from "./readiness.js";
 import { loadRunnerConfig, sandboxNetworkBanner, sandboxNetworkCapability } from "./server.js";
 
 function epoch(id = "epoch-appcontainer"): PermissionEpoch {
@@ -455,6 +456,54 @@ test("sandboxNetworkCapability reports the AppContainer boundary without a host 
   assert.match(capability.unavailableReason ?? "", /AppContainer sandbox enforces only No network/);
   const banner = sandboxNetworkBanner(capability);
   assert.match(banner, /domain-allowlist unavailable/);
+});
+
+test("appContainerLiveProbe demands the marker line from a real in-container run", async () => {
+  const realInterpreter = "D:/tmp/scientific-envs/revisions/starter-python/rev-d13df3c14280/python.exe";
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  // The probe runs only when both binaries exist (developer machines without
+  // the installed environment keep the rest of the suite meaningful).
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  const haveInterpreter = await access(realInterpreter).then(() => true, () => false);
+  if (haveLauncher && haveInterpreter) {
+    const good = await appContainerLiveProbe(launcher, realInterpreter);
+    assert.equal(good.ok, true);
+    assert.match(good.detail, /SDBOX_LIVE_OK/);
+    const missing = await appContainerLiveProbe(launcher, "D:/nonexistent/python.exe");
+    assert.equal(missing.ok, false);
+    assert.match(missing.detail, /in-container trial run failed/);
+  } else {
+    // A missing launcher still exercises the failure path: the probe must
+    // report not-ok rather than throwing or hanging.
+    const missing = await appContainerLiveProbe("D:/nonexistent/sdbox.exe", "D:/nonexistent/python.exe");
+    assert.equal(missing.ok, false);
+  }
+});
+
+test("probeAppContainer turns a failed live trial run into sandboxUsable=false (W17)", async () => {
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  if (!haveLauncher) return; // developer machines without the built launcher
+  // The launcher probe (sdbox --probe) runs for real and reports usable;
+  // only the live trial run's verdict is under test here.
+  const readiness = new RunnerReadiness("appcontainer", launcher,
+    undefined,
+    // Live probe that fails — exactly the machine state the user reported:
+    // launcher fine, every real execution dead, sandboxUsable still true.
+    async () => ({ ok: false, detail: "in-container trial run failed: simulated" }));
+  const report = await readiness.get(true);
+  assert.equal(report.sandboxUsable, false);
+  assert.equal(report.ready, false);
+  assert.equal(report.reason, "sandbox-unusable");
+  assert.match(report.detail ?? "", /simulated/);
+  // And the honest inverse: a passing live run keeps the usable verdict.
+  const healthy = new RunnerReadiness("appcontainer", launcher,
+    undefined,
+    async () => ({ ok: true, detail: "SDBOX_LIVE_OK" }));
+  const healthyReport = await healthy.get(true);
+  assert.equal(healthyReport.sandboxUsable, true);
+  assert.equal(healthyReport.ready, true);
+  assert.equal(healthyReport.reason, "ready");
 });
 
 test("loadRunnerConfig makes AppContainer the Windows default, honours an explicit provider, and the SDBOX path", async () => {

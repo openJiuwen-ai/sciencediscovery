@@ -29,7 +29,7 @@ import { RunnerSkillPackages } from "./skill-packages.js";
 import { createOperationalLogger, shortErrorMessage } from "@sciencediscovery/operational-logging";
 // [windows-desktop] Owner-only (0600) semantics go through the platform facade (win32: icacls). See #477.
 import { restrictToOwner } from "./platform/index.js";
-import { RunnerReadiness, hostShellCapability } from "./readiness.js";
+import { RunnerReadiness, appContainerLiveProbe, hostShellCapability } from "./readiness.js";
 
 import type {
   ApiError,
@@ -1486,6 +1486,19 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     // from being advertised as ready and then failing after dispatch (#1696).
     sandbox === "none" || sandbox === "appcontainer"
       ? process.platform === "win32" ? () => environmentStore.shellCapability() : hostShellCapability
+      : undefined,
+    // W17 (D3 F-C): with the environment store ready, an AppContainer probe
+    // also does a real in-container trial run of the interpreter a Shell
+    // execution would launch. `sdbox --probe` alone once reported
+    // `sandboxUsable=true` on a machine where every run_shell died (user
+    // test report defect C). The startup probe above cannot do this — the
+    // store is not initialized yet there — so it stays launcher-only and
+    // only decides the startup fallback.
+    sandbox === "appcontainer" && config.scientificEnvsEnabled === true
+      ? async (sdboxExecutable: string) => {
+          const runtime = environmentStore.resolveRuntime(undefined, "python");
+          return await appContainerLiveProbe(sdboxExecutable, runtime.interpreterPath);
+        }
       : undefined,
   );
   if (attemptedSandbox) readiness.setFallbackFrom(attemptedSandbox.provider, attemptedSandbox.reason);
