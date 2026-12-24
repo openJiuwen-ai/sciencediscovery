@@ -3,6 +3,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -101,6 +102,7 @@ test("an inbox Session moves into a Project with its artifacts, workspace proven
 
   assert.equal(await readFile(join(store.workspacePath(session.id), "result.txt"), "utf8"), "v1");
   await assert.rejects(stat(join(data, "projects", inbox.id, "sessions", session.id)), { code: "ENOENT" });
+  await store.mutateWorkspace(store.workspacePath(session.id), "after-move", async () => {});
   const provenance = store.getWorkspaceFileProvenance(session.id, "result.txt");
   assert.equal(provenance?.currentRevision.projectId, target.id);
   assert.equal(provenance?.currentRevision.id, revision.id);
@@ -338,6 +340,98 @@ test("a committed move reports side effects before file placement and again on r
   } finally {
     reopened.close();
   }
+});
+
+test("a failing move transaction restores workspace provenance and pending side-table rows", async (t) => {
+  const { data, store } = await fixture(t);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  const session = await store.createSession(source.id, "Rollback", {}, {}, { allowUnconfiguredModel: true });
+  await writeFile(join(store.workspacePath(session.id), "result.txt"), "keep", "utf8");
+  const artifact = await store.createArtifactVersion(artifactInput(session.id, "report.md", "8"));
+  const revision = await store.recordWorkspaceFileRevision(session.id, {
+    artifactVersionId: artifact.version.id,
+    contentHash: "9".repeat(64),
+    mode: "write",
+    modifiedAt: new Date().toISOString(),
+    origin: "agent",
+    path: "result.txt",
+    size: 4,
+  });
+  const schedules = store.schedules;
+  const reassign = schedules.reassignSessionProject;
+  schedules.reassignSessionProject = () => { throw new Error("injected transaction failure"); };
+  try {
+    await assert.rejects(store.moveSession(session.id, target.id), (error: unknown) =>
+      error instanceof SessionStoreHttpError && error.statusCode === 503 && /injected transaction failure/.test(error.message));
+  } finally {
+    schedules.reassignSessionProject = reassign;
+  }
+  assert.equal(store.getSession(session.id)?.projectId, source.id);
+  assert.equal(store.getWorkspaceFileProvenance(session.id, "result.txt")?.currentRevision.projectId, source.id);
+  assert.equal(store.getProjectArtifact(source.id, artifact.artifact.id)?.projectId, source.id);
+
+  // A later save must not flush the rolled-back target rows into the side tables.
+  await store.updateSession(session.id, { title: "After rollback" });
+  store.close();
+  const reopened = new SessionStore(data);
+  await reopened.load();
+  try {
+    assert.equal(reopened.getSession(session.id)?.projectId, source.id);
+    const provenance = reopened.getWorkspaceFileProvenance(session.id, "result.txt");
+    assert.equal(provenance?.currentRevision.id, revision.id);
+    assert.equal(provenance?.currentRevision.projectId, source.id);
+    assert.equal(await readFile(join(reopened.workspacePath(session.id), "result.txt"), "utf8"), "keep");
+  } finally {
+    reopened.close();
+  }
+});
+
+test("a run or workspace write admitted while a move is in flight is refused or aborts the move", async (t) => {
+  const { data, store } = await fixture(t);
+  const source = await store.createProject("Source");
+  const target = await store.createProject("Target");
+  const session = await store.createSession(source.id, "Race", {}, {}, { allowUnconfiguredModel: true });
+  const workspace = store.workspacePath(session.id);
+  await writeFile(join(workspace, "input"), "keep", "utf8");
+
+  // Escape the retirement's AsyncLocalStorage context to act as an external
+  // workspace writer would.
+  const outside = AsyncLocalStorage.snapshot();
+  let hookRan = false;
+  await assert.rejects(store.moveSession(session.id, target.id, {
+    beforeStage: async () => {
+      hookRan = true;
+      await assert.rejects(store.createSessionRun({
+        prompt: "Race",
+        sessionId: session.id,
+        settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+      }), (error: unknown) => error instanceof SessionStoreHttpError && error.code === "SESSION_MOVE_IN_PROGRESS");
+      await assert.rejects(store.recordWorkspaceFileRevision(session.id, {
+        mode: "write", modifiedAt: new Date().toISOString(), origin: "agent", path: "input", size: 4,
+      }), (error: unknown) => error instanceof SessionStoreHttpError && error.code === "SESSION_MOVE_IN_PROGRESS");
+      await assert.rejects(outside(() => store.mutateWorkspace(workspace, "race", async () => {})),
+        /deleted|admitted/i);
+      // Simulate a run admitted after the first guard check, as another process
+      // or an in-flight writer could do.
+      await writeFile(join(data, "session-runs", `${session.id}.json`), JSON.stringify([{
+        createdAt: new Date().toISOString(),
+        id: "race-run",
+        prompt: "Race",
+        queueOrder: 1,
+        sessionId: session.id,
+        settingsSnapshot: {},
+        status: "queued",
+      }]), "utf8");
+    },
+  }), (error: unknown) =>
+    error instanceof SessionStoreHttpError && error.statusCode === 409 && error.code === "SESSION_MOVE_ACTIVE_RUN");
+  assert.equal(hookRan, true);
+  assert.equal(store.getSession(session.id)?.projectId, source.id);
+  await assert.rejects(stat(join(data, "projects", target.id, "sessions", session.id)), { code: "ENOENT" });
+  assert.equal(await readFile(join(workspace, "input"), "utf8"), "keep");
+  // The fence is released after the refused move.
+  await store.mutateWorkspace(workspace, "after-abort", async () => {});
 });
 
 test("unreadable Idea Tree research refuses the move before anything is staged", async (t) => {
