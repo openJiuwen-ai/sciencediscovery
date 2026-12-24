@@ -318,13 +318,13 @@ test("editing validates fields, saves changed values and handles pause, resume, 
     assert.ok(calls.some((call) => call.method === "PATCH" && call.body?.action === "pause"));
     await click(view, view.root.findAll((node) => node.type === "button").find((node) => nodeText(node).trim() === TEXT.automation.actions.resume)!!);
     assert.ok(calls.some((call) => call.method === "PATCH" && call.body?.action === "resume"));
-    // More menu -> delete -> two-press confirmation (reopen the menu for the second press).
+    // More menu -> delete -> visible two-press confirmation while the menu stays open.
     await click(view, button(view, TEXT.automation.actions.edit));
     await click(view, button(view, TEXT.automation.actions.more));
-    const menuDelete = () => view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem").find((node) => nodeText(node).trim() === TEXT.automation.actions.delete)!;
+    const menuDelete = () => view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem" && nodeText(node).includes("删除"))[0]!;
     await click(view, menuDelete());
     assert.equal(calls.filter((call) => call.method === "DELETE").length, 0, "the first delete press only arms");
-    await click(view, button(view, TEXT.automation.actions.more));
+    assert.ok(nodeText(menuDelete()).includes("再按一次删除"), "the menu shows the armed delete confirmation");
     await click(view, menuDelete());
     assert.equal(calls.filter((call) => call.method === "DELETE").length, 1);
   } finally {

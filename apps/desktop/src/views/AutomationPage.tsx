@@ -530,8 +530,16 @@ export function AutomationPage({ client, sessionId, sessionTitle, onClose }: Pro
                     {selected.state === "active" ? TEXT.automation.actions.pause : TEXT.automation.actions.resume}
                   </button>
                 ) : null}
-                <button className="is-danger" onClick={() => { setActionsOpen(false); void remove(selected); }} role="menuitem" type="button">
-                  {TEXT.automation.actions.delete}
+                <button
+                  className="is-danger"
+                  onClick={() => {
+                    if (armedDelete === selected.id) setActionsOpen(false);
+                    void remove(selected);
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  {armedDelete === selected.id ? TEXT.automation.actions.deleteConfirm(selected.title) : TEXT.automation.actions.delete}
                 </button>
               </div>
             ) : null}
