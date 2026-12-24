@@ -204,23 +204,23 @@ function isChineseLabelReference(before: string): boolean {
 // Full-width parentheses after an explicit English label word (`Table（1）`,
 // `Figure（1）`, `Figures（1）`, `Eq.（1）`) are labels, not citations. Other ASCII
 // tokens (`ResNet（1）`, `BERT（1）`) must remain citation markers.
-const ENGLISH_LABEL_CONTEXT = /(?<![A-Za-z0-9_])(?:Figures?|Figs?|Tables?|Tabs?|Equations?|Eqns?|Eqs?|Sections?|Secs?|Steps?|Chapters?|Chs?|Appendices|Appendix(?:es)?|Apps?|Algorithms?|Algs?|Theorems?|Thms?|Lemmas?|Corollaries|Corollary|Cors?|Propositions?|Props?|Definitions?|Defs?|Remarks?|Rems?|Panels?|Charts?|Schemes?|Boxes|Box|Exhibits?|Notes?|References?|Refs?|Examples?|Listings?|Conditions?|Cases?|Parts?|Volumes?|Lines?)\.?\s*[:：]?\s*$/iu;
+const ENGLISH_LABEL_CONTEXT = /(?<![A-Za-z0-9_])(?:Figures?|Figs?|Tables?|Tabs?|Equations?|Eqns?|Eqs?|Sections?|Secs?|Subsections?|Subsecs?|Sects?|Steps?|Chapters?|Chs?|Appendices|Appendix(?:es)?|Apps?|Algorithms?|Algs?|Theorems?|Thms?|Lemmas?|Corollaries|Corollary|Cors?|Propositions?|Props?|Definitions?|Defs?|Remarks?|Rems?|Panels?|Charts?|Schemes?|Boxes|Box|Exhibits?|Notes?|References?|Refs?|Examples?|Listings?|Conditions?|Cases?|Parts?|Volumes?|Lines?)\.?\s*[:：]?\s*$/iu;
 
 // Chain-separated markers (`（1）和（2）`, `（1）～（2）`) are only a numbered list
 // when they follow a real list lead-in; otherwise they are citation pairs. `或`
 // joins alternatives, not list items, so it is deliberately excluded.
 const CHINESE_LIST_LEAD_IN = /(?:结果|数据|指标|数值|样本|组别|类别|项目|步骤|条目|条件|因素|包括|如下|分别是|分别为|依次为|依次是|具体为|具体是|分别|依次|以下|下列)\s*$/u;
 
-// Range connectors (`图（1）～（2）`, `表（1）至（2）`) join a label or list chain
-// just like `、`/`和`; when there is no label/list context they remain a
-// citation range (`研究（1）～（2）`).
+// Range connectors (`图（1）～（2）`, `图（1） ～ （2）`, `表（1）至（2）`) join a
+// label or list chain just like `、`/`和`; when there is no label/list context
+// they remain a citation range (`研究（1）～（2）`, `研究（1） - （2）`).
 const CHINESE_MARKER_CHAIN_AFTER = /^\s*(?:以及|和|与|及|[、，,;；～~—–\-至到])\s*（\s*\d{1,3}\s*）/u;
 const CHINESE_MARKER_CHAIN_BEFORE = /(?:以及|和|与|及|[、，,;；～~—–\-至到])\s*$/u;
 
 function stripTrailingMarkerChain(prefix: string): string {
   let trimmed = prefix.trimEnd();
   for (;;) {
-    const next = trimmed.replace(/（\s*\d{1,3}\s*）(?:以及|和|与|及|[、，,;；～~—–\-至到])?\s*$/u, "").trimEnd();
+    const next = trimmed.replace(/（\s*\d{1,3}\s*）(?:\s*(?:以及|和|与|及|[、，,;；～~—–\-至到]))?\s*$/u, "").trimEnd();
     if (next === trimmed) break;
     trimmed = next;
   }
