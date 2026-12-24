@@ -1168,6 +1168,9 @@ export class SessionStore {
   /** Idea Tree researches whose completion must reach the Agent even if the
    *  client that started them restarted before the engine finished. */
   recordIdeaBackgroundTarget(sessionId: string, researchId: string): void {
+    if (this.movingSessions.has(sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     if (!this.database) return;
     this.database.prepare("INSERT OR IGNORE INTO idea_background_targets(session, research) VALUES (?, ?)").run(sessionId, researchId);
   }
@@ -3253,8 +3256,7 @@ export class SessionStore {
     const pendingWorkspaceFiles = this.workspaceFileMutationQueues.get(sessionId);
     if (pendingWorkspaceFiles) await pendingWorkspaceFiles.catch(() => undefined);
     const runs = await this.listSessionRuns(sessionId);
-    if (runs.some((run) => run.status === "running" || run.status === "blocked"
-      || (run.status === "queued" && !isDeliveredRun(run)))) {
+    if (runs.some((run) => run.status === "running" || run.status === "blocked" || run.status === "queued")) {
       throw new SessionStoreHttpError("Cannot move a Session during an active run", 409, "SESSION_MOVE_ACTIVE_RUN");
     }
     if (this.listIdeaBackgroundTargets().some((targetResearch) => targetResearch.sessionId === sessionId)) {
@@ -3448,8 +3450,7 @@ export class SessionStore {
         );
       }
       const activeRuns = await this.listSessionRuns(session.id);
-      if (activeRuns.some((run) => run.status === "running" || run.status === "blocked"
-        || (run.status === "queued" && !isDeliveredRun(run)))) {
+      if (activeRuns.some((run) => run.status === "running" || run.status === "blocked" || run.status === "queued")) {
         throw new SessionStoreHttpError("Cannot move a Session during an active run", 409, "SESSION_MOVE_ACTIVE_RUN");
       }
       if (this.listIdeaBackgroundTargets().some((targetResearch) => targetResearch.sessionId === session.id)) {
@@ -3586,7 +3587,6 @@ export class SessionStore {
             try {
               await this.assertMoveStillAdmitted(session.id, source.id);
               await options.beforeStage?.();
-              await this.assertMoveStillAdmitted(session.id, source.id);
               for (const entry of entries) {
                 await mkdir(dirname(entry.staged), { recursive: true });
                 await this.moveFile(entry.source, entry.staged);
@@ -5178,11 +5178,17 @@ export class SessionStore {
   /** One durable decision handoff for every registered capability. */
   async ensureConfigurationContinuationRun(input: { sessionId: string; requestId: string }): Promise<SessionRun | undefined> {
     this.assertSessionWritable(input.sessionId);
+    if (this.movingSessions.has(input.sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     const record = nativeConfigurationChoiceRecord(this, input.sessionId, input.requestId);
     if (!record) return this.ensureConnectorContinuationRun(input); // historical protocol only
     if (!record.view.runId || !configurationDecisionReady(record)) return undefined;
     const runId = record.view.runId;
     const resumed = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), runs => {
+      if (this.movingSessions.has(input.sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       const current = nativeConfigurationChoiceRecord(this, input.sessionId, input.requestId);
       const source = runs.find(run => run.id === runId);
       if (!current || !configurationDecisionReady(current) || current.view.runId !== runId
@@ -5210,6 +5216,9 @@ export class SessionStore {
   async ensureConnectorContinuationRun(input: {
     sessionId: string; requestId: string;
   }): Promise<SessionRun | undefined> {
+    if (this.movingSessions.has(input.sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     if (nativeConfigurationChoiceRecord(this, input.sessionId, input.requestId)) return this.ensureConfigurationContinuationRun(input);
     this.assertSessionWritable(input.sessionId);
     const proposal = this.getConnectorConfigurationRequest(input.sessionId, input.requestId);
@@ -5231,6 +5240,9 @@ export class SessionStore {
     const paused = await this.getSessionRun(input.sessionId, proposal.runId);
     if (paused?.configurationCheckpoint?.requestId === proposal.id) {
       const resumed = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
+        if (this.movingSessions.has(input.sessionId)) {
+          throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+        }
         const source = runs.find((candidate) => candidate.id === proposal.runId);
         if (!source || source.configurationCheckpoint?.requestId !== proposal.id) throw new Error("Configuration checkpoint is unavailable");
         if (source.status !== "blocked" || !source.configurationWait) return structuredClone(source);
@@ -10039,6 +10051,10 @@ export class SessionStore {
   ): Promise<SessionRun> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      if (this.movingSessions.has(sessionId)
+        && (changes.status === "running" || changes.status === "blocked" || changes.status === "queued")) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       const next = { ...runs[index]!, ...structuredClone(changes) };
@@ -10067,6 +10083,8 @@ export class SessionStore {
   ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     const run = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+      if (this.movingSessions.has(sessionId)
+        && (status === "running" || status === "blocked" || status === "queued")) return undefined;
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       if (runs[index]!.status !== expectedStatus) return undefined;
@@ -10391,7 +10409,13 @@ export class SessionStore {
 
   async appendArtifactJob(job: ArtifactJob): Promise<void> {
     this.assertSessionWritable(job.sessionId);
+    if (this.movingSessions.has(job.sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     await this.mutateArray<ArtifactJob, void>(this.artifactJobsPath(job.sessionId), (values) => {
+      if (this.movingSessions.has(job.sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       values.push(job);
     });
   }
@@ -10403,7 +10427,13 @@ export class SessionStore {
 
   async replaceArtifactJob(job: ArtifactJob): Promise<void> {
     this.assertSessionWritable(job.sessionId);
+    if (this.movingSessions.has(job.sessionId)) {
+      throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+    }
     await this.mutateArray<ArtifactJob, void>(this.artifactJobsPath(job.sessionId), (values) => {
+      if (this.movingSessions.has(job.sessionId)) {
+        throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
+      }
       const index = values.findIndex((candidate) => candidate.id === job.id);
       if (index < 0) throw new Error("Artifact job not found");
       values[index] = job;
