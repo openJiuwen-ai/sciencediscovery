@@ -65,6 +65,17 @@ export function SandboxDirectSettings() {
   const failedSentence = windows
     ? TEXT.settings.network.sandbox.status.failedWindows
     : TEXT.settings.network.sandbox.status.failed;
+  // [F41] The cause and the attached copy fork by platform: the shared
+  // failCause table carries macOS semantics (sandbox-exec/Seatbelt/MDM),
+  // while Windows spawn-error/exit-code mean a missing launcher and an
+  // inconclusive probe; the attached sentence's stop route must name the
+  // tool the platform has (Task Manager, not Activity Monitor).
+  const failCauseTable = windows
+    ? TEXT.settings.network.sandbox.status.failCauseWindows
+    : TEXT.settings.network.sandbox.status.failCause;
+  const attachedSentence = windows
+    ? TEXT.settings.network.sandbox.status.attachedWindows
+    : TEXT.settings.network.sandbox.status.attached;
 
   return direct.available || windows ? (
     <Group heading={TEXT.settings.network.sandbox.directExecution.heading}>
@@ -92,7 +103,7 @@ export function SandboxDirectSettings() {
       {sandbox ? (
         sandbox.kind === "failed" ? (
           <Row
-            hint={`${failedSentence} ${TEXT.settings.network.sandbox.status.failCause[sandbox.detail.failCode] ?? ""}`.trim()}
+            hint={`${failedSentence} ${failCauseTable[sandbox.detail.failCode] ?? ""}`.trim()}
             tone="status"
             title={TEXT.settings.network.sandbox.status.field}
           >
@@ -108,7 +119,7 @@ export function SandboxDirectSettings() {
           </Row>
         ) : sandbox.modeKnown === false ? (
           <Row
-            hint={TEXT.settings.network.sandbox.status.attached}
+            hint={attachedSentence}
             tone="status"
             title={TEXT.settings.network.sandbox.status.field}
           >

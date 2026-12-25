@@ -891,6 +891,56 @@ describe("[U5c] the sandbox status row (settings-only surface)", () => {
     assert.ok(json.includes(TEXT.settings.network.sandbox.status.failCause.timeout), "the timeout cause must be localized");
   });
 
+  // [F41] Windows renders its own cause table: spawn-error on win32 means
+  // the launcher is missing, so the macOS sandbox-exec sentence must not
+  // show, and the Windows sentence must.
+  it("[windows-desktop] a win32 spawn-error renders the Windows cause, never the macOS sandbox-exec one (F41)", async () => {
+    const json = await renderedStatus({
+      kind: "failed", platform: "win32",
+      reason: "r", diagnostics: ["d"],
+      detail: { failCode: "spawn-error", spawnError: "ENOENT sdbox.exe" },
+      directActive: true, modeKnown: true,
+    }, false, false);
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.failCauseWindows["spawn-error"]), "the Windows spawn-error cause must be localized into the hint");
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.status.failCause["spawn-error"]), "the macOS sandbox-exec cause must not show on Windows");
+  });
+
+  // [F41] Same fork for the exit-code cause: on win32 it is an inconclusive
+  // probe, not macOS's MDM/Seatbelt story.
+  it("[windows-desktop] a win32 exit-code renders the Windows cause, never the macOS MDM/Seatbelt one (F41)", async () => {
+    const json = await renderedStatus({
+      kind: "failed", platform: "win32",
+      reason: "r", diagnostics: ["d"],
+      detail: { failCode: "exit-code", exitCode: 3 },
+      directActive: true, modeKnown: true,
+    }, false, false);
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.failCauseWindows["exit-code"]), "the Windows exit-code cause must be localized into the hint");
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.status.failCause["exit-code"]), "the macOS MDM/Seatbelt cause must not show on Windows");
+  });
+
+  // [F41] The attached sentence forks too: a win32 shell that adopted a
+  // running stack must be told to use 任务管理器 (Task Manager), never
+  // Activity Monitor.
+  it("[windows-desktop] a win32 attached verdict names Task Manager, never Activity Monitor (F41)", async () => {
+    const json = await renderedStatus({ kind: "ok", platform: "win32", directActive: false, modeKnown: false }, false, false);
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.attachedWindows), "the Windows attached sentence is missing");
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.status.attached), "the macOS attached sentence (Activity Monitor) must not show on Windows");
+  });
+
+  // [F41] The green Windows sentence states the evolution truth: candidates
+  // are sandboxed on Windows too, so the ok line must not claim they run
+  // outside it.
+  it("[windows-desktop] the okWindows sentence states evolution candidates run sandboxed, not outside (F41)", async () => {
+    const zhOk = TEXT.settings.network.sandbox.status.okWindows;
+    setLanguage("en");
+    try {
+      const json = await renderedStatus({ kind: "ok", platform: "win32", directActive: false, modeKnown: true }, false, false);
+      assert.ok(json.includes("evolution candidates"), "the ok line still names evolution candidates");
+      assert.ok(!json.includes("run outside"), "[F41] the Windows ok line must not claim evolution candidates run outside the sandbox");
+    } finally { setLanguage("zh-CN"); }
+    assert.ok(!zhOk.includes("不在沙箱内"), "[F41] the zh Windows ok line must not claim candidates run outside the sandbox");
+  });
+
   it("[windows-desktop] a win32 shell whose probe has not answered renders nothing", async () => {
     // The group guard is `direct.available || windows`; with no switch and
     // no verdict yet there is nothing to state — a settings page cannot

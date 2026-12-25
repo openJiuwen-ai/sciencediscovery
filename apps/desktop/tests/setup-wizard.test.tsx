@@ -153,6 +153,11 @@ describe("the first-run setup wizard", () => {
       assert.ok(status.failedWindows, `missing sandboxStatus.failedWindows in ${lang}`);
       assert.ok(status.failCause["launcher-refused"], `missing failCause["launcher-refused"] in ${lang}`);
       assert.ok(status.failCause.timeout, `missing failCause.timeout in ${lang}`);
+      assert.ok(status.attachedWindows, `missing sandboxStatus.attachedWindows in ${lang}`);
+      assert.ok(status.failCauseWindows["spawn-error"], `missing failCauseWindows["spawn-error"] in ${lang}`);
+      assert.ok(status.failCauseWindows["exit-code"], `missing failCauseWindows["exit-code"] in ${lang}`);
+      assert.ok(status.failCauseWindows["launcher-refused"], `missing failCauseWindows["launcher-refused"] in ${lang}`);
+      assert.ok(status.failCauseWindows.timeout, `missing failCauseWindows.timeout in ${lang}`);
     }
     setLanguage("zh-CN");
     assert.ok(TEXT.settings.network.sandbox.status.failed.includes("无沙箱"),
@@ -164,12 +169,18 @@ describe("the first-run setup wizard", () => {
     assert.ok(TEXT.settings.network.sandbox.status.optedOut.includes("重启"),
       "the opted-out line says a restart applies the change");
     // [windows-desktop] The Windows sentences speak the Windows sandbox's
-    // name, keep the per-run confirmation promise (evolution candidates run
-    // outside the Windows sandbox — stated honestly on the green row too),
-    // and never refer to a switch.
+    // name, keep the per-run confirmation promise, and — [F41] — the ok line
+    // states the truth that evolution candidates are sandboxed on Windows
+    // too (they run direct only when the probe fails), never claiming they
+    // run outside. The Windows failure causes speak Windows semantics (a
+    // missing sdbox.exe, an inconclusive probe), never macOS Seatbelt/MDM.
     const zhWindowsOk = TEXT.settings.network.sandbox.status.okWindows;
     assert.ok(zhWindowsOk.includes("AppContainer"), "the Windows ok line names the AppContainer sandbox");
     assert.ok(zhWindowsOk.includes("单独确认"), "the Windows ok line keeps the per-run confirmation promise");
+    assert.ok(!zhWindowsOk.includes("不在沙箱内"), "[F41] the Windows ok line must not claim evolution candidates run outside the sandbox");
+    const zhWindowsSpawnCause = TEXT.settings.network.sandbox.status.failCauseWindows["spawn-error"];
+    assert.ok(zhWindowsSpawnCause.includes("sdbox.exe"), "[F41] the Windows spawn-error cause names the launcher, not sandbox-exec");
+    assert.ok(!zhWindowsSpawnCause.includes("sandbox-exec"), "[F41] the Windows spawn-error cause must not mention the macOS command");
     const zhWindowsFailed = TEXT.settings.network.sandbox.status.failedWindows;
     assert.ok(zhWindowsFailed.includes("无沙箱"), "the Windows failed line names the mode the session is in");
     assert.ok(zhWindowsFailed.includes("单独确认"), "the Windows failed line keeps the per-run confirmation promise");
