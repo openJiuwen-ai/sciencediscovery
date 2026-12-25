@@ -602,10 +602,10 @@ test("the model menu names every row's provider, visibly and accessibly", () => 
       selectedId="m1"
     />,
   );
-  // The row now says the provider and the model. Two providers that share the
+  // The row says the provider and the model. Two providers that share the
   // DeepSeek mark are still distinguishable without hovering (#2368).
-  assert.match(markup, /class="model-option-label">月之暗面 · Kimi-K3</u);
-  assert.match(markup, /class="model-option-label">Ark DeepSeek · DeepSeek-V4\.1-Flash</u);
+  assert.match(markup, /model-name-provider">月之暗面 · <\/span><span class="model-name-model">Kimi-K3</u);
+  assert.match(markup, /model-name-provider">Ark DeepSeek · <\/span><span class="model-name-model">DeepSeek-V4\.1-Flash</u);
   // The accessible name is the whole string, not the inner label or the title.
   assert.match(markup, /aria-label="月之暗面 · Kimi-K3"/u);
   assert.match(markup, /aria-label="Ark DeepSeek · DeepSeek-V4\.1-Flash"/u);
@@ -684,8 +684,8 @@ test("the credits model's row carries the 「积分」 badge and the others do n
   // gateway's row is badged, and the profile with no provider half at all is
   // still told apart by the provider record it points at.
   const models = [
-    { id: "m1", model: "deepseek-v4.1-flash-1017", name: "华为账号积分 · deepseek-v4.1-flash-1017", providerId: "credits" },
-    { id: "m2", model: "DeepSeek-V4.1-Flash-1017", name: "自定义网关 · DeepSeek-V4.1-Flash-1017", providerId: "custom" },
+    { id: "m1", model: "shared-model", name: "华为账号积分 · shared-model", providerId: "credits" },
+    { id: "m2", model: "Shared-Model", name: "自定义网关 · Shared-Model", providerId: "custom" },
     { id: "m3", model: "kimi-k3", name: "月之暗面 · Kimi-K3", providerId: "moonshot" },
   ] as never;
   const markup = renderToStaticMarkup(
@@ -712,21 +712,21 @@ test("the credits model's row carries the 「积分」 badge and the others do n
   // separates that group from the tick instead of pushing the badge away from
   // the name (#2474 follow-up).
   assert.match(row("华为账号积分"),
-    /<span class="model-option-text"><span class="model-option-label">华为账号积分 · deepseek-v4\.1-flash-1017<\/span><span [^>]*class="model-option-badge"[^>]*>积分<\/span><\/span>/u,
+    /<span class="model-option-text"><span class="model-option-label" title="华为账号积分 · shared-model">shared-model<\/span><span [^>]*class="model-option-badge"[^>]*>积分<\/span><\/span>/u,
     "the badge follows the model name inside the row's text group");
   assert.match(row("华为账号积分"), /class="model-option-badge"[\s\S]*class="model-option-check"/u,
     "and before the tick of the row in use");
   // A row with no badge keeps the same group with only its name in it, so the
   // group's 6px gap has nothing to separate and no extra space appears.
   assert.match(row("自定义网关"),
-    /<span class="model-option-text"><span class="model-option-label">自定义网关 · DeepSeek-V4\.1-Flash-1017<\/span><\/span>/u,
+    /<span class="model-option-text"><span class="model-option-label model-name-split"><span class="model-name-provider">自定义网关 · <\/span><span class="model-name-model">Shared-Model<\/span><\/span><\/span>/u,
     "a plain row's text group holds only its name");
   // The badge is grey type in a grey box, not an emoji or a colour-only dot.
   assert.match(markup, /title="这个模型使用华为账号积分计费"/u);
   // A screen reader cannot see the box, so the row's own name says it.
-  assert.match(markup, /aria-label="华为账号积分 · deepseek-v4\.1-flash-1017，积分模型"/u);
+  assert.match(markup, /aria-label="华为账号积分 · shared-model，积分模型"/u);
   // The custom gateway and the other provider's rows keep the plain name.
-  assert.match(markup, /aria-label="自定义网关 · DeepSeek-V4\.1-Flash-1017"/u);
+  assert.match(markup, /aria-label="自定义网关 · Shared-Model"/u);
   assert.match(markup, /aria-label="月之暗面 · Kimi-K3"/u);
   assert.doesNotMatch(row("自定义网关"), /model-option-badge/u);
   assert.doesNotMatch(row("月之暗面"), /model-option-badge/u);
@@ -800,7 +800,7 @@ test("the credits badge speaks English on an English surface", () => {
     const markup = renderToStaticMarkup(
       <ModelMenu
         models={[
-          { id: "m1", model: "deepseek-v4.1-flash-1017", name: "HUAWEI account credits · deepseek-v4.1-flash-1017", providerId: "credits" },
+          { id: "m1", model: "shared-model", name: "HUAWEI account credits · shared-model", providerId: "credits" },
           { id: "m2", model: "kimi-k3", name: "Custom gateway · Kimi-K3", providerId: "custom" },
         ] as never}
         onAdd={() => {}}
@@ -813,9 +813,9 @@ test("the credits badge speaks English on an English surface", () => {
     );
     assert.equal(markup.split('class="model-option-badge"').length - 1, 1);
     assert.match(markup, /class="model-option-badge"[^>]*>Credits<\/span>/u);
-    // The provider keeps the name it was created with (a stored first-launch
-    // label is not translated on the way out); only the badge's own words are.
-    assert.match(markup, /aria-label="华为账号积分 · deepseek-v4\.1-flash-1017, credits model"/u);
+    // The provider was written under its Chinese name; like the badge's own
+    // words, its name follows the interface language.
+    assert.match(markup, /aria-label="HUAWEI ID credits · shared-model, credits model"/u);
     assert.match(markup, /title="This model is billed to your HUAWEI account credits"/u);
     const customRow = markup.split("<button ").slice(1)
       .map((chunk) => chunk.slice(0, chunk.indexOf("</button>")))
@@ -824,6 +824,80 @@ test("the credits badge speaks English on an English surface", () => {
   } finally {
     setLanguage("zh-CN");
   }
+});
+
+test("a credits row names its model alone; a plain row and the pill name the provider and the model in two halves", () => {
+  // 积分 marks the credits rows, so they leave the provider out of their
+  // visible name: `华为账号积分 · credits-current-model` did not fit a row.
+  // The full name stays in the title and, with the badge, in the row's
+  // accessible name. A row of another provider keeps its provider on the
+  // face (#2368).
+  const models = [
+    { id: "old", model: "retired-model", name: "华为账号积分 · retired-model", providerId: "credits" },
+    { id: "plain", model: "Shared-Model", name: "自定义网关 · Shared-Model", providerId: "custom" },
+  ];
+  const providers = [
+    { id: "credits", name: CREDITS_PROVIDER_NAME, presetId: "custom" },
+    { id: "custom", name: "自定义网关", presetId: "custom" },
+  ];
+  const markup = renderToStaticMarkup(
+    <ModelMenu models={models as never} onAdd={() => {}} onSelect={() => {}} providers={providers as never} />,
+  );
+
+  const row = (modelId: string) => markup.split('class="model-option"').slice(1)
+    .map((chunk) => chunk.slice(0, chunk.indexOf("</button>")))
+    .find((chunk) => chunk.includes(`data-model-id="${modelId}"`)) ?? "";
+  assert.match(row("old"), /<span class="model-option-label" title="华为账号积分 · retired-model">retired-model<\/span>/u);
+  assert.doesNotMatch(row("old"), /model-name-split/u);
+  // A row of another provider keeps its provider on the face, in two halves.
+  assert.match(row("plain"), /model-name-provider">自定义网关 · <\/span><span class="model-name-model">Shared-Model</u);
+
+  // The composer's pill gives the line to the model: the provider half is the
+  // one that shrinks and ellipsises, the model half keeps its width unless it
+  // alone is wider than the whole line.
+  const design = stylesheet(import.meta.url, "design.css");
+  const line = baseRules(design, ".model-name-split")[0]!;
+  assert.equal(declaration(line, "display"), "flex");
+  assert.equal(declaration(line, "min-width"), "0");
+  const provider = baseRules(design, ".model-name-provider")[0]!;
+  assert.equal(declaration(provider, "flex"), "0 1 auto");
+  assert.equal(declaration(provider, "min-width"), "0");
+  assert.equal(declaration(provider, "text-overflow"), "ellipsis");
+  const model = baseRules(design, ".model-name-model")[0]!;
+  assert.equal(declaration(model, "flex"), "0 0 auto");
+  assert.equal(declaration(model, "max-width"), "100%");
+  assert.equal(declaration(model, "text-overflow"), "ellipsis");
+
+  // The menu is wide enough for a model name on one line, and a credits name
+  // wider than a row wraps rather than being cut to an ellipsis. A row of
+  // another provider keeps both halves: the provider's width, then the model
+  // wrapping to a second line (#2368).
+  assert.equal(declaration(baseRules(design, ".composer-dropdown.is-models")[0]!, "width"), "400px");
+  const menuLabel = baseRules(design, ".model-option-text > .model-option-label:not(.model-name-split)")[0]!;
+  assert.equal(declaration(menuLabel, "white-space"), "normal");
+  assert.equal(declaration(menuLabel, "overflow-wrap"), "anywhere");
+  const menuLine = baseRules(design, ".model-option-label.model-name-split")[0]!;
+  assert.equal(declaration(menuLine, "flex-wrap"), "wrap");
+  assert.equal(
+    declaration(baseRules(design, ".model-option-label.model-name-split > .model-name-provider")[0]!, "flex"),
+    "0 0 auto",
+  );
+  assert.equal(
+    declaration(baseRules(design, ".model-option-label.model-name-split > .model-name-model")[0]!, "flex"),
+    "0 1 auto",
+  );
+
+  // Removing a model is not the menu's to offer: a retired credits model is
+  // deleted from its row in 设置 › 模型.
+  assert.equal(markup.includes("model-option-delete"), false);
+  assert.equal(renderToStaticMarkup(
+    <ModelMenu
+      models={[models[0]] as never}
+      onAdd={() => {}}
+      onSelect={() => {}}
+      providers={providers as never}
+    />,
+  ).includes("已下线"), false);
 });
 
 test("a row's mark comes from its provider, then from its name", () => {

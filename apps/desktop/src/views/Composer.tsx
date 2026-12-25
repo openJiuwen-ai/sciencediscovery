@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import type { ApiClient } from "../api/client.js";
@@ -54,7 +54,7 @@ import { EvolveGlyph, EvolveTreeGlyph } from "./evolve/glyphs.js";
 import { IdeaTreeGlyph } from "./idea/glyphs.js";
 import { filterExperts } from "./expert-catalog.js";
 import { modelBrand } from "./model-brand.js";
-import { modelDisplayName, modelProviderOf } from "./provider-name.js";
+import { modelDisplayName, modelLabel, modelNameParts, modelProviderOf } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
 import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
 import { useFlyoutPlacement } from "./use-flyout-placement.js";
@@ -1032,14 +1032,13 @@ function Chevron({ down = true }: { down?: boolean }) {
 /**
  * The model menu's contents: the models, a hairline, and the way to add one.
  *
- * One row per model, each row a single line. The line names the provider too —
- * `provider · model` — because the brand mark alone cannot tell two providers
- * with the same brand apart (#2368); the same string is the row's accessible
- * name. The composer pill uses the same derivation, so the two agree.
- *
- * A model the signed-in account's credits pay for carries a quiet outline badge
- * beside its name (#2474), so the one row that spends credits is visible before
- * the run starts rather than after the balance moves.
+ * One row per model. Non-credits rows show `provider · model` as visible text
+ * (wrapping the model name to a second line when needed), because the brand mark
+ * alone cannot tell two providers with the same brand apart (#2368); the full
+ * string is also the row's accessible name. A credits row shows the model name
+ * alone beside its 积分/Credits badge (#2474), while the full name stays in its
+ * title and accessible name. The composer pill uses the same derivation, so the
+ * two agree.
  */
 export function ModelMenu({
   models,
@@ -1104,7 +1103,12 @@ export function ModelMenu({
                 data-brand={modelBrand(model, providers)}
               />
               <span className="model-option-text">
-                <span className="model-option-label">{name}</span>
+                {credits ? (
+                  // 积分 marks a credits row, so it names the model alone.
+                  <span className="model-option-label" title={name}>{modelLabel(name)}</span>
+                ) : (
+                  <ModelName className="model-option-label" parts={modelNameParts(model, providers)}>{name}</ModelName>
+                )}
                 {credits ? (
                   <span
                     aria-hidden="true"
@@ -1407,6 +1411,31 @@ export function ContextReferenceTray({
         );
       })}
     </div>
+  );
+}
+
+/**
+ * A model's name in a line too narrow to hold all of it. When the name has a
+ * provider half, the model half keeps its width and the provider half is the
+ * one cut short: `华为账号积分 · <model>` used to lose its model to the
+ * ellipsis, which is the half that tells the rows apart. The text is unchanged
+ * — `provider · model` — so the line's accessible name and a reader selecting
+ * it still get the whole of it. Only the composer's pill and the menu's rows
+ * that are not credits models use it; a credits row names the model alone.
+ */
+function ModelName({ children, className, parts, title }: {
+  children: ReactNode;
+  className: string;
+  /** The two halves of `children`; absent when the name is one string. */
+  parts?: { provider: string | undefined; model: string };
+  title?: string;
+}) {
+  if (parts?.provider === undefined) return <span className={className} title={title}>{children}</span>;
+  return (
+    <span className={`${className} model-name-split`} title={title}>
+      <span className="model-name-provider">{`${parts.provider} · `}</span>
+      <span className="model-name-model">{parts.model}</span>
+    </span>
   );
 }
 
@@ -2167,9 +2196,9 @@ export function Composer({
             title={running ? TEXT.composer.pillLocked : TEXT.composer.modelSelect}
             type="button"
           >
-            <span className="model-name" title={selectedName}>
+            <ModelName className="model-name" parts={selected ? modelNameParts(selected, providers) : undefined} title={selectedName}>
               {selectedName ?? (unavailableModel ? unavailableModelText ?? TEXT.errors.modelUnavailable : TEXT.errors.modelRequired)}
-            </span>
+            </ModelName>
             <Chevron down={menu !== "model"} />
           </button>
           {menu === "model" ? (

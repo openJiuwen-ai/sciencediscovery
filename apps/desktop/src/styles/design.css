@@ -2770,7 +2770,7 @@ button.upload-card:focus-visible {
 .composer-dropdown.is-models {
   left: auto;
   right: 0;
-  width: 340px;
+  width: 400px;
   max-height: none;
   padding: 10px;
   border-radius: 16px;
@@ -2817,6 +2817,36 @@ button.upload-card:focus-visible {
   background: #f5f5f5;
 }
 
+/* A name split into its provider and model halves (`ModelName` in
+   Composer.tsx): a flex line, so one half can give up width while the other
+   keeps its own. */
+.model-name-split {
+  display: flex;
+  min-width: 0;
+}
+
+/* The provider half gives up its width first and the model half keeps its own:
+   the model is what tells two rows of one provider apart, and a provider name
+   cut short still reads as that provider with the row's brand mark beside it.
+   Only a model name wider than the whole line is cut short too: it cannot be
+   wider than the line it sits in. */
+.model-name-provider {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-name-model {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The name and its badge are one group, so the row's 12px gap separates the
    group from the tick and the icon — not the badge from the name. The name is
    the part that truncates on a narrow menu; the badge never shrinks and never
@@ -2842,9 +2872,38 @@ button.upload-card:focus-visible {
    shrinks when the row runs out of room. With `flex: 1 1 auto` here the name
    would grow to fill the group and push the badge to its right edge, beside
    the tick — the placement this grouping exists to remove (#2474). The add
-   row's label is not in a group and keeps the rule above. */
+   row's label is not in a group and keeps the rule above.
+
+   A menu row that is not a credits model does not make the two halves compete
+   for one line. Left to the rules above, a long model name took the whole label
+   and the provider shrank to an ellipsis (`华... · <model>`). Here the provider
+   half keeps its width and, when both do not fit, the model half drops to a
+   second line and gets the whole width of the row; a row that fits stays on one
+   line. The composer's pill is one fixed line and keeps the rules above. */
+.model-option-label.model-name-split {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.model-option-label.model-name-split > .model-name-provider {
+  flex: 0 0 auto;
+}
+
+.model-option-label.model-name-split > .model-name-model {
+  flex: 0 1 auto;
+}
+
+/* A credits row names the model alone: 积分 marks it, and its provider's name
+   would take most of the row. On the 400px menu a name such as
+   `DeepSeek-V4.1 flash 1214` fits on one line; one wider than the row wraps
+   instead of being cut short. */
 .model-option-text > .model-option-label {
   flex: 0 1 auto;
+}
+
+.model-option-text > .model-option-label:not(.model-name-split) {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* The marks are 16px artwork that already carries its own rounded tile, so
@@ -5964,6 +6023,11 @@ button.upload-card:focus-visible {
 }
 
 .model-row-main:hover strong { color: var(--primary-strong); }
+
+/* A row that cannot open — no account signed in, or a retired model — is
+   text, not a link. */
+.model-row-main:disabled { cursor: default; }
+.model-row-main:disabled:hover strong { color: inherit; }
 
 .model-row-title {
   display: flex;

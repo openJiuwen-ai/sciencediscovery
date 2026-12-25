@@ -1624,6 +1624,7 @@ export const EN: Text = {
       preset: "Provider type",
       tokenOptional: "Local service; optional",
     },
+    creditsProvider: "HUAWEI ID credits",
     custom: {
       option: "Custom (enter the address yourself)",
       name: "Custom gateway",
@@ -1792,6 +1793,8 @@ export const EN: Text = {
       dismissResult: "Dismiss result",
       dismissFailed: "Could not clear the last result. Try again.",
       requiresSignIn: "Sign-in required",
+      retired: "Retired",
+      retiredHint: "This credits model has been retired and can no longer be used; you can delete it",
       delete: "Delete",
       deleteConfirm: (name: string) => `Delete the model "${name}"?`,
       deleteBody: "Sessions explicitly using this model will need a new selection. Historical runs are preserved.",

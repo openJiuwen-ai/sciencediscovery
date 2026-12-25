@@ -38,7 +38,7 @@ const ACCOUNT_TOKEN = "account-access-token";
 const ACCOUNT_REFRESH = "account-refresh-token";
 const MODEL = {
   id: "model-1",
-  model: "deepseek-v4.1-flash-1017",
+  model: "credits-model",
   name: "华为账号积分",
   providerId: "provider-1",
 };

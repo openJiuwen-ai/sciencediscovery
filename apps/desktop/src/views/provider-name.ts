@@ -15,15 +15,18 @@
 import { TEXT } from "../text.js";
 
 /**
- * The names this app gives the provider it creates for a custom gateway.
+ * The names this app gives the providers it creates itself: the one for a
+ * custom gateway, and the one that holds a HUAWEI ID account's credits models.
  *
- * The name is sent once, when the provider is created (`ModelForm`), and then
- * stored by the service — so a gateway configured in Chinese keeps the Chinese
- * name after the interface is switched to English, and the other way round.
- * Both literals therefore have to be recognised on the way out. A name the
- * user typed (or one a preset supplied) is returned untouched: only the
- * default this app itself wrote is a translatable string.
+ * A name is sent once, when the provider is created (`ModelForm`, or the
+ * credits sign-in), and then stored by the service — so a gateway configured
+ * in Chinese keeps the Chinese name after the interface is switched to
+ * English, and the other way round. The literals therefore have to be
+ * recognised on the way out. A name the user typed (or renamed a provider
+ * to) is returned untouched: only a default this app itself wrote is a
+ * translatable string.
  */
+const CREDITS_PROVIDER_NAMES = ["华为账号积分", "HUAWEI ID credits"];
 const CUSTOM_GATEWAY_NAMES = ["自定义网关", "Custom gateway"];
 
 /** The separator the service joins a provider's name and the model's label
@@ -31,6 +34,12 @@ const CUSTOM_GATEWAY_NAMES = ["自定义网关", "Custom gateway"];
 const LABEL_SEPARATOR = " · ";
 
 export function providerName(name: string): string {
+  for (const known of CREDITS_PROVIDER_NAMES) {
+    if (name === known) return TEXT.wizard.creditsProvider;
+    if (name.startsWith(`${known}${LABEL_SEPARATOR}`)) {
+      return `${TEXT.wizard.creditsProvider}${name.slice(known.length)}`;
+    }
+  }
   for (const known of CUSTOM_GATEWAY_NAMES) {
     if (name === known) return TEXT.wizard.custom.name;
     // A profile's name is the provider and the model label joined by the
@@ -75,6 +84,23 @@ export function modelProviderOf<T extends { id: string }>(
 }
 
 /**
+ * `modelDisplayName` as its two halves, for a place too narrow to hold the
+ * whole name: there the model half keeps its width and the provider half is
+ * the one that gives way, because the model is what tells two rows of one
+ * provider apart. A profile with no current provider record has one half only.
+ */
+export function modelNameParts(
+  model: { name: string; providerId?: string },
+  providers: readonly { id: string; name: string }[] = [],
+): { provider: string | undefined; model: string } {
+  const stored = providerName(model.name);
+  const provider = modelProviderOf(model, providers);
+  return provider === undefined
+    ? { provider: undefined, model: stored }
+    : { provider: providerName(provider.name), model: modelLabel(stored) };
+}
+
+/**
  * How a model is named wherever the provider has to be visible too: the
  * composer's pill and menu rows, and the settings page.
  *
@@ -90,7 +116,6 @@ export function modelDisplayName(
   model: { name: string; providerId?: string },
   providers: readonly { id: string; name: string }[] = [],
 ): string {
-  const stored = providerName(model.name);
-  const provider = modelProviderOf(model, providers);
-  return provider === undefined ? stored : `${providerName(provider.name)}${LABEL_SEPARATOR}${modelLabel(stored)}`;
+  const { provider, model: label } = modelNameParts(model, providers);
+  return provider === undefined ? label : `${provider}${LABEL_SEPARATOR}${label}`;
 }

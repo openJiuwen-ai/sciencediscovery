@@ -184,3 +184,22 @@ test("the custom gateway this app creates is named in the interface language", (
   assert.equal(providerName("自定义网关 · DeepSeek-V4.1-Flash"), "Custom gateway · DeepSeek-V4.1-Flash");
   assert.equal(providerName("My gateway"), "My gateway");
 });
+
+test("the credits provider is named in the interface language", () => {
+  // Written by the credits sign-in under its Chinese name: what the user sees
+  // follows the interface language.
+  assert.equal(providerName("华为账号积分"), "华为账号积分");
+  assert.equal(providerName("华为账号积分 · credits-current-model"), "华为账号积分 · credits-current-model");
+  // An English UI can store the translated name; switching back to Chinese
+  // recognises it and translates the provider half back again.
+  assert.equal(providerName("HUAWEI ID credits"), "华为账号积分");
+  assert.equal(providerName("HUAWEI ID credits · credits-current-model"), "华为账号积分 · credits-current-model");
+
+  setLanguage("en");
+  assert.equal(providerName("华为账号积分"), "HUAWEI ID credits");
+  assert.equal(providerName("华为账号积分 · credits-current-model"), "HUAWEI ID credits · credits-current-model");
+  assert.equal(providerName("HUAWEI ID credits"), "HUAWEI ID credits");
+  assert.equal(providerName("HUAWEI ID credits · credits-current-model"), "HUAWEI ID credits · credits-current-model");
+  // A provider the user renamed keeps that name in either language.
+  assert.equal(providerName("Renamed gateway"), "Renamed gateway");
+});

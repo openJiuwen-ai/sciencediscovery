@@ -1209,6 +1209,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           rememberedModelId.current = undefined;
           writeRememberedModel(modelStorage(), undefined);
         }
+        // A draft pick that left the catalog would leave the composer pointing
+        // at a model this instance no longer has, so drop it the same way.
+        if (draftModelOverride.current && !profiles.some((profile) => profile.id === draftModelOverride.current)) {
+          draftModelOverride.current = undefined;
+        }
         setDefaultModelId(settings.overrides.modelId);
         setDefaultApprovalMode((target ? undefined : projectSettings?.effective.defaultApprovalMode)
           ?? settings.effective.defaultApprovalMode ?? "ask_for_dangerous");

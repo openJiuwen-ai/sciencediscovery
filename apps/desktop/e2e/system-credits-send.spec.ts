@@ -28,7 +28,7 @@ const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:wind
 const oldAccess = "owned-credits-access-a";
 const newAccess = "owned-credits-access-b";
 const oldRefresh = "owned-refresh-a";
-const creditsModel = "deepseek-v4.1-flash-1017";
+const creditsModel = "credits-model";
 const clockStart = new Date("2026-01-10T00:00:00Z");
 const afterExpiry = new Date("2026-01-10T00:10:00Z");
 const accountKey = "sciencediscovery-session";
@@ -77,7 +77,8 @@ const test = base.extend<{}, { credits: CreditsGateway }>({
         }
         if (access !== oldAccess && access !== newAccess) return json(401, { error: { message: "Missing fixture account token" } });
         if (request.url === "/v1/me") return json(200, { user, credit, currentSessionId: "owned", onlineSessions: 1, activeSessions: 1 });
-        if (request.url === "/v1/models") return json(200, { data: [{ id: "first-compatible-model" }, { id: creditsModel }] });
+        // The client offers the model the gateway lists first; no name is held in the build.
+        if (request.url === "/v1/models") return json(200, { data: [{ id: creditsModel }] });
         if (request.url === "/v1/chat/completions") {
           const message = "Owned credits gateway answer.";
           if (!body.stream) return json(200, { choices: [{ message: { role: "assistant", content: message }, finish_reason: "stop" }] });
