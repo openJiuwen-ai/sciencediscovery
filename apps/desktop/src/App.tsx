@@ -1375,8 +1375,11 @@ export function App({ initialToken }: Props) {
     // Only a Session can hold parameters. With no conversation open the card's
     // confirm is disabled by construction, so deferring there would hold the
     // command behind a button nobody can press: the welcome page sends it as it
-    // always did, and `send()` creates the Session on the way.
-    if (defersIdeaSend(content) && state.detail?.id !== undefined) {
+    // always did, and `send()` creates the Session on the way. The gate uses
+    // `state.sessionId`, not `state.detail?.id`: while an open conversation's
+    // detail read is in flight `state.detail` is cleared but the Session is
+    // already open, and the card's confirm is enabled from the same id.
+    if (defersIdeaSend(content) && state.sessionId !== undefined) {
       // #1277: the parameters card opens before an Idea Tree command leaves, but
       // the command is not intercepted — `confirmIdeaSend` sends the same draft
       // unchanged once the card is confirmed. The composer keeps it meanwhile,
@@ -2705,9 +2708,9 @@ export function App({ initialToken }: Props) {
           // Both paths seed the command token; neither sends. The settings row's
           // confirm is also the write, so it needs a Session open.
           onConfirm={pendingIdeaSend === undefined
-            ? (ideaTreeStart && state.detail?.id !== undefined ? seedIdeaTree : undefined)
+            ? (ideaTreeStart && state.sessionId !== undefined ? seedIdeaTree : undefined)
             : confirmIdeaSend}
-          sessionId={state.detail?.id}
+          sessionId={state.sessionId}
           seedsCommand={pendingIdeaSend === undefined && ideaTreeStart}
         />
       ) : null}

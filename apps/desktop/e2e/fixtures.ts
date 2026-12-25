@@ -195,6 +195,10 @@ export interface MockOptions {
    *  the cards and the panel are about watching a search, and only the setup
    *  spec is about installing one. */
   evolveStatus?: JsonRecord;
+  /** The deployment's Idea Tree parameters. The card reads them together with
+   *  the Evolve status, so a spec can put the sidecar down while this route
+   *  keeps answering — which is what the real API does. */
+  ideaTreeSettings?: JsonRecord;
   /** What `POST /api/evolve/init` answers, and what the status route answers
    *  from then on. Defaults to ready. */
   evolveInit?: JsonRecord;
@@ -779,6 +783,17 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
           effective: { enabledConnectorIds: ["web"], ...state.overrides },
           overrides: state.overrides,
           sources: {},
+        });
+      }
+
+      if (path === "/api/settings/idea-tree" && method === "GET") {
+        return json(route, 200, options.ideaTreeSettings ?? {
+          explorationIntensity: "standard",
+          maxDepth: 5,
+          maxNodes: 100,
+          maxTokens: null,
+          scoreDirection: "maximize",
+          templateId: "scientific-hypothesis-general/v1",
         });
       }
 
