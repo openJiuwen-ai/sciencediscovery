@@ -112,7 +112,17 @@ export function NetworkSettings({ client, onConfirm, toast }: Props) {
       let address = input;
       if (/^https?:\/\//i.test(input)) {
         try {
-          address = new URL(input).host;
+          // WHATWG URL drops a scheme-default port (`http://127.0.0.1:80`
+          // keeps only the host). An explicitly typed port is the exact
+          // authorization the user asked for — loopback entries are
+          // port-scoped (issue #2817) — so it is read off the raw authority
+          // and reattached to the parsed host. This only narrows entries:
+          // `example.org:80` stays port-scoped instead of widening to the
+          // portless any-port form.
+          const parsed = new URL(input);
+          const authority = input.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#]/)[0] ?? "";
+          const typedPort = /:(\d{1,5})$/.exec(authority)?.[1];
+          address = typedPort ? `${parsed.hostname}:${typedPort}` : parsed.host;
         } catch {
           throw new Error(t.invalidAddress);
         }
@@ -121,10 +131,17 @@ export function NetworkSettings({ client, onConfirm, toast }: Props) {
         // becomes punycode with or without a port (`中文.中国:443`) or a
         // wildcard label (`*.中文.中国`); the wildcard prefix is set aside
         // because a URL host cannot carry it. Anything the parser will not
-        // take falls back to the plain strip.
+        // take falls back to the plain strip. The same WHATWG default-port
+        // drop applies here (`127.0.0.1:80` would keep only the host), so an
+        // explicitly typed port is read off the raw authority and reattached,
+        // mirroring the scheme branch: schemeless and scheme-ful input store
+        // the same port-scoped entry (review: schemeless widening).
         const wildcard = input.startsWith("*.");
+        const bare = wildcard ? input.slice(2) : input;
         try {
-          const host = new URL(`http://${wildcard ? input.slice(2) : input}`).host;
+          const parsed = new URL(`http://${bare}`);
+          const typedPort = /:(\d{1,5})$/.exec(bare.split(/[/?#]/)[0] ?? "")?.[1];
+          const host = typedPort ? `${parsed.hostname}:${typedPort}` : parsed.host;
           address = wildcard ? `*.${host}` : host;
         } catch {
           address = input.replace(/[/?#].*$/, "").trim();
@@ -187,7 +204,7 @@ export function NetworkSettings({ client, onConfirm, toast }: Props) {
     </section> : null}</LoadGate>
     {editor ? <SettingsModal label={editor.original ? t.editEntry : t.addEntry} closeDisabled={busy} onClose={() => { setEditor(undefined); setFailure(undefined); }}>
       <form className="sandbox-domain-form" onSubmit={event => { event.preventDefault(); void saveEntry(); }}>
-        <label>{t.address}<input autoFocus required value={editor.address} placeholder="https://example.com" onChange={event => setEditor({ ...editor, address: event.target.value })} disabled={busy} /></label>
+        <label>{t.address}<input autoFocus required value={editor.address} placeholder={t.domainsPlaceholder} onChange={event => setEditor({ ...editor, address: event.target.value })} disabled={busy} /></label>
         <p>{t.addressHint}</p>
         <label>{t.note}<input value={editor.note} placeholder={t.notePlaceholder} onChange={event => setEditor({ ...editor, note: event.target.value })} disabled={busy} /></label>
         {failure ? <p role="alert" className="row-note is-error">{failure}</p> : null}

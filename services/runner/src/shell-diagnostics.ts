@@ -610,6 +610,32 @@ function sandboxNetworkDisabled(
 }
 
 /**
+ * A loopback refusal under `networkPolicy: "none"` (#2817): the program called
+ * `127.0.0.1:<port>` (an NPU scoring service is the canonical case), the npu
+ * seccomp profile allowed the socket, and the sandbox's own empty namespace
+ * answered with ECONNREFUSED because nothing is listening there. The wording
+ * reads like the service is down; the diagnostic names the policy and the
+ * allowlist entry that would authorize the loopback service.
+ */
+const SANDBOX_LOOPBACK_REFUSED = /(?:Connection refused|ECONNREFUSED|Errno 111)/iu;
+
+export const SANDBOX_LOOPBACK_REFUSED_INSTRUCTION =
+  "sandbox network access is disabled for this execution, so the refused connection to the loopback service is the sandbox policy, not the service being down. A local scoring service is reachable only when the sandbox network allowed domains carry a loopback entry for it (for example 127.0.0.1:<port>, matching the host and port the program calls); without one the connection cannot leave the sandbox.";
+
+function sandboxLoopbackRefused(
+  exitCode: number,
+  stderr: string,
+  context?: ShellFailureContext,
+): ShellExecutionDiagnostic | undefined {
+  if (exitCode === 0 || context?.networkPolicy !== "none") return undefined;
+  if (!SANDBOX_LOOPBACK_REFUSED.test(stderr)) return undefined;
+  return {
+    code: "SANDBOX_LOOPBACK_REFUSED",
+    instruction: SANDBOX_LOOPBACK_REFUSED_INSTRUCTION,
+  };
+}
+
+/**
  * Interpret a Shell failure. `stderr` stays the evidence; this only adds the
  * conclusion and the next step, and only where the wording is unambiguous.
  */
@@ -624,5 +650,6 @@ export function shellFailureDiagnostic(
     ?? commandNotFound(exitCode, stderr, sandbox)
     ?? sandboxWriteDenied(exitCode, stderr, sandbox)
     ?? sandboxCurlWriteDenied(exitCode, stderr, sandbox, context)
-    ?? sandboxNetworkDisabled(exitCode, stderr, context);
+    ?? sandboxNetworkDisabled(exitCode, stderr, context)
+    ?? sandboxLoopbackRefused(exitCode, stderr, context);
 }

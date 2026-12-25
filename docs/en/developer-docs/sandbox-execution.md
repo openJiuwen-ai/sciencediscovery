@@ -94,7 +94,8 @@ Properties:
 - **The host socket lives in a short runtime directory**, not in the data directory: `$RUNTIME_DIRECTORY` (systemd `RuntimeDirectory=`), `$XDG_RUNTIME_DIR`, `/run/user/<uid>`, `/tmp` in that order, with `<dataDir>/eg` only when none of them is usable. Each candidate is created `0700` and checked for ownership before use, so the length of `SCIENCE_DISCOVERY_DATA_DIR` no longer decides whether network access works; the sandbox always sees the fixed `/run/sciencediscovery/egress.sock`.
 - The bridge listens before it forks and runs the real workload as its child with inherited stdio; the child's exit status is passed through.
 - seccomp switches to the network profile: it allows only the socket family (`socket/connect/bind/listen/accept/accept4/socketpair`) and keeps denying ptrace, mount, setns, bpf, keyring, io_uring and the rest. Raw and packet sockets need `CAP_NET_RAW`, which `--cap-drop ALL` already removes.
-- Entries are `example.org` or `*.example.org` (label-boundary match, never the apex), optionally with `:443` to pin a port. IP literals are rejected both as entries and as request targets.
+- Entries are `example.org` or `*.example.org` (label-boundary match, never the apex), optionally with `:443` to pin a port. IP literals are rejected both as entries and as request targets, **except the loopback hosts** `127.0.0.1` and `localhost` (with an optional `:port`), which are accepted as explicit loopback entries.
+- **Loopback entries (#2817)** authorize exactly one loopback host and port: `127.0.0.1:8000` allows `127.0.0.1:8000` only, a portless `127.0.0.1` allows any port on that host, and `localhost` never authorizes `127.0.0.1` (or vice versa) — the entry matches the host string the program itself calls. Nothing is resolved: the gateway dials `127.0.0.1` on the runner's host, which is how a local scoring service (an `npu_job` evaluator calling `http://127.0.0.1:<port>`) becomes reachable from a sandboxed program. The same bridge and audit log carry the request, and the entry is a standing grant like any other allowlist entry: sandboxed code can reach that host:port, so only add one when the service at that port is meant to be reachable by sandboxed workloads. Under `none` mode nothing changes — a loopback call there is refused by the sandbox's own empty namespace (`Connection refused`, reported with a `SANDBOX_LOOPBACK_REFUSED` diagnostic naming the allowlist path).
 - The gateway resolves the name, classifies the addresses, rejects loopback, link-local and private space by default, and connects to the approved address so DNS cannot change between check and connect. An internal mirror can be enabled explicitly.
 - Boundary: **TLS is not intercepted**. Filtering is by CONNECT / absolute-URI host name, so a broad entry remains a broad grant.
 - Changing the policy rotates the Permission Epoch; new executions use the new policy snapshot.
@@ -113,7 +114,10 @@ An explicit tool request declares hosts up front; an attributed allowlist denial
 can also create that request after the failed execution. It returns a token
 without replaying the execution. Only newly approved hosts are added; configured
 allowlist entries remain allowed, and configured `open` remains open. Wildcards,
-URLs and IP literals are not accepted by this consent path.
+URLs and IP literals are not accepted by this consent path — a local scoring
+service is authorized through the allowlist's loopback entries (above), not
+through in-conversation consent, because evolve scoring executions read the
+session's standing epoch rather than a one-use consent epoch.
 
 Declare **all known required hosts together up front**. For example, if a script
 needs both `a.example.org` and `b.example.org`, request both in one `hosts` list.

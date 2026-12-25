@@ -2086,13 +2086,13 @@ export const EN: Text = {
         addEntry: "Add allowed domain",
         editEntry: "Edit allowed domain",
         address: "Website address",
-        addressHint: "Enter a domain or URL. URLs are converted to domains; rules cover the entire domain, not a URL path.",
+        addressHint: "Enter a domain or URL, or a loopback host such as 127.0.0.1:8000 for a local service. URLs are converted to domains; rules cover the entire domain, not a URL path.",
         note: "Note (optional)",
         notePlaceholder: "Add a note",
         cancelEntry: "Cancel",
         deleteEntry: "Delete allowed domain",
         duplicateEntry: "This domain is already in the allowlist.",
-        invalidAddress: "Enter a domain such as example.org or *.example.org:443.",
+        invalidAddress: "Enter a bare host such as example.org, *.example.org:443, or 127.0.0.1:8000.",
         confirmEntry: "Confirm",
         modeNone: "No network",
         modeAllowlist: "Domain allowlist",
@@ -2109,9 +2109,10 @@ export const EN: Text = {
         staleMode: "The current sandbox network settings could not be read. Reload them before changing the mode.",
         saved: "Sandbox network saved",
         /** The allowlist editor. The accepted format is shown by the
-         *  placeholder rather than explained in a sentence. */
+         *  placeholder rather than explained in a sentence; single-line,
+         *  because a one-line input swallows line breaks. */
         domains: "Allowed domains",
-        domainsPlaceholder: "example.org\n*.example.org:443",
+        domainsPlaceholder: "example.org, *.example.org:443 or 127.0.0.1:8000",
         emptyDomains: "Add at least one allowed domain.",
         saveDomains: "Save",
         scope: "Applies only to run_shell and code inside the sandbox; this is the starting policy for each execution, and an approval only widens that one execution.",
@@ -3705,6 +3706,14 @@ export const EN: Text = {
     timeout: (label: string, timeoutMs: number) => `${label} timed out after ${timeoutMs} ms`,
     networkDisabled: "sandbox network access is disabled for this execution",
     networkDisabledPolicy: "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id.",
+    /** `shell-diagnostics.ts` SANDBOX_LOOPBACK_REFUSED instruction (#2817): a
+     *  loopback call under `none` mode is refused by the empty sandbox
+     *  namespace, not by the service being down. */
+    loopbackRefusedPolicy: "sandbox network access is disabled for this execution, so the refused connection to the loopback service is the sandbox policy, not the service being down. A local scoring service is reachable only when the sandbox network allowed domains carry a loopback entry for it (for example 127.0.0.1:<port>, matching the host and port the program calls); without one the connection cannot leave the sandbox.",
+    /** `egress-gateway.ts` loopback denial under an allowlist without a
+     *  loopback entry (#2817). */
+    loopbackDenied: (host: string, port: number) =>
+      `${host}:${port} is loopback; sandbox network access allows loopback only through an allowed-domains entry such as ${host}:${port}`,
     domainNotAllowed: (host: string, port: number) =>
       `${host}:${port} is not in the sandbox network allowed domains`,
     ipLiteral: (host: string) =>

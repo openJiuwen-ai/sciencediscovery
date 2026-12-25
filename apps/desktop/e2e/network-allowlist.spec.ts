@@ -100,7 +100,7 @@ const CHINESE: Copy = {
   addNote: "参考资料站点",
   editNote: "改过的备注",
   seedNote: "Python 包索引",
-  invalid: "请输入域名，例如 example.org 或 *.example.org:443。",
+  invalid: "请输入裸主机名，例如 example.org、*.example.org:443 或 127.0.0.1:8000。",
 };
 
 const ENGLISH: Copy = {
@@ -120,7 +120,7 @@ const ENGLISH: Copy = {
   addNote: "Reference site",
   editNote: "Edited note",
   seedNote: "Python package index",
-  invalid: "Enter a domain such as example.org or *.example.org:443.",
+  invalid: "Enter a bare host such as example.org, *.example.org:443, or 127.0.0.1:8000.",
 };
 
 const SEEDED = ["pypi.org"];

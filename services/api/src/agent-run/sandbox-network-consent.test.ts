@@ -132,11 +132,28 @@ test("observed denial asks about exact blocked hosts and preserves prior side ef
   assert.equal(f.epoch.networkPolicy, "none");
 });
 
-test("rejects wildcard, URL, IP and oversized host declarations before asking", async () => {
+test("rejects wildcard, URL, non-loopback IP and oversized host declarations before asking", async () => {
   const f = fixture();
-  for (const hosts of [["*.example.org"], ["https://example.org"], ["127.0.0.1"], [], Array(17).fill("a.example.org")]) {
+  for (const hosts of [["*.example.org"], ["https://example.org"], ["10.0.0.1"], [], Array(17).fill("a.example.org")]) {
     await assert.rejects(f.consent.request({ ...input, hosts }));
   }
+  assert.equal(f.requests.length, 0);
+});
+
+test("loopback declarations stay outside conversation consent (settings-only, issue #2817)", async () => {
+  const f = fixture();
+  // request() refuses loopback hosts outright, same as a wildcard.
+  for (const hosts of [["127.0.0.1"], ["localhost"], ["127.0.0.1:8000"], ["localhost:8000"]]) {
+    await assert.rejects(f.consent.request({ ...input, hosts }), /loopback|allowed-domains/);
+  }
+  assert.equal(f.requests.length, 0);
+  // observe() keeps a loopback denial a hard block with a reason, never a
+  // consent card: asking could not grant it, only an allowlist entry can.
+  const observed = await f.consent.observe({ networkDeniedHosts: ["localhost:8080"], exitCode: 1, stdout: "partial" }, "local");
+  assert.equal(observed.networkPermission?.state, "blocked");
+  assert.equal(observed.networkPermission?.hosts?.length, 0);
+  assert.equal(observed.networkPermission?.blockedHosts?.[0]?.host, "localhost:8080");
+  assert.match(observed.networkPermission!.blockedHosts![0]!.reason, /allowed-domains settings/);
   assert.equal(f.requests.length, 0);
 });
 
@@ -183,8 +200,7 @@ for (const mode of ["domain-allowlist", "open"] as const) test(`scoped retry pre
   assert.deepEqual(f.epoch.networkAccess.allowedDomains, mode === "open" ? [] : ["configured.example.org:443"]);
 });
 
-for (const invalid of ["localhost:8080", "bad_name.example.org:443", "127.0.0.1:80", "*.example.org"]) test(`mixed denial keeps ${invalid} blocked but asks about valid host`, async () => {
-  const f = fixture();
+for (const invalid of ["bad_name.example.org:443", "*.example.org", "10.0.0.1:80"]) test(`mixed denial keeps ${invalid} blocked but asks about valid host`, async () => {  const f = fixture();
   const result = await f.consent.observe({ networkDeniedHosts: [invalid, "pypi.org:443"], exitCode: 1, stdout: "partial" }, "local");
   assert.equal(f.requests.length, 1);
   assert.deepEqual(result.networkPermission?.hosts, ["pypi.org:443"]);
@@ -200,7 +216,7 @@ for (const invalid of ["localhost:8080", "bad_name.example.org:443", "127.0.0.1:
 test("unsupported-only and absent denials ask for no permission and never imply successful retrieval", async () => {
   const f = fixture(); const original = { networkDeniedHosts: undefined, exitCode: 0 };
   assert.equal(await f.consent.observe(original, "local"), original);
-  const result = await f.consent.observe({ networkDeniedHosts: ["localhost:8080", "bad_name.example.org:443"] }, "local");
+  const result = await f.consent.observe({ networkDeniedHosts: ["10.0.0.1:80", "bad_name.example.org:443"] }, "local");
   assert.equal(result.networkPermission?.state, "blocked");
   assert.deepEqual(result.networkPermission?.hosts, []);
   assert.equal(result.networkPermission?.authorizationId, undefined);

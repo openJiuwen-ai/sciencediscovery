@@ -36,10 +36,31 @@ test("allowed domain entries are normalized, de-duplicated and sorted", () => {
 });
 
 test("allowed domain entries reject IP literals, URLs and malformed hosts", () => {
-  for (const entry of ["127.0.0.1", "10.0.0.5:8080", "https://example.org", "example.org/path", "example", "*.org"]) {
+  // Non-loopback IP literals stay rejected: an allowlist filters by domain.
+  // The loopback hosts are the one sanctioned exception (issue #2817), with
+  // their own dedicated contract test below.
+  for (const entry of ["10.0.0.5:8080", "192.168.1.1", "https://example.org", "example.org/path", "example", "*.org"]) {
     assert.throws(() => parseAllowedDomain(entry), new RegExp(""), `expected ${entry} to be rejected`);
   }
   assert.throws(() => parseAllowedDomain("example.org:0"), /invalid port/);
+});
+
+test("loopback entries are the one sanctioned IP exception in the allowlist", () => {
+  // `127.0.0.1` and `localhost`, with an optional port, authorize exactly
+  // that loopback host; they never act as domains and never alias each other.
+  for (const entry of ["127.0.0.1", "127.0.0.1:8000", "localhost", "localhost:8000"]) {
+    const parsed = parseAllowedDomain(entry);
+    assert.equal(parsed.loopback, true, entry);
+    assert.equal(parsed.wildcard, false, entry);
+  }
+  assert.equal(allowedDomainMatches(["127.0.0.1:8000"], "127.0.0.1", 8000), true);
+  assert.equal(allowedDomainMatches(["127.0.0.1:8000"], "127.0.0.1", 8001), false);
+  assert.equal(allowedDomainMatches(["localhost"], "127.0.0.1", 80), false);
+  assert.equal(allowedDomainMatches(["127.0.0.1"], "localhost", 80), false);
+  // Malformed loopback-shaped entries are still rejected.
+  for (const entry of ["127.0.0.1/path", "localhost:0"]) {
+    assert.throws(() => parseAllowedDomain(entry), new RegExp(""), `expected ${entry} to be rejected`);
+  }
 });
 
 test("exact entries match only the host itself", () => {

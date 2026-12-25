@@ -467,3 +467,39 @@ test("the policy diagnostic is not attached when the network policy allows egres
     "COMMAND_NOT_FOUND",
   );
 });
+
+// #2817: an NPU scoring program that calls a local HTTP service by IP under
+// `networkPolicy: "none"` gets a plain TCP refusal (the npu seccomp profile
+// permits sockets; the empty namespace has nothing listening on loopback).
+// The wording reads like the service is down; the diagnostic names the policy
+// and the loopback allowlist entry that authorizes the service.
+test("a none-mode execution refused on loopback gets the loopback policy diagnostic", () => {
+  const stderr = "urllib.error.URLError: <urlopen error [Errno 111] Connection refused>\n";
+  const diagnostic = shellFailureDiagnostic(1, stderr, "bubblewrap", { networkPolicy: "none" });
+  assert.equal(diagnostic?.code, "SANDBOX_LOOPBACK_REFUSED");
+  assert.match(diagnostic?.instruction ?? "", /sandbox network access is disabled/i);
+  assert.match(diagnostic?.instruction ?? "", /127\.0\.0\.1/);
+  assert.match(diagnostic?.instruction ?? "", /allowed domains/i);
+});
+
+test("the loopback diagnostic requires a loopback-shaped refusal under none mode", () => {
+  // Without the loopback wording it is an ordinary failure.
+  assert.equal(
+    shellFailureDiagnostic(1, "ModuleNotFoundError: No module named 'PIL'\n", "bubblewrap", { networkPolicy: "none" }),
+    undefined,
+  );
+  // A loopback refusal under an egress-granting policy is the service or the
+  // gateway answering, not the sandbox policy: no diagnostic.
+  for (const policy of ["domain-allowlist", "open"] as const) {
+    assert.equal(
+      shellFailureDiagnostic(1, "urllib.error.URLError: <urlopen error [Errno 111] Connection refused>\n", "bubblewrap", { networkPolicy: policy }),
+      undefined,
+      `policy=${policy}`,
+    );
+  }
+  // Success is not a refusal.
+  assert.equal(
+    shellFailureDiagnostic(0, "urllib.error.URLError: <urlopen error [Errno 111] Connection refused>\n", "bubblewrap", { networkPolicy: "none" }),
+    undefined,
+  );
+});

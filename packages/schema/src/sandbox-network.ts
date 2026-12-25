@@ -108,6 +108,14 @@ const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 export interface AllowedDomainEntry {
   host: string;
+  /**
+   * `true` for the two loopback literal hosts `127.0.0.1` and `localhost`.
+   * Loopback entries are the one place an address that is not a domain name
+   * may enter the allowlist: the gateway resolves nothing and matches the
+   * target's own string, which is exactly how a local scoring service is
+   * reached (issue #2817). Every other IP literal stays rejected.
+   */
+  loopback?: boolean;
   /** `undefined` allows any port; a number restricts the entry to that port. */
   port?: number;
   /** `true` for `*.example.org`: subdomains only, never the apex itself. */
@@ -118,11 +126,20 @@ export function isIpLiteral(host: string): boolean {
   return IPV4.test(host) || host.includes(":") || host.startsWith("[");
 }
 
+/** The two loopback hosts an allowlist entry may carry as literals. */
+export const LOOPBACK_HOSTS = ["127.0.0.1", "localhost"] as const;
+
+export function isLoopbackHost(host: string): boolean {
+  return (LOOPBACK_HOSTS as readonly string[]).includes(host.trim().toLowerCase());
+}
+
 /**
  * Parse one allowed-domain entry. Rejects IP literals (the gateway filters by
  * domain; an IP entry would silently bypass the concept) and anything that is
  * not a plain host, so a mistyped `https://example.org/path` fails loudly at
- * configuration time instead of never matching at runtime.
+ * configuration time instead of never matching at runtime. The one exception
+ * is the loopback class above: `127.0.0.1` and `localhost`, with an optional
+ * `:port`, are accepted as explicit loopback entries.
  */
 export function parseAllowedDomain(entry: string): AllowedDomainEntry {
   const trimmed = entry.trim().toLowerCase();
@@ -139,6 +156,9 @@ export function parseAllowedDomain(entry: string): AllowedDomainEntry {
     if (!Number.isInteger(port) || port < 1 || port > 65_535) {
       throw new Error(`Allowed domain "${entry}" has an invalid port`);
     }
+  }
+  if (isLoopbackHost(hostPart)) {
+    return { host: hostPart, loopback: true, ...(port === undefined ? {} : { port }), wildcard: false };
   }
   const wildcard = hostPart.startsWith("*.");
   const host = wildcard ? hostPart.slice(2) : hostPart;
@@ -167,10 +187,12 @@ export function normalizeAllowedDomains(entries: readonly string[]): string[] {
  * Does `host:port` match the allowlist? A wildcard entry matches strictly at a
  * label boundary and never the apex, so `*.example.org` allows
  * `api.example.org` but neither `example.org` nor `evil-example.org`.
+ * A loopback entry matches only the same loopback host string: `localhost`
+ * never authorizes `127.0.0.1` and vice versa.
  */
 export function allowedDomainMatches(allowedDomains: readonly string[], host: string, port: number): boolean {
   const target = host.trim().toLowerCase().replace(/\.$/, "");
-  if (!target || isIpLiteral(target)) return false;
+  if (!target || (isIpLiteral(target) && !isLoopbackHost(target))) return false;
   return allowedDomains.some((candidate) => {
     let entry: AllowedDomainEntry;
     try {
@@ -179,6 +201,9 @@ export function allowedDomainMatches(allowedDomains: readonly string[], host: st
       return false;
     }
     if (entry.port !== undefined && entry.port !== port) return false;
+    if (entry.loopback || isLoopbackHost(target)) {
+      return entry.loopback === true && entry.wildcard === false && target === entry.host;
+    }
     return entry.wildcard
       ? target.endsWith(`.${entry.host}`)
       : target === entry.host;

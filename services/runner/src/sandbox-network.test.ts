@@ -291,3 +291,85 @@ test("a real sandbox reaches allowed domains through the gateway and nothing els
     await new Promise<void>((closed) => target.close(() => closed()));
   }
 });
+
+test("a real sandbox reaches an allowed loopback scoring service through the same bridge", async (t) => {
+  // The issue #2817 shape: the scoring service lives on the host loopback and
+  // the sandboxed program calls it by IP. The allowlist carries the loopback
+  // entry, so the bridge and the gateway carry the request the same way they
+  // carry a domain; without the entry the same target is refused.
+  if (!await bwrapAvailable()) {
+    assert.fail("bubblewrap is not installed");
+    return;
+  }
+  const directory = await scratchDirectory();
+  const target = createServer((request, response) => {
+    response.writeHead(200, { "content-type": "text/plain" });
+    response.end(`reached ${request.headers.host}`);
+  });
+  await new Promise<void>((listening) => target.listen(0, "127.0.0.1", () => listening()));
+  const address = target.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const loopbackAllowlist: SandboxNetworkAccess = {
+    ...ALLOWLIST,
+    allowedDomains: [`127.0.0.1:${port}`],
+  };
+  const gateway = new EgressGateway(loopbackAllowlist, join(directory, "egress.sock"));
+  await gateway.listen();
+  try {
+    await resolveEgressBridge(directory);
+  } catch {
+    assert.fail("no host Python 3 interpreter for the egress bridge");
+    await gateway.close();
+    await new Promise<void>((closed) => target.close(() => closed()));
+    return;
+  }
+  try {
+    const egress = await prepareSandboxEgress(directory, loopbackAllowlist, { acquire: async () => gateway } as never);
+    const launch = buildSandboxLaunch({
+      ...launchOptions(egress),
+      workspaceBindArgs: ["--bind", directory, "/workspace"],
+    });
+    const networkFilter = await ensureSeccompFilter(directory, "network");
+
+    const allowed = await runSandbox(
+      [...launch.args, ...launch.commandPrefix],
+      ["/usr/bin/python3", "-c", FETCH_SCRIPT, `http://127.0.0.1:${port}/`],
+      networkFilter,
+    );
+    assert.equal(allowed.code, 0, allowed.output);
+    assert.match(allowed.output, /reached 127\.0\.0\.1/);
+
+    // A portless loopback entry authorizes any port on that host.
+    const anyPortAllowlist: SandboxNetworkAccess = { ...loopbackAllowlist, allowedDomains: ["127.0.0.1"] };
+    const anyPortGateway = new EgressGateway(anyPortAllowlist, join(directory, "any-port.sock"));
+    const anyPortEgress = await prepareSandboxEgress(directory, anyPortAllowlist, { acquire: async () => anyPortGateway } as never);
+    const anyPortLaunch = buildSandboxLaunch({
+      ...launchOptions(anyPortEgress),
+      workspaceBindArgs: ["--bind", directory, "/workspace"],
+    });
+    await anyPortGateway.listen();
+    try {
+      const anyPort = await runSandbox(
+        [...anyPortLaunch.args, ...anyPortLaunch.commandPrefix],
+        ["/usr/bin/python3", "-c", FETCH_SCRIPT, `http://127.0.0.1:${port}/`],
+        networkFilter,
+      );
+      assert.equal(anyPort.code, 0, anyPort.output);
+      assert.match(anyPort.output, /reached 127\.0\.0\.1/);
+    } finally {
+      await anyPortGateway.close();
+    }
+
+    // Without the loopback entry, the same host on a different port is refused.
+    const denied = await runSandbox(
+      [...launch.args, ...launch.commandPrefix],
+      ["/usr/bin/python3", "-c", FETCH_SCRIPT, `http://127.0.0.1:${port + 1}/`],
+      networkFilter,
+    );
+    assert.notEqual(denied.code, 0);
+    assert.match(denied.output, /403/);
+  } finally {
+    await gateway.close();
+    await new Promise<void>((closed) => target.close(() => closed()));
+  }
+});

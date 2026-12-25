@@ -85,6 +85,11 @@ export function createSandboxNetworkConsent(options: {
     await active(runnerId, signal);
     if (!Array.isArray(input.hosts) || !input.hosts.length || input.hosts.length > 16) throw new Error("Declare 1–16 exact hosts");
     const hosts = normalizeAllowedDomains(input.hosts);
+    // Loopback is admin-owned allowlist territory, not consent territory
+    // (issue #2817): the shared parser accepts it, but this in-conversation
+    // path must keep refusing it so sandboxed code cannot ask its way to the
+    // host's own services.
+    if (hosts.some(host => parseAllowedDomain(host).loopback)) throw new Error("Declare exact non-loopback hosts; authorize 127.0.0.1 or localhost through the sandbox network allowed-domains settings");
     if (hosts.some(host => parseAllowedDomain(host).wildcard) || hosts.join(", ").length > 4200) throw new Error("Declare exact hosts, at most 4200 characters in total; no wildcards");
     const purpose = input.purpose.trim().replace(/\s+/g, " ");
     if (!purpose || purpose.length > 100) throw new Error("Network purpose must be 1–100 characters");
@@ -191,6 +196,10 @@ export function createSandboxNetworkConsent(options: {
         try {
           const entry = parseAllowedDomain(host);
           if (entry.wildcard) throw new Error("Observed targets must be exact hosts, not wildcards");
+          // Loopback denial stays a hard block, not a consent question (issue
+          // #2817): only an allowlist entry can authorize it, so there is
+          // nothing asking could ever grant.
+          if (entry.loopback) throw new Error("Loopback is authorized through the sandbox network allowed-domains settings, not through conversation consent");
           hosts.push(formatAllowedDomain(entry));
         } catch (error) {
           blockedHosts.push({ host, reason: error instanceof Error ? error.message : "Unsupported sandbox host" });

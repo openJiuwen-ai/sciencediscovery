@@ -179,3 +179,51 @@ test("a failed deletion preserves the entry and reports the failure", async () =
     assert.ok(JSON.stringify(view.toJSON()).includes("save failed"));
   } finally { await act(async () => view.unmount()); }
 });
+
+test("adding a loopback entry through the editor keeps the explicitly typed port (issue #2817)", async () => {
+  // WHATWG URL drops scheme-default ports, which used to silently widen
+  // `http://127.0.0.1:80` into the portless any-port loopback entry.
+  // The editor is a SettingsModal, whose keydown listener wants `document`;
+  // the stub records what it registers and is restored afterwards.
+  const registrations: Array<[string, EventListener]> = [];
+  const shared = globalThis.document;
+  Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: {
+    addEventListener(type: string, handler: EventListener) { registrations.push([type, handler]); },
+    removeEventListener(type: string, handler: EventListener) {
+      const at = registrations.findIndex(([, added]) => added === handler);
+      if (at >= 0) registrations.splice(at, 1);
+    },
+  } });
+  const client = new Client(settings());
+  try {
+    const view = await mount(client);
+    // Each round must store a distinct entry: a repeat would hit the duplicate
+    // refusal, leave the editor open, and end the loop early.
+    for (const [typed, stored] of [
+      ["http://127.0.0.1:8000", "127.0.0.1:8000"],
+      ["https://localhost:443", "localhost:443"],
+      // Schemeless input hits the same WHATWG default-port drop in the
+      // schemeless branch; the typed port must survive there too, or a
+      // single-port grant silently widens to the any-port entry.
+      ["127.0.0.1:80", "127.0.0.1:80"],
+      ["localhost:80", "localhost:80"],
+      ["example.org:80", "example.org:80"],
+    ] as const) {
+      await press(pill(view, sandbox.addEntry));
+      await act(async () => {
+        view.root.findByProps({ placeholder: sandbox.domainsPlaceholder }).props.onChange({ target: { value: typed } });
+        await flush();
+      });
+      // The save closes the editor, the way it does for a real user.
+      await act(async () => {
+        await view.root.findByProps({ className: "sandbox-domain-form" }).props.onSubmit({ preventDefault() {} });
+        await flush(20);
+      });
+      const saved = puts(client).at(-1);
+      assert.ok(saved?.allowedDomains.includes(stored), `${typed} must store ${stored}, got ${JSON.stringify(saved?.allowedDomains)}`);
+    }
+    await act(async () => { view.unmount(); });
+  } finally {
+    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: shared });
+  }
+});
