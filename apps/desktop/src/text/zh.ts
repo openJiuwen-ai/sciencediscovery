@@ -2257,15 +2257,21 @@ export const ZH = {
          *  平台（Linux 开发机）IPC 回 null，行不渲染。[windows-desktop]
          *  Windows 默认沙箱（AppContainer，#1690），与 macOS 一致；它没有
          *  直跑开关，所以用 okWindows/failedWindows 两句——不指向"下方开关"。
-         *  Windows 上程序演进的候选程序不在沙箱内（Python 边车尚无
-         *  AppContainer 后端），这两句如实说明。failCause 按 detail.
-         *  failCode 本地化成因。 */
+         *  [F41] 程序演进在 Windows 同样入沙箱（`40f195af`/`3f2641f5`：
+         *  探测通过时候选程序关进 AppContainer，失败才直跑），okWindows
+         *  如实说明。其失败成因走 failCauseWindows（Windows 上
+         *  spawn-error/exit-code 的语义是启动器缺失/探测无明确结果，不是
+         *  macOS 的 sandbox-exec/Seatbelt/MDM），attached 句的进程结束
+         *  指引也按平台分叉（任务管理器 vs 活动监视器）。failCause 按
+         *  detail.failCode 本地化成因。 */
         status: {
           field: "沙箱状态",
           ok: "✓ macOS 沙箱（Seatbelt）运行中，本地代码执行经过沙箱",
           /** [windows-desktop] Windows has no opt-in switch, so a green
-           *  row is simply "sandboxed"; the evolution scope note follows. */
-          okWindows: "✓ Windows 沙箱（AppContainer）运行中，本地代码执行经过沙箱；程序演进的候选程序不在沙箱内，每次运行前仍会单独确认。",
+           *  row is simply "sandboxed". [F41] Evolution candidates are
+           *  confined on Windows too (probe passing), so the sentence
+           *  says so instead of claiming they run outside. */
+          okWindows: "✓ Windows 沙箱（AppContainer）运行中，本地代码执行与程序演进的候选程序均经过沙箱；程序演进每次运行前仍会单独确认。",
           /** [F26] The adopted-stack window: this session attached to an
            *  already-running backend, so the mode the ok/optedOut sentences
            *  would assert is an inference from this shell's inputs, not the
@@ -2275,6 +2281,10 @@ export const ZH = {
            *  surviving stack. The honest way to verify is to stop that
            *  backend and let the app spawn its own. */
           attached: "本次会话连接了一个已在运行的后端栈，其沙箱模式未经本会话验证（无法从外部确认）。如需确认运行模式，请先停止该后端进程（在启动它的终端中中断，或在“活动监视器”中结束），再由应用自行启动栈。",
+          /** [F41] The Windows twin of `attached`: the stop route names the
+           *  tool this platform actually has (任务管理器), never Activity
+           *  Monitor. */
+          attachedWindows: "本次会话连接了一个已在运行的后端栈，其沙箱模式未经本会话验证（无法从外部确认）。如需确认运行模式，请先停止该后端进程（在启动它的终端中中断，或在“任务管理器”中结束），再由应用自行启动栈。",
           /** [F16] The honest row: when the switch is ON, the session runs
            *  direct no matter what the probe said — the row must say so. The
            *  way back is the switch, not "restore and restart". */
@@ -2301,6 +2311,21 @@ export const ZH = {
             "spawn-error": "原因：找不到 sandbox-exec 命令。",
             signal: "原因：探测进程被信号终止，无法确认 Seatbelt 可用。",
             "exit-code": "原因：在 MDM 受控或嵌套虚拟化环境中 Seatbelt 可能被禁用。",
+            "launcher-refused": "原因：Windows 沙箱启动器（sdbox.exe）无法建立 AppContainer 隔离环境。",
+            timeout: "原因：Windows 沙箱启动器在限定时间内没有返回结果。",
+            },
+          /** [F41] The Windows cause table — same failCode keys, Windows
+           *  semantics: spawn-error means the launcher (sdbox.exe) is
+           *  missing, exit-code means the probe returned no clear verdict
+           *  (not macOS's MDM/Seatbelt causes). The Windows probe never
+           *  emits `signal` (a SIGKILL reads as timeout), so its entry is
+           *  a type-completing twin of the macOS line, unreachable by
+           *  render. launcher-refused/timeout are already Windows-native
+           *  and carry the same copy as the shared table. */
+          failCauseWindows: {
+            "spawn-error": "原因：未找到 Windows 沙箱启动器（sdbox.exe）。",
+            signal: "原因：探测进程被信号终止，无法确认 AppContainer 可用。",
+            "exit-code": "原因：Windows 沙箱探测未返回明确结果，无法确认 AppContainer 可用。",
             "launcher-refused": "原因：Windows 沙箱启动器（sdbox.exe）无法建立 AppContainer 隔离环境。",
             timeout: "原因：Windows 沙箱启动器在限定时间内没有返回结果。",
             },
