@@ -335,19 +335,20 @@ export class KernelManager {
       language,
     ]);
     const runtime = this.environmentStore.resolveRuntime(request.environmentRevisionId, language);
-    const cpuAffinity = await resolveRunnerCpuAffinity(request, this.config);
-    const runtimeKey = JSON.stringify([
-      request.permissionEpoch.sessionId,
-      request.agentId,
-      language,
-      runtime.revision.id,
-      request.permissionEpoch.id,
-      cpuAffinity?.cpuAffinity ?? "unlimited",
-    ]);
-    return await this.executionQueue.run(
-      queueKey,
-      () => this.executeSerialized(request, runtime.prefixPath, runtime.revision.id, language, runtimeKey, signal, cpuAffinity),
-    );
+    return await this.executionQueue.run(queueKey, async () => {
+      // Resolve affinity inside the queue so asynchronous host reads cannot
+      // reorder concurrent calls before serialization.
+      const cpuAffinity = await resolveRunnerCpuAffinity(request, this.config);
+      const runtimeKey = JSON.stringify([
+        request.permissionEpoch.sessionId,
+        request.agentId,
+        language,
+        runtime.revision.id,
+        request.permissionEpoch.id,
+        cpuAffinity?.cpuAffinity ?? "unlimited",
+      ]);
+      return await this.executeSerialized(request, runtime.prefixPath, runtime.revision.id, language, runtimeKey, signal, cpuAffinity);
+    });
   }
 
   private async executeSerialized(
