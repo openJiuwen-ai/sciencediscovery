@@ -34,7 +34,7 @@ import {
   type PreparedSandboxOptions,
 } from "./executor.js";
 import { EgressGatewayRegistry } from "./egress-gateway.js";
-import type { EnvironmentStore } from "./environment-store.js";
+import { EnvironmentStore } from "./environment-store.js";
 import { KernelManager } from "./kernel-manager.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
 import { appContainerLiveProbe, RunnerReadiness } from "./readiness.js";
@@ -274,6 +274,56 @@ test("buildAppContainerLaunch keeps the env block to Windows system variables an
   assert.equal(launch.env.PYTHONNOUSERSITE, "1");
   assert.equal(launch.env.PYTHONUNBUFFERED, "1");
   await launch.cleanup?.();
+});
+
+test("buildAppContainerLaunch forces UTF-8 Python streams and a writable matplotlib config dir (W20)", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const launch = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot));
+  // The GBK console mojibake the user saw (stdout decoded as cp936) and the
+  // matplotlib HOME-is-not-writable warnings both trace to the env block the
+  // wrapper inherits: pin the stream encoding and relocate the cache.
+  assert.equal(launch.env.PYTHONUTF8, "1");
+  assert.equal(launch.env.PYTHONIOENCODING, "utf-8");
+  // MPLCONFIGDIR lives under the private temp the launcher already grants
+  // writable (ACL grants cover the whole tree), so matplotlib never touches
+  // the read-only HOME.
+  const privateTemp = launch.env.TEMP ?? "";
+  assert.match(privateTemp, /appcontainer-/u);
+  assert.equal(launch.env.MPLCONFIGDIR, resolve(privateTemp, "matplotlib"));
+  await launch.cleanup?.();
+});
+
+test("EnvironmentStore.shellCapability reports cmd with only Windows utilities that really execute (W19)", async (context) => {
+  const { dataDir } = await workspace(context);
+  const store = new EnvironmentStore({
+    allowedChannels: [],
+    bwrapPath: "unused",
+    enabled: false,
+    root: resolve(dataDir, "env-store"),
+    runnerVersion: "test",
+    sandboxProvider: "appcontainer",
+  });
+  context.after(() => rm(resolve(dataDir, "env-store"), { force: true, recursive: true }));
+  const capability = await store.shellCapability();
+  // W19: the probe is a real spawn, not the old m2-* file-exists check that
+  // advertised utilities which crashed 0xC0000022 inside the container. Every
+  // listed utility must name a tool cmd.exe actually executed during this
+  // test, the shell is cmd.exe semantics, and "bash" is never claimed.
+  assert.equal(capability.name, "cmd");
+  assert.equal(capability.available, true);
+  for (const utility of capability.utilities) {
+    assert.ok(["echo", "type", "findstr", "where", "sort", "more"].includes(utility), `${utility} must be a Windows-native utility`);
+    const probe = spawnSync("cmd.exe", ["/d", "/c", `${utility} /? > NUL 2>&1`], { stdio: "ignore", windowsHide: true });
+    assert.equal(probe.status, 0, `${utility} was reported but does not execute on this host`);
+  }
+  // The list is non-empty on a healthy Windows host (every probe ran during
+  // the test); a fully empty list would mean the host lost cmd.exe.
+  assert.ok(capability.utilities.length > 0, "a healthy Windows host reports at least one runnable utility");
+  // The old report claimed bash with MSYS2 utilities that cannot start in the
+  // container at all; the new report must never mention them.
+  for (const utility of capability.utilities) {
+    assert.doesNotMatch(utility, /^m2-|cat$|grep$|head$|sed$|tail$|wc$/, "MSYS2 utilities must never be advertised");
+  }
 });
 
 test("executePython and executeShell refuse the routes AppContainer v1 does not carry", async (context) => {
