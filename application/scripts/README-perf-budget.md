@@ -375,25 +375,33 @@ Linux **没有** Electron 桌面安装包：`application/electron-builder.yml` �
 win (NSIS) + mac (DMG/zip)。产品线是 `scripts/package-binary-release.sh`
 产出的单文件 `ScienceDiscovery-*-linux-{x86_64|aarch64}`（`./ScienceDiscovery serve`）。
 
-因此七指标里 **③首次初始化 / ④热启动 / ⑤首对话**（依赖 Electron shell
-timeline + `perf-smoke-*.sh|ps1`）在 Linux 上**客观上做不到**，禁止用假
-sessions 凑看板。
+因此七指标里 **③首次初始化 / ④热启动**（依赖 Electron shell timeline）在
+Linux 上**客观上做不到**，禁止用假 sessions 凑看板；**⑤首对话 / ⑦提示词数量**
+由 `perf-smoke-linux.sh` 驱动一次真实对话后交 `perf-api-gate.mjs` 落盘
+（`perf-5-first-chat-linux.json` / `perf-7-prompt-size-linux.json`）。
 
-已接线的最小可合并路径（`ci.yml` Binary release job）：
+已接线路径（`ci.yml` Binary release job，两个架构各跑一遍）：
 
 ```bash
 node application/scripts/perf-linux-binary-metrics.mjs --binary <built-binary>
-# SD_PERF_JSON_DIR → size.json / install.json / uninstall.json / capability.json
-# artifact: perf-metrics-linux-{x64|arm64}-<sha>
+# SD_PERF_JSON_DIR → perf-1/2/6 + capability；artifact: perf-metrics-linux-{x64|arm64}-<sha>
+bash application/scripts/perf-smoke-linux.sh "$BINARY" --hang-only
+# → perf-5-first-chat-linux.json + perf-7-prompt-size-linux.json（同一个 artifact）
 ```
+
+`perf-smoke-linux.sh` 这一步在 **daily / package / release** 三档都跑
+（release 自 2026-12-25 起纳入，用户拍板：release 产物必须带与 win/mac
+同口径的 ⑤⑦；release 档为 `continue-on-error` **只采数不拦发布**，
+daily/package 仍按退出码判红 job）。
 
 | 看板格 | Linux 现状 |
 | --- | --- |
 | ① 安装包大小 | 二进制文件 MB（component `installer`） |
 | ② 安装时长 | `ScienceDiscovery extract --to` 墙钟（`install-extract`） |
-| ③④⑤ 启动态 / 首对话 | **未测**（无桌面壳；见 capability.json） |
+| ③④ 启动态 | **未测**（无桌面壳；见 capability.json） |
+| ⑤ 首对话 | `perf-smoke-linux.sh` → `perf-api-gate.mjs`，落 `perf-5-first-chat-linux.json`（api 域各段 + first-chat-e2e） |
 | ⑥ 卸载残留 | extract 目录删除后的进程/足迹扫描（ports 在 extract-only 路径记 ok） |
 | ⑦ 提示词数量 | 仅 hyperbot 后端：`perf-api-gate.mjs` 从 api 日志首个 `prompt-size` 打点落 `perf-7-prompt-size-linux.json`（一期仅观测，无数值线） |
 
-后续若要三端七指标对齐：给 electron-builder 加 linux 目标 +
-`perf-smoke-linux`，再上传 sessions.json。
+三端七指标还差 ③④：需要给 electron-builder 加 linux 目标（Electron 桌面壳），
+`perf-smoke-linux.sh` 与 ⑤⑦ 的接线已经就位。

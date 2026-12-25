@@ -1206,21 +1206,27 @@ test("every provisioning path installs the same pinned freeze build tool", async
     'scripts/jiuwenswarm.mjs must keep --no-default-groups and install PyInstaller explicitly');
 });
 
-test("the Linux first-chat smoke runs on daily and package, and never on release", async () => {
+test("the Linux first-chat smoke runs on daily, package and release — collect-only on release", async () => {
   // The step was daily-only, so a package dispatch skipped it and shipped
-  // Linux binaries with no first-chat record while macOS carried one. The
-  // whole fix is this one `if:`, so nothing else in the job would notice a
-  // later refactor dropping `package` — or silently adding `release`, which
-  // the comment above the step deliberately keeps out.
+  // Linux binaries with no first-chat record while macOS carried one. Release
+  // was later added by owner decision (2026-12-25): a release artifact must
+  // carry the same ⑤/⑦ records win/mac carry. The whole fix is this one
+  // `if:` (plus the release-only continue-on-error), so nothing else in the
+  // job would notice a later refactor dropping a tier or losing the
+  // collect-only guard on release.
   const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
   const binary = workflowJobs(ci).binary;
   const step = binary.split(/\n(?= *- )/).find((item) => /name:\s*Linux first-chat smoke \+ api gate/.test(item));
   assert.ok(step, "the Linux first-chat smoke step must exist in the binary job");
   const condition = step.match(/^\s+if:\s*(.+)$/m)?.[1];
   assert.ok(condition, "the step must keep an explicit `if:`");
-  for (const tier of ["daily", "package"]) {
+  for (const tier of ["daily", "package", "release"]) {
     assert.match(condition, new RegExp(`profile == '${tier}'`), `${tier} must run the smoke`);
   }
-  // A tier the comment above the step excludes must stay excluded.
-  assert.doesNotMatch(condition, /'release'/, "release must stay out of the condition");
+  // Owner decision 2026-12-25: release collects ⑤/⑦ but must not block the
+  // release path on a red smoke. A missing or broadened continue-on-error
+  // would silently make release gating again (or drop the guard on daily).
+  const coe = step.match(/^\s+continue-on-error:\s*(.+)$/m)?.[1] ?? "";
+  assert.match(coe, /profile == 'release'/, "release must run the smoke collect-only (continue-on-error on release only)");
+  assert.doesNotMatch(coe, /'daily'|'package'/, "daily/package must stay gating");
 });

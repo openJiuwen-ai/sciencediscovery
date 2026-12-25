@@ -7,7 +7,9 @@
 //     NOT an Electron desktop installer. electron-builder.yml only targets
 //     win (NSIS) + mac (DMG/zip). There is no AppImage/deb/desktop .app.
 //   - Therefore this gate does NOT (and must not) invent Electron sessions
-//     (first / warm / chat). Those need a GUI shell + perf-smoke timeline.
+//     (first / warm). Those need a GUI shell + perf-smoke timeline; ⑤ first
+//     chat and ⑦ prompt size are measured by perf-smoke-linux.sh's api gate
+//     (perf-5-first-chat-linux.json / perf-7-prompt-size-linux.json), not here.
 //
 // What this DOES measure (honest subset the board can ingest today):
 //   ① perf-1-installer-size-linux.json
@@ -34,8 +36,8 @@
 // not by the file name.
 //
 // perf-capability-linux.json is also written so humans can see what is
-// intentionally absent (no first/warm/chat until a Linux Electron desktop
-// target exists).
+// intentionally absent (③ first-start / ④ warm-start until a Linux Electron
+// desktop target exists; ⑤ and ⑦ come from the api gate instead).
 //
 // Usage:
 //   node application/scripts/perf-linux-binary-metrics.mjs --binary <path> [--json]
@@ -563,15 +565,15 @@ export async function collectLinuxBinaryMetrics({
     // [SD-PERF] G9: the backend the package was built with + the fixture the
     // measurement is based on (the embedded runtime, never a mock stub on this
     // extract-only path). `coverage` spells out the Linux boundary next to the
-    // measurement: ③④ are desktop-shell only (not measured here), ⑤ comes from
-    // perf-smoke-linux.sh's api gate, and ① / ② / ⑥ are the rows above.
+    // measurement: ③④ are desktop-shell only (not measured here), ⑤ and ⑦ come
+    // from perf-smoke-linux.sh's api gate, and ① / ② / ⑥ are the rows above.
     agentBackend,
     fixture,
     coverage: {
       measuredHere: ["1-installer-size", "2-install-duration", "6-uninstall-residue"],
-      apiGate: ["5-first-chat"],
+      apiGate: ["5-first-chat", "7-prompt-size"],
       notMeasured: ["3-cold-start", "4-warm-start"],
-      note: "Linux ships a single-file binary with no Electron desktop shell; ③④ stay unmeasured until a Linux desktop package exists.",
+      note: "Linux ships a single-file binary with no Electron desktop shell; ③④ stay unmeasured until a Linux desktop package exists. ⑤ first chat and ⑦ prompt size are measured by perf-smoke-linux.sh's api gate (perf-5-first-chat-linux.json / perf-7-prompt-size-linux.json).",
     },
     measured: [
       "size.installer",
@@ -583,10 +585,9 @@ export async function collectLinuxBinaryMetrics({
     notMeasured: [
       "sessions.first (no Electron Linux desktop package)",
       "sessions.warm (no Electron Linux desktop package)",
-      "sessions.chat (no Electron Linux desktop package)",
     ],
     followUp:
-      "Add linux target to application/electron-builder.yml + perf-smoke-linux before claiming desktop six-metric parity.",
+      "Only ③ first-start and ④ warm-start stay unmeasured on Linux: they need an Electron Linux desktop target in application/electron-builder.yml. ⑤ first chat and ⑦ prompt size already come from perf-smoke-linux.sh's api gate (daily/package/release).",
   };
 
   writeDocs(jsonDir, {
