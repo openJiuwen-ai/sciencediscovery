@@ -20,7 +20,7 @@ import { resolve } from "node:path";
 
 
 import type { PermissionRequest, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
-import { DEFAULT_WEB_SETTINGS } from "@sciencediscovery/schema";
+import { DEFAULT_WEB_SETTINGS, lookupModelCatalog } from "@sciencediscovery/schema";
 
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
 import { SessionStore } from "../store.js";
@@ -38,6 +38,7 @@ import {
   productWebSearchReady,
   queuedRunMessage,
   reportUiLocale,
+  resolveRunModelFacts,
   resolveSpecialistCapabilities,
   hasConversation,
   resolveArtifactCitations,
@@ -489,6 +490,33 @@ test("tool trace assembly omits details that cannot be cloned or serialized", ()
 
   assert.equal("details" in trace, false);
   assert.equal(trace.status, "completed");
+});
+
+test("run model facts prefer the user's stated window over the endpoint listing and the catalog", () => {
+  installApiTestModelCatalog();
+  const catalogWindow = lookupModelCatalog("gpt-5.5", "openai")?.contextWindow;
+  assert.ok(catalogWindow && catalogWindow > 0);
+
+  const both = resolveRunModelFacts({
+    model: "gpt-5.5",
+    endpointFacts: { contextWindow: 65_536, maxOutputTokens: 4_096 },
+    facts: { contextWindow: 2_000_000 },
+  }, "openai");
+  assert.equal(both.contextWindow, 2_000_000);
+  assert.equal(both.origins.contextWindow, "user");
+  assert.equal(both.maxOutputTokens, 4_096, "a limit the user did not state still follows the endpoint listing");
+  assert.equal(both.origins.maxOutputTokens, "remote");
+
+  const endpointOnly = resolveRunModelFacts({
+    model: "gpt-5.5",
+    endpointFacts: { contextWindow: 65_536 },
+  }, "openai");
+  assert.equal(endpointOnly.contextWindow, 65_536);
+  assert.equal(endpointOnly.origins.contextWindow, "remote");
+
+  const catalogOnly = resolveRunModelFacts({ model: "gpt-5.5" }, "openai");
+  assert.equal(catalogOnly.contextWindow, catalogWindow);
+  assert.equal(catalogOnly.origins.contextWindow, "catalog");
 });
 
 test("run snapshots narrow legacy Responses max to the selected model wire capability", async (context) => {

@@ -14,7 +14,11 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   const parent = resolve(process.cwd(), ".tmp"), root = resolve(parent, `model-api-identity-${randomUUID()}`), store = new SessionStore(root); await store.load();
   context.after(async () => { store.close(); assert.ok(root.startsWith(parent + sep)); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); });
   const provider = await store.createProvider({ name: "Owned provider", baseUrl: "https://owned-model.invalid/v1", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "synthetic-provider-key" });
-  const model = await store.materializeProviderModel(provider.id, "owned-old-model"), sibling = await store.materializeProviderModel(provider.id, "owned-sibling-model");
+  const model = await store.materializeProviderModel(provider.id, "owned-old-model", {
+    endpointFacts: { contextWindow: 65_536, maxOutputTokens: 8_192 },
+  }), sibling = await store.materializeProviderModel(provider.id, "owned-sibling-model", {
+    endpointFacts: { contextWindow: 32_768 },
+  });
   const project = await store.createProject("Model API identity"), session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
   const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
   const propose = (values: ConfigurationValues = { apiModel: "owned-new-model" }) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "model.api_identity", values: { modelId: model.id, ...values } });
@@ -45,6 +49,8 @@ test("CFG-X02d: exact normalized API fields save once; provider, sibling, metada
   for (const field of ["name", "baseUrl", "apiProtocol", "providerId", "proxyPolicy", "vision", "facts", "hasApiToken"] as const) {
     assert.deepEqual(profile[field], before[field]);
   }
+  assert.deepEqual(before.endpointFacts, { contextWindow: 65_536, maxOutputTokens: 8_192 });
+  assert.equal(profile.endpointFacts, undefined, "changing the model id clears endpoint-listed limits");
   await h.framework.decide(h.session.id, card.id, approve(card)); assert.deepEqual(h.store.getModel(h.model.id), profile);
   assert.deepEqual(h.store.getProvider(h.provider.id), provider); assert.deepEqual(h.store.getModel(h.sibling.id), sibling); assert.deepEqual(h.store.getGlobalSettings(), settings); assert.deepEqual(cipher(h.store), ciphertext);
   assert.deepEqual((await h.store.getSessionRun(h.session.id, run.id))!.settingsSnapshot, run.settingsSnapshot);
@@ -53,6 +59,8 @@ test("CFG-X02d: exact normalized API fields save once; provider, sibling, metada
 test("CFG-X02d: selected provider/key rotation invalidates approval while unrelated model edits do not", async context => {
   const h = await harness(context), card = await h.propose(); await h.consent(card);
   await h.store.updateModel(h.sibling.id, { ...h.sibling, name: "Unrelated sibling label" });
+  assert.deepEqual(h.store.getModel(h.sibling.id)?.endpointFacts, { contextWindow: 32_768 },
+    "an unrelated model edit keeps its endpoint-listed limits");
   const saved = await h.framework.decide(h.session.id, card.id, approve(card)); assert.equal(saved.state, "applied");
   const next = await h.propose({ apiModel: "owned-second-api" }); await h.consent(next);
   await h.store.updateProvider(h.provider.id, { ...h.provider, apiToken: "synthetic-rotated-provider" });
@@ -124,4 +132,5 @@ test("CFG-X02d: receipt failure rolls back API fields, refusal/Stop do not save,
   assert.deepEqual(h.store.getModel(h.model.id), before);
   const formal = await h.store.updateModel(h.model.id, { ...before, model: "formal-new-api", apiVariant: "deepseek" });
   assert.equal(formal.model, "formal-new-api"); assert.equal(formal.apiVariant, "deepseek");
+  assert.equal(formal.endpointFacts, undefined, "the formal editor clears endpoint-listed limits on a model change");
 });

@@ -1319,26 +1319,37 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
    *  what the user stated instead of what the vendor last published. */
   const savedFacts = (profileId: string | undefined): ModelFactOverrides | undefined =>
     profileId ? store.getModel(profileId)?.facts : undefined;
+  const listingRemoteFacts = (
+    provider: Pick<ModelProvider, "baseUrl">,
+    model: DiscoveredModel,
+    fetchedAt: string,
+  ): RemoteModelFacts => ({
+    ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+    ...(model.maxOutputTokens !== undefined ? { maxOutputTokens: model.maxOutputTokens } : {}),
+    ...(model.thinkingSupported !== undefined ? { thinkingSupported: model.thinkingSupported } : {}),
+    ...(model.vision !== undefined ? { vision: model.vision } : {}),
+    ...(model.pricing
+      ? {
+        pricing: {
+          ...model.pricing,
+          source: { retrievedAt: fetchedAt, url: provider.baseUrl },
+          unit: "per-1m-tokens" as const,
+        },
+      }
+      : {}),
+  });
   const providerModelEntry = (
     provider: Pick<ModelProvider, "baseUrl" | "presetId">,
     model: DiscoveredModel,
     fetchedAt: string,
     profileId: string | undefined,
   ): ProviderModelEntry => {
+    const savedEndpointFacts = profileId ? store.getModel(profileId)?.endpointFacts : undefined;
+    // The live listing wins field by field; when the endpoint omits a limit it
+    // reported earlier, the profile's stored listing snapshot still answers.
     const remote: RemoteModelFacts = {
-      ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
-      ...(model.maxOutputTokens !== undefined ? { maxOutputTokens: model.maxOutputTokens } : {}),
-      ...(model.thinkingSupported !== undefined ? { thinkingSupported: model.thinkingSupported } : {}),
-      ...(model.vision !== undefined ? { vision: model.vision } : {}),
-      ...(model.pricing
-        ? {
-          pricing: {
-            ...model.pricing,
-            source: { retrievedAt: fetchedAt, url: provider.baseUrl },
-            unit: "per-1m-tokens" as const,
-          },
-        }
-        : {}),
+      ...(savedEndpointFacts ?? {}),
+      ...listingRemoteFacts(provider, model, fetchedAt),
     };
     const catalog = lookupModelCatalog(model.id, provider.presetId);
     const user = savedFacts(profileId);
@@ -4156,8 +4167,24 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const catalog = modelId ? lookupModelCatalog(modelId, provider.presetId) : undefined;
         const vision = body.vision ?? remote?.vision ?? catalog?.vision;
         const label = body.label ?? remote?.displayName ?? catalog?.label;
+        // Persist what the serving endpoint reported, so later runs and later
+        // listings do not fall back to the catalog's generic window when the
+        // short-lived discovery cache is gone or the endpoint omits the field.
+        // Re-adding an existing model keeps the saved snapshot field by field:
+        // a live listing that only reports vision/pricing must not erase limits
+        // an earlier listing supplied.
+        const savedEndpointFacts = modelId
+          ? store.listModels().find((profile) => profile.providerId === providerId && profile.model === modelId)?.endpointFacts
+          : undefined;
+        const liveEndpointFacts = remote && cached?.fetchedAt
+          ? listingRemoteFacts(provider, remote, cached.fetchedAt)
+          : undefined;
+        const endpointFacts = savedEndpointFacts || liveEndpointFacts
+          ? { ...(savedEndpointFacts ?? {}), ...(liveEndpointFacts ?? {}) }
+          : undefined;
         sendJson(response, 201, await store.materializeProviderModel(providerId, modelId, {
           ...(body.connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs: body.connectivityTimeoutMs } : {}),
+          ...(endpointFacts !== undefined ? { endpointFacts } : {}),
           ...(body.facts !== undefined ? { facts: body.facts } : {}),
           ...(label !== undefined ? { label } : {}),
           ...(body.setGlobalDefault === false ? { setGlobalDefault: false } : {}),

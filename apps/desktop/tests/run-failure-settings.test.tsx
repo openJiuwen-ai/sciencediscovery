@@ -102,7 +102,7 @@ describe("settings entry on a failed run", () => {
     // The last three send the reader to the composer's model chooser, which is
     // not the profile registry Settings › Models manages.
     for (const code of ["rate-limited", "semantic-error", "stream-dropped",
-      "server-error", "stream-unreadable", "invalid-tool-call", "content-policy"]) {
+      "server-error", "stream-unreadable", "invalid-tool-call", "content-policy", "context-window-exceeded"]) {
       const html = render({ error: { code, message: "failed" }, status: "failed", terminal: true }, { onOpenSettings: () => {} });
       assert.doesNotMatch(html, /class="run-failure-settings"/u, code);
     }

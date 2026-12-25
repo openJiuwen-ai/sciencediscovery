@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { ModelClientPolicy, ModelEndpoint } from "@sciencediscovery/model";
 
-import { prepareModelGateway, type ModelCallObserver, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
+import { prepareModelGateway, type ModelCallObserver, type ModelGatewayInputBudget, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
 
 const route = /^\/internal\/hyperbot-model\/(sd-[0-9a-f]{64})\/v1\/chat\/completions$/;
 const registrations = new Map<string, {
@@ -23,10 +23,11 @@ export function registerHyperbotModelGateway(
   lifecycle: ModelGatewayLifecycle,
   observer?: ModelCallObserver,
   resolveToken?: () => string | undefined,
+  inputBudget?: ModelGatewayInputBudget,
 ): () => void {
   signal.throwIfAborted();
   if (registrations.has(externalId)) throw new Error("The Hyperbot model gateway already has this execution");
-  const gateway = prepareModelGateway(endpoint, policy, signal, undefined, observer, lifecycle, token, resolveToken, true);
+  const gateway = prepareModelGateway(endpoint, policy, signal, undefined, observer, lifecycle, token, resolveToken, true, undefined, inputBudget);
   const registration = { authorization: Buffer.from(`Bearer ${token}`), gateway };
   registrations.set(externalId, registration);
   const release = () => {

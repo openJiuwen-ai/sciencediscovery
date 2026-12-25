@@ -15,7 +15,7 @@
 // Type-only, so the mutual reference with model-provider.ts costs nothing at
 // runtime: the fact-override shape is defined next to the catalog types it
 // competes with, and consumed here by the profile that stores it.
-import type { ModelFactOverrides } from "./model-provider.js";
+import type { ModelEndpointFacts, ModelFactOverrides } from "./model-provider.js";
 import type { ProxyPolicy } from "./proxy.js";
 
 export type ModelApiProtocol =
@@ -100,6 +100,11 @@ export interface ModelProfile {
    *  when it lists profiles, so a client can show what the next test will wait
    *  for instead of assuming the default. It is never stored or written. */
   effectiveConnectivityTimeoutMs?: number;
+  /** Limit facts the provider's own model listing reported when this profile
+   *  was added. Kept on the profile so a run can honour the serving endpoint's
+   *  window even after the listing cache expires or a later listing omits it.
+   *  User `facts` still outrank these values. */
+  endpointFacts?: ModelEndpointFacts;
   /** Facts the user stated for this model. Saved here rather than in the
    *  catalog snapshot, so refreshing the catalog cannot overwrite them. */
   facts?: ModelFactOverrides;

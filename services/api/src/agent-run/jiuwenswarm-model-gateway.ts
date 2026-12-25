@@ -29,6 +29,7 @@ import {
   classifyModelWireError,
   isContentPolicyRejection,
   isEmptyTerminalTurn,
+  isModelInputTooLargeError,
   modelEndpointIdentity,
   streamModelTurn,
   type ModelClientPolicy,
@@ -39,6 +40,14 @@ import {
   type ModelWireErrorClass,
   type WireToolSpec,
 } from "@sciencediscovery/model";
+import {
+  ConservativeTokenEstimator,
+  estimateModelInputTokens,
+  flattenHistoryUnits,
+  historyUnits,
+  type ContextBudgetSources,
+  type HistoryUnit,
+} from "@sciencediscovery/context";
 import { missingRequiredArguments, retiredToolGuidance } from "@sciencediscovery/tools";
 import { blockedWebContentReason } from "@sciencediscovery/data-source";
 import type { DisabledMcpSource } from "@sciencediscovery/schema";
@@ -85,6 +94,9 @@ export interface ModelGateway {
      *  input image), not for its credential. Carried as a boolean so the run
      *  can classify it without copying the provider's prose into the record. */
     contentPolicy?: true;
+    /** The request was rejected for exceeding the resolved model context window
+     *  (locally before sending, or by the provider as an input-too-large 4xx). */
+    contextWindowExceeded?: true;
   } | undefined;
   /** Payload-free metadata for active requests; never includes prompts or arguments. */
   diagnostics(): Array<{ id: string; purpose: "task" | "auxiliary"; phase: string; elapsedMs: number;
@@ -159,6 +171,227 @@ class GatewayRejection extends Error {
 /** The code `is_image_modality_rejection` recognizes for a non-text request. */
 const UNSUPPORTED_IMAGE_INPUT = "unsupported_image_input";
 
+/**
+ * The resolved model context-window budget a gateway request must stay inside.
+ * Supplied by the jiuwenswarm executor from `AgentConfig.contextWindow` via
+ * `resolveContextBudget`; omitted by callers that enforce their own budget
+ * (Hyperbot), so their wire behavior is unchanged.
+ */
+export interface ModelGatewayInputBudget {
+  modelContextTokens: number;
+  outputReserveTokens: number;
+  windowTokens?: number;
+  sources?: ContextBudgetSources;
+}
+
+/** The budget and estimate that a served gateway request was checked against. */
+export interface ModelGatewayRequestBudget extends ModelGatewayInputBudget {
+  maxInputTokens: number;
+  estimatedInputTokens: number;
+}
+
+/** Local pre-flight rejection of a request that cannot fit the model's window. */
+export class ContextWindowExceededError extends Error {
+  readonly code = "context-window-exceeded";
+  constructor(
+    message: string,
+    readonly estimatedInputTokens: number,
+    readonly maxInputTokens: number,
+  ) {
+    super(message);
+    this.name = "ContextWindowExceededError";
+  }
+}
+
+const TOOL_TRUNCATION_MARKER = "\n[... tool result truncated to fit the model context window ...]\n";
+
+/** Bound one oversized tool result while keeping its role and tool_call_id pairing. */
+function clipToolMessage<TMessage extends HistoryMessage>(
+  message: TMessage,
+  maxTokens: number,
+  estimator: ConservativeTokenEstimator<TMessage>,
+): { clipped: boolean; message: TMessage } {
+  if (message.role !== "tool" || typeof message.content !== "string") {
+    return { clipped: false, message };
+  }
+  if (estimator.estimateMessage(message) <= maxTokens) {
+    return { clipped: false, message };
+  }
+  const content = message.content;
+  const baseOverhead = estimator.estimateMessage({ ...message, content: "" } as TMessage);
+  if (baseOverhead >= maxTokens) {
+    return { clipped: content.length > 0, message: { ...message, content: "" } as TMessage };
+  }
+  let low = 0;
+  let high = content.length;
+  let best = "";
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const head = Math.floor((mid * 2) / 3);
+    const tail = mid - head;
+    const candidate = `${content.slice(0, head)}${TOOL_TRUNCATION_MARKER}${
+      tail > 0 ? content.slice(content.length - tail) : ""}`;
+    const estimated = estimator.estimateMessage({ ...message, content: candidate } as TMessage);
+    if (estimated <= maxTokens) {
+      best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return { clipped: true, message: { ...message, content: best } as TMessage };
+}
+
+function unitTokens<TMessage extends HistoryMessage>(
+  unit: HistoryUnit<TMessage>,
+  estimator: ConservativeTokenEstimator<TMessage>,
+): number {
+  return unit.messages.reduce((total, message) => total + estimator.estimateMessage(message), 0);
+}
+
+function rejectContextWindow(
+  estimatedInputTokens: number,
+  maxInputTokens: number,
+  budget: ModelGatewayInputBudget,
+): ContextWindowExceededError {
+  const window = budget.windowTokens === undefined ? "" : `, window override ${budget.windowTokens}`;
+  return new ContextWindowExceededError(
+    `Context window exceeded: model input needs approximately ${estimatedInputTokens} tokens, over the resolved input budget of ${maxInputTokens} tokens `
+      + `(context window ${budget.modelContextTokens}, output reserve ${budget.outputReserveTokens}${window}). `
+      + "Shorten the conversation or use a model with a larger context window.",
+    estimatedInputTokens,
+    maxInputTokens,
+  );
+}
+
+/**
+ * Fit the final request payload inside the resolved input budget before any
+ * transport call. Tool results are clipped first; then:
+ *  - an auxiliary (compaction/housekeeping) request keeps its last instruction
+ *    and the newest contiguous history units that fit, so compaction can always
+ *    recover from an over-window conversation;
+ *  - a task request drops the oldest complete history units that fit, preserving
+ *    tool-call pairing, the latest task anchor and open units;
+ *  - if the minimum still cannot fit, the request is rejected locally.
+ */
+function fitGatewayHistory<TMessage extends HistoryMessage>(
+  input: {
+    auxiliary: boolean;
+    budget: ModelGatewayInputBudget;
+    history: TMessage[];
+    /** Message objects this gateway appended itself (steer, guidance, pending input). */
+    injectedMessages: ReadonlySet<TMessage>;
+    maxInputTokens: number;
+    systemPrompt: string;
+    tools: readonly WireToolSpec[];
+  },
+  estimator: ConservativeTokenEstimator<TMessage>,
+): { clippedToolResults: number; droppedHistoryUnits: number; estimatedInputTokens: number; history: TMessage[] } {
+  const { auxiliary, budget, injectedMessages, maxInputTokens, systemPrompt, tools } = input;
+  const estimate = (messages: readonly TMessage[]) => estimateModelInputTokens(estimator, {
+    history: messages,
+    systemPrompt,
+    tools,
+  });
+  const baseTokens = estimateModelInputTokens(estimator, { history: [], systemPrompt, tools });
+  let estimated = estimate(input.history);
+  if (estimated <= maxInputTokens && maxInputTokens > 0) {
+    return { clippedToolResults: 0, droppedHistoryUnits: 0, estimatedInputTokens: estimated, history: input.history };
+  }
+  if (maxInputTokens <= 0) {
+    throw rejectContextWindow(estimated, maxInputTokens, budget);
+  }
+  let history = input.history;
+  let clippedToolResults = 0;
+  const toolCap = Math.max(64, Math.min(4_000, Math.floor(maxInputTokens / 8)));
+  history = history.map((message) => {
+    if (message.role !== "tool") return message;
+    const clipped = clipToolMessage(message, toolCap, estimator);
+    if (clipped.clipped) clippedToolResults += 1;
+    return clipped.message;
+  });
+  estimated = estimate(history);
+  if (estimated <= maxInputTokens) {
+    return { clippedToolResults, droppedHistoryUnits: 0, estimatedInputTokens: estimated, history };
+  }
+
+  if (auxiliary) {
+    const last = history.at(-1);
+    if (last === undefined) {
+      throw rejectContextWindow(estimated, maxInputTokens, budget);
+    }
+    const minimum = baseTokens + estimator.estimateMessage(last);
+    if (minimum > maxInputTokens) {
+      throw rejectContextWindow(minimum, maxInputTokens, budget);
+    }
+    let remaining = maxInputTokens - minimum;
+    const units = historyUnits(history.slice(0, -1));
+    const selected: HistoryUnit<TMessage>[] = [];
+    for (let index = units.length - 1; index >= 0; index -= 1) {
+      const unit = units[index]!;
+      const tokens = unitTokens(unit, estimator);
+      if (tokens > remaining) break;
+      selected.unshift(unit);
+      remaining -= tokens;
+    }
+    const bounded = [...flattenHistoryUnits(selected), last];
+    const boundedEstimate = estimate(bounded);
+    if (boundedEstimate > maxInputTokens) {
+      throw rejectContextWindow(boundedEstimate, maxInputTokens, budget);
+    }
+    return {
+      clippedToolResults,
+      droppedHistoryUnits: units.length - selected.length,
+      estimatedInputTokens: boundedEstimate,
+      history: bounded,
+    };
+  }
+
+  // Evict complete tool-paired units, protecting the real task anchor separately
+  // from gateway-appended tail messages (steer, guidance, pending input), plus
+  // the newest step and any open unit. This keeps a single-user-turn long run
+  // degradable by dropping its oldest complete tool exchanges.
+  const units = historyUnits(history);
+  const protectedUnits = new Set<HistoryUnit<TMessage>>();
+  let latestRealUserUnit: HistoryUnit<TMessage> | undefined;
+  let lastNonInjectedUnit: HistoryUnit<TMessage> | undefined;
+  let offset = 0;
+  for (const unit of units) {
+    const originals = history.slice(offset, offset + unit.messages.length);
+    offset += unit.messages.length;
+    if (originals.some((message) => injectedMessages.has(message))) protectedUnits.add(unit);
+    if (originals.some((message) => message.role === "user" && !injectedMessages.has(message))) {
+      latestRealUserUnit = unit;
+    }
+    if (originals.some((message) => !injectedMessages.has(message))) lastNonInjectedUnit = unit;
+    if (!unit.closed) protectedUnits.add(unit);
+  }
+  const newest = units.at(-1);
+  if (newest) protectedUnits.add(newest);
+  if (latestRealUserUnit) protectedUnits.add(latestRealUserUnit);
+  if (lastNonInjectedUnit) protectedUnits.add(lastNonInjectedUnit);
+  const remainingUnits = units.slice();
+  const unitCosts = units.map((unit) => unitTokens(unit, estimator));
+  let droppedHistoryUnits = 0;
+  while (estimated > maxInputTokens) {
+    const index = remainingUnits.findIndex((unit) => !protectedUnits.has(unit));
+    if (index < 0) break;
+    estimated -= unitCosts[index]!;
+    remainingUnits.splice(index, 1);
+    unitCosts.splice(index, 1);
+    droppedHistoryUnits += 1;
+  }
+  if (estimated > maxInputTokens) {
+    throw rejectContextWindow(estimated, maxInputTokens, budget);
+  }
+  history = flattenHistoryUnits(remainingUnits);
+  const finalEstimate = estimate(history);
+  if (finalEstimate > maxInputTokens) {
+    throw rejectContextWindow(finalEstimate, maxInputTokens, budget);
+  }
+  return { clippedToolResults, droppedHistoryUnits, estimatedInputTokens: finalEstimate, history };
+}
+
 type ModelStreamRetryCallbacks = NonNullable<Parameters<Streamer>[6]>;
 
 /** What identifies an assistant turn: the tool calls it made, or else its text. */
@@ -168,14 +401,27 @@ const turnKey = (message: Record<string, unknown>) => {
 };
 
 
-async function attachRegisteredVisionImages(history: HistoryMessage[]): Promise<HistoryMessage[]> {
+async function attachRegisteredVisionImages(
+  history: HistoryMessage[],
+): Promise<{ history: HistoryMessage[]; injectedMessages: HistoryMessage[] }> {
   const attached: HistoryMessage[] = [];
+  /**
+   * The synthetic user turns carrying registered image parts are derived by
+   * the gateway, not typed by the user. Marking them lets history eviction keep
+   * them protected while still treating the original task anchor as the latest
+   * real user turn.
+   */
+  const injectedMessages: HistoryMessage[] = [];
   // Images from a tool result must follow the whole tool-result block. A user
   // message between two tool results breaks providers that require every tool
   // result to stay next to the assistant tool call it answers.
   let pending: Array<Record<string, unknown>> = [];
   const flush = () => {
-    if (pending.length > 1) attached.push({ role: "user", content: pending });
+    if (pending.length > 1) {
+      const message: HistoryMessage = { role: "user", content: pending };
+      attached.push(message);
+      injectedMessages.push(message);
+    }
     pending = [];
   };
   for (const message of history) {
@@ -196,7 +442,7 @@ async function attachRegisteredVisionImages(history: HistoryMessage[]): Promise<
     if (message.role !== "tool") flush();
   }
   flush();
-  return attached;
+  return { history: attached, injectedMessages };
 }
 
 /** Optional model-wire rewrite of a tool result paired to its assistant call. */
@@ -385,7 +631,7 @@ export interface ModelGatewayLifecycle {
   /** Applied before recording and dispatch; executor registration remains unchanged. */
   exposeTools?(tools: WireToolSpec[], systemPrompt: string, history: readonly HistoryMessage[]): { tools: WireToolSpec[]; systemPrompt: string; systemVolatileSuffix?: string; deferredToolNames?: readonly string[] };
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
-  onUsage?(usage: ModelUsage | undefined): void;
+  onUsage?(usage: ModelUsage | undefined, budget?: ModelGatewayRequestBudget): void;
   /** Synchronous admission, before sending a task model request upstream. */
   beforeTurn?(): void;
   /** Final visible task input for each gateway stream attempt (including retries). */
@@ -495,11 +741,15 @@ export function prepareModelGateway(
   /** How long an expired-credential 401 may wait for the client's write.
    *  Zero for a custom key, which no client will rotate while the run waits. */
   renewalWaitMs?: number,
+  /** Resolved context-window budget for this gateway's requests; omitted when
+   *  the caller enforces its own budget (Hyperbot). */
+  inputBudget?: ModelGatewayInputBudget,
 ) {
   const produced = new Map<string, Record<string, unknown>>();
   let last: ReturnType<ModelGateway["lastTurn"]>;
   let lastFailure: ReturnType<ModelGateway["lastFailure"]>;
   let lastStreamFailure: ReturnType<ModelGateway["lastStreamFailure"]>;
+  const inputEstimator = new ConservativeTokenEstimator<HistoryMessage>();
   const active = new Map<string, () => ReturnType<ModelGateway["diagnostics"]>[number]>();
   /**
    * What this gateway has already put in front of the model for this run, and
@@ -606,7 +856,10 @@ export function prepareModelGateway(
       return;
     }
     const { history: requestHistory } = translated;
-    const visionHistory = allowImages ? await attachRegisteredVisionImages(requestHistory) : requestHistory;
+    const vision = allowImages
+      ? await attachRegisteredVisionImages(requestHistory)
+      : { history: requestHistory, injectedMessages: [] as HistoryMessage[] };
+    const visionHistory = vision.history;
     const permitted = (name: string) => !lifecycle?.toolPolicy?.disallowed?.includes(name)
       && (lifecycle?.toolPolicy?.allowed == null || lifecycle.toolPolicy.allowed.includes(name));
     translated.tools = filterTools(translated.tools, lifecycle?.toolPolicy);
@@ -618,6 +871,9 @@ export function prepareModelGateway(
       : systemPrompt;
     const tools = filterTools(exposed?.tools ?? translated.tools, lifecycle?.toolPolicy);
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
+    // Task-history eviction must protect the real task anchor separately from
+    // messages this gateway appended itself as trailing user instructions.
+    const gatewayInjectedMessages = new Set<HistoryMessage>(vision.injectedMessages);
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body) ||
       (lifecycle?.agentCoreCompaction && request.headers["x-hyperbot-model-purpose"] === "context-compaction");
@@ -645,12 +901,14 @@ export function prepareModelGateway(
       const index = history.findLastIndex(message => message.role === "user");
       if (index >= 0) {
         const message = history[index]!;
-        history[index] = {
+        const replacement = {
           ...message,
           content: Array.isArray(message.content)
             ? [...message.content, { type: "text", text: feedback }]
             : `${textOf(message.content)}\n\n${feedback}`,
         } as HistoryMessage;
+        history[index] = replacement;
+        if (gatewayInjectedMessages.delete(message)) gatewayInjectedMessages.add(replacement);
         reviewFeedbackApplied = true;
       }
     }
@@ -665,7 +923,11 @@ export function prepareModelGateway(
     // Do not change the cached prefix, tool receipts, or Worker budget/finalization messages.
     if (!auxiliary && tools.length && history.at(-1)?.role === "tool" && lifecycle?.takeResearchGuidance) {
       const guidance = await lifecycle.takeResearchGuidance().catch(() => undefined);
-      if (guidance) history.push({ role: "user", content: `Research workflow progress (host guidance): ${guidance}` });
+      if (guidance) {
+        const message: HistoryMessage = { role: "user", content: `Research workflow progress (host guidance): ${guidance}` };
+        history.push(message);
+        gatewayInjectedMessages.add(message);
+      }
     }
     // Steer goes last, on the wire only: the external executor's own history
     // cannot be written, so every task request carries it again. Compaction and
@@ -673,7 +935,9 @@ export function prepareModelGateway(
     if (!auxiliary) {
       const steers = lifecycle?.steerHistory?.() ?? [];
       if (steers.length) {
-        history.push(...steers.map(({ content }) => ({ role: "user" as const, content })));
+        const messages: HistoryMessage[] = steers.map(({ content }) => ({ role: "user", content }));
+        history.push(...messages);
+        for (const message of messages) gatewayInjectedMessages.add(message);
         lifecycle?.onSteerApplied?.(steers.map(({ id }) => id));
       }
     }
@@ -855,8 +1119,9 @@ export function prepareModelGateway(
       // Multi-turn runs emit one pair per request; the gate reads the FIRST.
       if (!auxiliary) { pairDone.dispatched = true; sdPerfApi("model-dispatch", "done", Date.now() - streamStarted); }
     };
+    let requestBudget: ModelGatewayRequestBudget | undefined;
     const record = async (turn: ModelTurn) => {
-      if (!auxiliary) lifecycle?.onUsage?.(turn.usage);
+      if (!auxiliary) lifecycle?.onUsage?.(turn.usage, requestBudget);
       // [SD-PERF] S5.7: recording wrap-up. enter/done bracket the recording
       // phase ITSELF (the completion-record write), not the whole turn —
       // the whole-turn wall clock is first-byte's job (S5.6), and this
@@ -1035,7 +1300,9 @@ export function prepareModelGateway(
         let cursor = 0;
         for (const { at, message } of injected.toSorted((left, right) => left.at - right.at)) {
           const stop = Math.min(Math.max(at, cursor), history.length);
-          merged.push(...history.slice(cursor, stop), message as HistoryMessage);
+          const injectedMessage = message as HistoryMessage;
+          merged.push(...history.slice(cursor, stop), injectedMessage);
+          gatewayInjectedMessages.add(injectedMessage);
           cursor = stop;
         }
         merged.push(...history.slice(cursor));
@@ -1043,6 +1310,40 @@ export function prepareModelGateway(
       }
       // Admission listeners can abort the run when its turn budget is spent.
       signal.throwIfAborted();
+      // Pre-flight input-token budget: estimate the FINAL payload after every
+      // gateway rewrite above, then degrade or reject locally before any
+      // streamer call. Rejection here is typed and never retried upstream.
+      if (inputBudget) {
+        const modelInputLimit = inputBudget.modelContextTokens - inputBudget.outputReserveTokens;
+        const maxInputTokens = inputBudget.windowTokens === undefined
+          ? modelInputLimit
+          : Math.min(inputBudget.windowTokens, modelInputLimit);
+        const fitted = fitGatewayHistory({
+          auxiliary: Boolean(auxiliary),
+          budget: inputBudget,
+          history,
+          injectedMessages: gatewayInjectedMessages,
+          maxInputTokens,
+          systemPrompt: effectiveSystemPrompt,
+          tools,
+        }, inputEstimator);
+        if (fitted.history !== history) {
+          history.splice(0, history.length, ...fitted.history);
+        }
+        if (fitted.clippedToolResults > 0 || fitted.droppedHistoryUnits > 0) {
+          console.warn(`[model-gateway] context window budget applied request=${id} auxiliary=${Boolean(auxiliary)} `
+            + `estimatedInputTokens=${fitted.estimatedInputTokens} maxInputTokens=${maxInputTokens} `
+            + `clippedToolResults=${fitted.clippedToolResults} droppedHistoryUnits=${fitted.droppedHistoryUnits}`);
+        }
+        requestBudget = {
+          modelContextTokens: inputBudget.modelContextTokens,
+          outputReserveTokens: inputBudget.outputReserveTokens,
+          ...(inputBudget.windowTokens === undefined ? {} : { windowTokens: inputBudget.windowTokens }),
+          ...(inputBudget.sources === undefined ? {} : { sources: inputBudget.sources }),
+          maxInputTokens,
+          estimatedInputTokens: fitted.estimatedInputTokens,
+        };
+      }
       // [SD-PERF] 7th metric: prompt size (chars) of the final payload this
       // request sends to the model. Measured here, request-level, after every
       // rewrite (exposeTools, historyPrefix, review feedback, guidance, steer,
@@ -1201,16 +1502,25 @@ export function prepareModelGateway(
       // of what failed. Task requests only — a housekeeping failure is not the
       // reason this run stopped. A classified HTTP status travels with the class so
       // the reader can tell a rejected credential from an unavailable provider.
+      const contextWindowExceeded = failure instanceof ContextWindowExceededError
+        || isModelInputTooLargeError(failure);
       if (!auxiliary) {
         const contentPolicy = failure instanceof ModelRequestError
           && failure.statusCode === 403
           && isContentPolicyRejection(failure.message);
         lastStreamFailure = { requestId: id, classification,
           ...(failure instanceof ModelRequestError ? { httpStatus: failure.statusCode } : {}),
-          ...(contentPolicy ? { contentPolicy: true as const } : {}) };
+          ...(contentPolicy ? { contentPolicy: true as const } : {}),
+          ...(contextWindowExceeded ? { contextWindowExceeded: true as const } : {}) };
+      } else if (contextWindowExceeded) {
+        // A compaction that cannot even fit its instruction must still surface
+        // a typed cause if it ends the run, without letting ordinary
+        // housekeeping failures replace the run's own model failure record.
+        lastStreamFailure = { requestId: id, classification, contextWindowExceeded: true as const };
       }
       trace(controller.signal.aborted ? "cancelled" : "error", true);
-      const status = failure instanceof ModelRequestError && failure.statusCode >= 400 && failure.statusCode < 600 ? failure.statusCode : 502;
+      const status = failure instanceof ContextWindowExceededError ? 400
+        : failure instanceof ModelRequestError && failure.statusCode >= 400 && failure.statusCode < 600 ? failure.statusCode : 502;
       const original = failure instanceof Error ? failure.message : String(failure);
       const message = [requestEndpoint.apiToken, endpoint.apiToken].reduce<string>(
         (text, token) => token ? text.split(token).join("[redacted]") : text, original,
@@ -1218,10 +1528,10 @@ export function prepareModelGateway(
       if (!auxiliary && !controller.signal.aborted) lifecycle?.onFailure?.(message);
       if (response.headersSent) {
         // Mid-stream: tell the client the way OpenAI does, then stop.
-        response.write(`data: ${JSON.stringify({ error: { message, type: "model_gateway_error" } })}\n\n`);
+        response.write(`data: ${JSON.stringify({ error: { message, type: "model_gateway_error", ...(contextWindowExceeded ? { code: "context-window-exceeded" } : {}) } })}\n\n`);
         response.end();
       } else {
-        fail(status, message);
+        fail(status, message, contextWindowExceeded ? "context-window-exceeded" : undefined);
       }
     } finally {
       active.delete(id);
@@ -1248,9 +1558,10 @@ export async function startModelGateway(
   lifecycle?: ModelGatewayLifecycle,
   resolveToken?: () => string | undefined,
   renewalWaitMs?: number,
+  inputBudget?: ModelGatewayInputBudget,
 ): Promise<ModelGateway> {
   const { handle, ...gateway } = prepareModelGateway(endpoint, policy, signal, streamer, observer, lifecycle,
-    undefined, resolveToken, false, renewalWaitMs);
+    undefined, resolveToken, false, renewalWaitMs, inputBudget);
   const server: Server = createServer(handle);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

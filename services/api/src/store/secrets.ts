@@ -27,6 +27,7 @@ import type {
   ModelApiVariant,
   ModelConnectivityTestCategory,
   ModelConnectivityTestRecord,
+  ModelEndpointFacts,
   ModelFactOverrides,
   ModelProfile,
   ModelThinkingEffort,
@@ -150,6 +151,27 @@ export function normalizeModelFactOverrides(value: unknown): ModelFactOverrides 
     ...(pricing !== undefined ? { pricing } : {}),
     ...(thinkingEfforts !== undefined ? { thinkingEfforts } : {}),
     ...(facts.thinkingSupported !== undefined ? { thinkingSupported: facts.thinkingSupported } : {}),
+  };
+  return Object.keys(normalized).length ? normalized : undefined;
+}
+
+/**
+ * Keep only the endpoint-listed limits a profile may persist. Loaded from disk
+ * or handed over by discovery, a malformed entry is dropped field by field so
+ * it can never make the whole model catalog unreadable.
+ */
+export function normalizeModelEndpointFacts(value: unknown): ModelEndpointFacts | undefined {
+  if (value === undefined || value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const facts = value as Partial<ModelEndpointFacts>;
+  const contextWindow = typeof facts.contextWindow === "number" && Number.isInteger(facts.contextWindow) && facts.contextWindow > 0
+    ? facts.contextWindow
+    : undefined;
+  const maxOutputTokens = typeof facts.maxOutputTokens === "number" && Number.isInteger(facts.maxOutputTokens) && facts.maxOutputTokens > 0
+    ? facts.maxOutputTokens
+    : undefined;
+  const normalized: ModelEndpointFacts = {
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
   };
   return Object.keys(normalized).length ? normalized : undefined;
 }
