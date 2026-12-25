@@ -6034,6 +6034,8 @@
    "status": 200,
    "contentType": "application/json",
    "body": {
+    "runnerMaxCpuCores": 0,
+    "runnerCpuCoreIds": [],
     "runnerMaxOutputBytes": 1073741824,
     "runnerMaxWorkspaceBytes": 10737418240,
     "uploadMaxFileBytes": 1073741824,
@@ -6045,6 +6047,8 @@
    "status": 200,
    "contentType": "application/json",
    "body": {
+    "runnerMaxCpuCores": 0,
+    "runnerCpuCoreIds": [],
     "runnerMaxOutputBytes": 1073741824,
     "runnerMaxWorkspaceBytes": 10737418240,
     "uploadMaxFileBytes": 1073741824,

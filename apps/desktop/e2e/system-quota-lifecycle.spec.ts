@@ -29,6 +29,8 @@ const output = "Output retain limit";
 const workspaceQuota = "Workspace quota";
 const requestLimit = "Upload request limit";
 const installed = {
+  runnerMaxCpuCores: 0,
+  runnerCpuCoreIds: [],
   runnerMaxOutputBytes: 840_000_000,
   runnerMaxWorkspaceBytes: 2_500_000_000,
   uploadMaxFileBytes: 30_000_000,
