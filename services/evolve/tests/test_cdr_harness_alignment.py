@@ -9,6 +9,7 @@ import io
 import json
 import random
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -230,25 +231,26 @@ def test_CDR11_repeated_skill_only_turns_are_bounded():
     assert len(calls) == 5
 
 
+# Pinned OpenDDE-Harness fdab4f0 catalog wire and skill bodies. The tagged UT
+# runner treats pytest skips as failures, so this comparison cannot depend on
+# an optional harness install.
+_CDR11_REFERENCE = json.loads(
+    Path(__file__).with_name("fixtures").joinpath("cdr11_harness_catalog.json").read_text(encoding="utf-8")
+)
+
+
 @pytest.mark.parametrize("role", ["analyze", "design", "quality", "reflect"])
 def test_CDR11_wire_catalog_and_skill_body_match_reference(role):
-    pytest.importorskip("opendde_harness")
-    from opendde_harness.plugin.protein_design.agents.session import OpenDDEHarnessStructuredSession
-    from opendde_harness.plugin.protein_design.agents.skills import ProteinDesignSkillCatalog
-    from opendde_harness.memory_engine.skill_forge.loader import SkillLoader
-    from sciencediscovery_evolve.cdr_phases import PROFILES
-
-    reference = ProteinDesignSkillCatalog.builtin()
-    documents = [reference.require(name) for name in PROFILES[role].skills]
-    expected = OpenDDEHarnessStructuredSession(None, "unused")._user_message("example", documents)
+    pinned = _CDR11_REFERENCE["roles"][role]
+    expected = pinned["message"]
+    skills = pinned["skills"]
     def chat(messages, definitions, **kwargs):
         if len(messages) == 2:
             assert messages[1]["content"] == expected
-            assert all(doc.content not in m["content"] for doc in documents for m in messages)
+            assert all(body not in m["content"] for body in skills.values() for m in messages)
             return {"tool_calls": [read_catalog_skill(messages)]}
         receipt = json.loads(messages[-1]["content"])
-        source = SkillLoader(documents=documents).load(receipt["qualified_id"])
-        assert receipt["instructions"] == source.content
+        assert receipt["instructions"] == skills[receipt["qualified_id"]]
         return {"content": "{}"}
     runner = CdrPhaseRunner(chat, CdrTools({}, lambda _: pytest.fail("unexpected backend")),
                             {}, should_stop=lambda: False, emit=lambda _: None)
