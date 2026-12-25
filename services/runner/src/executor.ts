@@ -1942,6 +1942,14 @@ export interface PreparedSandboxOptions {
   /** Host paths corresponding to environmentBinds for native Seatbelt. */
   environmentPaths: string[];
   envProfile?: SessionEnvProfile;
+  /**
+   * AppContainer only: set when the dispatch carries a recovery metadata path
+   * (environment recovery). The bash sandboxes export
+   * SCIENCEDISCOVERY_EXECUTION_ID as a stdin prefix; cmd.exe has no export,
+   * so the ID rides the wrapper's env block instead. Workloads read it to
+   * decide "initial" vs "resume" (recovery-fixture.py).
+   */
+  executionRecoveryId?: string;
   /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
   githubReadToken?: string;
   hostInterpreterMasks: string[];
@@ -2113,6 +2121,10 @@ async function buildAppContainerLaunch(
   // cache warnings on every run. Point its config dir at the granted temp;
   // tools that honor XDG-style cache locations follow MPLCONFIGDIR.
   env.MPLCONFIGDIR = resolve(privateTemp, "matplotlib");
+  // Review follow-up: recovery workloads read this ID to pick initial vs
+  // resume. Bash sandboxes export it as a stdin prefix; the AppContainer
+  // wrapper (cmd.exe semantics, no export) carries it in the env block.
+  if (options.executionRecoveryId) env.SCIENCEDISCOVERY_EXECUTION_ID = options.executionRecoveryId;
   const hostCwd = seatbeltHostCwd(options.workspaceRoot, options.readOnlyWorkspaceRoot, options.chdir);
   // D1 read-only host directories join the ACL read grants, keeping the
   // cross-platform contract bubblewrap and Seatbelt already honor: the
@@ -2942,6 +2954,12 @@ export async function executeShell(
       writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
       envProfile,
       githubReadToken: request.githubReadToken,
+      // AppContainer recovery workloads read the ID from the env block
+      // (bash sandboxes keep the stdin export prefix; see
+      // buildAppContainerLaunch). Review follow-up on 88ef80d65.
+      executionRecoveryId: sandbox === "appcontainer" && request.recoveryMetadataPath
+        ? request.executionId
+        : undefined,
       hostInterpreterMasks: [],
       hostRuntimeSupport,
       language: "shell",
