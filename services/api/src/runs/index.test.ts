@@ -19,7 +19,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
 
-import type { PermissionRequest, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
+import type { PermissionRequest, ReviewFeedback, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
 import { DEFAULT_WEB_SETTINGS } from "@sciencediscovery/schema";
 
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
@@ -34,6 +34,7 @@ import {
   cloneRunEventDetails,
   computeSettingsSnapshot,
   firstUserAuthoredMessage,
+  formatReviewFeedbackContext,
   productWebSearchReady,
   queuedRunMessage,
   reportUiLocale,
@@ -920,4 +921,91 @@ test("a Hyperbot Bot without native web_search records the product Web search th
   assert.equal(await webSearchReadyForRun({ webSearch, settings: () => freeEngine,
     nativeWebSearchAvailable: async () => { throw new Error("no Hyperbot run"); } }), true,
   "a non-Hyperbot run never probes the Bot");
+});
+
+test("review feedback rendering keeps a late critical finding and states the shown/omitted counts", () => {
+  const findings: ReviewFeedback["findings"] = Array.from({ length: 21 }, (_, index) => ({
+    code: index === 12 ? "LATE_CRITICAL" : `WARNING_${index}`,
+    evidenceRefs: [`locator-${index}`],
+    message: index === 12 ? "Critical finding at index 12" : `Warning finding at index ${index}`,
+    severity: index === 12 ? "critical" : "warning",
+  }));
+  const feedback: ReviewFeedback = {
+    artifactVersionIds: ["version-1"],
+    createdAt: "2026-12-25T00:00:00.000Z",
+    feedbackFingerprint: "fingerprint",
+    findings,
+    id: "feedback-1",
+    policy: "record",
+    reviewIds: ["review-1"],
+    sessionId: "session-1",
+    status: "ready",
+    summary: { critical: 1, inconclusive: 0, warning: 20 },
+    taskId: "audit-many",
+  };
+  const rendered = formatReviewFeedbackContext([feedback]);
+  assert.ok(rendered.includes("Audit audit-many: 1 critical, 20 warning, 0 inconclusive finding(s)."));
+  assert.ok(rendered.includes("showing 12 of 21, omitted: 0 critical, 9 warning finding(s)."));
+  assert.ok(rendered.includes("- [critical/LATE_CRITICAL] Critical finding at index 12"));
+  const detailLines = rendered.split("\n").filter((line) => line.startsWith("- ["));
+  assert.equal(detailLines.length, 12);
+  assert.equal(detailLines.filter((line) => line.startsWith("- [critical/")).length, 1);
+  assert.equal(detailLines.filter((line) => line.startsWith("- [warning/")).length, 11);
+});
+
+test("review feedback rendering keeps every critical finding above the 12-item warning budget", () => {
+  const findings: ReviewFeedback["findings"] = [
+    ...Array.from({ length: 13 }, (_, index) => ({
+      code: `CRITICAL_${index}`,
+      evidenceRefs: [],
+      message: `Critical finding ${index}`,
+      severity: "critical" as const,
+    })),
+    ...Array.from({ length: 5 }, (_, index) => ({
+      code: `WARNING_${index}`,
+      evidenceRefs: [],
+      message: `Warning finding ${index}`,
+      severity: "warning" as const,
+    })),
+  ];
+  const feedback: ReviewFeedback = {
+    artifactVersionIds: ["version-1"],
+    createdAt: "2026-12-25T00:00:00.000Z",
+    feedbackFingerprint: "fingerprint",
+    findings,
+    id: "feedback-2",
+    policy: "record",
+    reviewIds: ["review-2"],
+    sessionId: "session-1",
+    status: "ready",
+    summary: { critical: 13, inconclusive: 0, warning: 5 },
+    taskId: "audit-critical-heavy",
+  };
+  const rendered = formatReviewFeedbackContext([feedback]);
+  assert.ok(rendered.includes("showing 13 of 18, omitted: 0 critical, 5 warning finding(s)."));
+  assert.equal(rendered.split("\n").filter((line) => line.startsWith("- [critical/")).length, 13);
+  assert.equal(rendered.split("\n").filter((line) => line.startsWith("- [warning/")).length, 0);
+});
+
+test("review feedback rendering reports the summary gap of a legacy capped record", () => {
+  const feedback: ReviewFeedback = {
+    artifactVersionIds: ["version-1"],
+    createdAt: "2026-12-25T00:00:00.000Z",
+    feedbackFingerprint: "fingerprint",
+    findings: Array.from({ length: 12 }, (_, index) => ({
+      code: `WARNING_${index}`,
+      evidenceRefs: [],
+      message: `Warning finding ${index}`,
+      severity: "warning",
+    })),
+    id: "feedback-legacy",
+    policy: "record",
+    reviewIds: ["review-legacy"],
+    sessionId: "session-1",
+    status: "ready",
+    summary: { critical: 1, inconclusive: 0, warning: 20 },
+    taskId: "audit-legacy",
+  };
+  const rendered = formatReviewFeedbackContext([feedback]);
+  assert.ok(rendered.includes("showing 12 of 21, omitted: 1 critical, 8 warning finding(s)."));
 });

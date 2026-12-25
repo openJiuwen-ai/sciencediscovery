@@ -1215,3 +1215,61 @@ test("enqueueManual reviews current-Session revisions of an Artifact created in 
   await waitFor(async () => reviewed.length === 1);
   assert.deepEqual(reviewed[0], [v2.version.id]);
 });
+
+test("feedback persistence keeps every finding beyond the 12-item render budget", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-all-findings-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer all findings");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  const registered = await store.createArtifactVersion({
+    content: { hash: "a".repeat(64), size: 3 }, kind: "markdown", logicalName: "result.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "result.md",
+  });
+  const findings: ArtifactReviewRun["findings"] = Array.from({ length: 21 }, (_, index) => ({
+    code: index === 12 ? "LATE_CRITICAL" : `WARNING_${index}`,
+    evidenceRefs: [`locator-${index}`],
+    id: `finding-${index}`,
+    message: index === 12 ? "Critical finding at index 12" : `Warning finding at index ${index}`,
+    severity: index === 12 ? "critical" : "warning",
+    status: "open",
+  }));
+  const coordinator = new ReviewerAuditCoordinator(store, {
+    run: async (task): Promise<ArtifactReviewRun[]> => [{
+      artifactContentHash: registered.version.content.hash,
+      artifactId: registered.artifact.id,
+      artifactLogicalName: registered.artifact.logicalName,
+      artifactVersionId: registered.version.id,
+      checkpointId: task.id,
+      createdAt: new Date().toISOString(),
+      decision: "ACCEPT_AND_PROCEED",
+      finishedAt: new Date().toISOString(),
+      findings,
+      id: `review-${task.id}`,
+      reviewerSpecialistVersion: "test",
+      reviewLevel: "quick",
+      sessionId: task.sessionId,
+      status: "completed",
+      toolCallId: task.toolCallId,
+    }],
+  }, { quickBatchQuietMs: 0 });
+  context.after(() => coordinator.close());
+
+  const task = await coordinator.enqueueArtifactVersion({
+    artifactVersionId: registered.version.id,
+    contentHash: registered.version.content.hash,
+    mediaType: registered.version.mediaType,
+    sessionId: session.id,
+  });
+  assert.ok(task);
+  await waitFor(async () => (await store.listReviewFeedback(session.id)).some((item) => item.taskId === task.id));
+  const feedback = (await store.listReviewFeedback(session.id)).find((item) => item.taskId === task.id);
+  assert.ok(feedback);
+  assert.equal(feedback.findings.length, 21, "persisted feedback must retain every finding");
+  assert.equal(feedback.findings[12]?.code, "LATE_CRITICAL");
+  assert.equal(feedback.findings[12]?.severity, "critical");
+  assert.deepEqual(feedback.summary, { critical: 1, inconclusive: 0, warning: 20 });
+});

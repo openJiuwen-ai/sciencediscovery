@@ -485,7 +485,7 @@ export interface ReviewFeedback {
   /** Legacy metadata; newly completed reviews are always read-only. */
   policy: ReviewerFeedbackPolicy;
   reviewIds: string[];
-  /** Capped, location-preserving findings safe to hand to the lead Agent. */
+  /** Complete location-preserving findings; the lead-Agent context rendering applies the display cap. */
   findings: Array<Pick<ArtifactReviewFinding, "code" | "evidenceRefs" | "message" | "severity">>;
   sessionId: string;
   status: "consumed" | "dismissed" | "ready";

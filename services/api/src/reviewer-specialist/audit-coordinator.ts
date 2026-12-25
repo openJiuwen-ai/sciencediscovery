@@ -638,7 +638,7 @@ export class ReviewerAuditCoordinator {
       },
       feedbackFingerprint,
       id: randomUUID(),
-      findings: findings.slice(0, 12).map((finding) => ({
+      findings: findings.map((finding) => ({
         code: finding.code,
         evidenceRefs: finding.evidenceRefs.slice(0, 8),
         message: finding.message.slice(0, 500),
