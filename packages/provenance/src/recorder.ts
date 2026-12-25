@@ -1242,14 +1242,20 @@ export class ProvenanceRecorder {
         kernelId: result.kernelId,
         kernelMode: result.kernelMode,
         language: "shell",
-        modifiedFiles: options.explicitHandoff ? [] : result.modifiedFiles,
-        ...(result.networkAccessRevision ? { networkAccessRevision: result.networkAccessRevision } : {}),
-        networkPolicy: result.networkPolicy,
-        permissionEpochId: options.permissionEpoch.id,
-        ...(options.remoteHostAlias ? { remoteHostAlias: options.remoteHostAlias } : {}),
-        ...(options.runnerId ? { runnerId: options.runnerId } : {}),
-        resultDigest,
-        ...(result.workspaceSnapshot && !options.runnerWorkspaceKey ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
+      modifiedFiles: options.explicitHandoff ? [] : result.modifiedFiles,
+      ...(result.networkAccessRevision ? { networkAccessRevision: result.networkAccessRevision } : {}),
+      networkPolicy: result.networkPolicy,
+      // F31: the runner already tells the control plane when it had to
+      // downgrade the epoch's network policy (the AppContainer has no egress
+      // broker, so a non-none snapshot runs offline instead of failing
+      // closed). Persisting the flag here is what makes the audit trail of a
+      // run match the policy the model was told about.
+      ...(result.networkPolicyDowngraded ? { networkPolicyDowngraded: true } : {}),
+      permissionEpochId: options.permissionEpoch.id,
+      ...(options.remoteHostAlias ? { remoteHostAlias: options.remoteHostAlias } : {}),
+      ...(options.runnerId ? { runnerId: options.runnerId } : {}),
+      resultDigest,
+      ...(result.workspaceSnapshot && !options.runnerWorkspaceKey ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
         runnerVersion: result.runnerVersion,
         sandbox: result.sandbox,
         ...(options.directAuthorization ? { directAuthorization: options.directAuthorization } : {}),
@@ -1371,6 +1377,10 @@ export class ProvenanceRecorder {
       ...(result.networkAccessRevision ?? recorded?.networkAccessRevision
         ? { networkAccessRevision: result.networkAccessRevision ?? recorded?.networkAccessRevision } : {}),
       networkPolicy: result.networkPolicy ?? recorded?.networkPolicy ?? options.permissionEpoch.networkPolicy,
+      // F31: mirror the runner's downgrade flag on the adopted row too — a
+      // recovered execution keeps the same audit facts as a committed one.
+      ...(result.networkPolicyDowngraded ?? recorded?.networkPolicyDowngraded
+        ? { networkPolicyDowngraded: true } : {}),
       permissionEpochId: recorded?.permissionEpochId ?? options.permissionEpoch.id,
       ...(options.remoteHostAlias ?? recorded?.remoteHostAlias
         ? { remoteHostAlias: options.remoteHostAlias ?? recorded?.remoteHostAlias } : {}),
@@ -1530,6 +1540,9 @@ export class ProvenanceRecorder {
       modifiedFiles: options.explicitHandoff ? [] : result.modifiedFiles,
       ...(result.networkAccessRevision ? { networkAccessRevision: result.networkAccessRevision } : {}),
       networkPolicy: result.networkPolicy,
+      // F31: same downgrade flag as the shell path — run_python / run_r can
+      // hit the same AppContainer egress limitation the shell does.
+      ...(result.networkPolicyDowngraded ? { networkPolicyDowngraded: true } : {}),
       permissionEpochId: options.permissionEpoch.id,
       ...(options.remoteHostAlias ? { remoteHostAlias: options.remoteHostAlias } : {}),
       ...(options.runnerId ? { runnerId: options.runnerId } : {}),
