@@ -109,3 +109,21 @@ test("the runner URL follows SCIENCE_AGENT_RUNNER_URL, tolerates trailing slashe
     "http://127.0.0.1:4311",
   );
 });
+
+test("Runner CPU affinity environment seeds system quota settings and validates syntax", async context => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "api-cpu-quota-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const base = { SCIENCE_AGENT_DATA_DIR: dataDir };
+  const defaults = loadServerConfig(base);
+  assert.equal(defaults.runnerMaxCpuCores, 0);
+  assert.deepEqual(defaults.runnerCpuCoreIds, []);
+  const count = loadServerConfig({ ...base, SCIENCE_AGENT_MAX_CPU_CORES: "2" });
+  assert.equal(count.runnerMaxCpuCores, 2);
+  assert.deepEqual(count.runnerCpuCoreIds, []);
+  const list = loadServerConfig({ ...base, SCIENCE_AGENT_CPU_CORE_IDS: "0-1,4" });
+  assert.equal(list.runnerMaxCpuCores, 0);
+  assert.deepEqual(list.runnerCpuCoreIds, [0, 1, 4]);
+  assert.throws(() => loadServerConfig({ ...base, SCIENCE_AGENT_MAX_CPU_CORES: "-1" }), /non-negative integer/);
+  assert.throws(() => loadServerConfig({ ...base, SCIENCE_AGENT_CPU_CORE_IDS: "3-1" }), /invalid range/);
+  assert.throws(() => loadServerConfig({ ...base, SCIENCE_AGENT_MAX_CPU_CORES: "1", SCIENCE_AGENT_CPU_CORE_IDS: "0" }), /cannot both be set/);
+});

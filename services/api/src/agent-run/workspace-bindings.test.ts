@@ -1164,7 +1164,7 @@ test("NPU broker bindings submit through Runner with permission and enforce Sess
  * Runner would receive. Asserting on the recorder's options instead would
  * prove nothing about the request the Runner actually gets.
  */
-async function npuChain(selection: number[] | undefined) {
+async function npuChain(selection: number[] | undefined, cpuOptions: { maxCpuCores?: number; cpuCoreIds?: number[] } = {}) {
   const dataDir = await mkdtemp(resolve(tmpdir(), "npu-wiring-"));
   const store = new SessionStore(dataDir);
   store.setAvailableSkillIds([]);
@@ -1209,6 +1209,7 @@ async function npuChain(selection: number[] | undefined) {
   const bindings = createWorkspaceExecutionBindings({
     agentId: "main",
     executionId: "run-npu",
+    ...cpuOptions,
     permission: {
       getEpoch: () => permissionEpoch,
       requirePrivilege: async () => undefined,
@@ -1265,6 +1266,32 @@ test("an unticked Runner sends no NPU field at all, leaving the sandbox unchange
   assert.equal(payloads.length, 4);
   // Absent rather than an empty array: an empty array would still be a decision.
   for (const payload of payloads) assert.equal(Object.hasOwn(payload, "npuDevices"), false);
+});
+
+test("CPU affinity limits reach the Runner request of every execution kind", async () => {
+  const { bindings, cleanup, payloads } = await npuChain(undefined, { maxCpuCores: 2, cpuCoreIds: [] });
+  try {
+    await everyExecutionKind(bindings);
+  } finally {
+    await cleanup();
+  }
+  assert.equal(payloads.length, 4);
+  for (const payload of payloads) {
+    assert.equal(payload.maxCpuCores, 2);
+    assert.deepEqual(payload.cpuCoreIds, []);
+  }
+});
+
+test("explicit CPU core IDs reach the Runner request", async () => {
+  const { bindings, cleanup, payloads } = await npuChain(undefined, { maxCpuCores: 0, cpuCoreIds: [0, 2] });
+  try {
+    await bindings.executeShell!("echo list", "ephemeral");
+  } finally {
+    await cleanup();
+  }
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0]?.maxCpuCores, 0);
+  assert.deepEqual(payloads[0]?.cpuCoreIds, [0, 2]);
 });
 
 test("clearing a Runner's cards stops them reaching the next execution", async () => {

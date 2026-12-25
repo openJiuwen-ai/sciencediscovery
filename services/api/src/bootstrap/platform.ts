@@ -174,6 +174,8 @@ export function createPlatformServices(
   }, {
     runnerMaxOutputBytes: config.runnerMaxOutputBytes,
     runnerMaxWorkspaceBytes: config.runnerMaxWorkspaceBytes,
+    runnerMaxCpuCores: config.runnerMaxCpuCores ?? 0,
+    runnerCpuCoreIds: config.runnerCpuCoreIds ?? [],
     uploadMaxFileBytes: config.workspaceUpload.maxFileBytes,
     uploadMaxRequestBytes: config.workspaceUpload.maxRequestBytes,
   }, config.memoryGraph.neo4jPassword, config.memoryGraph.available !== false, config.accountsBaseUrl);

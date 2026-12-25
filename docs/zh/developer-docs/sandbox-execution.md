@@ -286,8 +286,9 @@ launch 具体做的事：
   - **无单文件配额**（`/health.maxFileBytes` 固定为 `0`）。
   - 执行输出默认保留 **1 GiB**（`SCIENCE_AGENT_MAX_OUTPUT_BYTES` / `runnerMaxOutputBytes`）；超限时截断首尾并标注，**不判失败**；`0` = 不截断。
   - 上传单文件默认 **1 GiB**、单次 multipart 请求默认 **10 GiB**（`uploadMaxFileBytes` / `uploadMaxRequestBytes`）；`0` = 不限制。
+  - Runner CPU 核数默认不限：可按核数（`runnerMaxCpuCores`，取允许核列表前 N 核）或核号列表（`runnerCpuCoreIds`，如 `0-1,4`）配置，两者互斥；Linux 通过 `taskset -c` 亲和性让所有任务共享所选核，非 Linux 不生效；修改限制后下一次执行会重建持久内核/Shell。
 - **超时**：旧同步端点支持执行时限（默认无限），到时终止进程；受管理 Shell Execution 的客户端等待期限不触发自动终止。
-- 无 CPU/内存 cgroup 配额（`RESOURCE_LIMIT_MODE = "none"`）；Linux 上可通过 `taskset -c` 亲和性限制 Runner CPU 核数：按数量取允许核列表的前 N 个（`SCIENCE_AGENT_MAX_CPU_CORES` / 请求 `maxCpuCores`）或按核号列表（`SCIENCE_AGENT_CPU_CORE_IDS`，如 `0-1,4` / 请求 `cpuCoreIds`），两者互斥；所有任务共享所选核，非 Linux 不生效；修改限制会让下一次执行重建持久内核/Shell。
+- 无 cgroup CPU 带宽/内存配额（`RESOURCE_LIMIT_MODE = "none"`）；CPU 核数限制通过 Linux 亲和性实现，不依赖 cgroup。
 
 ### 如何查看 / 修改配额
 
@@ -299,10 +300,14 @@ curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:4310/health | jq '.wo
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:4310/api/quota-settings
 curl -s -X PUT -H "authorization: Bearer $TOKEN" -H "content-type: application/json" \
   http://127.0.0.1:4310/api/quota-settings \
-  -d '{"runnerMaxWorkspaceBytes":10737418240,"runnerMaxOutputBytes":1073741824,"uploadMaxFileBytes":1073741824,"uploadMaxRequestBytes":10737418240}'
+  -d '{"runnerMaxCpuCores":2,"runnerCpuCoreIds":[],"runnerMaxWorkspaceBytes":10737418240,"runnerMaxOutputBytes":1073741824,"uploadMaxFileBytes":1073741824,"uploadMaxRequestBytes":10737418240}'
+# 按核号列表（与 runnerMaxCpuCores 互斥）
+curl -s -X PUT -H "authorization: Bearer $TOKEN" -H "content-type: application/json" \
+  http://127.0.0.1:4310/api/quota-settings \
+  -d '{"runnerMaxCpuCores":0,"runnerCpuCoreIds":[0,1,4],"runnerMaxWorkspaceBytes":10737418240,"runnerMaxOutputBytes":1073741824,"uploadMaxFileBytes":1073741824,"uploadMaxRequestBytes":10737418240}'
 ```
 
-也可在 Desktop → 设置 → **配额** 中调整（Upload per file / Upload per request / Workspace total / Execution output，单位均为 GiB；勾选 Unlimited = 0）。上传区提示与 `/health.workspace` 使用同一套持久化值。
+也可在 Desktop → 设置 → **配额** 中调整（Runner CPU 核数支持不限 / 按核数 / 按核号；Upload per file / Upload per request / Workspace total / Execution output，单位均为 GiB；勾选 Unlimited = 0）。上传区提示与 `/health.workspace` 使用同一套持久化值。CPU 限制保存时会校验是否超过 Runner 可用核数或核号是否在允许范围内。
 
 环境变量（需重启对应服务；首次播种设置初始值）：
 
@@ -310,6 +315,8 @@ curl -s -X PUT -H "authorization: Bearer $TOKEN" -H "content-type: application/j
 |---|---|---|
 | `SCIENCE_AGENT_MAX_WORKSPACE_BYTES` | `10737418240`（10 GiB） | 执行侧工作区总量；`0` = 不限 |
 | `SCIENCE_AGENT_MAX_OUTPUT_BYTES` | `1073741824`（1 GiB） | 执行输出保留预算；`0` = 不截断 |
+| `SCIENCE_AGENT_MAX_CPU_CORES` | `0` | Runner CPU 核数限制（按数量取前 N 个允许核）；`0` = 未设置；与 `SCIENCE_AGENT_CPU_CORE_IDS` 互斥 |
+| `SCIENCE_AGENT_CPU_CORE_IDS` | 空 | Runner CPU 核号列表（如 `0-1,4`）；空 = 未设置；与 `SCIENCE_AGENT_MAX_CPU_CORES > 0` 互斥 |
 | `SCIENCE_AGENT_WORKSPACE_MAX_BYTES` | `10737418240` | API 上传累计工作区上限；`0` = 不限 |
 | `SCIENCE_AGENT_WORKSPACE_UPLOAD_MAX_FILE_BYTES` | `1073741824` | 上传单文件上限；`0` = 不限 |
 | `SCIENCE_AGENT_WORKSPACE_UPLOAD_MAX_REQUEST_BYTES` | `10737418240` | 单次 multipart 请求体上限；`0` = 不限 |

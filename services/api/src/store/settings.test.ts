@@ -19,7 +19,46 @@ import assert from "node:assert/strict";
 
 import { DEFAULT_IDEA_TREE_SETTINGS, DEFAULT_WEB_SETTINGS, DEFAULT_SYSTEM_QUOTA_SETTINGS, IDEA_TREE_PROMPT_MAX_LENGTH } from "@sciencediscovery/schema";
 
-import { normalizeIdeaTreeOverride, normalizeIdeaTreeSettings, resolveIdeaTreeSettings, normalizeWebSettings, normalizeQuotaSettings, resolveQuotaSettings } from "./settings.js";
+import { assertQuotaCpuLimitWithinCapacity, normalizeIdeaTreeOverride, normalizeIdeaTreeSettings, resolveIdeaTreeSettings, normalizeWebSettings, normalizeQuotaSettings, parseCpuCoreIdList, resolveQuotaSettings } from "./settings.js";
+
+test("Runner CPU affinity quota validates count, list, mutex and catalog fallback", () => {
+  for (const value of [-1, 1.5, "2", null]) {
+    assert.throws(() => normalizeQuotaSettings({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerMaxCpuCores: value }), /runnerMaxCpuCores/);
+  }
+  for (const value of [-1, 1.5, "1", [0, -1], [0, 1.5]]) {
+    assert.throws(() => normalizeQuotaSettings({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerCpuCoreIds: value }), /runnerCpuCoreIds/);
+  }
+  assert.throws(() => normalizeQuotaSettings({
+    ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerMaxCpuCores: 2, runnerCpuCoreIds: [0],
+  }), /cannot both be set/);
+  const count = normalizeQuotaSettings({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerMaxCpuCores: 2, runnerCpuCoreIds: [] });
+  assert.equal(count.runnerMaxCpuCores, 2);
+  assert.deepEqual(count.runnerCpuCoreIds, []);
+  const list = normalizeQuotaSettings({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerMaxCpuCores: 0, runnerCpuCoreIds: [4, 2, 4] });
+  assert.equal(list.runnerMaxCpuCores, 0);
+  assert.deepEqual(list.runnerCpuCoreIds, [2, 4]);
+  const legacy = resolveQuotaSettings({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerMaxCpuCores: undefined, runnerCpuCoreIds: undefined }, {
+    ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerMaxCpuCores: 3, runnerCpuCoreIds: [],
+  });
+  assert.equal(legacy.runnerMaxCpuCores, 3);
+  assert.deepEqual(legacy.runnerCpuCoreIds, []);
+  assert.deepEqual(parseCpuCoreIdList("0-1,4"), [0, 1, 4]);
+});
+
+test("Runner CPU affinity capacity validation reports upper bound and allowed core IDs", () => {
+  const capacity = { availableCpuCores: 4, allowedCpuIds: [0, 1, 4, 5] };
+  assert.doesNotThrow(() => assertQuotaCpuLimitWithinCapacity({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerMaxCpuCores: 4 }, capacity));
+  assert.doesNotThrow(() => assertQuotaCpuLimitWithinCapacity({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerCpuCoreIds: [4, 5] }, capacity));
+  assert.throws(() => assertQuotaCpuLimitWithinCapacity({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerMaxCpuCores: 5 }, capacity),
+    /cannot exceed the Runner's 4 available cores/);
+  assert.throws(() => assertQuotaCpuLimitWithinCapacity({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerCpuCoreIds: [2] }, capacity),
+    /CPU core 2 is not available on this Runner \(allowed: 0-1,4-5\)/);
+  assert.throws(() => assertQuotaCpuLimitWithinCapacity({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerCpuCoreIds: [0, 1, 4, 5] },
+    { availableCpuCores: 2, allowedCpuIds: [0, 1, 4, 5] }), /selects 4 cores but only 2 are available/);
+  assert.throws(() => assertQuotaCpuLimitWithinCapacity({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS, runnerMaxCpuCores: 1 }, {}),
+    /did not report available CPU cores/);
+  assert.doesNotThrow(() => assertQuotaCpuLimitWithinCapacity({ ...DEFAULT_SYSTEM_QUOTA_SETTINGS }, {}));
+});
 
 test("subagent concurrency quota validates input and survives catalog normalization", () => {
   for (const value of [0, -1, 11, 1.5, "2", null]) {

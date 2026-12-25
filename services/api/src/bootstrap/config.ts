@@ -28,6 +28,7 @@ import {
   resolveBootstrapToken,
   type BootstrapTokenSource,
 } from "../http/bootstrap-tokens.js";
+import { parseCpuCoreIdList } from "../store/settings.js";
 import {
   DEFAULT_WORKSPACE_MAX_BYTES,
   DEFAULT_WORKSPACE_UPLOAD_MAX_FILE_BYTES,
@@ -103,6 +104,10 @@ export interface ServerConfig {
   runnerMaxWorkspaceBytes: number;
   /** Initial runner output retain budget; persisted settings override after first load. */
   runnerMaxOutputBytes: number;
+  /** Initial Runner CPU core count affinity; persisted settings override after first load. */
+  runnerMaxCpuCores?: number;
+  /** Initial Runner CPU core ID list affinity; persisted settings override after first load. */
+  runnerCpuCoreIds?: number[];
   /** URL the gateway's proxy tools call back into to run Node tool handlers. */
   /** Multipart upload and Session workspace quotas. */
   workspaceUpload: WorkspaceUploadLimits;
@@ -240,6 +245,20 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     "SCIENCE_AGENT_MAX_OUTPUT_BYTES",
     DEFAULT_SYSTEM_QUOTA_SETTINGS.runnerMaxOutputBytes,
   );
+  const rawRunnerMaxCpuCores = env.SCIENCE_AGENT_MAX_CPU_CORES?.trim();
+  const runnerMaxCpuCores = rawRunnerMaxCpuCores
+    ? Number(rawRunnerMaxCpuCores)
+    : (DEFAULT_SYSTEM_QUOTA_SETTINGS.runnerMaxCpuCores ?? 0);
+  if (!Number.isSafeInteger(runnerMaxCpuCores) || runnerMaxCpuCores < 0) {
+    throw new Error("SCIENCE_AGENT_MAX_CPU_CORES must be a non-negative integer");
+  }
+  const rawRunnerCpuCoreIds = env.SCIENCE_AGENT_CPU_CORE_IDS?.trim();
+  const runnerCpuCoreIds = rawRunnerCpuCoreIds
+    ? parseCpuCoreIdList(rawRunnerCpuCoreIds, "SCIENCE_AGENT_CPU_CORE_IDS")
+    : [];
+  if (runnerMaxCpuCores > 0 && runnerCpuCoreIds.length > 0) {
+    throw new Error("SCIENCE_AGENT_MAX_CPU_CORES and SCIENCE_AGENT_CPU_CORE_IDS cannot both be set");
+  }
   const dataDir = resolve(repositoryRoot, env.SCIENCE_AGENT_DATA_DIR?.trim() || ".sciencediscovery-data");
   // No fixed default credentials: an unset variable means "use the token this
   // installation generated on its first start", never a value an attacker could
@@ -322,6 +341,8 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     runnerExecTimeoutMs,
     runnerMaxOutputBytes,
     runnerMaxWorkspaceBytes,
+    runnerMaxCpuCores,
+    runnerCpuCoreIds,
     runnerToken: env.SCIENCE_AGENT_RUNNER_TOKEN?.trim() || "sciencediscovery-runner-local",
     runnerUrl: env.SCIENCE_AGENT_RUNNER_URL?.trim().replace(/\/$/, "") || "http://127.0.0.1:4311",
     skillHubBaseUrl: (env.SCIENCE_AGENT_SKILL_HUB_URL ?? "").trim().replace(/\/+$/u, ""),

@@ -153,6 +153,8 @@ export interface ArtifactCodeProvenance {
 }
 
 export interface ArtifactExecutionLogProvenance {
+  assignedCpuCores?: number;
+  cpuAffinity?: string;
   envSnapshot: CasObjectRef | null;
   exitCode: number | null;
   finishedAt: string;

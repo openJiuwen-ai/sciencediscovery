@@ -112,6 +112,8 @@ export interface WorkspaceExecutionBindingOptions {
   kernelIdleTimeoutMs?: number;
   maxOutputBytes?: number;
   maxWorkspaceBytes?: number;
+  maxCpuCores?: number;
+  cpuCoreIds?: number[];
   npuBrokerEnabled?: boolean;
   permission: AgentPermissionRuntime;
   /** The English suffix a permission summary uses for its scope ("in the
@@ -679,6 +681,8 @@ export function createWorkspaceExecutionBindings(
         kernelMode,
         maxOutputBytes: options.maxOutputBytes,
         maxWorkspaceBytes: options.maxWorkspaceBytes,
+        ...(options.maxCpuCores !== undefined ? { maxCpuCores: options.maxCpuCores } : {}),
+        ...(options.cpuCoreIds !== undefined ? { cpuCoreIds: options.cpuCoreIds } : {}),
         permissionEpoch,
         ...(options.readOnlyWorkspaceRoot ? { readOnlyWorkspaceRoot: options.readOnlyWorkspaceRoot } : {}),
         ...(target.skillPackagesRoot ? { skillPackagesRoot: target.skillPackagesRoot } : {}),
@@ -838,6 +842,8 @@ export function createWorkspaceExecutionBindings(
           agentId: options.agentId, code: ticket.command, cwd: ticket.cwd, directAuthorization,
           executionId: id, dispatch, completionStatus, executionTimeoutMs: options.executionTimeoutMs,
           maxOutputBytes: options.maxOutputBytes, maxWorkspaceBytes: options.maxWorkspaceBytes,
+          ...(options.maxCpuCores !== undefined ? { maxCpuCores: options.maxCpuCores } : {}),
+          ...(options.cpuCoreIds !== undefined ? { cpuCoreIds: options.cpuCoreIds } : {}),
           artifactPathPrefix: options.artifactPathPrefix, parentSubagentId: options.parentSubagentId, explicitHandoff: options.explicitHandoff,
           permissionEpoch: options.permission.getEpoch(), runnerId: ticket.runnerId, runnerClient: resolveExecutionTarget(ticket.runnerId).runnerClient,
           ...(ticket.runnerWorkspaceKey ? { runnerWorkspaceKey: ticket.runnerWorkspaceKey } : {}),
@@ -1091,6 +1097,8 @@ export function createWorkspaceExecutionBindings(
         kernelIdleTimeoutMs: options.kernelIdleTimeoutMs,
         maxOutputBytes: options.maxOutputBytes,
         maxWorkspaceBytes: options.maxWorkspaceBytes,
+        ...(options.maxCpuCores !== undefined ? { maxCpuCores: options.maxCpuCores } : {}),
+        ...(options.cpuCoreIds !== undefined ? { cpuCoreIds: options.cpuCoreIds } : {}),
         permissionEpoch: options.permission.getEpoch(),
         ...(options.readOnlyWorkspaceRoot ? { readOnlyWorkspaceRoot: options.readOnlyWorkspaceRoot } : {}),
         ...(target.skillPackagesRoot ? { skillPackagesRoot: target.skillPackagesRoot } : {}),
@@ -1144,6 +1152,7 @@ export function createWorkspaceExecutionBindings(
             mounts: prepared.permissionEpoch.mounts, explicitHandoff: prepared.explicitHandoff ?? false,
             directoryMounts: epochDirectoryMounts(prepared.permissionEpoch),
             maxOutputBytes: prepared.maxOutputBytes ?? null, maxWorkspaceBytes: prepared.maxWorkspaceBytes ?? null,
+            maxCpuCores: prepared.maxCpuCores ?? null, cpuCoreIds: prepared.cpuCoreIds ?? null,
           })).digest("hex") } : undefined));
       },
       wait: async (id, waitMs, signal) => {
@@ -1287,6 +1296,8 @@ export function createWorkspaceExecutionBindings(
           kernelIdleTimeoutMs: options.kernelIdleTimeoutMs,
           maxOutputBytes: options.maxOutputBytes,
           maxWorkspaceBytes: options.maxWorkspaceBytes,
+          ...(options.maxCpuCores !== undefined ? { maxCpuCores: options.maxCpuCores } : {}),
+          ...(options.cpuCoreIds !== undefined ? { cpuCoreIds: options.cpuCoreIds } : {}),
           kernelMode,
           language,
           permissionEpoch: options.permission.getEpoch(),
