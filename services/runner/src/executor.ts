@@ -72,7 +72,7 @@ import type { EgressGatewayRegistry } from "./egress-gateway.js";
 import { resolveExecutionNpu, type SandboxNpu } from "./npu-devices.js";
 import { ensureSeccompFilter, type SeccompVariant } from "./seccomp.js";
 import { resolveRunnerCpuAffinity, resolveTasksetExecutable } from "./cpu-affinity.js";
-import { profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
+import { APP_CONTAINER_PROFILE_RESERVED_KEYS, profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
 import type { EnvironmentStore } from "./environment-store.js";
 import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, shimsCacheFromHost } from "./seatbelt.js";
 // [windows-desktop] Windows has no SIGKILL/process-group semantics; child
@@ -2093,7 +2093,11 @@ async function buildAppContainerLaunch(
   }
   Object.assign(env, options.egress?.env ?? {});
   for (const [name, value] of Object.entries(options.envProfile?.variables ?? {})) {
-    if (profileKeyAllowed(name)) env[name] = value;
+    // AppContainer-only reserved domain (F39): the W20 encoding/cache pins
+    // below are runner-owned on this launch, so the profile cannot carry
+    // them in — while bubblewrap/Seatbelt/direct launches keep accepting
+    // them (a session exporting PYTHONUTF8 there is legitimate).
+    if (profileKeyAllowed(name, APP_CONTAINER_PROFILE_RESERVED_KEYS)) env[name] = value;
   }
   // Runner-owned after the profile, same contract as the direct launch: a
   // session profile cannot overwrite or clear the GitHub read token, and
@@ -2103,8 +2107,8 @@ async function buildAppContainerLaunch(
   // W20, review follow-up: the encoding/cache pins are runner-owned too, and
   // are set AFTER the profile loop so a session profile carrying
   // PYTHONIOENCODING=gbk or an MPLCONFIGDIR outside the granted temp cannot
-  // silently undo the fix. Reserved in profileKeyAllowed for the same
-  // reason (session-env-profile.ts).
+  // silently undo the fix. Also reserved for the AppContainer profile domain
+  // (APP_CONTAINER_PROFILE_RESERVED_KEYS, session-env-profile.ts).
   env.PYTHONUTF8 = "1";
   env.PYTHONIOENCODING = "utf-8";
   // W20: HOME inside the container is the private temp (the real user profile
