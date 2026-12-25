@@ -266,7 +266,7 @@ test("a move cancels project-scoped pending configuration requests and retargets
   await store.replaceProjectSettings(source.id, { skillSelectionMode: "all" });
   await store.replaceProjectSettings(target.id, { skillSelectionMode: "all" });
   const session = await store.createSession(source.id, "Configuration", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => ({ name: "Installed", ready: true }) });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => ({ name: "Installed", ready: true }) });
   const projectRequest = await framework.propose(session.id, {
     protocolVersion: 3, capabilityId: "skill.select",
     values: { skillSelectionMode: "selected", enabledSkillIds: ["literature"] },

@@ -18,13 +18,14 @@ import { createServer } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { delimiter, resolve } from 'node:path';
 import { startStubModel } from '../contract/stub-model.mjs';
+import { startFakeSwarmAdapter } from '../../services/api/dist/testing/fake-swarm-adapter.fixture.js';
 
 const directory = resolve('.tmp', 'ink-reading-' + randomUUID());
 await mkdir(directory, { recursive: true });
 const startedAt = new Date().toISOString(), token = 'owned-api-' + randomUUID(), visionKey = 'synthetic-vision-' + randomUUID();
 const steps = [], requests = [], visionCalls = [];
 const redact = (value) => [token, visionKey].reduce((text, secret) => text.replaceAll(secret, '[owned-secret]'), String(value));
-let outcome = 'BLOCKED', sha, origin, product, vision, stub, project, session, textModel, visionModel, chatModel, python, logs = '';
+let outcome = 'BLOCKED', sha, origin, product, vision, stub, adapter, project, session, textModel, visionModel, chatModel, python, logs = '';
 class Blocked extends Error {}
 
 const READ_ANSWER = '$\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}$';
@@ -72,7 +73,9 @@ async function startProduct(withLibrary) {
   const pythonPath = [resolve(withLibrary ? 'test/fixtures/stevin-ink-standin' : 'test/fixtures/stevin-ink-absent'), resolve('services/gateway/src')].join(delimiter);
   const env = { ...process.env, SCIENCE_AGENT_PORT: String(port), SCIENCE_AGENT_AUTH_TOKEN: token,
     SCIENCE_DISCOVERY_DATA_DIR: resolve(directory, 'data'), SCIENCE_AGENT_DATA_DIR: resolve(directory, 'data'),
-    SCIENCE_AGENT_SAMPLE_SESSION: '0', SCIENCE_AGENT_EXECUTOR: 'native', SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: '0',
+    SCIENCE_AGENT_SAMPLE_SESSION: '0', SCIENCE_AGENT_EXECUTOR: 'jiuwenswarm', SCIENCE_AGENT_ADAPTER_URL: adapter.url,
+    SCIENCE_AGENT_JIUWENSWARM_TOOLS: 'ours', SCIENCE_AGENT_JIUWENSWARM_SKILLS: 'ours', SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: 'task',
+    SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: '0',
     SCIENCE_AGENT_MEMORY_GRAPH_URL: 'http://127.0.0.1:1', SCIENCE_AGENT_RUNNER_URL: 'http://127.0.0.1:1',
     SCIENCE_AGENT_GATEWAY_PYTHON_PATH: python, PYTHONPATH: pythonPath };
   for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']) env[name] = '';
@@ -122,6 +125,7 @@ try {
     });
     const visionOrigin = 'http://127.0.0.1:' + await listen(vision) + '/v1';
     stub = await startStubModel({ main: [{ text: 'The sum of the first n integers is n(n+1)/2.' }] });
+    adapter = await startFakeSwarmAdapter();
     await startProduct(true);
     textModel = await api('/api/models', { vision: false, apiToken: 'synthetic-text', baseUrl: 'http://127.0.0.1:1/v1', model: 'text-only', name: 'Owned text-only model' });
     visionModel = await api('/api/models', { vision: true, apiToken: visionKey, baseUrl: visionOrigin, model: 'owned-vision', name: 'Owned vision model' });
@@ -201,11 +205,12 @@ finally {
   await stopProduct();
   if (product && product.exitCode === null && product.signalCode === null) { outcome = 'FAIL'; process.exitCode = 1; }
   if (vision) await new Promise((done) => { vision.close(done); vision.closeAllConnections(); });
+  await adapter?.close();
   await stub?.stop();
   await writeFile(resolve(directory, 'startup.log'), logs);
   await writeFile(resolve(directory, 'report.json'), JSON.stringify({
     outcome, sha, startedAt, endedAt: new Date().toISOString(), origin,
-    config: { executor: 'native', readingLibrary: 'test/fixtures/stevin-ink-standin', runner: 'deliberately unavailable', memoryGraph: false, realModels: false },
+    config: { executor: 'jiuwenswarm', readingLibrary: 'test/fixtures/stevin-ink-standin', runner: 'deliberately unavailable', memoryGraph: false, realModels: false },
     ownedFixtures: { projectId: project?.id, sessionId: session?.id, models: [textModel?.id, visionModel?.id, chatModel?.id] },
     steps, requests, visionCalls,
     boundary: 'The worker, the grant and the routes are real; the reading library is a stand-in and the models are owned stubs. No recognition quality, no browser evidence.',
