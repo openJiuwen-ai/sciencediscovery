@@ -616,6 +616,11 @@ export class ReviewerAuditCoordinator {
     const critical = findings.filter((finding) => finding.severity === "critical").length;
     const warning = findings.filter((finding) => finding.severity === "warning").length;
     const inconclusive = reviews.filter((review) => review.smartStatus === "inconclusive").length;
+    // Keep every finding on the record, critical first so a later consumer
+    // cannot lose the actionable ones to review completion order. The 12-item
+    // budget is applied only when the lead Agent's context is rendered.
+    const orderedFindings = [...findings].sort((left, right) =>
+      (left.severity === "critical" ? 0 : 1) - (right.severity === "critical" ? 0 : 1));
     const feedbackFingerprint = fingerprint({
       artifactVersionIds: task.artifactVersionIds,
       policy: READ_ONLY_FEEDBACK_POLICY,
@@ -638,7 +643,7 @@ export class ReviewerAuditCoordinator {
       },
       feedbackFingerprint,
       id: randomUUID(),
-      findings: findings.slice(0, 12).map((finding) => ({
+      findings: orderedFindings.map((finding) => ({
         code: finding.code,
         evidenceRefs: finding.evidenceRefs.slice(0, 8),
         message: finding.message.slice(0, 500),

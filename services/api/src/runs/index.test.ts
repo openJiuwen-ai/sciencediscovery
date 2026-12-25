@@ -19,7 +19,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
 
-import type { PermissionRequest, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
+import type { PermissionRequest, ReviewFeedback, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
 import { DEFAULT_WEB_SETTINGS, lookupModelCatalog } from "@sciencediscovery/schema";
 
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
@@ -35,6 +35,7 @@ import {
   cloneRunEventDetails,
   computeSettingsSnapshot,
   firstUserAuthoredMessage,
+  formatReviewFeedbackContext,
   productWebSearchReady,
   queuedRunMessage,
   reportUiLocale,
@@ -59,6 +60,64 @@ test("uiLocale accepts the two interface locales and rejects anything else", () 
   assert.equal(reportUiLocale("zh-CN"), "zh-CN");
   assert.equal(reportUiLocale("en"), "en");
   assert.throws(() => reportUiLocale("fr"), /uiLocale must be "zh-CN" or "en"/);
+});
+
+const feedbackFinding = (code: string, severity: "critical" | "warning"): ReviewFeedback["findings"][number] => ({
+  code,
+  evidenceRefs: [],
+  message: `Message ${code}`,
+  severity,
+});
+
+const feedbackRecord = (findings: ReviewFeedback["findings"], summary: ReviewFeedback["summary"]): ReviewFeedback => ({
+  artifactVersionIds: ["version-1"],
+  createdAt: "2026-12-25T00:00:00.000Z",
+  feedbackFingerprint: "fingerprint",
+  findings,
+  id: "feedback-1",
+  policy: "record",
+  reviewIds: ["review-1"],
+  sessionId: "session-1",
+  status: "ready",
+  summary,
+  taskId: "task-1",
+});
+
+test("rendered review feedback shows at most 12 findings critical-first and reports omitted counts", () => {
+  const findings = [
+    ...Array.from({ length: 12 }, (_, index) => feedbackFinding(`W-${index}`, "warning")),
+    feedbackFinding("C-13", "critical"),
+    ...Array.from({ length: 8 }, (_, index) => feedbackFinding(`W-LATE-${index}`, "warning")),
+  ];
+  const context = formatReviewFeedbackContext([
+    feedbackRecord(findings, { critical: 1, inconclusive: 2, warning: 20 }),
+  ]);
+  assert.match(context, /^Audit task-1: 1 critical, 20 warning, 2 inconclusive review\(s\)\.$/mu);
+  assert.match(context, /^- \[critical\/C-13\] Message C-13$/mu, "critical finding reaches the prompt");
+  const detailLines = context.split("\n").filter((line) => line.startsWith("- ["));
+  assert.equal(detailLines.length, 12, "rendered detail list stays capped");
+  assert.equal(detailLines.filter((line) => line.startsWith("- [critical/")).length, 1);
+  assert.equal(detailLines.filter((line) => line.startsWith("- [warning/")).length, 11);
+  assert.ok(context.includes("Showing 12 of 21 findings; omitted: 0 critical, 9 warning."));
+});
+
+test("legacy pre-capped review feedback still discloses the omitted critical", () => {
+  const findings = Array.from({ length: 12 }, (_, index) => feedbackFinding(`W-${index}`, "warning"));
+  const context = formatReviewFeedbackContext([
+    feedbackRecord(findings, { critical: 1, inconclusive: 0, warning: 20 }),
+  ]);
+  assert.match(context, /^Audit task-1: 1 critical, 20 warning, 0 inconclusive review\(s\)\.$/mu);
+  assert.equal(context.split("\n").filter((line) => line.startsWith("- [critical/")).length, 0);
+  assert.ok(context.includes("Showing 12 of 21 findings; omitted: 1 critical, 8 warning."));
+});
+
+test("rendered review feedback lists every finding without an omission line within the budget", () => {
+  const context = formatReviewFeedbackContext([
+    feedbackRecord([feedbackFinding("C-1", "critical"), feedbackFinding("W-1", "warning")], { critical: 1, inconclusive: 0, warning: 1 }),
+  ]);
+  assert.ok(context.includes("- [critical/C-1] Message C-1"));
+  assert.ok(context.includes("- [warning/W-1] Message W-1"));
+  assert.equal(context.includes("Showing "), false, "no omission notice when nothing was omitted");
 });
 
 test("a queued run keeps its interface locale when scheduled", () => {
