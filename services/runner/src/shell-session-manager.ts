@@ -401,19 +401,20 @@ export class ShellSessionManager {
       ? SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID
       : SYSTEM_SHELL_ENVIRONMENT_REVISION_ID;
     const queueKey = agentExecutionKey(request.permissionEpoch.sessionId, request.agentId);
-    const cpuAffinity = await resolveRunnerCpuAffinity(request, this.config);
-    const runtimeKey = JSON.stringify([
-      request.permissionEpoch.sessionId,
-      request.agentId,
-      "shell",
-      environmentRevisionId,
-      request.permissionEpoch.id,
-      cpuAffinity?.cpuAffinity ?? "unlimited",
-    ]);
-    return await this.executionQueue.run(
-      queueKey,
-      () => this.executeSerialized(request, runtimeKey, signal, cpuAffinity),
-    );
+    return await this.executionQueue.run(queueKey, async () => {
+      // Resolve affinity inside the queue so asynchronous host reads cannot
+      // reorder concurrent calls before serialization.
+      const cpuAffinity = await resolveRunnerCpuAffinity(request, this.config);
+      const runtimeKey = JSON.stringify([
+        request.permissionEpoch.sessionId,
+        request.agentId,
+        "shell",
+        environmentRevisionId,
+        request.permissionEpoch.id,
+        cpuAffinity?.cpuAffinity ?? "unlimited",
+      ]);
+      return await this.executeSerialized(request, runtimeKey, signal, cpuAffinity);
+    });
   }
 
   private async executeSerialized(
