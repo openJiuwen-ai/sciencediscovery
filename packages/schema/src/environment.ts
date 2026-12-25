@@ -168,6 +168,18 @@ export interface ScientificExecutionRequest {
   /** Per-run workspace total quota; 0 disables the quota. */
   maxWorkspaceBytes?: number;
   /**
+   * Per-run CPU affinity by count: bind to the first N cores the Runner may
+   * use. 0 means unrestricted; mutually exclusive with `cpuCoreIds`.
+   * When both CPU fields are absent the Runner's configured default applies.
+   */
+  maxCpuCores?: number;
+  /**
+   * Per-run CPU affinity by exact core IDs. Empty means unrestricted;
+   * mutually exclusive with a positive `maxCpuCores`. The Runner validates
+   * every ID against the cores it may actually use.
+   */
+  cpuCoreIds?: number[];
+  /**
    * Host directories to bind read-only into this execution's sandbox, beyond
    * the epoch's own snapshot. Carried per request (not inside the epoch) so
    * a one-use directory authorization is dispatched exactly once, mirroring
@@ -263,6 +275,10 @@ export interface ScientificExecutionResult {
   workspaceSnapshot?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
   /** Always `none`: sandbox isolation does not apply CPU or memory quotas. */
   cgroupMode: "none" | "direct-v2";
+  /** Effective CPU cores bound for this execution; omitted when unrestricted or non-Linux. */
+  assignedCpuCores?: number;
+  /** Effective CPU affinity list (for example `0-1,4`); omitted when unrestricted or non-Linux. */
+  cpuAffinity?: string;
   createdFiles: string[];
   environmentRevisionId: string;
   /**
@@ -355,6 +371,18 @@ export interface ShellExecutionRequest extends ShellRecoveryOptions {
   maxOutputBytes?: number;
   /** Per-run workspace total quota; 0 disables the quota. */
   maxWorkspaceBytes?: number;
+  /**
+   * Per-run CPU affinity by count: bind to the first N cores the Runner may
+   * use. 0 means unrestricted; mutually exclusive with `cpuCoreIds`.
+   * When both CPU fields are absent the Runner's configured default applies.
+   */
+  maxCpuCores?: number;
+  /**
+   * Per-run CPU affinity by exact core IDs. Empty means unrestricted;
+   * mutually exclusive with a positive `maxCpuCores`. The Runner validates
+   * every ID against the cores it may actually use.
+   */
+  cpuCoreIds?: number[];
   /**
    * Host directories to bind read-only into this execution's sandbox, beyond
    * the epoch's own snapshot. Carried per request (not inside the epoch) so
@@ -842,6 +870,14 @@ export interface RunnerHealth {
   maxOutputBytes: number;
   /** Workspace total quota; `0` means unlimited. */
   maxWorkspaceBytes: number;
+  /** Runner default CPU core count; 0 disables a count limit. */
+  maxCpuCores: number;
+  /** Runner default CPU core ID list; empty disables a list limit. */
+  cpuCoreIds: number[];
+  /** CPU cores currently available to this Runner (affinity and cgroup quota aware). */
+  availableCpuCores: number;
+  /** CPU core IDs this Runner may bind processes to, sorted. */
+  allowedCpuIds: number[];
   /**
    * Default sandbox network mode: an execution only leaves this mode when its
    * Permission Epoch carries a `domain-allowlist` or `open` policy snapshot.

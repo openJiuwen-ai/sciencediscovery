@@ -32,6 +32,10 @@ export interface ExecutionRun {
   accelerator?: Record<string, unknown> | null;
   /** Historical runs may still record direct-v2 / systemd modes from older runners. */
   cgroupMode: "none" | "direct-v2" | "systemd-system" | "systemd-user" | "unavailable";
+  /** Effective CPU cores bound for this execution; absent when unrestricted or historical. */
+  assignedCpuCores?: number;
+  /** Effective CPU affinity list recorded for this execution; absent when unrestricted or historical. */
+  cpuAffinity?: string;
   code: CasObjectRef;
   createdFiles: string[];
   /** Historical runs created before managed environments may contain null. */

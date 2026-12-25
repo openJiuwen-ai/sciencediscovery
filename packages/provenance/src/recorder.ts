@@ -185,6 +185,8 @@ export interface RecordExecutionOptions {
   language?: ScientificLanguage;
   maxOutputBytes?: number;
   maxWorkspaceBytes?: number;
+  maxCpuCores?: number;
+  cpuCoreIds?: number[];
   permissionEpoch: PermissionEpoch;
   readOnlyWorkspaceRoot?: string;
   skillPackagesRoot?: string;
@@ -1040,6 +1042,8 @@ export class ProvenanceRecorder {
         ...(options.kernelMode !== undefined ? { kernelMode: options.kernelMode } : {}),
         ...(options.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
         ...(options.maxWorkspaceBytes !== undefined ? { maxWorkspaceBytes: options.maxWorkspaceBytes } : {}),
+        ...(options.maxCpuCores !== undefined ? { maxCpuCores: options.maxCpuCores } : {}),
+        ...(options.cpuCoreIds !== undefined ? { cpuCoreIds: options.cpuCoreIds } : {}),
         executionId,
         permissionEpoch: options.permissionEpoch,
         ...(options.readOnlyWorkspaceRoot ? { readOnlyWorkspaceRoot: options.readOnlyWorkspaceRoot } : {}),
@@ -1219,6 +1223,8 @@ export class ProvenanceRecorder {
     if (!runAlreadyCommitted) {
       await this.store.appendExecutionRun({
         cgroupMode: result.cgroupMode,
+        ...(result.assignedCpuCores !== undefined ? { assignedCpuCores: result.assignedCpuCores } : {}),
+        ...(result.cpuAffinity !== undefined ? { cpuAffinity: result.cpuAffinity } : {}),
         code,
         createdFiles: options.explicitHandoff ? [] : result.createdFiles,
         environmentRevisionId: result.environmentRevisionId,
@@ -1337,6 +1343,10 @@ export class ProvenanceRecorder {
     const stderr = await this.cas.put(result.stderr ?? "");
     const adopted: ExecutionRun = {
       ...(recorded?.accelerator !== undefined ? { accelerator: recorded.accelerator } : {}),
+      ...(result.assignedCpuCores ?? recorded?.assignedCpuCores) !== undefined
+        ? { assignedCpuCores: result.assignedCpuCores ?? recorded?.assignedCpuCores } : {},
+      ...(result.cpuAffinity ?? recorded?.cpuAffinity) !== undefined
+        ? { cpuAffinity: result.cpuAffinity ?? recorded?.cpuAffinity } : {},
       cgroupMode: result.cgroupMode ?? recorded?.cgroupMode ?? "unavailable",
       code: recorded?.code ?? await this.cas.put(""),
       createdFiles: result.createdFiles ?? recorded?.createdFiles ?? [],
@@ -1420,6 +1430,8 @@ export class ProvenanceRecorder {
         ...(options.kernelIdleTimeoutMs !== undefined ? { kernelIdleTimeoutMs: options.kernelIdleTimeoutMs } : {}),
         ...(options.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
         ...(options.maxWorkspaceBytes !== undefined ? { maxWorkspaceBytes: options.maxWorkspaceBytes } : {}),
+        ...(options.maxCpuCores !== undefined ? { maxCpuCores: options.maxCpuCores } : {}),
+        ...(options.cpuCoreIds !== undefined ? { cpuCoreIds: options.cpuCoreIds } : {}),
         kernelMode,
         language,
         permissionEpoch: options.permissionEpoch,
@@ -1495,6 +1507,8 @@ export class ProvenanceRecorder {
     }
     await this.store.appendExecutionRun({
       cgroupMode: result.cgroupMode,
+      ...(result.assignedCpuCores !== undefined ? { assignedCpuCores: result.assignedCpuCores } : {}),
+      ...(result.cpuAffinity !== undefined ? { cpuAffinity: result.cpuAffinity } : {}),
       ...(result.workspaceSnapshot && !options.runnerWorkspaceKey ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
       code,
       createdFiles: options.explicitHandoff ? [] : result.createdFiles,

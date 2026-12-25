@@ -10,6 +10,7 @@ import { cpus, freemem, loadavg, totalmem, uptime } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type { NpuInventory, RunnerResources } from "@sciencediscovery/schema";
+import { currentCpuCapacity, type CpuCapacity } from "./cpu-affinity.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -35,15 +36,19 @@ async function linuxFilesystemFragmentSize(root: string, fallback: number): Prom
 export interface RunnerResourceSources {
   npuInventory?: () => Promise<NpuInventory>;
   filesystemFragmentSize?: (root: string, fallback: number) => Promise<number>;
+  cpuCapacity?: () => Promise<CpuCapacity>;
 }
 
 export async function collectRunnerResources(
   dataDir: string,
   sources: RunnerResourceSources = {},
 ): Promise<RunnerResources> {
+  const cpuCapacity = await (sources.cpuCapacity ?? currentCpuCapacity)();
   const result: RunnerResources = {
     capturedAt: new Date().toISOString(),
     cpuCores: cpus().length,
+    availableCpuCores: cpuCapacity.availableCpuCores,
+    allowedCpuIds: cpuCapacity.allowedCpuIds,
     loadAverage1m: loadavg()[0] ?? 0,
     memoryTotalBytes: totalmem(),
     memoryFreeBytes: freemem(),

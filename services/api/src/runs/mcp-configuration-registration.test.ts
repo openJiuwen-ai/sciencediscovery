@@ -22,6 +22,7 @@ const health: RunnerHealth = {
   executionAuth: "bearer+hmac-sha256", executionTimeoutMs: 60_000, networkPolicy: "none", noNewPrivileges: true,
   cgroupDelegated: false, cgroupMode: "none", cgroupRoot: "", seccompBaseline: "multiarch-v1-profile-aware",
   maxFileBytes: 1_000_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 10_000_000, workerConcurrency: null,
+  maxCpuCores: 0, cpuCoreIds: [], availableCpuCores: 8, allowedCpuIds: [0, 1, 2, 3, 4, 5, 6, 7],
   npuBroker: { enabled: false, queueConcurrency: 1, workloads: [] },
   sandboxNetwork: { available: true, modes: ["none"] },
   scientificEnvs: { available: false, enabled: false, languages: [], provisioner: "fixture", startersReady: false },

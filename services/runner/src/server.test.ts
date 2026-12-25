@@ -166,6 +166,10 @@ test("Runner health exposes only liveness without a valid token", async (context
   assert.equal(health.platform, process.platform);
   assert.equal(health.executionTimeoutMs, 60_000);
   assert.ok(health.runnerVersion);
+  assert.equal(health.maxCpuCores, 0);
+  assert.deepEqual(health.cpuCoreIds, []);
+  assert.ok(health.availableCpuCores >= 1);
+  assert.ok(health.allowedCpuIds.length >= 1);
 });
 
 test("Runner resources require authentication and report the remote workspace filesystem", async (context) => {
@@ -181,6 +185,9 @@ test("Runner resources require authentication and report the remote workspace fi
   const result = await response.json() as import("@sciencediscovery/schema").RunnerResources;
   assert.equal(result.workspaceDisk?.path, resolve(root, "remote-workspaces"));
   assert.ok(result.workspaceDisk!.totalBytes > 0);
+  assert.ok(result.availableCpuCores >= 1);
+  assert.ok(result.allowedCpuIds.length >= 1);
+  assert.ok(result.cpuCores >= result.availableCpuCores);
 });
 
 function bashForTest(): string | undefined {
@@ -253,7 +260,14 @@ test("loadRunnerConfig resolves runtime data from the repository root", () => {
   assert.equal(loaded.execTimeoutMs, 0);
   assert.equal(loaded.maxWorkspaceBytes, 10_737_418_240);
   assert.equal(loaded.maxOutputBytes, 1_073_741_824);
+  assert.equal(loaded.maxCpuCores, 0);
+  assert.deepEqual(loaded.cpuCoreIds, []);
   assert.equal(loaded.npuBrokerEnabled, false);
+  assert.equal(loadRunnerConfig({ SCIENCE_AGENT_MAX_CPU_CORES: "2" }).maxCpuCores, 2);
+  assert.deepEqual(loadRunnerConfig({ SCIENCE_AGENT_CPU_CORE_IDS: "0-1,4" }).cpuCoreIds, [0, 1, 4]);
+  assert.throws(() => loadRunnerConfig({ SCIENCE_AGENT_MAX_CPU_CORES: "-1" }), /non-negative integer/);
+  assert.throws(() => loadRunnerConfig({ SCIENCE_AGENT_CPU_CORE_IDS: "0,,1" }), /empty range/);
+  assert.throws(() => loadRunnerConfig({ SCIENCE_AGENT_MAX_CPU_CORES: "1", SCIENCE_AGENT_CPU_CORE_IDS: "0" }), /cannot both be set/);
   assert.equal(loadRunnerConfig({ SCIENCE_AGENT_NPU_BROKER: "1" }).npuBrokerEnabled, true);
   assert.equal(loadRunnerConfig({ SCIENCE_AGENT_EXEC_TIMEOUT_MS: "90000" }).execTimeoutMs, 90_000);
   assert.equal(loadRunnerConfig({ SCIENCE_AGENT_EXEC_TIMEOUT_MS: "0" }).execTimeoutMs, 0);
