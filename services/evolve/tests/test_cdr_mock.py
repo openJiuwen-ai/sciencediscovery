@@ -26,6 +26,10 @@ import re
 import threading
 from typing import Any
 
+import pytest
+
+pytestmark = pytest.mark.science_tags(category="ut", os="linux", arch=("amd64", "arm64"))
+
 from sciencediscovery_evolve.cdr_mock import MOCK_FORMULA, MockCdrEngine, MockCdrMeasure
 from sciencediscovery_evolve.engine import RunSpec
 
