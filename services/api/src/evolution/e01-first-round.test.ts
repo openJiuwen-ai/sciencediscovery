@@ -482,7 +482,7 @@ test("a writable copy reuses restored first-round files after the original run d
     const copied = await waitUntil(async () =>
       await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
     (operation) => operation.state !== "copying", { intervalMs: 50, description: "e01 writable copy" });
-    assert.equal(copied.state, "ready", copied.error);
+    assert.equal(copied.state, "ready", copied.error ?? "");
     const copySessionId = copied.entrySessionId!;
     const copyRuns = await request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
     const copyRun = copyRuns.find((item) => !item.resumedFromRunId) ?? copyRuns[0];
@@ -552,7 +552,7 @@ test("a writable copy of a continued run restores local parent links and reuses 
     const copied = await waitUntil(async () =>
       await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
     (operation) => operation.state !== "copying", { intervalMs: 50, description: "e01 continued copy" });
-    assert.equal(copied.state, "ready", copied.error);
+    assert.equal(copied.state, "ready", copied.error ?? "");
     const copySessionId = copied.entrySessionId!;
     const copyRuns = await request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
     assert.equal(copyRuns.length, 2);
@@ -705,7 +705,7 @@ test("continue outputs keep distinct bounded identities across restart and impor
     const copied = await waitUntil(async () =>
       await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
     (operation) => operation.state !== "copying", { intervalMs: 50, description: "e01 result-id copy" });
-    assert.equal(copied.state, "ready", copied.error);
+    assert.equal(copied.state, "ready", copied.error ?? "");
     const copyRuns = await request(`/api/evolve/runs?sessionId=${copied.entrySessionId!}`) as EvolveRun[];
     let copyChild: EvolveRun | undefined;
     for (const entry of copyRuns) {

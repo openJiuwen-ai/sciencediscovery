@@ -449,8 +449,9 @@ test("a winning search publishes the seed as v1 and the winner as v2, mirrored t
   assert.equal((await cas.read(seed!.content.hash)).toString("utf8"), seedSource);
   assert.equal((await cas.read(winner!.content.hash)).toString("utf8"), winnerSource);
 
-  assert.equal(registered.length, 2, "both versions are announced to provenance");
-  assert.deepEqual(registered.map((entry) => entry.version.id).sort(), [seed!.id, winner!.id].sort());
+  assert.equal(registered.length, 3, "the seed, the winner and the search summary are announced to provenance");
+  assert.equal(registered.some((entry) => entry.version.id === seed!.id), true);
+  assert.equal(registered.some((entry) => entry.version.id === winner!.id), true);
   assert.equal(registered.every((entry) => entry.sessionId === session.id), true);
 
   assert.equal(mirrored.length, 1, "one mirror call carries both versions");

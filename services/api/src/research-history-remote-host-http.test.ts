@@ -217,7 +217,7 @@ test("ready mock remote host without history adapters keeps retrieval closed", a
   const copied = await waitUntil(async () =>
     await request(`/api/sessions/${project.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
   (operation) => operation.state !== "copying", { intervalMs: 50, description: "remote-host history copy" });
-  assert.equal(copied.state, "ready", copied.error);
+  assert.equal(copied.state, "ready", copied.error ?? "");
   const sessionId = copied.entrySessionId!;
   const session = await request(`/api/sessions/${sessionId}`) as { researchSnapshot?: { operationId: string } };
   const researchScopeId = `snapshot:${session.researchSnapshot!.operationId}`;

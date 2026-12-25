@@ -113,10 +113,10 @@ export const EVOLVE_THINKING_CEILINGS: Record<EvolveAlgorithm, number> = {
  *
  * This is planning arithmetic, not a server rule: the server does not rewrite
  * an expansion count, it stops the run with `budget_exhausted` once the total
- * cap is gone. With the defaults, thinking off leaves `600000 / 16000 = 37`
- * whole expansions; a thinking run leaves 6 (PUCT, 96000) or 4 (OpenEvolve,
- * 128000). The figure is derived, never hard-coded, so it follows whichever
- * ceiling the run ends up with.
+ * cap is gone. With the defaults, thinking off leaves `24000000 / 16000 = 1500`
+ * whole expansions, capped by the tool bound of 1000; a thinking run leaves
+ * 250 (PUCT, 96000) or 187 (OpenEvolve, 128000). The figure is derived, never
+ * hard-coded, so it follows whichever ceiling the run ends up with.
  */
 export function evolveExpansionCeiling(perCallCeiling: number, maxTokens: number = EVOLVE_MAX_TOKENS): number {
   if (!Number.isFinite(perCallCeiling) || perCallCeiling <= 0) return EVOLVE_EXPANSIONS_MAX;

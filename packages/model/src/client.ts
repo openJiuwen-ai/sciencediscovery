@@ -95,6 +95,7 @@ export interface ModelTurn {
 /** How a model request failed, at the boundary where the failure was observed. */
 export type ModelWireErrorClass =
   | "aborted"
+  | "content_filter"
   | "empty_completion"
   | "invalid_response"
   | "network"
@@ -169,7 +170,9 @@ export interface ModelWireDiagnostics {
 /** A completed assistant turn with no visible answer and no tool call. */
 export class EmptyModelTurnError extends Error {
   constructor(readonly diagnostics?: ModelWireDiagnostics) {
-    super(`Model returned an empty terminal turn (no text and no tool call)${wireSummary(diagnostics)}`);
+    super(`${diagnostics?.finishReason === "content_filter"
+      ? "Model provider blocked the response with its content filter; inspect the request ID or contact the provider"
+      : "Model returned an empty terminal turn (no text and no tool call)"}${wireSummary(diagnostics)}`);
     this.name = "EmptyModelTurnError";
     // A caller that reports this failure (or a subclass such as the exhausted
     // replay failure) must still be able to read the wire record it came with,
@@ -235,6 +238,7 @@ export function modelWireDiagnosticsOf(error: unknown): ModelWireDiagnostics | u
 /** Classify a model failure for diagnostics and CI summaries. */
 export function classifyModelWireError(error: unknown): ModelWireErrorClass {
   if (error instanceof EmptyModelTurnError) {
+    if (error.diagnostics?.finishReason === "content_filter") return "content_filter";
     // A record that already names the shape wins; otherwise the record's own
     // reasoning evidence decides, so the transport and the gateway fallback
     // never disagree about which empty shape failed.
@@ -582,6 +586,8 @@ class ModelWireRecorder {
 
   /** Whether the provider streamed reasoning text for this request. */
   reasoningObserved(): boolean { return this.reasoningSeen; }
+
+  contentFiltered(): boolean { return this.finish === "content_filter"; }
 
   report(errorClass?: ModelWireErrorClass): ModelWireDiagnostics {
     const completedMs = Date.now();
@@ -2197,7 +2203,8 @@ export async function streamModelTurn(
   // `reasoning_only`; nothing at all is `empty_completion`. The rejection below
   // is the same either way.
   const empty = callbacks.rejectEmptyTerminalTurn === true && isEmptyTerminalTurn(turn);
-  const emptyClass: ModelWireErrorClass = recorder.reasoningObserved() ? "reasoning_only" : "empty_completion";
+  const emptyClass: ModelWireErrorClass = recorder.contentFiltered() ? "content_filter"
+    : recorder.reasoningObserved() ? "reasoning_only" : "empty_completion";
   const diagnostics = emit(empty ? emptyClass : undefined);
   turn.wireDiagnostics = diagnostics;
   if (empty) {

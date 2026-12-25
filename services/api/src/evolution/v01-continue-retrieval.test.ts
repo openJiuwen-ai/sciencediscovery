@@ -209,7 +209,7 @@ test("continue retrieval compares off, on and one failed channel", async (contex
   const copied = await waitUntil(async () =>
     await request(`/api/sessions/${project.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
   (operation) => operation.state !== "copying", { intervalMs: 50, description: "retrieval copy" });
-  assert.equal(copied.state, "ready", copied.error);
+  assert.equal(copied.state, "ready", copied.error ?? "");
   const sessionId = copied.entrySessionId!;
   const session = await request(`/api/sessions/${sessionId}`) as { researchSnapshot?: { operationId: string } };
   const researchScopeId = `snapshot:${session.researchSnapshot!.operationId}`;

@@ -667,8 +667,8 @@ def test_failed_measurement_is_shared_by_shards_but_retried_next_attempt():
     class Client:
         calls = 0
 
-        def run(self, code, stop):
-            del code, stop
+        def run(self, code, stop, on_stage=None):
+            del code, stop, on_stage
             self.calls += 1
             if self.calls == 1:
                 return {"state": "failed"}, None

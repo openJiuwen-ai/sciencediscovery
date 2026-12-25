@@ -36,6 +36,19 @@ import { SessionStore } from "./store.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
+type CaseHit = {
+  caseId: string;
+  evidence: Array<{ version: number; versionId: string; sha256: string }>;
+  evidenceSignature?: string;
+  indexed?: boolean;
+};
+
+function caseHit(hits: unknown[], index = 0): CaseHit {
+  const hit = hits[index] as CaseHit | undefined;
+  assert.ok(hit);
+  return hit;
+}
+
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 async function fixture() {
@@ -124,8 +137,8 @@ test("a case is found by caseId in its own scope and by nothing in a narrower on
     const saved = await saveResearchCase(store, cas, source.id, caseInput(evidence.versionId));
     const shared = await recallCases(store, cas, sibling.id, { query: "" });
     assert.equal(shared.total, 1);
-    assert.equal(shared.hits[0]!.caseId, saved.version.content.hash);
-    assert.equal(shared.hits[0]!.evidence[0]!.versionId, evidence.versionId);
+    assert.equal(caseHit(shared.hits).caseId, saved.version.content.hash);
+    assert.equal(caseHit(shared.hits).evidence[0]!.versionId, evidence.versionId);
 
     // ... and another Project does not.
     const elsewhere = await store.createProject("elsewhere");
@@ -154,11 +167,11 @@ test("a snapshot scope is read-only, shares nothing with the source, and a copy 
     // The snapshot serves the case it imported, resolved to its own version ...
     const importedHits = await recallCases(store, cas, snapshot.id, { query: "清洗" });
     assert.equal(importedHits.total, 1);
-    assert.equal(importedHits.hits[0]!.evidence[0]!.versionId, imported.versionId);
-    assert.equal(importedHits.hits[0]!.evidence[0]!.sha256, evidence.sha256);
+    assert.equal(caseHit(importedHits.hits).evidence[0]!.versionId, imported.versionId);
+    assert.equal(caseHit(importedHits.hits).evidence[0]!.sha256, evidence.sha256);
     // ... never the source's case, even though both cite the same bytes ...
     assert.notEqual(imported.caseId, saved.version.content.hash);
-    assert.equal((await recallCases(store, cas, source.id, { query: "清洗" })).hits[0]!.evidence[0]!.versionId, evidence.versionId);
+    assert.equal(caseHit((await recallCases(store, cas, source.id, { query: "清洗" })).hits).evidence[0]!.versionId, evidence.versionId);
     // ... and cannot append to it.
     await assert.rejects(saveResearchCase(store, cas, snapshot.id, caseInput(imported.versionId), "t2"));
 
@@ -206,9 +219,9 @@ test("two copies of one import keep separate identities and never read each othe
     for (const copy of copies) {
       const result = await recallCases(store, cas, copy.sessionId, { query: "清洗" });
       assert.equal(result.total, 1);
-      assert.equal(result.hits[0]!.caseId, copy.caseId);
-      assert.equal(result.hits[0]!.evidence[0]!.versionId, copy.versionId);
-      assert.equal(result.hits[0]!.evidence[0]!.sha256, originalSha256);
+      assert.equal(caseHit(result.hits).caseId, copy.caseId);
+      assert.equal(caseHit(result.hits).evidence[0]!.versionId, copy.versionId);
+      assert.equal(caseHit(result.hits).evidence[0]!.sha256, originalSha256);
       assert.notEqual(copy.caseId, saved.version.content.hash);
     }
     assert.notEqual(a.caseId, b.caseId);
@@ -225,7 +238,7 @@ test("two copies of one import keep separate identities and never read each othe
     // A new observation is recorded in the copy that made it only.
     const changed = await publish(context, b.sessionId, "value\n6");
     const savedChanged = await saveResearchCase(store, cas, b.sessionId, { ...caseInput(changed.versionId), goal: "清洗差异" });
-    assert.equal((await recallCases(store, cas, b.sessionId, { query: "清洗差异" })).hits[0]!.caseId, savedChanged.version.content.hash);
+    assert.equal(caseHit((await recallCases(store, cas, b.sessionId, { query: "清洗差异" })).hits).caseId, savedChanged.version.content.hash);
     assert.equal((await recallCases(store, cas, a.sessionId, { query: "清洗差异" })).total, 0);
 
     // Deleting a copy's evidence makes the case citing it unavailable there —
@@ -238,7 +251,7 @@ test("two copies of one import keep separate identities and never read each othe
     // A case that cites a deleted version must not be saved again from it either.
     await assert.rejects(saveResearchCase(store, cas, b.sessionId, { ...caseInput(b.versionId), goal: "清洗 3" }), /no longer resolves/);
     // The other copy still cites the same bytes from a version it can read.
-    assert.equal((await recallCases(store, cas, a.sessionId, { query: "清洗" })).hits[0]!.evidence[0]!.sha256, originalSha256);
+    assert.equal(caseHit((await recallCases(store, cas, a.sessionId, { query: "清洗" })).hits).evidence[0]!.sha256, originalSha256);
   } finally {
     // The CAS pool writes in the background, so a copy started before its writes
     // settle would race the removal below.
@@ -297,7 +310,7 @@ test("an imported and a copied case keep one caseId while re-submitting is a sep
     // Import: the same record, its own local version.
     const snapshot = await store.createSession(project.id, "snapshot", {}, {}, { allowUnconfiguredModel: true });
     const imported = await restoreCase(context, snapshot.id, "import-1", "imported_snapshot", "value\n7");
-    const importedHit = (await recallCases(store, cas, snapshot.id, { query: "清洗" })).hits[0]!;
+    const importedHit = caseHit((await recallCases(store, cas, snapshot.id, { query: "清洗" })).hits);
     assert.equal(importedHit.caseId, imported.caseId);
     assert.equal(importedHit.evidence[0]!.versionId, imported.versionId);
     assert.notEqual(importedHit.evidence[0]!.versionId, evidence.versionId);
@@ -305,7 +318,7 @@ test("an imported and a copied case keep one caseId while re-submitting is a sep
     // Continuation: same again, under a different operation.
     const copy = await store.createSession(project.id, "copy", {}, {}, { allowUnconfiguredModel: true });
     const copied = await restoreCase(context, copy.id, "restore-1", "research_copy", "value\n7");
-    const copiedHit = (await recallCases(store, cas, copy.id, { query: "清洗" })).hits[0]!;
+    const copiedHit = caseHit((await recallCases(store, cas, copy.id, { query: "清洗" })).hits);
     assert.equal(copiedHit.caseId, copied.caseId);
     assert.equal(copiedHit.evidence[0]!.versionId, copied.versionId);
     assert.notEqual(copiedHit.evidence[0]!.versionId, imported.versionId);
@@ -323,12 +336,12 @@ test("an imported and a copied case keep one caseId while re-submitting is a sep
     assert.equal((await recallCases(store, cas, copy.id, { query: "" })).total, 1);
     // The evidence digest says these rest on the same bytes; the scope, not the
     // digest, is what keeps the source's copy of the case separate.
-    const copyHit = (await recallCases(store, cas, copy.id, { query: "" })).hits[0]!;
+    const copyHit = caseHit((await recallCases(store, cas, copy.id, { query: "" })).hits);
     assert.equal(copyHit.evidenceSignature, evidenceSignature(copyHit.evidence));
     assert.equal(copyHit.caseId, copied.caseId);
 
     // The source keeps its own record and its own evidence.
-    const sourceHit = (await recallCases(store, cas, source.id, { query: "清洗" })).hits[0]!;
+    const sourceHit = caseHit((await recallCases(store, cas, source.id, { query: "清洗" })).hits);
     assert.equal(sourceHit.caseId, saved.version.content.hash);
     assert.equal(sourceHit.evidence[0]!.versionId, evidence.versionId);
   } finally {
@@ -359,8 +372,8 @@ test("the index narrows recall and its absence never hides a case", async () => 
       evidenceSignature: "sig", text: "清洗\ndeduplicate" }]);
     await index.retry(scopeId);
     const narrowed = await recallCases(store, cas, source.id, { query: "清洗" }, index);
-    assert.deepEqual(narrowed.hits.map((hit: { caseId: string }) => hit.caseId), [saved.version.content.hash]);
-    assert.equal((narrowed.hits[0] as { indexed?: boolean }).indexed, true);
+    assert.deepEqual(narrowed.hits.map((_, index) => caseHit(narrowed.hits, index).caseId), [saved.version.content.hash]);
+    assert.equal(caseHit(narrowed.hits).indexed, true);
     assert.equal(narrowed.degraded, undefined);
 
     // An empty index is not an empty answer: recall still reads the cases, so a
@@ -368,7 +381,7 @@ test("the index narrows recall and its absence never hides a case", async () => 
     const empty = new CaseIndexService(new FileCaseIndex(resolve(context.root, "cold")));
     const cold = await recallCases(store, cas, source.id, { query: "清洗" }, empty);
     assert.equal(cold.total, 1);
-    assert.equal((cold.hits[0] as { indexed?: boolean }).indexed, undefined);
+    assert.equal(caseHit(cold.hits).indexed, undefined);
 
     // A switched-off index is the same as no index at all.
     const off = new CaseIndexService(new DisabledCaseIndex("off"));
@@ -413,7 +426,7 @@ test("saving a case indexes it, and a broken index still lets the save through",
 
     // A recall with the index loaded now sees the marker.
     const withIndex = await recallCases(store, cas, source.id, { query: "清洗" }, index);
-    assert.equal((withIndex.hits[0] as { indexed?: boolean }).indexed, true);
+    assert.equal(caseHit(withIndex.hits).indexed, true);
 
     // A backend that fails on every write must not fail the save.
     const broken = new CaseIndexService(new FileCaseIndex(resolve(context.root, "broken")));

@@ -36,7 +36,6 @@ import uuid
 from typing import Any, Callable, Mapping, Optional, Tuple
 from urllib.parse import quote
 
-from .directed_memory import FAULT_LIMIT
 from .cancellation import CAUSE_TEXT, mark_cancelled, stop_reason_of
 from .vendor.puct.domain import Domain
 from .vendor.puct.program import Program
@@ -438,17 +437,13 @@ def npu_domain(
             if cached is not None:
                 valid, metrics, error = cached
                 return valid, dict(metrics), error
-            result: Tuple[bool, dict[str, Any], str] = (
-                False, with_search_score({"job_status": "fault"}), "job failed",
-            )
-            for _ in range(FAULT_LIMIT):
-                try:
-                    job, artifact = client.run(code, should_stop, on_stage=on_stage)
-                except NpuJobError as error:
-                    # The status read already retried this execution. Another
-                    # submission would start a second job for the same candidate.
-                    result = (False, with_search_score({"job_status": "fault"}), str(error))
-                    break
+            try:
+                job, artifact = client.run(code, should_stop, on_stage=on_stage)
+            except NpuJobError as error:
+                # The status read already retried this execution. Another
+                # submission would start a second job for the same candidate.
+                result = (False, with_search_score({"job_status": "fault"}), str(error))
+            else:
                 valid, metrics, error = interpret_npu_job(job, artifact, metric_key=metric_key)
                 if not valid and str(job.get("status") or "") == "cancelled":
                     # The stop cancelled this execution. It measured nothing, so
@@ -457,8 +452,6 @@ def npu_domain(
                     metrics = mark_cancelled(dict(metrics), reason)
                     error = reason
                 result = (valid, with_search_score(metrics), error)
-                if result[0] or result[1].get("job_status") != "fault":
-                    break
             valid, metrics, error = result
             if valid or (attempt is not None and metrics.get("job_status") == "fault"):
                 seen[key] = result

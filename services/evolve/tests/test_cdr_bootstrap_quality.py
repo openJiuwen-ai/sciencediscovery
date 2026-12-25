@@ -37,7 +37,7 @@ def test_CDR8_001_admitted_population_restores_the_configured_route():
     folds, out = [], []
     def complete(prompt):
         if prompt.startswith("Return plain text"):return "fixture"
-        if "full CDR redesign" in prompt:
+        if "complete redesigns of the CDR3 loop" in prompt:
             return json.dumps({"mutations": [[["D", 1, "W"], ["D", 2, "W"], ["D", 3, "W"], ["D", 4, "E"]]]})
         return json.dumps({"mutations": [[["D", 4, "Y"]]]})
     def measure(payload):

@@ -58,7 +58,8 @@ function assertCurrentDispatch(
     "exactly the requested channels, without duplicates",
   );
   for (const [name, count] of expected) {
-    const row = response.channels.find(item => item.channel === name);
+    const row: { channel: string; called?: boolean; callCount?: number } | undefined =
+      response.channels.find(item => item.channel === name);
     assert.ok(row);
     assert.ok(Number.isSafeInteger(count) && count >= 0);
     assert.equal(row.callCount, count, name + " dispatches in this request only");
@@ -263,7 +264,7 @@ test("first continue POST sums this request retrieval stats without merging old 
   const copied = await waitUntil(async () =>
     await request(`/api/sessions/${project.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
   (operation) => operation.state !== "copying", { intervalMs: 50, description: "request stats copy" });
-  assert.equal(copied.state, "ready", copied.error);
+  assert.equal(copied.state, "ready", copied.error ?? "");
   const sessionId = copied.entrySessionId!;
   const session = await request(`/api/sessions/${sessionId}`) as { researchSnapshot?: { operationId: string } };
   const researchScopeId = `snapshot:${session.researchSnapshot!.operationId}`;

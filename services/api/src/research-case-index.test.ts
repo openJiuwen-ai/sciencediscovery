@@ -180,7 +180,9 @@ test("a save becomes ready on its own, and the status reports each step", async 
     assert.equal(retried.failed, 0);
     const done = await queued.scopeStatus("project:p1");
     assert.deepEqual(done.counts, { pending: 0, building: 0, ready: 1, failed: 0 });
-    assert.equal((await queued.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 })).length, 1);
+    const readyHits = await queued.search({ scopeId: "project:p1", terms: ["清洗"], limit: 5 });
+    assert.ok(readyHits);
+    assert.equal(readyHits.length, 1);
   });
 });
 

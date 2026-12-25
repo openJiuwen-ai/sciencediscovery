@@ -709,7 +709,7 @@ test("create_evolve_run tool schema accepts 4 judged gate shards while determini
     approvalMode: "always_allow",
     createEvolveRun: (input) => startProposedRun(input, d),
     getEvolveBudget: async () => ({
-      maxSeconds: 7_200, model: "m", perCallCeiling: { openevolve: 128_000, puct: 96_000 },
+      maxSeconds: 7_200, model: "m", perCallCeiling: { cdr: 32_000, openevolve: 128_000, puct: 96_000 },
       thinking: { effective: "disabled" }, totalTokenCap: 600_000,
     }),
     getEvolveRun: async () => ({

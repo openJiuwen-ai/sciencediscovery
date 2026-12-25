@@ -111,7 +111,7 @@ test("HTTP import, source deletion and query share the persistent mapping store"
   const copied = await waitUntil(async () =>
     await request(`/api/sessions/${project.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
   (operation) => operation.state !== "copying", { intervalMs: 50, description: "history copy" });
-  assert.equal(copied.state, "ready", copied.error);
+  assert.equal(copied.state, "ready", copied.error ?? "");
   const sessionId = copied.entrySessionId!;
   const artifacts = await request(`/api/sessions/${sessionId}/artifacts`) as { id: string }[];
   const versions = await request(`/api/sessions/${sessionId}/artifacts/${artifacts[0]!.id}/versions`) as { id: string; content: { hash: string } }[];

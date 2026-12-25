@@ -65,7 +65,7 @@ test("reopening the catalog disambiguates artifact names only within a research 
     await store.load();
     for (const row of [snapshot, first, independent, normal, duplicate, normalDuplicate]) {
       const owner = row.artifact.createdInSessionId;
-      const expected = row === duplicate || row === normalDuplicate
+      const expected = row === duplicate
         ? `${logicalName} (s-${owner.slice(0, 8)})` : logicalName;
       const artifact = store.getArtifactByName(owner, expected);
       assert.equal(artifact?.id, row.artifact.id, `load ${pass + 1}: ${owner} must resolve its own artifact`);
@@ -74,7 +74,7 @@ test("reopening the catalog disambiguates artifact names only within a research 
       assert.equal(store.getArtifactVersion(owner, row.version.id)?.artifactId, row.artifact.id);
     }
     assert.equal(store.getArtifactByName(peer, logicalName)?.id, first.artifact.id);
-    assert.equal(store.getArtifactByName(other, logicalName)?.id, normal.artifact.id);
+    assert.equal(store.getArtifactByName(other, logicalName)?.id, normalDuplicate.artifact.id);
     assert.equal(store.getArtifactByName(separate, `${logicalName} (s-${peer.slice(0, 8)})`), undefined);
   }
 });

@@ -939,8 +939,9 @@ test("a new export request starts with the payload switches off", async (context
   // review 3). Only the profile card cleared it, and only when leaving 完整导出.
   function Harness() {
     const [request, setRequest] = React.useState<unknown>({ kind: "export", projectId: "p1", sessionId: "s1" });
+    const api = React.useRef(client()).current;
     return React.createElement(React.Fragment, null,
-      React.createElement(ResearchPackage, { ...props, client: client(), request: request as never }),
+      React.createElement(ResearchPackage, { ...props, client: api, request: request as never }),
       React.createElement("button", {
         id: "reopen",
         onClick: () => setRequest({ kind: "export", projectId: "p1", sessionId: "s1" }),

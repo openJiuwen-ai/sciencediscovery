@@ -169,7 +169,7 @@ async function copyFromSnapshot(
   const copied = await waitUntil(async () =>
     await request(`/api/sessions/${snapshotSessionId}/research-continuations/${started.id}`) as ResearchContinuationOperation,
   (operation) => operation.state !== "copying", { intervalMs: 50, description: requestId });
-  assert.equal(copied.state, "ready", copied.error);
+  assert.equal(copied.state, "ready", copied.error ?? "");
   assert.ok(copied.entrySessionId);
   return copied.entrySessionId!;
 }
@@ -305,7 +305,7 @@ test("single-session export keeps only packed mappings and multi-session restore
   const copied = await waitUntil(async () =>
     await request(`/api/sessions/${restoredSessionA}/research-continuations/${started.id}`) as ResearchContinuationOperation,
   (operation) => operation.state !== "copying", { intervalMs: 50, description: "history scope copy" });
-  assert.equal(copied.state, "ready", copied.error);
+  assert.equal(copied.state, "ready", copied.error ?? "");
   const copyId = copied.entrySessionId!;
   const copyVersionA = await published(request, copyId, "session-a.csv");
   const copyHitsA = await queryHits(request, copyId, copyVersionA.id);

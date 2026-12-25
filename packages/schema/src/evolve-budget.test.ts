@@ -45,23 +45,24 @@ test("the run limits the dialog states are the ones the server applies", () => {
 });
 
 test("each per-call ceiling leaves a different number of whole expansions", () => {
-  // 16000 × 37 <= 600000, so thinking off leaves 37 whole expansions of the cap
-  // the tool accepts; a thinking run leaves 6 (PUCT) or 4 (OpenEvolve). These
-  // are planning figures for the dialog, derived rather than hard-coded.
+  // 16000 × 1500 <= 24000000, so thinking off leaves 1500 whole expansions of
+  // the token cap; the tool bound then caps the dialog at 1000. A thinking run
+  // leaves 250 (PUCT) or 187 (OpenEvolve). These are planning figures for the
+  // dialog, derived rather than hard-coded.
   assert.equal(evolvePerCallCeiling("puct", "disabled"), EVOLVE_QUIET_TOKENS_PER_CALL);
-  assert.equal(evolveExpansionCeiling(EVOLVE_QUIET_TOKENS_PER_CALL), 37);
+  assert.equal(evolveExpansionCeiling(EVOLVE_QUIET_TOKENS_PER_CALL), 1000);
   assert.equal(evolvePerCallCeiling("puct", "enabled"), 96_000);
-  assert.equal(evolveExpansionCeiling(EVOLVE_THINKING_CEILINGS.puct), 6);
+  assert.equal(evolveExpansionCeiling(EVOLVE_THINKING_CEILINGS.puct), 250);
   assert.equal(evolvePerCallCeiling("openevolve", "enabled"), 128_000);
-  assert.equal(evolveExpansionCeiling(EVOLVE_THINKING_CEILINGS.openevolve), 4);
+  assert.equal(evolveExpansionCeiling(EVOLVE_THINKING_CEILINGS.openevolve), 187);
   assert.equal(evolvePerCallCeiling("cdr", "enabled"), 32_000);
   assert.equal(evolvePerCallCeiling("cdr", "disabled"), 16_000);
-  assert.equal(evolveExpansionCeiling(EVOLVE_THINKING_CEILINGS.cdr), 18);
+  assert.equal(evolveExpansionCeiling(EVOLVE_THINKING_CEILINGS.cdr), 750);
   // The tool's own bound still holds whatever the arithmetic says.
-  assert.equal(evolveExpansionCeiling(1_000), 100);
-  // 40 expansions cost 640000 tokens at the quiet ceiling: more than the total.
-  assert.equal(EVOLVE_QUIET_TOKENS_PER_CALL * 40 > EVOLVE_MAX_TOKENS, true);
-  assert.equal(EVOLVE_QUIET_TOKENS_PER_CALL * 37 <= EVOLVE_MAX_TOKENS, true);
+  assert.equal(evolveExpansionCeiling(1_000), 1000);
+  // 1501 expansions cost more than the total at the quiet ceiling.
+  assert.equal(EVOLVE_QUIET_TOKENS_PER_CALL * 1501 > EVOLVE_MAX_TOKENS, true);
+  assert.equal(EVOLVE_QUIET_TOKENS_PER_CALL * 1500 <= EVOLVE_MAX_TOKENS, true);
 });
 
 test("only a run-budget name gets the reference hint", () => {

@@ -668,8 +668,10 @@ def test_a_refused_design_retries_the_cycle_instead_of_spending_an_expansion():
     expanded = [event for event in events if event["type"] == "expanded"]
     assert [event["changeSummary"] for event in expanded] == ["D2CW"]
     assert events[-1]["candidates"] == 1
+    # Design repair now retries inside the chat fill, so two refused replies
+    # still produce the later valid mutation without spending a cycle retry.
     retries = [event for event in events if event["type"] == "log" and "retry" in event["message"]]
-    assert len(retries) == 2
+    assert retries == []
 
 
 def test_a_cycle_that_keeps_refusing_is_skipped_without_inventing_an_expansion():

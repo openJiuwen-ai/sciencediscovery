@@ -330,8 +330,8 @@ test("an Agent reads the effective Evolve caps and both algorithm ceilings witho
   const before = await f.listSearches();
   const budget = await f.tool("get_evolve_budget", {}, "Read the proposed budget before committing any work.");
   assert.match(budget, /Thinking the run will record: auto/u);
-  assert.match(budget, /Per-call ceiling: openevolve 128000, puct 96000 tokens/u);
-  assert.match(budget, /Run total: 600000 tokens, 7200s/u);
+  assert.match(budget, /Per-call ceiling: cdr 32000, openevolve 128000, puct 96000 tokens/u);
+  assert.match(budget, /Run total: 24000000 tokens, 86400s/u);
   assert.deepEqual(await f.listSearches(), before);
 });
 

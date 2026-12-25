@@ -102,7 +102,7 @@ def test_CDR4_004_reference_is_the_best_first_admitted_not_the_failed_seed(monke
         return reading(payload, score=-0.5 if payload["sequence"] == "ACFE" else -1,
                        error="gate" if payload["sequence"] == "ACDE" else "")
     def complete(prompt):
-        if "full CDR redesign" in prompt:
+        if "complete redesigns of the CDR3 loop" in prompt:
             return json.dumps({"mutations": [
                 [["D", 1, "A"], ["D", 2, "W"], ["D", 3, "D"]],
                 [["D", 1, "A"], ["D", 2, "C"], ["D", 3, "F"]],
@@ -717,6 +717,7 @@ def test_CDR4_004_design_accepts_the_harness_candidates_shape_the_model_returns(
     """
     parent = SimpleNamespace(sequence="ACDEFG", score=-2.0, metrics={}, gate="")
     config = {"chain": "D", "mutable": {2, 3}, "mutation_min": 1, "mutation_max": 3,
+              "cdr_regions": [[2, 3]],
               "target_chain": "A", "target_sequence": "MKV", "target_hotspots": [1]}
     host = json.dumps({"mutations": [[["D", 2, "W"]], [["D", 3, "Y"]]]})
     harness = json.dumps({"skill_id": cdr.POINT_SKILL, "selection_reason": "x",

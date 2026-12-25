@@ -344,7 +344,13 @@ def _read_junit(path: Path) -> Dict[str, bool]:
 
     outcomes: Dict[str, bool] = {}
     for case in tree.iter("testcase"):
-        name = f"{case.get('classname', '')}::{case.get('name', '')}"
+        classname = str(case.get("classname") or "")
+        # pytest classnames include the scratch directory of this evaluation.
+        # Pairing a baseline with a candidate needs the suite-relative id.
+        marker = ".tests."
+        if marker in classname:
+            classname = "tests." + classname.split(marker, 1)[1]
+        name = f"{classname}::{case.get('name', '')}"
         broken = case.find("failure") is not None or case.find("error") is not None
         outcomes[name] = not broken
     return outcomes

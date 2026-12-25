@@ -29,7 +29,7 @@ import { RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema
  *  terminal error the run appended it to. Keep in step with
  *  `ModelWireErrorClass` in `@sciencediscovery/model`. */
 const STREAM_CLASSES = [
-  "aborted", "empty_completion", "invalid_response", "network", "parse", "provider_http", "reasoning_only", "timeout", "unknown",
+  "aborted", "content_filter", "empty_completion", "invalid_response", "network", "parse", "provider_http", "reasoning_only", "timeout", "unknown",
 ] as const;
 
 type StreamClass = (typeof STREAM_CLASSES)[number];
@@ -71,6 +71,7 @@ function codeForStreamFailure(classification: StreamClass, httpStatus?: number):
       return "stream-dropped";
     case "parse":
     case "invalid_response":
+    case "content_filter":
     case "empty_completion":
     case "reasoning_only":
       return "stream-unreadable";

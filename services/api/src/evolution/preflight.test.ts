@@ -216,20 +216,20 @@ test("expansions that do not divide by workers are refused", async () => {
 });
 
 test("a budget above the stated maximum is refused with a readable fix", async () => {
-  // The dialog states 1–100 expansions and 1–8 workers; this gate applies the
+  // The dialog states 1–1000 expansions and 1–8 workers; this gate applies the
   // same caps. A count is not a spend budget, so the refusal names the cap and
   // the remedy, and the test reads the text rather than only the code.
   // `describe` in proposal.ts composes the user-facing refusal as
   // `${message}（${fix}）`; assert that string, so a remedy in both fields fails.
   const composed = (issue: { message: string; fix: string }) => `${issue.message}（${issue.fix}）`;
-  const expansions = await findings({ budget: { ...goal().budget, expansions: 101, workers: 1 } });
+  const expansions = await findings({ budget: { ...goal().budget, expansions: 1001, workers: 1 } });
   assert.deepEqual(expansions, [{
     code: "expansions_too_high",
-    fix: "use at most 100 expansions",
-    message: "101 expansions is above the 100-expansion maximum",
+    fix: "use at most 1000 expansions",
+    message: "1001 expansions is above the 1000-expansion maximum",
   }]);
   assert.equal(composed(expansions[0]!),
-    "101 expansions is above the 100-expansion maximum（use at most 100 expansions）");
+    "1001 expansions is above the 1000-expansion maximum（use at most 1000 expansions）");
   // 36 expansions over 9 workers satisfies the wave and divisibility rules, so
   // the worker maximum is the only reason to refuse it.
   const workers = await findings({ budget: { ...goal().budget, expansions: 36, workers: 9 } });
@@ -247,15 +247,15 @@ test("one over-cap expansion count reports once, not also as uneven", async () =
   // The worker chain's divisibility branch reads expansions, so without a cap
   // guard 101 over 8 workers would report a cap and an uneven split — and the
   // 104 it suggests is itself refused.
-  const overCap = await findings({ budget: { ...goal().budget, expansions: 101, workers: 8 } });
+  const overCap = await findings({ budget: { ...goal().budget, expansions: 1001, workers: 8 } });
   assert.deepEqual(overCap.map((issue) => issue.code), ["expansions_too_high"]);
   assert.equal(`${overCap[0]!.message}（${overCap[0]!.fix}）`,
-    "101 expansions is above the 100-expansion maximum（use at most 100 expansions）");
+    "1001 expansions is above the 1000-expansion maximum（use at most 1000 expansions）");
   // A count inside the range that does not divide still reports only that.
   const uneven = await findings({ budget: { ...goal().budget, expansions: 33, workers: 8 } });
   assert.deepEqual(uneven.map((issue) => issue.code), ["expansions_not_divisible"]);
   // Two different values over their caps still report both.
-  assert.deepEqual((await codes({ budget: { ...goal().budget, expansions: 101, workers: 9 } })).sort(),
+  assert.deepEqual((await codes({ budget: { ...goal().budget, expansions: 1001, workers: 9 } })).sort(),
     ["expansions_too_high", "workers_too_high"]);
 });
 

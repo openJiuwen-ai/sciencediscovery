@@ -251,7 +251,7 @@ test("V01 joint HTTP session covers import, verify, restart, counts and degradat
   const sourceCopy = await waitUntil(async () =>
     await request(`/api/sessions/${source.firstSession.id}/research-continuations/${sourceCopyStarted.id}`) as ResearchContinuationOperation,
   (operation) => operation.state !== "copying", { intervalMs: 50, description: "source research copy" });
-  assert.equal(sourceCopy.state, "ready", sourceCopy.error);
+  assert.equal(sourceCopy.state, "ready", sourceCopy.error ?? "");
   const sourceSessionId = sourceCopy.entrySessionId!;
   const sourceSession = await request(`/api/sessions/${sourceSessionId}`) as { researchSnapshot?: { operationId: string } };
   const sourceScope = sourceSession.researchSnapshot?.operationId
@@ -281,7 +281,7 @@ test("V01 joint HTTP session covers import, verify, restart, counts and degradat
     const copied = await waitUntil(async () =>
       await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
     (operation) => operation.state !== "copying", { intervalMs: 50, description: requestId });
-    assert.equal(copied.state, "ready", copied.error);
+    assert.equal(copied.state, "ready", copied.error ?? "");
     return copied.entrySessionId!;
   };
   const firstSessionId = await copyOnce("v01-joint-target-copy-a");
@@ -430,7 +430,7 @@ test("V01 explicit Python diagnostic survives copy, restart and partial retry", 
     const copied = await waitUntil(async () =>
       await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
     (operation) => operation.state !== "copying", { intervalMs: 50, description: "diagnostic research copy" });
-    assert.equal(copied.state, "ready", copied.error);
+    assert.equal(copied.state, "ready", copied.error ?? "");
     const copySessionId = copied.entrySessionId!;
     const copyRuns = await request(`/api/evolve/runs?sessionId=${copySessionId}`) as EvolveRun[];
     let copyParent: { id: string; plan: { lastRound: { engineRound: number; commitId: string }; nextItems: Array<{ itemId: string }> } } | undefined;
@@ -575,7 +575,7 @@ test("V01 diagnostic continue previews authorised evidence before execution", as
     const copied = await waitUntil(async () =>
       await request(`/api/sessions/${target.firstSession.id}/research-continuations/${started.id}`) as ResearchContinuationOperation,
     (operation) => operation.state !== "copying", { intervalMs: 50, description: "diagnostic preview copy" });
-    assert.equal(copied.state, "ready", copied.error);
+    assert.equal(copied.state, "ready", copied.error ?? "");
     const copySessionId = copied.entrySessionId!;
     const artifacts = await request(`/api/sessions/${copySessionId}/artifacts`) as { id: string }[];
     assert.ok(artifacts[0], "writable copy did not keep the exported history artifact");

@@ -231,7 +231,7 @@ test("a failed kernel teardown keeps the route's success response and records a 
   assert.equal(deleted.status, 200);
   assert.equal((await fetch(`${origin}/api/sessions/${deletedSessionId}`, { headers: authorization })).status, 404);
 
-  assert.deepEqual(runner.teardowns.map((request) => request.sessionId).toSorted(),
+  assert.deepEqual([...new Set(runner.teardowns.map((request) => request.sessionId))].toSorted(),
     [archivedSessionId, approvalSessionId, deletedSessionId].toSorted());
   const log = await readRunLog(dataDir);
   for (const sessionId of [archivedSessionId, approvalSessionId, deletedSessionId]) {

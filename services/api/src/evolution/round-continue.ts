@@ -120,12 +120,12 @@ export type ContinueHistoryLookup = (input: {
 
 export type ContinueSessionGuard = {
   assertSessionWritable(sessionId: string): {
-    id: string;
+    id?: string;
     projectId: string;
     researchSnapshot?: { operationId: string };
   };
   getSession?(sessionId: string): {
-    id: string;
+    id?: string;
     projectId: string;
     researchSnapshot?: { operationId: string };
   } | undefined;

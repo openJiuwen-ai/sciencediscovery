@@ -165,10 +165,24 @@ await waitFor(
 await click(buttonByText(app!, TEXT.researchPackage.confirmImport)!);
 
 await waitFor(
-  () => textOf(app!.root).includes(TEXT.researchPackage.readOnlyTitle)
-    && textOf(app!.root).includes(TEXT.researchHistory.title),
+  () => textOf(app!.root).includes(TEXT.researchPackage.readOnlyTitle),
   "imported snapshot conversation column",
   () => textOf(app!.root).slice(0, 600),
+);
+const runOpen = app!.root.findAll((node) =>
+  node.type === "button" && String(node.props.className).includes("evolve-run-open"))[0];
+assert.ok(runOpen, "imported snapshot is missing the Evolve run card");
+await click(runOpen!);
+await waitFor(
+  () => Boolean(buttonByText(app!, TEXT.researchCase.memoryTitle)),
+  "imported snapshot Memory card",
+  () => textOf(app!.root).slice(0, 800),
+);
+await click(buttonByText(app!, TEXT.researchCase.memoryTitle)!);
+await waitFor(
+  () => textOf(app!.root).includes(TEXT.researchHistory.title),
+  "imported snapshot history channels",
+  () => textOf(app!.root).slice(0, 800),
 );
 assert.equal(textOf(app!.root).includes(TEXT.researchHistory.nativeUnverified), true);
 

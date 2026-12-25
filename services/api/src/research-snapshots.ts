@@ -56,7 +56,9 @@ import { inlineTrajectoryRecords, rejoinTrajectoryMembers, splitTrajectoryMember
 import { casHashes, versionRefs, remapRunEvent, remapRunStreamId, remapReferences, remapMessages, exportHistory, ResearchPackageIds, restoreHistory, restoreEvidenceItems, remapMemorySnapshot, remapWorkspaceProvenance, type PackageHistory } from "./research-package-history.js";
 
 type ResearchEngine = ReturnType<typeof createPlatformServices>["ideaResearch"];
-type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates" | "caseIndex" | "semanticRecall"> & {
+type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates"> & {
+  caseIndex?: ReturnType<typeof createPlatformServices>["caseIndex"];
+  semanticRecall?: ReturnType<typeof createPlatformServices>["semanticRecall"];
   /**
    * The engine owns research. Production always supplies it; a caller that omits
    * it is a test double that does not exercise research, and every research

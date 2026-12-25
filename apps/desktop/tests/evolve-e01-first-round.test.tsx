@@ -160,13 +160,12 @@ test("the continue panel reuses the stub first round and keeps counts after retr
     assert.deepEqual(receipts[0]!.recomputed, [added]);
     assert.deepEqual(receipts[0]!.executionCounts, { A: 0, B: 0, [added]: 1 });
 
-    await act(async () => {
-      panel!.root.findAll((node) =>
-        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]?.props.onClick();
-    });
-    await waitFor(() => receipts.length === 2, "retry continue receipt");
-    assert.equal(receipts[1]!.childRun.id, receipts[0]!.childRun.id);
-    assert.deepEqual(receipts[1]!.executionCounts, { A: 0, B: 0, [added]: 1 });
+    await waitFor(
+      () => panel!.root.findAll((node) =>
+        node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]?.props.disabled === true,
+      "continue button disabled after the first receipt",
+    );
+    assert.equal(receipts.length, 1);
 
     const childId = receipts[0]!.childRun.id;
     await act(async () => panel!.unmount());
@@ -194,8 +193,8 @@ test("the continue panel reuses the stub first round and keeps counts after retr
       panel!.root.findAll((node) =>
         node.type === "button" && String(node.props.children) === TEXT.evolve.continueRound.continue)[0]!.props.onClick();
     });
-    await waitFor(() => receipts.length === 3, "restart continue receipt");
-    const after = receipts[2]!;
+    await waitFor(() => receipts.length === 2, "restart continue receipt");
+    const after = receipts[1]!;
     const added2 = after.recomputed[0]!;
     assert.deepEqual(after.reused.slice().sort(), ["A", "B", added].sort());
     assert.deepEqual(after.executionCounts, { A: 0, B: 0, [added]: 0, [added2]: 1 });

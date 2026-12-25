@@ -221,7 +221,7 @@ test("the create tool advertises the same expansion and worker bounds the schema
   const properties = (create.parameters as { properties: Record<string, { maximum?: number; minimum?: number }> }).properties;
   assert.deepEqual(
     { max: properties.expansions?.maximum, min: properties.expansions?.minimum },
-    { max: 40, min: 1 },
+    { max: 1000, min: 1 },
     "the tool schema and the budget schema must not drift on the expansion range",
   );
   assert.deepEqual(

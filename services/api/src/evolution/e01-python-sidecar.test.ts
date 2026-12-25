@@ -458,8 +458,9 @@ test("the repository Python sidecar hands verified A and B to the existing conti
         assert.equal(finished.status, "succeeded");
         const defaultEvents = await readEvents(request, started.run.id);
         assert.equal(defaultEvents.some((record) => record.event.type === "round_completed"), false);
-        assert.equal(defaultEvents.at(-1)?.event.type, "search_finished");
-        assert.equal(defaultEvents.at(-1)?.event.type === "search_finished" && defaultEvents.at(-1)?.event.status, "succeeded");
+        const lastEvent = defaultEvents.at(-1)?.event;
+        assert.equal(lastEvent?.type, "search_finished");
+        assert.equal(lastEvent?.type === "search_finished" ? lastEvent.status : undefined, "succeeded");
         assert.equal(await readLastReusableManifest(root, started.run.id), undefined);
       } finally {
         if (previous === undefined) delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
