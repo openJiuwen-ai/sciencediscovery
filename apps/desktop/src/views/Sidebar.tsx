@@ -76,6 +76,11 @@ interface Props {
   onExportSession?: (session: Session) => void;
   onExportTrajectory?: (session: Session) => void;
   onImportSession?: () => void;
+  /** Narrow screen drawer: the aside is an overlay, the splitter is not drawn,
+   *  and choosing a Session asks the shell to close it. */
+  drawer?: boolean;
+  /** Called after choosing a Session or starting one; only the drawer uses it. */
+  onNavigate?: () => void;
   /** The Project of the open Session, for the fold's highlight. */
   activeProjectId?: string;
   activeSessionId?: string;
@@ -244,6 +249,8 @@ export function Sidebar({
   activeProjectId,
   activeSessionId,
   onToggleSidebar,
+  drawer = false,
+  onNavigate,
   projects,
   inboxProjectId,
   recent,
@@ -309,6 +316,24 @@ export function Sidebar({
   }, [onSearchPanelChange, searchOpen]);
   /** 全部 groups every hit by kind; a kind shows only that kind. */
   const [searchKind, setSearchKind] = useState<SearchKindFilter>("all");
+
+  // The drawer takes the focus when it opens and gives it back when it closes,
+  // so a keyboard reader is not left on the page behind the overlay.
+  const asideRef = useRef<HTMLElement>(null);
+  const asideOpener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!drawer) return;
+    if (typeof document !== "undefined" && typeof HTMLElement !== "undefined") {
+      const active = document.activeElement;
+      asideOpener.current = active instanceof HTMLElement ? active : null;
+    }
+    asideRef.current?.focus?.();
+    return () => {
+      const opener = asideOpener.current;
+      asideOpener.current = null;
+      if (opener !== null && opener.isConnected) opener.focus();
+    };
+  }, [drawer]);
 
   /** Closing is one gesture wherever it starts — ×, the overlay, Escape: the
    *  query clears. The focus goes back to what opened the dialog, and the dialog
@@ -436,7 +461,10 @@ export function Sidebar({
       <div className={`side-row side-sub${active ? " is-active" : ""}`} key={session.id}>
         <button
           className="side-session"
-          onClick={() => void actions.openSession(session.id, session.projectId)}
+          onClick={() => {
+            onNavigate?.();
+            void actions.openSession(session.id, session.projectId);
+          }}
           // Double-click is the design's own rename gesture; the `⋯` menu
           // beside the name opens the same field, which keeps it discoverable.
           onDoubleClick={() => setRenaming({ kind: "session", session, value: sessionTitle(session.title) })}
@@ -588,17 +616,29 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="sidebar">
+      <aside
+        aria-label={drawer ? TEXT.sidebar.title : undefined}
+        className={drawer ? "sidebar is-drawer" : "sidebar"}
+        ref={asideRef}
+        role={drawer ? "dialog" : undefined}
+        tabIndex={drawer ? -1 : undefined}
+      >
       <div className="side-head">
         <span className="side-title">{TEXT.sidebar.title}</span>
         {onToggleSidebar ? <SidebarToggle onClick={onToggleSidebar} open /> : null}
       </div>
 
-      <div className="side-new-split"><button className="side-new" onClick={() => actions.newSession()} type="button">
+      <div className="side-new-split"><button className="side-new" onClick={() => {
+        onNavigate?.();
+        actions.newSession();
+      }} type="button">
         <img alt="" aria-hidden="true" src={newSessionIcon} />
         <span>{TEXT.sidebar.newTask}</span>
       </button>
-        <button className="side-new side-import-button" onClick={() => onImportSession?.()} type="button">
+        <button className="side-new side-import-button" onClick={() => {
+          onNavigate?.();
+          onImportSession?.();
+        }} type="button">
           <img alt="" aria-hidden="true" src={migrationIcon} /><span>{TEXT.researchPackage.import}</span>
         </button>
         {onSearch === undefined ? null : (
@@ -677,7 +717,10 @@ export function Sidebar({
                   <button
                     aria-label={TEXT.sidebar.newSessionInProject(project.name)}
                     className="side-mini-button is-add"
-                    onClick={() => actions.newSession(project.id)}
+                    onClick={() => {
+                      onNavigate?.();
+                      actions.newSession(project.id);
+                    }}
                     title={TEXT.sidebar.newSessionInProject(project.name)}
                     type="button"
                   >
@@ -849,6 +892,7 @@ export function Sidebar({
       {/* The column's right edge. The handle sits inside the column because
           `.sidebar` clips its own overflow; six pixels is the hot zone, and
           the line it draws on hover or focus is two. */}
+      {drawer ? null : (
       <div
         aria-label={TEXT.sidebar.resizeLabel}
         aria-orientation="vertical"
@@ -878,6 +922,7 @@ export function Sidebar({
         role="separator"
         tabIndex={0}
       />
+      )}
       </aside>
 
       {searchOpen && onSearch !== undefined ? (
@@ -891,6 +936,7 @@ export function Sidebar({
           onPick={(result) => {
             setSearchOpen(false);
             setSearchKind("all");
+            onNavigate?.();
             onSearchOpen?.(result);
           }}
           onQuery={(query) => {

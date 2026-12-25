@@ -37,7 +37,7 @@ const localStorage = {
   removeItem: (key: string) => { storage.delete(key); },
 };
 const fakeWindow = Object.assign(new EventTarget(), {
-  innerWidth: 1440,
+  innerWidth: scenario === "narrow-sidebar" ? 800 : 1440,
   localStorage,
   sdShell: { wizardIntroDone: true },
   location: { hash: "", pathname: "/", origin: "http://render.example.test" },
@@ -727,6 +727,62 @@ try {
     assert.ok(calls.includes("POST /api/projects"));
     assert.equal(data.sessions[0]?.projectId, "new-project");
     assertModel();
+  } else if (scenario === "narrow-sidebar") {
+    assertModel();
+    const drawer = () => root().findAll(
+      node => classNames(node.props.className).includes("sidebar")
+        && classNames(node.props.className).includes("is-drawer"),
+    );
+    const scrim = () => root().findAllByProps({ className: "sidebar-drawer-scrim" });
+    const sideNew = () => root().findAllByProps({ className: "side-new" }).length;
+    assert.ok(shellClasses().includes("sidebar-hidden"), "below 820 the column is closed");
+    assert.equal(drawer().length, 0, "no drawer before it is asked for");
+    assert.equal(sideNew(), 0, "the column is not rendered while it cannot show");
+    // Both entries stay on screen: the page head's toggle and the rail's 会话.
+    assert.equal(sidebarToggle(false).props["aria-label"], TEXT.sidebar.expandSidebar);
+    assert.ok(railItem(TEXT.rail.task), "the rail keeps its 会话 entry at narrow widths");
+    // The head opens the drawer without rewriting the stored preference.
+    await click(sidebarToggle(false));
+    assert.equal(drawer().length, 1, "the head toggle opens the drawer");
+    assert.equal(scrim().length, 1, "the drawer scrim is drawn");
+    assert.equal(sideNew(), 1, "the session list is rendered in the drawer");
+    assert.equal(storage.get(SIDEBAR_STORAGE_KEY), "1", "opening the drawer leaves the stored flag alone");
+    assert.equal(sidebarToggle(true).props["aria-label"], TEXT.sidebar.collapseSidebar);
+    // Its own toggle closes the drawer, and does not record a fold.
+    await click(sidebarToggle(true));
+    assert.equal(drawer().length, 0);
+    assert.equal(storage.get(SIDEBAR_STORAGE_KEY), "1");
+    // The rail's 会话 entry opens the same drawer.
+    await click(railItem(TEXT.rail.task));
+    assert.equal(drawer().length, 1, "the rail's 会话 opens the drawer");
+    // Starting a session closes the drawer so the conversation can be seen.
+    await click(root().findByProps({ className: "side-new" }));
+    assert.equal(drawer().length, 0, "starting a session closes the drawer");
+    assert.equal(storage.get(SIDEBAR_STORAGE_KEY), "1");
+    // Widening the window brings the ordinary column back.
+    fakeWindow.innerWidth = 1280;
+    await act(async () => { fakeWindow.dispatchEvent(new Event("resize")); });
+    assert.ok(!shellClasses().includes("sidebar-hidden"), "widening restores the column");
+    assert.equal(drawer().length, 0, "the drawer class does not stand in for the column");
+    assert.equal(sideNew(), 1);
+    assert.equal(scrim().length, 0);
+    // Fold it at the wide width, open the drawer at narrow, then widen again:
+    // the reader's fold is what comes back, not the drawer's transient state.
+    await click(sidebarToggle(true));
+    assert.ok(shellClasses().includes("sidebar-hidden"));
+    assert.equal(storage.get(SIDEBAR_STORAGE_KEY), "0");
+    fakeWindow.innerWidth = 800;
+    await act(async () => { fakeWindow.dispatchEvent(new Event("resize")); });
+    assert.ok(shellClasses().includes("sidebar-hidden"));
+    await click(sidebarToggle(false));
+    assert.equal(drawer().length, 1);
+    assert.equal(storage.get(SIDEBAR_STORAGE_KEY), "0", "the drawer still leaves the folded flag alone");
+    fakeWindow.innerWidth = 1280;
+    await act(async () => { fakeWindow.dispatchEvent(new Event("resize")); });
+    assert.equal(drawer().length, 0, "widening drops the drawer");
+    assert.ok(shellClasses().includes("sidebar-hidden"), "the stored fold survives the drawer");
+    assert.equal(sideNew(), 0, "the folded column stays closed");
+    assert.equal(storage.get(SIDEBAR_STORAGE_KEY), "0");
   } else if (scenario === "sidebar-collapsed") {
     assertModel();
     // The stored fold survives the first render: the column is not there.

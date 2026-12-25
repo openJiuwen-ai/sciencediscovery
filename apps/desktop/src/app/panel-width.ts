@@ -162,6 +162,22 @@ export function panelCanShow(viewportWidth: number): boolean {
   return viewportWidth >= PANEL_PANEL_MIN_VIEWPORT;
 }
 
+/** The narrowest window that can show the task column as a column.
+ *
+ *  Mirrors `@media (max-width: 820px) { .sidebar { display: none; } }` in
+ *  `design.css`, which is the rule that actually hides the task column:
+ *  `index.css` loads `shell.css` before `design.css`, so the 820px rule wins
+ *  over the older 720px one. Below this width the shell treats the column as
+ *  closed — the page head draws its expand control and the rail's 会话 entry
+ *  opens the overlay drawer — instead of leaving the state saying open while
+ *  CSS removed the column (#2205). */
+export const SIDEBAR_VISIBLE_MIN_VIEWPORT = 821;
+
+/** Whether the task column can be on screen as a column at this window width. */
+export function sidebarCanShow(viewportWidth: number): boolean {
+  return viewportWidth >= SIDEBAR_VISIBLE_MIN_VIEWPORT;
+}
+
 /** Whether the window is wide enough to show the panel beside the sidebar. */
 export function threeColumnsFit(
   viewportWidth: number,

@@ -73,7 +73,7 @@ import { useFileDrop } from "./app/use-file-drop.js";
 import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
 import { panelIsCompact } from "./app/panel-compact.js";
-import { PANEL_COMPACT_WIDTH, panelCanShow, panelStandsOpen } from "./app/panel-width.js";
+import { PANEL_COMPACT_WIDTH, panelCanShow, panelStandsOpen, sidebarCanShow } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useSidebarWidth } from "./app/use-sidebar-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
@@ -139,6 +139,7 @@ import {
   type SettingsGroup,
 } from "./views/SystemSettingsDialog.js";
 import { Sidebar } from "./views/Sidebar.js";
+import { useTopmostEscapeWhileOpen } from "./views/use-dialog-escape.js";
 import { Toasts } from "./views/Toasts.js";
 import { ArchivedSessionBanner } from "./views/ArchivedSessionBanner.js";
 import { WorkspacePanel, type PanelGroup } from "./views/WorkspacePanel.js";
@@ -221,6 +222,11 @@ export function App({ initialToken }: Props) {
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     readStoredFlagOnByDefault(localStorage, SIDEBAR_STORAGE_KEY),
   );
+  /** The narrow-screen session-list drawer. Transient on purpose: opening or
+   *  closing it never rewrites `sidebarOpen`, the user's stored choice, so
+   *  widening the window again restores the column the reader last asked for
+   *  (#2205). */
+  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(() =>
     readStoredFlag(localStorage, RIGHT_PANEL_STORAGE_KEY),
   );
@@ -411,6 +417,19 @@ export function App({ initialToken }: Props) {
   // renders: both are columns in the same row (#1634).
   const sidebar = useSidebarWidth(workspaceOpen);
   const resize = usePanelWidth(sidebarOpen, sidebar.width);
+
+  // The task column is only a column while the window can lay it out: below
+  // the 820px rule in design.css the stylesheet removes it, so the shell must
+  // treat it as closed too — then the head draws its expand control and the
+  // rail's 会话 entry opens the drawer instead of changing a state nothing
+  // renders (#2205).
+  const sidebarVisible = sidebarCanShow(resize.viewport);
+  const drawerOpen = sidebarDrawerOpen && !sidebarVisible;
+  const closeDrawer = useCallback(() => setSidebarDrawerOpen(false), []);
+  useEffect(() => {
+    if (sidebarVisible) setSidebarDrawerOpen(false);
+  }, [sidebarVisible]);
+  useTopmostEscapeWhileOpen(closeDrawer, drawerOpen, false);
 
   /** The runtime and the open Session's searches. The transcript's run cards
    *  read `runs` directly, which is why the hook exists at this level rather
@@ -1694,6 +1713,7 @@ export function App({ initialToken }: Props) {
   };
 
   const openSettings = (group: SettingsGroup) => {
+    setSidebarDrawerOpen(false);
     setSettingsGroup(group);
     // Every way into 设置 asks for its directory: entering the surface, or
     // pressing its rail entry while the directory is folded away (#2188).
@@ -2190,15 +2210,30 @@ export function App({ initialToken }: Props) {
   // session list while looking at the workspace. Each is now opened and closed
   // on its own, and the panel's width budget carries the sidebar while it is up
   // (see `panelShellReserve`).
-  const taskSidebar = sidebarOpen && !narrowFoldApplies;
+  const taskSidebar = sidebarOpen && !narrowFoldApplies && sidebarVisible;
   const showExpand = !taskSidebar;
   const expandSidebar = () => {
+    // Below the column's stylesheet breakpoint the column cannot be laid out:
+    // asking for it back opens the overlay drawer without touching the stored
+    // preference, so a wider window later still restores the reader's choice
+    // (#2205).
+    if (!sidebarVisible) {
+      setSidebarDrawerOpen(true);
+      return;
+    }
     // Where the fold is what hid the column, asking for it back is the other
     // half of the trade: the panel goes and the column returns. Where both
     // columns fit, the gesture only restores the column — closing the panel
     // there would undo exactly what #1634 added (F12).
     if (narrowFoldApplies) setWorkspaceOpen(false);
     setSidebarOpen(true);
+  };
+  const closeSidebar = () => {
+    if (!sidebarVisible) {
+      setSidebarDrawerOpen(false);
+      return;
+    }
+    setSidebarOpen(false);
   };
 
   // A Hyperbot build with no usable connection gets its own screen instead of
@@ -2244,6 +2279,7 @@ export function App({ initialToken }: Props) {
           account={accountSession}
           accountOpen={accountOpen}
           onOpenAccount={() => {
+            setSidebarDrawerOpen(false);
             setSettingsOpen(false);
             setAccountOpen(true);
           }}
@@ -2265,9 +2301,15 @@ export function App({ initialToken }: Props) {
           settingsOpen={settingsOpen}
         />
 
-        {taskSidebar ? (
+        {drawerOpen ? (
+          <div aria-hidden="true" className="sidebar-drawer-scrim" onClick={closeSidebar} />
+        ) : null}
+
+        {taskSidebar || drawerOpen ? (
           <Sidebar
             actions={actions}
+            drawer={drawerOpen}
+            onNavigate={drawerOpen ? closeSidebar : undefined}
             onExportSession={session => {
               if (!canExportSession(session, state.projects, state.inboxProject?.id)) { actions.toast(TEXT.researchPackage.sourceUnavailable, "error"); return; }
               setPackageRequest({ kind: "export", sessionId: session.id, projectId: session.projectId });
@@ -2276,7 +2318,7 @@ export function App({ initialToken }: Props) {
             onImportSession={() => setPackageRequest({ kind: "import", projectId: state.inboxProject?.id })}
             activeProjectId={state.activeProjectId}
             activeSessionId={state.sessionId}
-            onToggleSidebar={() => setSidebarOpen(false)}
+            onToggleSidebar={closeSidebar}
             projects={state.projects}
             inboxProjectId={state.inboxProject?.id}
             recent={state.recent}

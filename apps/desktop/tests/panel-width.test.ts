@@ -34,6 +34,7 @@ import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  SIDEBAR_VISIBLE_MIN_VIEWPORT,
   boundedSidebarWidth,
   clampPanelWidth,
   clampSidebarWidth,
@@ -42,6 +43,7 @@ import {
   panelShellReserve,
   panelStandsOpen,
   panelWidthFromDrag,
+  sidebarCanShow,
   sidebarCeiling,
   sidebarWidthFromDrag,
   storedPanelWidth,
@@ -288,6 +290,22 @@ test("three columns are only drawn while the composer row still fits (#1634 P2)"
     "shell.css drops the third column below threeColumnMinWidth(SIDEBAR_MIN_WIDTH) with the sidebar up",
   );
   assert.equal(threeColumnMinWidth(SIDEBAR_MIN_WIDTH), 1152);
+});
+
+test("the task column's visibility threshold mirrors design.css's 820px rule (#2205)", () => {
+  // `design.css` loads after `shell.css`, so its 820px rule is the one that
+  // actually removes the task column; the older 720px rule in `shell.css` is
+  // redundant. The React gate must mirror the value that wins.
+  const design = readFileSync(new URL("../src/styles/design.css", import.meta.url), "utf8");
+  const narrow = /@media \(max-width: 820px\) \{([\s\S]*?)\n\}/u.exec(design)?.[1];
+  assert.ok(narrow !== undefined, "design.css declares the 820px media query");
+  assert.match(narrow, /\.sidebar\s*\{[^}]*display:\s*none/u, "the 820px rule hides .sidebar");
+  assert.match(narrow, /\.workspace-panel\s*\{[^}]*display:\s*none/u, "the 820px rule hides the workspace panel");
+  assert.equal(SIDEBAR_VISIBLE_MIN_VIEWPORT, 820 + 1, "the gate starts one pixel above the media query");
+  assert.equal(sidebarCanShow(820), false, "820px is hidden by the stylesheet");
+  assert.equal(sidebarCanShow(821), true, "821px is the first width that can lay the column out");
+  // The drawer overrides the hiding rule by specificity, not !important.
+  assert.match(design, /\.sidebar\.is-drawer\s*\{[^}]*display:\s*flex/u, "the drawer keeps the aside visible");
 });
 
 test("the sidebar width is the one design.css lays out", () => {
