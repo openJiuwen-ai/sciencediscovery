@@ -1539,7 +1539,16 @@ export async function prepareSandboxEgress(
    */
   proxy?: ResolvedProxy,
 ): Promise<SandboxEgress | undefined> {
-  if (access.mode === "none" && sandbox === "bubblewrap") return undefined;
+  if (access.mode === "none" && (sandbox === "bubblewrap" || sandbox === "appcontainer")) return undefined;
+  if (sandbox === "appcontainer") {
+    // Zero capabilities already deny outbound sockets inside the container.
+    // `domain-allowlist`/`open` need the in-container egress broker planned for
+    // B4, so they fail closed instead of falling through to a proxy the
+    // container cannot reach.
+    throw new EgressBridgeUnavailableError(
+      "the AppContainer sandbox enforces only the no-network mode; domain-allowlist and open are not supported on it yet",
+    );
+  }
   if (!gateways) {
     throw new EgressBridgeUnavailableError("this runner was started without an egress gateway registry");
   }
@@ -2200,6 +2209,9 @@ export async function prepareSandboxLaunch(
     launch.assignedCpuCores = options.assignedCpuCores;
     return launch;
   }
+  if (executorSandboxKind(config) === "appcontainer") {
+    return await buildAppContainerLaunch(config, options);
+  }
   const launch = buildSandboxLaunch({
     ...options,
     ...await sandboxLaunchProfile(config.bwrapPath),
@@ -2331,7 +2343,13 @@ const APP_CONTAINER_SHELL_WRAPPER = [
   // wrapper from user site packages; `-S` skips site setup for speed.
   "sys.stdout.write('\\n__SD_EXIT__:%d\\n' % completed.returncode)",
   "sys.stdout.flush()",
-  "sys.exit(0)",
+  // Exit with the child's code, not 0 (review F34): the runner's stdout
+  // budget can truncate the sentinel line away (a starved stream keeps only
+  // what it captured, never the wrapper's last write). The process-level
+  // exit code survives truncation, so a real nonzero failure can never be
+  // reported as exit 0; the sentinel stays as the primary path because it
+  // also delimits the child's stdout in the parsed result.
+  "sys.exit(completed.returncode)",
 ].join("; ");
 
 /** Sentinel the AppContainer shell wrapper prints with the child's exit code. */
@@ -2613,10 +2631,16 @@ export async function executePython(
   const environmentRevisionId = runtime?.revision.id
     ?? request.environmentRevisionId
     ?? request.permissionEpoch.environmentRevisionId;
-  if (sandbox === "none" && language !== "python") {
+  if ((sandbox === "none" || sandbox === "appcontainer") && language !== "python") {
     // [windows-desktop] only the Python path is verified for direct
-    // execution; fail clearly instead of half-launching R.
-    throw new Error("R execution requires a sandboxed runner; the direct-execution provider (Windows) supports Python only");
+    // execution; fail clearly instead of half-launching R. AppContainer has
+    // no R route in v1 either: its PATH/environment block is Windows-shaped.
+    throw new Error(sandbox === "appcontainer"
+      ? "R execution requires a sandboxed runner; the AppContainer provider supports Python only"
+      : "R execution requires a sandboxed runner; the direct-execution provider (Windows) supports Python only");
+  }
+  if (sandbox === "appcontainer" && request.npuDevices?.length) {
+    throw new Error("NPU devices are not available inside the AppContainer sandbox");
   }
   // Host interpreter masks are bwrap bind arguments; Seatbelt and direct
   // execution never consume them, and /usr/bin does not exist on Windows.
@@ -3011,9 +3035,10 @@ export async function executeShell(
     undefined,
     shellSecrets,
   ));
-  // The wrapper exits 0 whenever cmd ran; the child's exit code arrives on
-  // the sentinel line. A missing sentinel (wrapper crash / hard kill) keeps
-  // the process-level failure visible through the runner's own exit code.
+  // The wrapper exits with the child's code (F34), so a truncated sentinel
+  // (starved stdout budget) falls back to the process-level code — same value,
+  // never a false 0. A missing sentinel with no wrapper exit (interpreter
+  // crash / hard kill) still surfaces through the runner's own exit code.
   const appContainerResult = appContainerShell
     ? parseAppContainerShellOutput(processResult.stdout)
     : undefined;

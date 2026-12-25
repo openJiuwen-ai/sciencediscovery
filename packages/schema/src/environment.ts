@@ -813,6 +813,17 @@ export interface RunnerExecutionCapability {
    * `ready`: `ready` is the execution channel, not evidence of isolation.
    */
   networkIsolation?: "enforced" | "proxy-only";
+  /**
+   * Set when this Runner wanted a sandboxed provider but its probe failed at
+   * startup, so the server fell back to direct execution: which provider was
+   * attempted and why it was refused (issue #1690 review item 8). The active
+   * `sandbox` field stays the provider actually in effect; absent means no
+   * fallback happened.
+   */
+  fallbackFrom?: {
+    provider: SandboxKind;
+    reason: string;
+  };
   detail?: string;
   platform?: "linux" | "macos" | "windows";
   shell?: {
