@@ -545,6 +545,8 @@ export function createRunnerServer(
     idleTimeoutMs: config.shellSessionIdleMs ?? config.scientificKernelIdleMs,
     maxOutputBytes: config.maxOutputBytes,
     maxWorkspaceBytes: config.maxWorkspaceBytes,
+    maxCpuCores: config.maxCpuCores,
+    cpuCoreIds: config.cpuCoreIds,
   }, profiles, gateways);
   // Probing NPUs costs one throwaway sandbox per card, so the inventory is
   // cached: a status poll must not re-probe the whole machine every few seconds.
@@ -1474,6 +1476,8 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     idleTimeoutMs: config.shellSessionIdleMs ?? config.scientificKernelIdleMs,
     maxOutputBytes: config.maxOutputBytes,
     maxWorkspaceBytes: config.maxWorkspaceBytes,
+    maxCpuCores: config.maxCpuCores,
+    cpuCoreIds: config.cpuCoreIds,
   }, envProfiles, egressGateways);
   const kernelManager = new KernelManager({
     bwrapPath: config.bwrapPath,
@@ -1484,6 +1488,8 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     idleTimeoutMs: config.scientificKernelIdleMs,
     maxOutputBytes: config.maxOutputBytes,
     maxWorkspaceBytes: config.maxWorkspaceBytes,
+    maxCpuCores: config.maxCpuCores,
+    cpuCoreIds: config.cpuCoreIds,
   }, environmentStore, (sessionId, agentId, permissionEpochId) => (
     envProfiles.get(sessionId, agentId, permissionEpochId)
   ), egressGateways);

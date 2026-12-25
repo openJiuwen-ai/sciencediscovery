@@ -187,7 +187,7 @@ Important boundaries:
 
 - one static bearer token;
 - no TLS by default;
-- no Runner CPU/memory cgroup quota;
+- no Runner CPU/memory cgroup quota (CPU core count can be limited through Linux affinity);
 - publish to `127.0.0.1` by default;
 - the image contains no user API tokens, model credentials, or host data-directory contents;
 - starter Python/R environments and the conda package cache are not fully preloaded, so first environment creation may still require package sources;

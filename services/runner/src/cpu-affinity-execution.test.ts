@@ -146,14 +146,13 @@ test("over-limit and disallowed core requests fail before spawning", async (cont
 test("persistent shell sessions apply affinity and rebuild when it changes", async (context) => {
   const { config, workspaceRoot } = await fixture(context);
   const profiles = new SessionEnvProfileStore();
-  const manager = new ShellSessionManager({ ...config, idleTimeoutMs: 0 }, profiles);
+  const manager = new ShellSessionManager({ ...config, idleTimeoutMs: 0, maxCpuCores: 2 }, profiles);
   context.after(() => manager.close());
   const first = await manager.execute({
     agentId: "main",
     code: MASK_CODE,
     executionId: "shell-cpu-one",
     kernelMode: "persistent",
-    maxCpuCores: 2,
     permissionEpoch: epoch(),
     workspaceRoot,
   });

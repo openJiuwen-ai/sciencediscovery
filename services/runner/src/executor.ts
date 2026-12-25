@@ -1393,7 +1393,7 @@ async function runSandboxed(
           // command gone, the rest of its process group is killed, and what it
           // already wrote to the pipes is still read to the end. The authorized
           // direct shell carries no `sandbox` marker and keeps its own contract.
-          if (launch.sandbox !== undefined && sandboxProcessGroups.has(started)) {
+          if (launch.sandbox !== undefined && launch.keepProcessGroupAfterExit !== true && sandboxProcessGroups.has(started)) {
             try {
               killSandboxProcess(started);
             } catch {
@@ -1446,6 +1446,12 @@ export interface SandboxLaunch {
   cpuAffinity?: string;
   /** Effective number of CPU cores bound for this launch. */
   assignedCpuCores?: number;
+  /**
+   * Keep the child's process group alive after a normal exit. Authorized direct
+   * shell execution owns its host-side process lifetime and must not reuse the
+   * sandbox cleanup that kills a sandboxed execution's descendants.
+   */
+  keepProcessGroupAfterExit?: boolean;
   /** Release per-launch resources such as a private temp directory. */
   cleanup?: () => Promise<void>;
 }
@@ -2792,6 +2798,7 @@ export async function executeDirectShell(
     executable: "/bin/bash",
     hostCwd: cwd,
     sandbox: "none",
+    keepProcessGroupAfterExit: true,
     ...(cpuAffinity !== undefined
       ? { cpuAffinity: cpuAffinity.cpuAffinity, assignedCpuCores: cpuAffinity.assignedCpuCores }
       : {}),

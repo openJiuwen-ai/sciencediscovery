@@ -286,7 +286,7 @@ launch 具体做的事：
   - 执行输出默认保留 **1 GiB**（`SCIENCE_AGENT_MAX_OUTPUT_BYTES` / `runnerMaxOutputBytes`）；超限时截断首尾并标注，**不判失败**；`0` = 不截断。
   - 上传单文件默认 **1 GiB**、单次 multipart 请求默认 **10 GiB**（`uploadMaxFileBytes` / `uploadMaxRequestBytes`）；`0` = 不限制。
 - **超时**：旧同步端点支持执行时限（默认无限），到时终止进程；受管理 Shell Execution 的客户端等待期限不触发自动终止。
-- 无 CPU/内存配额（`RESOURCE_LIMIT_MODE = "none"`）。
+- 无 CPU/内存 cgroup 配额（`RESOURCE_LIMIT_MODE = "none"`）；Linux 上可通过 `taskset -c` 亲和性限制 Runner CPU 核数：按数量取允许核列表的前 N 个（`SCIENCE_AGENT_MAX_CPU_CORES` / 请求 `maxCpuCores`）或按核号列表（`SCIENCE_AGENT_CPU_CORE_IDS`，如 `0-1,4` / 请求 `cpuCoreIds`），两者互斥；所有任务共享所选核，非 Linux 不生效；修改限制会让下一次执行重建持久内核/Shell。
 
 ### 如何查看 / 修改配额
 
@@ -418,8 +418,8 @@ Runner 实例、OS 账号、工作区、命令及失去隔离的影响。拒绝�
 结果未知时须先核实，不会自动重放命令。通过 `execution_status`、
 `execution_logs` 和 `execution_cancel` 观察或取消任务。
 
-直执不等同于沙箱：可访问主机文件、进程、网络和主机存储的凭据，没有 CPU、
-内存或网络隔离。Shell 仅注入最小环境而不注入 Runner 服务凭据，但不能保护主机
+直执不等同于沙箱：可访问主机文件、进程、网络和主机存储的凭据，没有 CPU
+带宽、内存或网络隔离；已配置的 CPU 核数/核号亲和性限制在 Linux 上仍会生效。Shell 仅注入最小环境而不注入 Runner 服务凭据，但不能保护主机
 文件中的凭据。工作区配额和产物记录不代表完整主机审计，主机副作用通常不可回滚。
 取消会终止进程组，无法保证终止已逃离该进程组的后代进程。
 

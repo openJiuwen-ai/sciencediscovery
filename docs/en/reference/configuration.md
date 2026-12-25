@@ -57,6 +57,8 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_EXEC_TIMEOUT_MS` | `0` | Initial sandbox wall-clock timeout (`0` is unlimited) |
 | `SCIENCE_AGENT_MAX_WORKSPACE_BYTES` | `10737418240` (10 GiB) | Runner workspace quota (`0` is unlimited); also seeds system settings |
 | `SCIENCE_AGENT_MAX_OUTPUT_BYTES` | `1073741824` (1 GiB) | Retained stdout+stderr per execution; excess is truncated (`0` disables truncation) |
+| `SCIENCE_AGENT_MAX_CPU_CORES` | `0` | Runner CPU core count limit (first N allowed cores); `0` is unset; mutually exclusive with `SCIENCE_AGENT_CPU_CORE_IDS` |
+| `SCIENCE_AGENT_CPU_CORE_IDS` | empty | Runner CPU core ID list (for example `0-1,4`); empty is unset; mutually exclusive with `SCIENCE_AGENT_MAX_CPU_CORES > 0` |
 | `SCIENCE_AGENT_WORKSPACE_MAX_BYTES` | `10737418240` (10 GiB) | API cumulative upload-workspace limit |
 | `SCIENCE_AGENT_WORKSPACE_UPLOAD_MAX_FILE_BYTES` | `1073741824` (1 GiB) | API per-uploaded-file limit, independent of runner output |
 | `SCIENCE_AGENT_WORKSPACE_UPLOAD_MAX_REQUEST_BYTES` | `10737418240` (10 GiB) | API multipart request limit |

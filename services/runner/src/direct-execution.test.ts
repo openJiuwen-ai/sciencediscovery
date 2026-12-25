@@ -91,6 +91,15 @@ test("explicit direct shell and Python work with missing sandbox and retain outp
   assert.deepEqual(Object.keys(result.environmentVariables).sort(), expectedKeys.sort());
 });
 
+test("explicit direct shell keeps its background descendants alive after the shell exits", async t => {
+  const { config, request, workspaceRoot } = await fixture(t);
+  request.code = "sh -c 'sleep 0.4; printf late > late.txt' >/dev/null 2>&1 & exit 0";
+  const result = await executeDirectShell(config, request, new AbortController().signal);
+  assert.equal(result.exitCode, 0, result.stderr);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 800));
+  assert.equal(await readFile(resolve(workspaceRoot, "late.txt"), "utf8"), "late");
+});
+
 for (const scope of ["missing", "target", "account", "agentId", "workspaceRoot", "cwd"] as const) {
   test(`direct execution rejects ${scope} scope before side effects`, async t => {
     const { config, request, workspaceRoot } = await fixture(t);
