@@ -1039,8 +1039,10 @@ jobs:
       # ⑤ first chat: drive ONE real conversation through the packaged binary
       # and judge the api domain's eight segments plus the end-to-end window.
       #
-      # DAILY AND PACKAGE, PROPOSED on PR #2475 — the package half is a new
-      # tier call awaiting a maintainer's sign-off. The three D1 metrics above
+      # DAILY, PACKAGE AND RELEASE — the release half was added by the owner's
+      # decision (2026-12-25): a release artifact must carry the same ⑤ first
+      # chat and ⑦ prompt-size records Windows/macOS carry, whatever tier
+      # policy said before. The three D1 metrics above
       # are second-scale file operations; this step launches the whole stack
       # (payload unpack, gateway provisioning, a real agent run) and is the one
       # part of the job measured in minutes. A PR that only touches application
@@ -1078,13 +1080,23 @@ jobs:
       # This widens WHICH TIERS RUN the step, not WHAT the step judges. The
       # arguments, the budgets and the verdict logic are untouched.
       #
-      # The `release` profile is deliberately NOT in this condition. It is a
-      # separate tier from `daily` and `package` (tier-policy.mjs lists them
-      # separately); it was excluded from #2377's daily-only scope and is not
-      # part of the `package` proposal either, so widening here would ship an
-      # unagreed gate into the release path. Release wants this at least as
-      # much as they do, so it is a question to settle once real daily and
-      # package numbers exist — not a silent default.
+      # The `release` profile is IN this condition now — owner decision,
+      # 2026-12-25: a release artifact must carry ⑤ first chat and ⑦
+      # prompt-size, the same two records Windows/macOS already ship. Before
+      # this, Release runs skipped the step on both Linux arches: the artifacts
+      # held perf-1/2/6 and the chain's final gates line read `1-installer-
+      # size, 2-install-duration, 6-uninstall-residue` (runs 51622504025 and
+      # 51486048888), while win/mac in the same run carried ⑤⑦.
+      #
+      # On `release` the step is COLLECT-ONLY: continue-on-error, so a red
+      # smoke cannot block the release path (binary reds -> windows-desktop
+      # skipped -> merge-gate fails -> publish does not run). The D3 upload
+      # below is `if: always()`, so whatever the gate wrote is uploaded even
+      # when the step failed — a ⑤ hang still ships its perf-5/perf-7 rows
+      # as evidence. A smoke that never reached the gate (exit 6 serve never
+      # ready, exit 7 chat chain broke) leaves those two files absent, which
+      # is the honest shape: nothing was measured. `daily` and `package` keep
+      # failing the job as before.
       #
       # --hang-only: this runner has no baseline measured on ITS hardware, so
       # only the absolute hang layer is judged here. Say what that means for
@@ -1102,7 +1114,11 @@ jobs:
       # chain step with a prefix indexOf over this whole file, so a Linux step
       # sharing a name prefix would be read in its place.
       - name: Linux first-chat smoke + api gate (D2, ${{ matrix.arch }})
-        if: ${{ needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'package' }}
+        if: ${{ needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'package' || needs.policy.outputs.profile == 'release' }}
+        # Collect-only on release (owner decision 2026-12-25): a red smoke must
+        # not block publishing. daily/package stay gating through the step's
+        # exit code, as before. See the comment block above.
+        continue-on-error: ${{ needs.policy.outputs.profile == 'release' }}
         env:
           SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics

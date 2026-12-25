@@ -272,6 +272,10 @@ test("G9: the payload manifest's agentBackend + fixture ride the size, scan-targ
     "the Linux coverage boundary names ③④ as unmeasured (desktop shell only)");
   assert.ok(result.capabilityDoc.coverage.apiGate.includes("5-first-chat"),
     "⑤ is measured by the Linux api gate, not this extract-only collector");
+  assert.ok(result.capabilityDoc.coverage.apiGate.includes("7-prompt-size"),
+    "⑦ prompt size comes from the same api gate (perf-api-gate.mjs), not this extract-only collector");
+  assert.ok(!result.capabilityDoc.notMeasured.some((x) => /sessions\.chat/.test(x)),
+    "⑤ first chat is measured by the api gate since the Linux smoke landed, so the capability doc must not still list sessions.chat as unmeasured");
 });
 
 test("G9: a manifest without agentBackend records null + fixture none (never a guessed backend)", async () => {
