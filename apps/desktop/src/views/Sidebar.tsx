@@ -317,6 +317,35 @@ export function Sidebar({
   /** 全部 groups every hit by kind; a kind shows only that kind. */
   const [searchKind, setSearchKind] = useState<SearchKindFilter>("all");
 
+  // A single click in the drawer chooses a Session and closes the drawer, but
+  // the second press of a double-click is the rename gesture. Waiting out the
+  // double-click before choosing lets the rename field open instead of the
+  // drawer unmounting on the first click (#2205 review).
+  const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelSessionClick = () => {
+    if (clickTimer.current !== null) {
+      clearTimeout(clickTimer.current);
+      clickTimer.current = null;
+    }
+  };
+  useEffect(() => cancelSessionClick, []);
+  const selectSession = (session: Session) => {
+    if (!onNavigate) {
+      void actions.openSession(session.id, session.projectId);
+      return;
+    }
+    cancelSessionClick();
+    clickTimer.current = setTimeout(() => {
+      clickTimer.current = null;
+      onNavigate();
+      void actions.openSession(session.id, session.projectId);
+    }, 300);
+  };
+  const startRenaming = (session: Session) => {
+    cancelSessionClick();
+    setRenaming({ kind: "session", session, value: sessionTitle(session.title) });
+  };
+
   // The drawer takes the focus when it opens and gives it back when it closes,
   // so a keyboard reader is not left on the page behind the overlay.
   const asideRef = useRef<HTMLElement>(null);
@@ -432,7 +461,12 @@ export function Sidebar({
       onChange={(event) => editValue(event.target.value)}
       onKeyDown={(event) => {
         if (commitsOnEnter(event)) commitRename(next);
-        if (event.key === "Escape") setRenaming(undefined);
+        if (event.key === "Escape") {
+          // Keep the drawer open: Escape leaves the inline rename first and
+          // the surface only closes on a second press (#2205 review).
+          event.stopPropagation();
+          setRenaming(undefined);
+        }
       }}
       value={next.value}
     />
@@ -461,13 +495,10 @@ export function Sidebar({
       <div className={`side-row side-sub${active ? " is-active" : ""}`} key={session.id}>
         <button
           className="side-session"
-          onClick={() => {
-            onNavigate?.();
-            void actions.openSession(session.id, session.projectId);
-          }}
+          onClick={() => selectSession(session)}
           // Double-click is the design's own rename gesture; the `⋯` menu
           // beside the name opens the same field, which keeps it discoverable.
-          onDoubleClick={() => setRenaming({ kind: "session", session, value: sessionTitle(session.title) })}
+          onDoubleClick={() => startRenaming(session)}
           title={`${basename(session)} · ${TEXT.sidebar.renameHint}`}
           type="button"
         >
