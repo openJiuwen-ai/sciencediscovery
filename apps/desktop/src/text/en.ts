@@ -3720,7 +3720,7 @@ export const EN: Text = {
     "transport-error": "The model service could not be reached and the run has stopped. Check your network, proxy settings and model service URL, then retry.",
     unauthorized: "The model service rejected the credentials and the run has stopped. Check the API key and access permissions in System settings' model registry, then retry. If you use the HUAWEI ID credits model, sign in again from the account page first.",
     "content-policy": "The model service's content safety review rejected this request (error code 403): the request may contain sensitive information. The run has stopped. Edit or remove the content and send it again.",
-    "context-window-exceeded": "This conversation is too long for the model's context window, so the run stopped before sending the request. Start a new conversation, or switch to a model with a larger context window.",
+    "context-window-exceeded": "This conversation is too long for the model's context window, so the run stopped. Start a new conversation, or switch to a model with a larger context window.",
     "invalid-tool-call": "The model's tool call arguments could not be parsed. That call was not executed and the run has stopped. Retry; if this persists, switch models.",
     "model-credential-missing": "This model has no saved API key, so the run cannot start. Add one in Settings › Models and try again.",
     "hyperbot-unconfigured": "This build runs on Hyperbot, but its connection is incomplete, so the message could not run. Open Settings › Hyperbot connection, fill in the missing fields and send the message again.",

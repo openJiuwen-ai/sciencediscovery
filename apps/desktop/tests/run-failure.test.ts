@@ -52,11 +52,23 @@ describe("formatRunFailure", () => {
   });
 
   it("maps context-window-exceeded to a context-specific remedy", () => {
-    assert.match(formatRunFailure("context-window-exceeded"), /context window/i);
-    assert.match(formatRunFailure("context-window-exceeded"), /new conversation|switch to a model/i);
+    const english = formatRunFailure("context-window-exceeded");
+    assert.match(english, /context window/i);
+    assert.match(english, /new conversation|switch to a model/i);
+    assert.equal(
+      english,
+      "This conversation is too long for the model's context window, so the run stopped. Start a new conversation, or switch to a model with a larger context window.",
+    );
+    assert.doesNotMatch(english, /before sending/i, "provider-side rejections were sent before failing");
     setLanguage("zh-CN");
-    assert.match(formatRunFailure("context-window-exceeded"), /上下文窗口/);
-    assert.match(formatRunFailure("context-window-exceeded"), /新建会话|切换/);
+    const chinese = formatRunFailure("context-window-exceeded");
+    assert.match(chinese, /上下文窗口/);
+    assert.match(chinese, /新建会话|切换/);
+    assert.equal(
+      chinese,
+      "对话内容超出当前模型的上下文窗口，运行已停止。建议新建会话，或切换到上下文窗口更大的模型。",
+    );
+    assert.doesNotMatch(chinese, /发送请求前/, "provider-side rejections were sent before failing");
   });
 
   it("maps transport-error to an actionable message", () => {
