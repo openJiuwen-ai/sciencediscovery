@@ -17,6 +17,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
 import type { HostExecutionRequest } from "@hyperbot/contracts";
 import type { ExternalWebResult } from "@sciencediscovery/data-source";
+import { resolveContextBudget } from "@sciencediscovery/context";
 import { resolveModelClientPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import { isFatalToolError, lookupModelCatalog } from "@sciencediscovery/schema";
@@ -633,13 +634,47 @@ class HyperbotAgent implements NativeAgentHandle {
     // packaged build that finally ships models-dev.json still wins even if a
     // caller forgot to copy contextWindow onto AgentConfig), and only then the
     // historical 131072 hard fallback that produced nativeWindowTokens=114688.
-    const contextWindow = this.options.config.contextWindow
+    const configuredWindow = this.options.config.contextWindow
       ?? lookupModelCatalog(this.options.config.model)?.contextWindow
       ?? 131_072;
+    // Resolve the effective window first (env override > run facts > default)
+    // so an environment-shrunk window gets a quarter-window output reserve and
+    // the wire output ceiling, host window, budget and revision all derive from
+    // the same resolved values.
+    let outputReserveTokens = modelPolicy.maxTokens;
     if (this.config.mode === "gateway") {
-      modelPolicy.maxTokens = Math.min(modelPolicy.maxTokens, Math.max(1, Math.floor(contextWindow / 4)));
+      const windowProbe = resolveContextBudget(process.env, {
+        modelContextTokens: configuredWindow,
+        outputReserveTokens: 1,
+      });
+      const effectiveWindow = windowProbe.modelContextTokens!;
+      outputReserveTokens = windowProbe.sources?.outputReserveTokens === "env"
+        ? windowProbe.outputReserveTokens!
+        : Math.min(modelPolicy.maxTokens, Math.max(1, Math.floor(effectiveWindow / 4)));
     }
-    const windowTokens = this.config.mode === "gateway" ? Math.max(1, contextWindow - modelPolicy.maxTokens) : undefined;
+    // Hyperbot's host trims to `windowTokens`, but that is not a token-budget
+    // gate: a request assembled around a large tool result can still exceed
+    // the serving window. Apply the same shared pre-flight budget as Swarm.
+    const resolvedBudget = this.config.mode === "gateway"
+      ? resolveContextBudget(process.env, {
+        modelContextTokens: configuredWindow,
+        outputReserveTokens,
+      })
+      : undefined;
+    if (this.config.mode === "gateway" && resolvedBudget !== undefined) {
+      modelPolicy.maxTokens = Math.min(modelPolicy.maxTokens, resolvedBudget.outputReserveTokens!);
+    }
+    const windowTokens = this.config.mode === "gateway" && resolvedBudget !== undefined
+      ? Math.max(1, resolvedBudget.modelContextTokens! - resolvedBudget.outputReserveTokens!)
+      : undefined;
+    const inputBudget = resolvedBudget === undefined
+      ? undefined
+      : {
+        modelContextTokens: resolvedBudget.modelContextTokens!,
+        outputReserveTokens: resolvedBudget.outputReserveTokens!,
+        ...(resolvedBudget.windowTokens === undefined ? {} : { windowTokens: resolvedBudget.windowTokens }),
+        ...(resolvedBudget.sources === undefined ? {} : { sources: resolvedBudget.sources }),
+      };
     // Keep protectedInstructions free of the per-turn run contract so the system/tools
     // prefix stays cacheable across user messages (same idea as JiuwenSwarm systemPromptTail).
     const protectedInstructions = tools?.systemPrompt ?? (this.options.workflowInstructions ?? "");
@@ -808,7 +843,7 @@ class HyperbotAgent implements NativeAgentHandle {
               }
               await trajectory.modelCompleted(turn, history, call);
             },
-          }, this.options.resolveModelToken);
+          }, this.options.resolveModelToken, inputBudget);
       }
       // Let the submission settle before cancellation. The external ID is available
       // even when a transport error hides an accepted receipt.

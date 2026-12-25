@@ -9866,6 +9866,91 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
   assert.doesNotMatch(await readFile(resolve(tempRoot, "catalog.sqlite"), "utf8"), /provider-secret-must-stay-write-only|zhipu-token/);
 });
 
+test("adding a listed model stores the endpoint-reported window for later listings and runs", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `provider-endpoint-facts-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+
+  let listed = { context_length: 98_304, id: "fixture-window", max_tokens: 8_192 };
+  const upstream = createHttpServer((request, response) => {
+    if (request.url !== "/v1/models") {
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "not found" }));
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ data: [listed] }));
+  });
+  await new Promise<void>((resolveListen) => upstream.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => upstream.close(() => resolveClose())));
+  const upstreamOrigin = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+  const { origin } = await startTestApi(context, tempRoot);
+  const provider = await jsonRequest<ModelProvider>(`${origin}/api/providers`, {
+    body: JSON.stringify({
+      apiToken: "fixture-secret",
+      baseUrl: `${upstreamOrigin}/v1`,
+      modelDiscovery: "openai-models",
+      name: "Window fixture",
+    }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(provider.response.status, 201);
+  const modelsUrl = `${origin}/api/providers/${provider.body.id}/models`;
+  const listing = await jsonRequest<ProviderModelList>(modelsUrl, { headers: authorization });
+  assert.equal(listing.response.status, 200);
+  assert.deepEqual(listing.body.models[0]?.remote, { contextWindow: 98_304, maxOutputTokens: 8_192 });
+
+  const added = await jsonRequest<ModelProfile>(modelsUrl, {
+    body: JSON.stringify({ model: "fixture-window" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(added.response.status, 201);
+  assert.deepEqual(added.body.endpointFacts, { contextWindow: 98_304, maxOutputTokens: 8_192 });
+  const profiles = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  assert.deepEqual(profiles.body.find((profile) => profile.id === added.body.id)?.endpointFacts,
+    { contextWindow: 98_304, maxOutputTokens: 8_192 });
+
+  // A later listing that omits the limits still answers from the saved snapshot.
+  listed = { id: "fixture-window" } as never;
+  const refreshed = await jsonRequest<ProviderModelList>(`${modelsUrl}?refresh=1`, { headers: authorization });
+  assert.equal(refreshed.response.status, 200);
+  assert.deepEqual(refreshed.body.models[0]?.remote, { contextWindow: 98_304, maxOutputTokens: 8_192 });
+
+  // A fresh, narrower listing wins over the stored snapshot.
+  listed = { context_length: 32_768, id: "fixture-window" } as never;
+  const narrowed = await jsonRequest<ProviderModelList>(`${modelsUrl}?refresh=1`, { headers: authorization });
+  assert.equal(narrowed.response.status, 200);
+  assert.equal(narrowed.body.models[0]?.remote?.contextWindow, 32_768);
+  assert.equal(narrowed.body.models[0]?.remote?.maxOutputTokens, 8_192,
+    "a field omitted by the live listing keeps the saved value");
+  const readdedNarrow = await jsonRequest<ModelProfile>(modelsUrl, {
+    body: JSON.stringify({ model: "fixture-window" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(readdedNarrow.response.status, 201);
+  assert.deepEqual(readdedNarrow.body.endpointFacts, { contextWindow: 32_768, maxOutputTokens: 8_192 },
+    "a live limit updates its field while an omitted field keeps the saved snapshot");
+
+  // Re-adding the model after a listing that only reports vision must not
+  // discard the saved endpoint-limit snapshot.
+  listed = { id: "fixture-window", vision: true } as never;
+  const visionOnly = await jsonRequest<ProviderModelList>(`${modelsUrl}?refresh=1`, { headers: authorization });
+  assert.equal(visionOnly.response.status, 200);
+  assert.equal(visionOnly.body.models[0]?.remote?.contextWindow, 32_768);
+  const readded = await jsonRequest<ModelProfile>(modelsUrl, {
+    body: JSON.stringify({ model: "fixture-window" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(readded.response.status, 201);
+  assert.deepEqual(readded.body.endpointFacts, { contextWindow: 32_768, maxOutputTokens: 8_192 },
+    "re-adding a model keeps saved endpoint facts the live listing omitted");
+});
+
 test("the draft connection probe asks the endpoint without saving a provider or a model", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `draft-connection-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

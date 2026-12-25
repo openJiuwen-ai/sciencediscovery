@@ -312,3 +312,24 @@ test("a gateway record outranks the class the adapter reported", () => {
     "stream-dropped",
   );
 });
+
+test("context-window overflows classify as their own typed failure", () => {
+  const typed = Object.assign(new Error("Model input exceeds the resolved context window"), { code: "context-window-exceeded" });
+  assert.equal(classifyRunFailure(typed), "context-window-exceeded");
+  assert.equal(
+    classifyRunFailure(new Error("Model request failed with status 400: This model's maximum context length is 1000 tokens")),
+    "context-window-exceeded",
+  );
+  assert.equal(
+    classifyRunFailure(new Error("interaction round execution failed: model stream unknown; gateway request chatcmpl-1; context window exceeded")),
+    "context-window-exceeded",
+  );
+  assert.equal(
+    classifyRunFailure(new Error("interaction round execution failed: model stream provider_http; gateway request chatcmpl-1; http status 400; context window exceeded")),
+    "context-window-exceeded",
+  );
+  assert.equal(
+    classifyRunFailure(new Error("interaction round execution failed; adapter failure context-window-exceeded")),
+    "context-window-exceeded",
+  );
+});

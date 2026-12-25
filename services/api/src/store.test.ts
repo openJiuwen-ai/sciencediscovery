@@ -52,6 +52,7 @@ import { API_TEST_CATALOG_RECORDS, installApiTestModelCatalog } from "./model-ca
 import { generateSshKeyPair } from "@sciencediscovery/executor";
 import { encryptModelApiToken } from "./store/secrets.js";
 import { normalizeMemoryGraphSettings } from "./store/settings.js";
+import { resolveRunModelFacts } from "./runs/index.js";
 
 test("Runner recovery policy is opt-in, validated and persisted independently of runtime settings", async t => {
   const root = resolve(process.cwd(), ".tmp/r", `recovery-${randomUUID()}`);
@@ -6093,6 +6094,84 @@ test("facts the user states for a model are persisted and survive a reopen", asy
   assert.deepEqual(saved.facts, added.facts, "the overrides are still there after a restart");
   assert.equal(saved.vision, true);
   assert.equal(resolveModelFacts({ user: saved.facts }).contextWindow, 262_144);
+});
+
+test("endpoint-listed window facts are persisted with the model until its endpoint changes", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `model-endpoint-facts-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  installApiTestModelCatalog();
+
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const provider = await store.createProvider({ apiToken: "provider-token", presetId: "openai" });
+  const added = await store.materializeProviderModel(provider.id, "gpt-5.5", {
+    endpointFacts: { contextWindow: 65_536, maxOutputTokens: 4_096, vision: true } as never,
+  });
+  assert.deepEqual(added.endpointFacts, { contextWindow: 65_536, maxOutputTokens: 4_096 },
+    "only the endpoint limits are kept, not unrelated listing flags");
+  const resolved = resolveRunModelFacts(added, "openai");
+  assert.equal(resolved.contextWindow, 65_536);
+  assert.equal(resolved.origins.contextWindow, "remote");
+  assert.equal(resolved.maxOutputTokens, 4_096);
+
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.deepEqual(reopened.getModel(added.id)?.endpointFacts, added.endpointFacts,
+    "a restart keeps the endpoint listing snapshot");
+
+  // Re-adding without endpointFacts leaves the saved snapshot alone; stating
+  // invalid limits replaces it with a clean normalised value.
+  const untouched = await reopened.materializeProviderModel(provider.id, "gpt-5.5", {});
+  assert.deepEqual(untouched.endpointFacts, added.endpointFacts);
+  const cleaned = await reopened.materializeProviderModel(provider.id, "gpt-5.5", {
+    endpointFacts: { contextWindow: 0, maxOutputTokens: 8_192 } as never,
+  });
+  assert.deepEqual(cleaned.endpointFacts, { maxOutputTokens: 8_192 });
+
+  // A different endpoint must not inherit the old server's window.
+  await reopened.updateProvider(provider.id, { baseUrl: "https://another.example/v1" });
+  assert.equal(reopened.getModel(added.id)?.endpointFacts, undefined,
+    "changing the provider base URL clears endpoint-listed facts");
+});
+
+test("changing a model id clears endpoint-listed window facts while other edits keep them", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `model-endpoint-facts-model-switch-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  installApiTestModelCatalog();
+
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const provider = await store.createProvider({ apiToken: "provider-token", presetId: "openai" });
+  const added = await store.materializeProviderModel(provider.id, "gpt-5.5", {
+    endpointFacts: { contextWindow: 65_536, maxOutputTokens: 4_096 },
+  });
+  const relabelled = await store.updateModel(added.id, {
+    apiProtocol: added.apiProtocol,
+    baseUrl: added.baseUrl,
+    model: added.model,
+    name: "Relabelled model",
+    vision: false,
+  });
+  assert.deepEqual(relabelled.endpointFacts, { contextWindow: 65_536, maxOutputTokens: 4_096 },
+    "editing metadata keeps the endpoint listing snapshot");
+
+  const switched = await store.updateModel(added.id, {
+    apiProtocol: added.apiProtocol,
+    baseUrl: added.baseUrl,
+    model: "gpt-5.5-switched",
+    name: "Relabelled model",
+    vision: false,
+  });
+  assert.equal(switched.model, "gpt-5.5-switched");
+  assert.equal(switched.endpointFacts, undefined,
+    "a different model id must not inherit the previous model's endpoint limits");
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getModel(added.id)?.endpointFacts, undefined);
+  reopened.close();
+  store.close();
 });
 
 test("refreshing the model catalog does not overwrite what the user stated", async (context) => {

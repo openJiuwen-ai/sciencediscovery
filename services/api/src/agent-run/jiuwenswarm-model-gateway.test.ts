@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ModelRequestError, type ModelClientPolicy, type ModelTurn, type ModelUsage, type ModelWireDiagnostics, type streamModelTurn } from "@sciencediscovery/model";
+import { ConservativeTokenEstimator } from "@sciencediscovery/context";
 
 import { configureApiLogging } from "../logging.js";
 import { disabledMcpToolResultFeedback, isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, prepareModelGateway, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
@@ -139,6 +140,22 @@ async function gatewayWithLifecycle(streamer: typeof streamModelTurn, lifecycle:
   const started = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, lifecycle);
   return { ...started, controller };
 }
+
+async function gatewayWithBudget(
+  streamer: typeof streamModelTurn,
+  inputBudget: { modelContextTokens: number; outputReserveTokens: number; windowTokens?: number },
+  lifecycle?: ModelGatewayLifecycle,
+) {
+  const controller = new AbortController();
+  const started = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, lifecycle,
+    undefined, undefined, inputBudget);
+  return { ...started, controller };
+}
+
+const toolsOf = (message: Record<string, unknown>) => {
+  const calls = Array.isArray(message.tool_calls) ? message.tool_calls as Array<{ id?: string }> : [];
+  return calls.flatMap((call) => typeof call.id === "string" ? [call.id] : []);
+};
 
 const post = (g: { url: string; token: string }, body: unknown, token = g.token) =>
   fetch(`${g.url}/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -2419,4 +2436,380 @@ test("SCIENCE_AGENT_PROMPT_CACHE=0 disables cache hints while keeping systemVola
   }
   assert.equal(seen[0]!.policy.promptCache, undefined);
   assert.equal(seen[0]!.systemPrompt, "Stable prefix\n\nPending reads: []");
+});
+
+test("a request inside the resolved context window reaches the streamer and reports its budget", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const budgets: Array<Record<string, unknown>> = [];
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 2_000, outputReserveTokens: 500 }, {
+    progress() {},
+    onUsage(_usage, budget) { budgets.push({ ...budget! }); },
+  });
+  try {
+    const response = await post(g, { stream: false, messages: [{ role: "user", content: "hello" }] });
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(budgets.length, 1);
+    assert.equal(budgets[0]?.modelContextTokens, 2_000);
+    assert.equal(budgets[0]?.outputReserveTokens, 500);
+    assert.equal(budgets[0]?.maxInputTokens, 1_500);
+    assert.ok(Number(budgets[0]?.estimatedInputTokens) > 0);
+    assert.ok(Number(budgets[0]?.estimatedInputTokens) <= 1_500);
+  } finally { await g.close(); }
+});
+
+test("an over-budget task history drops oldest complete units while preserving pairing and the task anchor", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 600, outputReserveTokens: 200 });
+  const oldTurn = (index: number) => [
+    { role: "user", content: `old request ${index} ` + "u".repeat(600) },
+    { role: "assistant", content: "calling", tool_calls: [{ id: `call-${index}`, type: "function", function: { name: "echo", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: `call-${index}`, content: `tool result ${index} ` + "r".repeat(2_000) },
+  ];
+  const messages = [
+    ...oldTurn(1),
+    ...oldTurn(2),
+    ...oldTurn(3),
+    { role: "user", content: "current task" },
+  ];
+  try {
+    const response = await post(g, { stream: false, messages });
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.length < messages.length, "the over-budget history must be shortened before dispatch");
+    assert.ok(sent.some((message) => message.role === "user" && message.content === "current task"),
+      "the latest task anchor is retained");
+    assert.ok(!sent.some((message) => String(message.content).startsWith("old request 1 ")),
+      "the oldest complete turn is removed with its tool exchange");
+    const knownIds = new Set(sent.flatMap(toolsOf));
+    for (const message of sent) {
+      if (message.role === "tool") {
+        assert.equal(typeof message.tool_call_id, "string");
+        assert.ok(knownIds.has(message.tool_call_id as string), "every kept tool result keeps its assistant call");
+      }
+    }
+  } finally { await g.close(); }
+});
+
+test("an oversized latest tool result is clipped in place without breaking its tool-call pair", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 600, outputReserveTokens: 200 });
+  const messages = [
+    { role: "user", content: "inspect the result" },
+    { role: "assistant", content: "calling", tool_calls: [{ id: "call-big", type: "function", function: { name: "echo", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call-big", content: "head " + "z".repeat(4_000) + " tail" },
+  ];
+  try {
+    const response = await post(g, { stream: false, messages });
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    const tool = sent.find((message) => message.role === "tool") as { tool_call_id?: string; content?: string };
+    assert.equal(tool?.tool_call_id, "call-big");
+    assert.ok(typeof tool?.content === "string" && tool.content.length < 4_000, "the tool result must be clipped");
+    assert.match(tool.content, /truncated to fit the model context window/);
+    const assistant = sent.find((message) => message.role === "assistant")!;
+    assert.ok(toolsOf(assistant).includes("call-big"), "clipping keeps the assistant tool call paired with its result");
+  } finally { await g.close(); }
+});
+
+test("an over-budget task request that cannot fit is rejected before the streamer with a typed context-window failure", async () => {
+  for (const stream of [false, true]) {
+    const { calls, streamer } = fakeStreamer(answer());
+    const g = await gatewayWithBudget(streamer, { modelContextTokens: 200, outputReserveTokens: 100 });
+    try {
+      const response = await post(g, { stream, messages: [{ role: "user", content: "x".repeat(4_000) }] });
+      assert.equal(response.status, 400);
+      const body = await response.json() as { error?: { code?: string; message?: string } };
+      assert.equal(body.error?.code, "context-window-exceeded");
+      assert.match(body.error?.message ?? "", /resolved input budget/);
+      assert.equal(calls.length, 0, "an over-budget request must not reach the streamer");
+      assert.equal(g.lastStreamFailure()?.contextWindowExceeded, true);
+      assert.match(g.lastStreamFailure()?.requestId ?? "", /^chatcmpl-/);
+    } finally { await g.close(); }
+  }
+});
+
+test("an over-budget Swarm compaction sends a bounded history slice that keeps the compression instruction", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 500, outputReserveTokens: 100 });
+  const instruction = "## NON-NEGOTIABLE OUTPUT RULES\nDo NOT call any tools.\nYou are an Execution State Compression Assistant.\n<coverage_check>\n<state_snapshot>";
+  const oldMessages = Array.from({ length: 8 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    content: `history ${index} ` + "h".repeat(300),
+  }));
+  const body = { stream: false, messages: [...oldMessages, { role: "user", content: instruction }], tools: [] };
+  try {
+    assert.equal(isSwarmCompaction(body), true);
+    const response = await post(g, body);
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.length < body.messages.length, "compaction must receive a bounded slice, not the whole history");
+    assert.equal(sent.at(-1)?.content, instruction, "the compression instruction is always retained");
+    assert.ok(sent.some((message) => String(message.content).startsWith("history 7 ")),
+      "the slice keeps the newest history that fits");
+    assert.ok(!sent.some((message) => String(message.content).startsWith("history 0 ")),
+      "the oldest history is dropped from the compaction slice");
+    const estimator = new ConservativeTokenEstimator();
+    const estimated = estimator.estimateSystemPrompt("")
+      + sent.reduce((total, message) => total + estimator.estimateMessage(message), 0);
+    assert.ok(estimated <= 400, `bounded compaction slice must stay inside maxInputTokens, got ${estimated}`);
+  } finally { await g.close(); }
+});
+
+test("a compaction whose minimum instruction alone exceeds the window fails clearly with the typed failure", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 100, outputReserveTokens: 50 });
+  const instruction = "## NON-NEGOTIABLE OUTPUT RULES\nDo NOT call any tools.\nYou are an Execution State Compression Assistant.\n<coverage_check>\n<state_snapshot>"
+    + "y".repeat(1_000);
+  try {
+    const response = await post(g, { stream: false, messages: [{ role: "user", content: "short history" }, { role: "user", content: instruction }] });
+    assert.equal(response.status, 400);
+    const body = await response.json() as { error?: { code?: string } };
+    assert.equal(body.error?.code, "context-window-exceeded");
+    assert.equal(calls.length, 0);
+    assert.equal(g.lastStreamFailure()?.contextWindowExceeded, true, "auxiliary context-window failure is still recorded");
+  } finally { await g.close(); }
+});
+
+test("a provider input-too-large 400 is recorded as a typed context-window failure", async () => {
+  const { calls, streamer } = fakeStreamer(new ModelRequestError("This model's maximum context length is 1000 tokens", 400));
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 100_000, outputReserveTokens: 1_000 });
+  try {
+    const response = await post(g, { stream: false, messages: [{ role: "user", content: "hello" }] });
+    assert.equal(response.status, 400);
+    const failure = g.lastStreamFailure();
+    assert.equal(failure?.httpStatus, 400);
+    assert.equal(failure?.classification, "provider_http");
+    assert.equal(failure?.contextWindowExceeded, true);
+    assert.equal(calls.length, 1, "a provider 400 is not replayed by the gateway");
+  } finally { await g.close(); }
+});
+
+test("a single-turn over-budget task evicts oldest complete tool exchanges and keeps the task anchor", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 1_400, outputReserveTokens: 200 });
+  const task = "TASK: keep this request\n" + "t".repeat(200);
+  const exchanges = Array.from({ length: 12 }, (_, index) => [
+    {
+      role: "assistant", content: "calling",
+      tool_calls: [{ id: `call-${index}`, type: "function", function: { name: "echo", arguments: "{}" } }],
+    },
+    { role: "tool", tool_call_id: `call-${index}`, content: `tool result ${index} ` + "r".repeat(400) },
+  ]).flat();
+  const messages = [{ role: "user", content: task }, ...exchanges];
+  try {
+    const response = await post(g, { stream: false, messages });
+    assert.equal(response.status, 200, "a long single-user-turn history must degrade instead of rejecting");
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.length < messages.length, "old complete tool exchanges are evicted");
+    assert.ok(sent.some((message) => message.role === "user" && message.content === task),
+      "the real single-turn task anchor is preserved");
+    assert.ok(sent.some((message) => message.tool_call_id === "call-11"),
+      "the newest complete tool exchange is preserved");
+    assert.ok(!sent.some((message) => message.tool_call_id === "call-0"),
+      "the oldest complete tool exchange is evicted");
+    const knownIds = new Set(sent.flatMap(toolsOf));
+    for (const message of sent) {
+      if (message.role === "tool") {
+        assert.equal(typeof message.tool_call_id, "string");
+        assert.ok(knownIds.has(message.tool_call_id as string), "every kept tool result keeps its assistant call");
+      }
+    }
+  } finally { await g.close(); }
+});
+
+test("a large registered image fits the gateway budget and reaches the streamer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gateway-vision-budget-"));
+  const png = Buffer.concat([
+    Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"),
+    Buffer.alloc(300_000),
+  ]);
+  await writeFile(join(root, "large.png"), png);
+  const marker = await registerVisionImage(join(root, "large.png"));
+  assert.ok(marker);
+  const { calls, streamer } = fakeStreamer(answer());
+  const controller = new AbortController();
+  const token = "tokentokentokentokentoken";
+  const gateway = prepareModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, undefined,
+    token, undefined, true, undefined, { modelContextTokens: 131_072, outputReserveTokens: 32_768 });
+  const server = createServer((request, response) => { void gateway.handle(request, response); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-flash",
+        messages: [
+          { role: "user", content: "Describe the figure." },
+          { role: "assistant", content: "", tool_calls: [
+            { id: "c1", type: "function", function: { name: "read_file", arguments: "{}" } },
+          ] },
+          { role: "tool", tool_call_id: "c1", content: `The figure is attached.\n${marker}` },
+        ],
+      }),
+    });
+    assert.equal(response.status, 200, "a 300 KB image must not be rejected as 100k text tokens");
+    await response.text();
+    assert.equal(calls.length, 1);
+    const history = calls[0]!.history as Array<{ role: string; content: unknown }>;
+    const imageMessage = history.at(-1)!;
+    const parts = imageMessage.content as Array<{ type: string; image_url?: { url?: string } }>;
+    const image = parts.find((part) => part.type === "image_url");
+    assert.ok(image?.image_url?.url?.startsWith("data:image/png;base64,"), "the registered image reaches the streamer");
+    assert.ok((image?.image_url?.url?.length ?? 0) > 300_000, "the full image payload is preserved");
+  } finally {
+    server.close();
+    controller.abort();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("evicting an over-budget history keeps the real task anchor when a registered image is attached", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gateway-vision-anchor-"));
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await writeFile(join(root, "small.png"), png);
+  const marker = await registerVisionImage(join(root, "small.png"));
+  assert.ok(marker);
+  const { calls, streamer } = fakeStreamer(answer());
+  const controller = new AbortController();
+  const token = "tokentokentokentokentoken";
+  const gateway = prepareModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, undefined,
+    token, undefined, true, undefined, { modelContextTokens: 3_000, outputReserveTokens: 200 });
+  const server = createServer((request, response) => { void gateway.handle(request, response); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const task = "TASK: keep this real request\n" + "t".repeat(200);
+  const exchanges = Array.from({ length: 20 }, (_, index) => [
+    {
+      role: "assistant", content: "calling",
+      tool_calls: [{ id: `call-${index}`, type: "function", function: { name: "echo", arguments: "{}" } }],
+    },
+    {
+      role: "tool", tool_call_id: `call-${index}`,
+      content: index === 19 ? `tool result ${index} ${marker} ` + "r".repeat(400) : `tool result ${index} ` + "r".repeat(400),
+    },
+  ]).flat();
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "deepseek-flash", messages: [{ role: "user", content: task }, ...exchanges] }),
+    });
+    assert.equal(response.status, 200, "the history must degrade instead of rejecting");
+    await response.text();
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.some((message) => message.role === "user" && message.content === task),
+      "the real task anchor is not displaced by the gateway's synthetic image attachment");
+    assert.ok(sent.some((message) => message.tool_call_id === "call-19"), "the newest exchange is kept");
+    assert.ok(!sent.some((message) => message.tool_call_id === "call-0"), "old exchanges are evicted");
+    assert.ok(sent.some((message) => Array.isArray(message.content)
+      && message.content.some((part: { type?: string }) => part.type === "image_url")),
+    "the synthetic image attachment is still delivered");
+  } finally {
+    server.close();
+    controller.abort();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("evicting an over-budget history with a registered image and live review feedback keeps the real task anchor", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gateway-vision-anchor-feedback-"));
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await writeFile(join(root, "small.png"), png);
+  const marker = await registerVisionImage(join(root, "small.png"));
+  assert.ok(marker);
+  const { calls, streamer } = fakeStreamer(answer());
+  const controller = new AbortController();
+  const token = "tokentokentokentokentoken";
+  const feedback = "Audit audit-task-1:\nReviewer findings: inspect the attached image.";
+  const gateway = prepareModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, {
+    progress() {},
+    takeReviewFeedback: () => feedback,
+  }, token, undefined, true, undefined, { modelContextTokens: 3_000, outputReserveTokens: 200 });
+  const server = createServer((request, response) => { void gateway.handle(request, response); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const task = "TASK: keep this real request\n" + "t".repeat(200);
+  const exchanges = Array.from({ length: 20 }, (_, index) => [
+    {
+      role: "assistant", content: "calling",
+      tool_calls: [{ id: `call-${index}`, type: "function", function: { name: "echo", arguments: "{}" } }],
+    },
+    {
+      role: "tool", tool_call_id: `call-${index}`,
+      content: index === 19 ? `tool result ${index} ${marker} ` + "r".repeat(400) : `tool result ${index} ` + "r".repeat(400),
+    },
+  ]).flat();
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "deepseek-flash", messages: [{ role: "user", content: task }, ...exchanges] }),
+    });
+    assert.equal(response.status, 200, "the history must degrade instead of rejecting");
+    await response.text();
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.some((message) => message.role === "user" && message.content === task),
+      "the real task anchor is not displaced after review feedback rewrites the attachment");
+    assert.ok(sent.some((message) => message.tool_call_id === "call-19"), "the newest exchange is kept");
+    assert.ok(!sent.some((message) => message.tool_call_id === "call-0"), "old exchanges are evicted");
+    const attachment = sent.find((message) => Array.isArray(message.content)
+      && message.content.some((part: { type?: string }) => part.type === "image_url"));
+    assert.ok(attachment, "the synthetic image attachment is still delivered");
+    const parts = attachment!.content as Array<{ type?: string; text?: string }>;
+    assert.ok(parts.some((part) => part.type === "text" && part.text === feedback),
+      "the live review feedback stays attached to the image message");
+  } finally {
+    server.close();
+    controller.abort();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an over-budget single-turn task with a trailing steer keeps the task history and the steer", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const steer = "Focus on the second file instead.";
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 1_400, outputReserveTokens: 200 }, {
+    progress() {},
+    steerHistory: () => [{ id: "steer-1", content: steer }],
+  });
+  const task = "TASK: keep this request\n" + "t".repeat(200);
+  const exchanges = Array.from({ length: 12 }, (_, index) => [
+    {
+      role: "assistant", content: "calling",
+      tool_calls: [{ id: `call-${index}`, type: "function", function: { name: "echo", arguments: "{}" } }],
+    },
+    { role: "tool", tool_call_id: `call-${index}`, content: `tool result ${index} ` + "r".repeat(400) },
+  ]).flat();
+  const messages = [{ role: "user", content: task }, ...exchanges];
+  try {
+    const response = await post(g, { stream: false, messages });
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.length < messages.length, "old complete tool exchanges are evicted");
+    assert.ok(sent.some((message) => message.role === "user" && message.content === task),
+      "the real task anchor is not displaced by the trailing steer");
+    assert.ok(sent.some((message) => message.role === "user" && message.content === steer),
+      "the trailing steer is still delivered");
+    assert.ok(sent.some((message) => message.tool_call_id === "call-11"),
+      "the newest tool evidence is preserved alongside the task and steer");
+    assert.ok(!sent.some((message) => message.tool_call_id === "call-0"),
+      "the oldest complete tool exchange is evicted");
+    const knownIds = new Set(sent.flatMap(toolsOf));
+    for (const message of sent) {
+      if (message.role === "tool") {
+        assert.equal(typeof message.tool_call_id, "string");
+        assert.ok(knownIds.has(message.tool_call_id as string), "every kept tool result keeps its assistant call");
+      }
+    }
+  } finally { await g.close(); }
 });

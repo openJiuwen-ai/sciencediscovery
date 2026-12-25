@@ -1788,6 +1788,201 @@ test("Hyperbot uses the installed catalog window when AgentConfig omits contextW
   }
 });
 
+test("Hyperbot resolves the effective env window before clamping its output budget and host window", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-env-window-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const gatewayToken = "science-hyperbot-model-fixture-token";
+  let base: URL;
+  let externalId: string;
+  let state = "queued";
+  const submissions: Array<Record<string, any>> = [];
+  const providerBodies: Array<Record<string, any>> = [];
+  const saved = {
+    contextModel: process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS,
+    contextReserve: process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS,
+    contextWindow: process.env.SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS,
+    llmMax: process.env.SCIENCE_AGENT_LLM_MAX_TOKENS,
+  };
+  const execution = () => ({
+    externalId,
+    run: { id: "host-run", state, output: state === "succeeded" ? "Window accepted." : null },
+  });
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        providerBodies.push(JSON.parse(Buffer.concat(chunks).toString()));
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Window accepted." } }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const submission = JSON.parse(Buffer.concat(chunks).toString());
+        submissions.push(submission);
+        ({ externalId } = submission);
+        const modelRequest = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+          method: "POST",
+          headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "fixture",
+            messages: [{ role: "user", content: "Reply with the window result." }],
+            stream: true,
+          }),
+          signal: AbortSignal.timeout(6000),
+        });
+        assert.equal(modelRequest.status, 200);
+        await modelRequest.text();
+        state = "succeeded";
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(`id: 1\ndata: ${JSON.stringify({
+          id: 1, runId: "host-run", attempt: 0, type: "run.state_changed", state,
+        })}\n\n`);
+      } else {
+        response.end(JSON.stringify(execution()));
+      }
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  try {
+    delete process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS;
+    delete process.env.SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS;
+    process.env.SCIENCE_AGENT_LLM_MAX_TOKENS = "65536";
+    const scenarios = [
+      { label: "default 131072 window", envModel: undefined, wireMaxTokens: 32_768, hostWindowTokens: 98_304 },
+      { label: "env window 32768", envModel: "32768", wireMaxTokens: 8_192, hostWindowTokens: 24_576 },
+      { label: "env window 8192", envModel: "8192", wireMaxTokens: 2_048, hostWindowTokens: 6_144 },
+    ];
+    for (const scenario of scenarios) {
+      if (scenario.envModel === undefined) delete process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS;
+      else process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS = scenario.envModel;
+      state = "queued";
+      submissions.length = 0;
+      providerBodies.length = 0;
+      const unused = async () => { throw new Error("local tools were invoked"); };
+      const handle = createHyperbotAgentFactory({
+        url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
+      })({
+        config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir, contextWindow: 131_072 },
+        enabledConnectorIds: [], sessionId: `session-${scenario.envModel ?? "default"}`, workspaceRoot, runTimeoutMs: 8000,
+        versioning: { agentId: "main", trajectoryId: `trajectory-${scenario.envModel ?? "default"}`, requestExecutionId: `execution-${scenario.envModel ?? "default"}` },
+        executePython: unused, executeShell: unused,
+      });
+      const result = await handle.execute("Reply with the window result.");
+      assert.equal(result.finalMessages.at(-1)?.role, "assistant");
+      assert.equal(submissions.length, 1);
+      assert.equal(submissions[0]?.context?.windowTokens, scenario.hostWindowTokens,
+        `${scenario.label} must size the host window from the resolved budget`);
+      assert.equal(providerBodies.length, 1);
+      assert.equal(providerBodies[0]?.max_tokens, scenario.wireMaxTokens,
+        `${scenario.label} must clamp the wire output ceiling to the same reserve`);
+    }
+  } finally {
+    for (const [name, value] of [
+      ["SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS", saved.contextModel],
+      ["SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS", saved.contextReserve],
+      ["SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS", saved.contextWindow],
+      ["SCIENCE_AGENT_LLM_MAX_TOKENS", saved.llmMax],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot rejects an over-window model request locally with a typed 400 and never calls the provider", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-context-budget-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const gatewayToken = "science-hyperbot-context-budget-token";
+  let base: URL;
+  let externalId: string;
+  let state = "queued";
+  let providerCalls = 0;
+  let gatewayStatus = 0;
+  let gatewayCode: string | undefined;
+  const execution = () => ({
+    externalId,
+    run: { id: "host-run", state, output: state === "succeeded" ? "Accepted." : null },
+  });
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        providerCalls += 1;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Accepted." } }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()));
+        const modelRequest = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+          method: "POST",
+          headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "fixture",
+            messages: [{ role: "user", content: "x".repeat(200_000) }],
+            stream: true,
+          }),
+          signal: AbortSignal.timeout(6000),
+        });
+        gatewayStatus = modelRequest.status;
+        gatewayCode = ((await modelRequest.json()) as { error?: { code?: string } }).error?.code;
+        state = "failed";
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(`id: 1\ndata: ${JSON.stringify({
+          id: 1, runId: "host-run", attempt: 0, type: "run.state_changed", state,
+        })}\n\n`);
+      } else {
+        response.end(JSON.stringify(execution()));
+      }
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  try {
+    const unused = async () => { throw new Error("local tools were invoked"); };
+    const handle = createHyperbotAgentFactory({
+      url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
+    })({
+      config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir, contextWindow: 32_768 },
+      enabledConnectorIds: [], sessionId: "session", workspaceRoot, runTimeoutMs: 8000,
+      versioning: { agentId: "main", trajectoryId: "trajectory", requestExecutionId: "execution" },
+      executePython: unused, executeShell: unused,
+    });
+    await assert.rejects(handle.execute("Fetch a very large report."), /Context window exceeded/);
+    assert.equal(gatewayStatus, 400, "the local budget rejection is a 400, not an upstream failure");
+    assert.equal(gatewayCode, "context-window-exceeded");
+    assert.equal(providerCalls, 0, "the provider is never called once the request cannot fit");
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("Hyperbot gateway rewrites a switched-off selected MCP tool rejection on the model wire", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-disabled-mcp-"));
   const workspaceRoot = join(dataDir, "workspace");

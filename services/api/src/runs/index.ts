@@ -105,6 +105,7 @@ import type {
   DecideRemoteJobRequest,
   IdeaTreeSettings,
   JsonSchema,
+  ModelProfile,
   Subagent,
   SubagentInput,
   UpdateSubagentBriefRequest,
@@ -1973,11 +1974,7 @@ async function executeAgentRun(
   };
 
   const selectedProvider = store.getProvider(selectedModel.providerId);
-  const selectedCatalogEntry = lookupModelCatalog(selectedModel.model, selectedProvider?.presetId);
-  const modelFacts = resolveModelFacts({
-    ...(selectedCatalogEntry ? { catalog: selectedCatalogEntry } : {}),
-    ...(selectedModel.facts ? { user: selectedModel.facts } : {}),
-  });
+  const modelFacts = resolveRunModelFacts(selectedModel, selectedProvider?.presetId);
   const agentConfig: AgentConfig = {
     apiToken,
     apiProtocol: selectedModel.apiProtocol,
@@ -4798,6 +4795,23 @@ function refineSessionTitleInBackground(
         error instanceof Error ? error.message : error,
       );
     });
+}
+
+/**
+ * Effective run facts: the operator's saved override wins, then the window
+ * the serving endpoint's listing reported when the model was added, then the
+ * curated catalog fallback.
+ */
+export function resolveRunModelFacts(
+  model: Pick<ModelProfile, "endpointFacts" | "facts" | "model">,
+  presetId?: Parameters<typeof lookupModelCatalog>[1],
+) {
+  const catalog = lookupModelCatalog(model.model, presetId);
+  return resolveModelFacts({
+    ...(catalog ? { catalog } : {}),
+    ...(model.endpointFacts ? { remote: model.endpointFacts } : {}),
+    ...(model.facts ? { user: model.facts } : {}),
+  });
 }
 
 export function computeSettingsSnapshot(store: SessionStore, sessionId: string): SessionRun["settingsSnapshot"] {

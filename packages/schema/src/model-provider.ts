@@ -103,11 +103,19 @@ export interface TestModelConnectionRequest extends CreateModelProviderRequest {
   model?: string;
 }
 
-/** Capability facts the provider's own listing endpoint reported. They take
- *  precedence over the curated catalog because they come from the live API. */
-export interface RemoteModelFacts {
+/**
+ * The endpoint-listed limits worth keeping on a model profile. Kept separate
+ * from the rest of the live listing so a profile never duplicates its vision
+ * decision or a vendor-page price citation.
+ */
+export interface ModelEndpointFacts {
   contextWindow?: number;
   maxOutputTokens?: number;
+}
+
+/** Capability facts the provider's own listing endpoint reported. They take
+ *  precedence over the curated catalog because they come from the live API. */
+export interface RemoteModelFacts extends ModelEndpointFacts {
   pricing?: ModelCatalogPricing;
   thinkingSupported?: boolean;
   vision?: boolean;

@@ -96,6 +96,7 @@ import type {
   McpInvocation,
   ModelApiProtocol,
   ModelConnectivityTestRecord,
+  ModelEndpointFacts,
   ModelFactOverrides,
   ModelUsageAnalyticsFilters,
   ModelUsageAnalyticsSummary,
@@ -267,6 +268,7 @@ import {
   normalizeApiToken,
   normalizeModelConnectivityTestRecord,
   normalizeModelConnectivityTimeoutMs,
+  normalizeModelEndpointFacts,
   normalizeModelFactOverrides,
   validateLiveModel,
 } from "./store/secrets.js";
@@ -1598,14 +1600,16 @@ export class SessionStore {
       })
       .map((model) => {
         const lastConnectivityTest = normalizeModelConnectivityTestRecord(model.lastConnectivityTest);
+        const endpointFacts = normalizeModelEndpointFacts(model.endpointFacts);
         return {
           ...validateLiveModel(model),
           createdAt: model.createdAt,
+          ...(endpointFacts !== undefined ? { endpointFacts } : {}),
           hasApiToken: modelIdsWithSecrets.has(model.id)
             || (typeof model.providerId === "string" && providerHasToken.get(model.providerId) === true),
           id: model.id,
-          // `validateLiveModel` is the save whitelist, so diagnostic state it
-          // does not own has to be carried over explicitly or a restart loses it.
+          // `validateLiveModel` is the save whitelist, so state it does not own
+          // has to be carried over explicitly or a restart loses it.
           ...(lastConnectivityTest !== undefined ? { lastConnectivityTest } : {}),
           // A profile whose provider disappeared keeps working standalone: its
           // connection fields were always stored on the profile itself.
@@ -5717,6 +5721,9 @@ export class SessionStore {
   }
 
   private applyModelApiIdentitySync(profile: ModelProfile, candidate: Pick<ModelProfile, "model" | "apiVariant" | "thinkingMode" | "thinkingEffort">): void {
+    // Endpoint-listed limits belong to the model that reported them. Switching
+    // the model id is a different catalog entry even on the same endpoint.
+    if (candidate.model !== profile.model) delete profile.endpointFacts;
     Object.assign(profile, { model: candidate.model, apiVariant: candidate.apiVariant, thinkingMode: candidate.thinkingMode,
       thinkingEffort: candidate.thinkingEffort, updatedAt: new Date().toISOString() });
   }
@@ -5740,10 +5747,14 @@ export class SessionStore {
     // Validate the complete candidate before touching the live connection object.
     const proxyPolicy = input.proxyPolicy === undefined ? profile.proxyPolicy : this.normalizeModelProxyPolicy(input.proxyPolicy);
     const apiToken = this.normalizeConnectionUpdateToken(input.apiToken);
+    const previousModel = profile.model;
     const { name, vision, thinkingMode, thinkingEffort, facts, ...connection } = normalized;
     Object.assign(profile, connection);
     this.applyModelMetadataSync(profile, { name, vision, thinkingMode, thinkingEffort, facts }, input.facts === null);
     this.applyModelApiIdentitySync(profile, normalized);
+    // Object.assign copied the new model id before identity sync could compare
+    // it, so clear listing facts for a model switch here as well.
+    if (normalized.model !== previousModel) delete profile.endpointFacts;
     if (input.proxyPolicy !== undefined) {
       profile.proxyPolicy = proxyPolicy;
     }
@@ -5887,6 +5898,12 @@ export class SessionStore {
   private syncProviderModels(provider: ModelProvider, previousProtocol: ModelProfile["apiProtocol"]): void {
     for (const profile of this.catalog.models) {
       if (profile.providerId !== provider.id) continue;
+      // Endpoint-listed limits describe the endpoint that reported them. A
+      // different base URL or protocol is a different endpoint, so its old
+      // listing facts must not silently constrain (or widen) the new one.
+      if (profile.baseUrl !== provider.baseUrl || profile.apiProtocol !== provider.apiProtocol) {
+        delete profile.endpointFacts;
+      }
       profile.baseUrl = provider.baseUrl;
       profile.apiProtocol = provider.apiProtocol;
       if (provider.apiProtocol !== previousProtocol) profile.apiVariant = provider.apiVariant;
@@ -6040,6 +6057,7 @@ export class SessionStore {
     modelId: string,
     options: {
       connectivityTimeoutMs?: number;
+      endpointFacts?: ModelEndpointFacts;
       facts?: ModelFactOverrides;
       label?: string;
       setGlobalDefault?: boolean;
@@ -6082,6 +6100,9 @@ export class SessionStore {
         ? existing.name
         : cleanLabel(`${provider.name} · ${options.label}`, model);
       const vision = options.vision ?? existing.vision;
+      const endpointFacts = options.endpointFacts === undefined
+        ? existing.endpointFacts
+        : normalizeModelEndpointFacts(options.endpointFacts);
       const connectivityTimeoutMs = options.connectivityTimeoutMs === undefined
         ? existing.connectivityTimeoutMs
         : normalizeModelConnectivityTimeoutMs(options.connectivityTimeoutMs) ?? existing.connectivityTimeoutMs;
@@ -6091,6 +6112,7 @@ export class SessionStore {
         || existing.name !== name
         || existing.vision !== vision
         || existing.connectivityTimeoutMs !== connectivityTimeoutMs
+        || JSON.stringify(existing.endpointFacts) !== JSON.stringify(endpointFacts)
         || JSON.stringify(existing.facts) !== JSON.stringify(facts)) {
         Object.assign(existing, {
           apiVariant,
@@ -6102,12 +6124,15 @@ export class SessionStore {
           updatedAt: new Date().toISOString(),
           vision,
         });
+        if (endpointFacts) existing.endpointFacts = structuredClone(endpointFacts);
+        else delete existing.endpointFacts;
         await this.saveCatalog();
       }
       return existing;
     }
     const now = new Date().toISOString();
     const facts = requestedFacts;
+    const endpointFacts = normalizeModelEndpointFacts(options.endpointFacts);
     const connectivityTimeoutMs = normalizeModelConnectivityTimeoutMs(options.connectivityTimeoutMs);
     const profile: ModelProfile = {
       apiProtocol: provider.apiProtocol,
@@ -6115,6 +6140,7 @@ export class SessionStore {
       baseUrl: provider.baseUrl,
       ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
       createdAt: now,
+      ...(endpointFacts ? { endpointFacts } : {}),
       ...(facts ? { facts } : {}),
       hasApiToken: provider.hasApiToken,
       id: randomUUID(),

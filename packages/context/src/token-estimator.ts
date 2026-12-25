@@ -11,6 +11,40 @@ export interface TokenEstimator<TMessage extends RuntimeMessage = RuntimeMessage
 }
 
 const ASCII_CHARS_PER_TOKEN = 4;
+/**
+ * Fixed allowance for one image part. Image payloads are sent as base64 data
+ * URLs (or provider URLs), so charging their characters as prose would make a
+ * single screenshot look like tens of thousands of text tokens and evict or
+ * reject an otherwise fitting request. Providers bill a bounded number of
+ * vision tokens per image instead, independent of the encoded byte length.
+ */
+const IMAGE_TOKENS = 1_600;
+
+function isImagePart(part: unknown): boolean {
+  if (typeof part !== "object" || part === null) return false;
+  const type = (part as { type?: unknown }).type;
+  return type === "image_url" || type === "image" || type === "input_image";
+}
+
+/**
+ * Replace image payloads with a type-only placeholder and count them. The
+ * text around the image still uses the calibrated density, while a tiny image
+ * and a multi-megabyte image cost the same fixed vision allowance.
+ */
+function withoutImagePayloads(value: unknown): { images: number; value: unknown } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return { images: 0, value };
+  const record = value as { content?: unknown };
+  if (!Array.isArray(record.content)) return { images: 0, value };
+  let images = 0;
+  let changed = false;
+  const content = record.content.map((part) => {
+    if (!isImagePart(part)) return part;
+    images += 1;
+    changed = true;
+    return { type: (part as { type?: unknown }).type };
+  });
+  return changed ? { images, value: { ...record, content } } : { images: 0, value };
+}
 
 function conservativeTokens(value: unknown): number {
   const serialized = typeof value === "string" ? value : JSON.stringify(value);
@@ -54,7 +88,8 @@ export function estimateModelInputTokens<TMessage extends RuntimeMessage>(
 export class ConservativeTokenEstimator<TMessage extends RuntimeMessage = RuntimeMessage>
 implements TokenEstimator<TMessage> {
   estimateMessage(message: TMessage): number {
-    return conservativeTokens(message) + 8;
+    const { images, value } = withoutImagePayloads(message);
+    return conservativeTokens(value) + images * IMAGE_TOKENS + 8;
   }
 
   estimateSystemPrompt(systemPrompt: string): number {
