@@ -145,6 +145,8 @@ export interface SandboxRuntimeConfig {
   sandboxProvider?: SandboxKind;
   /** macOS Seatbelt launcher. */
   seatbeltPath?: string;
+  /** Windows AppContainer launcher (sdbox.exe). */
+  sdboxPath?: string;
   dataDir: string;
 }
 
@@ -1920,6 +1922,13 @@ export interface PreparedSandboxOptions {
   /** Validated host directories bound read-only at their approved paths (D1). */
   directoryBinds?: ValidatedDirectoryMount[];
   egress?: SandboxEgress;
+  /**
+   * Host root of the m2-bash substitute used for shell tasks inside the
+   * AppContainer when an external environment has no m2-bash. The interpreter
+   * roots in `environmentPaths` do not cover it, so the prefix needs its own
+   * `--ro` grant or the container cannot open the shell binary (review F4).
+   */
+  appContainerShellRoot?: string;
   environmentBinds: string[];
   /** Host paths corresponding to environmentBinds for native Seatbelt. */
   environmentPaths: string[];
@@ -2006,6 +2015,138 @@ export function buildDirectLaunch(options: {
     hostCwd: options.chdir,
     sandbox: "none",
     ...(options.cpuAffinity !== undefined ? { cpuAffinity: options.cpuAffinity, assignedCpuCores: options.assignedCpuCores } : {}),
+  };
+}
+
+/**
+ * Prefix of the per-execution AppContainer profile name. Each launch passes a
+ * fresh name, so every execution gets its own AppContainer SID: sdbox.exe
+ * revokes the ACEs it added and deletes the profile it created when the launch
+ * exits, and no concurrent or later execution can inherit an earlier grant
+ * (review item 1). The fixed probe profile inside sdbox.exe is untouched.
+ */
+export const APP_CONTAINER_PROFILE_PREFIX = "sciencediscovery-agent";
+
+/** A unique AppContainer profile name for one sandboxed launch. */
+export function appContainerProfileName(): string {
+  return `${APP_CONTAINER_PROFILE_PREFIX}-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+}
+
+/**
+ * Build the launch for the Windows AppContainer sandbox (`sdbox.exe`).
+ *
+ * AppContainer is ACL-based, not mount-based: the command sees host paths,
+ * and every path it may open has to be granted to the container SID. So the
+ * launch carries explicit `--ro`/`--rw` roots instead of bind mounts, the
+ * host cwd, and an explicit environment block — `sdbox.exe` never inherits
+ * the runner's environment (`PATH`, `TEMP`, `HOME` and every skill/egress/
+ * profile variable must be passed as `--env`). `--no-network` is always
+ * passed in v1: zero capabilities leave the container without outbound
+ * sockets, and B4 adds the allowlist broker on top of that. Every launch
+ * carries its own `--profile` name: sdbox.exe deletes the profile and revokes
+ * its ACEs at exit, so grants never outlive or leak between executions.
+ */
+async function buildAppContainerLaunch(
+  config: SandboxRuntimeConfig,
+  options: PreparedSandboxOptions,
+): Promise<SandboxLaunch> {
+  const tempRoot = resolve(config.dataDir, "runner-runtime", "tmp");
+  await mkdir(tempRoot, { recursive: true });
+  const privateTemp = await mkdtemp(resolve(tempRoot, "appcontainer-"));
+  // Shell commands get a persistent user site like Seatbelt (#1799 follow-up).
+  const pythonUserBase = options.language === "shell"
+    ? persistentPythonUserBase(config.dataDir, options.workspaceRoot)
+    : undefined;
+  if (pythonUserBase) await mkdir(pythonUserBase, { recursive: true });
+  const env: Record<string, string> = {};
+  // Only the Windows system/profile variables the loader itself needs; the
+  // runner's credentials never enter the block. TEMP/TMP/HOME are then pointed
+  // at the granted private temp directory so tools inside can write there.
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    const system = /^(?:SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|PATHEXT|OS|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|TZ)$/i.test(name);
+    const windowsProfile = /^(?:USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432|USERNAME)$/i.test(name);
+    if (system || windowsProfile) env[name] = value;
+  }
+  env.HOME = privateTemp;
+  env.TEMP = privateTemp;
+  env.TMP = privateTemp;
+  env.TMPDIR = privateTemp;
+  // W20: Windows Python defaults its console streams to the ANSI code page
+  // (GBK on zh-CN hosts), so agent-printed text came back mojibake while file
+  // I/O stayed UTF-8. PYTHONUTF8/PYTHONIOENCODING move stdout/stderr to UTF-8
+  // across every Python the container launches, matching the contract the
+  // file tools already follow (same precedent as document-text.ts). The
+  // wrapper's sentinel parsing is unaffected: it slices a byte-oriented
+  // buffer before any decoding.
+  env.PYTHONUTF8 = "1";
+  env.PYTHONIOENCODING = "utf-8";
+  // W20: HOME inside the container is the private temp (the real user profile
+  // is never granted), so matplotlib cannot create ~/.matplotlib and prints
+  // cache warnings on every run. Point its config dir at the granted temp;
+  // tools that honor XDG-style cache locations follow MPLCONFIGDIR.
+  env.MPLCONFIGDIR = resolve(privateTemp, "matplotlib");
+  env.PATH = options.pathEnv;
+  env.PYTHONUNBUFFERED = "1";
+  if (pythonUserBase) env.PYTHONUSERBASE = pythonUserBase;
+  if (options.pythonPathEnv) env.PYTHONPATH = options.pythonPathEnv;
+  const userSiteDisabled = options.language === "python"
+    || (options.pythonPathEnv !== undefined && pythonUserBase === undefined);
+  if (userSiteDisabled) env.PYTHONNOUSERSITE = "1";
+  if (options.skillRoots) {
+    env[SKILL_PACKAGES_ENVIRONMENT_VARIABLE] = options.skillRoots.packagesRoot;
+    env[SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE] = options.skillRoots.extensionsRoot;
+  }
+  Object.assign(env, options.egress?.env ?? {});
+  for (const [name, value] of Object.entries(options.envProfile?.variables ?? {})) {
+    if (profileKeyAllowed(name)) env[name] = value;
+  }
+  // Runner-owned after the profile, same contract as the direct launch: a
+  // session profile cannot overwrite or clear the GitHub read token, and
+  // `GH_TOKEN` is a reserved profile key. Without it the sandboxed `gh` has
+  // no credentials at all (review F10).
+  if (options.githubReadToken) env.GH_TOKEN = options.githubReadToken;
+  const hostCwd = seatbeltHostCwd(options.workspaceRoot, options.readOnlyWorkspaceRoot, options.chdir);
+  // D1 read-only host directories join the ACL read grants, keeping the
+  // cross-platform contract bubblewrap and Seatbelt already honor: the
+  // approved directory is readable inside the sandbox, never writable. The
+  // AppContainer sees host paths and has no bind remapping, so an approved
+  // path that is a symlink or junction (`mountPath`) still needs its resolved
+  // target (`source`) granted: SetNamedSecurityInfoW on the link path does not
+  // reach the target tree's DACL (review F9, F18).
+  const readPaths = [...new Set([
+    ...(options.readOnlyWorkspaceRoot ? [options.readOnlyWorkspaceRoot] : []),
+    ...(options.skillRoots ? [options.skillRoots.packagesRoot] : []),
+    ...options.environmentPaths,
+    ...(options.directoryBinds?.flatMap(({ mountPath, source }) => [mountPath, source]) ?? []),
+    ...(options.appContainerShellRoot ? [options.appContainerShellRoot] : []),
+  ].filter((path): path is string => Boolean(path)))];
+  const writePaths = [...new Set([
+    options.workspaceRoot,
+    privateTemp,
+    ...(pythonUserBase ? [pythonUserBase] : []),
+    ...(options.writableEnvironmentPaths ?? []),
+  ].filter((path): path is string => Boolean(path)))];
+  const args = [
+    "--profile", appContainerProfileName(),
+    "--cwd", hostCwd,
+    ...readPaths.flatMap((path) => ["--ro", path]),
+    ...writePaths.flatMap((path) => ["--rw", path]),
+    ...Object.entries(env).flatMap(([name, value]) => ["--env", `${name}=${value}`]),
+    "--no-network",
+    "--",
+  ];
+  return {
+    args,
+    chdir: hostCwd,
+    cleanup: async () => { await rm(privateTemp, { force: true, recursive: true }); },
+    commandPrefix: [],
+    env,
+    executable: config.sdboxPath ?? "sdbox.exe",
+    // The container sees host paths (ACL-based, no mount namespace).
+    hostCwd,
+    sandbox: "appcontainer",
+    writableRoots: [options.workspaceRoot],
   };
 }
 
