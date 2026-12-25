@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { execFile, spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { constants, existsSync, accessSync } from "node:fs";
@@ -135,6 +135,8 @@ const MANAGED_SHELL_UTILITIES = ["cat", "grep", "head", "sed", "tail", "wc"] as 
  * verified by an actual spawn before it is reported.
  */
 const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where", "sort", "more"] as const;
+/** W19 review: cache the AppContainer utility probe so readiness polls don't respawn every call. */
+const APP_CONTAINER_SHELL_PROBE_TTL_MS = 60_000;
 /** Longest provisioning transcript kept in a capability payload (#1108 criterion 8). */
 const MANAGED_SHELL_REASON_LIMIT = 1200;
 // [windows-desktop] starter specs are platform-dispatched (win32 uses
@@ -753,16 +755,26 @@ export class EnvironmentStore {
     // runs: cmd.exe semantics plus the Windows-native tools the wrapper can
     // execute. The probe is a real spawn (not a file-exists check) so the list
     // can only contain tools that executed.
+    //
+    // Review W19-regression: the wrapper still runs the managed environment's
+    // python.exe (executor throws "requires the scientific environment
+    // capability" without one), so the managed-environment gate applies here
+    // too — a disabled store, a failed starter, or an unavailable runtime must
+    // not be papered over by a host cmd.exe spawn succeeding. And resolve the
+    // runtime before advertising: a capability that is available but has no
+    // usable python yet (still provisioning) is equally not ready.
     if (this.config.sandboxProvider === "appcontainer") {
-      const utilities: string[] = [];
-      for (const utility of APP_CONTAINER_SHELL_UTILITIES) {
-        // `/?` prints help and exits 0 only when the tool really executes;
-        // a missing tool fails to launch, a broken one fails the run. This
-        // is a real spawn, not a file-exists check (W19: the m2-* probe
-        // advertised utilities that crashed inside the container).
-        const probe = spawnSync("cmd.exe", ["/d", "/c", `${utility} /? > NUL 2>&1`], { stdio: "ignore", windowsHide: true });
-        if (probe.status === 0) utilities.push(utility);
+      if (!this.capability.available) {
+        return { available: false, name: "cmd", utilities: [],
+          unavailableReason: bounded(this.capability.unavailableReason ?? "The managed environment for the AppContainer shell is unavailable") };
       }
+      try {
+        this.resolveRuntime(undefined, "python");
+      } catch (error) {
+        return { available: false, name: "cmd", utilities: [],
+          unavailableReason: bounded(error instanceof Error ? error.message : String(error)) };
+      }
+      const utilities = await this.appContainerShellUtilities();
       return utilities.length
         ? { available: true, name: "cmd", utilities,
             unavailableReason: undefined }
@@ -791,6 +803,38 @@ export class EnvironmentStore {
       return { available: false, name: "bash", utilities: [],
         unavailableReason: bounded(`Managed Bash is unavailable: ${error instanceof Error ? error.message : String(error)}`) };
     }
+  }
+
+  /**
+   * W19 review follow-up: the Windows-native utility probe, cached for a
+   * bounded time. The original synchronous spawnSync loop blocked the Runner
+   * event loop on every capability/health call (RunnerReadiness.get() re-runs
+   * the shell probe per request); execFile is async and the result is reused
+   * for APP_CONTAINER_SHELL_PROBE_TTL_MS. Still a host-side probe of the
+   * wrapper's cmd.exe semantics — running every probe through sdbox.exe
+   * (in-container) is tracked as W21; the live trial run in readiness already
+   * exercises the real container launch path once.
+   */
+  private appContainerShellUtilitiesCache?: { at: number; utilities: string[] };
+
+  private async appContainerShellUtilities(): Promise<string[]> {
+    const now = Date.now();
+    if (this.appContainerShellUtilitiesCache
+      && now - this.appContainerShellUtilitiesCache.at < APP_CONTAINER_SHELL_PROBE_TTL_MS) {
+      return this.appContainerShellUtilitiesCache.utilities;
+    }
+    const utilities: string[] = [];
+    for (const utility of APP_CONTAINER_SHELL_UTILITIES) {
+      // `/?` prints help and exits 0 only when the tool really executes; a
+      // missing tool fails to launch, a broken one fails the run.
+      const ok = await new Promise<boolean>((resolve) => {
+        execFile("cmd.exe", ["/d", "/c", `${utility} /? > NUL 2>&1`], { windowsHide: true, timeout: 10_000 },
+          (error) => resolve(!error));
+      });
+      if (ok) utilities.push(utility);
+    }
+    this.appContainerShellUtilitiesCache = { at: now, utilities };
+    return utilities;
   }
 
   async initialize(): Promise<void> {

@@ -162,19 +162,31 @@ function commandNotFound(
   stderr: string,
   sandbox: SandboxKind | undefined,
 ): ShellExecutionDiagnostic | undefined {
-  if (exitCode !== 127) return undefined;
+  // W19 follow-up: bash reports a missing command with exit 127, cmd.exe
+  // with 9009 and the wording "'name' is not recognized". Accept both shapes.
+  if (exitCode !== 127 && exitCode !== 9009) return undefined;
   const command = /(?:^|\n)(?:[^\r\n]*?: )?(?:line \d+: )?([A-Za-z0-9._+-]+): command not found(?:\r?\n|$)/u
     .exec(stderr)?.[1];
-  if (!command) return undefined;
+  const cmdCommand = /(?:^|\n)'([A-Za-z0-9._+-]+)' is not recognized as an internal or external command(?:\r?\n|$)/u
+    .exec(stderr)?.[1];
+  const found = command ?? cmdCommand;
+  if (!found) return undefined;
   // AppContainer runs on Windows with host paths too, so it gets the same
   // wording as direct execution: there is no `/workspace` mount to point at.
   const available = sandbox === "none" || sandbox === "appcontainer"
     ? "Use an available command or a Python equivalent instead of retrying the same command unchanged"
     : `Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH${sandbox === "seatbelt" ? ", and on macOS /sbin tools such as md5 resolve by name" : ""}`;
+  // W19: the AppContainer Shell is the python wrapper with cmd.exe
+  // semantics — Windows-native tools (type/findstr/where/sort) replace the
+  // POSIX ones, and scriptPath is refused there. Bash guidance applies to
+  // the other sandboxes only.
+  const guaranteed = sandbox === "appcontainer"
+    ? "The Windows AppContainer Shell runs cmd.exe semantics: type, findstr, where, sort, and more replace cat/grep/head, and scriptPath is unavailable — use command with an explicit interpreter; check_runner reports the actual utilities"
+    : "On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.";
   return {
     code: "COMMAND_NOT_FOUND",
-    command,
-    instruction: `${available}. On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.`,
+    command: found,
+    instruction: `${available}. ${guaranteed}`,
   };
 }
 

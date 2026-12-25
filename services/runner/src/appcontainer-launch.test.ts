@@ -276,6 +276,24 @@ test("buildAppContainerLaunch keeps the env block to Windows system variables an
   await launch.cleanup?.();
 });
 
+test("buildAppContainerLaunch keeps the W20 encoding pins runner-owned against a session profile (review W20)", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  // A session profile carrying hostile values must not undo the UTF-8 pins
+  // or point matplotlib's cache back outside the granted temp: the pins are
+  // applied after the profile loop (same contract as GH_TOKEN) and the keys
+  // are reserved in profileKeyAllowed.
+  const launch = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot, {
+    envProfile: { variables: {
+      PYTHONUTF8: "0", PYTHONIOENCODING: "gbk", MPLCONFIGDIR: "C:\\Users\\attacker\\.matplotlib",
+    } } as never,
+  }));
+  assert.equal(launch.env.PYTHONUTF8, "1");
+  assert.equal(launch.env.PYTHONIOENCODING, "utf-8");
+  const privateTemp = launch.env.TEMP ?? "";
+  assert.equal(launch.env.MPLCONFIGDIR, resolve(privateTemp, "matplotlib"));
+  await launch.cleanup?.();
+});
+
 test("buildAppContainerLaunch forces UTF-8 Python streams and a writable matplotlib config dir (W20)", async (context) => {
   const { dataDir, workspaceRoot } = await workspace(context);
   const launch = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot));
@@ -304,7 +322,76 @@ test("EnvironmentStore.shellCapability reports cmd with only Windows utilities t
     sandboxProvider: "appcontainer",
   });
   context.after(() => rm(resolve(dataDir, "env-store"), { force: true, recursive: true }));
-  const capability = await store.shellCapability();
+  // Review W19-regression: a disabled store must not claim the AppContainer
+  // shell is available just because host cmd.exe runs — the wrapper needs the
+  // managed environment's python.exe, and executor refuses the dispatch
+  // without it ("requires the scientific environment capability").
+  const unavailable = await store.shellCapability();
+  assert.equal(unavailable.name, "cmd");
+  assert.equal(unavailable.available, false);
+  assert.deepEqual(unavailable.utilities, []);
+  assert.match(unavailable.unavailableReason ?? "", /disabled|unavailable/u);
+
+  // And a store whose environment capability is explicitly unavailable while
+  // its runtime would resolve: the gate must fire before runtime resolution,
+  // so the shell report never says available over a dead environment.
+  const gateRoot = resolve(dataDir, "managed-env-gate");
+  await mkdir(gateRoot, { recursive: true });
+  const gated = new EnvironmentStore({
+    allowedChannels: [],
+    bwrapPath: "unused",
+    enabled: true,
+    root: resolve(dataDir, "env-store-gated"),
+    runnerVersion: "test",
+    sandboxProvider: "appcontainer",
+  });
+  context.after(() => rm(resolve(dataDir, "env-store-gated"), { force: true, recursive: true }));
+  const gatedStore = gated as unknown as {
+    capability: { available: boolean };
+    resolveRuntime: (revisionId: undefined, language: "python") => unknown;
+  };
+  Object.defineProperty(gatedStore, "capability", {
+    get: () => ({ available: false, unavailableReason: "starter provisioning failed" }),
+  });
+  gatedStore.resolveRuntime = () => {
+    throw new Error("resolveRuntime must not be reached when the environment is unavailable");
+  };
+  const gatedReport = await gated.shellCapability();
+  assert.equal(gatedReport.name, "cmd");
+  assert.equal(gatedReport.available, false);
+  assert.deepEqual(gatedReport.utilities, []);
+  assert.match(gatedReport.unavailableReason ?? "", /starter provisioning failed/u);
+
+  // Positive path: a store whose environment is available and whose runtime
+  // resolves reports cmd with utilities that really executed on this host.
+  const runtimeRoot = resolve(dataDir, "managed-env");
+  await mkdir(runtimeRoot, { recursive: true });
+  await writeFile(resolve(runtimeRoot, "python.exe"), "");
+  const available = new EnvironmentStore({
+    allowedChannels: [],
+    bwrapPath: "unused",
+    enabled: true,
+    root: resolve(dataDir, "env-store-ok"),
+    runnerVersion: "test",
+    sandboxProvider: "appcontainer",
+  });
+  context.after(() => rm(resolve(dataDir, "env-store-ok"), { force: true, recursive: true }));
+  // The real store's initialize/capability plumbing is heavyweight; the probe
+  // contract under test is the gate + spawn, so stand in for the environment
+  // layer the same way the executor tests do (stub the two accessors).
+  const probeStore = available as unknown as {
+    capability: { available: boolean };
+    resolveRuntime: (revisionId: undefined, language: "python") => unknown;
+  };
+  Object.defineProperty(probeStore, "capability", {
+    get: () => ({ available: true }),
+  });
+  probeStore.resolveRuntime = () => ({
+    interpreterPath: resolve(runtimeRoot, "python.exe"),
+    prefixPath: runtimeRoot,
+    revision: { id: "rev-python" },
+  });
+  const capability = await available.shellCapability();
   // W19: the probe is a real spawn, not the old m2-* file-exists check that
   // advertised utilities which crashed 0xC0000022 inside the container. Every
   // listed utility must name a tool cmd.exe actually executed during this
