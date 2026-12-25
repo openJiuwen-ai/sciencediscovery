@@ -43,7 +43,7 @@ v0.2 相对 v0.1：新增 §4.4～4.9 远程执行契约；扩展工作流记录
 | 远端 skill 包 | 控制面按冻结包分发、验证后挂载 | 模型入口使用包内脚本 | 保留平台分发，不由 Agent 手工 SCP 脚本 |
 | 数据流转 | 独立 Workspace；`workspace_transfer` 显式映射 | 未形成完整远程 skill 操作契约 | 补齐准备、传输、执行、回收全过程 |
 
-参考原有设计：[完成通知 v0.2](./sandbox-wake-continuation.v0.2.md)、[进度 UI v0.2](./npu-pipeline-progress-ui.v0.2.md)、[Execution 生命周期](./execution-workspaces.md)。
+参考原有设计：完成通知 v0.2、进度 UI v0.2、[Execution 生命周期](../core/execution-workspaces.md)。
 
 本文提议替代 v0.2 的 `LAUNCH-001`（必须保持同一回合）及根据不完整目录猜测运行状态的规则。**在本设计获准并完成实现、验收前，原规则仍是现有应用行为。** 旧设计文件保留，不覆盖历史。
 

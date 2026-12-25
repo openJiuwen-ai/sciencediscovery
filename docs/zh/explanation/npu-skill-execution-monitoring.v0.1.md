@@ -36,7 +36,7 @@
 | 产物登记 | 普通 Shell 不自动登记；远端先 transfer | 分支增加自动登记与 manifest 优先级 | 明确能力差异，避免重复或漏登记 |
 | 模型资产与缓存 | 不保证具有我们分支的特定模型挂载 | 分支注入资产路径并处理可写缓存 | 迁移时逐项验证，不能只更新 skill |
 
-参考原有设计：[完成通知 v0.2](./sandbox-wake-continuation.v0.2.md)、[进度 UI v0.2](./npu-pipeline-progress-ui.v0.2.md)、[Execution 生命周期](./execution-workspaces.md)。
+参考原有设计：完成通知 v0.2、进度 UI v0.2、[Execution 生命周期](../core/execution-workspaces.md)。
 
 本文提议替代 v0.2 的 `LAUNCH-001`（必须保持同一回合）及根据不完整目录猜测运行状态的规则。**在本设计获准并完成实现、验收前，原规则仍是现有应用行为。** 旧设计文件保留，不覆盖历史。
 
