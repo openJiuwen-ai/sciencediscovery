@@ -200,8 +200,13 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
       exitCode: result.exitCode,
       // The effective policy is a fact the model needs to explain a blocked
       // command (#1593): without it a `none`-mode resolver error reads as a
-      // DNS outage. `host` marks unrestricted direct execution.
+      // DNS outage. `host` marks unrestricted direct execution. The downgrade
+      // flag (F31) tells the model the `none` came from the runner adapting an
+      // unenforceable policy snapshot (AppContainer has no egress broker), not
+      // from the permission the user granted — the run's output is trustworthy,
+      // its network assumptions are not.
       ...(result.networkPolicy !== undefined ? { networkPolicy: result.networkPolicy } : {}),
+      ...(result.networkPolicyDowngraded ? { networkPolicyDowngraded: true } : {}),
       ...(result.stdout !== undefined ? { stdout: result.stdout } : {}),
       ...(result.stderr !== undefined ? { stderr: result.stderr } : {}),
       ...(result.diagnostic ? { diagnostic: {

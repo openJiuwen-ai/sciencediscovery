@@ -129,6 +129,67 @@ def test_appcontainer_follows_a_venv_to_its_base_installation(tmp_path, monkeypa
     )
 
 
+def test_appcontainer_grants_the_inner_script_directory_when_it_sits_outside_the_interpreter_roots(tmp_path, monkeypatch):
+    # Source mode (review F25): the script the interpreter launches lives in a
+    # checkout beside this module, not inside the interpreter tree the backend
+    # already grants. On Linux the ERA profile binds the whole host filesystem
+    # read-only, so the script's host path is reachable as-is; the AppContainer
+    # grants nothing by default, so without this grant the candidate never
+    # starts and the search reports every individual as broken.
+    payload = tmp_path / "payload"
+    interpreter = payload / "frozen" / "sd-services"
+    (interpreter / "_internal").mkdir(parents=True)
+    (interpreter / "sd-services.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(sys, "executable", str(interpreter / "sd-services.exe"))
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    runner = checkout / "runner.py"
+    runner.write_text("pass\n", encoding="utf-8")
+
+    command, _ = _command(
+        tmp_path, SandboxCapability(backend="appcontainer"), inner=[str(runner), "--flag", "value"],
+    )
+
+    def values_of(flag):
+        return [command[i + 1] for i, arg in enumerate(command) if arg == flag]
+
+    # The interpreter's tree plus the runner script's own directory, and
+    # nothing wider: a parent of the checkout would reach beside it.
+    assert sorted(Path(p) for p in values_of("--ro")) == sorted(
+        [interpreter.resolve(), checkout.resolve()]
+    )
+    granted = {Path(value) for value in values_of("--ro") + values_of("--rw")}
+    assert payload.resolve() not in granted
+    assert command.count("--rw") == 1
+
+
+def test_appcontainer_grants_no_new_root_when_the_inner_script_is_already_covered_or_relative(tmp_path, monkeypatch):
+    # A frozen install carries the runner inside the interpreter tree the
+    # backend already grants, and a bare script name resolves against the
+    # launch's cwd — the scratch, already read-write. Neither widens anything.
+    payload = tmp_path / "payload"
+    interpreter = payload / "frozen" / "sd-services"
+    (interpreter / "_internal").mkdir(parents=True)
+    (interpreter / "sd-services.exe").write_bytes(b"MZ")
+    runner = interpreter / "_internal" / "runner.py"
+    runner.write_text("pass\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "executable", str(interpreter / "sd-services.exe"))
+
+    covered, _ = _command(
+        tmp_path, SandboxCapability(backend="appcontainer"), inner=[str(runner)],
+    )
+    relative, _ = _command(
+        tmp_path, SandboxCapability(backend="appcontainer"), inner=["runner.py"],
+    )
+
+    def values_of(command, flag):
+        return [command[i + 1] for i, arg in enumerate(command) if arg == flag]
+
+    for command in (covered, relative):
+        assert values_of(command, "--ro") == [str(interpreter.resolve())]
+        assert command.count("--rw") == 1
+
+
 @needs_appcontainer
 def test_the_appcontainer_imports_the_venv_packages_a_candidate_needs(tmp_path):
     """A candidate on a venv interpreter finds the venv's own packages.

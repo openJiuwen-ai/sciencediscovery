@@ -419,6 +419,47 @@ def _appcontainer_read_roots() -> List[str]:
     return sorted(root for root in roots if Path(root).is_dir())
 
 
+def _appcontainer_read_roots_of_inner(
+    inner: Sequence[str],
+    granted: Sequence[str],
+) -> List[str]:
+    """Read roots for the first ``inner`` script, when it is not covered yet.
+
+    The interpreter launch is ``sys.executable -I *inner`` and ``inner[0]`` is
+    the script Python executes. On Linux the ERA profile binds the whole host
+    filesystem read-only into the sandbox, so a runner script that lives next
+    to this module is reachable as its host path. The AppContainer grants
+    nothing by default (review F25): a source checkout's runner script sits
+    outside the interpreter roots, and without a grant the container cannot
+    read it — the candidate never starts, and the search reports every
+    individual as broken.
+
+    The grant is the script's own directory, read-only, and only when the
+    script is a real file the host can read. A bare name or a file that is
+    already inside a granted root widens nothing and is skipped. Frozen
+    installs carry the runner inside the executable's ``_internal`` tree, so
+    those are covered by the interpreter roots and this adds nothing.
+    """
+    if not inner:
+        return []
+    script = Path(inner[0])
+    if not script.is_absolute():
+        return []
+    try:
+        resolved = script.resolve(strict=True)
+    except OSError:
+        return []
+    if not resolved.is_file():
+        return []
+    try:
+        for root in granted:
+            if resolved.is_relative_to(Path(root).resolve(strict=True)):
+                return []
+    except OSError:
+        pass
+    return [str(resolved.parent)]
+
+
 def _appcontainer_command(
     scratch: Path,
     inner: Sequence[str],
@@ -463,7 +504,10 @@ def _appcontainer_command(
         "--profile", f"sciencediscovery-evolve-{os.getpid()}-{uuid.uuid4().hex[:16]}",
         "--cwd", str(scratch),
     ]
-    for root in _appcontainer_read_roots():
+    read_roots = _appcontainer_read_roots()
+    for root in _appcontainer_read_roots_of_inner(inner, read_roots):
+        read_roots.append(root)
+    for root in read_roots:
         command.extend(("--ro", root))
     command.extend(("--rw", str(scratch)))
     for name, value in env.items():

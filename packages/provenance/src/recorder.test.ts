@@ -512,3 +512,120 @@ test("adoptShellOutcome appends a settled run for the same Execution ID", async 
   assert.equal(client.executions[0]!.status, "succeeded");
   assert.equal(client.executions[0]!.executionId, "exec-adopt");
 });
+
+test("executeShell persists the runner's networkPolicyDowngraded flag on the recorded run (F31)", async (context) => {
+  // F31: the AppContainer has no egress broker, so the runner adapts a
+  // non-none policy snapshot to none before launch. The recorded run must
+  // carry the downgrade flag — otherwise the audit trail claims the user
+  // granted `none` when they did not.
+  const client = new CapturingClient();
+  const runs: Array<Record<string, unknown>> = [];
+  const { dataDir, recorder } = await buildRecorder(client, {
+    listArtifacts: () => [],
+    listArtifactVersions: () => [],
+    listEnvironmentRevisions: () => [],
+    appendExecutionRun: async (run: Record<string, unknown>) => { runs.push(run); },
+    listExecutionRuns: async () => [],
+  } as any);
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const permissionEpoch = {
+    createdAt: "2026-01-01T00:00:00.000Z",
+    environmentRevisionId: "env-1",
+    id: "epoch-1",
+    mounts: [],
+    networkPolicy: "domain-allowlist",
+    reason: "test",
+    secretRefs: [],
+    sessionId: "session-1",
+  } as const;
+  const result = await recorder.executeShell({
+    agentId: "main",
+    code: "offline work",
+    executionId: "exec-downgraded",
+    permissionEpoch: permissionEpoch as any,
+    runnerClient: { health: async () => ({ sandbox: "appcontainer" }) } as any,
+    sessionId: "session-1",
+    turnId: "turn-1",
+    workspaceRoot: dataDir,
+    dispatch: async () => ({
+      cgroupMode: "none" as const,
+      createdFiles: [],
+      environmentRevisionId: "env-1",
+      environmentVariables: {},
+      executionId: "exec-downgraded",
+      exitCode: 0,
+      finishedAt: "2026-01-01T00:01:00.000Z",
+      kernelId: "ephemeral:x",
+      kernelMode: "ephemeral" as const,
+      language: "shell" as const,
+      modifiedFiles: [],
+      networkPolicy: "none" as const,
+      networkPolicyDowngraded: true,
+      runnerVersion: "test",
+      sandbox: "appcontainer" as const,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stderr: "",
+      stdout: "offline result",
+      workingDirectory: "/workspace",
+    }),
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0]!.networkPolicy, "none", "the effective policy is recorded");
+  assert.equal(runs[0]!.networkPolicyDowngraded, true, "F31: the downgrade flag must persist on the recorded run");
+});
+
+test("executeShell omits networkPolicyDowngraded when the epoch's policy was enforceable (F31)", async (context) => {
+  const client = new CapturingClient();
+  const runs: Array<Record<string, unknown>> = [];
+  const { dataDir, recorder } = await buildRecorder(client, {
+    listArtifacts: () => [],
+    listArtifactVersions: () => [],
+    listEnvironmentRevisions: () => [],
+    appendExecutionRun: async (run: Record<string, unknown>) => { runs.push(run); },
+    listExecutionRuns: async () => [],
+  } as any);
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const permissionEpoch = {
+    createdAt: "2026-01-01T00:00:00.000Z",
+    environmentRevisionId: "env-1",
+    id: "epoch-1",
+    mounts: [],
+    networkPolicy: "none",
+    reason: "test",
+    secretRefs: [],
+    sessionId: "session-1",
+  } as const;
+  await recorder.executeShell({
+    agentId: "main",
+    code: "true",
+    executionId: "exec-not-downgraded",
+    permissionEpoch: permissionEpoch as any,
+    runnerClient: { health: async () => ({ sandbox: "bubblewrap" }) } as any,
+    sessionId: "session-1",
+    turnId: "turn-1",
+    workspaceRoot: dataDir,
+    dispatch: async () => ({
+      cgroupMode: "none" as const,
+      createdFiles: [],
+      environmentRevisionId: "env-1",
+      environmentVariables: {},
+      executionId: "exec-not-downgraded",
+      exitCode: 0,
+      finishedAt: "2026-01-01T00:01:00.000Z",
+      kernelId: "ephemeral:x",
+      kernelMode: "ephemeral" as const,
+      language: "shell" as const,
+      modifiedFiles: [],
+      networkPolicy: "none" as const,
+      runnerVersion: "test",
+      sandbox: "bubblewrap" as const,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      stderr: "",
+      stdout: "ok",
+      workingDirectory: "/workspace",
+    }),
+  });
+  assert.equal(runs.length, 1);
+  assert.equal("networkPolicyDowngraded" in runs[0]!, false, "an enforceable none policy must not claim a downgrade");
+});
