@@ -793,6 +793,55 @@ test("run_shell rejects non-Bash scriptPath before dispatch and keeps Bash scrip
   ]);
 });
 
+test("run_shell refuses scriptPath on an AppContainer Runner instead of dispatching a dead /usr/bin/bash line (W19)", async (context) => {
+  const fixtureRoot = resolve(process.cwd(), ".tmp", `workspace-shell-appcontainer-${process.pid}-${Date.now()}`);
+  const root = resolve(fixtureRoot, "workspace");
+  await mkdir(root, { recursive: true });
+  await writeFile(resolve(root, "analysis.sh"), "echo analysis\n");
+  context.after(() => rm(fixtureRoot, { force: true, recursive: true }));
+  const dispatched: string[] = [];
+  const tools = createWorkspaceTools(root, {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    executeShell: async (code): Promise<ShellExecutionResult> => {
+      dispatched.push(code);
+      const timestamp = new Date().toISOString();
+      return {
+        cgroupMode: "none", createdFiles: [], environmentRevisionId: SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
+        environmentVariables: { HOME: "C:\\temp", PATH: "C:\\Windows\\System32" }, executionId: "shell", exitCode: 0,
+        finishedAt: timestamp, kernelId: "ephemeral:shell", kernelMode: "ephemeral", language: "shell",
+        modifiedFiles: [], networkPolicy: "none", runnerVersion: "test", sandbox: "appcontainer",
+        startedAt: timestamp, stderr: "", stdout: "ok\n", workingDirectory: root,
+      };
+    },
+    sandboxKindFor: async () => "appcontainer",
+  });
+  const tool = tools.find((candidate) => candidate.name === "run_shell");
+  assert.ok(tool);
+  // The historical dispatch line would reach the F-B wrapper's cmd.exe as
+  // "'/usr/bin/bash' is not recognized" and burn an execution (W19). The
+  // refusal must name the constraint, keep the .py workaround, and never
+  // write or dispatch anything.
+  const rejected = await tool.execute("shell-appcontainer", { scriptPath: "analysis.sh" });
+  assert.equal(rejected.isError, true);
+  const details = rejected.details as { ok: false; error: { code: string; retryable: boolean; phase: string; dispatched: boolean; field: string; message: string } };
+  assert.equal(details.error.code, "INVALID_TOOL_ARGUMENTS");
+  assert.equal(details.error.retryable, true);
+  assert.equal(details.error.phase, "validation");
+  assert.equal(details.error.dispatched, false);
+  assert.equal(details.error.field, "scriptPath");
+  assert.match(details.error.message, /scriptPath is not available on a Windows AppContainer Runner/u);
+  assert.match(details.error.message, /cmd\.exe semantics/u);
+  assert.match(details.error.message, /No command was dispatched and no file was written/u);
+  assert.match(details.error.message, /command="python analysis\.py"/u);
+  assert.deepEqual(dispatched, []);
+  // Commands keep working: only scriptPath is refused, so the model can fall
+  // back to command with an explicit interpreter on the same Runner.
+  const command = await tool.execute("shell-appcontainer-command", { command: "python analysis.py" });
+  assert.equal(command.isError, false);
+  assert.deepEqual(dispatched, ["python analysis.py"]);
+});
+
 test("run_shell rejection guidance preserves Skill aliases and quotes non-Bash paths (#2752)", async (context) => {
   const fixtureRoot = resolve(process.cwd(), ".tmp", `workspace-skill-reject-${process.pid}-${Date.now()}`);
   const root = resolve(fixtureRoot, "workspace");

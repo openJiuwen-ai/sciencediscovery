@@ -825,7 +825,22 @@ export interface RunnerExecutionCapability {
   platform?: "linux" | "macos" | "windows";
   shell?: {
     available: boolean;
-    name: "bash";
+    /**
+     * The shell the Runner actually launches for run_shell. "bash" on
+     * POSIX/darwin sandboxes and on Windows direct execution (managed
+     * m2-bash); "cmd" on the Windows AppContainer sandbox, whose F-B wrapper
+     * runs the code through cmd.exe semantics (W19: the report must match
+     * what a command actually executes, or the model writes bash syntax and
+     * every call fails).
+     */
+    name: "bash" | "cmd";
+    /**
+     * Utilities the Runner verified runnable in this shell. Posix probes the
+     * managed prefix executables; AppContainer lists the Windows-native
+     * equivalents it actually runs (W19: a file-exists check on m2-*.exe
+     * claimed cat/grep/head/sed/tail/wc while each crashes inside the
+     * container — never list a utility the sandbox cannot execute).
+     */
     utilities: string[];
     unavailableReason?: string;
   };

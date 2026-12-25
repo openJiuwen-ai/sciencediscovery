@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { constants, existsSync, accessSync } from "node:fs";
@@ -28,6 +28,7 @@ import type {
   ExternalEnvironmentCapability,
   ExternalEnvironmentDetails,
   ExternalEnvironmentValidationResult,
+  RunnerExecutionCapability,
   ScientificEnvironmentSetup,
   ScientificEnvsCapability,
   ScientificLanguage,
@@ -127,6 +128,13 @@ const BUILT_IN_CONDA_CHANNELS = new Set<string>(
   ENVIRONMENT_PACKAGE_SOURCE_PRESETS.flatMap((preset) => [...preset.condaChannels]),
 );
 const MANAGED_SHELL_UTILITIES = ["cat", "grep", "head", "sed", "tail", "wc"] as const;
+/**
+ * W19: tools the AppContainer shell (cmd.exe semantics through the F-B python
+ * wrapper) can really execute. MSYS2 utilities cannot start inside the
+ * container (W15), so the Windows-native equivalents are listed and each is
+ * verified by an actual spawn before it is reported.
+ */
+const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where", "sort", "more"] as const;
 /** Longest provisioning transcript kept in a capability payload (#1108 criterion 8). */
 const MANAGED_SHELL_REASON_LIMIT = 1200;
 // [windows-desktop] starter specs are platform-dispatched (win32 uses
@@ -730,7 +738,7 @@ export class EnvironmentStore {
     };
   }
 
-  async shellCapability(): Promise<{ available: boolean; name: "bash"; utilities: string[]; unavailableReason?: string }> {
+  async shellCapability(): Promise<NonNullable<RunnerExecutionCapability["shell"]>> {
     // A provisioning failure can carry a whole libmamba transcript. It reaches
     // the model through `check_runner`, whose result is repeated in the stream,
     // the step records and the parent's history; one bounded copy is enough to
@@ -738,6 +746,29 @@ export class EnvironmentStore {
     const bounded = (reason: string) => (reason.length <= MANAGED_SHELL_REASON_LIMIT
       ? reason
       : `${reason.slice(0, MANAGED_SHELL_REASON_LIMIT)}… (transcript truncated; see the Runner log for the rest)`);
+    // W19: on the AppContainer sandbox the Shell is the F-B wrapper (python +
+    // cmd.exe semantics), not m2-bash, and MSYS2 utilities cannot start inside
+    // the container at all (W15). Reporting "bash" with the m2-* file check
+    // advertised utilities that crashed on every call. Report what actually
+    // runs: cmd.exe semantics plus the Windows-native tools the wrapper can
+    // execute. The probe is a real spawn (not a file-exists check) so the list
+    // can only contain tools that executed.
+    if (this.config.sandboxProvider === "appcontainer") {
+      const utilities: string[] = [];
+      for (const utility of APP_CONTAINER_SHELL_UTILITIES) {
+        // `/?` prints help and exits 0 only when the tool really executes;
+        // a missing tool fails to launch, a broken one fails the run. This
+        // is a real spawn, not a file-exists check (W19: the m2-* probe
+        // advertised utilities that crashed inside the container).
+        const probe = spawnSync("cmd.exe", ["/d", "/c", `${utility} /? > NUL 2>&1`], { stdio: "ignore", windowsHide: true });
+        if (probe.status === 0) utilities.push(utility);
+      }
+      return utilities.length
+        ? { available: true, name: "cmd", utilities,
+            unavailableReason: undefined }
+        : { available: false, name: "cmd", utilities: [],
+            unavailableReason: "The AppContainer shell wrapper is unavailable: cmd.exe did not execute on this host" };
+    }
     if (!this.capability.available) {
       return { available: false, name: "bash", utilities: [],
         unavailableReason: bounded(this.capability.unavailableReason ?? "The managed shell environment is unavailable") };
