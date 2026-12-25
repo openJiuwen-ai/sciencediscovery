@@ -162,6 +162,14 @@ jobs:
         shell: pwsh
         run: |
           # da-13-3 is temporarily disabled due to unstable artifact delivery on Windows L5.
+          python -c "import sys; sys.path.insert(0, 'test/benchmarks/biomnibench-da'); from rubrics import local_rubric_path; print('Windows rubric pin preflight:', local_rubric_path('da-14-1'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install huggingface-hub==0.34.4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($case in @('da-14-1')) {
+            python test/benchmarks/biomnibench-da/prepare.py download --root $env:BIOMNI_DATA_ROOT --case $case
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           node test/sync-e2e.mjs --write
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm ci --prefix .e2e

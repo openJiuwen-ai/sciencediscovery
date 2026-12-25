@@ -44,7 +44,7 @@ import {
 
 const execute = promisify(execFile);
 // da-13-3 is temporarily disabled due to unstable artifact delivery on Windows L5.
-const ids: string[] = [];
+const ids = ["da-14-1"];
 const scripts = resolve("test/benchmarks/biomnibench-da");
 const names = ["trace.md", "answer.txt"];
 const tags = ["@real", "@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:real", "@sandbox:none"];
@@ -289,7 +289,7 @@ for (const id of ids) {
     const sample = cases.find(c => c.id === id)!;
     const inputs = sample.files.filter(f => f.path.startsWith("environment/data/"));
     expect(inputs.length).toBeGreaterThan(0);
-    // The selected task (`da-13-3`) has flat input paths; fail if the pinned corpus changes.
+    // The selected task (`da-14-1`) has flat input paths; fail if the pinned corpus changes.
     expect(inputs.every(f => f.path === `environment/data/${basename(f.path)}`)).toBeTruthy();
     const prompt = `${await loadAnalysisPrompt(root, id)}`
       + "\nThe files uploaded through this client are in the session workspace. Resolve each original data/ input by its uploaded filename; do not assume a host filesystem path."
