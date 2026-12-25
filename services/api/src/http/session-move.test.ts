@@ -62,6 +62,24 @@ async function fixture(context: TestContext) {
     staticDir: resolve(root, "no-web"),
     workspaceUpload: { maxFileBytes: 1_000_000, maxRequestBytes: 10_000_000, maxWorkspaceBytes: 10_737_418_240 },
   };
+  // Configuration requests require a configured same-run backend; the removed
+  // native executor used to be the implicit default. No agent run is started
+  // here, so a loopback adapter URL is enough to select JiuwenSwarm.
+  const previousExecutor = process.env.SCIENCE_AGENT_EXECUTOR;
+  const previousAdapterUrl = process.env.SCIENCE_AGENT_ADAPTER_URL;
+  const previousSkillSelection = process.env.SCIENCE_AGENT_SKILL_SELECTION;
+  context.after(() => {
+    if (previousExecutor === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR;
+    else process.env.SCIENCE_AGENT_EXECUTOR = previousExecutor;
+    if (previousAdapterUrl === undefined) delete process.env.SCIENCE_AGENT_ADAPTER_URL;
+    else process.env.SCIENCE_AGENT_ADAPTER_URL = previousAdapterUrl;
+    if (previousSkillSelection === undefined) delete process.env.SCIENCE_AGENT_SKILL_SELECTION;
+    else process.env.SCIENCE_AGENT_SKILL_SELECTION = previousSkillSelection;
+  });
+  process.env.SCIENCE_AGENT_EXECUTOR = "jiuwenswarm";
+  process.env.SCIENCE_AGENT_ADAPTER_URL = "http://127.0.0.1:4310";
+  // Desktop-owned Skills keep per-session selections applicable on this backend.
+  process.env.SCIENCE_AGENT_SKILL_SELECTION = "desktop";
   const server = createApiServer(config, { mcpTransport: offlineMcpTransport, sessionStore: store });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   configureApiLogging(root);
