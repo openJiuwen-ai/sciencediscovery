@@ -590,6 +590,106 @@ test.describe("sidebar", () => {
     await expect.poll(() => sidebarWidth(page)).toBe(widened);
   });
 
+  test("the breakpoint is 820 not 720: 821 lays the column out, 820 opens the drawer", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
+    await page.goto("/");
+    await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+
+    for (const width of [800, 819, 820]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(page.locator(".sidebar")).toHaveCount(0);
+      await expect(page.locator(".sidebar.is-drawer")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "显示侧栏" })).toBeVisible();
+    }
+    await page.setViewportSize({ width: 821, height: 800 });
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await expect(page.locator(".sidebar.is-drawer")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "显示侧栏" })).toHaveCount(0);
+
+    // 900 is the band between the two stylesheet breakpoints: the column is
+    // there, and the panel control is absent rather than a dead key.
+    await page.setViewportSize({ width: 900, height: 800 });
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await expect(page.getByRole("button", { name: "工作区面板" })).toHaveCount(0);
+    await expect(page.locator(".workspace-panel")).toBeHidden();
+  });
+
+  test("below 820 the session list opens as a drawer and keeps the stored choice", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installMockApi(page, {
+      sessions: [
+        makeSessionWithTranscript(),
+        makeSessionWithTranscript({ id: "session-2", title: "轨道分析" }),
+      ],
+    });
+    await page.goto("/");
+    await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+    const shell = page.locator(".app-shell");
+    const flipKey = "sciencediscovery-desktop:sidebar";
+    expect(await page.evaluate((key) => localStorage.getItem(key), flipKey)).toBe("1");
+
+    await page.setViewportSize({ width: 700, height: 800 });
+    await expect(shell).toHaveClass(/sidebar-hidden/u);
+    const drawer = page.locator(".sidebar.is-drawer");
+    await expect(drawer).toHaveCount(0);
+    const expand = page.getByRole("button", { name: "显示侧栏" });
+    await expect(expand).toBeVisible();
+    await expect(page.locator(".rail").getByRole("button", { name: "会话", exact: true })).toBeVisible();
+
+    await expand.click();
+    await expect(drawer).toBeVisible();
+    await expect(page.locator(".sidebar-drawer-scrim")).toBeVisible();
+    await expect(drawer).toBeFocused();
+    await expect(drawer.getByRole("separator")).toHaveCount(0);
+    expect(await page.evaluate((key) => localStorage.getItem(key), flipKey)).toBe("1");
+
+    // A search opened from the drawer sits above it; Escape closes the search
+    // first and leaves the drawer up, and a second Escape closes the drawer.
+    await page.keyboard.press("Control+K");
+    await expect(page.locator(".search-overlay")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".search-overlay")).toHaveCount(0);
+    await expect(drawer).toBeVisible();
+
+    // Escape closes the drawer and returns the focus to the opener.
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+    await expect(expand).toBeFocused();
+
+    // The rail's 会话 entry opens the same drawer; the scrim closes it.
+    await page.locator(".rail").getByRole("button", { name: "会话", exact: true }).click();
+    await expect(drawer).toBeVisible();
+    await page.locator(".sidebar-drawer-scrim").click({ position: { x: 500, y: 200 } });
+    await expect(drawer).toHaveCount(0);
+
+    // Choosing another Session closes the drawer and opens that conversation.
+    await expand.click();
+    await expect(drawer).toBeVisible();
+    await drawer.locator(".side-session-name", { hasText: "轨道分析" }).click();
+    await expect(drawer).toHaveCount(0);
+    await expect(page.locator(".task-head-title")).toHaveText("轨道分析");
+    expect(await page.evaluate((key) => localStorage.getItem(key), flipKey)).toBe("1");
+
+    // Widening brings the ordinary column back with the stored preference.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(shell).not.toHaveClass(/sidebar-hidden/u);
+    await expect(page.locator(".sidebar")).toBeVisible();
+    expect(await page.evaluate((key) => localStorage.getItem(key), flipKey)).toBe("1");
+
+    // Fold it explicitly, open the drawer at narrow, then widen: the reader's
+    // fold is what comes back, not the drawer's transient open state.
+    await page.getByRole("button", { name: "收起侧栏" }).click();
+    await expect(shell).toHaveClass(/sidebar-hidden/u);
+    await page.setViewportSize({ width: 700, height: 800 });
+    await page.getByRole("button", { name: "显示侧栏" }).click();
+    await expect(drawer).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(drawer).toHaveCount(0);
+    await expect(shell).toHaveClass(/sidebar-hidden/u);
+    expect(await page.evaluate((key) => localStorage.getItem(key), flipKey)).toBe("0");
+  });
+
   test("an open panel caps the dragged column instead of folding it away", async ({ page }) => {
     await page.setViewportSize({ width: 1300, height: 800 });
     // The panel's only entry is the header's 工作区面板 button, and an empty

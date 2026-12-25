@@ -254,6 +254,39 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 
 .app-shell > .sidebar { gap: 0; }
 
+/* The narrow-screen session drawer (#2205). Below 820px the responsive rule
+   later in this file removes the column, so the only way to the session list
+   is this overlay: the rail stays visible and usable, the scrim covers the
+   page beside it, and the aside itself sits above the scrim but below search
+   (60), modal scrims (80), the full-screen panel (380) and settings (1200).
+   `.sidebar.is-drawer` has higher specificity than the plain `.sidebar`
+   rules in the 820px and 720px media queries, so those still hide the column
+   while no drawer is open. */
+.sidebar-drawer-scrim {
+  position: fixed;
+  inset: 0 0 0 var(--d-rail, 72px);
+  z-index: 55;
+  background: rgba(25, 25, 25, 0.28);
+}
+
+.sidebar.is-drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: var(--d-rail, 72px);
+  z-index: 56;
+  width: min(var(--d-sidebar, 296px), calc(100vw - var(--d-rail, 72px)));
+  flex: 0 0 auto;
+  display: flex;
+  background: #f5f5f5;
+  box-shadow: 0 12px 36px rgba(25, 25, 25, 0.18);
+  outline: none;
+}
+
+.sidebar.is-drawer .sidebar-splitter {
+  display: none;
+}
+
 .side-head {
   display: flex;
   align-items: center;
