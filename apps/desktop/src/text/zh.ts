@@ -1645,6 +1645,7 @@ export const ZH = {
       preset: "服务商类型",
       tokenOptional: "本地服务，可不填",
     },
+    creditsProvider: "华为账号积分",
     custom: {
       option: "自定义（手填地址）",
       name: "自定义网关",
@@ -1811,6 +1812,10 @@ export const ZH = {
       dismissFailed: "没能清除上次结果，请重试。",
       /** Shown on the credits model while no account is signed in. */
       requiresSignIn: "登录后可用",
+      /** Shown on a credits model the account gateway no longer offers: it
+       *  cannot run, and this page is where it can be removed. */
+      retired: "已下线",
+      retiredHint: "这个积分模型已下线，不能再使用，可以删除",
       delete: "删除",
       deleteConfirm: (name: string) => `删除模型「${name}」？`,
       deleteBody: "删除后，明确指定此模型的会话需要重新选择模型。历史运行记录保留。",

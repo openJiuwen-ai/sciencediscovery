@@ -26,7 +26,7 @@ import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunLive, type
 import { ApiClient, ApiRequestError } from "./api/client.js";
 import { TOKEN_STORAGE_KEY } from "./state/storage.js";
 import { AccountApiError, accountsConfigured, revokeAccountSession } from "./auth/account.js";
-import { ensureCreditsModel, isCreditsProvider } from "./auth/credits-model.js";
+import { ensureCreditsModel, isCreditsProvider, isStaleCreditsModel } from "./auth/credits-model.js";
 import { requiresLocalToken } from "./auth/gate.js";
 import { clearSession, readSession, saveSession, startSessionRefreshLoop, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession, subscribeSessionWake } from "./auth/session-refresh.js";
@@ -44,6 +44,7 @@ import type {
   ComposerReference,
   PermissionDecision,
   PermissionRequest,
+  ModelProfile,
   Session,
   SessionArtifactOutput,
   Subagent,
@@ -56,6 +57,7 @@ import { resumeGitSkillImport } from "./app/git-skill-import-job.js";
 import type { GuideStep } from "./app/guide.js";
 import { isLandingPage, landingKey, showsSessionHeader } from "./app/landing.js";
 import { effectiveThinking } from "./app/model-thinking.js";
+import { modelProviderOf } from "./views/provider-name.js";
 import { isEmptyDraft, readDraft, writeDraft, type ComposerDraft } from "./app/draft-store.js";
 import { canExportSession } from "./app/session-export.js";
 import { sessionTitle } from "./app/session-title.js";
@@ -154,6 +156,10 @@ export function App({ initialToken }: Props) {
   const [packageRequest, setPackageRequest] = useState<PackageRequest>();
   const [token, setToken] = useState(initialToken);
   const [accountSession, setAccountSession] = useState<UserSession | undefined>(() => readSession());
+  /** The models the credits gateway listed at the last sync. A credits model
+   *  missing from it is one the gateway retired; `undefined` until a sync has
+   *  answered, so nothing is called stale on a guess. */
+  const [gatewayModelIds, setGatewayModelIds] = useState<string[]>();
   /** The HUAWEI callback is consumed on mount, before `replaceState` strips the
    *  fragment: a workspace that already holds a local token would otherwise
    *  skip the sign-in page and never exchange the ticket. It is released once
@@ -324,6 +330,9 @@ export function App({ initialToken }: Props) {
         if (current) void revokeAccountSession(current.accessToken).catch(() => undefined);
         clearSession();
         setAccountSession(undefined);
+        // The gateway's list belongs to the account that asked for it. Kept
+        // after a sign-out it would still mark credits models as retired.
+        setGatewayModelIds(undefined);
         setAccountOpen(true);
       },
       title: TEXT.account.signOutTitle,
@@ -344,9 +353,14 @@ export function App({ initialToken }: Props) {
     const promise = previous
       .catch(() => undefined)
       .then(() => ensureCreditsModel(client, session))
-      .then((models) => {
+      .then((sync) => {
+        // The account signed out or its token rotated while the gateway was
+        // answering: the list is another session's and would mark models
+        // retired for an account that has not asked.
+        if (accountSessionRef.current?.accessToken !== token) return;
         creditsModelToken.current = token;
-        if (models) void actions.refreshCatalog();
+        setGatewayModelIds(sync.gatewayModelIds);
+        if (sync.models) void actions.refreshCatalog();
       })
       .catch(() => {
         // Leave the token unset so the next send or effect retries the sync.
@@ -383,6 +397,7 @@ export function App({ initialToken }: Props) {
       onDenied: () => {
         clearSession();
         setAccountSession(undefined);
+        setGatewayModelIds(undefined);
         setToken("");
       },
     });
@@ -2047,6 +2062,14 @@ export function App({ initialToken }: Props) {
   // picker would offer a model whose every run fails with 401. The provider
   // stays in the catalog — signing back in needs no setup — it just is not
   // offered until there is an account again.
+  // A credits model the gateway retired is the one credits model a user may
+  // delete: it is not recreated on the next sign-in. The action is on its row
+  // in 设置 › 模型, not in the composer's menu.
+  const staleModelIds = gatewayModelIds === undefined ? undefined : new Set(
+    state.models
+      .filter((model) => isStaleCreditsModel(model, modelProviderOf(model, state.providers), gatewayModelIds))
+      .map((model) => model.id),
+  );
   const offeredModels = accountSession ? state.models : state.models.filter((model) => !isCreditsModel(model));
   const creditsModelSignedOut = !accountSession
     && state.models.some((model) => model.id === state.selectedModelId && isCreditsModel(model));
@@ -2639,6 +2662,7 @@ export function App({ initialToken }: Props) {
             openGuide();
           }}
           signedIn={accountSession !== undefined}
+          staleModelIds={staleModelIds}
           state={state}
         />
       ) : null}

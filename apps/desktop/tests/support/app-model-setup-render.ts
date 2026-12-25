@@ -62,6 +62,8 @@ register("./render-css-loader.mjs", import.meta.url);
 const { SESSION_STORAGE_KEY } = await import("@sciencediscovery/account-session");
 const { App } = await import("../../src/App.js");
 const { Composer } = await import("../../src/views/Composer.js");
+const { AccountPage, SignedOutAccount } = await import("../../src/views/AccountPage.js");
+const { Rail } = await import("../../src/views/Rail.js");
 const { SystemSettingsDialog } = await import("../../src/views/SystemSettingsDialog.js");
 const { LoginPage } = await import("../../src/views/LoginPage.js");
 const { TEXT } = await import("../../src/text.js");
@@ -69,10 +71,18 @@ const { TEXT } = await import("../../src/text.js");
 const now = new Date().toISOString();
 const ACCOUNT_GATEWAY = "https://accounts.example.test";
 const CREDITS_PROVIDER_ID = "credits-provider";
-const CREDITS_MODEL_ID = "deepseek-v4.1-flash-1017";
+const CREDITS_MODEL_ID = "credits-current-model";
+/** A credits model the gateway used to list and has retired. */
+const RETIRED_CREDITS_MODEL_ID = "credits-retired-model";
+/** The scenarios that start signed in, with the credits gateway answering. */
+const SIGNED_IN_CREDITS = [
+  "credits-refresh-send", "credits-session-switch", "credits-session-switch-typed",
+  "credits-session-switch-typed-same-tick", "credits-retired-model-delete", "credits-retired-model-replace",
+  "credits-retired-model-selected", "credits-retired-model-sign-out", "credits-retired-model-token-denied",
+];
 const realNow = Date.now;
 let clock = realNow();
-if (scenario === "credits-refresh-send" || scenario === "credits-session-switch" || scenario === "credits-session-switch-typed" || scenario === "credits-session-switch-typed-same-tick") {
+if (SIGNED_IN_CREDITS.includes(scenario)) {
   // A signed-in build gets its account-service base from Vite; the harness
   // supplies the same value through the loader's test-only global instead.
   Object.assign(globalThis, { __SCIENCEDISCOVERY_TEST_ENV__: { VITE_ACCOUNTS_API: ACCOUNT_GATEWAY } });
@@ -98,6 +108,8 @@ const creditsProvider: ModelProvider = {
   tokenOptional: false, createdAt: now, updatedAt: now,
 };
 const creditsModel: ModelProfile = { ...model(CREDITS_MODEL_ID, "Credits model"), providerId: CREDITS_PROVIDER_ID };
+const retiredCreditsModel: ModelProfile = { ...model(RETIRED_CREDITS_MODEL_ID, "Retired credits model"), providerId: CREDITS_PROVIDER_ID };
+const olderRetiredCreditsModel: ModelProfile = { ...model("credits-retired-older", "Older retired model"), providerId: CREDITS_PROVIDER_ID };
 const first = model("alpha", "Alpha model");
 const data: { models: ModelProfile[]; projects: Project[]; sessions: Session[]; providers: ModelProvider[] } = {
   models: scenario === "last-model" ? [first] : [first, model("beta", "Beta model")],
@@ -117,6 +129,9 @@ function sseResponse(events: unknown[]): Response {
     { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 const providerTokens: string[] = [];
+const deletedModelIds: string[] = [];
+/** For each delete request, the model the deleted one's references move to. */
+const deletedModelReplacements: Array<string | null> = [];
 let renewedToken: string | undefined;
 let refreshGate: Promise<void> | undefined;
 const unexpected: string[] = [];
@@ -148,10 +163,22 @@ if (scenario === "empty-catalog") {
   newSession("history-project");
 }
 if (scenario === "sign-in-unconfigured") data.models = [];
-if (scenario === "credits-refresh-send" || scenario === "credits-session-switch" || scenario === "credits-session-switch-typed" || scenario === "credits-session-switch-typed-same-tick") {
-  data.models = [creditsModel];
-  data.providers = [creditsProvider];
-  globalModel = creditsModel.id;
+if (SIGNED_IN_CREDITS.includes(scenario)) {
+  // The retired scenarios are machines that signed in before the gateway
+  // retired a deployment: the profile written for it is still there. One also
+  // holds the successor, with the retired profile still the default model; the
+  // other holds only the retired profile, so the sync writes the successor.
+  const PLAIN_MODEL = model("beta", "Beta model");
+  data.models = scenario === "credits-retired-model-selected" ? [olderRetiredCreditsModel, retiredCreditsModel, creditsModel]
+    : scenario === "credits-retired-model-delete" || scenario === "credits-retired-model-sign-out"
+      || scenario === "credits-retired-model-token-denied" ? [retiredCreditsModel, creditsModel]
+    : scenario === "credits-retired-model-replace" ? [retiredCreditsModel, PLAIN_MODEL]
+    : [creditsModel];
+  // The selected scenario's provider was renamed after its profiles were
+  // written: the names stored on them are out of date.
+  data.providers = [scenario === "credits-retired-model-selected" ? { ...creditsProvider, name: "Renamed gateway" } : creditsProvider];
+  globalModel = scenario === "credits-retired-model-replace" || scenario === "credits-retired-model-selected"
+    ? retiredCreditsModel.id : creditsModel.id;
 }
 
 /** The search scenarios and what each one seeds. */
@@ -329,6 +356,22 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.hostname === "api.github.com") result = { stargazers_count: 1 };
   else if (url.hostname === "accounts.example.test") {
     if (path === "/v1/models") result = { data: [{ id: CREDITS_MODEL_ID }] };
+    else if (path === "/v1/auth/logout") result = { ok: true };
+    // The account page reads these when it opens on the way to 退出登录.
+    else if (path === "/v1/me") result = {
+      user: { id: 1, openid: "openid-1", openidTail: "1", displayName: "Signed-in user",
+        avatarUrl: null, email: null, status: 0, createdAt: now, lastLoginAt: null },
+      credit: { balance: 100_000, balanceCredits: 100, frozen: 0, frozenCredits: 0,
+        totalEarned: 0, totalEarnedCredits: 0, totalSpent: 0, totalSpentCredits: 0, updatedAt: now },
+      onlineSessions: 1, activeSessions: 1, currentSessionId: "session-1",
+    };
+    else if (path === "/v1/credits/ledger") result = { items: [], nextBeforeId: null };
+    else if (path === "/v1/me/sessions") result = { currentSessionId: "session-1", items: [] };
+    else if (path === "/v1/me/usage") result = { days: [], records: [] };
+    else if (path === "/v1/auth/refresh" && scenario === "credits-retired-model-token-denied") {
+      // The account service will not renew this session again.
+      return Response.json({ error: { message: "session expired" } }, { status: 401 });
+    }
     else if (path === "/v1/auth/refresh") {
       if (refreshGate) await refreshGate;
       renewedToken = "renewed-token";
@@ -363,6 +406,21 @@ globalThis.fetch = async (input, init = {}) => {
     const body = JSON.parse(String(init.body)) as { apiToken?: string };
     if (body.apiToken) providerTokens.push(body.apiToken);
     result = { ...creditsProvider, updatedAt: now };
+  }
+  else if (method === "POST" && path === `/api/providers/${CREDITS_PROVIDER_ID}/models`) {
+    // The local service writes the profile for the model the gateway lists now.
+    const body = JSON.parse(String(init.body)) as { model: string };
+    data.models.push({ ...model(body.model, body.model), providerId: CREDITS_PROVIDER_ID });
+    result = data.models.at(-1);
+  }
+  else if (method === "DELETE" && /^\/api\/models\/[^/]+$/u.test(path)) {
+    const modelId = decodeURIComponent(path.split("/")[3] ?? "");
+    deletedModelIds.push(modelId);
+    deletedModelReplacements.push((JSON.parse(String(init.body)) as { replacementModelId?: string }).replacementModelId ?? null);
+    data.models = data.models.filter((entry) => entry.id !== modelId);
+    // The service moves the deleted model's references to the replacement.
+    if (globalModel === modelId) globalModel = deletedModelReplacements.at(-1) ?? undefined;
+    result = { deleted: modelId };
   }
   else if (path === "/api/settings") result = { ...settings(), overrides: globalModel ? { modelId: globalModel } : {} };
   else if (path === "/api/evolve/status") result = { state: "ready", canInitialize: false };
@@ -545,6 +603,32 @@ async function click(node: ReactTestInstance) {
   const handler = node.props.onClick;
   assert.ok(typeof handler === "function");
   await act(async () => { await handler(); });
+}
+/** The confirmation over whatever else is open; 设置 is a dialog too. */
+function confirmDialog() {
+  const found = root().findAllByProps({ role: "dialog" })
+    .find(node => node.findAllByProps({ className: "modal-footer confirm-footer" }).length > 0);
+  assert.ok(found, "no confirmation is on screen");
+  return found;
+}
+/** 设置, opened on the 模型 page the way the composer's menu opens it. */
+async function openModelSettings() {
+  const open = root().findByType(Composer).props.onOpenSettings as () => void;
+  await act(async () => { open(); });
+  await act(async () => {
+    await waitFor(() => root().findAllByProps({ className: "model-row" }).length > 0, "the model rows");
+  });
+}
+/** Press a model row's delete action, naming the row when it has none. */
+async function clickDelete(row: ReactTestInstance | undefined, modelId: string) {
+  const bin = deleteIn(row);
+  assert.ok(bin, `the row for ${modelId} has no delete action`);
+  await click(bin);
+}
+/** The delete action on a model row, when the row has one. */
+function deleteIn(row?: ReactTestInstance) {
+  return row?.findAllByProps({ className: "model-icon-button" })
+    .find(node => node.props["aria-label"] === TEXT.settings.model.delete);
 }
 async function waitFor(predicate: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
   const deadline = realNow() + timeoutMs;
@@ -850,6 +934,207 @@ try {
     assert.ok(refreshIndex < providerIndex, "the provider must take the refreshed token before the run");
     assert.ok(providerIndex < messageIndex, "the message must be posted only after the provider sync");
     assert.equal(providerTokens.at(-1), renewedToken);
+  } else if (scenario === "credits-retired-model-delete") {
+    // The gateway lists only the current model, so the retired one's profile
+    // is the stale credits model. Its row in 设置 › 模型 is where it can be
+    // removed — the composer's menu offers no such action — and the local
+    // service is what removes it.
+    const rowFor = (modelId: string) => root().findAllByProps({ className: "model-row" })
+      .find(node => node.findAllByProps({ className: "model-row-name" }).some(name => text(name) === modelId));
+    assert.equal(root().findByType(Composer).props.onDeleteModel, undefined, "the composer's menu has no delete to offer");
+    await openModelSettings();
+    const row = rowFor(RETIRED_CREDITS_MODEL_ID);
+    assert.ok(row, "the retired model keeps its row in settings");
+    assert.ok(text(row).includes(TEXT.settings.model.retired), `the row says the model is retired: ${text(row)}`);
+    assert.equal(row.findAllByProps({ className: "model-icon-button" }).length, 1,
+      "a retired model cannot run, so the bin is the row's only action");
+    assert.equal(deleteIn(rowFor(CREDITS_MODEL_ID)), undefined, "the model the gateway still lists has no delete action");
+    assert.equal(deletedModelIds.length, 0, "opening settings deletes nothing");
+    await clickDelete(row, RETIRED_CREDITS_MODEL_ID);
+    // The question names the model it will remove, so a slip cannot delete
+    // another row.
+    const question = root().findByProps({ className: "modal-footer confirm-footer" });
+    assert.ok(text(confirmDialog()).includes("Retired credits model"));
+    await click(question.findByProps({ className: "primary-button" }));
+    await act(async () => {
+      await waitFor(() => deletedModelIds.includes(RETIRED_CREDITS_MODEL_ID), "the delete request");
+    });
+    assert.deepEqual([...deletedModelIds], [RETIRED_CREDITS_MODEL_ID]);
+    assert.equal(data.models.some((entry) => entry.id === RETIRED_CREDITS_MODEL_ID), false, "the local service removed the profile");
+    assert.equal(rowFor(RETIRED_CREDITS_MODEL_ID), undefined, "the row is gone from the page");
+    assert.ok(rowFor(CREDITS_MODEL_ID), "the model the gateway still lists stays");
+    const pill = root().findByProps({ className: "composer-model-pill" });
+    await act(async () => {
+      (pill.props.onClick as (event: { stopPropagation: () => void }) => void)({ stopPropagation() {} });
+    });
+    assert.equal(
+      root().findAllByProps({ className: "model-option" }).some((node) => node.props["data-model-id"] === RETIRED_CREDITS_MODEL_ID),
+      false,
+      "the retired model is gone from the menu",
+    );
+  } else if (scenario === "credits-retired-model-replace") {
+    // This machine signed in when the gateway listed the retired model and
+    // still has it as the default. The gateway now lists only its successor:
+    // the startup sync must write the successor's profile and leave the retired
+    // one where it is, and deleting that one from its settings row must hand
+    // its role to a model the user picks.
+    await act(async () => {
+      await waitFor(() => data.models.some((entry) => entry.id === CREDITS_MODEL_ID), "the sync to write the newly listed model");
+    });
+    assert.ok(data.models.some((entry) => entry.id === RETIRED_CREDITS_MODEL_ID), "the sync does not remove the retired profile");
+    await openModelSettings();
+    const rows = () => root().findAllByProps({ className: "model-row" });
+    const rowFor = (modelId: string) => rows()
+      .find(node => node.findAllByProps({ className: "model-row-name" }).some(name => text(name) === modelId));
+    assert.ok(rowFor(CREDITS_MODEL_ID), "the page lists the model the gateway lists now");
+    assert.equal(deleteIn(rowFor(CREDITS_MODEL_ID)), undefined, "the current credits model cannot be deleted");
+    await clickDelete(rowFor(RETIRED_CREDITS_MODEL_ID), RETIRED_CREDITS_MODEL_ID);
+    // The retired model is the default, so the dialog asks which model takes
+    // over before it lets the delete through.
+    const dialog = confirmDialog();
+    const picker = dialog.findByType("select");
+    const pickerProps = picker.props as { value: string; onChange: (event: { target: { value: string } }) => void };
+    assert.equal(pickerProps.value, "", "no replacement is chosen for the user");
+    await act(async () => { pickerProps.onChange({ target: { value: CREDITS_MODEL_ID } }); });
+    await click(dialog.findByProps({ className: "primary-button" }));
+    await act(async () => {
+      await waitFor(() => deletedModelIds.includes(RETIRED_CREDITS_MODEL_ID), "the delete request");
+    });
+    assert.equal(deletedModelReplacements.at(-1), CREDITS_MODEL_ID, "the chosen model takes over from the deleted one");
+    assert.equal(rowFor(RETIRED_CREDITS_MODEL_ID), undefined, "the retired model's row is gone");
+    assert.ok(rowFor(CREDITS_MODEL_ID), "the model the gateway lists now stays");
+  } else if (scenario === "credits-retired-model-sign-out" || scenario === "credits-retired-model-token-denied") {
+    // The gateway answered for the signed-in account and marked one profile
+    // 已下线. That list is the account's: once the account is gone — the
+    // user signs out, or the account service refuses to renew the session —
+    // the row goes back to 登录后可用 alone, the one state that is true
+    // without an account, and offers no delete.
+    // Signed out a credits row is `model-row is-unavailable`, so rows are
+    // matched by class rather than by the exact string.
+    const rows = () => root().findAll((node) => typeof node.type === "string" && classNames(node.props.className).includes("model-row"));
+    const rowFor = (modelId: string) => rows()
+      .find(node => node.findAllByProps({ className: "model-row-name" }).some(name => text(name) === modelId));
+    const assertSignedOutRow = () => {
+      // The gateway's list went with the account, not just the tag it drew.
+      assert.equal((root().findByType(SystemSettingsDialog).props as { staleModelIds?: ReadonlySet<string> }).staleModelIds, undefined, "no gateway list outlives the account it was read for");
+      const row = rowFor(RETIRED_CREDITS_MODEL_ID);
+      assert.ok(row, "the profile keeps its row while signed out");
+      const rowText = text(row);
+      // The title is the name and its tags, in order.
+      assert.equal(text(row.findByProps({ className: "model-row-title" })), `${retiredCreditsModel.name}${TEXT.settings.model.requiresSignIn}`,
+        "the row carries 登录后可用 alone, not 已下线 too");
+      assert.ok(classNames(row.props.className).includes("is-unavailable"));
+      const main = row.findByProps({ className: "model-row-main" });
+      assert.equal(main.props["aria-expanded"], false);
+      assert.equal(main.props.disabled, true, "a row that cannot open is not a pressable control");
+      assert.equal(deleteIn(row), undefined, "signed out there is no delete: the next sign-in decides what is retired");
+      assert.ok(rowFor(CREDITS_MODEL_ID), "the other credits profile keeps its row too");
+      assert.equal(deletedModelIds.length, 0, "signing out deletes nothing");
+    };
+    await openModelSettings();
+    await act(async () => {
+      await waitFor(() => rows().length > 0 && text(rowFor(RETIRED_CREDITS_MODEL_ID) ?? "").includes(TEXT.settings.model.retired),
+        "the gateway's list to mark the retired profile");
+    });
+    assert.ok(deleteIn(rowFor(RETIRED_CREDITS_MODEL_ID)), "signed in, the retired profile's row carries the delete");
+    if (scenario === "credits-retired-model-sign-out") {
+      await act(async () => { (root().findByType(Rail).props as { onOpenAccount: () => void }).onOpenAccount(); });
+      await act(async () => { (root().findByType(AccountPage).props as { onSignOut: () => void }).onSignOut(); });
+      await click(confirmDialog().findByProps({ className: "primary-button" }));
+      await act(async () => {
+        await waitFor(() => calls.includes("POST /v1/auth/logout"), "the session revocation");
+      });
+      // The account surface stays on the signed-out view; its close returns to
+      // the workspace, where 设置 is opened again.
+      await act(async () => { (root().findByType(SignedOutAccount).props as { onClose: () => void }).onClose(); });
+    } else {
+      // The token expired while the window was suspended; the window coming
+      // back is what wakes the refresh loop, and the renewal is refused.
+      clock += 16 * 60_000;
+      await act(async () => { fakeWindow.dispatchEvent(new Event("focus")); });
+      await act(async () => {
+        await waitFor(() => calls.includes("POST /v1/auth/refresh"), "the refresh request");
+      });
+      await act(async () => {
+        await waitFor(() => root().findAll((node) => (node.type as unknown) === LoginPage).length > 0, "the sign-in page without its local credential");
+      });
+      // The way back into the workspace without an account is the local token.
+      const tokenLinks = () => root().findAllByType("button")
+        .filter(node => text(node) === TEXT.login.localTokenLink);
+      await act(async () => {
+        await waitFor(() => tokenLinks().length >= 1, "the local token entry");
+      });
+      await click(tokenLinks()[0]!);
+      const tokenInput = root().findByType("input");
+      await act(async () => {
+        (tokenInput.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: "pasted-local-token" } });
+      });
+      await act(async () => {
+        (root().findByType("form").props.onSubmit as (event: { preventDefault: () => void }) => void)({ preventDefault() {} });
+      });
+      await act(async () => {
+        await waitFor(() => root().findAll((node) => (node.type as unknown) === Composer).length > 0, "the workspace after a pasted token", 15_000);
+      });
+    }
+    assert.equal(root().findAll((node) => (node.type as unknown) === AccountPage).length, 0, "no account is signed in");
+    // 设置 is opened again from the rail's 设置 entry.
+    await act(async () => { (root().findByType(Rail).props as { onOpenCapability: (group: string) => void }).onOpenCapability("models"); });
+    await act(async () => {
+      await waitFor(() => rows().length > 0, "the model rows");
+    });
+    assertSignedOutRow();
+  } else if (scenario === "credits-retired-model-selected") {
+    // Two retired profiles. One of them is the default model and the model
+    // picked on the landing composer, and the provider was renamed after the
+    // profiles were written. Deleting it from its settings row must name the
+    // model the way the menu does, must not offer the other retired model as
+    // the replacement, and must leave the composer on a model that still
+    // exists.
+    const pill = () => root().findByProps({ className: "composer-model-pill" });
+    await openModelSettings();
+    const rows = () => root().findAllByProps({ className: "model-row" });
+    const rowFor = (modelId: string) => rows()
+      .find(node => node.findAllByProps({ className: "model-row-name" }).some(name => text(name) === modelId));
+    assert.ok(rowFor(RETIRED_CREDITS_MODEL_ID) && rowFor("credits-retired-older") && rowFor(CREDITS_MODEL_ID), "the page lists all three profiles");
+    assert.ok(deleteIn(rowFor(RETIRED_CREDITS_MODEL_ID)) && deleteIn(rowFor("credits-retired-older")), "the two retired rows carry the bin");
+    assert.equal(deleteIn(rowFor(CREDITS_MODEL_ID)), undefined, "the row of the model the gateway still lists does not");
+    assert.equal(deletedModelIds.length, 0, "opening settings deletes nothing");
+    // The dialog's name is the menu row's: the provider's current name, not
+    // the snapshot stored on the profile.
+    await clickDelete(rowFor(RETIRED_CREDITS_MODEL_ID), RETIRED_CREDITS_MODEL_ID);
+    const dialog = confirmDialog();
+    const dialogText = text(dialog);
+    assert.ok(dialogText.includes(TEXT.settings.model.deleteConfirm("Renamed gateway · Retired credits model")), `the dialog names the row as the menu does: ${dialogText}`);
+    assert.equal(dialogText.includes("Older retired model"), false, `the other retired model is not offered: ${dialogText}`);
+    const optionValues = dialog.findAllByType("option").map((node) => node.props.value as string);
+    assert.deepEqual(optionValues, ["", CREDITS_MODEL_ID], "leaving the default unset and the current model are the only choices");
+    const optionLabels = dialog.findAllByType("option").map((node) => text(node));
+    assert.deepEqual(optionLabels, [TEXT.settings.model.leaveUnset, "Renamed gateway · Credits model"], "the options are named the way the rows are");
+    const pickerProps = dialog.findByType("select").props as { value: string };
+    assert.equal(pickerProps.value, CREDITS_MODEL_ID, "the one model that can run is chosen for the user");
+    await act(async () => { (dialog.findByProps({ className: "primary-button" }).props.onClick as () => void)(); });
+    await act(async () => {
+      await waitFor(() => deletedModelIds.includes(RETIRED_CREDITS_MODEL_ID), "the delete request");
+    });
+    assert.equal(deletedModelReplacements.at(-1), CREDITS_MODEL_ID, "the current model takes over as the default");
+    assert.equal(data.models.some((entry) => entry.id === RETIRED_CREDITS_MODEL_ID), false, "the local service removed the profile");
+    assert.equal(rowFor(RETIRED_CREDITS_MODEL_ID), undefined, "the deleted model's row is gone");
+    assert.equal(pill().props["data-model-id"], CREDITS_MODEL_ID, "the composer no longer points at the deleted model");
+    assert.ok(rowFor("credits-retired-older"), "the other retired profile stays until the user removes it");
+    // The other retired profile goes next while the current model is the pick:
+    // a pick that still exists must survive the reload.
+    await clickDelete(rowFor("credits-retired-older"), "credits-retired-older");
+    const second = confirmDialog();
+    assert.equal(second.findAllByType("select").length, 0, "the profile is not the default, so no replacement is asked for");
+    await act(async () => { (second.findByProps({ className: "primary-button" }).props.onClick as () => void)(); });
+    await act(async () => {
+      await waitFor(() => deletedModelIds.includes("credits-retired-older"), "the second delete request");
+    });
+    await act(async () => {
+      await waitFor(() => rows().length === data.models.length, "the page after the catalog reloaded");
+    });
+    assert.equal(rowFor("credits-retired-older"), undefined, "the second retired profile's row is gone");
+    assert.equal(pill().props["data-model-id"], CREDITS_MODEL_ID, "the pick that still exists survives the reload");
   } else if (scenario === "credits-session-switch" || scenario === "credits-session-switch-typed" || scenario === "credits-session-switch-typed-same-tick") {
     await act(async () => {
       await waitFor(() => calls.some(call => call.startsWith("PUT /api/providers/")), "the startup provider sync");

@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { ApiClient } from "../../api/client.js";
-import { CREDITS_PROVIDER_NAME } from "../../auth/credits-model.js";
+import { CREDITS_PROVIDER_NAME, isCreditsModel } from "../../auth/credits-model.js";
 import {
   clearModelTestResult,
   deleteModel,
@@ -48,7 +48,7 @@ import {
   modelTestRecordLine,
 } from "../model-test-record.js";
 import { modelBrand } from "../model-brand.js";
-import { modelLabel, providerName } from "../provider-name.js";
+import { modelDisplayName, modelLabel, modelProviderOf, providerName } from "../provider-name.js";
 import { ListSelect, type ListChoice } from "./ListSelect.js";
 import { Tag } from "./rows.js";
 import { SettingsModal } from "./SettingsModal.js";
@@ -64,6 +64,10 @@ interface Props {
    *  account, so without one it stays listed — it comes back with the next
    *  sign-in — but reads as unavailable rather than as a working model. */
   signedIn: boolean;
+  /** The credits models the account gateway has retired, by profile id; absent
+   *  until the gateway's list has answered. Only these may be deleted here — the
+   *  credits model in use is recreated on every sign-in. */
+  staleModelIds?: ReadonlySet<string>;
   state: WorkspaceState;
 }
 
@@ -132,7 +136,7 @@ function thinkingStopLabel(stop: ThinkingSliderStop, long = false): string {
  * so switching models never means retyping an id. A standalone profile has no
  * provider to ask, and keeps a free-text name.
  */
-export function ModelSettings({ actions, adding, client, onAddingChange, signedIn, state }: Props) {
+export function ModelSettings({ actions, adding, client, onAddingChange, signedIn, staleModelIds, state }: Props) {
 
   /** Whether the add form holds edits a close would throw away, and whether the
    *  question is on screen. 取消, Escape, the × and the backdrop all leave
@@ -198,7 +202,17 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
       accept: TEXT.settings.model.delete,
       body: TEXT.settings.model.deleteBody,
       eyebrow: name,
-      ...(isDefault(profile) ? { modelReplacement: { label: TEXT.settings.model.replacement, emptyLabel: TEXT.settings.model.leaveUnset, models: state.models.filter(model => model.id !== profile.id) } } : {}),
+      ...(isDefault(profile) ? {
+        modelReplacement: {
+          label: TEXT.settings.model.replacement,
+          emptyLabel: TEXT.settings.model.leaveUnset,
+          // A retired credits model cannot run, so it is no replacement; the
+          // names are the ones the rows show.
+          models: state.models
+            .filter((model) => model.id !== profile.id && !staleModelIds?.has(model.id))
+            .map((model) => ({ ...model, name: modelDisplayName(model, state.providers) })),
+        },
+      } : {}),
       onAccept: async (replacementModelId) => {
         setRowFailure(undefined);
         try {
@@ -472,7 +486,13 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     // it stays on the list so the user knows it exists, but none of its
     // actions work until the next sign-in.
     const unavailable = !signedIn && provider?.name === CREDITS_PROVIDER_NAME;
-    const open = openId === profile.id && !unavailable;
+    // A credits model the gateway no longer lists: it cannot run, so this row
+    // offers nothing but removing it. `staleModelIds` is absent until the
+    // gateway's list has answered, and then nothing is retired. Signed out
+    // there is no account whose gateway could have answered, so a credits
+    // model is unavailable rather than retired.
+    const retired = signedIn && staleModelIds?.has(profile.id) === true;
+    const open = openId === profile.id && !unavailable && !retired;
     // Extracted so JSX narrowing survives: repeated indexed access
     // (`probe[profile.id]`) does not narrow under noUncheckedIndexedAccess.
     // A result from this visit wins over the stored one; the stored one
@@ -526,7 +546,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
         <button
           aria-expanded={open}
           className="model-row-main"
-          disabled={unavailable}
+          disabled={unavailable || retired}
           onClick={() => toggleRow(profile)}
           title={TEXT.settings.model.expand}
           type="button"
@@ -538,6 +558,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
             <strong>{provider === undefined ? name : modelLabel(name)}</strong>
             {isDefault(profile) ? <Tag tone="primary">{TEXT.settings.model.default}</Tag> : null}
             {unavailable ? <Tag tone="off">{TEXT.settings.model.requiresSignIn}</Tag> : null}
+            {retired ? <Tag tone="off">{TEXT.settings.model.retired}</Tag> : null}
           </span>
           <small>
             <span className="model-row-name">{profile.model}</span>
@@ -575,7 +596,19 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
           </small>
         </button>
         <div className="model-row-actions">
-          {unavailable ? null : (
+          {unavailable ? null : retired ? (
+            <button
+              aria-label={TEXT.settings.model.delete}
+              className="model-icon-button"
+              onClick={() => removeProfile(profile, modelDisplayName(profile, state.providers))}
+              title={TEXT.settings.model.retiredHint}
+              type="button"
+            >
+              <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="15">
+                <path d="M4.5 6.5h15M9.5 6.5V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3v1.7M6.5 6.5l.8 12.2c0 .9.8 1.6 1.7 1.6h6c.9 0 1.7-.7 1.7-1.6l.8-12.2" />
+              </svg>
+            </button>
+          ) : (
             <>
               {isDefault(profile) ? null : (
                 <>
@@ -605,12 +638,14 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
               </button>
               {/* The credits model is recreated by the app on every sign-in,
                   so deleting it only produces a confusing gap until the
-                  next reload: it has no delete action. */}
-              {provider?.name === CREDITS_PROVIDER_NAME ? null : (
+                  next reload: it has no delete action. It is recognised the
+                  way the app recognises it everywhere else — by the gateway
+                  URL too, so a renamed provider does not slip past. */}
+              {isCreditsModel(profile, provider) ? null : (
                 <button
                   aria-label={TEXT.settings.model.delete}
                   className="model-icon-button"
-                  onClick={() => removeProfile(profile, name)}
+                  onClick={() => removeProfile(profile, modelDisplayName(profile, state.providers))}
                   title={TEXT.settings.model.delete}
                   type="button"
                 >

@@ -125,7 +125,7 @@ describe("the model list", () => {
       name: "华为账号积分模型",
       providerId: "p-credits",
     } as unknown as ModelProfile;
-    const renderCredits = (signedIn: boolean) =>
+    const renderCredits = (signedIn: boolean, staleModelIds?: ReadonlySet<string>) =>
       renderToStaticMarkup(
         <ModelSettings
           actions={actions}
@@ -133,6 +133,7 @@ describe("the model list", () => {
           client={client}
           onAddingChange={noop}
           signedIn={signedIn}
+          staleModelIds={staleModelIds}
           state={state({ models: [creditsProfile], providers: [creditsProvider] })}
         />,
       );
@@ -144,10 +145,47 @@ describe("the model list", () => {
     assert.ok(!signedOut.includes(`aria-label="${TEXT.settings.model.test}"`));
     assert.ok(!signedOut.includes(TEXT.settings.model.setDefault));
 
+    // Signed out, no account's gateway has answered, so a stale id handed down
+    // from the last session must not read as 已下线: one state per row, and
+    // still no delete — the account decides on the next sign-in.
+    const signedOutStale = renderCredits(false, new Set(["m-credits"]));
+    assert.ok(signedOutStale.includes("is-unavailable"));
+    assert.ok(signedOutStale.includes(TEXT.settings.model.requiresSignIn));
+    assert.ok(!signedOutStale.includes(TEXT.settings.model.retired));
+    assert.ok(!signedOutStale.includes(`aria-label="${TEXT.settings.model.delete}"`));
+    assert.match(signedOutStale, /class="model-row-main"[^>]*disabled=""/);
+
     const signedIn = renderCredits(true);
     assert.ok(!signedIn.includes("is-unavailable"));
     assert.ok(!signedIn.includes(TEXT.settings.model.requiresSignIn));
     assert.ok(signedIn.includes(`aria-label="${TEXT.settings.model.test}"`));
+  });
+
+  it("keeps a retired credits model's row closed: its only action is the delete", () => {
+    const creditsProvider = { id: "p-credits", name: CREDITS_PROVIDER_NAME } as unknown as ModelProvider;
+    const creditsProfile = {
+      id: "m-credits",
+      model: "credits-retired",
+      name: "华为账号积分模型",
+      providerId: "p-credits",
+    } as unknown as ModelProfile;
+    const markup = renderToStaticMarkup(
+      <ModelSettings
+        actions={actions}
+        adding={false}
+        client={client}
+        onAddingChange={noop}
+        signedIn
+        staleModelIds={new Set(["m-credits"])}
+        state={state({ models: [creditsProfile], providers: [creditsProvider] })}
+      />,
+    );
+
+    assert.ok(markup.includes(TEXT.settings.model.retired));
+    assert.equal(markup.split(`aria-label="${TEXT.settings.model.delete}"`).length - 1, 1);
+    // The row never opens, so its main button is disabled rather than a press that does nothing.
+    assert.ok(!markup.includes('aria-expanded="true"'));
+    assert.match(markup, /class="model-row-main" disabled=""/);
   });
 
   it("groups a provider's models into one card headed by the provider's state", () => {

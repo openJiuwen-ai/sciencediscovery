@@ -23,9 +23,6 @@ import type { UserSession } from "./session.js";
 /** Fixed name so the provider can be recognized across launches. */
 export const CREDITS_PROVIDER_NAME = "华为账号积分";
 
-/** LiteLLM deployment this gateway fronts; used when the gateway lists it. */
-const PREFERRED_MODEL = "deepseek-v4.1-flash-1017";
-
 interface ModelsResponse {
   data?: Array<{ id?: unknown }>;
 }
@@ -93,8 +90,28 @@ export function isCreditsModel(
   return isManagedCreditsBase(model.baseUrl, accountsBase) || isCreditsProvider(provider, accountsBase);
 }
 
-function preferredModel(ids: string[]): string | undefined {
-  return ids.includes(PREFERRED_MODEL) ? PREFERRED_MODEL : ids[0];
+/**
+ * True for a credits model the gateway no longer offers.
+ *
+ * The gateway's list is the only authority on which model the account's
+ * credits buy: when a deployment is retired, the profile written for it stays
+ * on the user's machine and every run through it fails. Such a profile is the
+ * one credits model a user may delete.
+ */
+export function isStaleCreditsModel(
+  model: { model: string; baseUrl?: string },
+  provider: { name?: string; baseUrl?: string } | undefined,
+  gatewayModelIds: readonly string[],
+  accountsBase = accountsBaseUrl(),
+): boolean {
+  return isCreditsModel(model, provider, accountsBase) && !gatewayModelIds.includes(model.model);
+}
+
+/** What one credits sync learned; `models` is set only when the list changed. */
+export interface CreditsSync {
+  models?: ModelProfile[];
+  /** The model ids the gateway listed, in the gateway's order. */
+  gatewayModelIds: string[];
 }
 
 /**
@@ -102,20 +119,20 @@ function preferredModel(ids: string[]): string | undefined {
  * stored token when it already exists. Other providers do not keep it out of
  * the catalog: a signed-in user can always pick the credits model.
  *
- * Returns the reloaded model list when the UI state must change, and
- * `undefined` when nothing visible changed.
+ * The model to offer is whichever the gateway lists first: no deployment name
+ * is held here, so a retired model needs no client release.
  */
 export async function ensureCreditsModel(
   client: ApiClient,
   session: UserSession,
-): Promise<ModelProfile[] | undefined> {
+): Promise<CreditsSync> {
   const [models, registry] = await Promise.all([listModels(client), listProviders(client)]);
   const managed = registry.providers.filter((provider: ModelProvider) => isCreditsProvider(provider));
   const existing = managed[0];
   const modelsOfProvider = existing ? models.filter((model) => model.providerId === existing.id) : [];
 
-  const gatewayModels = await listGatewayModels(session);
-  const model = preferredModel(gatewayModels);
+  const gatewayModelIds = await listGatewayModels(session);
+  const model = gatewayModelIds[0];
   if (!model) throw new Error("the account gateway listed no model");
 
   if (existing) {
@@ -130,9 +147,9 @@ export async function ensureCreditsModel(
         name: provider.name,
       });
     }
-    if (modelsOfProvider.some((entry) => entry.model === model)) return undefined;
+    if (modelsOfProvider.some((entry) => entry.model === model)) return { gatewayModelIds };
     await addProviderModel(client, existing.id, { label: model, model });
-    return listModels(client);
+    return { models: await listModels(client), gatewayModelIds };
   }
 
   const provider = await createProvider(client, {
@@ -142,5 +159,5 @@ export async function ensureCreditsModel(
     name: CREDITS_PROVIDER_NAME,
   });
   await addProviderModel(client, provider.id, { label: model, model });
-  return listModels(client);
+  return { models: await listModels(client), gatewayModelIds };
 }

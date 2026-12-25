@@ -39,7 +39,7 @@
  * declaration. The menu's row is wide enough that a short name leaves room to
  * spare, and a name that grows to fill the group pushes the badge next to the
  * tick — a behaviour only a laid-out page can show. This case measures the
- * shipped component at the real 340px menu width.
+ * shipped component at the real 400px menu width.
  */
 import { expect, test } from "@playwright/test";
 
@@ -49,7 +49,9 @@ import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, type
 const ACCOUNTS_GATEWAY = "http://127.0.0.1:4175/accounts/v1";
 
 const SHORT_NAME = "GPT-5";
-const LONG_NAME = "华为账号积分 · deepseek-v4.1-flash-1017-experimental";
+/** The model half is what a row shows; the provider half is its title. */
+const LONG_MODEL = "account-credits-model-with-a-long-name-experimental";
+const LONG_NAME = `华为账号积分 · ${LONG_MODEL}`;
 
 /** A standalone credits profile: no providerId, the gateway URL on the profile. */
 function creditsModel(id: string, name: string): ModelRecord {
@@ -63,7 +65,8 @@ interface RowGeometry {
   badgeRight: number;
   badgeWidth: number;
   gap: number;
-  labelTruncated: boolean;
+  /** The name takes more than one line. */
+  labelWrapped: boolean;
   radius: string;
   rowRight: number;
   tickLeft: number | null;
@@ -94,9 +97,8 @@ test("the credits badge follows a short model name at one letter-width", async (
 
   /**
    * The visible end of the name is its text, not the label's box: the box is
-   * clipped at the group's edge when the name is too long, and it is wider than
-   * the text when the name is short. Measuring the box instead would report a
-   * short name as if its text reached the badge.
+   * wider than the text when the name is short. Measuring the box instead
+   * would report a short name as if its text reached the badge.
    */
   const measure = (names: { long: string; short: string }) =>
     page.evaluate(({ long, short }) => {
@@ -112,13 +114,16 @@ test("the credits badge follows a short model name at one letter-width", async (
         const labelBox = label.getBoundingClientRect();
         const box = badge.getBoundingClientRect();
         const tick = row.querySelector(".model-option-check")?.getBoundingClientRect() ?? null;
+        const labelWrapped = labelBox.height > parseFloat(getComputedStyle(label).lineHeight) * 1.5;
         return {
           badgeHeight: box.height,
           badgeLeft: box.left,
           badgeRight: box.right,
           badgeWidth: box.width,
-          gap: box.left - Math.min(text.right, labelBox.right),
-          labelTruncated: label.scrollWidth > label.clientWidth + 1,
+          // A wrapped name ends short of its box on every line it breaks, so
+          // the badge's distance is the box's.
+          gap: box.left - (labelWrapped ? labelBox.right : Math.min(text.right, labelBox.right)),
+          labelWrapped,
           radius: getComputedStyle(badge).borderRadius,
           rowRight: row.getBoundingClientRect().right,
           tickLeft: tick?.left ?? null,
@@ -127,19 +132,21 @@ test("the credits badge follows a short model name at one letter-width", async (
       return { long: read(long), short: read(short) };
     }, names);
 
-  const { long: longRow, short: shortRow } = await measure({ long: LONG_NAME, short: SHORT_NAME });
+  const { long: longRow, short: shortRow } = await measure({ long: LONG_MODEL, short: SHORT_NAME });
   expect(shortRow, `「${SHORT_NAME}」 carries a credits badge`).not.toBeNull();
   expect(longRow, "the long credits row carries a credits badge").not.toBeNull();
 
   // The point of the case: one letter-width from the name in both shapes. The
   // previous head measured 148px and 94px here, because the name grew to fill
   // the row's text group.
+  // The gap is measured on the line's text; a name wider than its row wraps
+  // to another line rather than being cut to an ellipsis.
   expect(shortRow!.gap).toBeGreaterThanOrEqual(5.5);
   expect(shortRow!.gap).toBeLessThanOrEqual(6.5);
   expect(longRow!.gap).toBeGreaterThanOrEqual(5.5);
   expect(longRow!.gap).toBeLessThanOrEqual(6.5);
-  expect(shortRow!.labelTruncated, "a short name keeps its whole text").toBe(false);
-  expect(longRow!.labelTruncated, "a long name is the part that truncates").toBe(true);
+  expect(shortRow!.labelWrapped, "a short name stays on one line").toBe(false);
+  expect(longRow!.labelWrapped, "a long name wraps").toBe(true);
 
   // The badge is neither squeezed nor wrapped, and it stays inside its row —
   // before the tick when the row is the model in use.
@@ -154,16 +161,16 @@ test("the credits badge follows a short model name at one letter-width", async (
   expect(ticked, "the model in use is ticked").toBeDefined();
   expect(ticked!.badgeRight).toBeLessThanOrEqual(ticked!.tickLeft!);
 
-  // Narrow the menu the way a smaller shell does: the name gives up its width
-  // and the badge keeps its own box.
+  // Narrow the menu the way a smaller shell does: the name wraps over more
+  // lines and the badge keeps its own box.
   await page.locator(".composer-dropdown.is-models").evaluate((menu) => {
     (menu as HTMLElement).style.width = "248px";
   });
-  const narrow = await measure({ long: LONG_NAME, short: SHORT_NAME });
+  const narrow = await measure({ long: LONG_MODEL, short: SHORT_NAME });
   expect(narrow.long).not.toBeNull();
   expect(narrow.long!.gap).toBeGreaterThanOrEqual(5.5);
   expect(narrow.long!.gap).toBeLessThanOrEqual(6.5);
-  expect(narrow.long!.labelTruncated).toBe(true);
+  expect(narrow.long!.labelWrapped).toBe(true);
   expect(narrow.long!.badgeWidth).toBeCloseTo(longRow!.badgeWidth, 1);
   expect(narrow.long!.badgeRight).toBeLessThanOrEqual(narrow.long!.rowRight);
 });

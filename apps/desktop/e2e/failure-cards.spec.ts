@@ -327,7 +327,7 @@ test("a model without a saved API key is explained in both languages", async ({ 
 });
 
 test("a content-policy 403 is explained in the reader's language, not as an auth failure", async ({ page, journey }) => {
-  const raw = 'Model request failed with status 403: {"error":{"message":"litellm.APIError: APIError: OpenAIException - Input image may contain sensitive information. Modify the request and try again.\\n\\nLiteLLM: model group \'deepseek-v4.1-flash-1017\' failed with the error above. No fallback was attempted.","type":"permission_error","param":null,"code":"403"}}';
+  const raw = 'Model request failed with status 403: {"error":{"message":"litellm.APIError: APIError: OpenAIException - Input image may contain sensitive information. Modify the request and try again.\\n\\nLiteLLM: model group \'example-model\' failed with the error above. No fallback was attempted.","type":"permission_error","param":null,"code":"403"}}';
   let turn = 0;
   const session = makeSession({ title: "内容审核拒绝的模型" });
   const runs: ReplayRecord[] = [];

@@ -16,6 +16,7 @@ import { SidebarToggle } from "../src/views/SidebarToggle.js";
 import { collapseHint } from "../src/views/collapse-hint.js";
 import { EvolveGlyph, EvolveTreeGlyph, CrownGlyph, TrophyGlyph, ChildrenGlyph, ExpandGlyph, SearchGlyph } from "../src/views/evolve/glyphs.js";
 import { enterDialog, isTopDialog, leaveDialog, claimsEscape } from "../src/views/dialog-escape.js";
+import { formatRunFailure } from "../src/run-failure.js";
 import { MemoryCardDialog } from "../src/views/MemoryCardDialog.js";
 import { MemoryStatus } from "../src/views/MemoryStatus.js";
 import { RunFailureCard } from "../src/views/RunFailureCard.js";
@@ -93,6 +94,28 @@ describe("desktop component coverage for failure and attachment surfaces", () =>
         assert.doesNotMatch(html, /run-failure-stream-cause/, message);
         assert.ok(html.includes("interaction round execution failed"), "the raw text is still shown");
       }
+    });
+  });
+
+  it("keeps the account gateway's retirement hint whole on the card, inside the technical details", () => {
+    // A client whose credits model the gateway retired gets a 400 whose body
+    // carries the reader's next step in `error.message`. Nothing in the client
+    // parses that body: the model client wraps it as text and the card prints
+    // that text in full, so the hint reaches the reader only if nothing on the
+    // way cuts it. This is the card an older client shows for a retired model.
+    const hint = "所选模型已下线。请在模型列表中改选 other-model 后重试；如果列表里没有它，请重新登录";
+    const message = `Model request failed with status 400: ${JSON.stringify({ error: { code: "unknown_model", message: hint } })}`;
+    inLanguage("zh-CN", () => {
+      const html = markup(<RunFailureCard code="semantic-error" message={message} />);
+      // The whole sentence, from its first character to its last, is in the card.
+      assert.ok(html.includes(hint), "the hint must not be truncated");
+      // It sits in the collapsed raw text, not on the card's face: the face keeps
+      // the generic wording for an unexpected problem.
+      assert.doesNotMatch(html, /<details class="run-failure-details" open/u);
+      const face = /<p class="run-failure-summary">(.*?)<\/p>/u.exec(html)?.[1];
+      assert.equal(face, formatRunFailure("semantic-error"));
+      assert.doesNotMatch(html, /<p class="run-failure-(?:summary|stream-cause)">[^<]*所选模型已下线/u,
+        "nothing above the raw text repeats the hint");
     });
   });
 

@@ -6945,7 +6945,7 @@ test("a managed credits model follows the provider rotation instead of a per-mod
     name: "Renamed credits",
     apiToken: "account-1",
   });
-  const model = await legacy.materializeProviderModel(provider.id, "deepseek-v4.1-flash-1017");
+  const model = await legacy.materializeProviderModel(provider.id, "provider-model");
   await legacy.updateModel(model.id, {
     apiProtocol: model.apiProtocol,
     baseUrl: model.baseUrl,

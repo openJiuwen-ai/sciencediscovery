@@ -416,7 +416,7 @@ test("the caller's thinking setting reaches the provider, unlike its model", asy
 
 test("an explicit quiet token budget keeps thinking off even when the gateway rejects the field", async () => {
   const tokens = new RunTokenRegistry();
-  const model = { ...MODEL, model: "deepseek-v4.1-flash-1017", apiVariant: "deepseek", baseUrl: "https://quiet-budget.test/v1" };
+  const model = { ...MODEL, model: "thinking-model", apiVariant: "deepseek", baseUrl: "https://quiet-budget.test/v1" };
   const { store } = fakeStore({ model });
   const seen: Array<Record<string, unknown>> = [];
   const { origin } = await mount({

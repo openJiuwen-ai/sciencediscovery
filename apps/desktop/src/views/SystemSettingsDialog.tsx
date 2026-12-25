@@ -110,6 +110,8 @@ interface Props {
   onShowGuide: () => void;
   /** See `ModelSettings.signedIn`: the credits model is unavailable without it. */
   signedIn: boolean;
+  /** The credits models the gateway has retired; see `ModelSettings.staleModelIds`. */
+  staleModelIds?: ReadonlySet<string>;
   /** Bumped when an outside entry (the rail's 设置) asks the directory to be
    *  on screen again after it was folded away (#2188). */
   directoryEpoch?: number;
@@ -141,6 +143,7 @@ export function SystemSettingsDialog({
   onGroupChange,
   onShowGuide,
   signedIn,
+  staleModelIds,
   state,
 }: Props) {
   const capabilityPage = group === "skills" || group === "mcp" || group === "specialists";
@@ -285,6 +288,7 @@ export function SystemSettingsDialog({
             client={client}
             onAddingChange={setAddingModel}
             signedIn={signedIn}
+            staleModelIds={staleModelIds}
             state={state}
           />
         );

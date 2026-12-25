@@ -59,7 +59,7 @@ test("a content-safety 403 is not mistaken for a rejected credential", () => {
   // flags as possibly sensitive with HTTP 403 / permission_error. It shares the
   // status with an auth rejection, so the content-policy wording decides; the
   // original text must still survive for the technical details.
-  const detail = 'Model request failed with status 403: {"error":{"message":"litellm.APIError: APIError: OpenAIException - Input image may contain sensitive information. Modify the request and try again.\\n\\nLiteLLM: model group \'deepseek-v4.1-flash-1017\' failed with the error above. No fallback was attempted.","type":"permission_error","param":null,"code":"403"}}';
+  const detail = 'Model request failed with status 403: {"error":{"message":"litellm.APIError: APIError: OpenAIException - Input image may contain sensitive information. Modify the request and try again.\\n\\nLiteLLM: model group \'example-model\' failed with the error above. No fallback was attempted.","type":"permission_error","param":null,"code":"403"}}';
   const error = new Error(detail);
   assert.equal(classifyRunFailure(error), "content-policy");
   assert.equal(runFailureMessage(error), detail);
