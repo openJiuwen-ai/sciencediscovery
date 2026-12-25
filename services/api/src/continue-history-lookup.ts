@@ -22,6 +22,7 @@ import type { CasStore } from "@sciencediscovery/cas";
 
 import type { ContinueHistoryLookup, ContinueHistoryRetrieval } from "./evolution/round-continue.js";
 import { researchScopeId } from "./research-cases.js";
+import { ensureNativeHistoryEvidence, nativeHistoryVerified } from "./research-history-native.js";
 import {
   queryResearchHistory,
   type HistoryChannel,
@@ -41,8 +42,13 @@ function historySource(
   adapters: Partial<Record<HistoryChannel, HistoryChannelAdapter>> | undefined,
   calls: Record<HistoryChannel, number>,
 ): ContinueHistoryRetrieval["source"] {
-  if (calls.sequence > 0 || calls.structure > 0) return "synthetic-adapter";
-  return adapters?.sequence || adapters?.structure ? "synthetic-adapter" : "none";
+  if (calls.sequence === 0 && calls.structure === 0) return "none";
+  const calledNative = (calls.sequence > 0 && Boolean(adapters?.sequence?.native))
+    || (calls.structure > 0 && Boolean(adapters?.structure?.native));
+  const calledSynthetic = (calls.sequence > 0 && !adapters?.sequence?.native)
+    || (calls.structure > 0 && !adapters?.structure?.native);
+  if (calledNative && calledSynthetic) return "mixed-adapter";
+  return calledNative ? "native-adapter" : "synthetic-adapter";
 }
 
 export async function lookupContinueHistory(input: {
@@ -59,6 +65,8 @@ export async function lookupContinueHistory(input: {
     const adapter = input.historyAdapters?.[channel];
     if (!adapter) return undefined;
     return {
+      timeoutMs: adapter.timeoutMs,
+      native: adapter.native,
       search: async (query: Parameters<HistoryChannelAdapter["search"]>[0]) => {
         calls[channel] += 1;
         return adapter.search(query);
@@ -69,6 +77,7 @@ export async function lookupContinueHistory(input: {
     const scopeId = researchScopeId(input.store, input.sessionId);
     if (!scopeId) throw new Error("Session has no research scope");
     await input.historyMappings.load();
+    await ensureNativeHistoryEvidence(input.historyAdapters);
     const sequence = wrap("sequence");
     const structure = wrap("structure");
     const found = await queryResearchHistory(input.store, input.cas, input.sessionId, {
@@ -85,7 +94,7 @@ export async function lookupContinueHistory(input: {
     return {
       called: true,
       elapsedMs: Date.now() - started,
-      nativeVerified: false,
+      nativeVerified: nativeHistoryVerified(input.historyAdapters),
       source: historySource(input.historyAdapters, calls),
       channels: found.channels.map((channel) => ({
         channel: channel.channel,
@@ -114,8 +123,8 @@ export async function lookupContinueHistory(input: {
     return {
       called: true,
       elapsedMs: Date.now() - started,
-      nativeVerified: false,
-      source: calls.sequence > 0 || calls.structure > 0 ? "synthetic-adapter" : "none",
+      nativeVerified: nativeHistoryVerified(input.historyAdapters),
+      source: historySource(input.historyAdapters, calls),
       reason,
       channels: CHANNELS.map((channel) => ({
         channel,

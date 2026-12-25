@@ -50,6 +50,13 @@ import { EvolveOrchestrator } from "../evolution/orchestrator.js";
 import { EvolveAvailability } from "../evolution/availability.js";
 import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
 import { PersistentHistoryMappingStore } from "../research-history-mapping.js";
+import { cleanupEvolveDesignMemoryScopes } from "../evolution/design-memory-cleanup.js";
+import {
+  createNativeHistoryAdapters,
+  createNativeHistoryRunner,
+  nativeHistoryConfigFromEnv,
+  nativeHistoryEnabled,
+} from "../research-history-native.js";
 import { TurnObservations } from "../turn-observations.js";
 import type { CaseRecallAugmenter } from "../research-cases.js";
 import { HttpEmbeddingBackend, SemanticCaseIndex, SemanticRecall } from "../research-case-semantic.js";
@@ -201,7 +208,8 @@ export function createPlatformServices(
   // the previous generation so a late native commit cannot revive it.
   const historyMappings = new PersistentHistoryMappingStore(config.dataDir);
   store.deletions.subscribe((scopes) => historyMappings.retire(scopes));
-  const historyAdapters = dependencies.historyAdapters;
+  store.deletions.subscribe((scopes) => cleanupEvolveDesignMemoryScopes(config.dataDir, [...scopes]));
+  let historyAdapters = dependencies.historyAdapters;
   // Semantic recall is opt-in: with no embedding service configured this is
   // undefined, and recall answers from keywords exactly as before. A test may also
   // inject a plain augmenter, which has no vectors to write — hence two names.
@@ -286,6 +294,17 @@ export function createPlatformServices(
     );
   };
   const provenanceRecorder = new ProvenanceRecorder(config.dataDir, store, memoryGraphSink);
+  // Native MMseqs2/Foldseek stay off unless the deployment asks for them.
+  // Injected test adapters keep their synthetic contract. A ready remote host
+  // alone does not open these channels.
+  if (!historyAdapters && nativeHistoryEnabled()) {
+    historyAdapters = createNativeHistoryAdapters({
+      store,
+      cas: provenanceRecorder.cas,
+      mappings: historyMappings,
+      runner: createNativeHistoryRunner(nativeHistoryConfigFromEnv()),
+    });
+  }
   const mcpRegistry = createMcpSourceRegistry();
   // Sources register before discovery. They still use the existing MCP governance broker.
   const connectorPlugins = createPluginScope(builtinMcpSourcePlugins, dependencies.disabledConnectorPlugins);

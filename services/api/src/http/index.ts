@@ -24,6 +24,7 @@ import { createResearchSnapshots, type ImportedPackageSource } from "../research
 import { indexResearchCaseForVersion, pendingEmbeddingCount, recallCases, researchScopeId, retryEmbeddingScope, saveResearchCase, scheduleResearchCaseReconcile, verifyResearchCase } from "../research-cases.js";
 import { continueHistoryLookup } from "../continue-history-lookup.js";
 import { queryResearchHistory, type HistoryMapping } from "../research-history-query.js";
+import { ensureNativeHistoryEvidence, nativeHistoryVerified } from "../research-history-native.js";
 import type { LocalEvidence } from "../research-history-mapping.js";
 import { recallBackends } from "../research-case-index.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
@@ -4571,7 +4572,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // records still exist. Otherwise a quiet-window timer can wake after
         // deletion and attempt to read a Session that no longer exists.
         await reviewerAuditCoordinator.cancelSession(sessionMatch[1]!);
-        const researchProjectId = store.getSession(sessionMatch[1]!)!.projectId;
+        const deletingSession = store.getSession(sessionMatch[1]!)!;
+        const researchProjectId = deletingSession.projectId;
         await store.deleteSession(sessionMatch[1]!, body.confirmationId ?? "");
         forgetSessionDisclosures(sessionMatch[1]!);
         exportPreviews.cancel(researchProjectId, sessionMatch[1]!);
@@ -5449,24 +5451,31 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const scopeId = researchScopeId(store, sessionId);
         if (!scopeId) return sendError(response, 404, "Session has no research scope");
         await historyMappings.load();
+        await ensureNativeHistoryEvidence(historyAdapters);
+        const sequenceReady = Boolean(historyAdapters?.sequence?.native && historyAdapters.sequence.nativeReady);
+        const structureReady = Boolean(historyAdapters?.structure?.native && historyAdapters.structure.nativeReady);
         sendJson(response, 200, {
           scopeId,
           generation: historyMappings.generation(scopeId),
-          nativeVerified: false,
+          nativeVerified: nativeHistoryVerified(historyAdapters),
           channels: [
             {
               channel: "sequence",
-              status: "unavailable",
-              reason: historyAdapters?.sequence
-                ? "synthetic sequence adapter; native MMseqs2 is unverified"
-                : "native MMseqs2 is unverified",
+              status: sequenceReady ? "empty" : "unavailable",
+              reason: sequenceReady
+                ? "native MMseqs2"
+                : historyAdapters?.sequence
+                  ? "synthetic sequence adapter; native MMseqs2 is unverified"
+                  : "native MMseqs2 is unverified",
             },
             {
               channel: "structure",
-              status: "unavailable",
-              reason: historyAdapters?.structure
-                ? "synthetic structure adapter; native Foldseek is unverified"
-                : "native Foldseek is unverified",
+              status: structureReady ? "empty" : "unavailable",
+              reason: structureReady
+                ? "native Foldseek"
+                : historyAdapters?.structure
+                  ? "synthetic structure adapter; native Foldseek is unverified"
+                  : "native Foldseek is unverified",
             },
           ],
         });
@@ -5480,12 +5489,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const scopeId = researchScopeId(store, sessionId);
         if (!scopeId) return sendError(response, 404, "Session has no research scope");
         await historyMappings.load();
+        await ensureNativeHistoryEvidence(historyAdapters);
         const result = await queryResearchHistory(store, provenanceRecorder.cas, sessionId, await readJson(request), {
           mappings: historyMappings,
           generation: historyMappings.generation(scopeId),
           ...(historyAdapters ? { adapters: historyAdapters } : {}),
         });
-        sendJson(response, 200, { ...result, nativeVerified: false });
+        sendJson(response, 200, {
+          ...result,
+          nativeVerified: nativeHistoryVerified(historyAdapters),
+        });
         return;
       }
 

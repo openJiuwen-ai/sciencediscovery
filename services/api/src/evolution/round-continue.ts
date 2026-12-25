@@ -92,8 +92,8 @@ export type ContinueHistoryRetrieval = {
   enabled: boolean;
   called: boolean;
   elapsedMs: number;
-  nativeVerified: false;
-  source: "none" | "synthetic-adapter";
+  nativeVerified: boolean;
+  source: "none" | "synthetic-adapter" | "native-adapter" | "mixed-adapter";
   reason?: string;
   channels: Array<{
     channel: "sequence" | "structure";
@@ -854,10 +854,16 @@ function mergeRequestRetrieval(
     ...latest,
     called: earlier.called || latest.called,
     elapsedMs: earlier.elapsedMs + latest.elapsedMs,
-    nativeVerified: false,
-    source: earlier.source === "synthetic-adapter" || latest.source === "synthetic-adapter"
-      ? "synthetic-adapter"
-      : "none",
+    nativeVerified: earlier.nativeVerified || latest.nativeVerified,
+    source: earlier.source === "mixed-adapter" || latest.source === "mixed-adapter"
+      || ((earlier.source === "native-adapter" || latest.source === "native-adapter")
+        && (earlier.source === "synthetic-adapter" || latest.source === "synthetic-adapter"))
+      ? "mixed-adapter"
+      : earlier.source === "native-adapter" || latest.source === "native-adapter"
+        ? "native-adapter"
+        : earlier.source === "synthetic-adapter" || latest.source === "synthetic-adapter"
+          ? "synthetic-adapter"
+          : "none",
     channels: latest.channels.map((channel) => {
       const earlierChannel = earlierChannels.get(channel.channel);
       const callCount = sumKnownCallCount(earlierChannel, channel);
@@ -912,7 +918,7 @@ function retainOriginalHits(
   return {
     ...found,
     enabled: true,
-    nativeVerified: false,
+    nativeVerified: found.nativeVerified,
     hits,
     channels: found.channels.map((channel) => {
       const retained = hits.filter((hit) => hit.channels.some((entry) => entry.channel === channel.channel)).length;

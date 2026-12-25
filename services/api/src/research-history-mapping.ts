@@ -168,6 +168,14 @@ export class PersistentHistoryMappingStore extends HistoryMappingStore {
       && row.generation === state.generation).map(cloneMapping);
   }
 
+  override list(scopeId: string, channel: HistoryChannel, generation?: number): HistoryMapping[] {
+    const state = this.scopes.get(scopeId);
+    if (!state || state.retired) return [];
+    const current = generation ?? state.generation;
+    return state.mappings.filter((row) =>
+      row.scopeId === scopeId && row.channel === channel && row.generation === current).map(cloneMapping);
+  }
+
   async commit(mapping: HistoryMapping): Promise<{ accepted: boolean; reason?: string }> {
     return this.withWrite(() => this.commitUnlocked(mapping));
   }

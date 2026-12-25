@@ -619,7 +619,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
       {previewFailed ? <p className="evolve-continue-reason">{TEXT.evolve.continueRound.previewFailed}</p> : null}
       {preview ? (
         <div className="evolve-continue-preview">
-          <p>{TEXT.evolve.continueRound.retrievalNative}</p>
+          <p>{preview.nativeVerified ? TEXT.evolve.continueRound.retrievalNativeVerified : TEXT.evolve.continueRound.retrievalNative}</p>
           {previewElapsedMs !== undefined ? <p>{TEXT.evolve.continueRound.retrievalElapsed(previewElapsedMs)}</p> : null}
           {preview.channels.map((channel) => (
             <p key={channel.channel}>
@@ -669,7 +669,7 @@ export function EvolveContinuePanel({ client, onError, onRunChanged, run }: Prop
           <p>{TEXT.evolve.continueRound.recomputed(result.recomputed.join(", ") || TEXT.evolve.continueRound.none)}</p>
           {result.retrieval ? (
             <div className="evolve-continue-retrieval">
-              <p>{TEXT.evolve.continueRound.retrievalNative}</p>
+              <p>{result.retrieval.nativeVerified ? TEXT.evolve.continueRound.retrievalNativeVerified : TEXT.evolve.continueRound.retrievalNative}</p>
               {receiptStatsCurrent && result.retrieval.enabled === false ? <p>{TEXT.evolve.continueRound.retrievalOff}</p> : null}
               {receiptStatsCurrent && receiptElapsedMs !== undefined ? (
                 <p>{TEXT.evolve.continueRound.retrievalElapsed(receiptElapsedMs)}</p>

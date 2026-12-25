@@ -42,6 +42,7 @@ from typing import Any, Callable, Optional
 from . import events
 from .candidates import CandidateStore
 from .capabilities import ESM_SKILL, MPNN_SKILL, assess
+from .cdr_design_memory import DesignMemory, open_design_memory
 from .cdr_folds import fold_batch
 from .engine import RunSpec
 from .events import Emit
@@ -124,10 +125,12 @@ class CdrEngine:
         score: Optional[ScoreFn] = None,
         measure: Optional[MeasureFn] = None,
         store_root: Optional[Path] = None,
+        memory: Optional[DesignMemory] = None,
     ) -> None:
         self._complete = complete
         self._score = score
         self._measure = measure
+        self._injected_memory = memory
         # Same data dir every other engine writes to: the control plane reads the
         # winning candidate back from here to publish it, and a source that
         # landed anywhere else would leave the result as a bare hash.
@@ -396,7 +399,14 @@ class CdrEngine:
             "retained": seed_admitted}]
         tools.history = history
         reflection = "none"
+        memory = (
+            self._injected_memory
+            if self._injected_memory is not None
+            else open_design_memory(scope=str(spec.options.get("memory_scope") or ""))
+        )
+        memories = memory.retrieve(str(config.get("target_sequence") or ""), _memory_query(config))
         streak = 0
+        previous_skill: str | None = None
         # Harness fires one full redesign when the no-improvement streak reaches
         # the threshold, then refuses another until this many cycles have passed.
         # The sentinel -threshold makes the first stagnant cycle eligible.
@@ -496,7 +506,9 @@ class CdrEngine:
                         width = max(1, min(int(sweep.get("candidates") or 20), spec.expansions - produced))
                         emit(events.log("info", f"seed sweep: {width} guided single mutants on node {parent.index}"))
                     emit(events.log("info", f"cycle {cycle} drew {skill} on node {parent.index}"))
+                    memories = memory.retrieve(str(config.get("target_sequence") or ""), _memory_query(config))
                     state = {"analysis": analysis, "best": top, "streak": streak, "reflection": reflection,
+                        "memories": memories,
                         "tries": tries, "working": None if working is None else {
                             "sequence": working.sequence, "score": working.score, "metrics": working.metrics, "gate": working.gate},
                         "population": [{"node": m.index, "score": m.score, "depth": m.depth, "summary": m.summary}
@@ -711,10 +723,12 @@ class CdrEngine:
                     phases.context = {"best": next((h for h in history if h["candidate_id"] == f"node{best}"), {}),
                                       "quality": {h["candidate_id"]: h["quality_passed"] for h in cycle_history}}
                 committed = True
-                if complete is not None and (cycle + 1) % config["reflection_interval"] == 0:
+                should_reflect = complete is not None and (cycle + 1) % config["reflection_interval"] == 0
+                reflected = False
+                if should_reflect:
                     # Harness parity: exhausted reflection is non-fatal, keeps the previous
                     # reflection in effect, and leaves an explicit failure record.
-                    reflected, last_error = False, ""
+                    last_error = ""
                     for reflection_attempt in range(config["cycle_retry_limit"] + 1):
                         if should_stop():
                             break
@@ -729,6 +743,24 @@ class CdrEngine:
                         emit(events.log("warn",
                             f"cycle {cycle} reflection failed after {config['cycle_retry_limit'] + 1} attempts; "
                             f"the previous reflection stays in effect: {last_error}"))
+                triggers = _case_triggers(
+                    should_reflect=should_reflect,
+                    global_best_improved=after is not None and (top is None or after > top),
+                    previous_skill_id=previous_skill,
+                    selected_skill_id=skill,
+                    no_improvement_streak=streak,
+                    cycle_history=cycle_history,
+                )
+                if triggers:
+                    note = str(reflection) if reflected else _cycle_lesson(skill, cycle, cycle_history, after, triggers)
+                    if memory.record(
+                        str(config.get("target_sequence") or ""),
+                        cycle,
+                        note,
+                        {"skill": skill, "best": after, "triggers": triggers, "search_id": spec.search_id},
+                    ):
+                        emit(events.log("info", f"cycle {cycle} recorded design memory"))
+                previous_skill = skill
                 break
             if status != "succeeded" or tools.runner_lost:
                 if tools.runner_lost:
@@ -1147,6 +1179,60 @@ def _uniform_fraction(raw: Any) -> float:
     except (TypeError, ValueError):
         return DEFAULT_UNIFORM_FRACTION
     return min(1.0, max(0.0, value))
+
+
+def _memory_query(config: dict[str, Any]) -> str:
+    objective = str(config.get("objective_key") or "score")[:64]
+    return f"antibody CDR optimization {objective} hotspot contact gate mutation lessons"
+
+
+def _case_triggers(
+    *,
+    should_reflect: bool,
+    global_best_improved: bool,
+    previous_skill_id: str | None,
+    selected_skill_id: str | None,
+    no_improvement_streak: int,
+    cycle_history: list[dict[str, Any]],
+) -> list[str]:
+    triggers: list[str] = []
+    if should_reflect:
+        triggers.append("reflection")
+    if global_best_improved:
+        triggers.append("global_best_improvement")
+    if previous_skill_id is not None and selected_skill_id != previous_skill_id:
+        triggers.append("workflow_transition")
+    if (
+        no_improvement_streak
+        and selected_skill_id == FULL_SKILL
+        and previous_skill_id != selected_skill_id
+    ):
+        triggers.append("stagnation_redesign")
+    gated = [item for item in cycle_history if item.get("score") is not None]
+    passed = sum(1 for item in gated if not item.get("gate"))
+    if gated and 0 < passed < len(gated):
+        triggers.append("mixed_gate_outcome")
+    return triggers
+
+
+def _cycle_lesson(
+    skill: str,
+    cycle: int,
+    cycle_history: list[dict[str, Any]],
+    best: float | None,
+    triggers: list[str],
+) -> str:
+    scored = [item for item in cycle_history if item.get("score") is not None]
+    best_child = max(scored, key=lambda item: float(item["score"])) if scored else None
+    if best_child is None:
+        summary = f"{skill} produced no scored child candidate in cycle {cycle}."
+    else:
+        summary = (
+            f"{skill} cycle {cycle} best {best_child.get('summary') or best_child.get('sequence')} "
+            f"score {best_child.get('score')}; population best {best}; "
+            f"gate {'failed' if best_child.get('gate') else 'passed'}."
+        )
+    return f"{summary} triggers: {', '.join(triggers)}."
 
 
 def _reflection_interval(raw: Any) -> int:
@@ -1762,6 +1848,8 @@ def _evidence(
     ])
     if state.get("analysis"):
         lines.extend(["", "=== ANTIBODY HEADER / CDR MAP ===", str(state["analysis"])])
+    memories = state.get("memories") or []
+    lines.extend(["", "=== LONG-TERM DESIGN MEMORY ===", "\n".join(memories) if memories else "none"])
     lines.extend(["", "=== PARENT ===", f"- Score: {parent.score}"])
     if parent.metrics:
         for name in ("iptm", "plddt", "cdr_contact_fraction", "framework_contact_fraction", "esm2"):

@@ -101,6 +101,45 @@ test("continue lookup counts this query and keeps pre-dispatch failure at zero",
     assert.equal(missing.channels.find((channel) => channel.channel === "sequence")?.callCount, 0);
     assert.equal(missing.channels.find((channel) => channel.channel === "structure")?.callCount, 0);
     assert.equal(missing.called, true);
+
+    assert.equal(missing.source, "none");
+
+    const nativeReady: HistoryChannelAdapter = {
+      native: true,
+      nativeReady: true,
+      nativeSearched: true,
+      async search() { return []; },
+    };
+    const native = await lookupContinueHistory({
+      store, cas, sessionId: session.id, object: { versionId: version.version.id },
+      historyAdapters: { sequence: nativeReady, structure: nativeReady },
+      historyMappings: mappings,
+    });
+    assert.equal(native.source, "native-adapter");
+    assert.equal(native.nativeVerified, true);
+
+    const nativeRegistered: HistoryChannelAdapter = {
+      native: true,
+      nativeReady: false,
+      async search() { return []; },
+    };
+    const registered = await lookupContinueHistory({
+      store, cas, sessionId: session.id, object: { versionId: version.version.id },
+      historyAdapters: { sequence: nativeRegistered, structure: nativeRegistered },
+      historyMappings: mappings,
+    });
+    assert.equal(registered.source, "native-adapter");
+    assert.equal(registered.nativeVerified, false);
+
+    const mixedSource = await lookupContinueHistory({
+      store, cas, sessionId: session.id, object: { versionId: version.version.id },
+      historyAdapters: {
+        sequence: { native: true, nativeSearched: true, async search() { return []; } },
+        structure: { async search() { return []; } },
+      },
+      historyMappings: mappings,
+    });
+    assert.equal(mixedSource.source, "mixed-adapter");
   } finally {
     await rm(root, { force: true, recursive: true });
   }

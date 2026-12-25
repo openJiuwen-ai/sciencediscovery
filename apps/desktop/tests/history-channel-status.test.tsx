@@ -185,6 +185,30 @@ describe("the history channel status line", () => {
     }
   });
 
+  it("shows the verified native notice only after the server reports nativeVerified", async () => {
+    setLanguage("zh-CN");
+    const stub = new StubClient().reply({
+      ...status(),
+      nativeVerified: true,
+      channels: [
+        { channel: "sequence", status: "empty", reason: "native MMseqs2" },
+        { channel: "structure", status: "empty", reason: "native Foldseek" },
+      ],
+    }).reply([]);
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<HistoryChannelStatus client={stub.asClient()} sessionId="s-1" />);
+    });
+    try {
+      await flush();
+      const html = JSON.stringify(view.toJSON());
+      assert.ok(html.includes(TEXT.researchHistory.nativeVerified));
+      assert.ok(!html.includes(TEXT.researchHistory.nativeUnverified));
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+
   for (const language of ["zh-CN", "en"] as const) {
     it(`shows only explicit per-query call facts and clears them on failure (${language})`, async () => {
       setLanguage(language);

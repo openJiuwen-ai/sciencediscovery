@@ -917,9 +917,10 @@ def _reflections_in_four_cycles(extra: dict) -> int:
     starting = json.loads(baseline())
     starting["skill_weights"] = {POINT_SKILL: 1.0}
     starting["router_selection_strategy"] = "weighted"
+    starting["cycles"] = 4
     starting.update(extra)
     CdrEngine(measure=measure, complete=complete).run(
-        spec(expansions=4, baseline_code=json.dumps(starting)),
+        spec(expansions=8, baseline_code=json.dumps(starting)),
         lambda _event: None,
         lambda: False,
     )

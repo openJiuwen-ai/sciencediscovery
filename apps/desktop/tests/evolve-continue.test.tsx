@@ -699,6 +699,39 @@ describe("the evolve continue panel refreshes the committed round", () => {
       }
     });
 
+    it(`shows verified native retrieval when the preview reports nativeVerified (${language})`, async () => {
+      setLanguage(language);
+      const text = TEXT.evolve.continueRound;
+      const stub = new StubClient().reply(plan())
+        .reply([{ id: "one", logicalName: "input.txt" }]).reply([{ id: "v1", artifactId: "one" }])
+        .reply({
+          scopeId: "project:p1", object: { versionId: "v1" }, nativeVerified: true, hits: [],
+          channels: [
+            { channel: "sequence", status: "empty", hits: [], rejected: 0, called: true, callCount: 1 },
+            { channel: "structure", status: "empty", hits: [], rejected: 0, called: true, callCount: 1 },
+          ],
+        });
+      const watched = watchStub(stub);
+      let view!: ReactTestRenderer;
+      await act(async () => {
+        view = create(<EvolveContinuePanel client={watched.client as never} run={run()} onError={assert.fail} onRunChanged={assert.fail} />);
+      });
+      try {
+        await actWait(watched.reads.wait(1), "preview plan did not load");
+        await act(async () => { view.root.findByType("input").props.onChange({ target: { checked: true } }); });
+        await actWait(watched.reads.wait(3), "preview version did not load");
+        await act(async () => {
+          view.root.findAll((node) => node.type === "button" && node.props.children === text.preview)[0]!.props.onClick();
+        });
+        await actWait(watched.reads.wait(4), "verified preview did not finish");
+        const html = JSON.stringify(view.toJSON());
+        assert.equal(html.includes(text.retrievalNativeVerified), true);
+        assert.equal(html.includes(text.retrievalNative), false);
+      } finally {
+        await act(async () => view.unmount());
+      }
+    });
+
     it(`shows only reported history timing and channel calls across receipt rechecks (${language})`, async () => {
       setLanguage(language);
       const text = TEXT.evolve.continueRound;

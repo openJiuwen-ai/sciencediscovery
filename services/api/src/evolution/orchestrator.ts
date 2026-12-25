@@ -734,6 +734,7 @@ export class EvolveOrchestrator {
         run: await this.start({
           goal: run.goal,
           ...(run.projectId ? { projectId: run.projectId } : {}),
+          ...(run.researchScopeId ? { researchScopeId: run.researchScopeId } : {}),
           retryOfRunId: run.id,
           sessionId: run.sessionId,
         }),
@@ -826,6 +827,9 @@ export class EvolveOrchestrator {
         ...mergedOptions({
           ...(searchOptions(run.goal).options ?? {}),
           ...(diagnosticStubOptions(engine) ?? {}),
+          ...((run.researchScopeId || run.projectId)
+            ? { memory_scope: run.researchScopeId || `project:${run.projectId}` }
+            : {}),
         }, usesNpu(run.goal)
           ? this.npuSidecarOptions(run.id, run.sessionId, script, run.goal.budget.candidateTimeoutSeconds)
           : undefined),

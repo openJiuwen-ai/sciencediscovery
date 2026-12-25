@@ -220,6 +220,7 @@ export const EN: Text = {
     structure: "Structure channel",
     unverified: "native retrieval is unverified",
     nativeUnverified: "Native MMseqs2 and Foldseek are unverified. A closed or unavailable channel degrades explicitly.",
+    nativeVerified: "Native MMseqs2 and Foldseek have completed a search.",
     unavailable: (name: string, reason: string) => `${name} unavailable: ${reason}`,
     closed: (name: string, reason: string) => `${name} closed: ${reason}`,
     empty: (name: string) => `${name} is ready; no citable hit`,
@@ -3336,6 +3337,7 @@ export const EN: Text = {
       retrievalElapsed: (ms: number) => `History query time for this request · ${ms} ms`,
       channelCallCount: (count: number) => `${count} ${count === 1 ? "call" : "calls"} in this request`,
       retrievalNative: "Native MMseqs2 and Foldseek are unverified. These results come from a test adapter or an explicit degradation.",
+      retrievalNativeVerified: "Native MMseqs2 and Foldseek have completed a search.",
       channelCalled: (name: string, called: string, status: string, hits: number) =>
         `${name} ${called}, status ${status}, verified hits ${hits}`,
       channelStatus: (name: string, status: string, hits: number) =>

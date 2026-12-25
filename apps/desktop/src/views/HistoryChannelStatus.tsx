@@ -305,8 +305,12 @@ export function HistoryChannelStatus({ client, sessionId }: Props) {
         <span>{TEXT.researchHistory.title}</span>
         {status ? <span className="history-channel-scope">{TEXT.researchHistory.scope(status.scopeId)}</span> : null}
       </div>
-      <p className="history-channel-line is-degraded">
-        {failed ? TEXT.researchHistory.readFailed : TEXT.researchHistory.nativeUnverified}
+      <p className={failed || !status?.nativeVerified ? "history-channel-line is-degraded" : "history-channel-line"}>
+        {failed
+          ? TEXT.researchHistory.readFailed
+          : status?.nativeVerified
+            ? TEXT.researchHistory.nativeVerified
+            : TEXT.researchHistory.nativeUnverified}
       </p>
       {status ? (
         <ul className="history-channel-list">

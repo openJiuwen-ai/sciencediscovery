@@ -220,6 +220,7 @@ export const ZH = {
     structure: "结构通道",
     unverified: "原生检索尚未验证",
     nativeUnverified: "原生 MMseqs2 与 Foldseek 尚未验证。通道关闭或不可用时，历史查询会明确降级。",
+    nativeVerified: "原生 MMseqs2 与 Foldseek 已完成检索。",
     unavailable: (name: string, reason: string) => `${name}不可用：${reason}`,
     closed: (name: string, reason: string) => `${name}已关闭：${reason}`,
     empty: (name: string) => `${name}正常，当前没有可引用命中`,
@@ -3386,6 +3387,7 @@ export const ZH = {
       retrievalElapsed: (ms: number) => `本次请求的历史查询用时 ${ms} 毫秒`,
       channelCallCount: (count: number) => `本次请求调用 ${count} 次`,
       retrievalNative: "原生 MMseqs2 与 Foldseek 尚未验证。当前结果来自测试适配器或明确降级。",
+      retrievalNativeVerified: "原生 MMseqs2 与 Foldseek 已完成检索。",
       channelCalled: (name: string, called: string, status: string, hits: number) =>
         `${name}${called}，状态 ${status}，已核验命中 ${hits}`,
       channelStatus: (name: string, status: string, hits: number) =>

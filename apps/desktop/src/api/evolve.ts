@@ -120,7 +120,7 @@ export interface EvolveContinueResult {
     called: boolean;
     elapsedMs: number;
     nativeVerified: boolean;
-    source: "none" | "synthetic-adapter";
+    source: "none" | "synthetic-adapter" | "native-adapter" | "mixed-adapter";
     reason?: string;
     channels: Array<{
       channel: "sequence" | "structure";

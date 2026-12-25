@@ -65,6 +65,13 @@ export type HistoryAdapterHit = {
 };
 
 export type HistoryChannelAdapter = {
+  /** Native channels may need longer than the synthetic 1.5 s budget. */
+  timeoutMs?: number;
+  native?: boolean;
+  /** True only after a successful native probe or native search. */
+  nativeReady?: boolean;
+  /** True only after a successful native easy-search on this channel. */
+  nativeSearched?: boolean;
   search(query: {
     scopeId: string;
     channel: HistoryChannel;
@@ -72,6 +79,7 @@ export type HistoryChannelAdapter = {
     locator?: string;
     limit: number;
     generation: number;
+    sessionId?: string;
   }): Promise<HistoryAdapterHit[]>;
 };
 
@@ -171,6 +179,11 @@ export class HistoryMappingStore {
   find(scopeId: string, channel: HistoryChannel, externalId: string): HistoryMapping[] {
     return this.rows.filter((row) => row.scopeId === scopeId && row.channel === channel && row.externalId === externalId);
   }
+
+  list(scopeId: string, channel: HistoryChannel, generation?: number): HistoryMapping[] {
+    return this.rows.filter((row) => row.scopeId === scopeId && row.channel === channel
+      && (generation === undefined || row.generation === generation));
+  }
 }
 
 function readableVersion(store: SessionStore, sessionId: string, versionId: string) {
@@ -225,16 +238,18 @@ async function searchChannel(
     locator?: string;
     limit: number;
     generation: number;
+    sessionId?: string;
   },
 ): Promise<{ called: boolean; callCount: number; hits?: HistoryAdapterHit[]; reason?: string }> {
   if (!adapter) return { called: false, callCount: 0, reason: "channel closed" };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const callCount = 1;
+  const timeoutMs = adapter.timeoutMs ?? HISTORY_QUERY_TIMEOUT_MS;
   try {
     const hits = await Promise.race([
       adapter.search(query),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("history channel timed out")), HISTORY_QUERY_TIMEOUT_MS);
+        timer = setTimeout(() => reject(new Error("history channel timed out")), timeoutMs);
       }),
     ]);
     if (!Array.isArray(hits) || hits.some((item) => !isAdapterHit(item))) {
@@ -300,6 +315,7 @@ export async function queryResearchHistory(
       ...(request.object.locator ? { locator: request.object.locator } : {}),
       limit,
       generation,
+      sessionId,
     }),
   })));
 
