@@ -2336,7 +2336,7 @@ export function App({ initialToken }: Props) {
           />
         ) : null}
 
-        <main aria-busy={state.loadingSession} className="main-area" data-session-id={state.sessionId} inert={panelFullscreen}>
+        <main aria-busy={state.loadingSession} className="main-area" data-session-id={state.sessionId} inert={panelFullscreen || drawerOpen}>
           {showsSessionHeader({
             detail: state.detail,
             landing,

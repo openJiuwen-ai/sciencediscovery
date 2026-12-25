@@ -642,6 +642,10 @@ test.describe("sidebar", () => {
     await expect(page.locator(".sidebar-drawer-scrim")).toBeVisible();
     await expect(drawer).toBeFocused();
     await expect(drawer.getByRole("separator")).toHaveCount(0);
+    // The page behind the scrim is inert, so Tab cannot walk into it.
+    await expect(page.locator("main.main-area")).toHaveAttribute("inert", "");
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest("main.main-area")))).toBe(false);
     expect(await page.evaluate((key) => localStorage.getItem(key), flipKey)).toBe("1");
 
     // A search opened from the drawer sits above it; Escape closes the search
@@ -663,9 +667,19 @@ test.describe("sidebar", () => {
     await page.locator(".sidebar-drawer-scrim").click({ position: { x: 500, y: 200 } });
     await expect(drawer).toHaveCount(0);
 
-    // Choosing another Session closes the drawer and opens that conversation.
+    // Double-clicking a row renames it inside the drawer; Escape leaves the
+    // rename field without closing the drawer.
     await expand.click();
     await expect(drawer).toBeVisible();
+    await drawer.locator(".side-session-name", { hasText: "轨道分析" }).dblclick();
+    const rename = drawer.locator(".side-rename-input");
+    await expect(rename).toBeVisible();
+    await expect(drawer).toBeVisible();
+    await rename.press("Escape");
+    await expect(rename).toHaveCount(0);
+    await expect(drawer).toBeVisible();
+
+    // Choosing another Session closes the drawer and opens that conversation.
     await drawer.locator(".side-session-name", { hasText: "轨道分析" }).click();
     await expect(drawer).toHaveCount(0);
     await expect(page.locator(".task-head-title")).toHaveText("轨道分析");
