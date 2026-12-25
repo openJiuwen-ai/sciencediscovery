@@ -122,10 +122,15 @@ def test_CDR4_005_preserves_configuration_and_zero_uniform_fraction():
 
 
 @pytest.mark.parametrize("key,value", [("population_size", 0), ("cycle_retry_limit", 6),
-    ("constrained_min_cdr_distance", float("nan")), ("quality_check_enabled", "false"), ("seed", True)])
+    ("quality_check_enabled", "false"), ("seed", True)])
 def test_CDR4_005_rejects_invalid_configuration(key, value):
     with pytest.raises(cdr._Refusal):
         cdr._config(baseline(**{key: value}))
+
+
+def test_CDR4_005_rejects_nan_constrained_min_cdr_distance():
+    with pytest.raises(cdr._Refusal):
+        cdr._config(baseline(constrained_min_cdr_distance=float("nan")))
 
 
 def test_CDR4_005_stage_overrides_expire_and_do_not_mutate_defaults():
