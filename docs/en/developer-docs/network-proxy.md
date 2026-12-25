@@ -18,7 +18,7 @@ The Node control plane owns registry, policy, and ciphertext. `SessionStore.reso
 
 - LLM: Node resolves model policy at run start and projects environment policy against the base URL into final URL/direct. `packages/model/src/client.ts` pins the request-scoped undici dispatcher. Native runs call that client directly; JiuwenSwarm model calls return through the adapter and API model gateway to the same product model layer.
 - Provider access: `WebBroker` resolves the policy once per call and hands the resolved result to the in-process provider layer, which dispatches through the same shared helper.
-- MCP/paper sources: Node resolves independently by `mcpServerId`; built-in stdio servers receive a process-environment overlay. Artifact-byte downloads reuse the server policy and Node dispatcher.
+- MCP/paper sources: Node resolves independently by `mcpServerId`; built-in stdio servers receive a process-environment overlay. Artifact-byte downloads reuse the server policy and Node dispatcher. A server entry whose process calls a service on the user's own machine or network names its addresses in `direct_endpoints`; Node adds their hosts to the process's `NO_PROXY` under every policy, `direct` included, so no proxy is asked to reach them or handed their credential, and the process still never opts out of the environment itself. The committed `stevin` entry is the one that does.
 
 New outbound code should accept `ProxyPolicy`, resolve closest to the request, and use the shared dispatch/environment helpers. The bundled Python MCP servers receive an already resolved environment overlay from Node and never read Node storage.
 
