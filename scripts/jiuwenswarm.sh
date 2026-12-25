@@ -167,10 +167,10 @@ if missing:
     with open(env_path, "a", encoding="utf-8") as handle:
         handle.write(("" if not env or env.endswith("\n") else "\n") + "".join(f'{name}="true"\n' for name in missing))
 PY
-  local bootstrap_env registry_yaml
+  local bootstrap_env registry_yaml force_reprobe="${1:-0}"
   bootstrap_env="$(instance_workspace)/.env"
   registry_yaml="$JIUWENSWARM_HOME/.jiuwenswarm/instances.yaml"
-  if [[ ( "${CI_SWARM_AUTO_PORTS:-0}" == "1" || -n "${CI_SWARM_AGENT_SERVER_PORT:-}${CI_SWARM_WEB_PORT:-}${CI_SWARM_GATEWAY_PORT:-}${CI_SWARM_FRONTEND_PORT:-}" ) && -f "$bootstrap_env" ]] && ! is_up; then
+  if [[ ( "${CI_SWARM_AUTO_PORTS:-0}" == "1" || -n "${CI_SWARM_AGENT_SERVER_PORT:-}${CI_SWARM_WEB_PORT:-}${CI_SWARM_GATEWAY_PORT:-}${CI_SWARM_FRONTEND_PORT:-}" ) && -f "$bootstrap_env" ]] && { [[ "$force_reprobe" == "1" ]] || ! is_up; }; then
     "$jw_bin/python" - "$bootstrap_env" "$registry_yaml" "$jw_instance" \
       "${CI_SWARM_AUTO_PORTS:-0}" \
       "AGENT_SERVER_PORT=${CI_SWARM_AGENT_SERVER_PORT:-}" \
@@ -448,6 +448,201 @@ port_budget_seconds() {
   echo "$(( 10#$digits ))"
 }
 
+# A JiuwenSwarm service that loses the probe-close race logs this bind error
+# when it starts. apply_config releases its auto-port probe sockets before the
+# app binds them, so another process on a shared host can claim a port in
+# between. Retry only these bind collisions, with freshly probed ports; other
+# startup failures fail immediately with the instance log.
+log_has_bind_conflict() {
+  local log="${1:-$jw_log}"
+  [[ -f "$log" ]] && grep -Eqi 'address already in use|\[errno 98\]|eaddrinuse|error while attempting to bind' "$log" 2>/dev/null
+}
+
+# Check that every published port is listened on by a process belonging to this
+# start: a descendant of the launcher pid, or a process in its own session and
+# process group. Returns 0 when both ports are owned, 2 when a listener belongs
+# to a foreign process (a probe-close collision), and 1 when the host exposes
+# no listener-ownership introspection.
+listener_ownership() {
+  local root_pid="$1" gateway="$2" web="$3"
+  python3 - "$root_pid" "$gateway" "$web" <<'PY'
+import os
+import subprocess
+import sys
+
+root = int(sys.argv[1])
+ports = {int(sys.argv[2]), int(sys.argv[3])}
+
+def proc_tree():
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return None
+    info = {}
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            text = open(f"/proc/{name}/stat", encoding="utf-8").read()
+        except OSError:
+            continue
+        end = text.rfind(")")
+        if end < 0:
+            continue
+        fields = text[end + 2:].split()
+        if len(fields) < 4 or fields[0] == "Z":
+            continue
+        info[int(name)] = (int(fields[1]), int(fields[2]), int(fields[3]))
+    return info
+
+def owned_processes(info):
+    tree = {
+        pid for pid, (ppid, pgrp, sid) in info.items()
+        if pid == root or pgrp == root or (root in info and info[root][2] == root and sid == root)
+    }
+    changed = True
+    while changed:
+        changed = False
+        for pid, (ppid, pgrp, sid) in info.items():
+            if pid not in tree and ppid in tree:
+                tree.add(pid)
+                changed = True
+    return tree
+
+info = proc_tree()
+if info is not None:
+    tree = owned_processes(info)
+    by_port = {port: set() for port in ports}
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = open(table, encoding="utf-8").read().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 10 or parts[3] != "0A":
+                continue
+            try:
+                port = int(parts[1].rsplit(":", 1)[1], 16)
+            except (IndexError, ValueError):
+                continue
+            if port in by_port:
+                by_port[port].add(parts[9])
+    owned_inodes = set()
+    for pid in tree:
+        fd_dir = f"/proc/{pid}/fd"
+        try:
+            names = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for name in names:
+            try:
+                target = os.readlink(f"{fd_dir}/{name}")
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target.endswith("]"):
+                owned_inodes.add(target[8:-1])
+    found_all = True
+    for port, inodes in by_port.items():
+        if not inodes:
+            found_all = False
+            continue
+        if not (inodes & owned_inodes):
+            sys.exit(2)
+    sys.exit(0 if found_all else 1)
+
+# macOS/BSD: ps for the instance tree/group, lsof for TCP listeners.
+try:
+    ps_out = subprocess.check_output(
+        ["ps", "-e", "-o", "pid=,ppid=,pgid=,stat="], text=True, stderr=subprocess.DEVNULL
+    )
+except Exception:
+    sys.exit(1)
+info = {}
+for line in ps_out.splitlines():
+    parts = line.split()
+    if len(parts) < 4 or not all(p.isdigit() for p in parts[:3]) or parts[3].startswith("Z"):
+        continue
+    info[int(parts[0])] = (int(parts[1]), int(parts[2]))
+tree = {root}
+changed = True
+while changed:
+    changed = False
+    for pid, (ppid, pgid) in info.items():
+        if pid not in tree and (ppid in tree or pgid == root):
+            tree.add(pid)
+            changed = True
+try:
+    for port in ports:
+        out = subprocess.check_output(
+            ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+            text=True, stderr=subprocess.DEVNULL,
+        )
+        listeners = {int(x) for x in out.split() if x.isdigit()}
+        if not listeners:
+            sys.exit(1)
+        if not (listeners & tree):
+            sys.exit(2)
+except (FileNotFoundError, subprocess.CalledProcessError):
+    sys.exit(1)
+sys.exit(0)
+PY
+}
+
+# The launcher is started as its own session/process-group leader, so every
+# child it spawns shares pgid == root_pid, even after being reparented. List
+# the live (non-zombie) processes in that group or descending from it.
+instance_pids() {
+  local root_pid="$1"
+  ps -e -o pid=,ppid=,pgid=,stat= 2>/dev/null | awk -v root="$root_pid" '
+    $4 !~ /^Z/ {
+      pid=$1; ppid=$2; pgid=$3;
+      parent[pid]=ppid; order[++n]=pid;
+      if (pid == root || pgid == root) tree[pid]=1;
+    }
+    END {
+      changed=1;
+      while (changed) {
+        changed=0;
+        for (i=1; i<=n; i++) {
+          pid=order[i];
+          if (!(pid in tree) && (parent[pid] in tree)) { tree[pid]=1; changed=1; }
+        }
+      }
+      for (pid in tree) print pid;
+    }'
+}
+
+# Stop a failed instance and wait until its live process group/tree is gone.
+terminate_instance() {
+  local root_pid="$1" pids pid deadline
+  [[ -n "$root_pid" ]] || return 0
+  kill -TERM -- "-$root_pid" 2>/dev/null || true
+  pids="$(instance_pids "$root_pid")"
+  for pid in $pids; do kill -TERM "$pid" 2>/dev/null || true; done
+  deadline=$(( SECONDS + 5 ))
+  while :; do
+    pids="$(instance_pids "$root_pid")"
+    [[ -z "$pids" ]] && return 0
+    (( SECONDS >= deadline )) && break
+    sleep 0.1
+  done
+  kill -KILL -- "-$root_pid" 2>/dev/null || true
+  pids="$(instance_pids "$root_pid")"
+  for pid in $pids; do kill -KILL "$pid" 2>/dev/null || true; done
+  sleep 0.1
+  [[ -z "$(instance_pids "$root_pid")" ]]
+}
+
+# The packaged launcher also requires the web channel to answer HTTP before it
+# is reported up. Any HTTP response (including 404) proves the listener is the
+# web server rather than a bare TCP socket that merely accepted the connection.
+web_http_accepts() {
+  local port="$1"
+  command -v curl >/dev/null 2>&1 || return 0
+  curl --noproxy 127.0.0.1 --silent --max-time 2 --output /dev/null "http://127.0.0.1:$port/" 2>/dev/null
+}
+
 cmd_start() {
   [[ -x "$jw_bin/jiuwenswarm-start" ]] || { echo "Not installed; run: scripts/jiuwenswarm.sh setup" >&2; exit 1; }
   # Validated BEFORE anything is spawned: a typo in the override must fail
@@ -456,8 +651,6 @@ cmd_start() {
   local ready_budget_s
   ready_budget_s="$(port_budget_seconds)" || exit 1
   if is_up; then echo "JiuwenSwarm instance $jw_instance is already up." >&2; return; fi
-  apply_config >/dev/null
-  verify_compatibility_patches
   # Detach completely (stdin, stdout, stderr): a background job that keeps the caller's stdout open
   # makes `scripts/jiuwenswarm.sh start | tee ...`, or any script capturing its output, wait forever.
   # Setup normally creates this root; mkdir keeps a fresh explicit root startable before setup
@@ -468,79 +661,185 @@ cmd_start() {
   # Put our guarded sitecustomize hook in every JiuwenSwarm Python process. It applies JiuwenSwarm's
   # own MCP call-timeout patch before startup prewarming can create a client with the 30-second fallback.
   local bootstrap_path="$repository_root/services/adapter/src/sciencediscovery_adapter"
-  swarm_runtime SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1 \
-    PYTHONPATH="$bootstrap_path" JIUWENSWARM_DATA_DIR="$jw_data_dir" \
-    nohup "$jw_bin/jiuwenswarm-start" --name "$jw_instance" app \
-    >"$jw_log" 2>&1 </dev/null &
-  disown
-  # Phase 1 — until --status publishes both port numbers (90 x 2s = 180s).
-  #
-  # A not-running answer here is NOT treated as death: right after the spawn
-  # the pid file does not exist yet, so "stopped" is the normal first answer
-  # and acting on it would fail every start. The launcher distinguishes the two
-  # with isSettled(), which reads the child process handle; the shell path
-  # detached with nohup/disown and has no such handle, so this phase keeps
-  # waiting exactly as it always did.
-  local attempt ports gateway web state
-  for attempt in $(seq 1 90); do
-    if ports="$(status_state)"; then state=0; else state=$?; fi
-    if (( state == 0 )); then
-      read -r gateway web <<<"$ports" || { echo "could not read JiuwenSwarm's ports; see $jw_log" >&2; exit 1; }
-      # Phase 2 — until BOTH ports accept. This used to sleep a fixed 6s and
-      # return, which raced the web channel's bind; that race is the
-      # first-message 502 this fixes on the shell path too.
-      #
-      # The bound is wall-clock, not a round count. Probing --status on every
-      # tick would make the enforced bound 720 x (status cost + 0.25s) — 250s
-      # to 450s at a 0.1-0.4s spawn, minutes on the cold machine this wait
-      # exists for — while the message below claims ready_budget_s. The ports
-      # do not move once published, so they are read once above and only TCP
-      # is probed here, which is what the packaged launcher does.
-      #
-      # The budget is not shorter than the status budget above it for the same
-      # reason the launcher's is not: the window between the fork and the web
-      # channel's bind is not bounded by anything shorter on a cold machine,
-      # and a smaller bound would turn a slow-but-working start into a hard
-      # failure.
-      #
-      # SECONDS is bash's own clock, so the deadline costs no fork per tick.
-      local deadline=$(( SECONDS + ready_budget_s ))
-      # --status is re-read every 5s, not every tick: that is what tells a
-      # crash after the fork apart from a slow bind, and it keeps the python
-      # spawn off the hot path. A crash is the case this phase would otherwise
-      # misreport — it would wait out the whole budget and then blame the
-      # ports, when the real cause is only in $jw_log.
-      local next_recheck=$(( SECONDS + 5 ))
-      while :; do
-        if tcp_accepts "$gateway" && tcp_accepts "$web"; then
-          echo "JiuwenSwarm instance $jw_instance is up (gateway $gateway, web $web)." >&2
-          return
-        fi
-        if (( SECONDS >= deadline )); then
-          echo "JiuwenSwarm reported running but did not accept connections on both ports within ${ready_budget_s}s (gateway $gateway, web $web); see $jw_log" >&2
-          exit 1
-        fi
-        if (( SECONDS >= next_recheck )); then
-          next_recheck=$(( SECONDS + 5 ))
-          if ports="$(status_state)"; then state=0; else state=$?; fi
-          if (( state == 2 )); then
+  # Give each launch its own session/process group so a failed instance and all
+  # of its children can be terminated together before a fresh-port retry.
+  local launcher_prefix=()
+  if command -v setsid >/dev/null 2>&1; then
+    launcher_prefix=(setsid)
+  elif command -v python3 >/dev/null 2>&1; then
+    launcher_prefix=(python3 -c 'import os,sys; os.getpgrp()==os.getpid() or os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])')
+  fi
+  # The auto-port probe cannot hold its sockets across spawn, so a transient
+  # foreign listener can win a probed port before the instance binds it. Retry
+  # only that bind collision, with fresh ports, bounded to three attempts.
+  local max_attempts=3 attempt=0 force_ports=0
+  local ports gateway web state ready_attempt deadline next_recheck instance_pid bind_conflict unknown_since owner_state
+  while (( attempt < max_attempts )); do
+    attempt=$(( attempt + 1 ))
+    apply_config "$force_ports" >/dev/null
+    verify_compatibility_patches
+    bind_conflict=0
+    unknown_since=""
+    swarm_runtime_exec SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1 \
+      PYTHONPATH="$bootstrap_path" JIUWENSWARM_DATA_DIR="$jw_data_dir" \
+      "${launcher_prefix[@]}" nohup "$jw_bin/jiuwenswarm-start" --name "$jw_instance" app \
+      >"$jw_log" 2>&1 </dev/null &
+    instance_pid=$!
+    disown
+    # Phase 1 — until --status publishes both port numbers (90 x 2s = 180s).
+    #
+    # A not-running answer right after spawn is NOT treated as death by itself:
+    # the pid file does not exist yet, so "stopped" is the normal first answer.
+    # A bind error in the log or a launcher process that already exited is
+    # different evidence: the start failed, so stop waiting at once.
+    for ready_attempt in $(seq 1 90); do
+      if log_has_bind_conflict; then bind_conflict=1; break; fi
+      if ! kill -0 "$instance_pid" 2>/dev/null; then
+        if log_has_bind_conflict; then bind_conflict=1; break; fi
+        echo "JiuwenSwarm exited before its ports came up; see $jw_log" >&2
+        exit 1
+      fi
+      if ports="$(status_state)"; then state=0; else state=$?; fi
+      if (( state == 0 )); then
+        read -r gateway web <<<"$ports" || { echo "could not read JiuwenSwarm's ports; see $jw_log" >&2; exit 1; }
+        # Phase 2 — until BOTH ports accept. This used to sleep a fixed 6s and
+        # return, which raced the web channel's bind; that race is the
+        # first-message 502 this fixes on the shell path too.
+        #
+        # The bound is wall-clock, not a round count. Probing --status on every
+        # tick would make the enforced bound 720 x (status cost + 0.25s) — 250s
+        # to 450s at a 0.1-0.4s spawn, minutes on the cold machine this wait
+        # exists for — while the message below claims ready_budget_s. The ports
+        # do not move once published, so they are read once above and only TCP
+        # is probed here, which is what the packaged launcher does.
+        #
+        # The budget is not shorter than the status budget above it for the same
+        # reason the launcher's is not: the window between the fork and the web
+        # channel's bind is not bounded by anything shorter on a cold machine,
+        # and a smaller bound would turn a slow-but-working start into a hard
+        # failure.
+        #
+        # SECONDS is bash's own clock, so the deadline costs no fork per tick.
+        deadline=$(( SECONDS + ready_budget_s ))
+        # --status is re-read every 5s, not every tick: that is what tells a
+        # crash after the fork apart from a slow bind, and it keeps the python
+        # spawn off the hot path. A crash is the case this phase would otherwise
+        # misreport — it would wait out the whole budget and then blame the
+        # ports, when the real cause is only in $jw_log.
+        next_recheck=$(( SECONDS + 5 ))
+        while :; do
+          if log_has_bind_conflict; then bind_conflict=1; break; fi
+          if ! kill -0 "$instance_pid" 2>/dev/null; then
+            if log_has_bind_conflict; then bind_conflict=1; break; fi
             echo "JiuwenSwarm exited before its ports came up; see $jw_log" >&2
             exit 1
           fi
-          # State 1 (unreadable) keeps waiting: a failed status call is not
-          # evidence of death. State 0 may republish the same ports.
-          if (( state == 0 )); then read -r gateway web <<<"$ports" || true; fi
-        fi
-        # 250ms, matching the launcher's PORT_READY_INTERVAL_MS: the web channel
-        # usually binds within a second or two of the gateway, so a 2s poll would
-        # add most of that interval to every start.
-        sleep 0.25
-      done
+          if tcp_accepts "$gateway" && tcp_accepts "$web"; then
+            # TCP accept alone is not enough: a foreign listener on a probed
+            # port answers without being our instance. Verify the listeners
+            # belong to this instance's process tree/group, and that the web
+            # channel actually answers HTTP, before declaring the instance up.
+            owner_state=0
+            listener_ownership "$instance_pid" "$gateway" "$web" || owner_state=$?
+            if (( owner_state == 2 )); then
+              # A foreign listener answers a probed port; the instance cannot
+              # own it, so retry immediately without waiting for its error log.
+              bind_conflict=1
+              break
+            fi
+            if (( owner_state == 0 )) && web_http_accepts "$web"; then
+              unknown_since=""
+              if log_has_bind_conflict; then bind_conflict=1; break; fi
+              if ! kill -0 "$instance_pid" 2>/dev/null; then
+                echo "JiuwenSwarm exited before its ports came up; see $jw_log" >&2
+                exit 1
+              fi
+              if ports="$(status_state)"; then state=0; else state=$?; fi
+              if (( state == 2 )); then
+                if log_has_bind_conflict; then bind_conflict=1; break; fi
+                echo "JiuwenSwarm exited before its ports came up; see $jw_log" >&2
+                exit 1
+              fi
+              echo "JiuwenSwarm instance $jw_instance is up (gateway $gateway, web $web)." >&2
+              return
+            fi
+            # Ownership could not be inspected (owner_state 1): fail safe by
+            # requiring a continuous healthy window with log/process checks
+            # instead of trusting a single TCP probe.
+            if (( owner_state == 1 )); then
+              [[ -n "$unknown_since" ]] || unknown_since=$SECONDS
+              if (( SECONDS - unknown_since >= 5 )) && web_http_accepts "$web"; then
+                if log_has_bind_conflict; then bind_conflict=1; break; fi
+                if ! kill -0 "$instance_pid" 2>/dev/null; then
+                  echo "JiuwenSwarm exited before its ports came up; see $jw_log" >&2
+                  exit 1
+                fi
+                if ports="$(status_state)"; then state=0; else state=$?; fi
+                if (( state == 2 )); then
+                  if log_has_bind_conflict; then bind_conflict=1; break; fi
+                  echo "JiuwenSwarm exited before its ports came up; see $jw_log" >&2
+                  exit 1
+                fi
+                echo "JiuwenSwarm instance $jw_instance is up (gateway $gateway, web $web)." >&2
+                return
+              fi
+            else
+              unknown_since=""
+            fi
+          else
+            unknown_since=""
+          fi
+          if (( SECONDS >= deadline )); then
+            echo "JiuwenSwarm reported running but did not accept connections on both ports within ${ready_budget_s}s (gateway $gateway, web $web); see $jw_log" >&2
+            exit 1
+          fi
+          if (( SECONDS >= next_recheck )); then
+            next_recheck=$(( SECONDS + 5 ))
+            if log_has_bind_conflict; then bind_conflict=1; break; fi
+            if ! kill -0 "$instance_pid" 2>/dev/null; then
+              if log_has_bind_conflict; then bind_conflict=1; break; fi
+              echo "JiuwenSwarm exited before its ports came up; see $jw_log" >&2
+              exit 1
+            fi
+            if ports="$(status_state)"; then state=0; else state=$?; fi
+            if (( state == 2 )); then
+              if log_has_bind_conflict; then bind_conflict=1; break; fi
+              echo "JiuwenSwarm exited before its ports came up; see $jw_log" >&2
+              exit 1
+            fi
+            # State 1 (unreadable) keeps waiting: a failed status call is not
+            # evidence of death. State 0 may republish the same ports.
+            if (( state == 0 )); then read -r gateway web <<<"$ports" || true; fi
+          fi
+          # 250ms, matching the launcher's PORT_READY_INTERVAL_MS: the web channel
+          # usually binds within a second or two of the gateway, so a 2s poll would
+          # add most of that interval to every start.
+          sleep 0.25
+        done
+        if (( bind_conflict )); then break; fi
+      fi
+      if log_has_bind_conflict; then bind_conflict=1; break; fi
+      sleep 2
+    done
+    if (( bind_conflict )); then
+      # Ask JiuwenSwarm to stop its own children, then make sure the real
+      # launcher process group/tree is gone before probing fresh ports.
+      jw jiuwenswarm-start --stop "$jw_instance" >/dev/null 2>&1 || true
+      if ! terminate_instance "$instance_pid"; then
+        echo "SWARM_UNAVAILABLE: failed to stop JiuwenSwarm instance $jw_instance before retrying; see $jw_log" >&2
+        exit 1
+      fi
+      if (( attempt < max_attempts )); then
+        echo "JiuwenSwarm start attempt $attempt/$max_attempts hit a port bind conflict; retrying with freshly probed ports..." >&2
+        force_ports=1
+        continue
+      fi
+      echo "SWARM_UNAVAILABLE: JiuwenSwarm instance $jw_instance failed to start after $max_attempts attempts because a probed port was already in use (EADDRINUSE); see $jw_log" >&2
+      exit 1
     fi
-    sleep 2
+    echo "JiuwenSwarm did not come up within 180s; see $jw_log" >&2
+    exit 1
   done
-  echo "JiuwenSwarm did not come up within 180s; see $jw_log" >&2
-  exit 1
 }
 
 cmd_stop() {

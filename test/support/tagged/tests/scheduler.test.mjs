@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { planGroups, schedule, utWorkers, stWorkers, SWARM, UT_WORKERS, ST_WORKERS } from '../scheduler.mjs';
+import { planGroups, schedule, utWorkers, stWorkers, SWARM, UT_WORKERS, ST_WORKERS, SlotUnavailableError } from '../scheduler.mjs';
 import { startSwarm, swarmVariables, withoutSwarm } from '../swarm.mjs';
 import { invokeWorker } from '../process.mjs';
 
@@ -55,6 +55,50 @@ test('a lane with several slots lets declaring groups overlap, each on a slot of
   assert.equal(peak, 2, 'the pool, not the worker count, bounds declaring work');
   assert.deepEqual([...new Set(slotsByIndex)].sort(), [0, 1]);
   assert.deepEqual(results.map(result => result.value), slotsByIndex);
+});
+
+test('a Swarm slot whose ready rejects is retired and pending groups move to healthy slots', { timeout: 15_000 }, async t => {
+  const { root } = scope(t);
+  fakeWrapper(root, [
+    'if [[ "$JIUWENSWARM_INSTANCE" == "slot-1" ]]; then',
+    '  echo "BLOCKED: SWARM_UNAVAILABLE: JiuwenSwarm did not start" >&2; exit 2',
+    'fi',
+    'export SCIENCE_AGENT_EXECUTOR=jiuwenswarm SCIENCE_AGENT_ADAPTER_URL=http://127.0.0.1:9',
+    '"$@"',
+  ].join('\n'));
+  const swarms = [0, 1, 2, 3].map(slot => startSwarm({
+    root, env: { ...process.env, JIUWENSWARM_INSTANCE: `slot-${slot}` }, log: join(root, `swarm-${slot}.log`),
+  }));
+  t.after(async () => { await Promise.all(swarms.map(swarm => swarm.stop())); });
+  const assigned = [], ran = [];
+  const results = await schedule(Array.from({ length: 7 }, (_, index) => ({ resource: SWARM, run: async slot => {
+    assigned.push(slot);
+    const vars = await swarms[slot].ready;
+    ran.push({ index, slot, instance: vars.JIUWENSWARM_INSTANCE });
+    await delay(5);
+    return `group-${index}@slot-${slot}`;
+  } })), { workers: 4, pools: { [SWARM]: 4 } });
+  assert.equal(assigned.filter(slot => slot === 1).length, 1, 'the dead slot must be assigned once and retired');
+  assert.ok(assigned.slice(4).every(slot => slot !== 1 && [0, 2, 3].includes(slot)), 'pending groups run only on healthy slots');
+  assert.equal(results.filter(item => item.status === 'fulfilled').length, 6);
+  const failed = results.filter(item => item.status === 'rejected');
+  assert.equal(failed.length, 1);
+  assert.match(failed[0].reason.message, /SWARM_UNAVAILABLE/);
+  assert.deepEqual([...new Set(ran.map(item => item.slot))].sort(), [0, 2, 3]);
+  assert.ok(ran.every(item => item.instance === `slot-${item.slot}`));
+});
+
+test('when every Swarm slot is dead the remaining resource groups are rejected explicitly', { timeout: 5_000 }, async () => {
+  const started = [];
+  const results = await schedule(Array.from({ length: 5 }, (_, index) => ({ resource: SWARM, run: async slot => {
+    started.push({ index, slot });
+    throw new SlotUnavailableError(`SWARM_UNAVAILABLE: slot ${slot} did not start`);
+  } })), { workers: 2, pools: { [SWARM]: 2 } });
+  assert.equal(started.length, 2, 'only the two groups initially assigned to slots ran');
+  assert.equal(results.length, 5, 'every pending group must get an explicit result');
+  assert.ok(results.every(item => item.status === 'rejected'));
+  assert.ok(results.every(item => item.reason instanceof SlotUnavailableError));
+  assert.ok(results.every(item => /SWARM_UNAVAILABLE/.test(item.reason.message)));
 });
 
 test('deferring the JiuwenSwarm lane lets plain groups use the workers while instances start', async () => {

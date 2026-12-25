@@ -62,6 +62,24 @@ esac
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 
+test("swarm_runtime_exec keeps a background launch pid on the real child process", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "sd-swarm-exec-"));
+  try {
+    const script = `set -euo pipefail
+source scripts/swarm-env.sh
+export JIUWENSWARM_HOME=${JSON.stringify(temporary)}
+swarm_runtime_exec sleep 5 &
+pid=$!
+sleep 0.2
+ps -o comm= -p "$pid" | tr -d '[:space:]'
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+`;
+    const out = execFileSync("bash", ["-c", script], { cwd: repo, encoding: "utf8" });
+    assert.equal(out.trim(), "sleep", "background pid must be the real command, not a bash function subshell");
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+});
+
 for (const optIn of [false, true]) {
   test(`inherited Swarm controls require explicit override opt-in (${optIn})`, () => {
     const env = { ...process.env, SCIENCE_AGENT_JIUWENSWARM_OVERRIDES: optIn ? "1" : "0",
@@ -430,4 +448,334 @@ def safe_dump(data):
     assert.match(readFileSync(join(workspace, ".env"), "utf8"), /^GATEWAY_PORT=29123$/m);
     assert.equal(JSON.parse(readFileSync(registryPath, "utf8")).instances[instance].ports.gateway, 29123);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
+});
+
+/** Reserve a set of distinct loopback ports, then release them for the fixture. */
+function allocateFreePorts(count) {
+  return new Promise((resolvePorts, reject) => {
+    const child = spawn(process.execPath, ["-e", `
+      const net = require("node:net");
+      const servers = [];
+      (async () => {
+        for (let i = 0; i < ${count}; i++) {
+          const server = net.createServer();
+          await new Promise((resolve, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", resolve); });
+          servers.push(server);
+        }
+        process.stdout.write(JSON.stringify(servers.map(server => server.address().port)));
+        for (const server of servers) server.close();
+      })().catch(error => { console.error(error); process.exit(1); });
+    `], { stdio: ["ignore", "pipe", "inherit"] });
+    let buffer = "";
+    child.stdout.on("data", chunk => { buffer += chunk; });
+    child.once("error", reject);
+    child.once("exit", code => {
+      if (code !== 0) { reject(new Error(`port allocation exited ${code}`)); return; }
+      try { resolvePorts(JSON.parse(buffer)); } catch (error) { reject(error); }
+    });
+  });
+}
+
+/** Start an external TCP listener owned by the test process, not by cmd_start. */
+function spawnExternalListeners(ports) {
+  return new Promise((resolveReady, reject) => {
+    const child = spawn(process.execPath, ["-e", `
+      const net = require("node:net");
+      let remaining = process.argv.length - 1;
+      for (const port of process.argv.slice(1).map(Number)) {
+        net.createServer(socket => socket.end()).listen(port, "127.0.0.1", () => {
+          if (--remaining === 0) process.stdout.write("ready\\n");
+        });
+      }
+      setInterval(() => {}, 1000);
+    `, ...ports.map(String)], { stdio: ["ignore", "pipe", "ignore"] });
+    let buffer = "";
+    child.stdout.on("data", chunk => {
+      buffer += chunk;
+      if (buffer.includes("ready")) resolveReady(child);
+    });
+    child.once("error", reject);
+    child.once("exit", code => { if (!buffer.includes("ready")) reject(new Error(`external listener exited ${code}`)); });
+  });
+}
+
+/**
+ * Run the shipped `cmd_start` shell logic with a real `apply_config` port
+ * probe (stubbed socket/yaml only) and a fake `jiuwenswarm-start`. Ports come
+ * from the caller's dynamically allocated free pool. The fake launcher keeps
+ * `--stop` intentionally non-destructive (it only clears status), so the test
+ * proves cmd_start itself terminates the real launcher process tree.
+ */
+function runStartRetryScenario(temporary, scenario, ports, { timeout = 30_000 } = {}) {
+  const home = join(temporary, "home");
+  const state = join(temporary, "state");
+  const bin = join(home, "src/.venv/bin");
+  const stubPkg = join(temporary, "pylib");
+  const instance = "sd-start-retry";
+  const workspace = join(home, ".jiuwenswarm-instances", instance);
+  mkdirSync(join(workspace, "config"), { recursive: true });
+  mkdirSync(join(home, ".jiuwenswarm"), { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(stubPkg, { recursive: true });
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(stubPkg, "yaml.py"), `import json
+def safe_load(text):
+    return json.loads(text)
+def safe_dump(data):
+    return json.dumps(data)
+`);
+  writeFileSync(join(stubPkg, "socket.py"), `import os
+AF_INET = 2
+SOCK_STREAM = 1
+def _next_port():
+    path = os.environ["TEST_PORT_COUNTER"]
+    index = int(open(path, encoding="utf-8").read().strip() or "0") if os.path.exists(path) else 0
+    ports = os.environ["TEST_PORTS"].split(",")
+    if index >= len(ports):
+        raise RuntimeError("test port pool exhausted")
+    open(path, "w", encoding="utf-8").write(str(index + 1))
+    return int(ports[index])
+class socket:
+    def __init__(self, *args, **kwargs):
+        self._port = None
+    def bind(self, address):
+        self._port = _next_port()
+    def getsockname(self):
+        return ("127.0.0.1", self._port)
+    def close(self):
+        pass
+`);
+  writeFileSync(join(workspace, "config/config.yaml"), "progressive_tool_enabled: true\n");
+  writeFileSync(join(workspace, ".env"), "AGENT_SERVER_PORT=19092\nWEB_PORT=20000\nGATEWAY_PORT=20001\nFRONTEND_PORT=6173\n");
+  writeFileSync(join(home, ".jiuwenswarm/instances.yaml"), JSON.stringify({
+    instances: { [instance]: { ports: { agent_server: 19092, web: 20000, gateway: 20001, frontend: 6173 } } },
+  }));
+  writeFileSync(join(bin, "python"), `#!/usr/bin/env bash\nPYTHONPATH=${JSON.stringify(stubPkg)} exec python3 "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "jiuwenswarm-start"), `#!/usr/bin/env bash
+set -uo pipefail
+state=${JSON.stringify(state)}
+home=${JSON.stringify(home)}
+instance=${JSON.stringify(instance)}
+scenario=${JSON.stringify(scenario)}
+node_bin=${JSON.stringify(process.execPath)}
+mode=""
+for argument in "$@"; do
+  case "$argument" in
+    app|--status|--stop) mode="$argument"; break ;;
+  esac
+done
+case "$mode" in
+  --status)
+    if [[ -f "$state/status" ]]; then cat "$state/status"; else printf 'Status: stopped\\n'; fi
+    ;;
+  --stop)
+    printf 'stop\\n' >> "$state/stops"
+    rm -f "$state/status"
+    exit 0
+    ;;
+  app)
+    attempt=0
+    [[ ! -f "$state/attempts" ]] || read -r attempt < "$state/attempts"
+    attempt=$((attempt + 1))
+    printf '%s\\n' "$attempt" > "$state/attempts"
+    env_file="$home/.jiuwenswarm-instances/$instance/.env"
+    gateway="$(sed -n 's/^GATEWAY_PORT=//p' "$env_file" | head -n1)"
+    web="$(sed -n 's/^WEB_PORT=//p' "$env_file" | head -n1)"
+    printf '%s %s\\n' "$gateway" "$web" >> "$state/ports"
+    printf '%s\\n' "$$" > "$state/launcher-$attempt.pid"
+    printf '%s\\n' "$$" >> "$state/pids"
+    if (( attempt > 1 )); then
+      previous=$((attempt - 1))
+      for role in launcher child; do
+        pid_file="$state/$role-$previous.pid"
+        [[ -f "$pid_file" ]] || continue
+        previous_pid="$(cat "$pid_file")"
+        if [[ -n "$previous_pid" ]] && kill -0 "$previous_pid" 2>/dev/null; then
+          status_text="$(ps -o stat= -p "$previous_pid" 2>/dev/null | tr -d '[:space:]')"
+          if [[ -n "$status_text" && "$status_text" != Z* ]]; then
+            printf '%s %s alive\\n' "$role" "$previous_pid" >> "$state/previous-alive"
+          fi
+        fi
+      done
+    fi
+    if [[ "$scenario" == "non-bind-failure" ]]; then
+      printf 'Traceback: startup configuration failed before binding ports\\n' >&2
+      exit 1
+    fi
+    if [[ "$scenario" == "exhausted" || ( "$scenario" == "retry-success" && "$attempt" -eq 1 ) ]]; then
+      printf "OSError: [Errno 98] error while attempting to bind on address ('127.0.0.1', %s): [errno 98] address already in use\\n" "$gateway" >&2
+      exit 1
+    fi
+    if [[ "$scenario" == "delayed-owned-bind" && "$attempt" -eq 1 ]]; then
+      "$node_bin" -e 'const net=require("node:net");for(const p of process.argv.slice(1).map(Number))net.createServer(s=>s.end()).listen(p,"127.0.0.1");setInterval(()=>{},1000);' "$gateway" "$web" </dev/null >/dev/null 2>&1 &
+      printf '%s\\n' "$!" > "$state/child-$attempt.pid"
+      printf '%s\\n' "$!" >> "$state/pids"
+      printf 'Status: running\\n  gateway: %s\\n  web: %s\\n' "$gateway" "$web" > "$state/status"
+      sleep 5
+      printf "OSError: [Errno 98] error while attempting to bind on address ('127.0.0.1', %s): [errno 98] address already in use\\n" "$gateway" >&2
+      exit 1
+    fi
+    if [[ "$scenario" == "foreign-delayed-retry" && "$attempt" -eq 1 ]]; then
+      sleep 60 &
+      printf '%s\\n' "$!" > "$state/child-$attempt.pid"
+      printf '%s\\n' "$!" >> "$state/pids"
+      printf 'Status: running\\n  gateway: %s\\n  web: %s\\n' "$gateway" "$web" > "$state/status"
+      sleep 5
+      printf "OSError: [Errno 98] error while attempting to bind on address ('127.0.0.1', %s): [errno 98] address already in use\\n" "$gateway" >&2
+      exit 1
+    fi
+    "$node_bin" -e 'const http=require("node:http");for(const p of process.argv.slice(1).map(Number))http.createServer((q,s)=>{s.statusCode=404;s.end("ok");}).listen(p,"127.0.0.1");setInterval(()=>{},1000);' "$gateway" "$web" </dev/null >/dev/null 2>&1 &
+    printf '%s\\n' "$!" > "$state/child-$attempt.pid"
+    printf '%s\\n' "$!" >> "$state/pids"
+    printf 'Status: running\\n  gateway: %s\\n  web: %s\\n' "$gateway" "$web" > "$state/status"
+    trap 'exit 0' TERM INT
+    while :; do sleep 0.2; done
+    ;;
+esac
+`, { mode: 0o755 });
+  const start = service.indexOf("\napply_config() {");
+  const end = service.indexOf("\n}\n", service.indexOf("\nPY\n  fi\n", start));
+  assert.ok(start >= 0 && end > start, "apply_config must exist in scripts/jiuwenswarm.sh");
+  const applyConfigFn = service.slice(start + 1, end + 3);
+  const script = [
+    "set -uo pipefail",
+    `export JIUWENSWARM_HOME=${JSON.stringify(home)}`,
+    `export JIUWENSWARM_INSTANCE=${JSON.stringify(instance)}`,
+    `jw_instance=${JSON.stringify(instance)}`,
+    `jw_data_dir="$JIUWENSWARM_HOME/.jiuwenswarm"`,
+    `jw_bin=${JSON.stringify(bin)}`,
+    `jw_log=${JSON.stringify(join(home, `jiuwenswarm-${instance}.log`))}`,
+    `repository_root=${JSON.stringify(repo)}`,
+    "export CI_SWARM_AUTO_PORTS=1",
+    `export TEST_PORT_COUNTER=${JSON.stringify(join(state, "port-counter"))}`,
+    `export TEST_PORTS=${JSON.stringify(ports.join(","))}`,
+    'instance_workspace() { echo "$JIUWENSWARM_HOME/.jiuwenswarm-instances/$jw_instance"; }',
+    "is_up() { return 1; }",
+    "verify_compatibility_patches() { :; }",
+    'swarm_runtime() { env "$@"; }',
+    'swarm_runtime_exec() { exec env "$@"; }',
+    'jw() { local tool="$1"; shift; "$jw_bin/$tool" "$@"; }',
+    shellFunction("port_budget_seconds"),
+    shellFunction("log_has_bind_conflict"),
+    shellFunction("listener_ownership"),
+    shellFunction("instance_pids"),
+    shellFunction("terminate_instance"),
+    shellFunction("web_http_accepts"),
+    shellFunction("status_state"),
+    shellFunction("tcp_accepts"),
+    applyConfigFn,
+    shellFunction("cmd_start"),
+    "cmd_start",
+  ].join("\n");
+  const result = spawnSync("bash", ["-c", script], {
+    cwd: repo,
+    env: { ...process.env, NODE_BIN: process.execPath },
+    encoding: "utf8",
+    timeout,
+  });
+  const pidsFile = join(state, "pids");
+  if (existsSync(pidsFile)) {
+    for (const pid of readFileSync(pidsFile, "utf8").split(/\s+/).filter(Boolean)) {
+      try { process.kill(Number(pid), "SIGTERM"); } catch {}
+    }
+  }
+  return { result, state };
+}
+
+for (const scenario of ["retry-success", "exhausted"]) {
+  test(`start retries a probe-close port bind conflict with fresh ports (${scenario})`, async () => {
+    const temporary = mkdtempSync(join(tmpdir(), "sd-start-retry-"));
+    try {
+      const ports = await allocateFreePorts(12);
+      const { result, state } = runStartRetryScenario(temporary, scenario, ports);
+      assert.ifError(result.error);
+      const attempts = Number(readFileSync(join(state, "attempts"), "utf8").trim());
+      const used = readFileSync(join(state, "ports"), "utf8").trimEnd().split("\n");
+      const stops = existsSync(join(state, "stops"))
+        ? readFileSync(join(state, "stops"), "utf8").trim().split("\n").filter(Boolean).length : 0;
+      if (scenario === "retry-success") {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(attempts, 2, "one bind conflict then a successful retry");
+        assert.equal(used.length, 2);
+        assert.notEqual(used[0], used[1], "the retry must use a freshly probed port pair");
+        assert.match(result.stderr, /attempt 1\/3 hit a port bind conflict/);
+        assert.match(result.stderr, /instance sd-start-retry is up/);
+        assert.ok(stops >= 1, "the failed instance is stopped before the retry");
+      } else {
+        assert.notEqual(result.status, 0, "persistent bind conflicts must still fail");
+        assert.equal(attempts, 3, "retry budget is bounded to three attempts");
+        assert.equal(used.length, 3);
+        assert.equal(new Set(used).size, 3, "each attempt probes fresh ports");
+        assert.match(result.stderr, /SWARM_UNAVAILABLE/);
+        assert.match(result.stderr, /EADDRINUSE/);
+        assert.equal(stops, 3, "every failed instance is cleaned up before the next attempt or failure");
+      }
+    } finally {
+      rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a delayed EADDRINUSE after both TCP ports accept still triggers fresh-port retry", { timeout: 25_000 }, async () => {
+  const temporary = mkdtempSync(join(tmpdir(), "sd-start-retry-"));
+  try {
+    const ports = await allocateFreePorts(12);
+    const { result, state } = runStartRetryScenario(temporary, "delayed-owned-bind", ports);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(Number(readFileSync(join(state, "attempts"), "utf8").trim()), 2,
+      "the instance that logs EADDRINUSE after TCP accepts must be retried, not reported up");
+    assert.match(result.stderr, /attempt 1\/3 hit a port bind conflict/);
+    assert.match(result.stderr, /instance sd-start-retry is up/);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("a foreign listener on probed ports triggers retry and the old process tree is gone before retry", { timeout: 25_000 }, async () => {
+  const temporary = mkdtempSync(join(tmpdir(), "sd-start-retry-"));
+  let closeExternal;
+  try {
+    const ports = await allocateFreePorts(12);
+    // First attempt: web=ports[1], gateway=ports[2].
+    const external = await spawnExternalListeners([ports[1], ports[2]]);
+    closeExternal = () => { try { external.kill("SIGKILL"); } catch {} };
+    const { result, state } = runStartRetryScenario(temporary, "foreign-delayed-retry", ports);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(Number(readFileSync(join(state, "attempts"), "utf8").trim()), 2,
+      "a foreign listener on a probed port must not be reported up");
+    assert.match(result.stderr, /attempt 1\/3 hit a port bind conflict/);
+    assert.match(result.stderr, /instance sd-start-retry is up/);
+    assert.equal(existsSync(join(state, "previous-alive")), false,
+      "the failed launcher and its child must be terminated before the retry starts");
+    for (const role of ["launcher", "child"]) {
+      const pid = Number(readFileSync(join(state, `${role}-1.pid`), "utf8").trim());
+      let alive = false;
+      try {
+        const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+        alive = Boolean(stat) && !stat.startsWith("Z");
+      } catch {}
+      assert.equal(alive, false, `old ${role} process ${pid} must be gone before retrying`);
+    }
+  } finally {
+    closeExternal?.();
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("a non-bind startup failure fails immediately without retrying", { timeout: 15_000 }, async () => {
+  const temporary = mkdtempSync(join(tmpdir(), "sd-start-retry-"));
+  try {
+    const ports = await allocateFreePorts(12);
+    const { result, state } = runStartRetryScenario(temporary, "non-bind-failure", ports);
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0);
+    assert.equal(Number(readFileSync(join(state, "attempts"), "utf8").trim()), 1,
+      "only bind collisions are retried");
+    assert.match(result.stderr, /exited before its ports came up/);
+    assert.doesNotMatch(result.stderr, /hit a port bind conflict/);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 });
