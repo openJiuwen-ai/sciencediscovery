@@ -281,7 +281,7 @@ The workspace path contract depends on the target Runner's sandbox. Bubblewrap m
 - Retained stdout+stderr defaults to 1 GiB; excess is head/tail truncated but does not fail the run; `0` disables truncation.
 - API upload limits are separate: 1 GiB per file and 10 GiB per multipart request.
 - Legacy synchronous endpoints support a wall-clock execution limit (unlimited by default). Managed Shell Executions have no automatic kill at the client waiting deadline.
-- There is no CPU or memory cgroup quota.
+- There is no cgroup CPU or memory quota (`RESOURCE_LIMIT_MODE = "none"`). On Linux, Runner CPU cores can be limited through `taskset -c` affinity: a count of the first N allowed cores (`SCIENCE_AGENT_MAX_CPU_CORES` / request `maxCpuCores`) or an explicit core ID list (`SCIENCE_AGENT_CPU_CORE_IDS`, such as `0-1,4` / request `cpuCoreIds`), mutually exclusive. All tasks share the selected cores, non-Linux platforms ignore the limit, and changing it rebuilds persistent kernels/shells on the next execution.
 
 ### Inspect or modify quotas
 
@@ -423,7 +423,8 @@ approval nor recovery replays a command. Use `execution_status`, `execution_logs
 and `execution_cancel` to observe or cancel accepted work.
 
 This is **not equivalent to sandbox execution**: host files, processes, credentials
-and network can be accessed; CPU, memory and network isolation are unavailable.
+and network can be accessed; CPU bandwidth, memory and network isolation are unavailable.
+A configured CPU core count or core ID affinity limit still applies on Linux.
 The shell receives a minimal environment without injected Runner credentials, but
 this does not protect credentials stored on the host. Workspace quotas and artifact
 tracking cover only the workspace, not all host effects. Cancellation kills the

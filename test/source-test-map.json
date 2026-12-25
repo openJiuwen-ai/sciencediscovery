@@ -6881,6 +6881,23 @@
       ]
     },
     {
+      "source": "services/runner/src/cpu-affinity.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/cpu-affinity.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/runner/src/cpu-affinity-execution.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "services/runner/src/executor.ts",
       "risk": "P1",
       "owner": "runner",

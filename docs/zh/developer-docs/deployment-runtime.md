@@ -204,7 +204,7 @@ docker compose build \
 
 - 单静态 bearer token；
 - 默认无 TLS；
-- Runner 没有 CPU/内存 cgroup 配额；
+- Runner 没有 CPU/内存 cgroup 配额（CPU 核数可通过 Linux 亲和性限制）；
 - 默认只应发布到 `127.0.0.1`；
 - 镜像不包含用户 API token、模型凭据或宿主数据目录内容；
 - starter Python/R 环境与 conda package cache 不随镜像完整预装，首次创建仍可能需要软件包源；
