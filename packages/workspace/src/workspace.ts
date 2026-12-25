@@ -2410,7 +2410,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       scriptPath: Type.Optional(Type.String({
         maxLength: 1_000,
         minLength: 1,
-        description: "Path to an existing Bash script, executed with /usr/bin/bash. Non-Bash scripts are rejected; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\".",
+        description: "Path to an existing Bash script, executed with /usr/bin/bash. Non-Bash scripts are rejected; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". On a Windows AppContainer Runner (check_runner reports shell name \"cmd\") scriptPath is unavailable — commands run with cmd.exe semantics; write the script as .py and run it through command.",
       })),
       ...machineParameter,
     });

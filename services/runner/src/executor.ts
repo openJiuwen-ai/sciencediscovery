@@ -2081,20 +2081,6 @@ async function buildAppContainerLaunch(
   env.TEMP = privateTemp;
   env.TMP = privateTemp;
   env.TMPDIR = privateTemp;
-  // W20: Windows Python defaults its console streams to the ANSI code page
-  // (GBK on zh-CN hosts), so agent-printed text came back mojibake while file
-  // I/O stayed UTF-8. PYTHONUTF8/PYTHONIOENCODING move stdout/stderr to UTF-8
-  // across every Python the container launches, matching the contract the
-  // file tools already follow (same precedent as document-text.ts). The
-  // wrapper's sentinel parsing is unaffected: it slices a byte-oriented
-  // buffer before any decoding.
-  env.PYTHONUTF8 = "1";
-  env.PYTHONIOENCODING = "utf-8";
-  // W20: HOME inside the container is the private temp (the real user profile
-  // is never granted), so matplotlib cannot create ~/.matplotlib and prints
-  // cache warnings on every run. Point its config dir at the granted temp;
-  // tools that honor XDG-style cache locations follow MPLCONFIGDIR.
-  env.MPLCONFIGDIR = resolve(privateTemp, "matplotlib");
   env.PATH = options.pathEnv;
   env.PYTHONUNBUFFERED = "1";
   if (pythonUserBase) env.PYTHONUSERBASE = pythonUserBase;
@@ -2115,6 +2101,18 @@ async function buildAppContainerLaunch(
   // `GH_TOKEN` is a reserved profile key. Without it the sandboxed `gh` has
   // no credentials at all (review F10).
   if (options.githubReadToken) env.GH_TOKEN = options.githubReadToken;
+  // W20, review follow-up: the encoding/cache pins are runner-owned too, and
+  // are set AFTER the profile loop so a session profile carrying
+  // PYTHONIOENCODING=gbk or an MPLCONFIGDIR outside the granted temp cannot
+  // silently undo the fix. Reserved in profileKeyAllowed for the same
+  // reason (session-env-profile.ts).
+  env.PYTHONUTF8 = "1";
+  env.PYTHONIOENCODING = "utf-8";
+  // W20: HOME inside the container is the private temp (the real user profile
+  // is never granted), so matplotlib cannot create ~/.matplotlib and prints
+  // cache warnings on every run. Point its config dir at the granted temp;
+  // tools that honor XDG-style cache locations follow MPLCONFIGDIR.
+  env.MPLCONFIGDIR = resolve(privateTemp, "matplotlib");
   const hostCwd = seatbeltHostCwd(options.workspaceRoot, options.readOnlyWorkspaceRoot, options.chdir);
   // D1 read-only host directories join the ACL read grants, keeping the
   // cross-platform contract bubblewrap and Seatbelt already honor: the
