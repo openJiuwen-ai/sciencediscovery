@@ -358,9 +358,12 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 /* 项目 and 会话 head the rows they name, so they take those rows' 14px — but not
    their weight. The heading is a quiet caption over the list, not a bolder copy
    of it: the eye should land on the Project and Session names first, which is
-   also why the colour stays the muted grey. */
+   also why the colour stays the muted grey.
+   The top band stays 16px rather than 24px: it was the largest blank above the
+   rows and pushed sessions off the first screen (#2133). The action group above
+   keeps its own 2px gap; do not widen that group to compensate. */
 .side-label {
-  padding: 24px 12px 8px;
+  padding: 16px 12px 8px;
   color: var(--text-hint);
   font-size: 14px;
   font-weight: 400;
@@ -402,7 +405,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 }
 
 .side-label-spaced {
-  padding-top: 28px;
+  padding-top: 16px;
 }
 
 .side-scroll {

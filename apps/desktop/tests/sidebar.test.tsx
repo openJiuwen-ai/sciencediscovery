@@ -321,6 +321,32 @@ test("the section labels take a row title's size, not its weight, in the muted c
   assert.match(rule(".side-label-row .side-mini-button.is-add:focus-visible"), /opacity: 1;/);
 });
 
+test("the section headings take a tighter top band without widening the action group", () => {
+  // 项目 and 会话 are quiet captions: their top padding was the largest blank
+  // above the list and pushed sessions out of the first screen (#2133). The
+  // action group above keeps its 2px gap — it must not be widened to mimic the
+  // old spacing. Row heights and truncation stay untouched.
+  const read = (file: string) =>
+    readFileSync(new URL(`../src/styles/${file}`, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//gu, "");
+  const ruleIn = (css: string, selector: string) => {
+    for (const match of css.matchAll(/^([^{}\n][^{}]*?)\{([^{}]*)\}/gmu)) {
+      const selectors = match[1]!.split(",").map((part) => part.trim());
+      if (selectors.includes(selector)) return `${match[1]}{${match[2]}}`;
+    }
+    assert.fail(`${selector} has no rule`);
+  };
+  const design = read("design.css");
+  assert.match(ruleIn(design, ".side-label"), /padding: 16px 12px 8px;/);
+  assert.match(ruleIn(design, ".side-label-spaced"), /padding-top: 16px;/);
+  assert.match(ruleIn(design, ".side-row"), /min-height: 36px;/);
+  assert.match(ruleIn(design, ".side-session"), /height: 36px;/);
+  assert.match(design, /\.side-session-name\s*\{[^}]*text-overflow:\s*ellipsis;/u);
+  assert.match(design, /\.side-row\.side-sub\.is-active\s*\{[^}]*background:\s*#e8e8e8;/u);
+  const actions = read("research-package.css");
+  assert.match(ruleIn(actions, ".side-new-split"), /gap:2px;/);
+  assert.match(ruleIn(actions, ".side-new-split .side-new"), /margin-top:0;/);
+});
+
 test("a row's own actions wait for the pointer, on Project rows and Session rows alike", () => {
   // A Project's 在项目中新建会话 `+` and its `⋯`, and a Session's `⋯`, stand beside
   // the name only while the row is under the pointer or holds keyboard focus —

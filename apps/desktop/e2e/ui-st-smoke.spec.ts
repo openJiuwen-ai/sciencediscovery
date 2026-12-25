@@ -19,7 +19,7 @@
 import assert from "node:assert/strict";
 
 import { expect, test } from "@playwright/test";
-import { DEFAULT_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, makeSessionWithTranscript } from "./fixtures.js";
+import { DEFAULT_PROJECT, INBOX_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, makeSessionWithTranscript } from "./fixtures.js";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN] as const);
@@ -267,4 +267,81 @@ test("the sidebar fold names the older Sessions it holds and reveals exactly tho
   // The expansion keeps the recency order: newest first, oldest last.
   await expect(page.locator(".side-session-name").first()).toHaveText("会话 16");
   await expect(page.locator(".side-session-name").last()).toHaveText("会话 1");
+});
+
+/**
+ * Issue #2133: the section headings' top bands were the largest blank above
+ * the list. At 1440x900 the tightened headings must keep the action group's
+ * 2px gap intact (never widened to mimic the old band), keep ~16px above each
+ * heading, and leave at least eight sessions in the first screen.
+ */
+test("the sidebar section headings keep a compact top band and eight sessions in view", { tag: "@ui-st" }, async ({ page }) => {
+  const sessions = Array.from({ length: 10 }, (_, index) =>
+    makeSession({
+      id: `session-${index + 1}`,
+      projectId: INBOX_PROJECT.id,
+      title: `会话 ${index + 1}`,
+      updatedAt: new Date(Date.UTC(2026, 10, 24, 9, 0, index)).toISOString(),
+    }),
+  );
+  await installMockApi(page, { projects: [{ ...DEFAULT_PROJECT }], sessions });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "显示更早的 4 个会话", exact: true }).click();
+  await expect(page.locator(".side-session")).toHaveCount(10);
+
+  const measured = await page.evaluate(() => {
+    const one = (selector: string) => {
+      const node = document.querySelector(selector);
+      if (!node) throw new Error(`missing ${selector}`);
+      return node as HTMLElement;
+    };
+    const box = (node: Element) => node.getBoundingClientRect();
+    const style = (node: Element) => getComputedStyle(node);
+    const textTop = (node: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect().top;
+    };
+    const label = one(".side-label.side-label-row");
+    const labelText = one(".side-label.side-label-row > span");
+    const spaced = one(".side-label-spaced");
+    const split = one(".side-new-split");
+    const actions = [...split.children] as HTMLElement[];
+    const scroll = one(".side-scroll");
+    const scrollBox = box(scroll);
+    const rows = [...document.querySelectorAll<HTMLElement>(".side-session")];
+    return {
+      labelPaddingTop: parseFloat(style(label).paddingTop),
+      labelPaddingBottom: parseFloat(style(label).paddingBottom),
+      spacedPaddingTop: parseFloat(style(spaced).paddingTop),
+      groupGap: parseFloat(style(split).rowGap),
+      actionHeights: actions.map((node) => box(node).height),
+      actionGaps: actions.slice(1).map((node, index) => box(node).top - box(actions[index]!).bottom),
+      labelHeight: box(label).height,
+      spacedHeight: box(spaced).height,
+      groupToLabelText: textTop(labelText) - box(split).bottom,
+      rowHeight: box(rows[0]!).height,
+      rowEllipsis: style(one(".side-session-name")).textOverflow,
+      visibleRows: rows.filter((node) => {
+        const row = box(node);
+        return row.top >= scrollBox.top && row.bottom <= scrollBox.bottom;
+      }).length,
+    };
+  });
+
+  expect(measured.labelPaddingTop).toBe(16);
+  expect(measured.labelPaddingBottom).toBe(8);
+  expect(measured.spacedPaddingTop).toBe(16);
+  expect(measured.groupGap).toBe(2);
+  expect(measured.actionHeights).toEqual([36, 36, 36]);
+  expect(measured.actionGaps).toEqual([2, 2]);
+  expect(measured.labelHeight).toBeLessThanOrEqual(50);
+  expect(measured.spacedHeight).toBeLessThanOrEqual(38);
+  // The heading sits below the action group's own 2px gap, not inside it.
+  expect(measured.groupToLabelText).toBeGreaterThan(2);
+  expect(measured.groupToLabelText).toBeLessThanOrEqual(24);
+  expect(measured.rowHeight).toBe(36);
+  expect(measured.rowEllipsis).toBe("ellipsis");
+  expect(measured.visibleRows).toBeGreaterThanOrEqual(8);
 });
