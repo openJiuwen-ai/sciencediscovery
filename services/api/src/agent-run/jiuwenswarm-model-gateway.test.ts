@@ -2587,3 +2587,77 @@ test("a provider input-too-large 400 is recorded as a typed context-window failu
     assert.equal(calls.length, 1, "a provider 400 is not replayed by the gateway");
   } finally { await g.close(); }
 });
+
+test("a single-turn over-budget task evicts oldest complete tool exchanges and keeps the task anchor", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 1_400, outputReserveTokens: 200 });
+  const task = "TASK: keep this request\n" + "t".repeat(200);
+  const exchanges = Array.from({ length: 12 }, (_, index) => [
+    {
+      role: "assistant", content: "calling",
+      tool_calls: [{ id: `call-${index}`, type: "function", function: { name: "echo", arguments: "{}" } }],
+    },
+    { role: "tool", tool_call_id: `call-${index}`, content: `tool result ${index} ` + "r".repeat(400) },
+  ]).flat();
+  const messages = [{ role: "user", content: task }, ...exchanges];
+  try {
+    const response = await post(g, { stream: false, messages });
+    assert.equal(response.status, 200, "a long single-user-turn history must degrade instead of rejecting");
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.length < messages.length, "old complete tool exchanges are evicted");
+    assert.ok(sent.some((message) => message.role === "user" && message.content === task),
+      "the real single-turn task anchor is preserved");
+    assert.ok(sent.some((message) => message.tool_call_id === "call-11"),
+      "the newest complete tool exchange is preserved");
+    assert.ok(!sent.some((message) => message.tool_call_id === "call-0"),
+      "the oldest complete tool exchange is evicted");
+    const knownIds = new Set(sent.flatMap(toolsOf));
+    for (const message of sent) {
+      if (message.role === "tool") {
+        assert.equal(typeof message.tool_call_id, "string");
+        assert.ok(knownIds.has(message.tool_call_id as string), "every kept tool result keeps its assistant call");
+      }
+    }
+  } finally { await g.close(); }
+});
+
+test("an over-budget single-turn task with a trailing steer keeps the task history and the steer", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const steer = "Focus on the second file instead.";
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 1_400, outputReserveTokens: 200 }, {
+    progress() {},
+    steerHistory: () => [{ id: "steer-1", content: steer }],
+  });
+  const task = "TASK: keep this request\n" + "t".repeat(200);
+  const exchanges = Array.from({ length: 12 }, (_, index) => [
+    {
+      role: "assistant", content: "calling",
+      tool_calls: [{ id: `call-${index}`, type: "function", function: { name: "echo", arguments: "{}" } }],
+    },
+    { role: "tool", tool_call_id: `call-${index}`, content: `tool result ${index} ` + "r".repeat(400) },
+  ]).flat();
+  const messages = [{ role: "user", content: task }, ...exchanges];
+  try {
+    const response = await post(g, { stream: false, messages });
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.length < messages.length, "old complete tool exchanges are evicted");
+    assert.ok(sent.some((message) => message.role === "user" && message.content === task),
+      "the real task anchor is not displaced by the trailing steer");
+    assert.ok(sent.some((message) => message.role === "user" && message.content === steer),
+      "the trailing steer is still delivered");
+    assert.ok(sent.some((message) => message.tool_call_id === "call-11"),
+      "the newest tool evidence is preserved alongside the task and steer");
+    assert.ok(!sent.some((message) => message.tool_call_id === "call-0"),
+      "the oldest complete tool exchange is evicted");
+    const knownIds = new Set(sent.flatMap(toolsOf));
+    for (const message of sent) {
+      if (message.role === "tool") {
+        assert.equal(typeof message.tool_call_id, "string");
+        assert.ok(knownIds.has(message.tool_call_id as string), "every kept tool result keeps its assistant call");
+      }
+    }
+  } finally { await g.close(); }
+});

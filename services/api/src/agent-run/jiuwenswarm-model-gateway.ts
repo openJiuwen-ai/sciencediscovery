@@ -279,13 +279,15 @@ function fitGatewayHistory<TMessage extends HistoryMessage>(
     auxiliary: boolean;
     budget: ModelGatewayInputBudget;
     history: TMessage[];
+    /** Message objects this gateway appended itself (steer, guidance, pending input). */
+    injectedMessages: ReadonlySet<TMessage>;
     maxInputTokens: number;
     systemPrompt: string;
     tools: readonly WireToolSpec[];
   },
   estimator: ConservativeTokenEstimator<TMessage>,
-): { clippedToolResults: number; droppedHistoryTurns: number; estimatedInputTokens: number; history: TMessage[] } {
-  const { auxiliary, budget, maxInputTokens, systemPrompt, tools } = input;
+): { clippedToolResults: number; droppedHistoryUnits: number; estimatedInputTokens: number; history: TMessage[] } {
+  const { auxiliary, budget, injectedMessages, maxInputTokens, systemPrompt, tools } = input;
   const estimate = (messages: readonly TMessage[]) => estimateModelInputTokens(estimator, {
     history: messages,
     systemPrompt,
@@ -294,7 +296,7 @@ function fitGatewayHistory<TMessage extends HistoryMessage>(
   const baseTokens = estimateModelInputTokens(estimator, { history: [], systemPrompt, tools });
   let estimated = estimate(input.history);
   if (estimated <= maxInputTokens && maxInputTokens > 0) {
-    return { clippedToolResults: 0, droppedHistoryTurns: 0, estimatedInputTokens: estimated, history: input.history };
+    return { clippedToolResults: 0, droppedHistoryUnits: 0, estimatedInputTokens: estimated, history: input.history };
   }
   if (maxInputTokens <= 0) {
     throw rejectContextWindow(estimated, maxInputTokens, budget);
@@ -310,7 +312,7 @@ function fitGatewayHistory<TMessage extends HistoryMessage>(
   });
   estimated = estimate(history);
   if (estimated <= maxInputTokens) {
-    return { clippedToolResults, droppedHistoryTurns: 0, estimatedInputTokens: estimated, history };
+    return { clippedToolResults, droppedHistoryUnits: 0, estimatedInputTokens: estimated, history };
   }
 
   if (auxiliary) {
@@ -339,54 +341,55 @@ function fitGatewayHistory<TMessage extends HistoryMessage>(
     }
     return {
       clippedToolResults,
-      droppedHistoryTurns: units.length - selected.length,
+      droppedHistoryUnits: units.length - selected.length,
       estimatedInputTokens: boundedEstimate,
       history: bounded,
     };
   }
 
-  // Group tool-paired units into conversational turns so eviction removes whole
-  // old rounds rather than leaving an assistant/tool step without its request.
+  // Evict complete tool-paired units, protecting the real task anchor separately
+  // from gateway-appended tail messages (steer, guidance, pending input), plus
+  // the newest step and any open unit. This keeps a single-user-turn long run
+  // degradable by dropping its oldest complete tool exchanges.
   const units = historyUnits(history);
-  const turns: Array<{ closed: boolean; messages: TMessage[] }> = [];
+  const protectedUnits = new Set<HistoryUnit<TMessage>>();
+  let latestRealUserUnit: HistoryUnit<TMessage> | undefined;
+  let lastNonInjectedUnit: HistoryUnit<TMessage> | undefined;
+  let offset = 0;
   for (const unit of units) {
-    const startsTurn = unit.messages.some((message) => message.role === "user");
-    const current = turns.at(-1);
-    if (startsTurn || !current) {
-      turns.push({ closed: unit.closed, messages: [...unit.messages] });
-    } else {
-      current.messages.push(...unit.messages);
-      current.closed = current.closed && unit.closed;
+    const originals = history.slice(offset, offset + unit.messages.length);
+    offset += unit.messages.length;
+    if (originals.some((message) => injectedMessages.has(message))) protectedUnits.add(unit);
+    if (originals.some((message) => message.role === "user" && !injectedMessages.has(message))) {
+      latestRealUserUnit = unit;
     }
+    if (originals.some((message) => !injectedMessages.has(message))) lastNonInjectedUnit = unit;
+    if (!unit.closed) protectedUnits.add(unit);
   }
-  const protectedTurns = new Set<(typeof turns)[number]>();
-  const newest = turns.at(-1);
-  if (newest) protectedTurns.add(newest);
-  const latestUser = [...turns].reverse().find((turn) => turn.messages.some((message) => message.role === "user"));
-  if (latestUser) protectedTurns.add(latestUser);
-  for (const turn of turns) {
-    if (!turn.closed) protectedTurns.add(turn);
-  }
-  const remainingTurns = turns.slice();
-  const turnCosts = turns.map((turn) => turn.messages.reduce((total, message) => total + estimator.estimateMessage(message), 0));
-  let droppedHistoryTurns = 0;
+  const newest = units.at(-1);
+  if (newest) protectedUnits.add(newest);
+  if (latestRealUserUnit) protectedUnits.add(latestRealUserUnit);
+  if (lastNonInjectedUnit) protectedUnits.add(lastNonInjectedUnit);
+  const remainingUnits = units.slice();
+  const unitCosts = units.map((unit) => unitTokens(unit, estimator));
+  let droppedHistoryUnits = 0;
   while (estimated > maxInputTokens) {
-    const index = remainingTurns.findIndex((turn) => !protectedTurns.has(turn));
+    const index = remainingUnits.findIndex((unit) => !protectedUnits.has(unit));
     if (index < 0) break;
-    estimated -= turnCosts[index]!;
-    remainingTurns.splice(index, 1);
-    turnCosts.splice(index, 1);
-    droppedHistoryTurns += 1;
+    estimated -= unitCosts[index]!;
+    remainingUnits.splice(index, 1);
+    unitCosts.splice(index, 1);
+    droppedHistoryUnits += 1;
   }
   if (estimated > maxInputTokens) {
     throw rejectContextWindow(estimated, maxInputTokens, budget);
   }
-  history = remainingTurns.flatMap((turn) => turn.messages);
+  history = flattenHistoryUnits(remainingUnits);
   const finalEstimate = estimate(history);
   if (finalEstimate > maxInputTokens) {
     throw rejectContextWindow(finalEstimate, maxInputTokens, budget);
   }
-  return { clippedToolResults, droppedHistoryTurns, estimatedInputTokens: finalEstimate, history };
+  return { clippedToolResults, droppedHistoryUnits, estimatedInputTokens: finalEstimate, history };
 }
 
 type ModelStreamRetryCallbacks = NonNullable<Parameters<Streamer>[6]>;
@@ -852,6 +855,9 @@ export function prepareModelGateway(
       : systemPrompt;
     const tools = filterTools(exposed?.tools ?? translated.tools, lifecycle?.toolPolicy);
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
+    // Task-history eviction must protect the real task anchor separately from
+    // messages this gateway appended itself as trailing user instructions.
+    const gatewayInjectedMessages = new Set<HistoryMessage>();
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body) ||
       (lifecycle?.agentCoreCompaction && request.headers["x-hyperbot-model-purpose"] === "context-compaction");
@@ -899,7 +905,11 @@ export function prepareModelGateway(
     // Do not change the cached prefix, tool receipts, or Worker budget/finalization messages.
     if (!auxiliary && tools.length && history.at(-1)?.role === "tool" && lifecycle?.takeResearchGuidance) {
       const guidance = await lifecycle.takeResearchGuidance().catch(() => undefined);
-      if (guidance) history.push({ role: "user", content: `Research workflow progress (host guidance): ${guidance}` });
+      if (guidance) {
+        const message: HistoryMessage = { role: "user", content: `Research workflow progress (host guidance): ${guidance}` };
+        history.push(message);
+        gatewayInjectedMessages.add(message);
+      }
     }
     // Steer goes last, on the wire only: the external executor's own history
     // cannot be written, so every task request carries it again. Compaction and
@@ -907,7 +917,9 @@ export function prepareModelGateway(
     if (!auxiliary) {
       const steers = lifecycle?.steerHistory?.() ?? [];
       if (steers.length) {
-        history.push(...steers.map(({ content }) => ({ role: "user" as const, content })));
+        const messages: HistoryMessage[] = steers.map(({ content }) => ({ role: "user", content }));
+        history.push(...messages);
+        for (const message of messages) gatewayInjectedMessages.add(message);
         lifecycle?.onSteerApplied?.(steers.map(({ id }) => id));
       }
     }
@@ -1270,7 +1282,9 @@ export function prepareModelGateway(
         let cursor = 0;
         for (const { at, message } of injected.toSorted((left, right) => left.at - right.at)) {
           const stop = Math.min(Math.max(at, cursor), history.length);
-          merged.push(...history.slice(cursor, stop), message as HistoryMessage);
+          const injectedMessage = message as HistoryMessage;
+          merged.push(...history.slice(cursor, stop), injectedMessage);
+          gatewayInjectedMessages.add(injectedMessage);
           cursor = stop;
         }
         merged.push(...history.slice(cursor));
@@ -1290,6 +1304,7 @@ export function prepareModelGateway(
           auxiliary: Boolean(auxiliary),
           budget: inputBudget,
           history,
+          injectedMessages: gatewayInjectedMessages,
           maxInputTokens,
           systemPrompt: effectiveSystemPrompt,
           tools,
@@ -1297,10 +1312,10 @@ export function prepareModelGateway(
         if (fitted.history !== history) {
           history.splice(0, history.length, ...fitted.history);
         }
-        if (fitted.clippedToolResults > 0 || fitted.droppedHistoryTurns > 0) {
+        if (fitted.clippedToolResults > 0 || fitted.droppedHistoryUnits > 0) {
           console.warn(`[model-gateway] context window budget applied request=${id} auxiliary=${Boolean(auxiliary)} `
             + `estimatedInputTokens=${fitted.estimatedInputTokens} maxInputTokens=${maxInputTokens} `
-            + `clippedToolResults=${fitted.clippedToolResults} droppedHistoryTurns=${fitted.droppedHistoryTurns}`);
+            + `clippedToolResults=${fitted.clippedToolResults} droppedHistoryUnits=${fitted.droppedHistoryUnits}`);
         }
         requestBudget = {
           modelContextTokens: inputBudget.modelContextTokens,

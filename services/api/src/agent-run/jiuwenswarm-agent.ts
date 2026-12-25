@@ -583,16 +583,25 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const policy = resolveModelClientPolicy();
     // Resolve one authoritative input budget from the model facts upstream
     // already selected (AgentConfig.contextWindow) and the output reserve.
-    // A window smaller than the default policy reserve is kept usable with a
-    // quarter-window reserve rather than failing run start on the reserve invariant.
+    // Read the effective window first (env override > AgentConfig > default) so a
+    // window smaller than the output policy gets a quarter-window reserve, and
+    // clamp the actual request output budget to that same reserve.
     const configuredWindow = this.options.config.contextWindow;
-    const outputReserveTokens = configuredWindow !== undefined && policy.maxTokens >= configuredWindow
-      ? Math.max(1, Math.floor(configuredWindow / 4))
-      : policy.maxTokens;
+    const windowProbe = resolveContextBudget(process.env, {
+      ...(configuredWindow !== undefined ? { modelContextTokens: configuredWindow } : {}),
+      outputReserveTokens: 1,
+    });
+    const effectiveWindow = windowProbe.modelContextTokens!;
+    const outputReserveTokens = windowProbe.sources?.outputReserveTokens === "env"
+      ? windowProbe.outputReserveTokens!
+      : policy.maxTokens >= effectiveWindow
+        ? Math.max(1, Math.floor(effectiveWindow / 4))
+        : policy.maxTokens;
     const contextBudget = resolveContextBudget(process.env, {
       ...(configuredWindow !== undefined ? { modelContextTokens: configuredWindow } : {}),
       outputReserveTokens,
     });
+    policy.maxTokens = Math.min(policy.maxTokens, contextBudget.outputReserveTokens!);
     const endpoint = modelEndpointFor(this.options);
     await trajectory.start({
       executor: "jiuwenswarm",

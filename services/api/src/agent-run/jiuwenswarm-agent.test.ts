@@ -4082,3 +4082,68 @@ test("an over-window JiuwenSwarm request fails with a typed context-window failu
     await adapter.close();
   }
 });
+
+test("a small context window clamps the actual request output budget and keeps the budget reserve consistent", async () => {
+  const scenarios: Array<{ envModel?: string; expectedSource: "env" | "model-config" }> = [
+    { expectedSource: "model-config" },
+    { envModel: "8192", expectedSource: "env" },
+  ];
+  for (const scenario of scenarios) {
+    const adapter = await fakeAdapter(async ({ body }, response) => {
+      response.writeHead(200);
+      const result = await fetch(`${body.model.baseUrl}/chat/completions`, {
+        method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ stream: false, messages: [{ role: "user", content: "hello" }] }),
+      });
+      assert.equal(result.status, 200);
+      await result.text();
+      response.end(line({ done: { finalText: "ok" } }));
+    });
+    const saved = {
+      contextModel: process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS,
+      contextReserve: process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS,
+      contextWindow: process.env.SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS,
+      llmMax: process.env.SCIENCE_AGENT_LLM_MAX_TOKENS,
+    };
+    try {
+      delete process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS;
+      delete process.env.SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS;
+      process.env.SCIENCE_AGENT_LLM_MAX_TOKENS = "65536";
+      if (scenario.envModel === undefined) delete process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS;
+      else process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS = scenario.envModel;
+      let streamedMaxTokens: number | undefined;
+      const config = options().config;
+      const agent = createJiuwenSwarmAgentFactory({
+        adapterUrl: adapter.url,
+        modelStreamer: async (_endpoint, _systemPrompt, _history, _tools, streamedPolicy) => {
+          streamedMaxTokens = streamedPolicy.maxTokens;
+          return {
+            assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [],
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        },
+      })(options({
+        config: scenario.envModel === undefined ? { ...config, contextWindow: 8_192 } : config,
+      }));
+      const events = collect(agent);
+      await agent.execute("go");
+      assert.equal(streamedMaxTokens, 2_048, `${scenario.expectedSource}: the wire output budget must fit the 8192 window`);
+      const modelUsage = events.find((event) => event.type === "model_usage") as any;
+      assert.equal(modelUsage?.contextBudget?.modelContextTokens, 8_192);
+      assert.equal(modelUsage?.contextBudget?.outputReserveTokens, 2_048);
+      assert.equal(modelUsage?.contextBudget?.maxInputTokens, 6_144);
+      assert.equal(modelUsage?.contextBudget?.sources?.modelContextTokens, scenario.expectedSource);
+    } finally {
+      for (const [name, value] of [
+        ["SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS", saved.contextModel],
+        ["SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS", saved.contextReserve],
+        ["SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS", saved.contextWindow],
+        ["SCIENCE_AGENT_LLM_MAX_TOKENS", saved.llmMax],
+      ] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      await adapter.close();
+    }
+  }
+});
