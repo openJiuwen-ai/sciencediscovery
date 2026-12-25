@@ -488,7 +488,23 @@ test("malformed proxy credentials fail the request instead of killing the runner
   }
 });
 
-test("an IP literal target is rejected even when the allowlist looks permissive", async () => {
+test("a non-loopback IP literal target is rejected even when the allowlist looks permissive", async () => {
+  const directory = await scratchDirectory();
+  const gateway = new EgressGateway(
+    access({ allowPrivateNetwork: true, allowedDomains: ["example.org"] }),
+    join(directory, "egress.sock"),
+  );
+  await gateway.listen();
+  try {
+    const decision = await gateway.decide("10.0.0.1", 4310);
+    assert.equal(decision.allowed, false);
+    assert.match(decision.reason ?? "", /IP address/);
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("a loopback target without a loopback entry is denied with allowlist guidance", async () => {
   const directory = await scratchDirectory();
   const gateway = new EgressGateway(
     access({ allowPrivateNetwork: true, allowedDomains: ["example.org"] }),
@@ -498,7 +514,7 @@ test("an IP literal target is rejected even when the allowlist looks permissive"
   try {
     const decision = await gateway.decide("127.0.0.1", 4310);
     assert.equal(decision.allowed, false);
-    assert.match(decision.reason ?? "", /IP address/);
+    assert.match(decision.reason ?? "", /is loopback; sandbox network access allows loopback only through an allowed-domains entry/);
   } finally {
     await gateway.close();
   }

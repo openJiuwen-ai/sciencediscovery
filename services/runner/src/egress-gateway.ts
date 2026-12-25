@@ -23,6 +23,7 @@ import { resolve } from "node:path";
 import {
   allowedDomainMatches,
   isIpLiteral,
+  isLoopbackHost,
   type ResolvedProxy,
   type SandboxNetworkAccess,
 } from "@sciencediscovery/schema";
@@ -278,7 +279,10 @@ export class EgressGateway {
   /** Decide one target. `domain-allowlist` checks the allowlist first, then the
    * resolved address class; `open` skips the allowlist but keeps the
    * private-address filter, so an open sandbox still cannot probe this
-   * deployment's own network.
+   * deployment's own network. A loopback host (`127.0.0.1` or `localhost`) is
+   * decided by the loopback entries of the allowlist itself: there is nothing
+   * to resolve, and the entry's own port scoping is the authorization (issue
+   * #2817, local scoring services). Every other IP literal stays denied.
    */
   async decide(host: string, port: number): Promise<EgressGatewayDecision> {
     if (this.access.mode === "none") {
@@ -286,6 +290,15 @@ export class EgressGateway {
     }
     if (this.access.mode === "open") {
       return this.decideOpen(host);
+    }
+    if (isLoopbackHost(host)) {
+      if (allowedDomainMatches(this.access.allowedDomains, host, port)) {
+        return { address: "127.0.0.1", allowed: true };
+      }
+      return {
+        allowed: false,
+        reason: `${host}:${port} is loopback; sandbox network access allows loopback only through an allowed-domains entry such as ${host}:${port}`,
+      };
     }
     if (isIpLiteral(host)) {
       return { allowed: false, reason: `${host} is an IP address; sandbox network access allows domain names only` };
@@ -332,7 +345,7 @@ export class EgressGateway {
   }
 
   private note(allowed: boolean, host: string, port: number, detail: { proxy?: string; reason?: string } = {}): void {
-    if (!allowed && this.access.mode === "domain-allowlist" && !isIpLiteral(host)
+    if (!allowed && this.access.mode === "domain-allowlist" && !isIpLiteral(host) && !isLoopbackHost(host)
       && !allowedDomainMatches(this.access.allowedDomains, host, port) && this.deniedHosts.size < 16) {
       this.deniedHosts.add(`${host.toLowerCase().replace(/\.$/, "")}:${port}`);
     }
@@ -363,16 +376,22 @@ export class EgressGateway {
       clientSocket.end(`HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nX-Sandbox-Network: ${decision.reason}\r\n\r\n`);
       return;
     }
+    // A loopback entry authorizes the host's own machine (issue #2817): that
+    // destination is by definition not behind this deployment's outbound proxy,
+    // so the connection dials the loopback address directly.
+    const direct = isLoopbackHost(host);
     let proxy: URL | undefined;
-    try {
-      proxy = egressProxyForTarget(this.proxy, { host, port, tls: true });
-    } catch (error) {
-      const reasons = failureReasons(error, { proxied: true, target: `${host}:${port}` });
-      this.note(false, host, port, { reason: reasons.logged });
-      clientSocket.end(
-        `HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nX-Sandbox-Network: ${reasons.sandbox}\r\n\r\n`,
-      );
-      return;
+    if (!direct) {
+      try {
+        proxy = egressProxyForTarget(this.proxy, { host, port, tls: true });
+      } catch (error) {
+        const reasons = failureReasons(error, { proxied: true, target: `${host}:${port}` });
+        this.note(false, host, port, { reason: reasons.logged });
+        clientSocket.end(
+          `HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nX-Sandbox-Network: ${reasons.sandbox}\r\n\r\n`,
+        );
+        return;
+      }
     }
     this.note(true, host, port, { ...(proxy ? { proxy: proxyEndpoint(proxy) } : {}) });
 
@@ -447,19 +466,24 @@ export class EgressGateway {
       response.end(`${decision.reason}\n`);
       return;
     }
+    // Same rule as CONNECT: a loopback entry reaches the host's own machine,
+    // which an outbound proxy never sits in front of (issue #2817).
+    const direct = isLoopbackHost(target.hostname);
     let proxy: URL | undefined;
     let authorization: string | undefined;
-    try {
-      proxy = egressProxyForTarget(this.proxy, { host: target.hostname, port, tls: false });
-      // Inside the same guard as the route itself: reading the credential can
-      // fail on a malformed URL, and this handler is called without a catch.
-      authorization = proxy ? proxyAuthorizationValue(proxy) : undefined;
-    } catch (error) {
-      const reasons = failureReasons(error, { proxied: true, target: target.hostname });
-      this.note(false, target.hostname, port, { reason: reasons.logged });
-      response.writeHead(502, { "content-type": "text/plain" });
-      response.end(`${reasons.sandbox}\n`);
-      return;
+    if (!direct) {
+      try {
+        proxy = egressProxyForTarget(this.proxy, { host: target.hostname, port, tls: false });
+        // Inside the same guard as the route itself: reading the credential can
+        // fail on a malformed URL, and this handler is called without a catch.
+        authorization = proxy ? proxyAuthorizationValue(proxy) : undefined;
+      } catch (error) {
+        const reasons = failureReasons(error, { proxied: true, target: target.hostname });
+        this.note(false, target.hostname, port, { reason: reasons.logged });
+        response.writeHead(502, { "content-type": "text/plain" });
+        response.end(`${reasons.sandbox}\n`);
+        return;
+      }
     }
     this.note(true, target.hostname, port, { ...(proxy ? { proxy: proxyEndpoint(proxy) } : {}) });
     // Through a proxy the request keeps its absolute form and goes to the proxy

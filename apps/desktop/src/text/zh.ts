@@ -2181,13 +2181,13 @@ export const ZH = {
         addEntry: "新增白名单",
         editEntry: "编辑白名单",
         address: "网站地址",
-        addressHint: "输入域名或网址；网址会提取域名，规则适用于整个域名，不限制路径。",
+        addressHint: "输入域名或网址，或本机服务地址如 127.0.0.1:8000；网址会提取域名，规则适用于整个域名，不限制路径。",
         note: "备注（非必填）",
         notePlaceholder: "填写备注",
         cancelEntry: "取消",
         deleteEntry: "删除白名单",
         duplicateEntry: "该域名已在白名单中。",
-        invalidAddress: "请输入域名，例如 example.org 或 *.example.org:443。",
+        invalidAddress: "请输入裸主机名，例如 example.org、*.example.org:443 或 127.0.0.1:8000。",
         confirmEntry: "确定",
         modeNone: "无网络",
         modeAllowlist: "域名白名单",
@@ -2201,9 +2201,10 @@ export const ZH = {
         staleMode: "无法读取当前的沙箱网络设置；重新加载后才能切换模式。",
         saved: "沙箱网络已保存",
         /** The allowlist editor. The accepted format is shown by the
-         *  placeholder rather than explained in a sentence. */
+         *  placeholder rather than explained in a sentence; single-line,
+         *  because a one-line input swallows line breaks. */
         domains: "允许的域名",
-        domainsPlaceholder: "example.org\n*.example.org:443",
+        domainsPlaceholder: "example.org、*.example.org:443 或 127.0.0.1:8000",
         emptyDomains: "至少填写一个允许的域名。",
         saveDomains: "保存",
         scope: "只作用于 run_shell 与沙箱内的代码；这是每次执行的起始策略，批准的网络访问只会临时扩充当次执行。",
@@ -3819,6 +3820,13 @@ export const ZH = {
      *  无网络模式下被 seccomp/命名空间挡住的联网命令只报解析失败，这段说明
      *  让用户和模型知道是沙箱策略关闭了网络，不是 DNS 故障。 */
     networkDisabledPolicy: "本次执行已关闭沙箱网络访问，所以这次 DNS 解析失败是沙箱策略在拦截出站访问，不是 DNS 故障。如果这条命令需要联网，请用 request_sandbox_network 声明它需要的确切主机，并在新的 run_shell 调用中带上返回的 network_authorization_id 重试。",
+    /** `shell-diagnostics.ts` SANDBOX_LOOPBACK_REFUSED 指令（#2817）：无网络
+     *  模式下访问本机环回服务被 TCP 拒绝，是空沙箱命名空间在回绝，不是
+     *  服务没启动；说明环回条目才是授权路径。 */
+    loopbackRefusedPolicy: "本次执行已关闭沙箱网络访问，所以这次「连接被拒绝」是沙箱策略在拦截，不是本机服务没启动。本机打分服务只有在沙箱网络允许列表里有对应的环回条目（例如 127.0.0.1:端口，与程序访问的主机和端口一致）时才可达；没有该条目，连接出不了沙箱。",
+    /** `egress-gateway.ts` 在允许列表没有环回条目时的环回拒绝（#2817）。 */
+    loopbackDenied: (host: string, port: number) =>
+      `${host}:${port} 是环回地址；沙箱网络只有在允许列表里有对应环回条目（如 ${host}:${port}）时才放行。`,
     domainNotAllowed: (host: string, port: number) =>
       `沙箱网络拒绝访问 ${host}:${port}：它不在允许的域名列表中。`,
     ipLiteral: (host: string) =>

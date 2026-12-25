@@ -158,6 +158,34 @@ describe("a tool result re-renders runner and egress diagnostics in Chinese", ()
     assert.doesNotMatch(localized, /Tunnel connection failed|Shell execution timed out/);
   });
 
+  it("localizes the loopback denial for both loopback hosts with the requested host echoed", () => {
+    setLanguage("zh-CN");
+    // #2817: the suggested entry must repeat the host the program actually
+    // called, so `localhost:8080` advises a `localhost:8080` entry, not
+    // `127.0.0.1:8080` (the two are not interchangeable).
+    assert.equal(
+      localizeToolDiagnostics("localhost:8080 is loopback; sandbox network access allows loopback only through an allowed-domains entry such as localhost:8080"),
+      "localhost:8080 是环回地址；沙箱网络只有在允许列表里有对应环回条目（如 localhost:8080）时才放行。",
+    );
+    assert.equal(
+      localizeToolDiagnostics("127.0.0.1:8000 is loopback; sandbox network access allows loopback only through an allowed-domains entry such as 127.0.0.1:8000"),
+      "127.0.0.1:8000 是环回地址；沙箱网络只有在允许列表里有对应环回条目（如 127.0.0.1:8000）时才放行。",
+    );
+    const localized = localizeToolDiagnostics(
+      "localhost:8080 is loopback; sandbox network access allows loopback only through an allowed-domains entry such as localhost:8080",
+    );
+    assert.doesNotMatch(localized, /is loopback/);
+  });
+
+  it("localizes the none-mode loopback refusal instruction", () => {
+    setLanguage("zh-CN");
+    const instruction = "sandbox network access is disabled for this execution, so the refused connection to the loopback service is the sandbox policy, not the service being down. A local scoring service is reachable only when the sandbox network allowed domains carry a loopback entry for it (for example 127.0.0.1:<port>, matching the host and port the program calls); without one the connection cannot leave the sandbox.";
+    const localized = localizeToolDiagnostics(instruction);
+    assert.match(localized, /是沙箱策略在拦截/);
+    assert.match(localized, /环回条目/);
+    assert.doesNotMatch(localized, /the sandbox policy, not the service being down/);
+  });
+
   it("localizes several reasons on one line independently", () => {
     setLanguage("zh-CN");
     assert.equal(
@@ -226,6 +254,9 @@ describe("an English UI keeps the producers' English diagnostics", () => {
       "[2001:db8::1] resolves only to private or loopback addresses; enable private network access to allow it",
       "[2001:db8::1] could not be resolved: getaddrinfo ENOTFOUND",
       "[::1]:443 is not in the sandbox network allowed domains",
+      "localhost:8080 is loopback; sandbox network access allows loopback only through an allowed-domains entry such as localhost:8080",
+      "127.0.0.1:8000 is loopback; sandbox network access allows loopback only through an allowed-domains entry such as 127.0.0.1:8000",
+      "sandbox network access is disabled for this execution, so the refused connection to the loopback service is the sandbox policy, not the service being down. A local scoring service is reachable only when the sandbox network allowed domains carry a loopback entry for it (for example 127.0.0.1:<port>, matching the host and port the program calls); without one the connection cannot leave the sandbox.",
       "Tunnel connection failed: 403 Forbidden",
     ];
     for (const line of lines) {

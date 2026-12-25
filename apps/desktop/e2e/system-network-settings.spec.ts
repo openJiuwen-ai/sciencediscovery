@@ -52,7 +52,7 @@ test("a refused allowlist entry preserves the Desktop draft until a corrected en
   await address.fill(invalid);
   await confirm.click();
   await expect(entry).toBeVisible();
-  await expect(entry.getByText("Enter a domain such as example.org or *.example.org:443.", { exact: true })).toBeVisible();
+  await expect(entry.getByText("Enter a bare host such as example.org, *.example.org:443, or 127.0.0.1:8000.", { exact: true })).toBeVisible();
   await expect(address).toHaveValue(invalid);
   expect(writes).toBe(0);
   expect(await product.api(settingsPath)).toEqual(baseline);

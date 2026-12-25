@@ -43,6 +43,10 @@ const TIMEOUT =
   /\b(Direct shell execution|Shell execution|Python execution|R execution|Persistent kernel evaluation|Persistent shell evaluation) timed out after (\d+) ms\b/g;
 const NETWORK_DISABLED_POLICY =
   /sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem\. If the command needs network access, call request_sandbox_network with the exact hosts it requires and retry in a new run_shell call with the returned network_authorization_id\./g;
+const LOOPBACK_REFUSED_POLICY =
+  /sandbox network access is disabled for this execution, so the refused connection to the loopback service is the sandbox policy, not the service being down\. A local scoring service is reachable only when the sandbox network allowed domains carry a loopback entry for it \(for example 127\.0\.0\.1:<port>, matching the host and port the program calls\); without one the connection cannot leave the sandbox\./g;
+const LOOPBACK_DENIED =
+  /(^|; )([ \t]*)(\[[^\]\s;]{1,64}\]|[^\s:;]{1,512}):(\d{1,5}) is loopback; sandbox network access allows loopback only through an allowed-domains entry such as (\[[^\]\s;]{1,64}\]|[^\s:;]{1,512}):\d{1,5}/gm;
 const NETWORK_DISABLED = /(^|; )([ \t]*)sandbox network access is disabled for this execution\b/gm;
 const DOMAIN_NOT_ALLOWED =
   /(^|; )([ \t]*)(\[[^\]\s;]{1,64}\]|[^\s:;]{1,512}):(\d{1,5}) is not in the sandbox network allowed domains\b/gm;
@@ -79,6 +83,10 @@ export function localizeToolDiagnostics(text: string): string {
     // sentence: it starts with the same words, so the short pattern would
     // otherwise rewrite only the prefix and leave the rest in English.
     .replace(NETWORK_DISABLED_POLICY, () => TEXT.toolDiagnostics.networkDisabledPolicy)
+    // The loopback refusal instruction (#2817) shares the same opening words.
+    .replace(LOOPBACK_REFUSED_POLICY, () => TEXT.toolDiagnostics.loopbackRefusedPolicy)
+    .replace(LOOPBACK_DENIED, (_match: string, boundary: string, indent: string, host: string, port: string) =>
+      keep(boundary, indent) + TEXT.toolDiagnostics.loopbackDenied(host, Number(port)))
     .replace(NETWORK_DISABLED, (_match: string, boundary: string, indent: string) =>
       keep(boundary, indent) + TEXT.toolDiagnostics.networkDisabled)
     .replace(DOMAIN_NOT_ALLOWED, (_match: string, boundary: string, indent: string, host: string, port: string) =>

@@ -137,7 +137,8 @@ Seatbelt 配置还允许命令使用自己的文件描述符：`/dev/fd/N` 可�
 - **宿主侧 socket 放在短的运行时目录**，而不是数据目录：依次尝试 `$RUNTIME_DIRECTORY`（systemd `RuntimeDirectory=`）、`$XDG_RUNTIME_DIR`、`/run/user/<uid>`、`/tmp`，全部不可用时才退回 `<dataDir>/eg`。每个候选目录都以 `0700` 创建并校验属主后才使用，因此 `SCIENCE_DISCOVERY_DATA_DIR` 的长度不再决定网络功能能否使用；沙箱内看到的始终是固定的 `/run/sciencediscovery/egress.sock`。
 - bridge 先监听再 fork，真实负载是它的子进程并继承 stdin/stdout/stderr；退出码透传。
 - seccomp 换成 network profile：只放行 socket 族调用（`socket/connect/bind/listen/accept/accept4/socketpair`），ptrace、mount、setns、bpf、keyring、io_uring 等继续拒绝；raw/packet socket 需要 `CAP_NET_RAW`，已被 `--cap-drop ALL` 挡住。
-- 允许列表条目为 `example.org`、`*.example.org`（只在 label 边界匹配，且不含 apex），可加 `:443` 限定端口；IP 字面量既不能作为条目，也不能作为请求目标。
+- 允许列表条目为 `example.org`、`*.example.org`（只在 label 边界匹配，且不含 apex），可加 `:443` 限定端口；IP 字面量既不能作为条目，也不能作为请求目标，**唯一例外是环回主机** `127.0.0.1` 与 `localhost`（可带端口），它们作为显式环回条目被接受。
+- **环回条目（#2817）** 只授权一个环回主机与端口：`127.0.0.1:8000` 仅放行 `127.0.0.1:8000`；不带端口的 `127.0.0.1` 放行该主机任意端口；`localhost` 与 `127.0.0.1` 互不等效（条目匹配的是程序自己请求的主机字符串）。不做任何解析：gateway 直接拨 Runner 所在宿主的 `127.0.0.1`——本机打分服务（如 `npu_job` 评估器调用 `http://127.0.0.1:<port>`）由此对沙箱内程序可达。请求同样经 bridge 与审计日志；条目与其他允许条目一样是常设授权：配置后沙箱内代码即可访问该主机端口，只应为「确实需要被沙箱内负载访问」的服务添加。`none` 模式行为不变——环回调用会被沙箱自己的空命名空间拒绝（`Connection refused`，结果携带 `SANDBOX_LOOPBACK_REFUSED` 诊断说明允许列表这条路径）。
 - gateway 先解析域名再按地址分类：默认拒绝回环、链路本地与私网地址，并连接被批准的那个 IP，避免解析与连接之间被换掉。内网镜像场景可显式打开「允许私网地址」。
 - 边界：**不解密 TLS**，只按 CONNECT / 绝对 URI 的主机名判定，因此宽泛条目仍是宽泛授权。
 - 策略变更会轮换 Permission Epoch；新执行使用新的策略快照。
@@ -151,7 +152,7 @@ Skill 脚本或命令需要 HTTP 访问前，Agent 调用 `request_sandbox_netwo
 `network_authorization_id` 传入；始终允许模式自动批准准确主机的权限请求：显式工具调用事先声明主机，执行归属明确的
 白名单拒绝也可在失败后生成同一请求并返回令牌，但绝不自动重放。仅新增批准的主机，
 原有配置的白名单继续保留，原有 open 模式不收窄。
-本路径不接受通配符、URL 或 IP 地址。
+本路径不接受通配符、URL 或 IP 地址；本机打分服务请通过允许列表的环回条目（上文）授权，而不是对话内授权——evolve 评分执行读取的是会话常设 Epoch，而非一次性授权 Epoch。
 
 请**事先一次声明所有已知的必需主机**。例如脚本同时需要 `a.example.org` 和 `b.example.org`，
 应在同一个 `hosts` 列表中请求两者。批准不会跨执行累积；观测到的拒绝只包含该次执行实际尝试的主机。
