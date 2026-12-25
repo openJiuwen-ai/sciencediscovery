@@ -105,7 +105,7 @@ if ! "$repository_root/scripts/jiuwenswarm.sh" status 8>&- >/dev/null 2>&1; then
     if [[ -f "$instance_log" ]]; then
       { printf -- '--- tail of %s ---\n' "$instance_log"; tail -18 "$instance_log"; } >> "$log" 2>&1
     fi
-    blocked "JiuwenSwarm did not start"
+    blocked "SWARM_UNAVAILABLE: JiuwenSwarm did not start"
   fi
 fi
 # Runtime ports are only required once the instance is running.

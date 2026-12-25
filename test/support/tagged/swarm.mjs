@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createWriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { SlotUnavailableError } from './scheduler.mjs';
 
 /**
  * What points a process at a JiuwenSwarm instance and its adapter. A worker
@@ -81,7 +82,7 @@ export function startSwarm({ root, env, log }) {
       if (end < 0) return;
       try { resolve(JSON.parse(buffer.slice(0, end))); } catch (error) { reject(error); }
     });
-    closed.then(code => reject(new Error(`SWARM_UNAVAILABLE: scripts/with-jiuwenswarm.sh exited ${code}; inspect ${log}`)));
+    closed.then(code => reject(new SlotUnavailableError(`SWARM_UNAVAILABLE: scripts/with-jiuwenswarm.sh exited ${code}; inspect ${log}`)));
   });
   // A failed start is reported by each declaring group; it is not an unhandled rejection here.
   ready.catch(() => {});

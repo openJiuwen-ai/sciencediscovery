@@ -26,7 +26,7 @@ import { profiles, slices, nodeSources, nodeExtraSources, pythonProjects, python
 import { preflightPlan } from './probes.mjs';
 import { executionConfig } from './execution.mjs';
 import { checks } from './checks.mjs';
-import { planGroups, schedule, utWorkers, stWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
+import { planGroups, schedule, utWorkers, stWorkers, SWARM, SWARM_TAG, SlotUnavailableError } from './scheduler.mjs';
 import { startSwarm, withoutSwarm } from './swarm.mjs';
 import { availableParallelism, tmpdir, totalmem } from 'node:os';
 
@@ -480,7 +480,18 @@ export async function main(args=process.argv.slice(2)) {
       const held=group.resource===SWARM?instances[slot].instance:null;
       const label=held?`${source} [${SWARM_TAG} ${held}]`:source;
       const directory=join(outputDir,`group-${index+1}`);
-      const instance=held?checkUniqueEndpoint(slot,await Promise.race([swarms[slot].ready,aborted])):{};
+      let instance={};
+      if(held){
+        let vars;
+        try { vars=await Promise.race([swarms[slot].ready,aborted]); }
+        catch(reason){
+          // A failed start retires only this instance's slot; scheduling-abort
+          // stays a plain cancellation so no slot is marked dead for it.
+          if(controller.signal.aborted||reason?.message==='UT scheduling aborted')throw reason;
+          throw reason instanceof SlotUnavailableError?reason:new SlotUnavailableError(reason?.message??String(reason),{cause:reason});
+        }
+        instance=checkUniqueEndpoint(slot,vars);
+      }
       const startedAt=new Date();
       console.log(`Run ${index+1}/${groups.length}: ${label} (${entries.length})`);
       if(coverage&&!project)owed.node++;

@@ -45,3 +45,16 @@ swarm_runtime() {
   done
   env -i PATH="$PATH" HOME="$JIUWENSWARM_HOME" JIUWENSWARM_HOME="$JIUWENSWARM_HOME" "${inherited[@]}" "$@"
 }
+
+# The same sanitized environment, but replacing the current shell with the
+# command. Backgrounding this keeps `$!` equal to the real child process (for
+# example jiuwenswarm-start), so cleanup kills the process that was started
+# rather than a transient shell function subshell.
+swarm_runtime_exec() {
+  local name
+  local inherited=()
+  for name in LANG LC_ALL TZ SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do
+    [[ -n "${!name:-}" ]] && inherited+=("$name=${!name}")
+  done
+  exec env -i PATH="$PATH" HOME="$JIUWENSWARM_HOME" JIUWENSWARM_HOME="$JIUWENSWARM_HOME" "${inherited[@]}" "$@"
+}

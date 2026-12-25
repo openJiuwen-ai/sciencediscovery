@@ -77,6 +77,19 @@ export function planGroups(entries) {
 }
 
 /**
+ * A resource slot that cannot serve work (for example a JiuwenSwarm instance
+ * whose start failed). Rejecting a task with this retires the slot from its
+ * lane: pending work moves to the lane's healthy slots, while the task bound to
+ * the failed slot -- and any work left once every slot is dead -- is rejected.
+ */
+export class SlotUnavailableError extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.name = 'SlotUnavailableError';
+  }
+}
+
+/**
  * Bounded process tasks, with stable results even when completion is reordered.
  *
  * `resource` names a lane: a task that declares one starts only while a slot of
@@ -84,9 +97,12 @@ export function planGroups(entries) {
  * the caller started several interchangeable instances of something (the run's
  * JiuwenSwarm instances). `run` receives the slot it was given, so the task
  * talks to the instance it now holds instead of to whichever one is free.
- * `deferResources` starts groups without a resource first, for a pool whose
- * instances are still coming up: those groups overlap the start-up instead of
- * idling every worker behind the first resource tasks.
+ * A task that rejects with `SlotUnavailableError` retires its slot; the slot is
+ * never assigned another task, and pending tasks are rejected explicitly if
+ * every slot of their lane has retired. `deferResources` starts groups without
+ * a resource first, for a pool whose instances are still coming up: those
+ * groups overlap the start-up instead of idling every worker behind the first
+ * resource tasks.
  */
 export async function schedule(tasks, { workers = 1, signal, onChange = () => {}, pools = {}, deferResources = false } = {}) {
   if (!Number.isInteger(workers) || workers < 1) throw new Error('workers must be a positive integer');
@@ -95,11 +111,18 @@ export async function schedule(tasks, { workers = 1, signal, onChange = () => {}
     if (!Number.isInteger(slots) || slots < 1) throw new Error(`Pool ${resource} must have a positive integer number of slots`);
     return slots;
   };
-  const held = new Map();
+  const held = new Map(), dead = new Map(), lastSlotFailure = new Map();
   const freeSlot = resource => {
-    const used = held.get(resource);
-    for (let slot = 0; slot < slotsOf(resource); slot++) if (!used?.has(slot)) return slot;
+    const used = held.get(resource), retired = dead.get(resource);
+    for (let slot = 0; slot < slotsOf(resource); slot++) {
+      if (!used?.has(slot) && !retired?.has(slot)) return slot;
+    }
     return -1;
+  };
+  const hasLiveSlot = resource => {
+    const retired = dead.get(resource);
+    for (let slot = 0; slot < slotsOf(resource); slot++) if (!retired?.has(slot)) return true;
+    return false;
   };
   const pending = tasks.map((task, index) => ({ ...task, index }));
   // A resource is a serial lane: start it first so it overlaps everything
@@ -124,7 +147,15 @@ export async function schedule(tasks, { workers = 1, signal, onChange = () => {}
       }
       const promise = Promise.resolve().then(() => task.run(slot)).then(
         value => { results[task.index] = { status: 'fulfilled', value }; },
-        reason => { results[task.index] = { status: 'rejected', reason }; },
+        reason => {
+          results[task.index] = { status: 'rejected', reason };
+          if (task.resource && reason instanceof SlotUnavailableError) {
+            const retired = dead.get(task.resource) ?? new Set();
+            retired.add(slot);
+            dead.set(task.resource, retired);
+            lastSlotFailure.set(task.resource, reason);
+          }
+        },
       ).finally(() => {
         running.delete(promise);
         if (task.resource) held.get(task.resource).delete(slot);
@@ -132,6 +163,25 @@ export async function schedule(tasks, { workers = 1, signal, onChange = () => {}
       });
       running.add(promise);
       onChange(running.size);
+    }
+    if (!running.size && pending.length) {
+      // Nothing is runnable and nothing is running: every remaining task must
+      // belong to a lane whose slots have all retired. Reject them explicitly
+      // instead of waiting on an empty race forever.
+      let rejected = 0;
+      for (let index = pending.length - 1; index >= 0; index--) {
+        const task = pending[index];
+        if (!task.resource || hasLiveSlot(task.resource)) continue;
+        pending.splice(index, 1);
+        results[task.index] = {
+          status: 'rejected',
+          reason: lastSlotFailure.get(task.resource)
+            ?? new SlotUnavailableError(`SWARM_UNAVAILABLE: no live slot remains for ${task.resource}`),
+        };
+        rejected++;
+      }
+      if (!rejected) break;
+      continue;
     }
     if (running.size) await Promise.race(running);
   }
