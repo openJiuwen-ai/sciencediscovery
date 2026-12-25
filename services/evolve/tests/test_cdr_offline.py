@@ -7,7 +7,7 @@ from sciencediscovery_evolve import cdr_offline
 from sciencediscovery_evolve.cdr_offline import OfflineCdrEngine
 from sciencediscovery_evolve.engine import RunSpec
 
-pytestmark = pytest.mark.science_tags(category="ut", os="any", arch=("amd64", "arm64"))
+pytestmark = pytest.mark.science_tags(category="ut", os="linux", arch=("amd64", "arm64"))
 
 
 def test_offline_run_keeps_real_selection_and_quality(monkeypatch):
