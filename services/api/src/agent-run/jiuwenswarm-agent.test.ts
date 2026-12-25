@@ -403,11 +403,22 @@ test("gateway usage is recorded once and SDK defaults cannot replace missing pro
     await agent.execute("go");
     const accounting = events.filter(event => event.type === "model_usage" || event.type === "usage");
     assert.deepEqual(accounting.map(event => event.type), ["model_usage", "model_usage", "usage"]);
-    assert.deepEqual(accounting[0], {
+    const first = accounting[0] as any;
+    const second = accounting[1] as any;
+    const { contextBudget: firstBudget, ...firstWithoutBudget } = first;
+    const { contextBudget: secondBudget, ...secondWithoutBudget } = second;
+    assert.deepEqual(firstWithoutBudget, {
       type: "model_usage", usageReported: true,
       usage: { inputTokens: 700, outputTokens: 80, totalTokens: 780, cacheReadTokens: 0, cacheWriteTokens: null, reasoningTokens: 71 },
     });
-    assert.deepEqual(accounting[1], { type: "model_usage", usageReported: true, usage: { ...usages[1], reasoningTokens: null } });
+    assert.deepEqual(secondWithoutBudget, {
+      type: "model_usage", usageReported: true,
+      usage: { ...usages[1], reasoningTokens: null },
+    });
+    assert.equal(firstBudget?.modelContextTokens, 131_072);
+    assert.equal(firstBudget?.maxInputTokens, 65_536);
+    assert.equal(firstBudget?.actualInputTokens, 700);
+    assert.equal(secondBudget?.actualInputTokens, 31);
     const summary = accounting[2]?.type === "usage" ? accounting[2].usage : undefined;
     assert.deepEqual(summary, { cacheReadTokens: 10, cacheWriteTokens: null, inputTokens: 731, outputTokens: 87, reasoningTokens: 71, totalTokens: 818 });
     // The same key order the native agent's summary has: it is serialised into subagent results.
@@ -3960,4 +3971,114 @@ test("Swarm's own sub-agents do not take the pressed message", async () => {
     assert.equal(pulls, 0, "the channel is not wired when Swarm's own sub-agents share the gateway");
     assert.deepEqual(seen[0], ["Child task."]);
   } finally { await adapter.close(); }
+});
+
+test("AgentConfig.contextWindow reaches the gateway's recorded context budget", async () => {
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const result = await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({ stream: false, messages: [{ role: "user", content: "hello" }] }),
+    });
+    assert.equal(result.status, 200);
+    await result.text();
+    response.end(line({ done: { finalText: "ok" } }));
+  });
+  const saved = {
+    contextModel: process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS,
+    contextReserve: process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS,
+    contextWindow: process.env.SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS,
+    llmMax: process.env.SCIENCE_AGENT_LLM_MAX_TOKENS,
+  };
+  try {
+    delete process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS;
+    delete process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS;
+    delete process.env.SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS;
+    process.env.SCIENCE_AGENT_LLM_MAX_TOKENS = "1024";
+    const config = options().config;
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async () => ({
+        assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [],
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      }),
+    })(options({ config: { ...config, contextWindow: 200_000 } }));
+    const events = collect(agent);
+    await agent.execute("go");
+    const modelUsage = events.find((event) => event.type === "model_usage") as any;
+    assert.ok(modelUsage?.contextBudget, "a served model call records the resolved context budget");
+    assert.equal(modelUsage.contextBudget.modelContextTokens, 200_000);
+    assert.equal(modelUsage.contextBudget.outputReserveTokens, 1_024);
+    assert.equal(modelUsage.contextBudget.maxInputTokens, 198_976);
+    assert.deepEqual(modelUsage.contextBudget.sources, {
+      modelContextTokens: "model-config", outputReserveTokens: "model-policy",
+    });
+    assert.equal(modelUsage.contextBudget.actualInputTokens, 10);
+    assert.ok(modelUsage.contextBudget.estimatedInputTokens > 0);
+  } finally {
+    for (const [name, value] of [
+      ["SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS", saved.contextModel],
+      ["SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS", saved.contextReserve],
+      ["SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS", saved.contextWindow],
+      ["SCIENCE_AGENT_LLM_MAX_TOKENS", saved.llmMax],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await adapter.close();
+  }
+});
+
+test("an over-window JiuwenSwarm request fails with a typed context-window failure before the streamer", async () => {
+  let streamerCalls = 0;
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const result = await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "x".repeat(8_000) }] }),
+    });
+    assert.equal(result.status, 400);
+    await result.text();
+    response.write(line({ event: { type: "run.failed", error: "interaction round execution failed", errorCode: "semantic-error" } }));
+    response.end(line({ done: { finalText: "" } }));
+  });
+  const saved = {
+    contextModel: process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS,
+    contextReserve: process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS,
+    contextWindow: process.env.SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS,
+    llmMax: process.env.SCIENCE_AGENT_LLM_MAX_TOKENS,
+  };
+  try {
+    delete process.env.SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS;
+    delete process.env.SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS;
+    delete process.env.SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS;
+    process.env.SCIENCE_AGENT_LLM_MAX_TOKENS = "500";
+    const config = options().config;
+    const agent = createJiuwenSwarmAgentFactory({
+      adapterUrl: adapter.url,
+      modelStreamer: async () => {
+        streamerCalls += 1;
+        return { assistantMessage: { role: "assistant", content: "should not run" }, toolCalls: [] };
+      },
+    })(options({ config: { ...config, contextWindow: 1_000 } }));
+    const error = await agent.execute("go").then(() => undefined, (failure: Error) => failure);
+    assert.ok(error, "the run must fail");
+    assert.equal(streamerCalls, 0, "an over-budget request must never reach the model streamer");
+    assert.match(error.message, /interaction round execution failed/, "the fixed adapter text is kept");
+    assert.match(error.message, /context window exceeded/);
+    assert.match(error.message, /gateway request chatcmpl-/);
+    const { classifyRunFailure } = await import("../run-failure.js");
+    assert.equal(classifyRunFailure(error), "context-window-exceeded");
+  } finally {
+    for (const [name, value] of [
+      ["SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS", saved.contextModel],
+      ["SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS", saved.contextReserve],
+      ["SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS", saved.contextWindow],
+      ["SCIENCE_AGENT_LLM_MAX_TOKENS", saved.llmMax],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await adapter.close();
+  }
 });

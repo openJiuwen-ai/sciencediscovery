@@ -22,7 +22,7 @@ import type { WebBackend } from "@sciencediscovery/schema";
 import { isFatalToolError, RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
 import { toolDeferral, TOOL_SEARCH_NAME, TOOL_SEARCH_SPEC, requiredArgumentsOf, type AgentTool } from "@sciencediscovery/tools";
 
-import { DurableContextStore } from "@sciencediscovery/context";
+import { DurableContextStore, resolveContextBudget } from "@sciencediscovery/context";
 
 import { startModelGateway, withoutWithheldNotice, type ModelGateway } from "./jiuwenswarm-model-gateway.js";
 import { classifyRunFailure } from "../run-failure.js";
@@ -581,6 +581,18 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       });
     // JiuwenSwarm only speaks OpenAI chat completions; the model itself may not (see the gateway).
     const policy = resolveModelClientPolicy();
+    // Resolve one authoritative input budget from the model facts upstream
+    // already selected (AgentConfig.contextWindow) and the output reserve.
+    // A window smaller than the default policy reserve is kept usable with a
+    // quarter-window reserve rather than failing run start on the reserve invariant.
+    const configuredWindow = this.options.config.contextWindow;
+    const outputReserveTokens = configuredWindow !== undefined && policy.maxTokens >= configuredWindow
+      ? Math.max(1, Math.floor(configuredWindow / 4))
+      : policy.maxTokens;
+    const contextBudget = resolveContextBudget(process.env, {
+      ...(configuredWindow !== undefined ? { modelContextTokens: configuredWindow } : {}),
+      outputReserveTokens,
+    });
     const endpoint = modelEndpointFor(this.options);
     await trajectory.start({
       executor: "jiuwenswarm",
@@ -621,7 +633,20 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         onRequest: ({ tools: visible, systemPrompt, responseId, deferredToolNames }) => this.emit({
           type: "model_input", metrics: measureModelInput(systemPrompt, visible, new Set(deferredToolNames), this.usesJiuwenSwarmSkills() ? this.sdkSkillCatalog().length : (this.options.skills?.length ?? 0), responseId),
         }),
-        onUsage: usage => this.usage.record(usage),
+        onUsage: (usage, budget) => {
+          const evidence = budget && usage ? {
+            modelContextTokens: budget.modelContextTokens,
+            outputReserveTokens: budget.outputReserveTokens,
+            ...(budget.windowTokens !== undefined ? { windowTokens: budget.windowTokens } : {}),
+            maxInputTokens: budget.maxInputTokens,
+            estimatedInputTokens: budget.estimatedInputTokens,
+            actualInputTokens: usage.inputTokens,
+            deviationTokens: usage.inputTokens - budget.estimatedInputTokens,
+            deviationRatio: usage.inputTokens / budget.estimatedInputTokens,
+            sources: budget.sources ?? { modelContextTokens: "default" as const, outputReserveTokens: "default" as const },
+          } : undefined;
+          this.usage.record(usage, evidence);
+        },
         onToolBatch: calls => announcements.registerBatch(calls.filter(call => tools.has(call.name))),
         ...(this.options.turnReviewFeedback ? { turnReviewFeedback: this.options.turnReviewFeedback } : {}),
         // Live review feedback belongs to the run's own model requests, not to
@@ -665,7 +690,13 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         // by the model, instead of the run carrying a failed card for a call that never ran.
         requiredArguments: requiredArgumentsOf(registry.values()) },
       this.options.resolveModelToken,
-      this.options.modelTokenRenewalWaitMs);
+      this.options.modelTokenRenewalWaitMs,
+      {
+        modelContextTokens: contextBudget.modelContextTokens!,
+        outputReserveTokens: contextBudget.outputReserveTokens!,
+        ...(contextBudget.windowTokens === undefined ? {} : { windowTokens: contextBudget.windowTokens }),
+        ...(contextBudget.sources === undefined ? {} : { sources: contextBudget.sources }),
+      });
     const deadlines = new RunDeadlines(this.options.runTimeoutMs ?? DEFAULT_AGENT_TURN_TIMEOUT_MS,
       this.options.runIdleTimeoutMs ?? DEFAULT_AGENT_IDLE_TIMEOUT_MS, () => {
         this.logGatewayProgress(`${deadlines.expired ?? "unknown"}_deadline_expired`, modelGateway);
@@ -1131,7 +1162,8 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         if (stream && stream.classification !== "aborted" && !namesOwnCause(failure)) {
           const hint = `model stream ${stream.classification}; gateway request ${stream.requestId}` +
             (stream.httpStatus === undefined ? "" : `; http status ${stream.httpStatus}`) +
-            (stream.contentPolicy ? "; content policy rejection" : "");
+            (stream.contentPolicy ? "; content policy rejection" : "") +
+            (stream.contextWindowExceeded ? "; context window exceeded" : "");
           failure = `${failure}: ${hint}`;
         }
         else if (!namesOwnCause(failure)) {

@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ModelRequestError, type ModelClientPolicy, type ModelTurn, type ModelUsage, type ModelWireDiagnostics, type streamModelTurn } from "@sciencediscovery/model";
+import { ConservativeTokenEstimator } from "@sciencediscovery/context";
 
 import { configureApiLogging } from "../logging.js";
 import { disabledMcpToolResultFeedback, isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, prepareModelGateway, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
@@ -139,6 +140,22 @@ async function gatewayWithLifecycle(streamer: typeof streamModelTurn, lifecycle:
   const started = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, lifecycle);
   return { ...started, controller };
 }
+
+async function gatewayWithBudget(
+  streamer: typeof streamModelTurn,
+  inputBudget: { modelContextTokens: number; outputReserveTokens: number; windowTokens?: number },
+  lifecycle?: ModelGatewayLifecycle,
+) {
+  const controller = new AbortController();
+  const started = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, lifecycle,
+    undefined, undefined, inputBudget);
+  return { ...started, controller };
+}
+
+const toolsOf = (message: Record<string, unknown>) => {
+  const calls = Array.isArray(message.tool_calls) ? message.tool_calls as Array<{ id?: string }> : [];
+  return calls.flatMap((call) => typeof call.id === "string" ? [call.id] : []);
+};
 
 const post = (g: { url: string; token: string }, body: unknown, token = g.token) =>
   fetch(`${g.url}/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -2419,4 +2436,154 @@ test("SCIENCE_AGENT_PROMPT_CACHE=0 disables cache hints while keeping systemVola
   }
   assert.equal(seen[0]!.policy.promptCache, undefined);
   assert.equal(seen[0]!.systemPrompt, "Stable prefix\n\nPending reads: []");
+});
+
+test("a request inside the resolved context window reaches the streamer and reports its budget", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const budgets: Array<Record<string, unknown>> = [];
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 2_000, outputReserveTokens: 500 }, {
+    progress() {},
+    onUsage(_usage, budget) { budgets.push({ ...budget! }); },
+  });
+  try {
+    const response = await post(g, { stream: false, messages: [{ role: "user", content: "hello" }] });
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    assert.equal(budgets.length, 1);
+    assert.equal(budgets[0]?.modelContextTokens, 2_000);
+    assert.equal(budgets[0]?.outputReserveTokens, 500);
+    assert.equal(budgets[0]?.maxInputTokens, 1_500);
+    assert.ok(Number(budgets[0]?.estimatedInputTokens) > 0);
+    assert.ok(Number(budgets[0]?.estimatedInputTokens) <= 1_500);
+  } finally { await g.close(); }
+});
+
+test("an over-budget task history drops oldest complete units while preserving pairing and the task anchor", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 600, outputReserveTokens: 200 });
+  const oldTurn = (index: number) => [
+    { role: "user", content: `old request ${index} ` + "u".repeat(600) },
+    { role: "assistant", content: "calling", tool_calls: [{ id: `call-${index}`, type: "function", function: { name: "echo", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: `call-${index}`, content: `tool result ${index} ` + "r".repeat(2_000) },
+  ];
+  const messages = [
+    ...oldTurn(1),
+    ...oldTurn(2),
+    ...oldTurn(3),
+    { role: "user", content: "current task" },
+  ];
+  try {
+    const response = await post(g, { stream: false, messages });
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.length < messages.length, "the over-budget history must be shortened before dispatch");
+    assert.ok(sent.some((message) => message.role === "user" && message.content === "current task"),
+      "the latest task anchor is retained");
+    assert.ok(!sent.some((message) => String(message.content).startsWith("old request 1 ")),
+      "the oldest complete turn is removed with its tool exchange");
+    const knownIds = new Set(sent.flatMap(toolsOf));
+    for (const message of sent) {
+      if (message.role === "tool") {
+        assert.equal(typeof message.tool_call_id, "string");
+        assert.ok(knownIds.has(message.tool_call_id as string), "every kept tool result keeps its assistant call");
+      }
+    }
+  } finally { await g.close(); }
+});
+
+test("an oversized latest tool result is clipped in place without breaking its tool-call pair", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 600, outputReserveTokens: 200 });
+  const messages = [
+    { role: "user", content: "inspect the result" },
+    { role: "assistant", content: "calling", tool_calls: [{ id: "call-big", type: "function", function: { name: "echo", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "call-big", content: "head " + "z".repeat(4_000) + " tail" },
+  ];
+  try {
+    const response = await post(g, { stream: false, messages });
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    const tool = sent.find((message) => message.role === "tool") as { tool_call_id?: string; content?: string };
+    assert.equal(tool?.tool_call_id, "call-big");
+    assert.ok(typeof tool?.content === "string" && tool.content.length < 4_000, "the tool result must be clipped");
+    assert.match(tool.content, /truncated to fit the model context window/);
+    const assistant = sent.find((message) => message.role === "assistant")!;
+    assert.ok(toolsOf(assistant).includes("call-big"), "clipping keeps the assistant tool call paired with its result");
+  } finally { await g.close(); }
+});
+
+test("an over-budget task request that cannot fit is rejected before the streamer with a typed context-window failure", async () => {
+  for (const stream of [false, true]) {
+    const { calls, streamer } = fakeStreamer(answer());
+    const g = await gatewayWithBudget(streamer, { modelContextTokens: 200, outputReserveTokens: 100 });
+    try {
+      const response = await post(g, { stream, messages: [{ role: "user", content: "x".repeat(4_000) }] });
+      assert.equal(response.status, 400);
+      const body = await response.json() as { error?: { code?: string; message?: string } };
+      assert.equal(body.error?.code, "context-window-exceeded");
+      assert.match(body.error?.message ?? "", /resolved input budget/);
+      assert.equal(calls.length, 0, "an over-budget request must not reach the streamer");
+      assert.equal(g.lastStreamFailure()?.contextWindowExceeded, true);
+      assert.match(g.lastStreamFailure()?.requestId ?? "", /^chatcmpl-/);
+    } finally { await g.close(); }
+  }
+});
+
+test("an over-budget Swarm compaction sends a bounded history slice that keeps the compression instruction", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 500, outputReserveTokens: 100 });
+  const instruction = "## NON-NEGOTIABLE OUTPUT RULES\nDo NOT call any tools.\nYou are an Execution State Compression Assistant.\n<coverage_check>\n<state_snapshot>";
+  const oldMessages = Array.from({ length: 8 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    content: `history ${index} ` + "h".repeat(300),
+  }));
+  const body = { stream: false, messages: [...oldMessages, { role: "user", content: instruction }], tools: [] };
+  try {
+    assert.equal(isSwarmCompaction(body), true);
+    const response = await post(g, body);
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 1);
+    const sent = calls[0]!.history as Array<Record<string, unknown>>;
+    assert.ok(sent.length < body.messages.length, "compaction must receive a bounded slice, not the whole history");
+    assert.equal(sent.at(-1)?.content, instruction, "the compression instruction is always retained");
+    assert.ok(sent.some((message) => String(message.content).startsWith("history 7 ")),
+      "the slice keeps the newest history that fits");
+    assert.ok(!sent.some((message) => String(message.content).startsWith("history 0 ")),
+      "the oldest history is dropped from the compaction slice");
+    const estimator = new ConservativeTokenEstimator();
+    const estimated = estimator.estimateSystemPrompt("")
+      + sent.reduce((total, message) => total + estimator.estimateMessage(message), 0);
+    assert.ok(estimated <= 400, `bounded compaction slice must stay inside maxInputTokens, got ${estimated}`);
+  } finally { await g.close(); }
+});
+
+test("a compaction whose minimum instruction alone exceeds the window fails clearly with the typed failure", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 100, outputReserveTokens: 50 });
+  const instruction = "## NON-NEGOTIABLE OUTPUT RULES\nDo NOT call any tools.\nYou are an Execution State Compression Assistant.\n<coverage_check>\n<state_snapshot>"
+    + "y".repeat(1_000);
+  try {
+    const response = await post(g, { stream: false, messages: [{ role: "user", content: "short history" }, { role: "user", content: instruction }] });
+    assert.equal(response.status, 400);
+    const body = await response.json() as { error?: { code?: string } };
+    assert.equal(body.error?.code, "context-window-exceeded");
+    assert.equal(calls.length, 0);
+    assert.equal(g.lastStreamFailure()?.contextWindowExceeded, true, "auxiliary context-window failure is still recorded");
+  } finally { await g.close(); }
+});
+
+test("a provider input-too-large 400 is recorded as a typed context-window failure", async () => {
+  const { calls, streamer } = fakeStreamer(new ModelRequestError("This model's maximum context length is 1000 tokens", 400));
+  const g = await gatewayWithBudget(streamer, { modelContextTokens: 100_000, outputReserveTokens: 1_000 });
+  try {
+    const response = await post(g, { stream: false, messages: [{ role: "user", content: "hello" }] });
+    assert.equal(response.status, 400);
+    const failure = g.lastStreamFailure();
+    assert.equal(failure?.httpStatus, 400);
+    assert.equal(failure?.classification, "provider_http");
+    assert.equal(failure?.contextWindowExceeded, true);
+    assert.equal(calls.length, 1, "a provider 400 is not replayed by the gateway");
+  } finally { await g.close(); }
 });

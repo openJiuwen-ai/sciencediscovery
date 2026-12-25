@@ -13,6 +13,7 @@
 
 import type { ModelUsage } from "@sciencediscovery/model";
 import type { AgentEvent } from "@sciencediscovery/orchestration";
+import type { ModelUsageContextBudget } from "@sciencediscovery/schema";
 
 type Listener = (event: AgentEvent) => void;
 
@@ -33,13 +34,13 @@ export class UsageReporter {
 
   constructor(private readonly emit: Listener) {}
 
-  record(reported: ModelUsage | undefined): void {
+  record(reported: ModelUsage | undefined, contextBudget?: ModelUsageContextBudget): void {
     if (!reported) {
       this.emit({ type: "model_usage", usageReported: false });
       return;
     }
     const usage = { ...reported, reasoningTokens: reported.reasoningTokens ?? null };
-    this.emit({ type: "model_usage", usage, usageReported: true });
+    this.emit({ type: "model_usage", usage, usageReported: true, ...(contextBudget ? { contextBudget } : {}) });
     this.add(usage);
   }
 

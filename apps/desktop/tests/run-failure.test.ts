@@ -51,6 +51,14 @@ describe("formatRunFailure", () => {
     assert.match(formatRunFailure("server-error"), /server error/i);
   });
 
+  it("maps context-window-exceeded to a context-specific remedy", () => {
+    assert.match(formatRunFailure("context-window-exceeded"), /context window/i);
+    assert.match(formatRunFailure("context-window-exceeded"), /new conversation|switch to a model/i);
+    setLanguage("zh-CN");
+    assert.match(formatRunFailure("context-window-exceeded"), /上下文窗口/);
+    assert.match(formatRunFailure("context-window-exceeded"), /新建会话|切换/);
+  });
+
   it("maps transport-error to an actionable message", () => {
     assert.match(formatRunFailure("transport-error"), /could not be reached/i);
   });
@@ -139,6 +147,7 @@ describe("failure titles and timeout guidance", () => {
       timeout: "运行超时",
       unauthorized: "模型鉴权失败",
       "content-policy": "内容可能包含敏感信息",
+      "context-window-exceeded": "超出模型上下文窗口",
       "rate-limited": "模型请求受限",
       "transport-error": "模型服务连接失败",
       "server-error": "模型服务异常",
@@ -249,7 +258,7 @@ describe("failure wording stays in one language", () => {
   // Product names and established terms are exempt, as they are everywhere else.
   const TERMS = ["API", "Key", "Agent"];
   it("renders each summary and its stream cause without the other language", () => {
-    const prose = ["timeout", "unauthorized", "content-policy", "rate-limited", "transport-error", "server-error",
+    const prose = ["timeout", "unauthorized", "content-policy", "context-window-exceeded", "rate-limited", "transport-error", "server-error",
       "invalid-tool-call", "model-credential-missing", "semantic-error", "stream-dropped", "stream-unreadable"] as const;
     const before = getLanguage();
     try {
@@ -338,7 +347,7 @@ describe("settings action for a failed run", () => {
   };
   // These name a retry, a provider quota, the technical details, or the
   // composer's model chooser — none is a Settings pane.
-  const noAction = ["SESSION_MODEL_UNAVAILABLE", "content-policy", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
+  const noAction = ["SESSION_MODEL_UNAVAILABLE", "content-policy", "context-window-exceeded", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
 
   it("maps exactly the classes whose own sentence names a settings pane", () => {
     const covered = [...Object.keys(action), ...noAction].sort();

@@ -969,6 +969,7 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
 export const RUN_FAILURE_CODES = [
   "SESSION_MODEL_UNAVAILABLE",
   "content-policy",
+  "context-window-exceeded",
   "invalid-tool-call",
   "model-credential-missing",
   "hyperbot-unconfigured",
