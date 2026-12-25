@@ -31,7 +31,7 @@ import { readJson } from "../http/body.js";
 import { sendError, sendJson } from "../http/response.js";
 import { decodePathParam } from "../http/path-params.js";
 import { remoteWorkspaceKey } from "../remote-runner.js";
-import { CdrWorkers, CdrWorkerError, type CdrWorkerClient } from "./cdr-workers.js";
+import { CdrWorkers, CdrWorkerError, type CdrPlacement, type CdrWorkerClient } from "./cdr-workers.js";
 
 interface RunnerGrant {
   workers?: CdrWorkers;
@@ -169,6 +169,22 @@ function placement(deps: EvolveRunnerDeps, grant: RunnerGrant): {
   };
 }
 
+function cdrPlacement(where: {
+  cards: number[];
+  epoch: PermissionEpoch;
+  runnerId: string;
+  workspaceKey?: string;
+  workspaceRoot: string;
+}): CdrPlacement {
+  return {
+    cards: where.cards,
+    epoch: where.epoch,
+    runnerId: where.runnerId,
+    workspaceKey: where.workspaceKey ?? where.workspaceRoot,
+    workspaceRoot: where.workspaceRoot,
+  };
+}
+
 /**
  * Handle `/internal/evolve-runner/{runId}/shell-executions...`.
  * Returns false when the path is not this proxy.
@@ -203,8 +219,9 @@ export async function handleEvolveRunner(
     if (capacity && request.method === "GET") {
       const where = placement(deps, grant);
       if ("error" in where) throw new CdrWorkerError(where.error);
-      grant.workers ??= new CdrWorkers(runId, where, deps.runnerClient(where.runnerId));
-      grant.workers.assertCurrent(where);
+      const cdrWhere = cdrPlacement(where);
+      grant.workers ??= new CdrWorkers(runId, cdrWhere, deps.runnerClient(where.runnerId));
+      grant.workers.assertCurrent(cdrWhere);
       sendJson(response, 200, { workers: grant.workers.capacity });
       return true;
     }
@@ -229,9 +246,10 @@ export async function handleEvolveRunner(
       }
       const caller = deps.runnerClient(where.runnerId);
       let target = { cards: where.cards, workspaceKey: where.workspaceKey };
-      grant.workers?.assertCurrent(where);
+      const cdrWhere = cdrPlacement(where);
+      grant.workers?.assertCurrent(cdrWhere);
       if (body.cdrDeviceSlot !== undefined) {
-        grant.workers ??= new CdrWorkers(runId, where, caller);
+        grant.workers ??= new CdrWorkers(runId, cdrWhere, caller);
         target = grant.workers.bind(body.executionId, body.cdrDeviceSlot);
       }
       // Bind before sending: a lost response does not prove the runner never
