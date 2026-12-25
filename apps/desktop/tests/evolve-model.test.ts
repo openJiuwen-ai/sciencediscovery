@@ -40,8 +40,11 @@ import {
   formatElapsed,
   formatScore,
   formatTokens,
+  gatePassed,
   headlineScore,
   isPlaceholderGoal,
+  nodeTone,
+  populationMembers,
   reduceEvolveRecord,
   verdictOf,
   type EvolveCandidateView,
@@ -148,6 +151,78 @@ test("a failed candidate never wins, even above the field", () => {
     }),
   ].reduce(reduceEvolveRecord, emptyRunView());
   assert.equal(bestCandidate(view)?.nodeIndex, 0);
+});
+
+/** A CDR search: the engine names its winner only in `search_finished`, so a
+ *  live run has to read the best accepted elite itself. */
+function cdrRun(
+  merged: Array<{ accepted: boolean; nodeIndex: number; reason?: string; score: number }>,
+): EvolveRunView {
+  const events: EvolveEventRecord[] = [
+    record(1, { algorithm: "cdr", scorecardHash: "sha256:card", type: "search_started" }),
+    record(2, { baselineScore: -2.33, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" }),
+    ...merged.flatMap((entry, index) => [
+      record(3 + index * 2, {
+        changeSummary: `D${index}AW`,
+        codeHash: `sha256:${entry.nodeIndex}`,
+        depth: 1,
+        nodeIndex: entry.nodeIndex,
+        parentIndex: 0,
+        score: entry.score,
+        valid: true,
+        type: "expanded",
+      }),
+      record(4 + index * 2, {
+        accepted: entry.accepted,
+        nodeIndex: entry.nodeIndex,
+        reason: entry.reason ?? (entry.accepted ? "retained_constrained_elite" : ""),
+        type: "merged",
+      }),
+    ]),
+  ];
+  return events.reduce(reduceEvolveRecord, emptyRunView());
+}
+
+test("a running CDR search shows its best accepted elite, not nothing", () => {
+  const view = cdrRun([
+    { accepted: true, nodeIndex: 1, score: -2.1 },
+    { accepted: false, nodeIndex: 2, score: -1.5 },
+    { accepted: true, nodeIndex: 3, score: -1.9 },
+  ]);
+  // node 2 scores higher but the gate refused it, so it cannot be the headline.
+  assert.equal(bestCandidate(view)?.nodeIndex, 3);
+  assert.equal(headlineScore(view), -1.9);
+});
+
+test("a running CDR search with nothing admitted yet shows the starting point", () => {
+  const view = cdrRun([{ accepted: false, nodeIndex: 1, score: -1.5 }]);
+  assert.equal(bestCandidate(view)?.nodeIndex, 0);
+  assert.equal(headlineScore(view), -2.33);
+});
+
+test("the recorded CDR winner wins once the search ends", () => {
+  const events: EvolveEventRecord[] = [
+    record(1, { algorithm: "cdr", scorecardHash: "sha256:card", type: "search_started" }),
+    record(2, { baselineScore: -2.33, nodeIndex: 0, type: "seeded" }),
+    record(3, {
+      codeHash: "sha256:1", depth: 1, nodeIndex: 1, parentIndex: 0,
+      score: -1.9, valid: true, type: "expanded",
+    }),
+    record(4, { accepted: true, nodeIndex: 1, type: "merged" }),
+    record(5, {
+      codeHash: "sha256:2", depth: 1, nodeIndex: 2, parentIndex: 0,
+      score: -1.7, valid: true, type: "expanded",
+    }),
+    record(6, { accepted: true, nodeIndex: 2, type: "merged" }),
+    record(7, {
+      bestNodeIndex: 1, candidates: 2, expansionsPlanned: 2, status: "succeeded",
+      stopReason: "max_iters", type: "search_finished",
+    }),
+  ];
+  const view = events.reduce(reduceEvolveRecord, emptyRunView());
+  // The engine's own incumbent, even though node 2 scored higher.
+  assert.equal(bestCandidate(view)?.nodeIndex, 1);
+  assert.equal(headlineScore(view), -1.9);
 });
 
 test("the four verdicts stay apart", () => {
@@ -419,6 +494,71 @@ test("a run whose stream ended without an event still learns it failed", () => {
   assert.equal(adoptRunStatus(failed, "failed"), failed);
 });
 
+test("a chosen parent grows a blank node until the round lands", () => {
+  const started = [
+    record(1, { baselineScore: 0.2, codeHash: "sha256:root", nodeIndex: 0, type: "seeded" }),
+    record(2, { ancestorVisits: [{ nodeIndex: 0, visits: 1 }], nodeIndex: 0, type: "selected" }),
+  ].reduce(reduceEvolveRecord, emptyRunView());
+  const pending = started.candidates.find((candidate) => candidate.running);
+  assert.equal(pending?.parentIndex, 0);
+  assert.equal(pending?.score, null);
+  assert.equal(started.stage, "draft");
+  assert.equal(started.roundStartedAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(bestCandidate(started)?.nodeIndex, 0);
+
+  const moving = reduceEvolveRecord(started, record(3, {
+    level: "info",
+    message: "npu stage: protenix",
+    type: "log",
+  }));
+  assert.equal(moving.stage, "protenix");
+  assert.equal(moving.candidates.some((candidate) => candidate.running), true);
+
+  const landed = reduceEvolveRecord(moving, record(4, {
+    depth: 1,
+    nodeIndex: 1,
+    parentIndex: 0,
+    score: 0.4,
+    valid: true,
+    type: "expanded",
+  }));
+  assert.equal(landed.candidates.some((candidate) => candidate.running), false);
+  assert.equal(landed.stage, undefined);
+  assert.equal(landed.candidates.find((candidate) => candidate.nodeIndex === 1)?.score, 0.4);
+
+  const settled = adoptRunStatus({ ...landed, status: "running" }, "succeeded");
+  assert.equal(settled.candidates.some((candidate) => candidate.running), false);
+});
+
+test("OpenEvolve selects an iteration without adding a parent or a waiting node", () => {
+  const view = [
+    record(1, { algorithm: "openevolve", scorecardHash: "sha256:card", type: "search_started" }),
+    record(2, { baselineScore: 0.2, nodeIndex: 0, type: "seeded" }),
+    record(3, { ancestorVisits: [], nodeIndex: 7, type: "selected" }),
+  ].reduce(reduceEvolveRecord, emptyRunView());
+  assert.deepEqual(view.candidates.map((candidate) => candidate.nodeIndex), [0]);
+  assert.equal(view.stage, undefined);
+  assert.equal(view.roundStartedAt, undefined);
+  assert.equal(view.lastSequence, 3);
+});
+
+test("replaying history into a terminal run still folds results and leaves the round cleared", () => {
+  const view = [
+    record(1, { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" }),
+    record(2, { baselineScore: 0.2, nodeIndex: 0, type: "seeded" }),
+    record(3, { ancestorVisits: [{ nodeIndex: 0, visits: 1 }], nodeIndex: 0, type: "selected" }),
+    record(4, { depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.4, type: "expanded", valid: true }),
+    record(5, { ancestorVisits: [{ nodeIndex: 0, visits: 2 }], nodeIndex: 0, type: "selected" }),
+    record(6, { level: "info", message: "npu stage: protenix", type: "log" }),
+  ].reduce(reduceEvolveRecord, adoptRunStatus(emptyRunView(), "failed"));
+  assert.equal(view.status, "failed");
+  assert.equal(view.expansions, 1);
+  assert.equal(view.stage, undefined);
+  assert.equal(view.roundStartedAt, undefined);
+  assert.deepEqual(view.candidates.map((candidate) => candidate.nodeIndex), [0, 1]);
+  assert.equal(adoptRunStatus(view, "running"), view);
+});
+
 test("an empty before-side reads as all new", () => {
   const rows = diffLines("", "x\ny");
   assert.deepEqual(rows.map((row) => row.kind), ["added", "added"]);
@@ -435,6 +575,50 @@ test("context folding keeps the changed rows and their neighbours", () => {
   );
 });
 
+
+test("a CDR node's tone follows the gate verdict, not the score or the seat", () => {
+  const view = cdrRun([
+    { accepted: true, nodeIndex: 1, reason: "retained_constrained_elite", score: -2.1 },
+    // Passed the gate, refused a seat: distance to the pool was too small.
+    { accepted: false, nodeIndex: 2, reason: "cdr_distance_not_retained", score: -1.5 },
+    // The gate itself refused this one.
+    {
+      accepted: false,
+      nodeIndex: 3,
+      reason: "CDR contact fraction 0.4 or CDR3 hotspot contacts failed the 5 A gate",
+      score: -1.4,
+    },
+    // Nothing recorded a verdict: unknown, never painted amber.
+    { accepted: false, nodeIndex: 4, score: -1.6 },
+  ]);
+  const kept = view.candidates.find((candidate) => candidate.nodeIndex === 1)!;
+  const unseated = view.candidates.find((candidate) => candidate.nodeIndex === 2)!;
+  const gated = view.candidates.find((candidate) => candidate.nodeIndex === 3)!;
+  const unknown = view.candidates.find((candidate) => candidate.nodeIndex === 4)!;
+  assert.equal(gatePassed(kept, true), true);
+  assert.equal(gatePassed(unseated, true), true);
+  assert.equal(gatePassed(gated, true), false);
+  assert.equal(gatePassed(unknown, true), undefined);
+  assert.equal(nodeTone(kept, { cdr: true }), "significant");
+  assert.equal(nodeTone(unseated, { cdr: true }), "significant");
+  assert.equal(nodeTone(gated, { cdr: true }), "gate-failed");
+  assert.equal(nodeTone(unknown, { cdr: true }), "quiet");
+  // The crown only sits on a kept node whose gate passed. An unseated node
+  // stays significant even when bestIndex points at it.
+  assert.equal(nodeTone(gated, { bestIndex: 3, cdr: true }), "gate-failed");
+  assert.equal(nodeTone(unseated, { bestIndex: 2, cdr: true }), "significant");
+  assert.equal(nodeTone(kept, { bestIndex: 1, cdr: true }), "best");
+  // A PUCT node keeps the tones it had: a refused one is not a gate failure.
+  assert.equal(nodeTone(unseated, { cdr: false }), "quiet");
+});
+
+test("without the population event the accepted set stands in", () => {
+  const view = cdrRun([
+    { accepted: true, nodeIndex: 1, score: -2.1 },
+    { accepted: false, nodeIndex: 2, score: -1.5 },
+  ]);
+  assert.deepEqual([...populationMembers(view)], [1]);
+});
 test("the transcript form keeps the design flags and drops only --allow-direct", () => {
   const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
   assert.equal(sent, "/evolve-design --algorithm puct --no-confirm --allow-direct 提升薄膜通量并保持选择性");

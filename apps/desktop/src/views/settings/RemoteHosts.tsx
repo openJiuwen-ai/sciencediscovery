@@ -50,7 +50,7 @@ import {
 import { runnerStateLabel, runnerStateTone } from "../../app/settings-format.js";
 import type { ConfirmRequest } from "../../app/use-workspace.js";
 import { TEXT } from "../../text.js";
-import { NpuDevicePanel, RunnerResourcePanel, SshConfigImport, SshKeyFileField } from "./RunnerResources.js";
+import { NpuDevicePanel, RunnerResourcePanel, RunnerSandboxPanel, SshConfigImport, SshKeyFileField } from "./RunnerResources.js";
 import { Tag } from "./rows.js";
 
 /** How often the connect log is read while a connect is in flight. The request
@@ -428,6 +428,9 @@ export function RunnerSection({ client, hosts, onConfirm, onReload, overview = f
                     runnerId={host.id}
                     selected={npu?.selections[host.id] ?? []}
                   />
+                  {host.connectionKind === "ssh" && host.id !== "local" ? (
+                    <RunnerSandboxPanel client={client} host={host} onError={setFailure} onSaved={onReload} />
+                  ) : null}
                 </div> : null}
 
                 {!overview && editingCredentials === host.id ? (

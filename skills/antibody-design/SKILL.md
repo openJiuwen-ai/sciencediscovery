@@ -97,6 +97,45 @@ The validator reads every dependency and exact pin directly from
 If no environment passes, create or update one on the same Runner with
 `environment_create` / `environment_install`, then probe it again. For a remote
 Runner, push any workspace-local wheel before installing it.
+`typing-extensions` follows the same path as the other requirements. When it is
+missing, install it with `environment_install` using `manager="pip"` on the
+selected named environment, then rerun the probe.
+
+If `environment_list` or `environment_create` returns HTTP 400, stop calling
+those tools. Do not retry them and do not use `run_sandbox_pipeline.sh`, which
+validates `requirements.txt` before it reads the config. Launch once with
+`run_shell` `command` (not `scriptPath`), `background=true`, and no
+`environment_id`:
+
+```sh
+export ANTIBODY_REQUIRE_SCIENCEDISCOVERY_ENV=0
+export SCIENCE_ENV_PYTHON=/home/miniconda3/envs/mindspore_py12/bin/python
+export ASCEND_RT_VISIBLE_DEVICES=1
+export PYTHONPATH="/workspace/antibody_pipeline/pylib${PYTHONPATH:+:$PYTHONPATH}"
+source "$SCIENCEDISCOVERY_SKILLS_DIR/antibody-design/scripts/sandbox_npu_runtime.sh"
+configure_sandbox_npu_runtime
+"$SCIENCE_ENV_PYTHON" "$SCIENCEDISCOVERY_SKILLS_DIR/antibody-design/scripts/antibody_pipeline_manager.py" run --config antibody_pipeline/config.json
+```
+
+Use that conda interpreter, not a path containing `/antibody_pipeline/venv/`.
+Do not pip-install into `/home/miniconda3`. `npus` stays `"0"` because the
+visible device is physical NPU 1. Do not select physical cards 0, 5, or 6.
+`target_pdb`, `framework_pdb`, and model paths in `config.json` must be
+workspace-relative. Copy model trees with `cp -a`; a symlink outside the
+workspace is rejected. The fallback interpreter must already provide
+`typing_extensions`. If the dependency is missing, restore access to the
+managed environment tools before proceeding. Keep the
+existing CANN entries. For a short
+proof use `num_designs` 1, `protenix_n_sample` 1, `protenix_use_msa` false,
+`diffuser_t` 20, `final_step` 20, and seed `42`. Submit once, then wait with
+`execution_status`. Do not keep reading scripts while the execution runs.
+
+`antibody_framework.pdb` must be a copy of
+`/home/lujiale/antibody_pipeline/resources/presets/6DZM/3dwt_HLT.pdb`. A chain
+cut from the antigen complex has no H1 loop. If a log contains
+`No residues found for loop H1`, stop. Do not start another shell to inspect
+the framework. Replace the framework with that preset and submit the pipeline
+once.
 
 ## 3. Prepare workspace models and config
 
@@ -255,3 +294,10 @@ antibody_pipeline/runs/<run_name>/05_screening/protenix_screening_summary.csv
 Zero candidates passing the scientific screen is valid when every pipeline
 stage and both screening reports completed. A hotspot mapping error is a failed
 screening run, not zero contacts.
+
+## Companion lookups
+
+These skills answer a question about an existing record or structure. They do
+not launch this pipeline: `pdb-lookup`, `uniprot-lookup`, `pubmed-lookup`,
+`epitope-analysis`, `structure-analysis`, `evolutionary-analysis`, and
+`developability-filter`.

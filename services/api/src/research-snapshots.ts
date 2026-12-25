@@ -39,6 +39,9 @@ function isExecutionLedgerPath(path: string): boolean {
   return /[\\/]execution-runs[\\/][^\\/]+\.json$/u.test(path);
 }
 import { SessionStoreHttpError, artifactNameKey, isDeliveredRun } from "./store.js";
+import { RESEARCH_CASE_FORMAT, rebuildResearchCaseIndex, researchScopeId } from "./research-cases.js";
+import type { LocalEvidence, PersistentHistoryMappingStore } from "./research-history-mapping.js";
+import type { HistoryMapping } from "./research-history-query.js";
 import { apiLog } from "./logging.js";
 import type { createPlatformServices } from "./bootstrap/platform.js";
 import { createContinuationOperations } from "./research-continuations.js";
@@ -53,7 +56,7 @@ import { inlineTrajectoryRecords, rejoinTrajectoryMembers, splitTrajectoryMember
 import { casHashes, versionRefs, remapRunEvent, remapRunStreamId, remapReferences, remapMessages, exportHistory, ResearchPackageIds, restoreHistory, restoreEvidenceItems, remapMemorySnapshot, remapWorkspaceProvenance, type PackageHistory } from "./research-package-history.js";
 
 type ResearchEngine = ReturnType<typeof createPlatformServices>["ideaResearch"];
-type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates"> & {
+type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGraphClient" | "memoryGraphEnabled" | "provenanceRecorder" | "evolutionStore" | "evolveCandidates" | "caseIndex" | "semanticRecall"> & {
   /**
    * The engine owns research. Production always supplies it; a caller that omits
    * it is a test double that does not exercise research, and every research
@@ -61,7 +64,64 @@ type Ports = Pick<ReturnType<typeof createPlatformServices>, "store" | "memoryGr
    * engine answered with no research.
    */
   ideaResearch?: ResearchEngine;
+  historyMappings?: PersistentHistoryMappingStore;
 };
+
+function localHistoryEvidence(store: Ports["store"], sessionId: string): LocalEvidence {
+  const versionIds = new Set<string>();
+  const hashes = new Map<string, string>();
+  for (const artifact of store.listArtifacts(sessionId)) {
+    if (artifact.deletedAt) continue;
+    for (const version of store.listArtifactVersions(sessionId, artifact.id)) {
+      versionIds.add(version.id);
+      hashes.set(version.id, version.content.hash);
+    }
+  }
+  return { versionIds, hashes };
+}
+
+function localHistoryEvidenceForSessions(store: Ports["store"], sessionIds: readonly string[]): LocalEvidence {
+  const versionIds = new Set<string>();
+  const hashes = new Map<string, string>();
+  for (const sessionId of sessionIds) {
+    const local = localHistoryEvidence(store, sessionId);
+    for (const versionId of local.versionIds) versionIds.add(versionId);
+    for (const [versionId, hash] of local.hashes) hashes.set(versionId, hash);
+  }
+  return { versionIds, hashes };
+}
+
+function packagedHistoryMappingsForExport(
+  rows: HistoryMapping[],
+  artifacts: Array<{ versions: Array<{ id: string; content: { hash: string } }> }>,
+): HistoryMapping[] {
+  const hashes = new Map<string, string>();
+  for (const artifact of artifacts) {
+    for (const version of artifact.versions) hashes.set(version.id, version.content.hash);
+  }
+  return rows.filter((row) =>
+    hashes.has(row.versionId)
+    && hashes.get(row.evidenceVersionId) === row.sha256);
+}
+
+function remapHistoryMappings(
+  rows: HistoryMapping[],
+  versionIdMap: Map<string, string>,
+  scopeId: string,
+): { mappings: HistoryMapping[]; omissions: string[] } {
+  const mappings: HistoryMapping[] = [];
+  const omissions: string[] = [];
+  for (const row of rows) {
+    const versionId = versionIdMap.get(row.versionId);
+    const evidenceVersionId = versionIdMap.get(row.evidenceVersionId);
+    if (!versionId || !evidenceVersionId) {
+      omissions.push(`history:${row.externalId}:local evidence is missing`);
+      continue;
+    }
+    mappings.push({ ...row, scopeId, versionId, evidenceVersionId });
+  }
+  return { mappings, omissions };
+}
 const unavailableIdeaResearch = {
   command: async (): Promise<never> => { throw new Error("Idea Tree research engine is not available"); },
   restore: async (): Promise<never> => { throw new Error("Idea Tree research engine is not available"); },
@@ -529,7 +589,7 @@ export const IDEA_RESEARCH_IMPORT_OMISSION = "This package does not carry Idea T
  */
 export type ImportedPackageSource = { imported?: ImportedResearchPackage; packageFile?: string; bytes?: Buffer };
 
-export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder, ideaResearch }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
+export function createResearchSnapshots({ store, evolutionStore, evolveCandidates, memoryGraphClient, memoryGraphEnabled, provenanceRecorder, caseIndex, semanticRecall, ideaResearch, historyMappings }: Ports, sessionHasResearchHistory: (sessionId: string) => Promise<boolean>) {
   const engine = ideaResearch ?? unavailableIdeaResearch;
   const researchPackageProvider = researchPackagePlugin.create().contribution.provider;
   const previewDependencies = new Map<string, Set<string>>();
@@ -1013,7 +1073,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     // them an imported session shows the candidate files with no search behind
     // them (#1019). A broken run store must not abort an export, so it costs the
     // runs only — the same way an unavailable memory graph costs the graph.
-    let evolveRuns: Awaited<ReturnType<typeof exportEvolveRuns>> = { runs: [], truncated: 0 };
+    let evolveRuns: Awaited<ReturnType<typeof exportEvolveRuns>> = { runs: [], truncated: 0, omissions: [] };
     try {
       evolveRuns = await exportEvolveRuns(evolutionStore, sessions.map((session) => session.id));
     } catch {
@@ -1021,6 +1081,22 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     }
     if (evolveRuns.truncated > 0) {
       omissions.push(`Evolution (evolve) search runs were capped at ${MAX_RUNS}: ${evolveRuns.truncated} older runs are not carried.`);
+    }
+    omissions.push(...evolveRuns.omissions);
+    let packagedHistoryMappings: HistoryMapping[] = [];
+    if (historyMappings) {
+      try {
+        await historyMappings.load();
+        const seen = new Set<string>();
+        for (const session of sessions) {
+          const scopeId = researchScopeId(store, session.id);
+          if (!scopeId || seen.has(scopeId)) continue;
+          seen.add(scopeId);
+          packagedHistoryMappings.push(...historyMappings.snapshot(scopeId));
+        }
+      } catch {
+        omissions.push("History mappings could not be read while exporting; imported sessions will not restore sequence or structure citations.");
+      }
     }
     const evolveCandidateSources: Array<{ hash: string; objectPath: string; runId: string }> = [];
     for (const { run } of evolveRuns.runs) {
@@ -1049,9 +1125,20 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
     const availableMemoryGraph = memoryGraph?.nodes.length === 0 && inheritedMemorySummary ? undefined : memoryGraph;
 
     const artifactVersionIds = idSet(packagedArtifacts.flatMap((artifact) => artifact.versions.map((version) => version.id)));
+    // Complete session exports can omit another session's evidence. Preserve the
+    // chosen boundary and make this loss visible before the user downloads it.
+    for (const artifact of packagedArtifacts) {
+      if (artifact.originMeta?.kind !== RESEARCH_CASE_FORMAT) continue;
+      for (const version of artifact.versions) {
+        if (version.inputArtifactVersionIds.some((id) => !artifactVersionIds.has(id))) {
+          omissions.push(`research-case:${version.id}:缺少引用的产物版本，导入后此案例无法参与检索。请一并导出来源会话。`);
+        }
+      }
+    }
     const selectedArtifacts = packagedArtifacts.map((artifact) => ({ ...artifact, versions: artifact.versions.map((version) => ({ ...version,
       ...(level === "necessary" && version.baseVersionId && !artifactVersionIds.has(version.baseVersionId) ? { baseVersionId: undefined } : {}),
     })) }));
+    packagedHistoryMappings = packagedHistoryMappingsForExport(packagedHistoryMappings, selectedArtifacts);
     const selectedSessionRecords: ExportSessionRecord[] = [];
     for (const record of sessionRecords) {
       const filterFiles = (paths: Set<string>) => ({ workspace: record.workspace.filter((file) => paths.has(file.path)), workspaceProvenance: record.workspaceProvenance.filter((file) => paths.has(file.file.path)) });
@@ -1288,6 +1375,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         ...(evolveRuns.runs.length ? { evolve: { runs: evolveRuns.runs, candidates: evolveCandidateSources } } : {}),
         ...(packageMemoryGraph ? { memoryGraph: packageMemoryGraph } : {}),
         ...(memoryGraphSummary ? { memoryGraphSummary } : {}),
+        ...(packagedHistoryMappings.length ? { historyMappings: packagedHistoryMappings } : {}),
       },
       trajectoryMembers: split.members,
       objects: [...objects.values()],
@@ -1546,6 +1634,7 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           memoryGraph?: MemoryGraphSnapshot;
           memoryGraphSummary?: ScientificMemorySummary;
           versionObjects?: ReturnType<typeof versionRefs>;
+          historyMappings?: HistoryMapping[];
         };
         /** Source run id -> restored run id; filled by the evolve restore and
          *  read by the artifact pass, which runs after the session loop. */
@@ -1730,7 +1819,16 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           if (source) await restoreHistory(store, target.id, source, ids);
           const packedEvolve = packageEvolveRunsFor(records.evolve, source?.session?.id);
           if (packedEvolve.length) {
-            const restoredEvolve = await restoreEvolveRuns(evolutionStore, { projectId, sessionId: target.id }, { runs: packedEvolve });
+            const restoredEvolve = await restoreEvolveRuns(
+              evolutionStore,
+              {
+                projectId,
+                sessionId: target.id,
+                writableCopy: role === "research_copy",
+                researchScopeId: `snapshot:${operationId}`,
+              },
+              { runs: packedEvolve },
+            );
             // A colliding run gets a fresh id; its result artifact has to carry
             // that id, because `get_evolve_run` recomputes the artifact name from
             // the restored run (#1176 review F3).
@@ -1835,6 +1933,34 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           const restoredArtifactId = artifactIdMap.get(artifact.id);
           const owner = targetBySource.get(artifact.createdInSessionId) ?? restoredSessionIds[0];
           if (restoredArtifactId && owner) await store.restoreArtifactMetadata(owner, restoredArtifactId, artifact);
+        }
+
+        if (historyMappings && Array.isArray(records.historyMappings) && records.historyMappings.length) {
+          await historyMappings.load();
+          const restoredScopes = new Set<string>();
+          for (const sessionId of restoredSessionIds) {
+            const scopeId = researchScopeId(store, sessionId);
+            if (!scopeId) {
+              omissions.push(`history:${sessionId}:session has no research scope`);
+              continue;
+            }
+            if (restoredScopes.has(scopeId)) continue;
+            restoredScopes.add(scopeId);
+            const remapped = remapHistoryMappings(records.historyMappings, versionIdMap, scopeId);
+            omissions.push(...remapped.omissions);
+            const generation = historyMappings.generation(scopeId);
+            const scopeSessions = restoredSessionIds.filter((id) => researchScopeId(store, id) === scopeId);
+            const importedMappings = await historyMappings.importLocal(
+              scopeId,
+              remapped.mappings.map((row) => ({
+                ...row,
+                generation,
+                sourceEpoch: historyMappings.sourceEpoch(scopeId, row.sourceId),
+              })),
+              localHistoryEvidenceForSessions(store, scopeSessions),
+            );
+            omissions.push(...importedMappings.omitted);
+          }
         }
 
         for (const [index, source] of sourceSessions.entries()) {
@@ -2038,6 +2164,14 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
           sourceSnapshotSessionId: options.sourceSessionId ? [...targetBySource].find(([, target]) => target === id)?.[0] : undefined,
           snapshotChecksum: frozenChecksum, continuationAvailable, continuationDowngraded,
           missingImmutableEvidence, omissions } })));
+        // The snapshot is ready and readable; its indexes are derived and rebuilt
+        // now, after the case records exist. A rebuild failure leaves a keyword-only
+        // snapshot, which is still usable and still retryable from the status view.
+        for (const id of restoredSessionIds) {
+          void rebuildResearchCaseIndex(store, provenanceRecorder.cas, id, caseIndex, semanticRecall)
+            .catch((error: unknown) => apiLog.warn("research_import_index_rebuild_failed",
+              { sessionId: id, error: error instanceof Error ? error.message : String(error) }));
+        }
         return result;
       } catch (error) {
         const affected = store.researchOperationSessions(operationId);
@@ -2049,6 +2183,9 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
         // original failure is the one to report, so a cleanup failure is swallowed.
         for (const affectedSessionId of new Set([...restoredSessionIds, ...affected.map((session) => session.id)])) {
           try { await engine.cleanup(projectId, affectedSessionId); } catch { /* the engine may also be the failure */ }
+        }
+        if (historyMappings) {
+          try { await historyMappings.retire([`snapshot:${operationId}`]); } catch { /* keep the original import failure */ }
         }
         throw error;
       }
@@ -2091,7 +2228,15 @@ export function createResearchSnapshots({ store, evolutionStore, evolveCandidate
       return await restorePackage(projectId, sessionId, pkg, { operationId: randomUUID() });
     } finally { activeImports.delete(key); }
   };
-  const continuations = createContinuationOperations({ store, memoryGraphClient }, restorePackage,
+  const continuations = createContinuationOperations({
+    store,
+    memoryGraphClient,
+    // A restored Session arrives with cases but no indexes; rebuilding them here is
+    // what makes a restored project searchable the way its source was.
+    onRestored: async (sessionId) => {
+      await rebuildResearchCaseIndex(store, provenanceRecorder.cas, sessionId, caseIndex, semanticRecall);
+    },
+  }, restorePackage,
     async (sourceSessionId, messageId) => {
       const source = store.getSession(sourceSessionId);
       if (!source) throw new SessionStoreHttpError("Session not found", 404);

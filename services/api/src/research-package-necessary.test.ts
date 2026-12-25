@@ -32,6 +32,7 @@ import { CasStore } from "@sciencediscovery/cas";
 import type { SessionRunEvent } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { createResearchSnapshots } from "./research-snapshots.js";
+import { researchCaseTools, recallCases, saveResearchCase } from "./research-cases.js";
 import { SessionStore } from "./store.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
@@ -95,6 +96,55 @@ async function fixture() {
   }, async () => true);
   return { root, store, cas, project, session, run, code, streamed, sized, snapshots };
 }
+
+test("case tools pin old inputs across sessions, respect scope and report omitted evidence", async () => {
+  const { store, cas, root, project, session, snapshots, run } = await fixture();
+  try {
+    const owner = await store.createSession(project.id, "data", {}, {}, { allowUnconfiguredModel: true });
+    const metadata = { sessionId: owner.id, kind: "dataset" as const, mediaType: "text/csv", logicalName: "samples.csv" };
+    const first = await store.createArtifactVersion({ ...metadata, content: await cas.put("value\n1") });
+    const second = await store.createArtifactVersion({ ...metadata, content: await cas.put("value\n2") });
+    const published: string[] = [];
+    const tools = researchCaseTools(store, cas, session.id, run.id, (event) => { published.push(event.version.id); });
+    const input = { goal: "清洗", action: "deduplicate", conditions: "batch A", outcome: "no change",
+      limitations: "small sample", evidenceVersionIds: [first.version.id] };
+    const save = tools.find((tool) => tool.name === "save_research_case")!;
+    await save.execute("save-case", input);
+    assert.equal(published.length, 1);
+    const recall = tools.find((tool) => tool.name === "recall_cases")!;
+    const result = await recall.execute("find-case", { query: "清洗 DEDUPLICATE", limit: 1 });
+    const card = JSON.parse(result.content[0]!.text).hits[0];
+    assert.equal(card.evidence[0].versionId, first.version.id);
+    assert.deepEqual(card.matches, ["清洗", "deduplicate"]);
+    assert.equal((await recallCases(store, cas, owner.id, { query: "" })).total, 1);
+    const other = await store.createProject("different");
+    const outside = await store.createSession(other.id, "unrelated", {}, {}, { allowUnconfiguredModel: true });
+    assert.equal((await recallCases(store, cas, outside.id, { query: "" })).total, 0);
+    await assert.rejects(saveResearchCase(store, cas, outside.id, input), /unavailable/);
+    const necessary = await snapshots.buildResearchPackageInput(project.id, session.id, "necessary");
+    const records = necessary.records as { artifacts: Array<{ versions: Array<{ id: string }> }> };
+    const ids = records.artifacts.flatMap((a) => a.versions.map((v) => v.id));
+    assert.ok(ids.includes(first.version.id));
+    assert.ok(!ids.includes(second.version.id));
+    const complete = await snapshots.buildResearchPackageInput(project.id, session.id, "complete");
+    const completeIds = (complete.records as { artifacts: Array<{ versions: Array<{ id: string }> }> }).artifacts
+      .flatMap((artifact) => artifact.versions.map((version) => version.id));
+    assert.ok(completeIds.includes(first.version.id), "complete retains the pinned cross-session evidence (#1629)");
+    assert.ok(!completeIds.includes(second.version.id), "a newer unrelated version stays outside the closure");
+    assert.ok(!complete.omissions?.some((item) => item.startsWith("research-case:")), "carried evidence is not missing");
+    await store.deleteArtifact(project.id, first.artifact.id);
+    assert.deepEqual(await recallCases(store, cas, session.id, { query: "" }), { hits: [], unavailable: 1, total: 0 });
+    const missing = await snapshots.buildResearchPackageInput(project.id, session.id, "complete");
+    const remainingIds = (missing.records as { artifacts: Array<{ versions: Array<{ id: string }> }> }).artifacts
+      .flatMap((artifact) => artifact.versions.map((version) => version.id));
+    assert.ok(!remainingIds.includes(first.version.id), "deleted source must not be returned");
+    assert.ok(remainingIds.includes(published[0]!), "case survives evidence deletion for audit");
+    assert.ok(missing.omissions?.some((item) => item.startsWith(`research-case:${published[0]}:`)), "genuinely missing evidence must identify this case version");
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("a necessary preview and export never materialise the run-event history", async () => {
   const f = await fixture();

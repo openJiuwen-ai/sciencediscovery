@@ -84,6 +84,22 @@ export class RunnerHttpError extends Error {
   }
 }
 
+/**
+ * Whether a failed Runner request is a transport hiccup rather than an answer.
+ *
+ * The Runner is reached through an SSH tunnel that opens one forwarded stream
+ * per request; a stream that dies under load surfaces as `fetch failed` or as
+ * the bridge's 502, and says nothing about the request itself. Replaying is
+ * safe for every call this client makes: `startShellExecution` is deduped by
+ * execution id plus request digest, reads are reads, and cancel is idempotent.
+ */
+function isTransientRunnerFailure(error: unknown): boolean {
+  if (error instanceof RunnerHttpError) return [502, 503, 504].includes(error.statusCode);
+  if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) return true;
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  return /fetch failed|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|socket hang up|network error/i.test(message);
+}
+
 /** HTTP adapter for the isolated execution service. */
 export class RunnerClient {
   #clockOffsetMs = 0;
@@ -342,9 +358,30 @@ export class RunnerClient {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    // A long CDR run issues hundreds of these over one SSH tunnel; without the
+    // retry a single dead forwarded stream loses a fold, and enough of them
+    // make a whole cycle look like it never scored.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.requestOnce<T>(path, init);
+      } catch (error) {
+        if (attempt >= 3 || init.signal?.aborted || !isTransientRunnerFailure(error)) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+      }
+    }
+  }
+
+  private async requestOnce<T>(path: string, init: RequestInit = {}): Promise<T> {
     const sentAt = Date.now();
+    // A forwarded stream can also stop answering without closing, and a fetch
+    // with no signal then waits forever. Every call this client makes answers
+    // in seconds, so a request that outlives thirty is a dead tunnel, not a
+    // slow Runner.
+    const timeout = AbortSignal.timeout(30_000);
+    const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     const response = await fetch(`${this.baseUrl}${path}`, {
       ...init,
+      signal,
       headers: {
         authorization: `Bearer ${this.token}`,
         ...(init.body ? { "content-type": "application/json" } : {}),

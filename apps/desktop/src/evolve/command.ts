@@ -49,8 +49,9 @@ export function isEvolveSkill(skill: { id: string }): boolean {
  *
  *  `--allow-direct` is written without a value; a bare `true`/`false` after it is
  *  the goal's first word (`false positives must stay low`), not the flag's value.
- *  Only an explicit `=true` / `=false` belongs to the flag. */
-const LEADING_FLAGS = /^[ \t]*(?:--(?:algorithm[ \t]+(?:puct|openevolve)|no-confirm)\b[ \t]*|--allow-direct\b(?:[ \t]*=[ \t]*(?:true|false))?[ \t]*)+/;
+ *  Only an explicit `=true` / `=false` belongs to the flag. `cdr` stays a named
+ *  algorithm, the same as `puct` and `openevolve`. */
+const LEADING_FLAGS = /^[ \t]*(?:--(?:algorithm[ \t]+(?:puct|openevolve|cdr)|no-confirm)\b[ \t]*|--allow-direct\b(?:[ \t]*=[ \t]*(?:true|false))?[ \t]*)+/;
 
 export function isEvolveCommand(text: string): boolean {
   return new RegExp(`^${EVOLVE_COMMAND}(?:\\s|$)`).test(text.trim());
@@ -200,7 +201,7 @@ export function designHasSearch(
  *  than on the dialog's own default, which would replace what was typed. */
 export function evolveCommandAlgorithm(text: string): EvolveAlgorithm | undefined {
   if (!isEvolveCommand(text)) return undefined;
-  const match = /--algorithm[ \t]+(puct|openevolve)\b/.exec(leadingFlags(text));
+  const match = /--algorithm[ \t]+(puct|openevolve|cdr)\b/.exec(leadingFlags(text));
   return match?.[1] as EvolveAlgorithm | undefined;
 }
 

@@ -143,6 +143,58 @@ function shellQuote(value: string): string {
 }
 
 /**
+ * Names copied from this control plane onto the remote Runner process.
+ * The sandbox reads them there: bind mounts, and the OpenDDE settings that
+ * an NPU launch copies in. They are not given to the local Runner.
+ */
+const REMOTE_RUNNER_ENV = [
+  "LAYERNORM_TYPE",
+  "OPENDDE_CHECKPOINT",
+  "OPENDDE_CODE_DIR",
+  "OPENDDE_CYCLE",
+  "OPENDDE_DEVICE",
+  "OPENDDE_PYTHON",
+  "OPENDDE_ROOT_DIR",
+  "OPENDDE_STEP",
+  "SCIENCE_AGENT_SANDBOX_RO_BINDS",
+] as const;
+
+/**
+ * Extra `env` assignments for the remote Runner.
+ *
+ * A machine's own launch settings win over this process's environment: the
+ * mount list and the bubblewrap path are what the operator configured for that
+ * machine, and the process environment is the deployment-wide fallback that
+ * keeps an operator's shell exports working.
+ *
+ * `readOnlyBinds` is the way an installed environment is reused. A managed
+ * OpenDDE tree, a conda prefix or a model directory that already exists on the
+ * machine is mounted read-only into the sandbox, so the evaluator finds it at
+ * the path it already defaults to instead of installing a fresh copy. Without
+ * it the sandbox sees no `/data1` and every search downloads.
+ */
+export function remoteRunnerLaunchEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  machine: { readOnlyBinds?: readonly string[]; bwrapPath?: string } = {},
+): string {
+  const parts: string[] = [];
+  for (const name of REMOTE_RUNNER_ENV) {
+    // Mounts and the bubblewrap path have their own resolution below: the
+    // per-machine value has to be able to replace, not just add to, this one.
+    if (name === "SCIENCE_AGENT_SANDBOX_RO_BINDS") continue;
+    const value = source[name]?.trim();
+    if (value) parts.push(` ${name}=${shellQuote(value)}`);
+  }
+  const binds = machine.readOnlyBinds?.length
+    ? machine.readOnlyBinds.join(":")
+    : source.SCIENCE_AGENT_SANDBOX_RO_BINDS?.trim();
+  if (binds) parts.push(` SCIENCE_AGENT_SANDBOX_RO_BINDS=${shellQuote(binds)}`);
+  const bwrap = machine.bwrapPath?.trim() || source.SCIENCE_AGENT_REMOTE_BWRAP_PATH?.trim();
+  if (bwrap) parts.push(` SCIENCE_AGENT_BWRAP_PATH=${shellQuote(bwrap)}`);
+  return parts.join("");
+}
+
+/**
  * The SSH destination the user typed. An SSH config alias, a hostname and an
  * IPv4 address are all the same thing here, so this only rejects values that
  * would not be a single safe destination.
@@ -784,7 +836,7 @@ export class RemoteComputeClient {
     const script = [
       "set -eu",
       "test \"$(uname -s)\" = Linux",
-      `exec env SCIENCE_AGENT_RUNNER_SOCKET=${shellQuote(socketPath)} SCIENCE_AGENT_RUNNER_TOKEN=${shellQuote(token)} SCIENCE_AGENT_DATA_DIR=${shellQuote(prepared.dataDir)} ${prepared.startCommand}`,
+      `exec env SCIENCE_AGENT_RUNNER_SOCKET=${shellQuote(socketPath)} SCIENCE_AGENT_RUNNER_TOKEN=${shellQuote(token)} SCIENCE_AGENT_DATA_DIR=${shellQuote(prepared.dataDir)}${remoteRunnerLaunchEnv(undefined, { readOnlyBinds: host.readOnlyBinds, bwrapPath: host.bwrapPath })} ${prepared.startCommand}`,
       "",
     ].join("\n");
 

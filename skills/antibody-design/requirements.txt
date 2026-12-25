@@ -34,5 +34,6 @@ wandb
 matplotlib==3.9.2
 safetensors
 sympy
+typing-extensions
 rdkit==2024.3.5
 biotite==1.4.0

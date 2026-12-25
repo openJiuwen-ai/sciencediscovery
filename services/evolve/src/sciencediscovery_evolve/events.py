@@ -130,6 +130,7 @@ def seeded(
     *,
     code_hash: str | None = None,
     code_chars: int | None = None,
+    gate_passed: bool | None = None,
 ) -> dict[str, Any]:
     """The root node, carrying its source the same way an expansion does.
 
@@ -148,6 +149,11 @@ def seeded(
         event["codeHash"] = code_hash
     if code_chars:
         event["codeChars"] = code_chars
+    if gate_passed is not None:
+        # The starting point's own gate verdict: it is never merged, so without
+        # this a card can only guess, and guessing "not accepted = failed" paints
+        # a perfectly good seed amber.
+        event["gatePassed"] = bool(gate_passed)
     return event
 
 
@@ -186,6 +192,7 @@ def expanded(
     island: int | None = None,
     program_id: str | None = None,
     inspiration_indexes: list[int] | None = None,
+    gate_passed: bool | None = None,
 ) -> dict[str, Any]:
     event: dict[str, Any] = {
         "depth": depth,
@@ -206,6 +213,7 @@ def expanded(
         ("island", island),
         ("programId", program_id),
         ("inspirationIndexes", inspiration_indexes),
+        ("gatePassed", gate_passed),
     ):
         if value is not None:
             event[key] = value
@@ -279,6 +287,20 @@ def merged(
     if rejected_by is not None:
         event["rejectedBy"] = rejected_by
     return event
+
+
+def population(node_indexes: list[int], capacity: int) -> dict[str, Any]:
+    """The members a commit leaves in the population.
+
+    `merged` answers "was this new node kept"; this answers "who is kept now",
+    which differs as soon as a better candidate takes a member's slot or the
+    reuse caps displace one. Sorted so a replayed event is byte-identical.
+    """
+    return {
+        "capacity": int(capacity),
+        "nodeIndexes": sorted(int(index) for index in node_indexes),
+        "type": "population",
+    }
 
 
 def inserted(
@@ -388,3 +410,18 @@ def search_finished(
 
 def log(level: str, message: str) -> dict[str, Any]:
     return {"level": level, "message": message, "type": "log"}
+
+
+def round_completed(commit_id: str, engine_round: int, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """One compute round finished.
+
+    Distinct from ``search_finished``. Production engines do not emit this.
+    An explicitly enabled diagnostic stub may. Callers must not rename a
+    finished run into a round.
+    """
+    return {
+        "commitId": commit_id,
+        "engineRound": int(engine_round),
+        "items": items,
+        "type": "round_completed",
+    }

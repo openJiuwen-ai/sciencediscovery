@@ -25,13 +25,16 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { ExecutionOwner, PermissionEpoch, ShellExecutionRequest } from "@sciencediscovery/schema";
+import { RunnerHttpError } from "@sciencediscovery/executor";
 
 import { readJson } from "../http/body.js";
 import { sendError, sendJson } from "../http/response.js";
 import { decodePathParam } from "../http/path-params.js";
 import { remoteWorkspaceKey } from "../remote-runner.js";
+import { CdrWorkers, CdrWorkerError, type CdrWorkerClient } from "./cdr-workers.js";
 
 interface RunnerGrant {
+  workers?: CdrWorkers;
   executions: Map<string, string>;
   runId: string;
   sessionId: string;
@@ -50,7 +53,9 @@ export class RunnerGrantRegistry {
   }
 
   revoke(runId: string): void {
+    const grant = this.grants.get(runId);
     this.grants.delete(runId);
+    void grant?.workers?.close().catch(error => console.warn("CDR worker cleanup:", error instanceof Error ? error.message : "failed"));
   }
 
   resolve(runId: string, presented: string | undefined): RunnerGrant | undefined {
@@ -74,9 +79,10 @@ export interface EvolveRunnerSession {
   workspacePath(sessionId: string): string;
 }
 
-export interface EvolveRunnerCaller {
+export interface EvolveRunnerCaller extends CdrWorkerClient {
   cancelShellExecution(id: string, owner: ExecutionOwner): Promise<unknown>;
   getShellExecution(id: string, owner: ExecutionOwner): Promise<unknown>;
+  shellExecutionLogs(id: string, owner: ExecutionOwner, cursor?: number): Promise<unknown>;
   startShellExecution(request: ShellExecutionRequest): Promise<unknown>;
 }
 
@@ -102,7 +108,12 @@ export function connectedRunner(
 /** Shell that runs the fixed Python program. The candidate is already bound in the source. */
 export function shellForFixedProgram(pythonSource: string): string {
   const encoded = Buffer.from(pythonSource, "utf8").toString("base64");
-  return `python3 -c 'import base64; exec(base64.b64decode("${encoded}"))'\n`;
+  // The Runner streams this shell over stdin. Keep Python's -c argument fixed
+  // too: even compressed candidate histories can exceed Linux's argv limit.
+  // An underscore cannot occur in standard base64, so the quoted delimiter
+  // cannot collide with the source or expand candidate text as shell syntax.
+  return "python3 -c 'import base64, sys; exec(compile(base64.b64decode(sys.stdin.buffer.read()), \"<evolve-program>\", \"exec\"))' <<'SCIENCEDISCOVERY_EVOLVE_SOURCE'\n"
+    + encoded + "\nSCIENCEDISCOVERY_EVOLVE_SOURCE\n";
 }
 
 function bearer(request: IncomingMessage): string | undefined {
@@ -169,12 +180,15 @@ export async function handleEvolveRunner(
   deps: EvolveRunnerDeps,
 ): Promise<boolean> {
   const match = url.pathname.match(
-    /^\/internal\/evolve-runner\/([^/]+)\/shell-executions(?:\/([^/]+)(?:\/(cancel))?)?$/,
+    /^\/internal\/evolve-runner\/([^/]+)\/shell-executions(?:\/([^/]+)(?:\/(logs|cancel|publish))?)?$/,
   );
-  if (!match) return false;
-  const runId = decodePathParam(match[1]!, "runId");
-  const executionId = match[2] ? decodePathParam(match[2], "executionId") : undefined;
-  const cancel = match[3] === "cancel";
+  const capacity = url.pathname.match(/^\/internal\/evolve-runner\/([^/]+)\/capacity$/);
+  if (!match && !capacity) return false;
+  const runId = decodePathParam((match ?? capacity)![1]!, "runId");
+  const executionId = match?.[2] ? decodePathParam(match[2], "executionId") : undefined;
+  const logs = match?.[3] === "logs";
+  const cancel = match?.[3] === "cancel";
+  const publish = match?.[3] === "publish";
   const grant = deps.grants.resolve(runId, bearer(request));
   if (!grant) {
     sendError(response, 401, "Unauthorized");
@@ -186,8 +200,20 @@ export async function handleEvolveRunner(
     return true;
   }
   try {
+    if (capacity && request.method === "GET") {
+      const where = placement(deps, grant);
+      if ("error" in where) throw new CdrWorkerError(where.error);
+      grant.workers ??= new CdrWorkers(runId, where, deps.runnerClient(where.runnerId));
+      grant.workers.assertCurrent(where);
+      sendJson(response, 200, { workers: grant.workers.capacity });
+      return true;
+    }
+    if (capacity) { sendError(response, 405, "CDR capacity requires GET"); return true; }
     if (!executionId && request.method === "POST") {
-      const body = await readJson<{ code?: unknown; executionId?: unknown }>(request);
+      const body = await readJson<{ code?: unknown; executionId?: unknown; cdrDeviceSlot?: unknown }>(request);
+      if (deps.grants.resolve(runId, bearer(request)) !== grant) {
+        sendError(response, 401, "The run token was revoked before submission"); return true;
+      }
       if (typeof body.code !== "string" || !body.code.trim() || typeof body.executionId !== "string" || !body.executionId) {
         sendError(response, 400, "an NPU execution needs code and a new execution id");
         return true;
@@ -198,10 +224,16 @@ export async function handleEvolveRunner(
       }
       const where = placement(deps, grant);
       if ("error" in where) {
-        sendError(response, 409, where.error);
+        sendError(response, 409, grant.workers ? `CDR placement changed: ${where.error}` : where.error);
         return true;
       }
       const caller = deps.runnerClient(where.runnerId);
+      let target = { cards: where.cards, workspaceKey: where.workspaceKey };
+      grant.workers?.assertCurrent(where);
+      if (body.cdrDeviceSlot !== undefined) {
+        grant.workers ??= new CdrWorkers(runId, where, caller);
+        target = grant.workers.bind(body.executionId, body.cdrDeviceSlot);
+      }
       // Bind before sending: a lost response does not prove the runner never
       // accepted the job. Keep its status/cancel route even after an error.
       grant.executions.set(body.executionId, where.runnerId);
@@ -211,29 +243,58 @@ export async function handleEvolveRunner(
         executionId: body.executionId,
         executionTimeoutMs: Math.max(1, grant.timeoutSeconds) * 1000,
         kernelMode: "ephemeral",
-        npuDevices: where.cards,
+        npuDevices: target.cards,
         permissionEpoch: where.epoch,
         ...(where.workspaceExternalRoot ? { workspaceExternalRoot: where.workspaceExternalRoot } : {}),
-        ...(where.workspaceKey ? { runnerWorkspaceKey: where.workspaceKey } : {}),
+        ...(target.workspaceKey ? { runnerWorkspaceKey: target.workspaceKey } : {}),
         workspaceRoot: where.workspaceRoot,
       });
       sendJson(response, 202, submitted);
       return true;
     }
-    if (executionId && ((!cancel && request.method === "GET") || (cancel && request.method === "POST"))) {
+    if (executionId && ((!(cancel || publish) && request.method === "GET") || ((cancel || publish) && request.method === "POST"))) {
       const runnerId = grant.executions.get(executionId);
       if (!runnerId) {
         sendError(response, 404, "this execution does not belong to this run");
         return true;
       }
       const caller = deps.runnerClient(runnerId);
-      if (cancel) sendJson(response, 202, await caller.cancelShellExecution(executionId, owner));
-      else sendJson(response, 200, await caller.getShellExecution(executionId, owner));
+      if (publish) {
+        const body = await readJson<{ structureId?: unknown }>(request);
+        if (!grant.workers) throw new CdrWorkerError("This execution has no CDR worker artifacts");
+        await grant.workers.publish(executionId, body.structureId, owner);
+        sendJson(response, 200, { published: true });
+      } else if (cancel) {
+        const state = await caller.cancelShellExecution(executionId, owner);
+        grant.workers?.observe(executionId, state);
+        sendJson(response, 202, state);
+      }
+      else if (logs) {
+        const cursor = Number(url.searchParams.get("cursor") ?? "0");
+        sendJson(response, 200, await caller.shellExecutionLogs(
+          executionId, owner, Number.isFinite(cursor) && cursor > 0 ? cursor : 0,
+        ));
+      } else {
+        const state = await caller.getShellExecution(executionId, owner);
+        grant.workers?.observe(executionId, state);
+        sendJson(response, 200, state);
+      }
       return true;
     }
     sendError(response, 404, "Not found");
   } catch (error) {
-    sendError(response, 502, error instanceof Error ? error.message : "the runner call failed");
+    if (error instanceof CdrWorkerError) {
+      sendError(response, 409, error.message);
+    } else if (error instanceof RunnerHttpError) {
+      // A refusal is the Runner's own answer about this machine, not a proxy
+      // fault. Reporting every failure as a 502 with a generic message hid the
+      // reason: a 409 quarantine arrived at the sidecar as "the Runner failed",
+      // it read that as a lost Runner, and abandoned a search whose card was
+      // merely quarantined. Forward the status and its allowlisted code.
+      sendError(response, error.statusCode, error.message, error.code);
+    } else {
+      sendError(response, 502, error instanceof Error ? error.message : "the runner call failed");
+    }
   }
   return true;
 }

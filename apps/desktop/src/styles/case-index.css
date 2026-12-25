@@ -1,0 +1,142 @@
+﻿/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* ============================================================================
+ * 研究案例索引状态
+ *
+ * A panel that says how much of the derived index is finished. It is quiet on
+ * purpose: a working index is not news, and the reader who looks at this is
+ * usually looking because something is unfinished. Nothing here uses a colour
+ * that reads as an error for a normal "still building" state.
+ * ==========================================================================*/
+
+.case-index-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.case-index-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-weight: 600;
+}
+
+/* The scope id is a partition name, not prose: monospace keeps the prefix
+   readable and the ellipsis keeps a long operation id from widening the panel. */
+.case-index-scope {
+  overflow: hidden;
+  max-width: 60%;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.case-index-line {
+  margin: 0;
+  color: var(--muted);
+}
+
+/* A degraded index still answers, just from keywords. Muted rather than red:
+   recall worked, and the reader needs to know why it was slower, not to act. */
+.case-index-line.is-degraded {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.case-index-failures {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.case-index-failures code {
+  font-family: var(--font-mono);
+}
+
+.case-index-outcome {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+/* Which channels actually answered. Muted for a disabled channel, plain for a
+   working one, and only a broken one gets the degraded treatment — an operator
+   reads this to find out why a search missed, not to admire a green list. */
+.case-index-backends {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  color: var(--muted);
+  font-size: 11px;
+  list-style: none;
+}
+
+.case-index-backends li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.case-index-backend-name {
+  min-width: 5em;
+}
+
+.case-index-backends li.is-off .case-index-backend-state {
+  color: var(--muted-light);
+}
+
+.case-index-backends li.is-down .case-index-backend-state {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.case-index-backend-model {
+  color: var(--muted-light);
+  font-family: var(--font-mono);
+}
+
+.case-index-retry {
+  align-self: flex-start;
+  padding: 4px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.case-index-retry:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.case-index-retry:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}

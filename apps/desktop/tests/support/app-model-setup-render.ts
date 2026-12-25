@@ -421,6 +421,39 @@ const state = url.searchParams.get("state") ?? "active";
   // still falls through to the unexpected list.
   else if (method === "GET" && /^\/api\/sessions\/[^/]+\/idea-tree\/research$/u.test(path)) result = { items: [] };
   else if (method === "GET" && /^\/api\/sessions\/[^/]+\/idea-tree\/graph$/u.test(path)) result = { graph: null, hasIdeaTreeRun: false, treeIds: [] };
+  // Opening a Session mounts the history and case-index lines. Both reads are
+  // product calls: status is GET-only, and an unknown method still falls through.
+  else if (method === "GET" && /^\/api\/sessions\/[^/]+\/research-history$/u.test(path)) {
+    const sessionId = path.split("/")[3]!;
+    const session = data.sessions.find((item) => item.id === sessionId);
+    if (!session) return Response.json({ error: "Session not found" }, { status: 404 });
+    result = {
+      scopeId: session.researchSnapshot ? `snapshot:${session.researchSnapshot.operationId}` : `project:${session.projectId}`,
+      generation: 1,
+      nativeVerified: false,
+      channels: [
+        { channel: "sequence", status: "unavailable", reason: "native MMseqs2 is unverified" },
+        { channel: "structure", status: "unavailable", reason: "native Foldseek is unverified" },
+      ],
+    };
+  } else if (method === "GET" && /^\/api\/sessions\/[^/]+\/research-cases\/index$/u.test(path)) {
+    const sessionId = path.split("/")[3]!;
+    const session = data.sessions.find((item) => item.id === sessionId);
+    if (!session) return Response.json({ error: "Session not found" }, { status: 404 });
+    result = {
+      scopeId: session.researchSnapshot ? `snapshot:${session.researchSnapshot.operationId}` : `project:${session.projectId}`,
+      counts: { pending: 0, building: 0, ready: 0, failed: 0 },
+      entries: [],
+      configuredOff: true,
+      unavailable: "case index disabled by configuration",
+      semanticPending: 0,
+      backends: [
+        { name: "keyword", enabled: true },
+        { name: "index", enabled: false, unavailable: "case index disabled by configuration" },
+        { name: "semantic", enabled: false },
+      ],
+    };
+  }
   else if (/^\/api\/sessions\/[^/]+\/usage$/u.test(path)) {
     const sessionId = path.split("/")[3];
     assert.ok(sessionId);

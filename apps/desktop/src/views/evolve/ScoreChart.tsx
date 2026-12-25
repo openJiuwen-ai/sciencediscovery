@@ -62,6 +62,7 @@ export function ScoreChart({ onSelect, view }: {
   view: EvolveRunView;
 }) {
   const [hovered, setHovered] = useState<number | null>(null);
+  const cdr = view.algorithm === "cdr";
   const series = collectSeries(view);
   if (!series.significant.length && view.baselineScore === null) {
     return <p className="evolve-chart-empty">{TEXT.evolve.chart.empty}</p>;
@@ -80,10 +81,20 @@ export function ScoreChart({ onSelect, view }: {
   const points = [...series.significant].sort((left, right) => left.index - right.index);
   // The best-so-far staircase: starts at the baseline and steps up where a
   // candidate first beats everything before it.
+  //
+  // A CDR run draws the same staircase from its *accepted* constrained elites
+  // only: a higher score the 5 Å gate refused never becomes the incumbent, so
+  // letting it raise the line would draw a best the search does not have. The
+  // staircase used to be suppressed for CDR entirely, which left the chart with
+  // dots and no best path at all.
+  const admitted = cdr
+    ? new Set(view.candidates.filter((candidate) => candidate.accepted === true).map((candidate) => candidate.nodeIndex))
+    : undefined;
   let best = view.baselineScore ?? -Infinity;
   let line = "";
   if (view.baselineScore !== null) line = `M${x(0).toFixed(1)},${y(view.baselineScore).toFixed(1)}`;
   for (const point of points) {
+    if (admitted !== undefined && !admitted.has(point.index)) continue;
     if (point.value <= best) continue;
     line = line
       ? `${line} H${x(point.index).toFixed(1)} V${y(point.value).toFixed(1)}`
@@ -92,8 +103,8 @@ export function ScoreChart({ onSelect, view }: {
   }
   if (line) line += ` H${x(bounds.maxIndex).toFixed(1)}`;
 
-  const bestScore = headlineScore(view);
   const bestNode = bestCandidate(view);
+  const bestScore = cdr ? bestNode?.score ?? null : headlineScore(view);
   // Five vertical rules, as the handoff draws them, labelled by the expansion
   // index that sits at each fraction of the run.
   const ticks = Array.from({ length: 5 }, (_unused, at) =>
@@ -240,7 +251,7 @@ export function ScoreChart({ onSelect, view }: {
           r={hovered === point.index ? 5 : 3.8}
         />)}
 
-        {view.bestTestScore === undefined ? null : <g className="evolve-chart-test">
+        {cdr || view.bestTestScore === undefined ? null : <g className="evolve-chart-test">
           <circle cx={x(bounds.maxIndex)} cy={y(view.bestTestScore)} r={4.6} />
           <title>{`${TEXT.evolve.chart.test} ${formatScore(view.bestTestScore)}`}</title>
         </g>}
@@ -305,7 +316,9 @@ export function ScoreChart({ onSelect, view }: {
           y1={floor}
           y2={floor}
         />
-        <text className="evolve-chart-tick" textAnchor="end" x={PAD.left - 8} y={floor + 3.5}>0</text>
+        <text className="evolve-chart-tick" textAnchor="end" x={PAD.left - 8} y={floor + 3.5}>
+          {cdr ? axisLabel(bounds.min, bounds.max - bounds.min) : "0"}
+        </text>
         <text className="evolve-chart-tick is-top" textAnchor="end" x={PAD.left - 8} y={PAD.top + 3.5}>
           {axisLabel(bounds.max, bounds.max - bounds.min)}
         </text>
@@ -354,12 +367,12 @@ export function ScoreChart({ onSelect, view }: {
     </div>
 
     <figcaption className="evolve-chart-legend">
-      <span className="evolve-key is-best">
+      {!cdr || bestNode ? <span className="evolve-key is-best">
         <CrownGlyph size={13} />
         {TEXT.evolve.chart.best}
-      </span>
-      <span className="evolve-key is-significant">{TEXT.evolve.chart.significant}</span>
-      <span className="evolve-key is-test">{TEXT.evolve.chart.test}</span>
+      </span> : null}
+      <span className="evolve-key is-significant">{cdr ? TEXT.evolve.chart.objective : TEXT.evolve.chart.significant}</span>
+      {!cdr ? <span className="evolve-key is-test">{TEXT.evolve.chart.test}</span> : null}
       <span className="evolve-key is-failed">{TEXT.evolve.chart.failed}</span>
       <span className="evolve-key is-below">{TEXT.evolve.chart.belowBaseline}</span>
     </figcaption>
@@ -392,7 +405,7 @@ export function collectSeries(view: EvolveRunView): ChartSeries {
     // A gate score is the one the acceptance decision read. A candidate the
     // gate never measured has no comparable reading, so it is left out of the
     // plot entirely rather than drawn with a different-looking score.
-    const value = candidate.gateScore;
+    const value = view.algorithm === "cdr" ? candidate.score : candidate.gateScore;
     if (value === null || value === undefined || !Number.isFinite(value)) continue;
     significant.push({ index: candidate.nodeIndex, value });
   }
@@ -405,9 +418,11 @@ function boundsOf(
 ): { max: number; maxIndex: number; min: number } {
   const values = series.significant.map((point) => point.value);
   if (view.baselineScore !== null) values.push(view.baselineScore);
-  if (view.bestTestScore !== undefined) values.push(view.bestTestScore);
+  if (view.algorithm !== "cdr" && view.bestTestScore !== undefined) values.push(view.bestTestScore);
 
-  const low = Math.min(0, view.baselineScore ?? (values.length ? Math.min(...values) : 0));
+  const low = view.algorithm === "cdr"
+    ? Math.min(0, ...values)
+    : Math.min(0, view.baselineScore ?? (values.length ? Math.min(...values) : 0));
   const high = values.length ? Math.max(...values) : 1;
   // A normalized score gets the handoff's 0–1 frame; anything else keeps a
   // margin so the best point is not glued to the top edge.

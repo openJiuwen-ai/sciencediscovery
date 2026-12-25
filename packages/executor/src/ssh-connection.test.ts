@@ -151,5 +151,5 @@ test("SSH errors after ready fail only that connection and reject pending comman
   assert.equal(otherClosed, false);
   assert.doesNotThrow(() => clients[0]!.emit("error", new Error("late error")));
   assert.equal(configs[0]!.keepaliveInterval, 15_000);
-  assert.equal(configs[0]!.keepaliveCountMax, 3);
+  assert.equal(configs[0]!.keepaliveCountMax, 16);
 });

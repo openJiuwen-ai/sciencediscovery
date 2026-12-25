@@ -647,6 +647,15 @@ test("a disclosed deferred tool schema is understood, not an unknown event", () 
   assert.equal(state.lastSequence, 7, "the reconnect cursor still moves past it");
 });
 
+test("connector readiness keeps diagnostics and advances the cursor without an unknown event", () => {
+  const event = { summary: "example: degraded; omitted tools: search.", type: "mcp.readiness" } as const;
+  const first = reduceRunStream(emptyRunStream(), event, 1);
+  const replay = reduceRunStream(first, { ...event, agentId: "child" }, 2);
+  assert.deepEqual(replay.mcpReadiness, [event.summary]);
+  assert.equal(replay.unknownEvents, 0);
+  assert.equal(replay.lastSequence, 2);
+});
+
 test("a persisted model.usage record is not an event this build cannot draw", () => {
   // #1109 writes one record per model turn into the main stream so a run's
   // spend can be recomputed from it. The transcript shows tokens through the

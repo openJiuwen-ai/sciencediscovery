@@ -18,9 +18,16 @@ import { diagnosticIds, diagnosticLogPaths, errorDiagnosticSnapshot } from "./er
 import { decodePathParam } from "./path-params.js";
 import { isLoopbackHost, verifyAccountAccessToken } from "./account-verification.js";
 import { randomUUID } from "node:crypto";
+import { createCopyRetryScope } from "./copy-retry-scope.js";
 import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
+import { indexResearchCaseForVersion, pendingEmbeddingCount, recallCases, researchScopeId, retryEmbeddingScope, saveResearchCase, scheduleResearchCaseReconcile, verifyResearchCase } from "../research-cases.js";
+import { continueHistoryLookup } from "../continue-history-lookup.js";
+import { queryResearchHistory, type HistoryMapping } from "../research-history-query.js";
+import { ensureNativeHistoryEvidence, nativeHistoryVerified } from "../research-history-native.js";
+import type { LocalEvidence } from "../research-history-mapping.js";
+import { recallBackends } from "../research-case-index.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly, refusesMatchingGrant } from "@sciencediscovery/schema";
 import { handleExecutionReadiness } from "./execution-readiness.js";
@@ -170,6 +177,10 @@ import { stopEvolveRunsForSessions } from "../evolution/deletion.js";
 import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
+  handleContinueRun as handleEvolveContinueRun,
+  handleCreateRun as handleEvolveCreateRun,
+  handleGetContinuePlan as handleEvolveGetContinuePlan,
+  handleGetContinueReceipt as handleEvolveGetContinueReceipt,
   handleGetCandidate as handleEvolveGetCandidate,
   handleListRuns as handleEvolveListRuns,
   handleRetryRun as handleEvolveRetryRun,
@@ -283,7 +294,7 @@ import {
   isIdeaTreeExecutorSkill,
 } from "@sciencediscovery/idea-tree";
 
-import { isDeliveredRun, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
+import { isDeliveredRun, type SessionStore, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { ExternalWorkspaceError } from "../store/external-workspace.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
@@ -319,7 +330,7 @@ import {
 } from "../artifact-dashboard.js";
 import { MEMORY_GRAPH_UNAUTHORIZED, mgLog, type ObserveUploadFilePayload } from "@sciencediscovery/memory";
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
-import { draftEvolveDirection } from "../evolution/direction-draft.js";
+import { draftEvolveDirection, readWorkspaceEvolveDirection, WORKSPACE_EVOLVE_START } from "../evolution/direction-draft.js";
 import { apiLog, runLog } from "../logging.js";
 import { createMemoryWatch } from "../memory-watch.js";
 import { heapBudget } from "../heap-budget.js";
@@ -652,6 +663,19 @@ async function answerSpecialistRoute<T>(
  * it under. The single-skill and the bulk route share this so both persist the
  * same first use.
  */
+function localHistoryEvidence(store: SessionStore, sessionId: string): LocalEvidence {
+  const versionIds = new Set<string>();
+  const hashes = new Map<string, string>();
+  for (const artifact of store.listArtifacts(sessionId)) {
+    if (artifact.deletedAt) continue;
+    for (const version of store.listArtifactVersions(sessionId, artifact.id)) {
+      versionIds.add(version.id);
+      hashes.set(version.id, version.content.hash);
+    }
+  }
+  return { versionIds, hashes };
+}
+
 async function importJiuwenSwarmSkill(config: JiuwenSwarmAgentConfig, snapshot: RuntimeSkillSnapshot): Promise<string> {
   const tempRoot = join(tmpdir(), randomUUID());
   const packagesRoot = join(tempRoot, "packages");
@@ -836,6 +860,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     mcpCatalog,
     mcpGateway,
     mcpRegistry,
+    caseIndex,
+    semanticRecall,
+    caseRecallAugmenter,
+    historyMappings,
+    historyAdapters,
     memoryGraphClient,
     memoryGraphEnabled,
     memoryGraphSink,
@@ -1630,6 +1659,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       ...(body.port !== undefined ? { port: body.port } : importedPort !== undefined ? { port: importedPort } : {}),
       ...(privateKey !== undefined ? { privateKey } : {}),
       runnerCommand,
+      // Launch settings the settings page saves on their own. They are copied
+      // explicitly like every other field here; leaving them out made the save
+      // look successful (the probe below still ran) while dropping the mounts,
+      // so the next connect started the Runner without them.
+      ...(body.readOnlyBinds !== undefined ? { readOnlyBinds: body.readOnlyBinds } : {}),
+      ...(body.bwrapPath !== undefined ? { bwrapPath: body.bwrapPath } : {}),
       ...(body.trustHostKey ? { trustHostKey: body.trustHostKey } : {}),
       ...(body.username !== undefined
         ? { username: body.username }
@@ -1695,6 +1730,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     return remoteCompute.runnerClient(runnerId);
   };
   const backgroundRouteDeps = { store, evolutionStore, evolveOrchestrator, ideaResearch, shellExecutionRunnerFor };
+  const copyRetryScopeFor = createCopyRetryScope();
 
   const server = createServer(async (request, response) => {
     const requestId = randomUUID();
@@ -1942,7 +1978,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (scopedSession && !["GET", "HEAD", "OPTIONS"].includes(request.method ?? "GET")) {
         const suffix = scopedSession[2] ?? "";
         const management = suffix === "" && request.method === "DELETE"
-          || /^\/(archive|restore|research-continuations|conversation-branches)(?:\/|$)/.test(suffix);
+          || /^\/(archive|restore|research-continuations|conversation-branches)(?:\/|$)/.test(suffix)
+          // History query is a read implemented as POST. An imported snapshot
+          // stays write-locked, but the reader still has to verify citations.
+          || /^\/research-history\/query$/.test(suffix);
         const target = decodePathParam(scopedSession[1]!, "sessionId");
         if (!management && isEvidenceSessionReadOnly(store.getSession(target))) throw new SessionEvidenceLockedError();
       }
@@ -1972,7 +2011,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return sendJson(response, 200, await evolveStatusPayload(true));
       }
       if ((url.pathname.startsWith("/api/evolve/") || /^\/api\/sessions\/[^/]+\/idea-tree(?:\/|$)/.test(url.pathname))
-          && !(request.method === "GET" && /^\/api\/evolve\/runs(?:\/[^/]+\/(?:events|candidates\/[^/]+))?$/.test(url.pathname))
+          && !(request.method === "GET" && /^\/api\/evolve\/runs(?:\/[^/]+\/(?:events|candidates\/[^/]+|round|continue))?$/.test(url.pathname))
+          && !(request.method === "POST" && /^\/api\/evolve\/runs\/[^/]+\/continue$/.test(url.pathname))
           && (await evolveAvailability.refresh()).state !== "ready") {
         return sendError(response, 503, "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
       }
@@ -4708,7 +4748,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // five full preview profiles per read and per 3 s tick, exhausting the
         // default heap on large projects (#1085). The export dialog warms on
         // its own `defaults` request instead.
-        sendJson(response, 200, session);
+        const copyRetryScope = copyRetryScopeFor(session);
+        sendJson(response, 200, copyRetryScope ? { ...session, copyRetryScope } : session);
         return;
       }
       if (sessionMatch && request.method === "PATCH") {
@@ -5398,6 +5439,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
+      const offlineCdrMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/evolve\/offline-cdr$/);
+      if (offlineCdrMatch && request.method === "POST") {
+        const id = decodePathParam(offlineCdrMatch[1]!, "sessionId");
+        const session = store.assertSessionWritable(id);
+        if ((await evolveAvailability.refresh()).state !== "ready") return sendError(response, 503, "Evolve is unavailable.");
+        const result = await evolveOrchestrator.startOfflineCdr(id, session.projectId);
+        if ("refusedBecause" in result) return sendError(response, 409, result.refusedBecause);
+        return sendJson(response, 201, result.run);
+      }
+
       const evolveDraftMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/evolve\/draft$/);
       if (evolveDraftMatch && request.method === "POST") {
         const sessionId = decodePathParam(evolveDraftMatch[1]!, "sessionId");
@@ -5405,6 +5456,25 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const body = await readJson<{ task?: unknown }>(request);
         const task = typeof body.task === "string" ? body.task.trim() : "";
         if (!task || task.length > 8000) return sendError(response, 400, "Enter a task of 1–8000 characters.");
+        const abort = new AbortController();
+        response.once("close", () => abort.abort());
+        const project = store.getProject(session.projectId);
+        const hostId = project ? store.effectiveRunnerIds(sessionId).find((id) => id !== "local") : undefined;
+        if (hostId) {
+          try {
+            await syncRemoteWorkspace({
+              hostId,
+              input: { conflict: "overwrite", direction: "pull", paths: [WORKSPACE_EVOLVE_START] },
+              runnerClient: remoteCompute.runnerClient(hostId),
+              sessionId,
+              store,
+            });
+          } catch {
+            // A disconnected runner does not invalidate a local packaged draft.
+          }
+        }
+        const existing = await readWorkspaceEvolveDirection(store, sessionId);
+        if (existing) return sendJson(response, 200, existing);
         // [F5] getModelApiToken below reads synchronously and throws when the
         // key has not resolved yet; this route matches no secret-surface
         // prefix, so resolve where the read happens.
@@ -5412,8 +5482,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const model = store.getModel(store.resolveRuntimeSettings(sessionId).effective.modelId);
         const apiToken = model && store.getModelApiToken(model.id);
         if (!model || !apiToken) return sendError(response, 409, "Configure a model for this session to generate a draft.");
-        const abort = new AbortController();
-        response.once("close", () => abort.abort());
         const draft = await draftEvolveDirection(store, session, model, apiToken, task, abort.signal);
         if (!draft) return sendError(response, 502, "The model did not return a usable JSON draft.");
         sendJson(response, 200, draft);
@@ -5423,6 +5491,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (url.pathname === "/api/evolve/runs" && request.method === "GET") {
         await handleEvolveListRuns(response, evolutionStore, url.searchParams.get("sessionId"),
           importedSnapshotSessions(store));
+        return;
+      }
+
+      if (url.pathname === "/api/evolve/runs" && request.method === "POST") {
+        await handleEvolveCreateRun(request, response, evolveOrchestrator, store);
         return;
       }
 
@@ -5460,6 +5533,44 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         await handleEvolveRetryRun(
           response, evolutionStore, evolveOrchestrator,
           decodePathParam(evolveRunRetryMatch[1]!, "runId"), store,
+        );
+        return;
+      }
+
+      const evolveRunRoundMatch = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/round$/);
+      if (evolveRunRoundMatch && request.method === "GET") {
+        await handleEvolveGetContinuePlan(
+          response, evolutionStore, decodePathParam(evolveRunRoundMatch[1]!, "runId"),
+        );
+        return;
+      }
+
+      const evolveRunContinueMatch = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/continue$/);
+      if (evolveRunContinueMatch && request.method === "GET") {
+        await handleEvolveGetContinueReceipt(
+          response, evolutionStore, decodePathParam(evolveRunContinueMatch[1]!, "runId"),
+          continueHistoryLookup({
+            store,
+            cas: provenanceRecorder.cas,
+            historyAdapters,
+            historyMappings,
+          }),
+          store,
+        );
+        return;
+      }
+      if (evolveRunContinueMatch && request.method === "POST") {
+        await handleEvolveContinueRun(
+          request, response, evolutionStore, evolveOrchestrator,
+          decodePathParam(evolveRunContinueMatch[1]!, "runId"), store,
+          {
+            retrieveHistory: continueHistoryLookup({
+              store,
+              cas: provenanceRecorder.cas,
+              historyAdapters,
+              historyMappings,
+            }),
+          },
         );
         return;
       }
@@ -5604,6 +5715,189 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
           ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
           config, memoryGraphClient, evolveRuntimeFactory);
+        return;
+      }
+
+      const casesMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-cases$/);
+      if (casesMatch && (request.method === "GET" || request.method === "POST")) {
+        const sessionId = casesMatch[1]!;
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        if (request.method === "POST") {
+          const saved = await saveResearchCase(store, provenanceRecorder.cas, sessionId, await readJson(request));
+          // The case is already durable; indexing is the same follow-up the Agent
+          // tool performs, so both routes leave a scope the status surface agrees
+          // with. The body is the tool's shape, not the raw publication: a caller
+          // needs the case identity, not the catalog rows behind it.
+          await indexResearchCaseForVersion(store, provenanceRecorder.cas, caseIndex, sessionId, saved,
+            semanticRecall);
+          sendJson(response, 201, { caseId: saved.version.content.hash, artifactId: saved.artifact.id,
+            versionId: saved.version.id });
+        } else {
+          const params = url.searchParams;
+          // A restart has no memory of which vectors failed. The first recall of a
+          // scope compares the cases on disk with the vectors for this model and
+          // backfills whatever is missing. It does not delay this answer.
+          scheduleResearchCaseReconcile(store, provenanceRecorder.cas, sessionId, semanticRecall);
+          sendJson(response, 200, await recallCases(store, provenanceRecorder.cas, sessionId, {
+            query: params.get("query") ?? "",
+            ...(params.has("conditions") ? { conditions: params.get("conditions") } : {}),
+            ...(params.has("limit") ? { limit: Number(params.get("limit")) } : {}),
+          }, caseIndex, caseRecallAugmenter));
+        }
+        return;
+      }
+
+      // The index's own status and retry. Both are read-only with respect to
+      // cases: a status answers what the derived index holds, and a retry only
+      // moves entries between index states.
+      const caseIndexMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-cases\/index$/)
+        ?? url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-cases\/index\/retry$/);
+      if (caseIndexMatch) {
+        const sessionId = caseIndexMatch[1]!;
+        const session = store.getSession(sessionId);
+        if (!session) return sendError(response, 404, "Session not found");
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session not found");
+        if (url.pathname.endsWith("/retry")) {
+          if (request.method !== "POST") return sendError(response, 405, "Method not allowed");
+          // Both derived stores are retried, and reported apart: a recovered model
+          // must not read as a recovered index, or the reverse.
+          const index = await caseIndex.retry(scopeId);
+          const semantic = await retryEmbeddingScope(semanticRecall, scopeId);
+          sendJson(response, 200, { ...index, semantic });
+        } else {
+          if (request.method !== "GET") return sendError(response, 405, "Method not allowed");
+          // Same backfill as a recall: opening the status surface is a first access
+          // too, and the panel should not stay empty until somebody searches.
+          scheduleResearchCaseReconcile(store, provenanceRecorder.cas, sessionId, semanticRecall);
+          // The scope's own progress plus every backend that could have answered
+          // it: "why did this miss" is usually one of the three not running.
+          sendJson(response, 200, { ...await caseIndex.scopeStatus(scopeId),
+            // Reported apart from the term index: a semantic channel can be the only
+            // thing failing, and the surface needs a count to offer a retry for.
+            semanticPending: pendingEmbeddingCount(scopeId),
+            backends: await recallBackends(caseIndex, semanticRecall) });
+        }
+        return;
+      }
+
+      // Verification answers whether one recalled case is still citable, and what
+      // a report would cite. It never executes the case's text.
+      const verifyMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-cases\/([a-f0-9]{64})\/verify$/);
+      if (verifyMatch && request.method === "GET") {
+        const sessionId = verifyMatch[1]!;
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        sendJson(response, 200, await verifyResearchCase(store, provenanceRecorder.cas, sessionId, verifyMatch[2]!));
+        return;
+      }
+
+      const historyStatusMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history$/);
+      if (historyStatusMatch && request.method === "GET") {
+        const sessionId = historyStatusMatch[1]!;
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        await historyMappings.load();
+        await ensureNativeHistoryEvidence(historyAdapters);
+        const sequenceReady = Boolean(historyAdapters?.sequence?.native && historyAdapters.sequence.nativeReady);
+        const structureReady = Boolean(historyAdapters?.structure?.native && historyAdapters.structure.nativeReady);
+        sendJson(response, 200, {
+          scopeId,
+          generation: historyMappings.generation(scopeId),
+          nativeVerified: nativeHistoryVerified(historyAdapters),
+          channels: [
+            {
+              channel: "sequence",
+              status: sequenceReady ? "empty" : "unavailable",
+              reason: sequenceReady
+                ? "native MMseqs2"
+                : historyAdapters?.sequence
+                  ? "synthetic sequence adapter; native MMseqs2 is unverified"
+                  : "native MMseqs2 is unverified",
+            },
+            {
+              channel: "structure",
+              status: structureReady ? "empty" : "unavailable",
+              reason: structureReady
+                ? "native Foldseek"
+                : historyAdapters?.structure
+                  ? "synthetic structure adapter; native Foldseek is unverified"
+                  : "native Foldseek is unverified",
+            },
+          ],
+        });
+        return;
+      }
+
+      const historyQueryMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history\/query$/);
+      if (historyQueryMatch && request.method === "POST") {
+        const sessionId = historyQueryMatch[1]!;
+        if (!store.getSession(sessionId)) return sendError(response, 404, "Session not found");
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        await historyMappings.load();
+        await ensureNativeHistoryEvidence(historyAdapters);
+        const result = await queryResearchHistory(store, provenanceRecorder.cas, sessionId, await readJson(request), {
+          mappings: historyMappings,
+          generation: historyMappings.generation(scopeId),
+          ...(historyAdapters ? { adapters: historyAdapters } : {}),
+        });
+        sendJson(response, 200, {
+          ...result,
+          nativeVerified: nativeHistoryVerified(historyAdapters),
+        });
+        return;
+      }
+
+      const historyImportMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history\/import$/);
+      if (historyImportMatch && request.method === "POST") {
+        const sessionId = historyImportMatch[1]!;
+        store.assertSessionWritable(sessionId);
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        const body = await readJson<{ mappings?: HistoryMapping[] }>(request);
+        sendJson(response, 200, await historyMappings.importLocal(scopeId, body.mappings ?? [], localHistoryEvidence(store, sessionId)));
+        return;
+      }
+
+      const historySaveMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history\/mappings$/);
+      if (historySaveMatch && request.method === "POST") {
+        const sessionId = historySaveMatch[1]!;
+        store.assertSessionWritable(sessionId);
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        const mapping = await readJson<HistoryMapping>(request);
+        const local = localHistoryEvidence(store, sessionId);
+        if (!local.versionIds.has(mapping.versionId) || local.hashes.get(mapping.evidenceVersionId) !== mapping.sha256) {
+          return sendError(response, 409, "history mapping local evidence is missing");
+        }
+        await historyMappings.load();
+        const currentGeneration = historyMappings.generation(scopeId);
+        const currentEpoch = historyMappings.sourceEpoch(scopeId, mapping.sourceId);
+        if (mapping.generation !== undefined && mapping.generation !== currentGeneration) {
+          return sendError(response, 409, "late mapping generation cannot revive the current index");
+        }
+        if (mapping.sourceEpoch !== undefined && mapping.sourceEpoch !== currentEpoch) {
+          return sendError(response, 409, "late mapping from a removed source cannot revive the current index");
+        }
+        sendJson(response, 200, await historyMappings.commit({
+          ...mapping,
+          scopeId,
+          generation: currentGeneration,
+          sourceEpoch: currentEpoch,
+        }));
+        return;
+      }
+
+      const historySourceMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/research-history\/sources\/([^/]+)$/);
+      if (historySourceMatch && request.method === "DELETE") {
+        const sessionId = historySourceMatch[1]!;
+        store.assertSessionWritable(sessionId);
+        const scopeId = researchScopeId(store, sessionId);
+        if (!scopeId) return sendError(response, 404, "Session has no research scope");
+        sendJson(response, 200, {
+          removed: await historyMappings.removeSource(scopeId, decodeURIComponent(historySourceMatch[2]!)),
+        });
         return;
       }
 

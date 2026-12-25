@@ -38,6 +38,31 @@ class ManagedEnvironmentValidationTests(unittest.TestCase):
         self.assertEqual(validator.import_name("scikit-learn"), "sklearn")
         self.assertEqual(validator.import_name("protobuf"), "google.protobuf")
 
+    def test_typing_extensions_requires_distribution_in_selected_environment(self) -> None:
+        manifest = SCRIPT.parent.parent / "requirements.txt"
+        requirements = [
+            item for item in validator.read_requirements(manifest)
+            if item.distribution == "typing-extensions"
+        ]
+
+        def missing(name: str) -> str:
+            raise PackageNotFoundError(name)
+
+        self.assertEqual(
+            validator.validate_environment(
+                requirements, importer=lambda _: object(), distribution_version=missing,
+            ),
+            ["missing distribution typing-extensions"],
+        )
+        imported: list[str] = []
+        self.assertEqual(
+            validator.validate_environment(
+                requirements, importer=imported.append, distribution_version=lambda _: "4.16.0",
+            ),
+            [],
+        )
+        self.assertEqual(imported, ["typing_extensions"])
+
     def test_complete_environment_passes(self) -> None:
         installed = {"numpy": "1.26.4", "jinja2": "3.1.6", "fsspec": "2026.7.0"}
         errors = validator.validate_environment(

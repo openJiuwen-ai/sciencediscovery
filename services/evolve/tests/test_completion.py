@@ -351,10 +351,12 @@ def test_socket_that_keeps_reading_cannot_extend_wall_deadline(monkeypatch):
 # separate sinks, and a genuine empty answer keeps the old one.
 
 
-def test_a_call_abandoned_by_a_stop_reports_cancellation_not_a_failure(monkeypatch):
+@pytest.mark.parametrize("structured", [False, True])
+def test_a_call_abandoned_by_a_stop_reports_cancellation_not_a_failure(monkeypatch, structured):
     import io
 
     from sciencediscovery_evolve.cancellation import StopGate
+    from sciencediscovery_evolve.completion import ChatRequest
 
     gate = StopGate()
     started, release = threading.Event(), threading.Event()
@@ -373,7 +375,8 @@ def test_a_call_abandoned_by_a_stop_reports_cancellation_not_a_failure(monkeypat
     )
     timer.start()
     try:
-        assert complete("hello", on_failure=failures.append,
+        prompt = ChatRequest([{"role": "user", "content": "hello"}], [], 100, 5) if structured else "hello"
+        assert complete(prompt, on_failure=failures.append,
                         on_cancelled=cancellations.append) == ""
     finally:
         release.set()

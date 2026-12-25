@@ -66,6 +66,29 @@ export function registerRemoteHost(
   });
 }
 
+/**
+ * Save which host directories this machine's sandboxes may read, and which
+ * bubblewrap binary they should use.
+ *
+ * Both are launch settings: the Runner receives them through its environment
+ * when it is started, so a saved change takes effect on the next connect, not
+ * on the running process. The caller says so instead of reconnecting under the
+ * operator without asking.
+ */
+export function saveRunnerSandbox(
+  client: ApiClient,
+  host: RemoteHostTarget,
+  values: { readOnlyBinds: string[]; bwrapPath: string | null },
+): Promise<RemoteHostTarget> {
+  return registerRemoteHost(client, {
+    alias: host.alias,
+    connectionKind: host.connectionKind,
+    id: host.id,
+    readOnlyBinds: values.readOnlyBinds,
+    bwrapPath: values.bwrapPath,
+  });
+}
+
 /** Replace the login credentials of an SSH machine and probe with them. The
  *  response is that probe, so a save that works shows as working. */
 export function updateRemoteHostCredentials(

@@ -2,7 +2,7 @@
 name: evolve-design
 description: Design iterative searches over programs, prompts, documents or other candidates against a measurable target. Use for /evolve-design or requested repeated optimization; not one-off fixes, refactors or code questions.
 metadata:
-  version: 1.3.0
+  version: 1.4.0
 ---
 
 # Designing an evolution search
@@ -14,11 +14,110 @@ scoring that cannot shows up as a flat run, not as an error.
 
 ## How to run this
 
-**Algorithm first.** The user's `/evolve-design` command may carry `--algorithm puct` or
-`--algorithm openevolve`; if unset, ask. PUCT ranks candidates over a tree, OpenEvolve over
-MAP-Elites islands. The four steps and the scoring modes are identical for both, so design
-the scorecard, the split and the starting point the same way and only set `algorithm` in
-`create_evolve_run`.
+**Algorithm first.** The user's `/evolve-design` command may carry `--algorithm puct`,
+`--algorithm openevolve`, or `--algorithm cdr`; if unset, ask. PUCT ranks candidates over a
+tree, OpenEvolve over MAP-Elites islands. Those two share the four steps below. `cdr` is the
+fixed-length antibody search: read **CDR search** and do not design a program, a dataset split,
+or a tree.
+
+**CDR search.** When the command says `--algorithm cdr`, the candidate is one antibody
+sequence, not a program. The starting point is JSON with `sequence` (amino acids),
+`cdr_regions` (inclusive 1-based ranges), `chain` (default `D`), `target_sequence`, and
+`target_chain`. Optional `target_hotspots` lists 1-based positions on the target chain.
+`candidates_per_cycle` defaults to 8; a value of 1 is valid. `expansions` caps the
+number of committed children. `cycles` defaults to `ceil(expansions / candidates_per_cycle)`;
+failed cycles consume a cycle after `cycle_retry_limit` retries (default 2), without
+inventing a scored child. Set
+`algorithm` to `cdr` and `mode` to `npu_job`. `editableFields` is `["sequence"]` so the
+probe can damage that field; the engine itself only writes inside `cdr_regions`.
+`evaluatorSource` is the whole of `scripts/cdr_opendde_evaluator.py` in this skill. The
+runner needs `OPENDDE_CODE_DIR`, `OPENDDE_CHECKPOINT`, and `OPENDDE_PYTHON` when the job
+interpreter is not the OpenDDE environment. `OPENDDE_ROOT_DIR` defaults to the
+checkpoint directory's parent, where `common/components.cif` already lives.
+
+**CPU dry run.** When the user asks to exercise the search without an NPU, set the run's
+`engine` to `cdr_mock` and keep everything else the same. It is this same engine with the
+NPU measurement replaced by a deterministic CPU heuristic: routing, phases, gate, quality
+check, population, retries, budget and events are the production ones, and the model calls
+are real when the run has a model. The scores are synthetic — every reading carries
+`metrics.mock = true` and `formula = "cdr-mock-v1"` and the run log opens with a cdr-mock
+line. Never present a mock score as structural evidence, and say which engine produced a
+number whenever results are discussed. `docs/zh/developer-docs/evolve-cdr-mock.md` has the
+scenarios (`gate_fail`, `runner_lost_once`, `empty`, `slow`) and the CLI.
+
+Before the first candidate, the NPU job runs one probe (`{"probe": true}`) under
+`OPENDDE_PYTHON`. It checks the NPU devices, rdkit, biotite, the fold code and checkpoint,
+the ESM-2 package and weights, the harness modules, the SolubleMPNN weights, and the
+LigandMPNN code. A missing component is installed when it has a pinned source: the pip
+packages `fair-esm==2.0.0`, `rdkit==2025.9.3`, `biotite==1.4.0` (with `--no-deps`), and the
+weights ESM-2 (`biohub/esm2_t33_650M_UR50D` at the colleague's revision, through
+`hf-mirror.com`), SolubleMPNN (`files.ipd.uw.edu`), and `opendde_abag.pt` (the pinned
+Hugging Face revision, SHA-256 checked). The three code trees (OpenDDE, OpenDDE-Harness,
+LigandMPNN) are reproduced: a clone at the pinned upstream commit, with the colleague's
+local changes applied from `skills/evolve-design/patches/`. The result must match the
+colleague's tree digest, or the install fails. Everything installs under `SD_DEPS_DIR`, which defaults to
+`/data1/gs_agent/sciencediscovery-deps`, a directory beside the colleague's OpenDDE tree
+and never inside it. A location resolves to the colleague's copy when it exists, and
+otherwise to the sibling install. A skill whose checks still fail is switched off for the
+run (weight 0) and the log says why. ESM-2 scoring is required for every route, so
+missing ESM-2 or harness modules refuse the whole search. If the fold itself cannot run, or no skill can run,
+the search is refused with those reasons.
+
+One cycle picks one skill. Default `router_selection_strategy` is `agent`:
+the run's chat model chooses among legal skills using CRLF2 priors (point
+`0.5`, full redesign `0.1`, ESM-2 `0.2`, SolubleMPNN `0.2`). Set the strategy
+to `weighted` to force `protein-design-router` sampling. Optional
+`skill_weights` and `parent_fitness_uniform_fraction` (default `0.1`) in the
+starting JSON match the harness knobs. `reflection_interval` (harness default
+`20`; the CRLF2 ds10 config sets `1`) decides when the chat model reflects: after
+cycle N only when N + 1 is a multiple of it, and otherwise the latest reflection
+stays in the prompt, as the harness does. Point mutation uses the chat model for
+1–3 CDR substitutions; full redesign assigns every mutable CDR site then keeps
+real changes; both then NPU-fold only. ESM-2 or SolubleMPNN still run inside
+one NPU job: that job generates the harness batch, folds the first sequence,
+and leaves the rest in `portfolio` for later folds. ESM-2 fills new CDR sites before a second amino
+acid at a used site. SolubleMPNN samples unique sequences at temperature 0.1,
+retrying at most three times with the seed incremented. A sequence already in
+the batch and already folded is dropped; the search does not walk to the next
+ranked substitution. Both model steps are child processes under
+`OPENDDE_PYTHON`, and each exits before the next step. Do not invent ESM or
+MPNN mutations in the chat. The fold is its own child process so rdkit loads before
+OpenDDE. The printed
+`loss` is the VHH confidence loss minus `0.1` times the ESM-2 pseudo-log-likelihood;
+`score = -loss`, so higher is better. Missing or non-finite likelihood refuses the
+measurement; a structure-only score must never compete with the full objective. A fold that finishes also
+has to pass the 5 Å gate: more than half of the interface residues are CDR, and, when
+hotspots are given, CDR3 touches at least one. The last `cdr_regions` range is CDR3.
+A failed gate is `ran: true` with `gate_passed: false` and does not enter the population.
+A sequence that is not amino acids, or a fold that fails, is `ran: false` and does not
+enter the population.
+The model proxy runs bounded Analyze, Reflect and Quality role sessions, with pinned
+Harness skill text, system messages and validated structured outputs. Analyze runs once;
+Reflect can call current-cycle PLIP, epitope and run-history tools. Tool failures are
+reported as unavailable evidence. Complete complexes and confidence files are retained
+in the runner session workspace under `.evolve/cdr-artifacts/`; tools select current-run
+candidate IDs rather than arbitrary paths. Optional ProTrek searches use the configured
+`OPENDDE_PROTREK_ENDPOINT` (passed to `PROTREK_ENDPOINT` in the model environment).
+Reflection directives feed the next design. Quality failures retry the uncommitted cycle;
+quality verdicts and population constraints are committed as one batch. Public Harness
+developability evidence remains the documented stub.
+
+The JSON also supports `population_size`, `constrained_min_cdr_distance`,
+`constrained_max_position_reuse_fraction`, `constrained_max_mutation_reuse_fraction`,
+`quality_check_enabled`, `quality_check_threshold`, `parent_selection_strategy`, parent
+fitness temperature settings, `seed`, `cycle_schedule`, `bootstrap_full_redesign_cycles`,
+`stagnation_full_redesign_threshold`, and bounded phase time/token settings. See
+`docs/zh/developer-docs/evolve-cdr.v4.md` in the repository for the versioned contract.
+
+Do not start a resident OpenDDE service. Skip the dataset split and the PUCT/OpenEvolve
+search knobs. The checkpoints still happen: what is better (higher score), the JSON starting
+point, the cost from `get_evolve_budget` (the `cdr` ceiling, not the program-rewrite one),
+then `create_evolve_run`.
+
+Lookups and checks that sit beside a CDR search are separate skills: `pdb-lookup`,
+`uniprot-lookup`, `pubmed-lookup`, `epitope-analysis`, `structure-analysis`,
+`evolutionary-analysis`, and `developability-filter`. Use one when the user asks
+for that evidence. Their output is not the search score.
 
 **Pace second.** The command may carry `--no-confirm`, which means the user has chosen to let the
 design and the launch run in one pass: do steps 1–4 yourself, without stopping for a reply between
@@ -325,7 +424,7 @@ does. Set one only for a reason you can give in a line:
 > will actually get, times the expansion count, against the run's total token cap. Call it rather
 > than guessing: the ceiling depends on whether this endpoint can turn thinking off at all, and
 > an endpoint that cannot is priced as a thinking run (96k per call for puct, 128k for
-> openevolve) however the run is configured. If the reply says thinking is `enabled` with a note,
+> openevolve, 32k for cdr) however the run is configured. If the reply says thinking is `enabled` with a note,
 > say that to the user in the checkpoint instead of promising "thinking off" — they are approving
 > the budget, not the setting. Mention `search` only if you set it, in one line saying why;
 > otherwise leave it out. This is the last point before real money is spent — say so plainly, and

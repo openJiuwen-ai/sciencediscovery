@@ -49,6 +49,19 @@ import { CandidateSources } from "../evolution/candidates.js";
 import { RunTokenRegistry } from "../evolution/llm-proxy.js";
 import { EvolveOrchestrator } from "../evolution/orchestrator.js";
 import { EvolveAvailability } from "../evolution/availability.js";
+import { CaseIndexService, DisabledCaseIndex, FileCaseIndex } from "../research-case-index.js";
+import { PersistentHistoryMappingStore } from "../research-history-mapping.js";
+import { cleanupEvolveDesignMemoryScopes } from "../evolution/design-memory-cleanup.js";
+import {
+  createNativeHistoryAdapters,
+  createNativeHistoryRunner,
+  nativeHistoryConfigFromEnv,
+  nativeHistoryEnabled,
+} from "../research-history-native.js";
+import { TurnObservations } from "../turn-observations.js";
+import type { CaseRecallAugmenter } from "../research-cases.js";
+import { HttpEmbeddingBackend, SemanticCaseIndex, SemanticRecall } from "../research-case-semantic.js";
+import { retireEmbeddingScopes, scheduleResearchCaseReconcile } from "../research-cases.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";
@@ -57,9 +70,10 @@ import { endpointCanDisableThinking } from "../evolution/model-thinking.js";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
 import { stopEvolveRunForSession } from "../evolution/stop-run.js";
 import { readEvolveDirection } from "@sciencediscovery/schema";
+import { evolveSummaryMarkdown, publishMeasuredDesign, registerEvolveSummary, registerStagedDesigns } from "../evolution/design-artifacts.js";
 import { isEvolveCommand, evolveCommandApprovesUnisolated } from "@sciencediscovery/evolve";
 import type { EvolveRuntimeFactory } from "../runs/index.js";
-import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, scheduleSessionRuns } from "../runs/index.js";
+import { ensureConnectorContinuation, publishApprovalModeChange, recoverSessionRuns, registerCaseIndex, scheduleSessionRuns } from "../runs/index.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
 import { isRunnableQueuedRun, SessionStore } from "../store.js";
@@ -101,6 +115,14 @@ export interface ApiServerDependencies {
   /** Test/embedding seam: use an already-constructed store (e.g. to inject a
    *  deletion/journal failure at the HTTP boundary). */
   sessionStore?: SessionStore;
+  /** Test seam: replace the derived case index (its switch, backend, or both). */
+  caseIndex?: CaseIndexService;
+  /** Test seam: replace the turn-observation store. */
+  turnObservations?: TurnObservations;
+  /** Test seam: synthetic sequence/structure adapters. Production leaves native channels unverified. */
+  historyAdapters?: Partial<Record<"sequence" | "structure", import("../research-history-query.js").HistoryChannelAdapter>>;
+  /** Optional semantic recall channel (T07). Absent leaves recall on text alone. */
+  caseRecallAugmenter?: CaseRecallAugmenter;
 }
 
 async function initializeComponent<T>(component: string, operation: () => Promise<T>): Promise<T> {
@@ -176,6 +198,43 @@ export function createPlatformServices(
     uploadMaxFileBytes: config.workspaceUpload.maxFileBytes,
     uploadMaxRequestBytes: config.workspaceUpload.maxRequestBytes,
   }, config.memoryGraph.neo4jPassword, config.memoryGraph.available !== false, config.accountsBaseUrl);
+  // The case index is derived data: it follows deletions rather than owning them,
+  // and stays switched off unless the deployment asks for it.
+  const caseIndex = dependencies.caseIndex ?? new CaseIndexService(config.caseIndex?.enabled
+    ? new FileCaseIndex(config.dataDir)
+    : new DisabledCaseIndex("case index disabled by configuration"));
+  store.deletions.subscribe((scopes) => caseIndex.retire(scopes));
+  // Turn observations outlive a failed index but retire with their scope: they are
+  // the only record of what a turn saw before any case was saved from it.
+  const turnObservations = dependencies.turnObservations ?? new TurnObservations(config.dataDir);
+  store.deletions.subscribe((scopes) => Promise.all(scopes.map((scope) => turnObservations.retire(scope))).then(() => undefined));
+  // History mappings are derived too: the last reader leaving a scope must drop
+  // the previous generation so a late native commit cannot revive it.
+  const historyMappings = new PersistentHistoryMappingStore(config.dataDir);
+  store.deletions.subscribe((scopes) => historyMappings.retire(scopes));
+  store.deletions.subscribe((scopes) => cleanupEvolveDesignMemoryScopes(config.dataDir, [...scopes]));
+  let historyAdapters = dependencies.historyAdapters;
+  // Semantic recall is opt-in: with no embedding service configured this is
+  // undefined, and recall answers from keywords exactly as before. A test may also
+  // inject a plain augmenter, which has no vectors to write — hence two names.
+  const semanticRecall: SemanticRecall | undefined = dependencies.caseRecallAugmenter
+    ? undefined
+    : config.caseSemantic
+      ? new SemanticRecall(new HttpEmbeddingBackend(config.caseSemantic),
+        new SemanticCaseIndex(config.dataDir, config.caseSemantic.model))
+      : undefined;
+  const caseRecallAugmenter: CaseRecallAugmenter | undefined = dependencies.caseRecallAugmenter ?? semanticRecall;
+  if (semanticRecall) {
+    store.deletions.subscribe(async (scopes) => {
+      // The queue goes first: a vector already in flight must be told the scope is
+      // gone before its write lands, and queued work for it is dropped outright.
+      retireEmbeddingScopes(scopes);
+      await Promise.all(scopes.map((scope) => semanticRecall.forget(scope)));
+    });
+  }
+  // The run path reads both from a process-wide registry rather than through
+  // eleven positional arguments; this is the single place that fills it.
+  registerCaseIndex(caseIndex, turnObservations, caseRecallAugmenter, semanticRecall);
   const skillCatalog = new SkillCatalog(config.dataDir, repositoryRoot);
   const runnerClient = new RunnerClient(config.runnerUrl, config.runnerToken, () => store.resolveProxy());
   // Execution router: registry + capability probing (reuses the runner's
@@ -244,6 +303,17 @@ export function createPlatformServices(
     );
   };
   const provenanceRecorder = new ProvenanceRecorder(config.dataDir, store, memoryGraphSink);
+  // Native MMseqs2/Foldseek stay off unless the deployment asks for them.
+  // Injected test adapters keep their synthetic contract. A ready remote host
+  // alone does not open these channels.
+  if (!historyAdapters && nativeHistoryEnabled()) {
+    historyAdapters = createNativeHistoryAdapters({
+      store,
+      cas: provenanceRecorder.cas,
+      mappings: historyMappings,
+      runner: createNativeHistoryRunner(nativeHistoryConfigFromEnv()),
+    });
+  }
   const mcpRegistry = createMcpSourceRegistry();
   // Sources register before discovery. They still use the existing MCP governance broker.
   const connectorPlugins = createPluginScope(builtinMcpSourcePlugins, dependencies.disabledConnectorPlugins);
@@ -349,6 +419,27 @@ export function createPlatformServices(
   const evolveCandidates = new CandidateSources(
     config.dataDir, process.env.SCIENCE_AGENT_EVOLVE_CANDIDATE_DIR?.trim() || undefined,
   );
+  const remoteCompute = dependencies.remoteCompute ?? new RemoteComputeClient(
+    config.sshConfigPath,
+    async (hostId) => store.remoteHostSshAccess(hostId),
+    {
+      logger: apiLog,
+      // Machines on an isolated network cannot fetch the environment
+      // provisioner themselves; this installation keeps one per architecture
+      // and hands it over when it deploys their Runner.
+      provisionerCacheDir: resolve(config.dataDir, "provisioners"),
+      // The Runner cannot reach a proxy that lives on this machine only: forwarded as-is
+      // it would aim every outbound request at itself. A loopback proxy stays local to
+      // the API process and the remote Runner keeps its own environment instead.
+      environmentProxy: () => {
+        const proxy = store.resolveProxy();
+        if (proxy.mode === "url" && isLoopback(proxy.url)) {
+          throw new Error("The global proxy uses localhost on this machine and cannot be forwarded to a remote Runner. Point the proxy at an address the remote machine can reach, or choose environment mode so the Runner uses its own proxy settings.");
+        }
+        return proxy;
+      },
+    },
+  );
   const evolveOrchestrator = new EvolveOrchestrator(
     evolutionStore,
     new EvolveSidecarClient({ internalToken: config.evolve.internalToken, url: config.evolve.url, connection: () => evolveAvailability.connection() }),
@@ -449,6 +540,34 @@ export function createPlatformServices(
           ],
           searchId: run.id,
           sessionId: run.sessionId,
+        });
+      },
+      publishMeasurement: async ({ run, codeHash }) => {
+        const code = await evolveCandidates.read(run.id, codeHash);
+        if (code === undefined) return;
+        await publishMeasuredDesign({
+          code,
+          codeHash,
+          notify: (input) => provenanceRecorder.notifyArtifactRegistered(input),
+          put: (bytes) => evolveCas.put(bytes),
+          remoteCompute,
+          runId: run.id,
+          sessionId: run.sessionId,
+          store,
+        });
+      },
+      publishSummary: async ({ bestNodeIndex, events, run }) => {
+        const steps = events.flatMap((event) => (
+          event.type === "expanded"
+            ? [{ changeSummary: event.changeSummary, nodeIndex: event.nodeIndex, score: event.score }]
+            : []
+        ));
+        await registerEvolveSummary({
+          fallbackMarkdown: evolveSummaryMarkdown(steps, bestNodeIndex),
+          notify: (input) => provenanceRecorder.notifyArtifactRegistered(input),
+          put: (bytes) => evolveCas.put(bytes),
+          sessionId: run.sessionId,
+          store,
         });
       },
     },
@@ -631,6 +750,9 @@ export function createPlatformServices(
   return {
     connectorPlugins,
     artifactManager,
+    caseIndex,
+    semanticRecall,
+    caseRecallAugmenter,
     customMcpServers,
     evolutionStore,
     evolveAvailability,
@@ -652,34 +774,13 @@ export function createPlatformServices(
     paperService,
     permissionDecisions: new PermissionDecisionQueue(),
     provenanceRecorder,
-    // Credentials and trusted host keys live in the store, so the compute
-    // client asks for them per machine instead of inheriting an ambient SSH
-    // agent or the user's known_hosts.
-    remoteCompute: dependencies.remoteCompute ?? new RemoteComputeClient(
-      config.sshConfigPath,
-      async (hostId) => store.remoteHostSshAccess(hostId),
-      {
-        logger: apiLog,
-        // Machines on an isolated network cannot fetch the environment
-        // provisioner themselves; this installation keeps one per architecture
-        // and hands it over when it deploys their Runner.
-        provisionerCacheDir: resolve(config.dataDir, "provisioners"),
-        // The Runner cannot reach a proxy that lives on this machine only: forwarded as-is
-        // it would aim every outbound request at itself. A loopback proxy stays local to
-        // the API process and the remote Runner keeps its own environment instead.
-        environmentProxy: () => {
-          const proxy = store.resolveProxy();
-          if (proxy.mode === "url" && isLoopback(proxy.url)) {
-            throw new Error("The global proxy uses localhost on this machine and cannot be forwarded to a remote Runner. Point the proxy at an address the remote machine can reach, or choose environment mode so the Runner uses its own proxy settings.");
-          }
-          return proxy;
-        },
-      },
-    ),
+    remoteCompute,
     runnerClient,
     skillCatalog,
     store,
     webBroker,
+    historyMappings,
+    historyAdapters,
   };
 }
 
@@ -721,9 +822,11 @@ export async function initializePlatformServices(
     provenanceRecorder,
     remoteCompute,
     runnerClient,
+    semanticRecall,
     skillCatalog,
     store,
     webBroker,
+    historyMappings,
   } = services;
   await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   const connectorPlugins = await services.connectorPlugins;
@@ -742,6 +845,24 @@ export async function initializePlatformServices(
   }
   store.setAvailableSkillIds(skillCatalog.ids());
   await initializeComponent("session_store", () => store.load());
+  await initializeComponent("history_mappings", () => historyMappings.load());
+  // A process that died after the catalog delete may have left derived rows.
+  // Walk each scope once: drop term rows the catalog no longer has, and queue
+  // vectors this model is missing. Term recovery does not need the semantic channel.
+  for (const project of store.listProjects()) {
+    for (const session of store.researchSessions(project.id)) {
+      scheduleResearchCaseReconcile(store, provenanceRecorder.cas, session.id, semanticRecall);
+    }
+  }
+  // A search can finish before its structure files are pulled. Register any
+  // design the workspace already holds so the panel is not empty after a restart.
+  await registerStagedDesigns({
+    notify: (input) => provenanceRecorder.notifyArtifactRegistered(input),
+    put: (bytes) => provenanceRecorder.cas.put(bytes),
+    store,
+  }).catch((error: unknown) => {
+    apiLog.warn("design_artifact_register_failed", { errorMessage: shortErrorMessage(error) });
+  });
   // A first install opens on one real Session rather than an empty sidebar.
   // Its own runs are finished, so run recovery leaves them alone. A sample
   // that cannot be written costs the user a convenience, not the service,

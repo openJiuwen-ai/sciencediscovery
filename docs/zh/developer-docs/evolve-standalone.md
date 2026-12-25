@@ -3,12 +3,13 @@
 > 本文是面向维护者的引擎内部与部署说明。想了解 `/evolve-design` 是什么、什么时候用、怎么跑，
 > 请看[程序演进](../core/evolve.md)与[使用PUCT优化一个文本压缩算法](../domains/evolve-a-solution.md)。
 
-`services/evolve` 是一个 Python FastAPI 进程，跑演进搜索。它支持两种搜索引擎：
+`services/evolve` 是一个 Python FastAPI 进程，跑演进搜索。它支持三种搜索引擎：
 
 - **PUCT**（`puct_engine.py`）：flat-PUCT 树搜索，通过访问次数和排名引导探索。适合在一个起点上持续精炼。
 - **OpenEvolve**（`openevolve_engine.py`）：MAP-Elites 多岛搜索 + 环形迁移，按代码复杂度和多样性分箱归档。适合解空间宽、容易早熟收敛的任务。
+- **CDR**（`cdr_engine.py`）：固定长度抗体序列的种群。一轮按 harness 抽一个技能，ESM-2 或 SolubleMPNN，一次生成一批序列再逐条折叠，并把 ESM-2 似然加进同一次损失。Python 拒绝框架位点。设计见 [CDR 序列搜索 v2](evolve-cdr.v2.md)，v1 保留没有这两项时的行为。
 
-两个引擎共用 Domain 接缝（四种评分模式）、事件流、沙箱、模型代理和探针——只换算法核心（`PuctTree` ↔ `OpenEvolveArchive`）。`algorithm` 字段选择引擎，`/evolve-design` 命令让用户在发送前选择。
+PUCT 与 OpenEvolve 共用 Domain 接缝（四种评分模式）、事件流、沙箱、模型代理和探针——只换算法核心（`PuctTree` ↔ `OpenEvolveArchive`）。CDR 共用同一条 `Engine.run` 和事件流，候选是序列而不是 Python。`algorithm` 字段选择引擎，`/evolve-design` 命令让用户在发送前选择。
 
 本文回答两个问题：引擎之间有何差异，以及把侧车从仓库里拿出去当独立后端运行要做什么。
 
@@ -16,7 +17,7 @@
 
 ---
 
-## 0. 两个引擎的差异
+## 0. PUCT 与 OpenEvolve 的差异
 
 PUCT 和 OpenEvolve 共用同一套骨架（Domain 接缝、事件流、沙箱、模型代理、探针），只换算法核心。差异在三个维度：
 

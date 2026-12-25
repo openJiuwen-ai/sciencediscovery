@@ -281,10 +281,15 @@ def managed_python_errors(cfg: dict[str, Any]) -> list[str]:
     if pipeline_home:
         ph = posix_path(pipeline_home).rstrip("/")
         blocked_fragments.extend([f"{ph}/venv/", f"{ph}/python_user/", f"{ph}/bin/"])
+    # A host pipeline venv stays rejected even when the managed-env gate is off.
+    # ANTIBODY_REQUIRE_SCIENCEDISCOVERY_ENV=0 only skips the scientific-env path
+    # requirement, so a conda interpreter outside those fragments can run.
     if any(fragment and fragment in py_text for fragment in blocked_fragments):
         errors.append(f"python points at a host pipeline environment, not ScienceDiscovery managed env: {py_text}")
+    if not require_managed_env():
+        return errors
     managed_env_python = "/scientific-envs/revisions/" in py_text or py_text.startswith("/opt/science-env/")
-    if require_managed_env() and not managed_env_python:
+    if not managed_env_python:
         errors.append(
             "python must come from the ScienceDiscovery selected scientific environment "
             f"(SCIENCE_ENV_PYTHON or /opt/science-env/bin/python), got: {py_text}"

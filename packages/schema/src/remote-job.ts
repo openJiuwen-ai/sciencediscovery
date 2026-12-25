@@ -152,6 +152,21 @@ export interface RemoteHostTarget {
   /** Pre-installed executable or absolute executable path; never a shell expression. */
   runnerCommand: string;
   /**
+   * Host directories mounted read-only into every sandbox this Runner starts,
+   * at the same absolute path on the machine.
+   *
+   * This is how an environment that is already installed — an OpenDDE tree, a
+   * conda prefix, a model directory — is reused instead of installed again.
+   * The paths are absolute host paths; the product never invents them.
+   */
+  readOnlyBinds?: string[];
+  /**
+   * `bwrap` binary to use for this machine's sandboxes, when the distribution's
+   * own copy cannot run them (for example an old build without `--clearenv`).
+   * Published to the Runner as `SCIENCE_AGENT_BWRAP_PATH`.
+   */
+  bwrapPath?: string;
+  /**
    * Whether the machine answered just now. Response-only, never persisted, and
    * only filled in while no Runner is connected — a connected Runner is proof
    * enough that the machine is up.
@@ -227,6 +242,10 @@ export interface RegisterRemoteHostRequest {
   /** Optional SSH port; omit for the default 22. */
   port?: number | null;
   runnerCommand?: string;
+  /** Absolute host paths to mount read-only into this machine's sandboxes. `[]` clears the list. */
+  readOnlyBinds?: string[];
+  /** `bwrap` binary for this machine's sandboxes; `null` clears it. */
+  bwrapPath?: string | null;
   /** Required for `direct`: the runner's `SCIENCE_AGENT_RUNNER_TOKEN`. Stored encrypted, never returned. */
   token?: string;
   /** Login user for `ssh` machines. */

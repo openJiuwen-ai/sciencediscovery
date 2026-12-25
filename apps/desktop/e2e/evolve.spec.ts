@@ -1280,7 +1280,7 @@ test("the custom-parameter panel states the run limits and never rewrites a prog
   const budget = dialog.locator(".evolve-json-budget");
   await expect(budget).toContainText("运行限制参考（不是本面板的设置）");
   expect(await budget.evaluate((node) => (node as HTMLDetailsElement).open)).toBe(false);
-  await expect(budget.locator("summary")).toContainText("expansions 1–40 次");
+  await expect(budget.locator("summary")).toContainText("expansions 1–100 次");
   await expect(budget.locator("summary")).toContainText("maxTokens 上限 600000 tokens");
   await expect(budget.locator("summary")).toContainText("maxSeconds 固定 7200 秒");
   // A visible control says the reference opens; a static-looking block hid the
@@ -1302,7 +1302,7 @@ test("the custom-parameter panel states the run limits and never rewrites a prog
   expect(await budget.evaluate((node) => (node as HTMLDetailsElement).open)).toBe(true);
   // The chevron turns when the block opens.
   await expect.poll(async () => (await indicator()).transform).not.toBe(closed.transform);
-  await expect(budget.locator('[data-budget-field="expansions"]')).toContainText("整数 1–40 次");
+  await expect(budget.locator('[data-budget-field="expansions"]')).toContainText("整数 1–100 次");
   await expect(budget.locator('[data-budget-field="workers"]')).toContainText("expansions ≥ 4 × workers");
   await expect(budget.locator('[data-budget-field="maxTokens"]')).toContainText("上限 600000 tokens");
   await expect(budget.locator('[data-budget-field="maxSeconds"]')).toContainText("服务端固定 7200 秒，不可设置");

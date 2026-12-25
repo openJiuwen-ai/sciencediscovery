@@ -1,0 +1,115 @@
+/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ * Licensed under the Apache License, Version 2.0 (the "License"). */
+
+.case-notes,
+.case-notes :is(form, label, article) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+}
+
+.case-notes {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.case-notes details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.case-notes details[open] > summary { margin-bottom: 8px; }
+.case-notes label { gap: 3px; color: var(--text-secondary); }
+
+.case-notes .case-notes-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  min-width: 0;
+  gap: 6px;
+}
+
+.case-notes :is(input, select, textarea, button) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.case-notes :is(input, select, textarea) { width: 100%; }
+.case-notes .case-notes-row > :is(input, select, label) { flex: 1 1 9rem; }
+.case-notes select { text-overflow: ellipsis; }
+.case-notes textarea { min-height: 34px; resize: vertical; }
+.case-notes :is(input, textarea)::placeholder { color: var(--text-hint); }
+
+.case-notes button {
+  justify-self: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.case-notes button:hover:not(:disabled) { background: var(--surface-hover); }
+
+.case-notes button.case-notes-primary {
+  border-color: transparent;
+  background: var(--primary-strong);
+  color: white;
+  font-weight: 600;
+}
+
+.case-notes button.case-notes-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary-strong) 88%, black);
+}
+
+.case-notes :is(input, select, textarea, button):disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.case-notes :is(summary, input, select, textarea, button):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.case-notes article {
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.case-notes p { margin: 0; white-space: pre-wrap; }
+.case-notes small { font-size: 11px; color: var(--text-hint); }
+.case-notes [role="alert"] { color: var(--danger-deep); }
+
+@media (prefers-color-scheme: dark) {
+  .case-notes {
+    color-scheme: dark;
+    --surface-subtle: #202328;
+    --surface: #16191d;
+    --surface-hover: #303741;
+    --border-soft: #393f49;
+    --border-strong: #636d7c;
+    --text: #f1f3f5;
+    --text-secondary: #d4d9e1;
+    --text-hint: #b7c1ce;
+    --primary: #87b9ff;
+    --primary-strong: #205fbe;
+    --danger-deep: #ffaba6;
+  }
+}

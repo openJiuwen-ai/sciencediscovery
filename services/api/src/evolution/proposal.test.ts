@@ -465,6 +465,42 @@ test("a refusal names what to change, because its reader is the designer", async
     const result = await startProposedRun(proposal(over), d);
     assert.match(result.refusedBecause ?? "", expected, JSON.stringify(over));
   }
+  const cdr = await startProposedRun(proposal({
+    algorithm: "cdr",
+    startingPointPath: undefined,
+    startingPointText: JSON.stringify({ sequence: "ACDE", cdr_regions: [[2, 3]], target_sequence: "FGHI" }),
+    editableFields: ["sequence"],
+    evaluatorSource: "print(1)\n",
+    expansions: 1,
+    mode: "npu_job",
+    workers: 1,
+  }), d);
+  assert.equal(cdr.refusedBecause, undefined);
+  assert.equal(cdr.run?.id, "run-1");
+  const fromFile = await startProposedRun(proposal({
+    algorithm: "cdr",
+    startingPointPath: undefined,
+    startingPointText: JSON.stringify({ sequence: "ACDE", cdr_regions: [[2, 3]], target_sequence: "FGHI" }),
+    editableFields: ["sequence"],
+    evaluatorPath: "evo/evaluator.py",
+    evaluatorSource: undefined,
+    expansions: 1,
+    mode: "npu_job",
+    workers: 1,
+  }), d);
+  assert.equal(fromFile.refusedBecause, undefined);
+  const both = await startProposedRun(proposal({
+    algorithm: "cdr",
+    startingPointPath: undefined,
+    startingPointText: JSON.stringify({ sequence: "ACDE", cdr_regions: [[2, 3]], target_sequence: "FGHI" }),
+    editableFields: ["sequence"],
+    evaluatorPath: "evo/evaluator.py",
+    evaluatorSource: "print(1)\n",
+    expansions: 1,
+    mode: "npu_job",
+    workers: 1,
+  }), d);
+  assert.match(both.refusedBecause ?? "", /not both/);
 });
 
 test("directed fields require a JSON starting point for custom scripts", async () => {

@@ -26,7 +26,7 @@
  * while it runs.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { isEvolveRunActive, type EvolveEventRecord, type EvolveRun } from "@sciencediscovery/schema";
 
 import type { ApiClient } from "../../api/client.js";
@@ -40,20 +40,30 @@ import {
   formatScore,
   headlineScore,
   isPlaceholderGoal,
+  NPU_STAGES,
+  populationMembers,
   reduceEvolveRecords,
   type EvolveRunView,
+  type NpuStage,
 } from "../../evolve/model.js";
+import { createEvolveEventMerger } from "../../evolve/event-merge.js";
 import { evolveFailureLabel } from "../../evolve/status.js";
 import { getLanguage, TEXT } from "../../text.js";
 import { decideResume } from "../../evolve/resume-policy.js";
 import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "../dialog-escape.js";
 import { CandidateInspector } from "./CandidateInspector.js";
-import { EvolveNodeList } from "./EvolveNodeList.js";
-import { EvolveTree } from "./EvolveTree.js";
+import { EvolveContinuePanel } from "./EvolveContinuePanel.js";
+import { EvolveTreeSection } from "./EvolveTreeSection.js";
 import { ScoreChart } from "./ScoreChart.js";
+
+/** Between resumes: long enough for a restarting server to listen again. */
+const REPLAY_POLL_MS = 2_000;
 
 export interface EvolveDetailProps {
   client: ApiClient;
+  /** The task can stay visible in full screen when the column is hidden by its breakpoint. */
+  columnVisible?: boolean;
+  memory?: ReactNode;
   /** Panel-level failures — a lost stream, a refused stop. */
   onError: (message: string) => void;
   /** The run record's own status may have moved; the cards read it. */
@@ -61,8 +71,14 @@ export interface EvolveDetailProps {
   run: EvolveRun;
 }
 
-export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetailProps) {
-  const [view, setView] = useState<EvolveRunView>(() => ({ ...emptyRunView(), status: run.status }));
+export function EvolveDetail({ client, columnVisible = true, memory, onError, onRunChanged, run }: EvolveDetailProps) {
+  const [eventView, setView] = useState<EvolveRunView>(() => ({
+    ...emptyRunView(),
+    algorithm: run.algorithm,
+    status: run.status,
+  }));
+  const merger = useRef(createEvolveEventMerger());
+  const lastStreamEventAt = useRef(0);
   const [selectedIndex, setSelectedIndex] = useState<number>();
   const [stopping, setStopping] = useState(false);
   /** The task column at the whole window, so a long search tree and its goal
@@ -82,40 +98,32 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
 
   useEffect(() => {
     const controller = new AbortController();
-    setView({ ...emptyRunView(), status: run.status });
+    merger.current.reset();
+    lastStreamEventAt.current = 0;
+    setView({ ...emptyRunView(), algorithm: run.algorithm, status: run.status });
     setSelectedIndex(undefined);
     // Open from 0: the log is the source of truth, and replaying it is how a
     // panel opened after the fact renders exactly what a panel that watched the
     // whole search shows. A reconnect resumes from the last sequence folded.
-    let cursor = 0;
     let resumes = 0;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
+    const apply = (records: readonly EvolveEventRecord[]) => {
+      const ready = merger.current.ingest(records);
+      if (ready.length) setView(current => reduceEvolveRecords(current, ready));
+    };
+
     const connect = () => {
       let received = 0;
-      let folded = cursor;
-      const pending = new Map<number, EvolveEventRecord>();
-      const flush = (records: EvolveEventRecord[]) => {
-        if (records.length) setView(current => reduceEvolveRecords(current, records));
-      };
-      void subscribeEvolveEvents(client, run.id, cursor, (record) => {
+      void subscribeEvolveEvents(client, run.id, merger.current.folded, (record) => {
+        if (disposed) return;
         received += 1;
-        if (record.sequence > cursor) cursor = record.sequence;
-        if (record.sequence <= folded) return;
-        // Keep a later event pending while an earlier frame can still arrive on this stream.
-        pending.set(record.sequence, record);
-        const ready: EvolveEventRecord[] = [];
-        for (let next = pending.get(folded + 1); next; next = pending.get(folded + 1)) {
-          ready.push(next);
-          pending.delete(next.sequence);
-          folded = next.sequence;
-        }
-        flush(ready);
+        lastStreamEventAt.current = Date.now();
+        apply([record]);
       }, controller.signal)
         .then(() => {
           if (disposed) return;
-          flush([...pending.values()]);
           // Re-read the record however the stream ended: a run whose sidecar
           // died settles without an event, and only the record's status says so.
           callbacks.current.onRunChanged();
@@ -130,7 +138,6 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
         })
         .catch((reason: unknown) => {
           if (controller.signal.aborted || disposed) return;
-          flush([...pending.values()]);
           const decision = decideResume(
             { kind: "failed", reason: reason instanceof Error ? reason.message : String(reason) },
             resumes,
@@ -158,6 +165,42 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
     setView((current) => adoptRunStatus(current, run.status));
   }, [run.status]);
 
+  // Load the opening snapshot, then poll during SSE silence.
+  // A pending gap is different: later SSE frames keep the stream "recent",
+  // so the missing sequence is pulled on the same cadence from the displayed
+  // watermark. A continuous stream with no gap does not add those reads.
+  // Read once more on a terminal status to pick up the last persisted events.
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const active = isEvolveRunActive(run.status);
+    const pull = async () => {
+      try {
+        const sseRecent = Date.now() - lastStreamEventAt.current < REPLAY_POLL_MS;
+        if (active && sseRecent && !merger.current.hasGap) return;
+        const rows = await client.request<EvolveEventRecord[]>(
+          `/api/evolve/runs/${encodeURIComponent(run.id)}/events?after=${merger.current.folded}`,
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted || !Array.isArray(rows)) return;
+        const ready = merger.current.ingest(rows);
+        if (ready.length > 0) setView((current) => reduceEvolveRecords(current, ready));
+      } catch {
+        // A transient read failure leaves the cursor in place for the next pull.
+      } finally {
+        if (!controller.signal.aborted && active) {
+          timer = setTimeout(() => void pull(), REPLAY_POLL_MS);
+        }
+      }
+    };
+    void pull();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [client, run.id, run.status]);
+
+  const view = adoptRunStatus(eventView, run.status);
   const active = isEvolveRunActive(view.status);
 
   // A stop request is not a status: it is a wait for the record to settle. The
@@ -172,8 +215,8 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
 
   useEffect(() => {
     if (!active) return;
-    const timer = window.setInterval(() => setClock((tick) => tick + 1), 1_000);
-    return () => window.clearInterval(timer);
+    const timer = setInterval(() => setClock((tick) => tick + 1), 1_000);
+    return () => clearInterval(timer);
   }, [active]);
 
   // Esc is the second way out of full screen, next to the toggle. The token is
@@ -197,6 +240,7 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
   const budget = run.goal.budget;
   const headline = headlineScore(view);
   const best = bestCandidate(view);
+  const population = populationMembers(view);
   // The handoff states the gain as a percentage: the last step of the best
   // staircase, not the distance from the starting point — a search that went
   // from 0.14 to 0.73 in six steps did not improve by 439% on the last one.
@@ -216,8 +260,13 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
   const failureDetail = run.status === "failed" ? run.failure?.message ?? run.error : undefined;
   const truncated = title !== run.goal.statement.trim();
   const algorithm = view.algorithm ?? run.algorithm;
-  const valid = view.candidates.filter((candidate) => candidate.valid).length;
-  const total = view.candidates.length;
+  const scored = view.candidates.filter((candidate) => !candidate.running);
+  const valid = scored.filter((candidate) => candidate.valid).length;
+  const total = scored.length;
+  const stage = algorithm === "puct"
+    && run.goal.scorecard.criteria?.some((criterion) => criterion.measure.kind === "npu_job")
+    ? view.stage
+    : undefined;
   const selected = selectedIndex === undefined
     ? undefined
     : view.candidates.find((candidate) => candidate.nodeIndex === selectedIndex);
@@ -226,7 +275,7 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
     : view.candidates.find((candidate) => candidate.nodeIndex === selected.parentIndex);
   const children = selected === undefined
     ? 0
-    : view.candidates.filter((candidate) => candidate.parentIndex === selected.nodeIndex).length;
+    : scored.filter((candidate) => candidate.parentIndex === selected.nodeIndex).length;
 
   const stop = () => {
     if (stopping) return;
@@ -331,33 +380,38 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
           <span className="evolve-overview-value">{algorithm ?? "—"}</span>
         </div>
         <div className="evolve-overview-cell">
+          <span className="evolve-overview-label">{TEXT.evolve.detail.engine}</span>
+          <span className="evolve-overview-value">{run.goal.engine ?? "—"}</span>
+        </div>
+        <div className="evolve-overview-cell">
           <span className="evolve-overview-label">{TEXT.evolve.detail.tokens}</span>
           <span className="evolve-overview-value">{view.tokens}</span>
         </div>
       </section>
+
+      {stage || view.roundStartedAt ? <RoundProgress since={view.roundStartedAt} stage={stage} /> : null}
+
+      {columnVisible || fullscreen ? memory : null}
 
       <section className="evolve-section">
         <h3 className="evolve-section-title">{TEXT.evolve.detail.chartTitle}</h3>
         <ScoreChart onSelect={setSelectedIndex} view={view} />
       </section>
 
-      <section className="evolve-section">
-        <h3 className="evolve-section-title">{TEXT.evolve.detail.treeTitle}</h3>
-        <div className="evolve-tree-layout">
-          <EvolveNodeList
-            bestIndex={best?.nodeIndex}
-            candidates={view.candidates}
-            onSelect={setSelectedIndex}
-            selectedIndex={selectedIndex}
-          />
-          <EvolveTree
-            bestIndex={best?.nodeIndex}
-            candidates={view.candidates}
-            onSelect={setSelectedIndex}
-            selectedIndex={selectedIndex}
-          />
-        </div>
-      </section>
+      <EvolveTreeSection
+        bestIndex={best?.nodeIndex}
+        candidates={view.candidates}
+        cdr={algorithm === "cdr"}
+        key={run.id}
+        lastSequence={view.lastSequence}
+        onSelect={setSelectedIndex}
+        population={population}
+        runSequence={run.lastSeq}
+        selectedIndex={selectedIndex}
+        stage={stage}
+      />
+
+      <EvolveContinuePanel client={client} onError={onError} onRunChanged={onRunChanged} run={run} />
 
       <section className="evolve-section">
         <h3 className="evolve-section-title">{TEXT.evolve.detail.budgetTitle}</h3>
@@ -391,6 +445,7 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
         <CandidateInspector
           best={best?.nodeIndex === selected.nodeIndex}
           candidate={selected}
+          cdr={run.algorithm === "cdr"}
           childCount={children}
           client={client}
           onClose={() => setSelectedIndex(undefined)}
@@ -400,6 +455,69 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
       </div>
     )}
   </div>;
+}
+
+/** One cell of the round bar. Drafting and submission share the first cell,
+ *  so the bar is five parts on a single row. */
+const ROUND_PARTS: ReadonlyArray<{ id: string; stages: readonly NpuStage[] }> = [
+  { id: "prepare", stages: ["draft", "starting"] },
+  { id: "rfdiffusion", stages: ["rfdiffusion"] },
+  { id: "proteinmpnn", stages: ["proteinmpnn"] },
+  { id: "protenix", stages: ["protenix"] },
+  { id: "screen", stages: ["screen"] },
+];
+
+function roundPartState(stage: NpuStage, stages: readonly NpuStage[]): "done" | "current" | "" {
+  const at = NPU_STAGES.indexOf(stage);
+  const last = NPU_STAGES.indexOf(stages[stages.length - 1]!);
+  if (at > last) return "done";
+  if (at >= NPU_STAGES.indexOf(stages[0]!)) return "current";
+  return "";
+}
+
+/** The current round, as the stages the job has actually reached.
+ *  Named steps, not a percentage: a stage arrives when that step starts, and
+ *  the bar does not guess how far through it the card is. */
+export function RoundProgress({ since, stage }: { since?: string; stage?: NpuStage }) {
+  const label = stage === undefined ? TEXT.evolve.detail.pendingNode : TEXT.evolve.detail.stages[stage];
+  const partIndex = stage === undefined ? -1 : ROUND_PARTS.findIndex((part) => roundPartState(stage, part.stages) === "current");
+  const started = since === undefined ? Number.NaN : Date.parse(since);
+  const seconds = Number.isFinite(started) ? Math.max(0, (Date.now() - started) / 1000) : null;
+  const elapsed = seconds === null ? "" : span(seconds);
+  return <section className="evolve-round">
+    <div className="evolve-round-head">
+      <div className="evolve-round-heading">
+        <span className="evolve-round-title">{TEXT.evolve.detail.progressTitle}</span>
+        <strong className="evolve-round-stage">{label}</strong>
+      </div>
+      {elapsed ? <span className="evolve-round-elapsed">{elapsed}</span> : null}
+    </div>
+    {stage === undefined ? null : <div
+      aria-label={TEXT.evolve.detail.progressTitle}
+      aria-valuemax={ROUND_PARTS.length}
+      aria-valuemin={1}
+      aria-valuenow={partIndex + 1}
+      aria-valuetext={elapsed ? `${label}, ${elapsed}` : label}
+      className="evolve-round-track"
+      role="progressbar"
+    >
+      {ROUND_PARTS.map((part, index) => {
+        const state = roundPartState(stage, part.stages);
+        const names = part.stages.map((name) => TEXT.evolve.detail.stages[name]);
+        return <span
+          className={`evolve-round-step${state === "done" ? " is-done" : state === "current" ? " is-current" : ""}${index % 2 === 0 ? " is-above" : " is-below"}`}
+          key={part.id}
+        >
+          <span className="evolve-round-step-body">
+            <span className="evolve-round-bar" />
+            <span className="evolve-round-names">
+              {names.map((name) => <span className="evolve-round-name" key={name}>{name}</span>)}
+            </span>
+          </span>
+        </span>;
+      })}
+    </div>}
+  </section>;
 }
 
 function BudgetRow({ label, limit, text, value }: {
@@ -433,6 +551,7 @@ function BudgetRow({ label, limit, text, value }: {
  *  score it beat. Undefined while nothing has beaten the baseline. Exported
  *  because it is the reading behind the delta and is testable without a DOM. */
 export function lastGain(view: EvolveRunView): number | undefined {
+  if (view.algorithm === "cdr") return undefined;
   let best = view.baselineScore ?? -Infinity;
   let previous = -Infinity;
   for (const candidate of view.candidates) {

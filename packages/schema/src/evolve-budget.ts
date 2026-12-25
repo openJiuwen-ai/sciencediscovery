@@ -29,9 +29,16 @@ import type { EvolveAlgorithm } from "./evolution.js";
 import type { ModelThinkingMode } from "./model-usage.js";
 
 /** The search size the engine accepts. `expansions` is the number of mutation
- *  calls; `workers` is how many of them run at once. */
+ *  calls; `workers` is how many of them run at once.
+ *
+ *  100 rather than 40 because a CDR run counts NPU folds here, not model calls:
+ *  its token use is per cycle (analyze/design/quality/reflect), so ten cycles of
+ *  five candidates — the shape the antibody work actually wants — spends about
+ *  sixty thousand tokens, far inside the run's cap. The token cap below still
+ *  bounds a program-rewriting search: that one stops with `budget_exhausted`
+ *  when the money is gone, which is the honest outcome, not a refusal up front. */
 export const EVOLVE_EXPANSIONS_MIN = 1;
-export const EVOLVE_EXPANSIONS_MAX = 40;
+export const EVOLVE_EXPANSIONS_MAX = 1000;
 export const EVOLVE_WORKERS_MIN = 1;
 export const EVOLVE_WORKERS_MAX = 8;
 
@@ -43,8 +50,8 @@ export const EVOLVE_WORKERS_MAX = 8;
 export const EVOLVE_EXPANSIONS_PER_WORKER = 4;
 
 /** The run's own caps. A per-call ceiling caps one call; these cap the search. */
-export const EVOLVE_MAX_TOKENS = 600_000;
-export const EVOLVE_MAX_SECONDS = 7_200;
+export const EVOLVE_MAX_TOKENS = 24_000_000;
+export const EVOLVE_MAX_SECONDS = 86_400;
 
 /** One candidate's measurement is killed after this long; written by the
  *  proposal path and not settable from a run proposal. */
@@ -67,6 +74,8 @@ export const EVOLVE_CANDIDATE_TIMEOUT_SECONDS = 180;
  * few thousand is plenty and demanding more would refuse runs that work.
  */
 export const EVOLVE_MIN_TOKENS_PER_CALL: Record<string, { thinking: number; quiet: number }> = {
+  // CDR emits mutation lists rather than rewritten programs.
+  cdr: { quiet: 8_000, thinking: 32_000 },
   puct: { quiet: 8_000, thinking: 96_000 },
   // OpenEvolve rewrites the whole genome rather than editing it.
   openevolve: { quiet: 16_000, thinking: 128_000 },
@@ -92,6 +101,7 @@ export function evolvePerCallCeiling(algorithm: EvolveAlgorithm, thinking: Model
 /** The ceilings a run can be budgeted at, one per algorithm, with thinking on:
  *  the numbers the dialog has to name when it says the ceiling is not settable. */
 export const EVOLVE_THINKING_CEILINGS: Record<EvolveAlgorithm, number> = {
+  cdr: EVOLVE_MIN_TOKENS_PER_CALL.cdr!.thinking,
   openevolve: EVOLVE_MIN_TOKENS_PER_CALL.openevolve!.thinking,
   puct: EVOLVE_MIN_TOKENS_PER_CALL.puct!.thinking,
 };

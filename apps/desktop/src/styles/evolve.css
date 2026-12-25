@@ -165,6 +165,16 @@
 
 /* The name and the clock are one column; the clock keeps its line even when
    the name is long enough to be cut with an ellipsis. */
+.evolve-run-lineage {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-hint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .evolve-run-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -583,9 +593,9 @@
   flex-direction: column;
 }
 
-/* The two choices share the row edge to edge, starting on the legend's left
-   edge like every other control in the form. Equal halves with one measured
-   gap: the choice spans the form without either button reading as the larger
+/* The choices share the row edge to edge, starting on the legend's left
+   edge like every other control in the form. Equal widths with one measured
+   gap: the choice spans the form without any button reading as the larger
    target. */
 .evolve-algorithm-options {
   display: flex;
@@ -594,9 +604,9 @@
   gap: 10px;
 }
 
-/* One chip and the card that belongs to it. The two share this box, so the
+/* One chip and the card that belongs to it. They share this box, so the
    card opens under the button that raised it rather than under the middle of
-   the row. Both boxes divide the row evenly and shrink with it. */
+   the row. The boxes divide the row evenly and shrink with it. */
 .evolve-algorithm-option {
   position: relative;
   display: flex;
@@ -1347,7 +1357,7 @@
 
 .evolve-overview {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   border: 1px solid #eee;
   border-radius: 12px;
   overflow: hidden;
@@ -1395,6 +1405,48 @@
 
 /* section cards */
 
+.evolve-memory-card {
+  min-width: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.evolve-memory-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.evolve-memory-toggle:hover { background: var(--surface-hover); }
+.evolve-memory-toggle svg { color: var(--muted); }
+.evolve-memory-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+
+.evolve-memory-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 10px 10px;
+  overflow-wrap: anywhere;
+}
+
+.evolve-memory-body .history-query-controls label { max-width: 100%; }
+.evolve-memory-body .history-query-controls select {
+  min-width: min(120px, 100%);
+  max-width: min(220px, 100%);
+}
+
 .evolve-section {
   border: 1px solid #eee;
   border-radius: 12px;
@@ -1408,6 +1460,57 @@
   font-size: 14px;
   font-weight: 600;
   line-height: 20px;
+}
+
+.evolve-continue-hint,
+.evolve-continue-reason {
+  margin: 0 0 10px;
+  color: #666;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.evolve-continue {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.evolve-continue-button {
+  padding: 6px 12px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.evolve-continue-button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.evolve-continue-result,
+.evolve-continue-preview,
+.evolve-continue-retrieval {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+}
+
+.evolve-continue-result p,
+.evolve-continue-preview p,
+.evolve-continue-retrieval p,
+.evolve-continue-id {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
 }
 
 /* ── the chart ─────────────────────────────────────────────────────────────── */
@@ -1579,6 +1682,163 @@
 
 /* ── the tree and its node list ────────────────────────────────────────────── */
 
+.cdr-tree {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #e1e7f0;
+}
+
+.cdr-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #fff;
+  color: #556782;
+  font-size: 12px;
+  border-bottom: 1px solid #e1e7f0;
+}
+
+.cdr-tools > span { flex: 1 1 150px; }
+.cdr-tools button { color: #34506e; padding: 4px 7px; border-radius: 5px; min-height: 26px; }
+.cdr-tools button:hover { background: #edf4ff; color: #1858bb; }
+.cdr-tools button:disabled { opacity: .4; }
+.cdr-tools .cdr-locate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff8e5;
+  border: 1px solid #efd393;
+  color: #845100;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cdr-tools .cdr-locate:hover { color: #633800; background: #ffedbe; }
+.cdr-zoom { display: flex; align-items: center; border: 1px solid #d9e1ed; border-radius: 6px; }
+.cdr-zoom button { font-variant-numeric: tabular-nums; min-width: 28px; }
+.cdr-zoom button:first-child, .cdr-zoom button:last-child { font-size: 16px; line-height: 16px; }
+
+.cdr-viewport {
+  display: flex;
+  flex: 1;
+  overflow: auto;
+  overflow-anchor: none;
+  user-select: none;
+  cursor: grab;
+}
+
+@container (max-width: 820px) {
+  .evolve-tree-layout:has(.cdr-tree) .evolve-node-list {
+    flex-basis: 100%;
+    max-width: none;
+    max-height: 210px;
+  }
+}
+
+.cdr-viewport:active { cursor: grabbing; }
+.cdr-canvas { position: relative; flex: none; margin: auto; }
+.cdr-canvas > svg { position: absolute; inset: 0; fill: none; stroke: #bdcce2; stroke-width: 1.5; }
+.cdr-canvas > svg .is-best-path { stroke: #c17b09; stroke-width: 2.5; stroke-dasharray: 6 4; }
+.cdr-canvas > svg .is-active { stroke: #397bf0; stroke-width: 2.5; }
+
+.cdr-card {
+  position: absolute;
+  display: flex;
+  border: 1px solid #d6dfeb;
+  border-radius: 11px;
+  background: white;
+  box-shadow: 0 2px 5px #2845750b;
+  overflow: hidden;
+}
+
+.cdr-card.is-best-path { border-color: #dfae53; }
+.cdr-card.is-best { border-color: #cc8c16; background: #fff9eb; box-shadow: 0 0 0 2px #f2b33040; }
+.cdr-card.is-best-path .cdr-toggle { background: #fff5dc; border-color: #f2d491; color: #875000; }
+.cdr-card.is-best-path .cdr-toggle:hover { background: #ffe9ae; }
+.cdr-card.is-failed { background: #fff5f5; }
+.cdr-card.is-active { border-color: #1968f0; box-shadow: 0 0 0 2px #1968f025; }
+.cdr-card button:focus-visible { outline: 2px solid #1968f0; outline-offset: -3px; }
+
+.cdr-detail {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.cdr-detail:hover { background: #f2f7ff; }
+.cdr-meta { display: flex; width: 100%; align-items: center; gap: 4px; font-size: 12px; color: #536583; }
+.cdr-crown, .cdr-path-crown { display: inline-flex; flex: none; color: #aa6700; }
+.cdr-path-crown path { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; }
+.evolve-node-rows.is-grouped .evolve-node-best { color: #955900; }
+.cdr-member { width: 6px; height: 6px; border-radius: 50%; background: #1968f0; flex: none; }
+.cdr-score { color: #172e50; font-size: 18px; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.cdr-verdict { margin-left: auto; padding: 2px 5px; border-radius: 5px; font-size: 11px; background: #e6f0ff; color: #1858bb; white-space: nowrap; }
+.cdr-card.is-gate-failed .cdr-verdict { background: #fff1cf; color: #825100; }
+.cdr-wait { margin: auto; color: #34506e; font-size: 13px; }
+
+.cdr-toggle {
+  display: flex;
+  flex: 0 0 42px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  background: #f0f6ff;
+  color: #135cca;
+  border-left: 1px solid #d6e5ff;
+  font-size: 13px;
+  font-weight: 600;
+}
+.cdr-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.cdr-toggle:hover { background: #dbeaff; }
+
+.evolve-tree-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 14px;
+}
+
+.evolve-tree-heading .evolve-section-title { margin: 0; }
+
+.evolve-tree-stage {
+  border-radius: 12px;
+  background: #edf4ff;
+  color: #1858bb;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.evolve-tree-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.evolve-tree-actions button,
+.evolve-node-toggle {
+  border: 1px solid #d9e1ed;
+  border-radius: 7px;
+  background: #fff;
+  color: #34506e;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 4px 10px;
+}
+
+.evolve-tree-actions button:hover,
+.evolve-node-toggle:hover {
+  color: #1968f0;
+  border-color: #a9c6ff;
+}
+
 .evolve-tree-layout {
   display: flex;
   flex-wrap: wrap;
@@ -1587,6 +1847,7 @@
 }
 
 .evolve-node-list {
+  position: relative;
   flex: 1 1 220px;
   min-width: 0;
   max-width: 320px;
@@ -1596,6 +1857,15 @@
   display: flex;
   flex-direction: column;
   max-height: clamp(380px, 62vh, 720px);
+  overflow: hidden;
+}
+
+.evolve-node-list-empty {
+  margin: 0;
+  padding: 24px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .evolve-node-list-head {
@@ -1615,6 +1885,24 @@
   flex-direction: column;
   gap: 2px;
 }
+
+.evolve-node-rows.is-grouped li {
+  display: flex;
+  align-items: center;
+}
+
+.evolve-node-toggle {
+  flex: 0 0 30px;
+  padding: 2px 0;
+  color: #1858bb;
+}
+
+.evolve-node-rows.is-grouped .evolve-node-row {
+  min-width: 0;
+  gap: 6px;
+}
+
+.evolve-node-rows.is-grouped .evolve-node-row:only-child { margin-left: 30px; }
 
 .evolve-node-row {
   width: 100%;
@@ -1647,6 +1935,24 @@
 .evolve-node-row.is-significant .evolve-node-dot,
 .evolve-node-row.is-best .evolve-node-dot { background: #1968f0; }
 .evolve-node-row.is-failed .evolve-node-dot { background: #f0393e; }
+.evolve-node-row.is-gate-failed .evolve-node-dot { background: #e0a100; }
+
+/* The gate column a CDR run adds: the one fact the score cannot carry. */
+.evolve-node-gate {
+  flex: 0 0 auto;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+.evolve-node-gate.is-passed { background: #e3edfd; color: #1968f0; }
+.evolve-node-gate.is-failed { background: #fff2d1; color: #8a5a00; }
+/* No verdict recorded (the seed of an older run, a fold that never measured):
+ * neither passed nor failed, so it claims neither colour. */
+.evolve-node-gate.is-unknown { background: #eef0f4; color: #7d879c; }
+
 /* 未评估 is not 失败: a hollow marker and muted score say "never measured"
    without borrowing the error colour. */
 .evolve-node-row.is-cancelled .evolve-node-dot {
@@ -1760,15 +2066,189 @@
    drawn from the outside, where an outline over a dense drawing is legible. */
 .evolve-tree-node:focus-visible .evolve-tree-ring { stroke: #1968f0; stroke-width: 2.5; }
 .evolve-tree-ring { fill: none; stroke: transparent; stroke-width: 2; }
-.evolve-tree-node:hover .evolve-tree-ring { stroke: #a9c6ff; }
+.evolve-tree-node:not(.is-running):hover .evolve-tree-ring { stroke: #a9c6ff; }
 .evolve-tree-node.is-selected .evolve-tree-ring { stroke: #7aa7ff; stroke-width: 2.5; }
 .evolve-tree-node.is-best.is-selected .evolve-tree-ring { stroke: #1968f0; }
+
+.evolve-tree-node.is-running { cursor: default; }
+.evolve-tree-node.is-running .evolve-tree-disc {
+  fill: var(--primary-softer);
+  stroke: var(--primary-border-soft);
+}
+
+.evolve-tree-spinner,
+.evolve-tree-spinner-track {
+  fill: none;
+  stroke-width: 2;
+}
+
+.evolve-tree-spinner-track { stroke: var(--primary-border-soft); }
+
+.evolve-tree-spinner {
+  stroke: var(--primary-strong);
+  stroke-linecap: round;
+  stroke-dasharray: 30 70;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: evolve-spin 1s linear infinite;
+}
+
+.evolve-node-row.is-running,
+.evolve-node-row.is-running:hover {
+  cursor: default;
+  background: var(--primary-softer);
+  box-shadow: inset 2px 0 var(--primary-border-soft);
+}
+
+.evolve-node-row.is-running .evolve-node-title { color: var(--primary-strong); }
+.evolve-node-row.is-running .evolve-node-gen { color: var(--muted); }
+
+.evolve-node-row.is-running .evolve-node-dot {
+  box-sizing: border-box;
+  flex-basis: 11px;
+  width: 11px;
+  height: 11px;
+  margin-inline: -2px;
+  background: transparent;
+  border: 1.5px solid var(--primary-border-soft);
+  border-top-color: var(--primary-strong);
+  animation: evolve-spin 1s linear infinite;
+}
+
+.evolve-round {
+  padding: 13px 15px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+.evolve-round-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.evolve-round-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+}
+
+.evolve-round-title,
+.evolve-round-elapsed {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.evolve-round-stage {
+  color: var(--primary-strong);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.evolve-round-elapsed {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.evolve-round-track {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 11px;
+}
+
+.evolve-round-step {
+  container: round-step / inline-size;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.evolve-round-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.evolve-round-bar {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-sunk);
+}
+
+.evolve-round-names {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.evolve-round-name { white-space: nowrap; }
+
+.evolve-round-step.is-done { color: var(--text-secondary); }
+.evolve-round-step.is-done .evolve-round-bar { background: var(--primary-border-soft); }
+
+.evolve-round-step.is-current {
+  color: var(--primary-strong);
+  font-weight: 600;
+}
+
+.evolve-round-step.is-current .evolve-round-bar { background: var(--primary); }
+
+/* Labels sit under the bar while each cell is wide enough. Once a cell is too
+   narrow, the five labels alternate: odd cells above the bar, even cells below,
+   with both rows reserved so the bars stay on one line. */
+@container round-step (max-width: 92px) {
+  .evolve-round-step-body {
+    display: grid;
+    grid-template-rows: 16px 4px 16px;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .evolve-round-bar { grid-row: 2; }
+  .evolve-round-step.is-above .evolve-round-names { grid-row: 1; }
+  .evolve-round-step.is-below .evolve-round-names { grid-row: 3; }
+}
+
+@keyframes evolve-spin {
+  to { transform: rotate(360deg); }
+}
+
+.evolve-tree-wait {
+  fill: var(--primary-strong);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .evolve-tree-spinner,
+  .evolve-node-row.is-running .evolve-node-dot {
+    animation: none;
+  }
+}
+
 
 .evolve-tree-node.is-quiet .evolve-tree-disc { fill: #e9edf5; }
 .evolve-tree-node.is-significant .evolve-tree-disc { fill: #dce8fb; }
 .evolve-tree-node.is-failed .evolve-tree-disc { fill: #ffe0e4; }
 .evolve-tree-node.is-cancelled .evolve-tree-disc { fill: #f3f5f8; stroke: #a3adbb; stroke-dasharray: 3 2; }
 .evolve-tree-node.is-best .evolve-tree-disc { fill: #1968f0; }
+/* A folded CDR candidate the gate refused: amber, not the grey of a node
+ * nobody scored, and never the blue the search's own picks wear. */
+.evolve-tree-node.is-gate-failed .evolve-tree-disc { fill: #ffe9b5; }
+.evolve-tree-node.is-gate-failed .evolve-tree-id { fill: #8a5a00; }
+.evolve-tree-node.is-gate-failed .evolve-tree-score { fill: #5c3d00; }
 
 .evolve-tree-status { fill: #6b7a90; font-size: 10px; font-weight: 500; }
 
@@ -1779,6 +2259,29 @@
 
 .evolve-tree-badge circle { fill: #fff; }
 .evolve-tree-badge svg { color: #1968f0; }
+
+/* A member of the population wears a heavier ring than a node that merely
+ * passed the gate once: the retain pass can drop it in a later cycle, and the
+ * node's own `merged` record would still say accepted. */
+.evolve-tree-node.is-population .evolve-tree-ring {
+  fill: none;
+  stroke: #1968f0;
+  stroke-width: 3;
+}
+
+.evolve-tree-node.is-population.is-gate-failed .evolve-tree-ring {
+  stroke: #e0a100;
+}
+
+.evolve-node-population {
+  border: 1.5px solid #1968f0;
+  border-radius: 6px;
+  color: #1968f0;
+  font-size: 11px;
+  font-weight: 600;
+  margin-left: 6px;
+  padding: 0 5px;
+}
 
 /* ── the budget ────────────────────────────────────────────────────────────── */
 

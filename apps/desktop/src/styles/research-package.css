@@ -225,3 +225,66 @@
 .research-package-dialog.is-import .research-package-upload { min-height: 208px; border-radius: 8px; }
 .research-package-dialog.is-import .research-file-card { min-height: 86px; background: var(--surface-subtle); padding: 16px 20px; }
 .research-package-dialog.is-import .research-import-meta { border-top: 1px solid var(--border); margin: 12px 0 0; padding-top: 12px; }
+
+/* Read-only snapshot while the cluster is still starting. The composer is
+   hidden, so 继续聊天 sits in the same corner as the fixed start banner.
+   Give the banner and the continue strip separate slots, keep a readable
+   conversation height, and let the main column scroll. Ready sessions have
+   no .jw-banner. An actually open task panel keeps the banner over the
+   panel, so those layouts stay unchanged. */
+:root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+:root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .conversation {
+  min-height: 8rem;
+  overflow-y: auto;
+}
+:root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .research-package-resume,
+:root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .research-package-source,
+:root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .research-package-status {
+  flex-shrink: 0;
+}
+:root:has(.jw-banner) .app-shell.workspace-hidden > .main-area:has(> .research-package-resume) > .research-package-resume {
+  margin-bottom: calc(1rem + 5.75rem);
+}
+/* shell.css hides the panel at 1100px whatever the sidebar is doing. */
+@media (max-width: 1100px) {
+  :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .conversation {
+    min-height: 8rem;
+    overflow-y: auto;
+  }
+  :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .research-package-resume,
+  :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .research-package-source,
+  :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .research-package-status {
+    flex-shrink: 0;
+  }
+  :root:has(.jw-banner) .app-shell > .main-area:has(> .research-package-resume) > .research-package-resume {
+    margin-bottom: calc(1rem + 5.75rem);
+  }
+}
+/* 1101-1151px: the panel is hidden only while the sidebar is still showing.
+   A collapsed sidebar can keep the right panel open, so that combination
+   must not take the start-banner slot. */
+@media (max-width: 1151px) {
+  :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .conversation {
+    min-height: 8rem;
+    overflow-y: auto;
+  }
+  :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .research-package-resume,
+  :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .research-package-source,
+  :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .research-package-status {
+    flex-shrink: 0;
+  }
+  :root:has(.jw-banner) .app-shell:not(.sidebar-hidden) > .main-area:has(> .research-package-resume) > .research-package-resume {
+    margin-bottom: calc(1rem + 5.75rem);
+  }
+}

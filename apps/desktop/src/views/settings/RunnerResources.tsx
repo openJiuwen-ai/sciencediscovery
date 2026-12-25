@@ -29,7 +29,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { ApiClient } from "../../api/client.js";
-import { browseSshKeyFiles, listSshConfigHosts, resolveSshConfigHost } from "../../api/remote.js";
+import { browseSshKeyFiles, listSshConfigHosts, resolveSshConfigHost, saveRunnerSandbox } from "../../api/remote.js";
 import { setRunnerNpuDevices } from "../../api/settings.js";
 import type {
   NpuDeviceStatus,
@@ -684,3 +684,96 @@ export function SshKeyFileField({
     </div>
   );
 }
+
+/**
+ * Which host directories this machine's sandboxes may read, and the bubblewrap
+ * binary to launch them with.
+ *
+ * Both travel to the Runner in its environment when it is started, so saving
+ * says "reconnect to apply" instead of pretending the running process changed.
+ * The text stays exactly as typed until a save succeeds, so a rejected path can
+ * be corrected in place rather than retyped.
+ */
+export function RunnerSandboxPanel({
+  client,
+  host,
+  onError,
+  onSaved,
+}: {
+  client: ApiClient;
+  host: RemoteHostTarget;
+  onError: (message: string) => void;
+  onSaved: () => void;
+}) {
+  const text = TEXT.settings.runtime.runner.sandbox;
+  const [binds, setBinds] = useState((host.readOnlyBinds ?? []).join("\n"));
+  const [bwrap, setBwrap] = useState(host.bwrapPath ?? "");
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [failure, setFailure] = useState("");
+
+  useEffect(() => {
+    setBinds((host.readOnlyBinds ?? []).join("\n"));
+    setBwrap(host.bwrapPath ?? "");
+    setSaved(false);
+    setFailure("");
+  }, [host.id, host.readOnlyBinds, host.bwrapPath]);
+
+  const save = async () => {
+    setBusy(true);
+    setSaved(false);
+    setFailure("");
+    try {
+      const paths = binds.split("\n").map((line) => line.trim()).filter(Boolean);
+      await saveRunnerSandbox(client, host, { readOnlyBinds: paths, bwrapPath: bwrap.trim() ? bwrap.trim() : null });
+      setSaved(true);
+      onSaved();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setFailure(message);
+      onError(message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <h4>{text.heading}</h4>
+      <small className="field-help">{text.help}</small>
+      <textarea
+        className="machine-binds"
+        onChange={(event) => {
+          setBinds(event.target.value);
+          setSaved(false);
+        }}
+        placeholder={text.placeholder}
+        rows={4}
+        spellCheck={false}
+        value={binds}
+      />
+      <label className="machine-field">
+        <span>{text.bwrap}</span>
+        <input
+          className="field-input"
+          onChange={(event) => {
+            setBwrap(event.target.value);
+            setSaved(false);
+          }}
+          placeholder="/tmp/cdr-bwrap/bin/bwrap"
+          spellCheck={false}
+          value={bwrap}
+        />
+      </label>
+      <small className="field-help">{text.bwrapHelp}</small>
+      <div className="machine-actions">
+        <button className="secondary-button" disabled={busy} onClick={() => void save()} type="button">
+          {busy ? text.saving : text.save}
+        </button>
+      </div>
+      {saved ? <small className="row-note">{text.saved}</small> : null}
+      {failure ? <small className="row-note is-error">{failure}</small> : null}
+    </>
+  );
+}
+

@@ -88,19 +88,35 @@ test("managed Init uses authenticated private launcher transport, hides credenti
 });
 test("dynamic sidecar transport uses only the authenticated owned endpoint and gives contextual auth errors", async () => {
   const original = globalThis.fetch; let rejectAuth = true; const targets: string[] = [];
+  const { createServer } = await import("node:http");
+  const owned = createServer(async (request, response) => {
+    targets.push(`${ownedUrl}${request.url}`);
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/health") {
+      request.resume();
+      response.end(JSON.stringify({ status: "healthy" }));
+      return;
+    }
+    assert.equal(request.headers.authorization, "Bearer synthetic-owned");
+    let body = ""; for await (const chunk of request) body += chunk;
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/probe") {
+      assert.equal(JSON.parse(body).llm.token, "synthetic-model-only");
+      response.statusCode = rejectAuth ? 401 : 200;
+      response.end(JSON.stringify(rejectAuth ? { detail: "invalid internal token" }
+        : { baseline: 0.5, flat: false, label: "fixture", worsened: 0 }));
+    } else if (request.url?.endsWith("/stop")) response.end(JSON.stringify({ stopped: true }));
+    else response.end(JSON.stringify({ createdAt: "2026-10-18T00:00:00Z", sequence: 1,
+      event: { type: "search_finished", status: "succeeded" } }) + "\n");
+  });
+  await new Promise<void>(done => owned.listen(0, "127.0.0.1", done));
+  const ownedUrl = `http://127.0.0.1:${(owned.address() as { port: number }).port}`;
   const settings = { url: "", internalToken: "", controlUrl: "http://launcher.invalid", controlToken: "synthetic-control" };
   globalThis.fetch = async (url, init) => {
     const target = String(url); targets.push(target);
-    if (target.startsWith("http://launcher.invalid/")) return Response.json({ state: "ready", canInitialize: true, connection: { url: "http://owned.invalid", internalToken: "synthetic-owned" } });
-    assert(target.startsWith("http://owned.invalid/"));
-    if (target.endsWith("/health")) return Response.json({ status: "healthy" });
-    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer synthetic-owned");
-    if (target.endsWith("/probe")) {
-      assert.equal(JSON.parse(String(init?.body)).llm.token, "synthetic-model-only");
-      return rejectAuth ? Response.json({ detail: "invalid internal token" }, { status: 401 }) : Response.json({ baseline: 0.5, flat: false, label: "fixture", worsened: 0 });
-    }
-    if (target.endsWith("/stop")) return Response.json({ stopped: true });
-    return new Response(JSON.stringify({ createdAt: "2026-10-18T00:00:00Z", sequence: 1, event: { type: "search_finished", status: "succeeded" } }) + "\n");
+    if (target.startsWith("http://launcher.invalid/")) return Response.json({ state: "ready", canInitialize: true, connection: { url: ownedUrl, internalToken: "synthetic-owned" } });
+    assert(target.startsWith(`${ownedUrl}/`));
+    return original(url, init);
   };
   try {
     const availability = new EvolveAvailability(settings);
@@ -115,8 +131,12 @@ test("dynamic sidecar transport uses only the authenticated owned endpoint and g
     assert.equal((await client.health())!.status, "healthy");
     const events = []; for await (const event of client.stream(spec)) events.push(event);
     assert.equal(events.length, 1); assert.equal(await client.stop("fixture"), true);
-    assert(targets.every(target => target.startsWith("http://launcher.invalid/") || target.startsWith("http://owned.invalid/")));
-  } finally { globalThis.fetch = original; }
+    assert(targets.every(target => target.startsWith("http://launcher.invalid/") || target.startsWith(`${ownedUrl}/`)));
+  } finally {
+    globalThis.fetch = original;
+    owned.closeAllConnections();
+    await new Promise<void>(done => owned.close(() => done()));
+  }
 });
 test("concurrent operator refreshes share health/auth work without caching stale connections", async () => {
   const original = globalThis.fetch; let calls = 0; let release: () => void;

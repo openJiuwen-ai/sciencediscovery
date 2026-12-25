@@ -189,6 +189,47 @@ import { createIdeaTreeArtifactResolver } from "../idea-tree/artifact-resolver.j
 import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 
 import { isAwaitingQueueSlot, isDeliveredRun, isRunnableQueuedRun, isSchedulableRun, SessionStore, SessionStoreHttpError } from "../store.js";
+import { researchCaseTools } from "../research-cases.js";
+import type { CaseIndexService } from "../research-case-index.js";
+import type { CaseRecallAugmenter } from "../research-cases.js";
+import type { SemanticRecall } from "../research-case-semantic.js";
+import type { TurnObservations } from "../turn-observations.js";
+/**
+ * The process's case index, registered once by the composition root.
+ *
+ * Threading it through `scheduleSessionRuns` (eleven call sites, several with
+ * optional tail arguments) would invite a mis-ordered argument for no gain: there
+ * is exactly one index per process, and the composition root is what decides
+ * whether it is on.
+ */
+let registeredCaseIndex: CaseIndexService | undefined;
+let registeredObservations: TurnObservations | undefined;
+let registeredAugmenter: CaseRecallAugmenter | undefined;
+let registeredSemantic: SemanticRecall | undefined;
+
+export function registerCaseIndex(index: CaseIndexService, observations?: TurnObservations,
+  augmenter?: CaseRecallAugmenter, semantic?: SemanticRecall): void {
+  registeredCaseIndex = index;
+  registeredObservations = observations;
+  registeredAugmenter = augmenter;
+  registeredSemantic = semantic;
+}
+
+function currentCaseIndex(): CaseIndexService | undefined {
+  return registeredCaseIndex;
+}
+
+function currentObservations(): TurnObservations | undefined {
+  return registeredObservations;
+}
+
+function currentAugmenter(): CaseRecallAugmenter | undefined {
+  return registeredAugmenter;
+}
+
+function currentSemantic(): SemanticRecall | undefined {
+  return registeredSemantic;
+}
 import { RunnerClient } from "@sciencediscovery/executor";
 import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
 import { runnerNpuBrokerEnabled } from "./runner-health.js";
@@ -3603,6 +3644,8 @@ async function executeAgentRun(
   // is initialized. MCP construction above may synchronously emit readiness.
   const leadExtraTools = [
     createSubagentFilesTool(store, sessionId),
+    ...researchCaseTools(store, provenanceRecorder.cas, sessionId, runId, emit, currentCaseIndex(), currentObservations(),
+      currentAugmenter(), currentSemantic()),
     ...ideaTreeTools,
     ...authorityTools,
     ...createConfigurationAgentTools({ store, sessionId, runId,

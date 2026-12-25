@@ -15,6 +15,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,7 +29,8 @@ import { TOKEN_STORAGE_KEY } from "./state/storage.js";
 import { AccountApiError, accountsConfigured, revokeAccountSession } from "./auth/account.js";
 import { ensureCreditsModel, isCreditsProvider } from "./auth/credits-model.js";
 import { requiresLocalToken } from "./auth/gate.js";
-import { clearSession, readSession, saveSession, startSessionRefreshLoop, type UserSession } from "./auth/session.js";
+import { clearSession, parseSession, readSession, saveSession, SESSION_STORAGE_KEY, startSessionRefreshLoop, type UserSession } from "./auth/session.js";
+import { CopyOwners, sameCopyAccount, type CopyIdentity } from "./app/copy-owner.js";
 import { ensureFreshAccountSession, subscribeSessionWake } from "./auth/session-refresh.js";
 import { sendWithFreshSession } from "./auth/run-session.js";
 import { LoginPage, hasAuthCallback, settleAuthCallback, settleAuthTicket } from "./views/LoginPage.js";
@@ -63,7 +65,7 @@ import { saveTrajectoryExport } from "./app/trajectory-export.js";
 import { exportShellBridge } from "./app/export-bridge.js";
 import { openTrajectoryExport } from "./api/trajectory.js";
 import { retryBlockedReason } from "./app/send-gate.js";
-import { sessionReadOnly, writableAction } from "./app/session-read-only.js";
+import { listedSession, openSessionRecord, sessionReadOnly, writableAction } from "./app/session-read-only.js";
 import { useIdeaResearches } from "./app/use-idea-researches.js";
 import { useBackgroundTasks } from "./app/use-background-tasks.js";
 import { useJiuwenReadiness, jwReadyFromBridge, reportUiPainted, wizardIntroHandled } from "./app/shell-bridge.js";
@@ -77,6 +79,7 @@ import { PANEL_COMPACT_WIDTH, panelCanShow, panelStandsOpen } from "./app/panel-
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useSidebarWidth } from "./app/use-sidebar-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
+import { useWorkspaceClient } from "./app/use-workspace-client.js";
 import { useConfigurationRequests } from "./app/use-configuration-requests.js";
 import { formatByteLimit } from "./app/upload.js";
 import {
@@ -114,7 +117,7 @@ import { Composer, type SeededCommand } from "./views/Composer.js";
 import { ConfirmDialog } from "./views/ConfirmDialog.js";
 import { Conversation } from "./views/Conversation.js";
 import { QueueCard } from "./views/QueueCard.js";
-import { draftEvolveDirection, retryEvolveRun } from "./api/evolve.js";
+import { draftEvolveDirection, retryEvolveRun, startOfflineCdr } from "./api/evolve.js";
 import { EvolveCreateDialog } from "./views/evolve/EvolveCreateDialog.js";
 import { IdeaTreeOverrideDialog } from "./views/idea/IdeaTreeOverrideDialog.js";
 import { defersIdeaSend } from "./idea/send-gate.js";
@@ -129,6 +132,7 @@ import { HyperbotSetupScreen } from "./views/HyperbotSetupScreen.js";
 import { Rail } from "./views/Rail.js";
 import { LandingHeaderToggle, SessionBar } from "./views/SessionBar.js";
 import { Trajectory } from "./views/Trajectory.js";
+import { EvolveMemoryCard } from "./views/evolve/EvolveMemoryCard.js";
 import { IdeaResearchCards } from "./views/idea/IdeaResearchCard.js";
 import { IdeaResearchPanel } from "./views/idea/IdeaResearchPanel.js";
 import { LegacyIdeaCard, LegacyIdeaTreePanel, useLegacyIdeaTree } from "./views/idea/LegacyIdeaTree.js";
@@ -151,7 +155,6 @@ interface Props {
 
 export function App({ initialToken }: Props) {
   const [packageRequest, setPackageRequest] = useState<PackageRequest>();
-  const [token, setToken] = useState(initialToken);
   const [accountSession, setAccountSession] = useState<UserSession | undefined>(() => readSession());
   /** The HUAWEI callback is consumed on mount, before `replaceState` strips the
    *  fragment: a workspace that already holds a local token would otherwise
@@ -257,30 +260,88 @@ export function App({ initialToken }: Props) {
   const language = useLanguage();
   useEffect(applyDocumentLanguage, [language]);
 
-  const onAuthRejected = useCallback(() => {
+  // Credential lifetime and account lifetime differ. Rotate this partition
+  // independently of the ApiClient, including when both owners are unavailable.
+  const [copyOwners] = useState(() => new CopyOwners());
+  const [copyIdentity, setCopyIdentity] = useState<CopyIdentity>({ owner: undefined, generation: 0 });
+  const initialCopyMode = useRef<"account" | "local" | undefined>(
+    !initialToken || settlingAuth ? undefined : accountSession ? "account" : "local",
+  );
+  // A delayed setup callback belongs to one sign-in attempt. A newer
+  // choice must also invalidate the callback on its temporary API client.
+  const signInVersion = useRef(0);
+  const onClientRejected = useCallback(() => {
+    signInVersion.current++;
+    setCopyIdentity(copyOwners.rotate());
     setRejected(true);
-    setToken("");
     try {
       localStorage.removeItem(TOKEN_STORAGE_KEY);
     } catch {
       // A credential we could not clear is still one we do not use.
     }
-  }, []);
+  }, [copyOwners]);
   // The latest account, read by callbacks that must not change identity when
   // the account page updates the record (a new callback would restart its load).
   const accountSessionRef = useRef(accountSession);
   accountSessionRef.current = accountSession;
+  useLayoutEffect(() => {
+    let reload = false;
+    try {
+      const navigation = window.performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+      reload = navigation?.type === "reload" && window.opener == null;
+    } catch { /* Without navigation evidence start a new tab owner. */ }
+    setCopyIdentity(copyOwners.start(initialCopyMode.current, reload));
+    const check = () => setCopyIdentity(copyOwners.check());
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === SESSION_STORAGE_KEY) {
+        // A refresh or profile rename can also change the account storage.
+        // Compare the already-delivered principals only, never persist them.
+        const active = accountSessionRef.current;
+        if (sameCopyAccount(active, parseSession(event.oldValue)) && sameCopyAccount(active, parseSession(event.newValue))) {
+          check();
+          return;
+        }
+      } else if (event.key !== null && event.key !== TOKEN_STORAGE_KEY) {
+        const next = copyOwners.changed(event.key);
+        if (next) setCopyIdentity(next);
+        return;
+      }
+      signInVersion.current++;
+      setCopyIdentity(copyOwners.detach());
+    };
+    const onHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) copyOwners.leave();
+    };
+    window.addEventListener("pagehide", onHide);
+    window.addEventListener("pageshow", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      signInVersion.current++;
+      window.removeEventListener("pagehide", onHide);
+      window.removeEventListener("pageshow", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [copyOwners]);
+  const adoptSession = useCallback((next: UserSession) => {
+    if (!sameCopyAccount(accountSessionRef.current, next)) {
+      signInVersion.current++;
+      setCopyIdentity(copyOwners.rotate("account"));
+    }
+    setAccountSession(next);
+  }, [copyOwners]);
   // The page reads the account back after every change, so the record it hands
   // over is written through to storage as well: a rename must survive a reload.
   const updateAccountSession = useCallback((next: UserSession) => {
-    setAccountSession(next);
+    adoptSession(next);
     saveSession(next);
-  }, []);
+  }, [adoptSession]);
 
   // The client is rebuilt with the token, because every request carries it. A
   // token change is rare enough that re-creating it is cheaper than threading
   // a mutable header through every call site.
-  const client = useMemo(() => new ApiClient(token, onAuthRejected), [onAuthRejected, token]);
+  const { client, onAuthRejected, setToken, token } = useWorkspaceClient(initialToken, onClientRejected);
   const { actions, boot, state } = useWorkspace(client, onAuthRejected);
   const scheduleCards = useScheduleCards(client, state.sessionId, state.detail?.messages ?? [], {
     detailReady: state.detail !== undefined && !state.loadingSession,
@@ -292,6 +353,20 @@ export function App({ initialToken }: Props) {
     const timer = setInterval(() => { void actions.refreshOpenSession(); }, 3_000);
     return () => clearInterval(timer);
   }, [actions.refreshOpenSession, scheduleActive, state.sessionId]);
+  // An import or export request belongs to one workspace visit. The dialog
+  // unmounts on sign-out or reload while App itself can survive both transitions.
+  // Clear during render so the next client never mounts with the previous request.
+  const importVisit = useRef<object | undefined>(undefined);
+  const packageVisit = useRef({ client, boot });
+  if (packageVisit.current.client !== client || packageVisit.current.boot !== boot) {
+    packageVisit.current = { client, boot };
+    if (packageRequest?.kind === "import" || packageRequest?.kind === "export") setPackageRequest(undefined);
+  }
+  useLayoutEffect(() => {
+    importVisit.current = {};
+    setPackageRequest(current => current?.kind === "import" || current?.kind === "export" ? undefined : current);
+    return () => { importVisit.current = undefined; };
+  }, [client, boot]);
   useEffect(() => {
     setSessionView("conversation");
   }, [state.sessionId]);
@@ -315,6 +390,8 @@ export function App({ initialToken }: Props) {
       eyebrow: "",
       onAccept: () => {
         const current = accountSessionRef.current;
+        signInVersion.current++;
+        setCopyIdentity(copyOwners.rotate("local"));
         if (current) void revokeAccountSession(current.accessToken).catch(() => undefined);
         clearSession();
         setAccountSession(undefined);
@@ -323,7 +400,7 @@ export function App({ initialToken }: Props) {
       title: TEXT.account.signOutTitle,
       warning: true,
     });
-  }, [actions]);
+  }, [actions, copyOwners]);
   const creditsModelToken = useRef<string | undefined>(undefined);
   /** Provider syncs run one at a time. Deduping by token alone would let a
    *  rotation start a second update while the first is still in flight, and
@@ -373,8 +450,10 @@ export function App({ initialToken }: Props) {
     const loop = startSessionRefreshLoop({
       session: accountSession,
       ensureFresh: ensureFreshAccountSession,
-      onSession: setAccountSession,
+      onSession: adoptSession,
       onDenied: () => {
+        signInVersion.current++;
+        setCopyIdentity(copyOwners.rotate());
         clearSession();
         setAccountSession(undefined);
         setToken("");
@@ -404,7 +483,7 @@ export function App({ initialToken }: Props) {
       document.removeEventListener("visibilitychange", onVisibility);
       loop.stop();
     };
-  }, [accountSession]);
+  }, [accountSession, adoptSession, copyOwners]);
 
   // The task column is the first column of the shell's flex row, and its width
   // is a user preference. The panel's ceiling depends on how wide it currently
@@ -1015,12 +1094,17 @@ export function App({ initialToken }: Props) {
   // closed gate has three causes and only two of them are read-only. The
   // listeners are installed regardless of that: a file dropped on a page that
   // ignores it would otherwise navigate away from the app entirely.
-  const readOnly = sessionReadOnly(state.detail);
+  const listedOpen = listedSession(state.sessionsByProject, state.sessionId);
+  const openRecord = openSessionRecord(state.detail, listedOpen);
+  const readOnly = sessionReadOnly(state.detail) ?? sessionReadOnly(listedOpen);
+  const evidenceReadOnly = isEvidenceSessionReadOnly(state.detail) || isEvidenceSessionReadOnly(listedOpen);
   const bootReady = boot === "ready";
-  const canUpload = bootReady && readOnly === undefined;
+  const canUpload = bootReady && readOnly === undefined && !state.copyWriteBlocked;
   /** The same reason the upload refusal gives, so the plus, a paste and the drop
    *  card cannot disagree about why nothing can be attached. */
-  const attachBlocked = uploadBlocked(bootReady, readOnly);
+  const attachBlocked = state.copyWriteBlocked
+    ? TEXT.researchPackage.copyPollingFailed
+    : uploadBlocked(bootReady, readOnly);
 
   /**
    * Upload the files into the session's workspace.
@@ -1036,6 +1120,10 @@ export function App({ initialToken }: Props) {
    */
   const upload = useCallback(
     async (files: File[]) => {
+      if (state.copyWriteBlocked) {
+        actions.toast(TEXT.researchPackage.copyPollingFailed, "error");
+        return;
+      }
       await startUpload(files, {
         bootReady,
         readOnly,
@@ -1044,7 +1132,7 @@ export function App({ initialToken }: Props) {
         uploading: state.uploading,
       });
     },
-    [actions, bootReady, readOnly, state.uploading],
+    [actions, bootReady, readOnly, state.copyWriteBlocked, state.uploading],
   );
 
   const dragging = useFileDrop((files) => void upload(files), canUpload);
@@ -1088,7 +1176,11 @@ export function App({ initialToken }: Props) {
     actions.startDraft();
   }, [actions, guideOpen, landing, state.running]);
 
-  const acceptToken = (next: string) => {
+  const acceptToken = (next: string, duringSignIn = false) => {
+    if (!duringSignIn) {
+      signInVersion.current++;
+      setCopyIdentity(copyOwners.rotate(accountSessionRef.current ? "account" : "local"));
+    }
     try {
       localStorage.setItem(TOKEN_STORAGE_KEY, next);
     } catch {
@@ -1109,15 +1201,26 @@ export function App({ initialToken }: Props) {
    *  never briefly empty (which would show the model wizard for a user who
    *  already chose to pay with credits). */
   const authenticate = useCallback(async (session: UserSession, localToken: string) => {
+    const attempt = ++signInVersion.current;
+    const signingIn = copyOwners.rotate();
+    setCopyIdentity(signingIn);
     let creditsModelReady = false;
     if (accountsConfigured()) {
       try {
-        await ensureCreditsModel(new ApiClient(localToken, onAuthRejected), session);
+        await ensureCreditsModel(new ApiClient(localToken, () => {
+          if (attempt !== signInVersion.current) return;
+          setSettlingAuth(false);
+          onAuthRejected();
+        }), session);
         creditsModelReady = true;
       } catch {
         // The gateway may be unreachable; the model wizard is the fallback.
       }
     }
+    if (attempt !== signInVersion.current) return;
+    // Seal the temporary client too. A parallel request can fail after a
+    // sibling has already finished the setup promise.
+    signInVersion.current++;
     // Otherwise this build has no account service to bill credits to: no
     // provider is registered, so the custom-model wizard is the way in.
     // A signed-out workspace already holds this machine's token: re-accepting
@@ -1125,7 +1228,7 @@ export function App({ initialToken }: Props) {
     // that came from that panel lands on the panel itself. Only the catalog
     // needs refreshing, which keeps the account details on screen.
     if (localToken !== token) {
-      acceptToken(localToken);
+      acceptToken(localToken, true);
     } else if (creditsModelReady) {
       // Re-run the bootstrap so a freshly registered credits model opens the
       // workspace. This is deliberately not gated on the `boot` value captured
@@ -1136,10 +1239,12 @@ export function App({ initialToken }: Props) {
     } else {
       void actions.refreshCatalog();
     }
+    // An intervening rejection or sign-out must not resurrect this partition.
+    setCopyIdentity(copyOwners.check() === signingIn ? copyOwners.rotate("account") : copyOwners.detach());
     setAccountSession(session);
     setSettlingAuth(false);
     setAccountOpen(returnToAccount.current);
-  }, [actions, onAuthRejected, token]);
+  }, [actions, copyOwners, onAuthRejected, token]);
 
   // A restored account settles the callback latch as well: the ticket is no
   // longer the reason this render is a sign-in page.
@@ -1265,7 +1370,7 @@ export function App({ initialToken }: Props) {
       ensureFreshSession: ensureFreshAccountSession,
       onSessionRenewed: (session) => {
         // A refresh that outlived a sign-out must not sign the user back in.
-        if (accountSessionRef.current?.refreshToken === refreshToken) setAccountSession(session);
+        if (accountSessionRef.current?.refreshToken === refreshToken) adoptSession(session);
       },
       // The composer holds the draft until the run starts; the run itself then
       // owns the turn, so this resolves at the start, not at its end.
@@ -1305,12 +1410,15 @@ export function App({ initialToken }: Props) {
   };
 
   const sendMessage = (content: string, command?: string, direction?: EvolveDirectionInput, clientOrigin?: ClientTurnOrigin): boolean | Promise<boolean> => {
-    if (isEvidenceSessionReadOnly(state.detail)) { actions.toast(TEXT.researchPackage.readOnly, "error"); return true; }
+    // Keep the draft. Returning false leaves the composer text in place, and
+    // this press is not held to fire after the copy GET lands.
+    if (state.copyWriteBlocked || actions.copyWritesBlocked()) return false;
+    if (evidenceReadOnly) { actions.toast(TEXT.researchPackage.readOnly, "error"); return true; }
     // An archived Session is read-only on the server, and the composer alone is
     // not enough: a Session with no transcript opens on the welcome page, whose
     // composer had no reason to show. The refusal belongs at the send, where it
     // is one rule for both surfaces.
-    if (state.detail?.archivedAt !== undefined) { actions.toast(TEXT.errors.archivedComposer, "error"); return true; }
+    if (openRecord?.archivedAt !== undefined) { actions.toast(TEXT.errors.archivedComposer, "error"); return true; }
     // The Idea Tree token the parameters card seeded. The composer will not send
     // it without a task, so a task is always here; composing rather than
     // deferring is what keeps the card out of the send path.
@@ -1613,6 +1721,7 @@ export function App({ initialToken }: Props) {
     resize.viewport,
     sidebar.width,
   );
+  const panelRequested = workspaceOpen && !accountOpen && !searchPaletteOpen;
 
   /** The ceiling as a phrase, for the two places that state it: the attach
    *  button's tooltip and the drop overlay. `undefined` means the service never
@@ -1768,6 +1877,7 @@ export function App({ initialToken }: Props) {
   const ideaResearch = idea.views.find((view) => view.research.id === ideaResearchId);
 
   const showEvolveRun = (id: string) => {
+    closePanelDetail();
     setEvolveRunId(id);
     // 任务 shows one thing: a research or a legacy tree left selected would keep
     // drawing over the run the reader just asked for, and #1169 requires Evolve
@@ -2083,7 +2193,8 @@ export function App({ initialToken }: Props) {
     // transcript *and* in the middle of the welcome page, and an archived
     // Session with an empty transcript takes the second path. Passing the reason
     // only where the transcript is non-empty left that Session looking writable.
-    readOnlyReason: state.detail?.archivedAt !== undefined ? TEXT.errors.archivedComposer : undefined,
+    readOnlyReason: readOnly === "archived" ? TEXT.errors.archivedComposer
+      : readOnly === "evidence" ? TEXT.researchPackage.readOnly : undefined,
     onApprovalMode: (mode) => {
     // The choice is remembered before it is applied: a new conversation started
     // from this instance inherits it, and the selector on the landing page has
@@ -2274,7 +2385,13 @@ export function App({ initialToken }: Props) {
               setPackageRequest({ kind: "export", sessionId: session.id, projectId: session.projectId });
             }}
             onExportTrajectory={exportTrajectory}
-            onImportSession={() => setPackageRequest({ kind: "import", projectId: state.inboxProject?.id })}
+            onImportSession={() => {
+              void (async () => {
+                const visit = importVisit.current;
+                const inbox = state.inboxProject ?? await ensureInbox(client);
+                if (visit && visit === importVisit.current) setPackageRequest({ kind: "import", projectId: inbox.id });
+              })();
+            }}
             activeProjectId={state.activeProjectId}
             activeSessionId={state.sessionId}
             onToggleSidebar={() => setSidebarOpen(false)}
@@ -2302,7 +2419,7 @@ export function App({ initialToken }: Props) {
             // An archived Session or an imported evidence snapshot keeps its bar
             // even with an empty transcript: that bar is where its read-only
             // state is named (#2217 review).
-            readOnly: sessionReadOnly(state.detail) !== undefined,
+            readOnly: readOnly !== undefined,
             sessionId: state.sessionId,
             view: sessionView,
           }) ? (
@@ -2341,7 +2458,7 @@ export function App({ initialToken }: Props) {
               running={state.running}
               sessionId={state.sessionId}
             />
-          ) : landing ? (
+          ) : landing && !evidenceReadOnly ? (
             /* The page's category and its open topic row belong to one
                session; the key is what ends them when the session does. */
             <Landing
@@ -2451,7 +2568,7 @@ export function App({ initialToken }: Props) {
                 />
               </CheckpointRefusedProvider>
               {archivedBanner}
-          {isEvidenceSessionReadOnly(state.detail) ? null : (
+          {evidenceReadOnly ? null : (
             /* The design's seat (F15): the queue card and the composer are two
                 boxes stacked in one column — the card lists the queued rows
                 above, and the input's top edge sits over the card's bottom
@@ -2465,10 +2582,10 @@ export function App({ initialToken }: Props) {
               <div className="permission-seat" ref={setPermissionHost} />
               {state.queuedRuns.length > 0 ? (
                 <QueueCard
-                  onCancel={sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined}
-                  onEdit={sessionReadOnly(state.detail) === undefined ? editQueuedRun : undefined}
-                  onReorder={sessionReadOnly(state.detail) === undefined ? actions.reorderQueue : undefined}
-                  onSendNow={sessionReadOnly(state.detail) === undefined ? actions.sendQueuedRunNow : undefined}
+                  onCancel={sessionReadOnly(openRecord) === undefined ? actions.cancelQueuedRun : undefined}
+                  onEdit={sessionReadOnly(openRecord) === undefined ? editQueuedRun : undefined}
+                  onReorder={sessionReadOnly(openRecord) === undefined ? actions.reorderQueue : undefined}
+                  onSendNow={sessionReadOnly(openRecord) === undefined ? actions.sendQueuedRunNow : undefined}
                   queuedRuns={state.queuedRuns}
                 />
               ) : null}
@@ -2477,7 +2594,7 @@ export function App({ initialToken }: Props) {
           )}
             </>
           )}
-          <ResearchPackage client={client} request={packageRequest} projects={state.projects} detail={state.detail} onOpen={(id) => void actions.openSession(id)} onRefresh={actions.refreshSessions} />
+          <ResearchPackage client={client} copyOwner={copyIdentity.owner} copyGeneration={copyIdentity.generation} copyResumed={copyIdentity.resumed} request={packageRequest} projects={state.projects} detail={state.detail} onOpen={(id, copy) => void actions.openSession(id, undefined, copy)} onRefresh={actions.refreshSessions} />
         </main>
 
         <WorkspacePanel
@@ -2494,7 +2611,7 @@ export function App({ initialToken }: Props) {
           // The account page and the search palette are drawn below the
           // panel's full-screen layer, so the reading mode ends when either
           // opens rather than leaving them hidden under the panel.
-          open={panelOpen && !accountOpen && !searchPaletteOpen}
+          open={panelRequested && panelOpen}
           outputs={state.outputs}
           resize={resize}
           sessionId={state.sessionId}
@@ -2532,6 +2649,19 @@ export function App({ initialToken }: Props) {
                 : evolveRun === undefined ? undefined : <EvolveDetail
                   client={client}
                   key={evolveRun.id}
+                  // The right panel stays mounted when hidden. Drop the card and
+                  // its polling then, and while the session or task is changing.
+                  columnVisible={panelOpen}
+                  memory={panelRequested && state.sessionId && state.detail?.id === state.sessionId &&
+                    evolveRun.sessionId === state.sessionId ? (
+                      <EvolveMemoryCard
+                        client={client}
+                        key={state.sessionId}
+                        readOnly={readOnly !== undefined}
+                        refreshToken={state.detail.messages?.length ?? 0}
+                        sessionId={state.sessionId}
+                      />
+                    ) : null}
                   onError={(message) => actions.toast(message, "error")}
                   onRunChanged={() => void refreshEvolve()}
                   run={evolveRun}
@@ -2655,6 +2785,12 @@ export function App({ initialToken }: Props) {
             : undefined}
           onInitialize={() => void evolve.initialize()}
           onRefreshStatus={evolve.refreshStatus}
+          onOfflineCdr={state.detail && evolveRetryAllowed ? async () => {
+            const run = await startOfflineCdr(client, state.detail!.id);
+            closeEvolveCreate();
+            showEvolveRun(run.id);
+            await refreshEvolve();
+          } : undefined}
           onSend={(command, direction) => {
             closeEvolveCreate();
             // The flags become a token in the composer, the task the sentence

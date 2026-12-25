@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A ``prompt -> text`` completion, routed through the control plane.
+"""Text completions and structured chat turns, routed through the control plane.
+
+The existing callable remains ``prompt -> text``. Its ``chat`` entry point
+shares the same credentials, retry/stop gates and accounting while preserving
+role history, function calls and provider-specific assistant fields.
 
 **Why not `agentdescent.agents.openai_compatible`.** It builds the same request
 and normalises the same reply — including the `content: null` a reasoning model
@@ -98,6 +102,16 @@ class CompletionUsage:
     reasoning: Optional[int] = None
 
 
+@dataclass(frozen=True)
+class ChatRequest:
+    """One structured turn; credentials and accounting stay on the existing transport."""
+
+    messages: list[dict[str, Any]]
+    tools: list[dict[str, Any]]
+    max_tokens: int
+    timeout: float
+
+
 def completion_for(
     endpoint: str,
     token: str,
@@ -178,11 +192,11 @@ def completion_for(
         raise CompletionUnavailable("this run was not given model access")
 
     def complete(
-        prompt: str,
+        prompt: str | ChatRequest,
         sink: Optional[Callable[[CompletionUsage], None]] = None,
         on_failure: Optional[Callable[[str], None]] = None,
         on_cancelled: Optional[Callable[[str], None]] = None,
-    ) -> str:
+    ) -> Any:
         report = sink or on_usage
         # Already stopped: do not send the request at all. Every expansion the
         # search still has queued would otherwise fire a real, paid model call
@@ -194,8 +208,8 @@ def completion_for(
         # call runs on a daemon thread so it can be abandoned when the run
         # stops, and a thread-local set over there is invisible here.
         failures: list[str] = []
-        deadline = time.monotonic() + timeout
-        box: list[tuple[str, bool]] = []
+        deadline = time.monotonic() + (min(timeout, prompt.timeout) if isinstance(prompt, ChatRequest) else timeout)
+        box: list[tuple[Any, bool]] = []
         worker = threading.Thread(
             target=lambda: box.append(_call(prompt, report, failures, deadline)),
             daemon=True, name="evolve-completion",
@@ -224,18 +238,22 @@ def completion_for(
         return text
 
     def _call(
-        prompt: str,
+        prompt: str | ChatRequest,
         report: Optional[Callable[[CompletionUsage], None]],
         failures: list[str],
         deadline: float,
-    ) -> tuple[str, bool]:
+    ) -> tuple[Any, bool]:
         """``(text, cancelled)``. The flag exists so a stop is not inferred from
         an empty string after the fact: a model that genuinely answered with
         nothing must stay distinguishable from a request that was dropped."""
+        structured = isinstance(prompt, ChatRequest)
+        ceiling = min(max_tokens, prompt.max_tokens) if structured else max_tokens
         body: dict[str, Any] = {
-            "max_tokens": max_tokens,
-            "messages": [{"content": prompt, "role": "user"}],
+            "max_tokens": ceiling,
+            "messages": prompt.messages if structured else [{"content": prompt, "role": "user"}],
         }
+        if structured and prompt.tools:
+            body["tools"] = prompt.tools
         if temperature is not None:
             body["temperature"] = temperature
         if thinking in {"enabled", "disabled"}:
@@ -355,11 +373,35 @@ def completion_for(
             if valid(total) and valid(completion) and total >= completion:
                 try:
                     report(CompletionUsage(total=int(total), completion=int(completion),
-                                           capped=completion >= max_tokens - 2,
+                                           capped=completion >= ceiling - 2,
                                            reasoning=int(reasoning) if valid(reasoning) and reasoning <= completion else None))
                 except Exception:  # Accounting is best effort; retain the already-paid answer.
                     log.warning("completion usage could not be recorded")
+        if structured:
+            choices = body.get("choices") if isinstance(body, dict) else None
+            choice = choices[0] if isinstance(choices, list) and choices else {}
+            message = choice.get("message") if isinstance(choice, dict) else None
+            if not isinstance(message, dict):
+                return "", False
+            # Never execute a truncated tool batch. Preserve protocol-specific assistant
+            # fields (e.g. response_items / signatures) for the next round.
+            if choice.get("finish_reason") == "length":
+                return {"_error": "the model turn was truncated", "_usage": body.get("usage") or {}}, False
+            return {**message, "_usage": body.get("usage") or {}}, False
         return _first_text(body), False
+
+    def chat(
+        messages: list[dict[str, Any]], tools: list[dict[str, Any]], *,
+        max_tokens: int = max_tokens, timeout: float = timeout,
+    ) -> dict[str, Any]:
+        failures: list[str] = []
+        result = complete(ChatRequest(messages, tools, max_tokens, timeout), on_failure=failures.append)
+        if not isinstance(result, dict):
+            raise CompletionUnavailable(failures[-1] if failures else "model turn stopped or returned no assistant message")
+        return result
+
+    # Keep all existing search engines' prompt -> text callable unchanged.
+    complete.chat = chat  # type: ignore[attr-defined]
 
     return complete
 

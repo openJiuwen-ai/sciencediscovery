@@ -431,6 +431,9 @@ export function reduceRunStream(
     case "run.history.truncated":
       return { ...advanced, droppedEvents: advanced.droppedEvents + event.droppedEvents };
 
+    case "mcp.readiness":
+      if (advanced.mcpReadiness.includes(event.summary)) return advanced;
+      return { ...advanced, mcpReadiness: [...advanced.mcpReadiness, event.summary] };
     case "model.input": {
       // Capability observation at the model-client boundary (#1808 / Hyperbot).
       // Fold it into the run so the transcript can show schema/prompt/tool

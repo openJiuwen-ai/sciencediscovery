@@ -44,6 +44,7 @@ import {
   artifactHitPlan, isSearchable, pendingArtifactHit, SEARCH_DEBOUNCE_MS, withoutArchivedHits, type PendingArtifact,
 } from "./session-search.js";
 
+import { listedSession, sessionReadOnly } from "./session-read-only.js";
 import { sessionTitle } from "./session-title.js";
 import { pushToast } from "./toast-stack.js";
 import { formatByteLimit, splitBySize } from "./upload.js";
@@ -56,7 +57,7 @@ import {
   type PreviewSlot,
   type TabState,
 } from "./preview-tabs.js";
-import { ApiClient, isAbortError, isAuthFailure } from "../api/client.js";
+import { ApiClient, ApiRequestError, isAbortError, isAuthFailure } from "../api/client.js";
 import { getHealth, getSettings, listModels, listProviders, setGlobalModel } from "../api/models.js";
 import {
   cancelCurrentRun,
@@ -273,6 +274,9 @@ export interface WorkspaceState {
    *  shows a bare answer with none of the work that produced it behind it. */
   replays: RunReplay[];
   loadingSession: boolean;
+  /** True while a research copy is open but its destination GET has not
+   *  confirmed ownership. Writes must wait; a failed read keeps this set. */
+  copyWriteBlocked: boolean;
   models: ModelProfile[];
   /** Whether one or more Session artifact catalog reads are still in flight. */
   artifactsLoading: boolean;
@@ -349,6 +353,13 @@ export interface WorkspaceState {
   /** True while a batch of files is being sent, so the composer can say so and
    *  a second drop cannot start a second upload. */
   uploading: boolean;
+}
+
+/** A ready copy can lose its destination after the list refresh. The final
+ *  detail, including a same-row retry, must still belong to this receipt. */
+export interface CopyOpenGuard {
+  sourceId: string;
+  matches: (detail: Session) => boolean;
 }
 
 export interface WorkspaceActions {
@@ -428,7 +439,7 @@ export interface WorkspaceActions {
   selectPanelTab: (tabId: string) => void;
   /** `projectId` is the Project the row came from: naming it lets the app file
    *  later writes under it before the Session read comes back. */
-  openSession: (sessionId: string, projectId?: string) => Promise<void>;
+  openSession: (sessionId: string, projectId?: string, copy?: CopyOpenGuard) => Promise<void>;
   /** Quietly re-read the open Session's transcript and runs (used while a
    *  scheduled task may deliver new turns into it). */
   refreshOpenSession: () => Promise<void>;
@@ -448,7 +459,7 @@ export interface WorkspaceActions {
    *  open detail and the artifact/workspace panels follow the new Project. */
   moveSession: (session: Session, projectId: string) => Promise<void>;
   /** Re-read session rows after research import, continuation or branching. */
-  refreshSessions: () => Promise<void>;
+  refreshSessions: (verify?: (visible: readonly Session[] | undefined) => Promise<void>) => Promise<void>;
   /** Take one card out of the composer. The file stays in the workspace: the
    *  upload has already happened, and this is the tray, not the workspace. */
   removeAttachment: (id: string) => void;
@@ -479,6 +490,8 @@ export interface WorkspaceActions {
    *  gets its own, and the records then differ only in where the clock
    *  begins. */
   send: (content: string, clientOrigin?: ClientTurnOrigin, timing?: ChatTiming) => Promise<void>;
+  /** Reads the live copy-write gate, including the tick before React paints it. */
+  copyWritesBlocked: () => boolean;
   /** Cancel one queued run of the open session. The server refuses it once
    *  the run has started, so the answer's status decides the notice: a
    *  cancelled queue slot is quiet, anything else tells the reader to use
@@ -643,6 +656,19 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [artifactTicket, setArtifactTicket] = useState(0);
   /** The newest list read, so a superseded one cannot paint over it. */
   const refreshTicket = useRef(0);
+  /** The client that currently owns this workspace. A swap or unmount clears it
+   *  before any older callback can claim a ticket, write, or report. */
+  const liveClient = useRef<ApiClient | undefined>(client);
+  // A client swap or unmount retires the in-flight listing immediately. The
+  // older callback must not start the next read, write state, or report.
+  useLayoutEffect(() => {
+    liveClient.current = client;
+    return () => {
+      liveClient.current = undefined;
+      refreshTicket.current += 1;
+    };
+  }, [client]);
+  const ownsClient = (owner: ApiClient | undefined) => owner !== undefined && liveClient.current === owner;
   /** Every Session a read has seen, archived ones included. Pruning runs against
    *  this: the sidebar shows the active set, but a Session that was archived —
    *  or deleted elsewhere — has to be judged on whether the server still has it,
@@ -659,6 +685,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const draftKey = (): string => `draft-${draftEpochRef.current}`;
   const [detail, setDetail] = useState<SessionDetail>();
   const [loadingSession, setLoadingSession] = useState(false);
+  const [copyWriteBlocked, setCopyWriteBlocked] = useState(false);
   const [models, setModels] = useState<ModelProfile[]>([]);
   /** The catalog as the latest render sees it. The 5 s catalog refresh installs a
    *  fresh array even when nothing changed, and a callback that closed over that
@@ -770,6 +797,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   tabsRef.current = tabs;
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirm, setConfirm] = useState<ConfirmRequest>();
+  // A confirmation belongs to the client that opened it. Swapping or leaving
+  // that client drops the dialog before its old accept callback can run.
+  useLayoutEffect(() => {
+    setConfirm(undefined);
+    return () => { setConfirm(undefined); };
+  }, [client]);
   const [uploading, setUploading] = useState(false);
   /** The per-file ceiling `/api/health` reported. `undefined` means the service
    *  did not say, which is not the same as "no limit" — see `splitBySize`. */
@@ -860,6 +893,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  map is bounded — the transcript of a Session left long ago is not worth
    *  holding — with the oldest entry dropped first. */
   const replaysBySession = useRef(new Map<string, RunReplay[]>());
+  // Opening another row can leave a useful read in flight. A newer read of
+  // the same row, a missing detail, or a new client supersedes it.
+  const pendingReplayReads = useRef(new Map<string, symbol>());
   /** Session details already shown, for the same reason: a switch paints the
    *  transcript it had and lets the re-read land behind it. */
   const detailsBySession = useRef(new Map<string, SessionDetail>());
@@ -868,15 +904,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const panelFilesBySession = useRef(new Map<string, WorkspaceFile[]>());
   /** Sessions whose workspace listing is being read for a preview, so a tab
    *  that is open while its Session is not does not ask again on every render. */
-  const mediaListingReads = useRef(new Set<string>());
+  const mediaListingReads = useRef(new Map<string, object>());
   useEffect(() => {
     for (const tab of tabs.tabs) {
       const target = tab.sessionId;
       if (tab.home || target === undefined || target === sessionId) continue;
       if (mediaListings[target] !== undefined || mediaListingReads.current.has(target)) continue;
-      mediaListingReads.current.add(target);
+      const read = {};
+      mediaListingReads.current.set(target, read);
       void listWorkspaceFiles(client, target).then(
         (files) => {
+          if (mediaListingReads.current.get(target) !== read) return;
           mediaListingReads.current.delete(target);
           rememberBounded(panelFilesBySession.current, target, files);
           setMediaListings((current) => (current[target] === undefined ? { ...current, [target]: files } : current));
@@ -884,7 +922,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         () => {
           // A failed read leaves the document on its alt text; the next tab
           // change asks again.
-          mediaListingReads.current.delete(target);
+          if (mediaListingReads.current.get(target) === read) mediaListingReads.current.delete(target);
         },
       );
     }
@@ -909,6 +947,36 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  A create still in flight may only adopt its Session while this matches, so
    *  a slow write cannot pull the view back from one the user has since opened. */
   const viewEpoch = useRef(0);
+  // Only a failed initial read with no detail can reopen the selected row.
+  const failedOpen = useRef<{ id: string; view: number; copy?: CopyOpenGuard } | undefined>(undefined);
+  // Retrying the same row keeps its draft and view number, but replaces
+  // the request. A late sibling response belongs to its original attempt.
+  const opening = useRef<{ client: ApiClient; id: string; view: number; state: "reading" | "missing" | "ready" } | undefined>(undefined);
+  // Each destination keeps its receipt until that row's current GET matches.
+  // Opening, verifying, failing or leaving another copy must not replace it.
+  const pendingCopies = useRef(new Map<string, CopyOpenGuard>());
+  const writesBlocked = () => {
+    const id = sessionRef.current;
+    return id !== undefined && pendingCopies.current.has(id);
+  };
+  const markCopyWrite = (id: string, copy?: CopyOpenGuard) => {
+    if (copy) pendingCopies.current.set(id, copy);
+    setCopyWriteBlocked(sessionRef.current === id && pendingCopies.current.has(id));
+  };
+  const clearCopyWrite = (id: string) => {
+    pendingCopies.current.delete(id);
+    setCopyWriteBlocked(writesBlocked());
+  };
+  const holdCopyWrite = () => {
+    setCopyWriteBlocked(writesBlocked());
+  };
+  const openSessionReadOnly = () => {
+    const id = sessionRef.current;
+    if (id === undefined) return false;
+    return sessionReadOnly(detailsBySession.current.get(id)) !== undefined
+      || sessionReadOnly(listedSession(sessionsByProjectRef.current, id)) !== undefined;
+  };
+  const writesRefused = () => writesBlocked() || openSessionReadOnly();
   /** Bumped by every send. A run's `settle` issues its reads when the turn
    *  ends and writes what they return once they land — a whole round trip
    *  later, and with the composer already usable again (`running` is cleared
@@ -1084,6 +1152,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const commitReplays = useCallback((target: string, batch: ReplayBatch) => {
     // The batch belongs to `target` whether or not it is still on screen, so
     // it is worth keeping either way; only the state write is gated.
+    // A missing detail invalidates its preview, even if replay finishes later.
+    if (batch.epoch !== replayEpoch.current && !detailsBySession.current.has(target)) return;
     rememberBounded(replaysBySession.current, target, batch.replays);
     if (batch.epoch !== replayEpoch.current || sessionRef.current !== target) return;
     setReplays(batch.replays);
@@ -1334,9 +1404,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  file list until the next one. */
   const readExecutionRuns = useCallback(
     (target: string) => {
+      const read = opening.current;
       void listExecutionRuns(client, target)
         .then((list) => {
-          if (sessionRef.current === target) setExecutionRuns(list);
+          if (sessionRef.current === target && opening.current === read && read?.state !== "missing") setExecutionRuns(list);
         })
         .catch(() => {
           // Nothing here reports it; the next listing tries again.
@@ -1376,18 +1447,22 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // Two filter clicks in a row each start a read. The older answer must not
     // paint the list under the newer pill, so every read takes a ticket and only
     // the newest one is allowed to write.
+    if (!ownsClient(client)) return undefined;
     const ticket = ++refreshTicket.current;
+    const current = () => ownsClient(client) && ticket === refreshTicket.current;
     // Captured before the first await: `sessionRuns` is shared by every
     // Project's read, so an event that lands after this point must survive the
     // answer, even though the answer was computed before it.
     const runsVersion = sessionRunsVersion.current;
     try {
       const inbox = inboxRef.current ?? (await ensureInbox(client));
+      if (!current()) return undefined;
       if (inboxRef.current === undefined) {
         inboxRef.current = inbox;
         setInboxProject(inbox);
       }
       const known = await listProjects(client);
+      if (!current()) return undefined;
       const entries = await Promise.all(
         [...known, inbox].map(async (project) =>
           // Every Session the Project holds, archived included. The sidebar draws
@@ -1397,7 +1472,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // the snapshot forever, and its 产物 group would survive it.
           [project.id, await listSessions(client, project.id, "all")] as const),
       );
-      if (ticket !== refreshTicket.current) return undefined;
+      if (!current()) return undefined;
       setProjects(known);
       const sessions = entries.flatMap(([, list]) => list);
       // Archived Sessions are read for membership, not for the list — and for the
@@ -1432,6 +1507,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // one the reader cannot see.
       return drawn;
     } catch (reason) {
+      if (!current()) return undefined;
       report(reason);
       return undefined;
     }
@@ -1662,7 +1738,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const ensureSession = useCallback(async (carryDraft = true): Promise<string | undefined> => {
     const open = sessionRef.current;
-    if (open !== undefined) return open;
+    if (open !== undefined) return writesRefused() ? undefined : open;
     return createOpenSession(carryDraft);
   }, [createOpenSession]);
 
@@ -1677,6 +1753,45 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  read for. A refresh compares against it to tell which documents on screen
    *  are out of date. */
   const panelListing = useRef<{ files: WorkspaceFile[]; sessionId: string } | undefined>(undefined);
+
+  // Withdraw just the preview. Clearing the session would also discard
+  // attachments, tabs and other input the user may already have prepared.
+  const retirePreview = useCallback((id: string, view?: number, copy?: CopyOpenGuard) => {
+    detailsBySession.current.delete(id);
+    replaysBySession.current.delete(id);
+    pendingReplayReads.current.delete(id);
+    panelFilesBySession.current.delete(id);
+    mediaListingReads.current.delete(id);
+    mediaReads.current.delete(id);
+    mediaCache.current.delete(id);
+    setMediaListings((listings) => {
+      if (!Object.hasOwn(listings, id)) return listings;
+      const next = { ...listings };
+      delete next[id];
+      return next;
+    });
+    panelListing.current = undefined;
+    setDetail(undefined);
+    setReplays([]);
+    setPanelFiles([]);
+    setExecutionRuns([]);
+    if (view !== undefined) failedOpen.current = { id, view, copy };
+  }, []);
+
+  useLayoutEffect(() => {
+    const previous = opening.current;
+    if (!previous || previous.client === client) return;
+    opening.current = undefined;
+    pendingReplayReads.current.clear();
+    if (previous.id !== sessionRef.current || previous.view !== viewEpoch.current) return;
+    // An interrupted open may already have painted its cached preview.
+    // Let the next click verify it with the replacement client.
+    // Keep the copy write gate closed: swapping the client is not ownership.
+    if (previous.state === "reading" || previous.state === "missing") {
+      retirePreview(previous.id, previous.view, pendingCopies.current.get(previous.id) ?? failedOpen.current?.copy);
+      setLoadingSession(false);
+    }
+  }, [client, retirePreview]);
 
   /** Read an open workspace document again after the run rewrote it.
    *
@@ -1712,6 +1827,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const refreshPanel = useCallback(
     async (target: string) => {
+      const read = opening.current;
+      if (read?.id === target && read.state === "missing") return;
       // The four reads are independent: an artifact listing that fails must not
       // leave the workspace tree on the files it had before the run, and the
       // directory is a second way into 产物 because uploads have no turn for
@@ -1733,7 +1850,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       }
       // The panel belongs to the Session it was read for; a read that lands
       // after the user has left it must not fill another Session's panel.
-      if (sessionRef.current !== target) return;
+      if (sessionRef.current !== target || opening.current !== read || (read?.id === target && read.state === "missing")) return;
       if (listed.status === "fulfilled" || directory.status === "fulfilled") {
         const cached = artifactsBySession.current[target] ?? [];
         const directoryRead = directory.status === "fulfilled" ? directory.value : undefined;
@@ -1866,6 +1983,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const sendAttachments = useCallback(
     async (sent: readonly Attachment[]): Promise<boolean> => {
       if (sent.length === 0) return false;
+      if (writesRefused()) return false;
       const ids = sent.map((item) => item.id);
       const view = viewEpoch.current;
       setUploading(true);
@@ -1918,6 +2036,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const uploadFiles = useCallback(
     async (files: File[]): Promise<boolean> => {
       if (files.length === 0) return false;
+      if (writesRefused()) return false;
       // Both limits are local decisions, made before anything is drawn: a file
       // the route would refuse must not appear as a card that is uploading.
       const { accepted, oversized } = uploadLimit === undefined
@@ -2336,7 +2455,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const sendQueuedRunNow = useCallback(
     async (runId: string) => {
       const target = sessionRef.current;
-      if (!target) return;
+      if (!target || writesRefused()) return;
       const run = queuedRunsRef.current.find((entry) => entry.id === runId);
       if (!run || run.status !== "queued") return;
       // The bubble is drawn from this, and the row leaves the queue with it:
@@ -2681,6 +2800,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (content: string, clientOrigin?: ClientTurnOrigin, timing?: ChatTiming) => {
       const text = content.trim();
       if (text === "") return;
+      // Do not queue this send for after verification: an auto-continue that
+      // arrived too early must be dropped, not delayed onto the copy.
+      if (writesRefused()) return;
       // A run in flight does not swallow this message: the server queues it
       // behind the active run and executes it when the turn ends. The queue
       // branch sends the same request but owns none of the live-run state —
@@ -2980,6 +3102,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     clearSession();
     setSessionId(undefined);
     sessionRef.current = undefined;
+    holdCopyWrite();
     draftModelOverride.current = undefined;
     modelSelectionEpoch.current += 1;
     setSelectedModelId(undefined);
@@ -3066,7 +3189,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   );
 
   const openSession = useCallback(
-    async (id: string, projectId?: string) => {
+    async function open(id: string, projectId?: string, expected?: CopyOpenGuard): Promise<void> {
       // The row's Project is known before the Session is read, so it can be
       // adopted first: a message or an upload started while `getSession` is in
       // flight then lands where the user is looking.
@@ -3077,34 +3200,68 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // real adoption and the next start may begin there.
         writeRememberedProject(modelStorage(), projectId);
       }
-      if (id === sessionRef.current) return;
-      // Leaving a draft page for a Session: that page is not in the column and
-      // no gesture returns to it, so its saved sentence goes with it.
-      if (sessionRef.current === undefined) removeDraft(draftKey());
-      viewEpoch.current += 1;
-      clearSession();
-      setSessionId(id);
-      sessionRef.current = id;
-      readExecutionRuns(id);
-      // A Session this window has already shown paints at once; the read below
-      // replaces it as soon as the server answers. The cached copy is only a
-      // head start, never the last word — `settle` writes back a coarse one.
-      const cached = detailsBySession.current.get(id);
-      if (cached) setDetail(cached);
-      const cachedReplays = replaysBySession.current.get(id);
-      if (cachedReplays) setReplays(cachedReplays);
-      const cachedFiles = panelFilesBySession.current.get(id);
-      if (cachedFiles) {
-        // Seed the comparison baseline as well: the refresh below then only
-        // reloads documents whose file actually moved.
-        panelListing.current = { files: cachedFiles, sessionId: id };
-        setPanelFiles(cachedFiles);
-        setMediaListings((current) => (current[id] === cachedFiles ? current : { ...current, [id]: cachedFiles }));
+      const retry = sessionRef.current === id;
+      const failed = failedOpen.current;
+      const copy = expected
+        ?? pendingCopies.current.get(id)
+        ?? (retry && opening.current?.client === client ? failed?.copy : undefined);
+      const cached = copy ? undefined : detailsBySession.current.get(id);
+      if (retry && (!failed || failed.id !== id || failed.view !== viewEpoch.current || cached)) return;
+      // Consume the failure before awaiting anything. A retry reads into the
+      // existing view and leaves its draft, tabs and attachments alone.
+      failedOpen.current = undefined;
+      if (!retry) {
+        // Leaving a draft page for a Session: that page is not in the column and
+        // no gesture returns to it, so its saved sentence goes with it.
+        if (sessionRef.current === undefined) removeDraft(draftKey());
+        viewEpoch.current += 1;
+        clearSession();
+        // A cached ready detail would consume the retry id before the
+        // navigation GET has confirmed this copy still owns the destination.
+        if (copy) retirePreview(id);
+        setSessionId(id);
+        sessionRef.current = id;
+        if (copy) markCopyWrite(id, copy);
+        else holdCopyWrite();
+        // A Session this window has already shown paints at once; the read below
+        // replaces it as soon as the server answers. The cached copy is only a
+        // head start, never the last word — `settle` writes back a coarse one.
+        if (cached) setDetail(cached);
+        const cachedReplays = replaysBySession.current.get(id);
+        if (cachedReplays) setReplays(cachedReplays);
+        const cachedFiles = panelFilesBySession.current.get(id);
+        if (cachedFiles) {
+          // Seed the comparison baseline as well: the refresh below then only
+          // reloads documents whose file actually moved.
+          panelListing.current = { files: cachedFiles, sessionId: id };
+          setPanelFiles(cachedFiles);
+          setMediaListings((current) => (current[id] === cachedFiles ? current : { ...current, [id]: cachedFiles }));
+        }
       }
+      if (copy) markCopyWrite(id, copy);
+      const view = viewEpoch.current;
+      const attempt: NonNullable<typeof opening.current> = { client, id, view, state: "reading" };
+      opening.current = attempt;
+      if (!retry && !copy) readExecutionRuns(id);
+      const current = () => opening.current === attempt && sessionRef.current === id && viewEpoch.current === view;
+      // An auxiliary read can fail first, or have its own 404. Only the
+      // session's own 404 can invalidate this attempt's cached preview.
+      const readDetail = async () => {
+        try {
+          return await getSession(client, id);
+        } catch (reason) {
+          if (current() && reason instanceof ApiRequestError && reason.status === 404) {
+            attempt.state = "missing";
+            retirePreview(id, view, copy);
+          }
+          throw reason;
+        }
+      };
+      let awaitingDetail = !cached;
       setLoadingSession(true);
       try {
         const [fresh, runs, reviewer, reviewerMaster] = await Promise.all([
-          getSession(client, id),
+          readDetail(),
           listRuns(client, id),
           // The preferences are a small read of their own, and a session that
           // predates the Reviewer has a default rather than a failure.
@@ -3117,7 +3274,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // The user may have opened another Session — or started a new one —
         // while these were in flight. The reads are then wasted, and writing
         // them would show one Session's transcript under another's name.
-        if (sessionRef.current !== id) return;
+        if (!current()) return;
+        if (copy && !copy.matches(fresh)) {
+          // Do not publish the replacement or let its project, runs or files
+          // become current. Return to the source with the same retry id.
+          report(new Error(TEXT.researchPackage.copyPollingFailed));
+          return open(copy.sourceId);
+        }
+        if (copy) clearCopyWrite(id);
+        awaitingDetail = false;
+        attempt.state = "ready";
         rememberBounded(detailsBySession.current, id, fresh);
         setDetail(fresh);
         // Search may discover a Session created after the sidebar's last read.
@@ -3161,18 +3327,26 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // puts it under the answer that read it.
         commitRunRecords(runs);
         const live = runs.filter((entry) => entry.status === "running" || entry.status === "blocked").at(-1);
-        const rebuilt = buildReplays(id, runs).then((batch) => commitReplays(id, batch));
+        const read = Symbol();
+        pendingReplayReads.current.set(id, read);
+        const ownsRead = () => pendingReplayReads.current.get(id) === read;
+        const rebuilt = buildReplays(id, runs).then((batch) => {
+          if (ownsRead()) commitReplays(id, batch);
+        }).finally(() => {
+          if (ownsRead()) pendingReplayReads.current.delete(id);
+        });
         if (live !== undefined) await followAndSettle(id, live.id, true);
         await rebuilt;
       } catch (reason) {
         // A failure for a Session the user has already left is not theirs to
         // see: the one they are on reports its own.
-        if (sessionRef.current !== id) return;
+        if (!current()) return;
+        if (awaitingDetail && !detailsBySession.current.has(id)) failedOpen.current = { id, view, copy };
         setLoadingSession(false);
         report(reason);
       }
     },
-    [awaitingQueueRuns, buildReplays, clearSession, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, refreshPanel, refreshReviewer, refreshSessionLists, report],
+    [awaitingQueueRuns, buildReplays, clearSession, client, commitQueuedRuns, commitReplays, commitRunRecords, followAndSettle, readExecutionRuns, refreshPanel, refreshReviewer, refreshSessionLists, report, retirePreview],
   );
 
   /**
@@ -3207,8 +3381,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       const reusable = reusableDraft(sessionsByProjectRef.current[target] ?? []);
       if (reusable !== undefined) {
         // The listing is a mirror, so the row may be the one already open; the
-        // open costs one read, and `openSession` returns before doing even that
-        // when the ids match.
+        // selected row needs no read unless its initial load failed.
         // An untouched draft is a new conversation too: give it the remembered
         // mode before its read lands, and open it even if that write fails.
         void (async () => {
@@ -3647,7 +3820,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   );
 
   // ── mutations ────────────────────────────────────────────────────────────
-  const confirmAction = useCallback((request: ConfirmRequest) => setConfirm(request), []);
+  const confirmAction = useCallback((request: ConfirmRequest) => {
+    const owner = liveClient.current;
+    setConfirm({
+      ...request,
+      onAccept: (replacementModelId) => {
+        if (!ownsClient(owner)) return;
+        return request.onAccept(replacementModelId);
+      },
+    });
+  }, []);
   const dismissConfirm = useCallback(() => setConfirm(undefined), []);
 
   /** Run one mutation and, when it succeeds, bring the lists back in step.
@@ -3687,12 +3869,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const mutate = useCallback(
     async (options: { after?: () => void; dropIfCurrent?: boolean; forgetArtifacts?: boolean; forgetDraft?: boolean; id: string; operation: () => Promise<unknown> }) => {
+      if (!ownsClient(client)) return;
+      const owner = client;
       try {
         await options.operation();
       } catch (reason) {
+        if (!ownsClient(owner)) return;
         report(reason);
         return;
       }
+      if (!ownsClient(owner)) return;
       if (options.forgetArtifacts) {
         forgetSessionArtifacts(options.id);
         membershipRef.current?.delete(options.id);
@@ -3701,12 +3887,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (options.forgetDraft) removeDraft(options.id);
       if (options.dropIfCurrent && sessionRef.current === options.id) startDraft();
       await refreshSessionLists();
+      if (!ownsClient(owner)) return;
       // After the refresh, never before: the settings page redraws the listing
       // it loaded itself, and it has to see the server's answer, not the one
       // that was in flight.
       options.after?.();
     },
-    [forgetSessionArtifacts, refreshSessionLists, report, startDraft],
+    [client, forgetSessionArtifacts, refreshSessionLists, report, startDraft],
   );
 
   /** The same write, gated on the version the read was made for: a pick that
@@ -4251,14 +4438,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           // with it, and nothing in the dialog asked the reader to name it.
           requireTypedName: project.name,
           onAccept: async () => {
+            if (!ownsClient(client)) return;
             try {
               await deleteProjectRequest(client, project.id);
             } catch (reason) {
               // A Project with a run still going is refused with a 409 saying
               // so; the toast carries that, and nothing is removed here.
+              if (!ownsClient(client)) return;
               report(reason);
               return;
             }
+            if (!ownsClient(client)) return;
             // The conversation on screen was inside the Project that just went
             // away. It cannot stay: its Session no longer exists, and the next
             // send has to land in the inbox rather than in a Project that is
@@ -4287,6 +4477,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           id: session.id,
           operation: async () => {
             const updated = await archiveSessionRequest(client, session.id);
+            if (!ownsClient(client)) return updated;
             adoptSessionReply(updated);
             // A read-only Session cannot use a draft, and the row is leaving the
             // active column with it.
@@ -4300,7 +4491,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       restoreSession: (session) =>
         mutate({
           id: session.id,
-          operation: async () => adoptSessionReply(await restoreSessionRequest(client, session.id)),
+          operation: async () => {
+            const updated = await restoreSessionRequest(client, session.id);
+            if (!ownsClient(client)) return updated;
+            adoptSessionReply(updated);
+            return updated;
+          },
         }),
       moveSession: (session, projectId) =>
         mutate({
@@ -4365,6 +4561,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           id: session.id,
           operation: async () => {
             const updated = await updateSession(client, session.id, { title });
+            if (!ownsClient(client)) return updated;
             // The reply is the only news the open Session gets when no run is
             // streaming. The bar prints its title, so without this the row says
             // the new name while the bar keeps the old one until the Session is
@@ -4382,7 +4579,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       refreshCatalog,
       applyQuotaSettings: (settings) => setUploadLimit(settings.uploadMaxFileBytes),
       refreshConfiguration,
-      refreshSessions: async () => { await refreshSessionLists(); },
+      refreshSessions: async (verify) => {
+        const visible = await refreshSessionLists();
+        await verify?.(visible);
+      },
       removeAttachment,
       reviewCheckpoint,
       runReview,
@@ -4394,6 +4594,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       selectProject,
       selectSpecialist,
       send,
+      copyWritesBlocked: writesBlocked,
       setApprovalMode,
       setAutomaticReview,
       setDefaultModel,
@@ -4480,6 +4681,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     draftEpoch,
     inboxProject,
     loadingSession,
+    copyWriteBlocked,
     models,
     artifactsLoading,
     outputs,

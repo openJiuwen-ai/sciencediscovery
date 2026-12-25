@@ -17,8 +17,9 @@
 A seen edit is not a new node. A reply that is not a JSON object, or that
 leaves the declared fields, is not a run either. The model is asked again,
 inside the same slot. Coming back with a better score updates the existing
-node. A fault may be tried ``FAULT_LIMIT`` times; retries after the first do
-not take another slot. Waiting is not a fault and does not take a slot either.
+node. A fault is submitted again, up to ``FAULT_LIMIT`` times, and none of
+those failures takes a slot. Waiting is not a fault and does not take a slot
+either.
 
 The vendor search still appends whatever ``add_node`` returns. Skipped results
 are marked and dropped by the event filter, so ``vendor/puct/search.py`` stays
@@ -115,17 +116,13 @@ class EditMemory:
             if key not in self.best:
                 return ""
             score = self.best[key]
-            total = len(self.best)
             recent = list(islice(reversed(self.best.items()), RECENT_EDIT_LIMIT))
             seen = [f"{_preview(item)} (score {value:g})" for item, value in recent]
         summary = _preview(self.summary_for(code) or "the same JSON")
         return (
-            "This edit was already measured and does not take another run: "
-            f"{summary}; {_preview(key)} (score {score:g}). "
-            f"Recent measured edits ({len(seen)} of {total}; long values truncated): "
-            + "; ".join(seen) + ". "
-            "Propose a different JSON. Change an editable field to a new value. "
-            "Every measured edit is still checked, including those omitted from this preview."
+            "This edit was already measured and does not take another run. "
+            f"{summary}. Score {score:g}. Recent: " + "; ".join(seen) + ". "
+            "Return a different JSON."
         )
 
     def hold(self, code: str, direction: Optional[Mapping[str, Any]] = None) -> Tuple[str, str]:
@@ -146,8 +143,7 @@ class EditMemory:
         if not isinstance(parsed, dict):
             return (
                 "this reply is not a JSON object, so it does not take a run; asking again",
-                "The reply was not a JSON object, so it does not take a run. "
-                "Return one JSON object and nothing else. Change only an editable field.",
+                "The reply was not a JSON object. Return one JSON object and nothing else.",
             )
         if not self.baseline:
             return "", ""
@@ -156,8 +152,7 @@ class EditMemory:
             return "", ""
         return (
             "this edit is outside the declared fields, so it does not take a run; asking again",
-            "This edit is not run: " + why + ". "
-            "Return one JSON object. Change only an editable field and leave every other field as it is.",
+            "Not run: " + why + ". Return one JSON object. Change only an editable field.",
         )
 
     def summary_for(self, code: str) -> str:
@@ -182,9 +177,7 @@ class EditMemory:
             if failed:
                 if key:
                     self.faults[key] = self.faults.get(key, 0) + 1
-                    if self.faults[key] > 1:
-                        return "refund", "a fault retry does not take another slot"
-                return "drop", str(getattr(program, "error", "") or "fault, no score")
+                return "refund", "a failed job is retried and does not take a slot"
             if key and key in self.best:
                 seen = self.best[key]
                 if not math.isfinite(score) or score <= seen:
@@ -369,6 +362,25 @@ def redraw_known(
             emit_log(log_line)
             asked = asked.rstrip() + "\n\n" + reason + "\n"
             result = complete(asked, iteration)
+        # The branch gives empty replies a second, bounded retry window.
+        # Only a validated reply can replace its last empty result.
+        code = result[0] if isinstance(result, tuple) and result else result
+        if str(code or "").strip():
+            return result
+        empty_log = "the model returned nothing, so it does not take a run; asking again"
+        log_line = empty_log
+        for _ in range(limit):
+            emit_log(log_line)
+            reply = complete(asked, iteration)
+            code = reply[0] if isinstance(reply, tuple) and reply else reply
+            if not str(code or "").strip():
+                result = reply
+                log_line = empty_log
+                continue
+            log_line, reason = memory.hold(str(code), direction)
+            if not reason:
+                return reply
+            asked = asked.rstrip() + "\n\n" + reason + "\n"
         return result
 
     return call

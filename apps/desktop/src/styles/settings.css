@@ -765,6 +765,28 @@ a.secondary-button {
 
 /* Resources are visible inside the selected Runner's detail. */
 .machine-details { flex: 1 0 100%; min-width: 0; }
+
+/* The sandbox-mount editor is a list of paths, one per line. `.field-input` is
+   sized for a single-line input (34px, no vertical padding), so a textarea that
+   wears it collapses to one cramped line and reads as a label rather than a
+   field — which is how an operator ends up saving an empty list. */
+.machine-binds {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 92px;
+  padding: 8px 10px;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  outline: 0;
+  background: #fff;
+  color: inherit;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.machine-binds:focus { border-color: #191919; box-shadow: 0 0 0 1px #191919; }
+.machine-details > .field-help { display: block; margin: 2px 0 8px; }
 .resource-panel {
   display: grid;
   gap: 10px;

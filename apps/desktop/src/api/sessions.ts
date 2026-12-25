@@ -329,8 +329,8 @@ export function listWorkspaceFiles(client: ApiClient, sessionId: string): Promis
   return client.request<WorkspaceFile[]>(`/api/sessions/${encodeURIComponent(sessionId)}/files`);
 }
 
-export function listArtifacts(client: ApiClient, sessionId: string): Promise<ScientificArtifact[]> {
-  return client.request<ScientificArtifact[]>(`/api/sessions/${encodeURIComponent(sessionId)}/artifacts`);
+export function listArtifacts(client: ApiClient, sessionId: string, signal?: AbortSignal): Promise<ScientificArtifact[]> {
+  return client.request<ScientificArtifact[]>(`/api/sessions/${encodeURIComponent(sessionId)}/artifacts`, signal ? { signal } : undefined);
 }
 
 /** Each Artifact paired with the version this Session produced, so the panel
@@ -530,9 +530,11 @@ export function listArtifactVersions(
   client: ApiClient,
   sessionId: string,
   artifactId: string,
+  signal?: AbortSignal,
 ): Promise<ScientificArtifactVersion[]> {
   return client.request<ScientificArtifactVersion[]>(
     `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}/versions`,
+    signal ? { signal } : undefined,
   );
 }
 

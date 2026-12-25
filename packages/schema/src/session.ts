@@ -349,6 +349,8 @@ export interface ChatMessage {
 }
 
 export interface SessionDetail extends Session {
+  /** Opaque retry namespace for a continuable imported snapshot, valid for one API instance. */
+  copyRetryScope?: string;
   messages: ChatMessage[];
   /** True while the Session has stopped its queue: the Stop gate is closed
    *  and at least one untouched waiting row remains held in the queue.

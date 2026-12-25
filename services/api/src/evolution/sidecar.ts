@@ -398,8 +398,7 @@ function describedWait(timeoutMs: number): string {
  * All three read as noise on a screen, and the sentence a user needs is one
  * level in.
  */
-export async function refusal(response: Pick<Response, "json" | "status" | "text">, prefix: string): Promise<string> {
-  const text = await response.text().catch(() => "");
+export function refusalText(text: string, status: number, prefix: string): string {
   try {
     const body = JSON.parse(text) as { detail?: unknown };
     const detail = body.detail;
@@ -411,5 +410,10 @@ export async function refusal(response: Pick<Response, "json" | "status" | "text
   } catch {
     // Not JSON at all — a proxy page, an empty body. Falls through.
   }
-  return `${prefix} (${response.status})${text ? `: ${text.slice(0, 300)}` : ""}`;
+  return `${prefix} (${status})${text ? `: ${text.slice(0, 300)}` : ""}`;
+}
+
+export async function refusal(response: Pick<Response, "text" | "status">, prefix: string): Promise<string> {
+  const text = await response.text().catch(() => "");
+  return refusalText(text, response.status, prefix);
 }

@@ -198,9 +198,9 @@ export class SshConnection implements SshSession {
       };
       const onClose = (): void => finish(new Error("SSH connection closed during Runner binary transfer"));
       const timer = setTimeout(() => {
-        finish(new Error("Runner binary transfer timed out after 5 minutes"));
+        finish(new Error("Runner binary transfer timed out after 20 minutes"));
         this.close();
-      }, 300_000);
+      }, 1_200_000);
       this.client.once("close", onClose);
       this.client.sftp((error, sftp) => {
         if (error) { finish(new Error("Could not open SSH SFTP channel for Runner deployment")); return; }
@@ -280,8 +280,13 @@ export class SshConnection implements SshSession {
           return false;
         },
         readyTimeout: 20_000,
+        // 15 s × 3 closed the tunnel after 45 s of silence, which a machine
+        // busy folding on its NPUs, or a home link behind NAT, reaches easily —
+        // a long CDR run then dies as "runner_lost" mid-cycle. Keep the same
+        // probe rate (it also keeps NAT state alive) but tolerate four minutes
+        // of unanswered keepalives before declaring the link dead.
         keepaliveInterval: 15_000,
-        keepaliveCountMax: 3,
+        keepaliveCountMax: 16,
       });
     });
   }

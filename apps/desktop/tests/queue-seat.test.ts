@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-test("the composer keeps its draft when the queue empties around it (F15)", async () => {
+async function render(scenario: "chat" | "task") {
   // App imports CSS through unrelated artifact views. Keep the CSS loader,
   // classic-JSX React global, and browser globals out of the shared UT
   // process, exactly as the app render suite does.
@@ -19,9 +19,18 @@ test("the composer keeps its draft when the queue empties around it (F15)", asyn
     "--import", "tsx",
     "--import", fileURLToPath(new URL("./support/css-preload.mjs", import.meta.url)),
     fileURLToPath(new URL("./support/queue-seat-render.ts", import.meta.url)),
+    scenario,
   ], {
     cwd: fileURLToPath(new URL("../../../", import.meta.url)),
     timeout: 90_000,
   });
-  assert.equal(stdout.trim(), "F15 draft survives the queue emptying");
+  return stdout.trim();
+}
+
+test("the composer keeps its draft when the queue empties around it (F15)", async () => {
+  assert.equal(await render("chat"), "F15 draft survives the queue emptying");
+});
+
+test("Memory opens only in the right task panel and keeps the composer draft", async () => {
+  assert.equal(await render("task"), "Memory reads wait for expansion and the draft survives");
 });

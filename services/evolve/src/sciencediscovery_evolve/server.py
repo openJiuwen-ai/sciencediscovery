@@ -55,6 +55,9 @@ from .cancellation import DISCONNECT, FINISHED, StopGate, normalize_cause
 from .engine import Engine, RunSpec
 from .events import HEARTBEAT, EventStream, encode_ndjson
 from .logging_config import get_logger
+from .cdr_engine import CdrEngine
+from .cdr_mock import MockCdrEngine
+from .cdr_offline import OfflineCdrEngine
 from .openevolve_engine import OpenEvolveEngine
 from .puct_engine import PuctEngine
 from .stub_engine import StubEngine
@@ -106,10 +109,16 @@ ENGINES: dict[str, Engine] = {
     "puct": PuctEngine(),
     "era": PuctEngine(),
     "openevolve": OpenEvolveEngine(),
+    "cdr": CdrEngine(),
+    #: The same engine with the NPU seam replaced, for CPU-only runs. Selected
+    #: by a goal's ``engine`` field; it measures synthetic scores and must not
+    #: be read as structural evidence.
+    MockCdrEngine.name: MockCdrEngine(),
+    OfflineCdrEngine.name: OfflineCdrEngine(),
     "stub": StubEngine(),
 }
 
-_ALGORITHMS = {"puct", "era", "openevolve"}
+_ALGORITHMS = {"puct", "era", "openevolve", "cdr"}
 
 #: Bounded so a slow reader blocks the engine rather than growing memory.
 _QUEUE_DEPTH = 1024

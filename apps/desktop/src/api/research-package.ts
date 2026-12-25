@@ -52,19 +52,25 @@ export function packagePreview(client: ApiClient, project: string, session: stri
 export function inspectPackage(client: ApiClient, project: string, file: Blob) {
   return client.request<PackageInspection>(`${projectPath(project)}/inspect`, { method: "POST", body: file, headers: { "content-type": "application/octet-stream" } });
 }
-export async function importPackage(client: ApiClient, project: string, file: Blob, inspectionChecksum?: string): Promise<{ importedSessionIds: string[]; omissions?: string[]; alreadyImported?: boolean; duplicateInProject?: boolean }> {
+export async function importPackage(client: ApiClient, project: string, file: Blob, inspectionChecksum?: string, stillCurrent?: () => boolean): Promise<{ importedSessionIds: string[]; omissions?: string[]; alreadyImported?: boolean; duplicateInProject?: boolean }> {
   const query = inspectionChecksum ? `?inspectionChecksum=${encodeURIComponent(inspectionChecksum)}` : "";
   try { return await client.request(`${projectPath(project)}/import${query}`, { method: "POST", body: inspectionChecksum ? undefined : file, headers: { "content-type": "application/octet-stream" } }); }
   catch (error) {
-    if (inspectionChecksum && error instanceof ApiRequestError && error.status === 409 && /inspected package expired/i.test(error.message)) return importPackage(client, project, file);
+    // The checksum POST can settle after the dialog that started it is gone.
+    // Replaying the original bytes is only valid while that same import still
+    // owns the request; a retired opening must surface the expiry instead.
+    if (inspectionChecksum && error instanceof ApiRequestError && error.status === 409 && /inspected package expired/i.test(error.message)) {
+      if (stillCurrent && !stillCurrent()) throw error;
+      return importPackage(client, project, file);
+    }
     throw error;
   }
 }
-export function startCopy(client: ApiClient, session: string, requestId: string, messageId?: string) {
-  return client.request<CopyOperation>(`${sessionPath(session)}/${messageId ? "conversation-branches" : "research-continuations"}`, { method: "POST", body: JSON.stringify({ requestId, ...(messageId ? { messageId } : {}) }) });
+export function startCopy(client: ApiClient, session: string, requestId: string, messageId?: string, signal?: AbortSignal) {
+  return client.request<CopyOperation>(`${sessionPath(session)}/${messageId ? "conversation-branches" : "research-continuations"}`, { method: "POST", signal, body: JSON.stringify({ requestId, ...(messageId ? { messageId } : {}) }) });
 }
-export function readCopy(client: ApiClient, session: string, id: string) {
-  return client.request<CopyOperation>(`${sessionPath(session)}/research-continuations/${encodeURIComponent(id)}`);
+export function readCopy(client: ApiClient, session: string, id: string, signal?: AbortSignal) {
+  return client.request<CopyOperation>(`${sessionPath(session)}/research-continuations/${encodeURIComponent(id)}`, { signal });
 }
 export function startExport(client: ApiClient, project: string, options: { sessionId: string; revision: string; level: string; includeFullTrajectory: boolean; includeFullMemoryGraph: boolean; filePaths?: string[]; allowOverCap?: boolean }) {
   return client.request<ExportOperation>(`${projectPath(project)}/exports`, { method: "POST", body: JSON.stringify(options) });

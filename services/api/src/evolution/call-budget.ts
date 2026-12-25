@@ -54,6 +54,16 @@ export const QUIET_TOKENS_PER_CALL = EVOLVE_QUIET_TOKENS_PER_CALL;
 export const DEFAULT_MAX_TOKENS = EVOLVE_MAX_TOKENS;
 export const DEFAULT_MAX_SECONDS = EVOLVE_MAX_SECONDS;
 
+/**
+ * NPU antibody jobs spend most of their time inside Protenix, not in the model
+ * call. Ten expansions do not fit in the two-hour default, and a candidate that
+ * is still scoring at 25 minutes was being cancelled before it could count.
+ * These apply only to `npu_job`; other modes keep the defaults above.
+ */
+export const NPU_MAX_TOKENS = 24_000_000;
+export const NPU_MAX_SECONDS = 86_400;
+export const NPU_CANDIDATE_TIMEOUT_SECONDS = 3_600;
+
 /** The per-call ceiling `create_evolve_run` will apply, from the setting the
  *  run will actually record. */
 export const perCallCeiling = evolvePerCallCeiling;
@@ -111,6 +121,7 @@ export function describeEvolveBudget(
     maxSeconds: DEFAULT_MAX_SECONDS,
     model: model?.name ?? null,
     perCallCeiling: {
+      cdr: perCallCeiling("cdr", effective),
       openevolve: perCallCeiling("openevolve", effective),
       puct: perCallCeiling("puct", effective),
     },

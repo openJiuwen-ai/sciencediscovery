@@ -32,7 +32,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 import type { EvolveCandidateView } from "../../evolve/model.js";
-import { formatScore, verdictOf } from "../../evolve/model.js";
+import { candidateScore, formatScore, nodeTone, verdictOf } from "../../evolve/model.js";
 import { TEXT } from "../../text.js";
 import { CrownGlyph } from "./glyphs.js";
 
@@ -56,7 +56,11 @@ const PAN_MARGIN = 48;
 export interface EvolveTreeProps {
   bestIndex?: number;
   candidates: EvolveCandidateView[];
+  /** A CDR run colours its nodes by the acceptance gate, not by measurement. */
+  cdr?: boolean;
   onSelect: (index: number) => void;
+  /** Nodes the population holds now; drawn with a heavier ring. */
+  population?: ReadonlySet<number>;
   selectedIndex?: number;
 }
 
@@ -205,7 +209,7 @@ export function zoomToward(
   };
 }
 
-export function EvolveTree({ bestIndex, candidates, onSelect, selectedIndex }: EvolveTreeProps) {
+export function EvolveTree({ bestIndex, candidates, cdr = false, onSelect, population, selectedIndex }: EvolveTreeProps) {
   const layout = layoutTree(candidates);
   const box = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<TreeView>({ pan: { x: 0, y: 0 }, zoom: 0.6 });
@@ -394,49 +398,66 @@ export function EvolveTree({ bestIndex, candidates, onSelect, selectedIndex }: E
 
           {layout.nodes.map((node) => {
             const { candidate } = node;
-            const score = candidate.gateScore ?? candidate.score;
+            const score = cdr ? candidateScore(candidate) : candidate.gateScore ?? candidate.score;
             // A candidate the search stopped before measuring is invalid too,
-            // but it never ran; drawing it in the failure tone would say the
-            // evaluator rejected a program it never saw.
-            const cancelled = verdictOf(candidate) === "cancelled";
-            const tone = cancelled
-              ? "cancelled"
-              : !candidate.valid
-                ? "failed"
-                : candidate.nodeIndex === bestIndex
-                  ? "best"
-                  : candidate.gateScore === undefined ? "quiet" : "significant";
+            // but it never ran. A CDR node still follows the gate verdict.
+            const cancelled = !cdr && !candidate.running && verdictOf(candidate) === "cancelled";
+            const tone = candidate.running
+              ? "running"
+              : cdr
+                ? nodeTone(candidate, { bestIndex, cdr })
+                : cancelled
+                  ? "cancelled"
+                  : !candidate.valid
+                    ? "failed"
+                    : candidate.nodeIndex === bestIndex
+                      ? "best"
+                      : candidate.gateScore === undefined ? "quiet" : "significant";
             const selected = candidate.nodeIndex === selectedIndex;
+            const member = population?.has(candidate.nodeIndex) === true;
             const cx = x(node.x);
             const cy = y(node.depth);
             const scoreLabel = cancelled ? TEXT.evolve.inspector.cancelled : formatScore(score);
             return <g
-              aria-label={`${TEXT.evolve.detail.nodeTitle(candidate.nodeIndex)} ${scoreLabel}`}
-              aria-pressed={selected}
-              className={`evolve-tree-node is-${tone}${selected ? " is-selected" : ""}`}
+              aria-label={candidate.running
+                ? TEXT.evolve.detail.pendingNode
+                : `${TEXT.evolve.detail.nodeTitle(candidate.nodeIndex)} ${cancelled ? scoreLabel : formatScore(score)}${member ? ` · ${TEXT.evolve.detail.populationTag}` : ""}`}
+              aria-pressed={candidate.running ? undefined : selected}
+              className={`evolve-tree-node is-${tone}${member ? " is-population" : ""}${selected && !candidate.running ? " is-selected" : ""}`}
               key={candidate.nodeIndex}
-              onClick={() => onSelect(candidate.nodeIndex)}
-              onKeyDown={(event) => {
+              onClick={candidate.running ? undefined : () => onSelect(candidate.nodeIndex)}
+              onKeyDown={candidate.running ? undefined : (event) => {
                 if (event.key !== "Enter" && event.key !== " ") return;
                 event.preventDefault();
                 onSelect(candidate.nodeIndex);
               }}
-              role="button"
-              tabIndex={0}
+              role={candidate.running ? "status" : "button"}
+              tabIndex={candidate.running ? undefined : 0}
               transform={`translate(${cx} ${cy})`}
             >
               <circle className="evolve-tree-ring" r={RADIUS + 4} />
               <circle className="evolve-tree-disc" r={RADIUS} />
+              {candidate.running ? <>
+                <g aria-hidden="true" transform="translate(0 -7)">
+                  <circle className="evolve-tree-spinner-track" r={8} />
+                  <circle className="evolve-tree-spinner" pathLength={100} r={8} />
+                </g>
+                <text className="evolve-tree-wait" textAnchor="middle" y={17}>
+                  {TEXT.evolve.detail.pendingNode}
+                </text>
+              </> : null}
               {tone === "best" ? <g className="evolve-tree-badge" transform="translate(20 -20)">
                 <circle r={8.5} />
                 <g transform="translate(-7 -7)"><CrownGlyph size={14} /></g>
               </g> : null}
-              <text className="evolve-tree-id" textAnchor="middle" y={-4}>
-                #{candidate.nodeIndex}
-              </text>
-              <text className={cancelled ? "evolve-tree-status" : "evolve-tree-score"} textAnchor="middle" y={12}>
-                {cancelled ? TEXT.evolve.inspector.notEvaluatedShort : candidate.valid ? formatScore(score) : "-"}
-              </text>
+              {candidate.running ? null : <>
+                <text className="evolve-tree-id" textAnchor="middle" y={-4}>
+                  #{candidate.nodeIndex}
+                </text>
+                <text className={cancelled ? "evolve-tree-status" : "evolve-tree-score"} textAnchor="middle" y={12}>
+                  {cancelled ? TEXT.evolve.inspector.notEvaluatedShort : candidate.valid ? formatScore(score) : "-"}
+                </text>
+              </>}
             </g>;
           })}
         </svg>

@@ -780,7 +780,12 @@ if (portFailures.length) {
 // are the product contract)
 
 
-const healthTimeoutSeconds = Number(process.env.SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS ?? 20);
+// 90 s, not 20: the first start after an update pays Defender's initial scan of
+// every freshly written file on top of the cold import of fastapi/uvicorn, and
+// a sidecar that needs 25 s was being declared dead — the whole stack then
+// stopped and the window showed "backend exited early". A warm start answers in
+// about five seconds, so the longer ceiling costs nothing when nothing is wrong.
+const healthTimeoutSeconds = Number(process.env.SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS ?? 90);
 // A cold Windows start pays first-touch import cost for fastapi/uvicorn under
 // Defender's initial scan; the optional memory graph gets a floor so it is not
 // declared dead while it is still loading.

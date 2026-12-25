@@ -22,7 +22,7 @@ import { readFile } from "node:fs/promises";
 // scope even though the app itself is built with the automatic one.
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { EvolveRun } from "@sciencediscovery/schema";
+import type { EvolveEventRecord, EvolveRun } from "@sciencediscovery/schema";
 
 import type { ApiClient } from "../src/api/client.js";
 import type { EvolveStatus } from "../src/api/evolve.js";
@@ -32,7 +32,7 @@ import { getLanguage, setLanguage, TEXT } from "../src/text.js";
 import { CandidateInspector } from "../src/views/evolve/CandidateInspector.js";
 import { DirectionInput } from "../src/views/evolve/DirectionInput.js";
 import { EvolveCreateDialog } from "../src/views/evolve/EvolveCreateDialog.js";
-import { EvolveDetail, lastGain } from "../src/views/evolve/EvolveDetail.js";
+import { EvolveDetail, lastGain, RoundProgress } from "../src/views/evolve/EvolveDetail.js";
 import { EvolveNodeList } from "../src/views/evolve/EvolveNodeList.js";
 import { EvolveRuntimeDialog } from "../src/views/evolve/EvolveRuntimeDialog.js";
 import { EvolveRuns } from "../src/views/evolve/EvolveRuns.js";
@@ -190,6 +190,60 @@ test("a card names the search, how long it took and where it stands", () => {
   assert.match(html, /evolve-run-state is-good">已完成/);
   // A finished search has no clock to re-render and no spark to spin.
   assert.doesNotMatch(html, /evolve-run-spin/);
+});
+
+test("a finished card without startedAt uses the actual status", () => {
+  const html = renderToStaticMarkup(
+    <EvolveRuns
+      onOpen={() => {}}
+      runs={[run({
+        finishedAt: "2026-10-01T09:38:20.000Z",
+        id: "done-no-start",
+        startedAt: undefined,
+        status: "succeeded",
+      })]}
+    />,
+  );
+  assert.match(html, /evolve-run-state is-good">已完成/);
+  assert.doesNotMatch(html, /尚未启动/);
+});
+
+test("same-name parent and child cards show their lineage", () => {
+  const html = renderToStaticMarkup(
+    <EvolveRuns
+      onOpen={() => {}}
+      runs={[
+        run({ id: "parent-1", status: "succeeded", finishedAt: "2026-10-01T09:38:20.000Z" }),
+        run({
+          id: "child-1",
+          resumedFromRunId: "parent-1",
+          status: "succeeded",
+          finishedAt: "2026-10-01T09:40:00.000Z",
+        }),
+      ]}
+    />,
+  );
+  assert.match(html, /父运行/);
+  assert.match(html, /子运行 · 父 parent-1/);
+});
+
+test("the task panel names the execution engine beside the algorithm", () => {
+  const html = renderToStaticMarkup(
+    <EvolveDetail
+      client={client}
+      onError={() => {}}
+      onRunChanged={() => {}}
+      run={run({
+        finishedAt: "2026-10-01T09:38:20.000Z",
+        goal: { ...run().goal, engine: "stub" },
+        status: "succeeded",
+      })}
+    />,
+  );
+  assert.match(html, />算法</);
+  assert.match(html, />puct</);
+  assert.match(html, />执行引擎</);
+  assert.match(html, />stub</);
 });
 
 test("a live card says it is working rather than repeating its status", () => {
@@ -549,10 +603,10 @@ test("the task panel leads with the totals, the chart, the tree and the budget",
     />,
   );
 
-  for (const label of ["最优解", "有效节点数/总数", "层数", "算法", "Token"]) {
+  for (const label of ["最优解", "有效节点数/总数", "层数", "算法", "执行引擎", "Token"]) {
     assert.match(html, new RegExp(label), `${label}: the overview has a cell`);
   }
-  assert.equal((html.match(/evolve-overview-cell/g) ?? []).length, 5);
+  assert.equal((html.match(/evolve-overview-cell/g) ?? []).length, 6);
   // The run's algorithm stands in before the first event arrives.
   assert.match(html, />puct</);
 
@@ -948,6 +1002,22 @@ test("the chart keeps the gate and the failures apart", () => {
   assert.match(html, /0\.6200/);
 });
 
+test("the CDR chart plots only the objective, including historical gate records", () => {
+  const cdr = {
+    ...view(), algorithm: "cdr", baselineScore: -0.4, bestNodeIndex: 1, bestTestScore: 0.2,
+    candidates: [
+      candidate({ nodeIndex: 1, score: -0.3, gateScore: -0.3 }),
+      candidate({ nodeIndex: 2, score: -0.2, accepted: false }),
+      candidate({ nodeIndex: 3, score: -0.8 }),
+    ],
+  };
+  assert.deepEqual(collectSeries(cdr).significant.map(point => point.value), [-0.3, -0.2, -0.8]);
+  const html = renderToStaticMarkup(<ScoreChart view={cdr} />);
+  assert.match(html, /目标分数/);
+  assert.doesNotMatch(html, /evolve-chart-test|class="evolve-chart-line"/);
+  assert.match(html, /#1 · 最优产物/);
+});
+
 test("pointing at a node names it, its generation and its score", async () => {
   let chart;
   await act(async () => { chart = create(<ScoreChart view={view()} />); });
@@ -1079,6 +1149,116 @@ test("the tree lays each parent over the middle of its children", () => {
   assert.equal(layout.height, 44 * 2 + 32 * 2 + 2 * 200);
 });
 
+test("a round with no score yet is a blank spinning node and a stage bar", () => {
+  const pending = candidate({
+    depth: 1,
+    nodeIndex: -1,
+    parentIndex: 0,
+    running: true,
+    score: null,
+  });
+  const tree = renderToStaticMarkup(
+    <EvolveTree
+      candidates={[candidate({ depth: 0, nodeIndex: 0, parentIndex: null, score: 0.2 }), pending]}
+      onSelect={() => {}}
+    />,
+  );
+  assert.match(tree, /正在计算/);
+  assert.match(tree, /evolve-tree-spinner/);
+  assert.equal(tree.includes("Node #-1"), false);
+  const list = renderToStaticMarkup(
+    <EvolveNodeList candidates={[pending]} onSelect={() => {}} />,
+  );
+  assert.match(list, /role="status"/);
+  assert.equal(list.includes("<button"), false);
+  const bar = renderToStaticMarkup(<RoundProgress stage="protenix" />);
+  assert.match(bar, /role="progressbar"/);
+  assert.match(bar, /Protenix/);
+  assert.equal(bar.includes("%"), false);
+  assert.equal((bar.match(/is-done/g) ?? []).length, 3);
+  assert.match(bar, /写方案/);
+  assert.match(bar, /已提交/);
+  assert.equal((bar.match(/class="evolve-round-step[\s"]/g) ?? []).length, 5);
+  assert.equal((bar.match(/is-above/g) ?? []).length, 3);
+  assert.equal((bar.match(/is-below/g) ?? []).length, 2);
+  assert.equal((bar.match(/is-current/g) ?? []).length, 1);
+  const waiting = renderToStaticMarkup(<RoundProgress since={new Date().toISOString()} />);
+  assert.match(waiting, /正在计算/);
+  assert.equal(waiting.includes('role="progressbar"'), false);
+});
+
+test("the live panel pulls only new events and keeps an interrupted round closed", async (context) => {
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const currentRun = run();
+  currentRun.goal.scorecard.criteria = [{
+    direction: "maximize",
+    id: "score",
+    measure: { kind: "npu_job", scriptCas: "sha256:script", timeoutSeconds: 120 },
+    name: "Score",
+    normalize: { kind: "identity" },
+    weight: 1,
+  }];
+  const record = (sequence: number, event: EvolveEventRecord["event"]): EvolveEventRecord => ({
+    createdAt: new Date().toISOString(),
+    event,
+    sequence,
+  });
+  const seeded = record(1, { baselineScore: 0.2, nodeIndex: 0, type: "seeded" });
+  const selected = record(2, { ancestorVisits: [{ nodeIndex: 0, visits: 1 }], nodeIndex: 0, type: "selected" });
+  const stage = record(3, { level: "info", message: "npu stage: protenix", type: "log" });
+  const expanded = record(4, { depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.4, type: "expanded", valid: true });
+  const interrupted = record(5, { ancestorVisits: [], nodeIndex: 1, type: "selected" });
+  const paths: string[] = [];
+  const reads = [[seeded], [selected, stage], [expanded, interrupted]];
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const api = {
+    fetchStream: async (_path: string, init: RequestInit) => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+        init.signal?.addEventListener("abort", () => controller.close(), { once: true });
+      },
+    })),
+    request: async (path: string) => {
+      paths.push(path);
+      return reads.shift() ?? [];
+    },
+  } as unknown as ApiClient;
+  let reportFailure!: () => void;
+  function Harness() {
+    const [status, setStatus] = React.useState(currentRun.status);
+    reportFailure = () => setStatus("failed");
+    return <EvolveDetail client={api} onError={assert.fail} onRunChanged={() => {}}
+      run={{ ...currentRun, status }} />;
+  }
+  let panel!: ReturnType<typeof create>;
+  try {
+    await act(async () => { panel = create(<Harness />); });
+    await act(async () => { context.mock.timers.tick(1_000); });
+    await act(async () => {
+      stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(selected)}\n\n`));
+    });
+    assert.equal(panel.root.findByType(RoundProgress).props.stage, "draft");
+    assert.ok(panel.root.findAllByProps({ className: "evolve-tree-spinner" }).length > 0);
+
+    await act(async () => { context.mock.timers.tick(1_000); });
+    assert.equal(panel.root.findByType(RoundProgress).props.stage, "draft");
+    assert.equal(paths.length, 1, "a recent SSE event suppresses the fallback request");
+    await act(async () => { context.mock.timers.tick(2_000); });
+    assert.equal(panel.root.findByType(RoundProgress).props.stage, "protenix");
+
+    await act(async () => { reportFailure(); });
+    assert.deepEqual(paths.map((path) => new URL(path, "http://localhost").searchParams.get("after")), ["0", "2", "3"]);
+    assert.equal(panel.root.findAllByProps({ className: "evolve-round-track" }).length, 0);
+    assert.equal(panel.root.findAllByProps({ className: "evolve-tree-spinner" }).length, 0);
+    assert.equal(panel.root.findByType(EvolveTree).props.candidates.length, 2);
+    await act(async () => { context.mock.timers.tick(2_000); });
+    assert.equal(paths.length, 3);
+  } finally {
+    await act(async () => { panel?.unmount(); });
+    context.mock.timers.reset();
+  }
+});
+
 /** The drawing coordinate under a screen point, mirroring where the canvas
  *  rests: centred horizontally while it fits, flush left and top after. */
 function drawingPoint(
@@ -1192,6 +1372,20 @@ test("the inspector explains a root instead of diffing it against nothing", () =
   );
   assert.match(html, /这是起点，没有父代/);
   assert.match(html, /evolve-drawer-meta">起点/);
+});
+
+test("CDR candidate details use the recorded substitutions", () => {
+  const html = renderToStaticMarkup(<CandidateInspector
+    cdr
+    candidate={candidate({ changeSummary: "D2CW", codeHash: "sha256:child" })}
+    childCount={0}
+    client={client}
+    onClose={() => {}}
+    runId="run-1"
+  />);
+  assert.match(html, /相对父代的替换/);
+  assert.match(html, /D2CW/);
+  assert.doesNotMatch(html, /代码变更|读取源码/);
 });
 
 test("the node drawer shows the score, the parent and one way to expand the diff", () => {
@@ -1347,13 +1541,14 @@ test("the create dialog collects the task, the search and the pace on one form",
   assert.match(html, /OpenEvolve算法/);
   // Each search is one chip; its description is the illustrated card that
   // floats under the row, so the form stays short and the reading is on demand.
-  assert.equal((html.match(/class="evolve-algorithm-chip/g) ?? []).length, 2);
-  assert.equal((html.match(/evolve-algorithm-art is-/g) ?? []).length, 2);
+    assert.equal((html.match(/class="evolve-algorithm-chip/g) ?? []).length, 3);
+    assert.equal((html.match(/evolve-algorithm-art is-/g) ?? []).length, 3);
   // Neither card is laid out until a pointer or the keyboard asks for one;
-  // both stay in the DOM so `aria-describedby` resolves for both chips.
-  assert.equal((html.match(/class="evolve-algorithm-detail/g) ?? []).length, 2);
+    // all stay in the DOM so `aria-describedby` resolves for all three chips.
+    assert.equal((html.match(/class="evolve-algorithm-detail/g) ?? []).length, 3);
   assert.equal(html.includes("evolve-algorithm-detail is-open"), false);
   assert.match(html, /id="evolve-algorithm-detail-puct"/);
+    assert.match(html, /id="evolve-algorithm-detail-cdr"/);
   assert.match(html, /逐步改进/);
   assert.match(html, /搜索空间窄/);
   assert.match(html, /基于PUCT策略，优先扩展高潜力节点/);
@@ -1666,11 +1861,11 @@ test("the parameter panel states the run limits without claiming to change them"
   // bounds while closed.
   const details = html.match(/<details[^>]*class="evolve-json-budget"[^>]*>/)?.[0] ?? "";
   assert.equal(details.includes("open"), false);
-  assert.match(html, /expansions 1–40 次 · workers 1–8 个 · maxTokens 上限 600000 tokens · maxSeconds 固定 7200 秒/);
+  assert.match(html, /expansions 1–100 次 · workers 1–8 个 · maxTokens 上限 600000 tokens · maxSeconds 固定 7200 秒/);
   // Every limit is the server's own: the tool bound, the defaults and the
   // per-call ceilings.
   assert.match(html, /data-budget-field="expansions"/);
-  assert.match(html, /整数 1–40 次，步长 1/);
+  assert.match(html, /整数 1–100 次，步长 1/);
   assert.match(html, /超出会被拒绝/);
   assert.match(html, /data-budget-field="workers"/);
   assert.match(html, /整数 1–8 个/);
@@ -1775,7 +1970,7 @@ test("a program field called expansions is honoured exactly as typed", async () 
     });
     assert.equal(panel!.root.findByType("details").props.open, true);
     const opened = nodeText(panel!.toJSON());
-    for (const text of ["整数 1–40 次", "整数 1–8 个", "上限 600000 tokens", "固定 7200 秒", "最多 37 次", "最多 6 次", "最多 4 次"]) {
+    for (const text of ["整数 1–100 次", "整数 1–8 个", "上限 600000 tokens", "固定 7200 秒", "最多 37 次", "最多 6 次", "最多 4 次"]) {
       assert.equal(opened.includes(text), true, `the opened reference must show ${text}`);
     }
   } finally {

@@ -44,7 +44,7 @@ export function classifyWorkspaceFilePreview(path: string): WorkspaceFile["previ
   return classifyScientificArtifact(path);
 }
 
-async function workspaceFileMetadata(workspaceRoot: string, path: string): Promise<Stats | undefined> {
+export async function workspaceFileMetadata(workspaceRoot: string, path: string): Promise<Stats | undefined> {
   const root = resolve(workspaceRoot);
   const target = resolveWorkspaceFile(root, path);
   const segments = relative(root, target).split(sep).filter(Boolean);

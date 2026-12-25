@@ -160,6 +160,18 @@ def test_the_confirmation_table_names_fields_and_the_run_names_what_changed():
     assert changes == [{"field": "pos_2", "old": "T", "new": "A"}]
 
 
+def test_a_candidate_that_did_not_run_is_not_stored_as_zero():
+    valid, metrics, error = interpret_npu_job(
+        {"state": "completed"},
+        {"device": "npu", "score": 0.0, "error": "num_designs must be from 1 to 16", "ran": False},
+        metric_key="score",
+    )
+    assert valid is False
+    assert error == "num_designs must be from 1 to 16"
+    assert metrics["job_status"] == "rejected"
+    assert metrics["score"] == float("-inf")
+
+
 def test_a_missing_or_non_npu_result_is_not_stored_as_zero():
     waiting, metrics, error = interpret_npu_job({"state": "queued"}, None, metric_key="score")
     assert waiting is False and error == "job not finished" and "score" not in metrics
@@ -179,6 +191,42 @@ def test_the_candidate_is_data_for_the_fixed_program_and_each_job_is_new():
     assert "print('rewrite')" not in first
     with pytest.raises(Exception, match="not JSON"):
         program_with_candidate(FIXED, "print('rewrite')")
+
+
+def test_candidate_binding_preserves_the_source_hash_for_artifact_lookup(tmp_path):
+    from sciencediscovery_evolve.candidates import CandidateStore
+
+    source = '{"label":"中","weight":1.0}'
+    namespace = {}
+    exec(program_with_candidate("pass", source), namespace)
+    code_hash = CandidateStore(tmp_path).put("run", source)
+    assert namespace["_EVOLVE_CANDIDATE_SHA256"] == code_hash.removeprefix("sha256:")
+
+
+def test_a_failed_job_keeps_the_interpreter_line():
+    ok, _metrics, reason = interpret_npu_job(
+        {"status": "failed", "detail": "SyntaxError: from __future__ imports must occur at the beginning of the file"},
+        None,
+        metric_key="score",
+    )
+    assert ok is False
+    assert "SyntaxError" in reason
+
+
+def test_a_future_import_stays_above_the_candidate_binding():
+    source = (
+        "# header\n"
+        '"""module doc"""\n'
+        "\n"
+        "from __future__ import annotations\n"
+        "value = _EVOLVE_CANDIDATE\n"
+    )
+    program = program_with_candidate(source, '{"sequence": "A"}')
+    assert program.startswith('# header\n"""module doc"""\n\nfrom __future__ import annotations\n')
+    assert program.split("from __future__ import annotations\n", 1)[1].startswith("_EVOLVE_CANDIDATE")
+    values: dict[str, object] = {}
+    exec(program, values)
+    assert values["value"] == {"sequence": "A"}
 
 
 def test_the_client_submits_a_signed_shell_and_waits_for_npu(tmp_path):
@@ -254,6 +302,71 @@ def test_the_client_submits_a_signed_shell_and_waits_for_npu(tmp_path):
     assert valid is True and error == ""
     assert metrics["score"] == 1.5
     assert metrics["device"] == "npu"
+
+
+def test_a_non_json_log_page_does_not_fail_the_score():
+    scripted = [
+        b"<html>not json</html>",
+        {"state": "completed", "result": {"stdout": '{"device": "npu", "score": 1.5}\n'}},
+    ]
+    stages = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("content-length") or 0)
+            self.rfile.read(length)
+            self._json(202, {"id": "evolve-one", "state": "queued"})
+
+        def do_GET(self):
+            page = scripted.pop(0)
+            if isinstance(page, bytes):
+                self.send_response(200)
+                self.send_header("content-type", "text/html")
+                self.send_header("content-length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+                return
+            self._json(200, page)
+
+        def _json(self, status, payload):
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, fmt, *args):
+            del fmt, args
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = RunnerNpuClient(
+            url=f"http://127.0.0.1:{server.server_address[1]}",
+            token="token",
+            execution={"agentId": "agent", "code": FIXED},
+            session_id="session",
+            agent_id="agent",
+            timeout=5,
+            poll_seconds=0.01,
+        )
+        domain = npu_domain(
+            scorecard=SCORECARD,
+            baseline_code=BASELINE,
+            client=client,
+            statement="raise the score",
+            on_stage=stages.append,
+        )
+        valid, metrics, error = domain.evaluate('{"lr": 0.2, "model": "fixed"}', ())
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+
+    assert stages == ["starting"]
+    assert valid is True and error == ""
+    assert metrics["score"] == 1.5
 
 
 def test_the_probe_damages_only_the_first_editable_field():
@@ -371,6 +484,22 @@ def test_a_reply_that_is_not_json_is_asked_again_inside_the_same_call():
     assert len(prompts) == REDRAW_LIMIT + 1
 
 
+@pytest.mark.parametrize("last,expected", [('{"weight":2}', '{"weight":2}'), ("invalid", "")])
+def test_extra_empty_reply_retries_validate_every_nonempty_reply(last, expected):
+    from sciencediscovery_evolve.directed_memory import REDRAW_LIMIT, EditMemory, redraw_known
+
+    memory = EditMemory()
+    memory.note_seed('{"weight":1}', 0.2)
+    replies = iter([""] * (REDRAW_LIMIT + 1) + ["not json", '{"weight":1}', last])
+
+    def complete(_prompt, _iteration):
+        return next(replies), "", None
+
+    result = redraw_known(complete, memory, lambda _: None, direction={"editable": ["weight"]})("draft", 1)
+    assert result[0] == expected
+    assert next(replies, None) is None
+
+
 def test_a_measured_edit_is_not_sent_to_the_runner_again():
     from sciencediscovery_evolve.directed_memory import EditMemory, guard_evaluate
     from sciencediscovery_evolve.vendor.puct.domain import Domain
@@ -445,7 +574,7 @@ def test_waiting_and_a_fault_retry_do_not_take_another_slot():
     tree._next_iteration = 2
     first = tree.add_node(_program(code, 1, {"job_status": "fault"}, valid=False, error="job failed"), float("-inf"), 0)
     assert getattr(first, "skipped", False) is True
-    assert tree._next_iteration == 2
+    assert tree._next_iteration == 1
     tree._next_iteration = 3
     second = tree.add_node(_program(code, 2, {"job_status": "fault"}, valid=False, error="job failed"), float("-inf"), 0)
     assert getattr(second, "skipped", False) is True
@@ -506,6 +635,30 @@ def test_json_values_remain_data_when_the_fixed_program_executes():
     values = {}
     exec(program_with_candidate("result = _EVOLVE_CANDIDATE", json.dumps(candidate)), values)
     assert values["result"] == candidate
+
+
+def test_a_large_program_travels_compressed_and_still_runs():
+    import base64
+
+    from sciencediscovery_evolve.npu_job import compact_program
+
+    # Shaped like the CDR evaluator: real source, far larger than one 128 KiB argument once encoded.
+    filler = "".join(f"value_{index} = {index * 7919 % 100003}\n" for index in range(12000))
+    program = program_with_candidate(filler + "result = _EVOLVE_CANDIDATE['lr'] * 2\n", '{"lr": 0.25}')
+    assert len(base64.b64encode(program.encode("utf-8"))) > 128 * 1024
+
+    compact = compact_program(program)
+    assert len(compact.encode("utf-8")) < len(program.encode("utf-8"))
+    values = {"__name__": "__main__"}
+    exec(compact, values)
+    assert values["result"] == 0.5
+
+
+def test_a_small_program_is_sent_unchanged():
+    from sciencediscovery_evolve.npu_job import compact_program
+
+    program = program_with_candidate("result = _EVOLVE_CANDIDATE", '{"lr": 0.2}')
+    assert compact_program(program) == program
 
 
 def test_failed_measurement_is_shared_by_shards_but_retried_next_attempt():

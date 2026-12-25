@@ -77,6 +77,149 @@ test("a failed chunk aborts the destination and cancels the response body", asyn
   assert.deepEqual(reads, ["cancel"], "the response body is cancelled");
 });
 
+test("a retired visit stops before the next chunk or end and aborts once", async () => {
+  for (const hold of ["begin", "body", "chunk"] as const) {
+    const events: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    let live = true;
+    const bridge: ExportShellBridge = {
+      saveDialog: async () => ({ canceled: true, token: null }),
+      write: async () => ({ ok: true }),
+      streamBegin: async () => {
+        events.push("begin");
+        if (hold === "begin") await gate.promise;
+        return { ok: true };
+      },
+      streamChunk: async () => {
+        events.push("chunk");
+        if (hold === "chunk") await gate.promise;
+        return { ok: true };
+      },
+      streamEnd: async () => { events.push("end"); return { ok: true }; },
+      streamAbort: async () => { events.push("abort"); return { ok: true }; },
+      showInFolder: async () => ({ ok: true }),
+      downloadsDir: async () => "",
+    };
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        if (hold === "body") await gate.promise;
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.close();
+      },
+    });
+    const pending = writeExportStream(bridge, "token-1", body, { recordId: "r1" }, () => live);
+    if (hold === "begin") {
+      while (!events.includes("begin")) await Promise.resolve();
+    } else if (hold === "chunk") {
+      while (!events.includes("chunk")) await Promise.resolve();
+    } else {
+      while (!events.includes("begin")) await Promise.resolve();
+    }
+    live = false;
+    gate.resolve();
+    await assert.rejects(pending, (reason: unknown) => reason instanceof DOMException && reason.name === "AbortError");
+    assert.equal(events.includes("end"), false, `${hold} must not finish a retired destination`);
+    assert.equal(events.filter((event) => event === "abort").length, 1, `${hold} abort once`);
+    if (hold !== "chunk") assert.equal(events.includes("chunk"), false, `${hold} must not write a later chunk`);
+  }
+});
+
+test("an abort cancels a hung first read that ignores the signal", { timeout: 1_000 }, async () => {
+  const events: string[] = [];
+  const cancels: string[] = [];
+  const ctrl = new AbortController();
+  const bridge: ExportShellBridge = {
+    saveDialog: async () => ({ canceled: true, token: null }),
+    write: async () => ({ ok: true }),
+    streamBegin: async () => { events.push("begin"); return { ok: true }; },
+    streamChunk: async () => { events.push("chunk"); return { ok: true }; },
+    streamEnd: async () => { events.push("end"); return { ok: true }; },
+    streamAbort: async () => { events.push("abort"); return { ok: true }; },
+    showInFolder: async () => ({ ok: true }),
+    downloadsDir: async () => "",
+  };
+  const body = new ReadableStream<Uint8Array>({
+    start() {},
+    cancel: () => { cancels.push("cancel"); },
+  });
+  const pending = writeExportStream(bridge, "token-1", body, { recordId: "r1" }, () => !ctrl.signal.aborted, ctrl.signal);
+  while (!events.includes("begin")) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  ctrl.abort();
+  await assert.rejects(pending, (reason: unknown) => reason instanceof DOMException && reason.name === "AbortError");
+  assert.deepEqual(cancels, ["cancel"], "the hung body is cancelled without waiting for a chunk");
+  assert.deepEqual(events, ["begin", "abort"]);
+});
+
+test("a blocked body cancel still aborts an uncommitted destination once", { timeout: 1_000 }, async () => {
+  const events: string[] = [];
+  const gate = Promise.withResolvers<void>();
+  const seen = Promise.withResolvers<void>();
+  const ctrl = new AbortController();
+  const bridge: ExportShellBridge = {
+    saveDialog: async () => ({ canceled: true, token: null }),
+    write: async () => ({ ok: true }),
+    streamBegin: async () => { events.push("begin"); return { ok: true }; },
+    streamChunk: async () => {
+      events.push("chunk");
+      seen.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      throw new DOMException("Stopped", "AbortError");
+    },
+    streamEnd: async () => { events.push("end"); return { ok: true }; },
+    streamAbort: async () => { events.push("abort"); return { ok: true }; },
+    showInFolder: async () => ({ ok: true }),
+    downloadsDir: async () => "",
+  };
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array([7])); },
+    cancel: () => gate.promise,
+  });
+  const pending = writeExportStream(bridge, "token-1", body, { recordId: "r1" }, () => !ctrl.signal.aborted, ctrl.signal)
+    .then(() => "completed", (reason: unknown) => reason);
+  await seen.promise;
+  ctrl.abort();
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.equal(events.filter((event) => event === "abort").length, 1, "abort before the blocked cancel is released");
+  gate.resolve();
+  const reason = await pending;
+  assert.ok(reason instanceof DOMException && reason.name === "AbortError");
+  assert.equal(events.filter((event) => event === "abort").length, 1, "abort after the blocked cancel is released");
+  assert.equal(events.includes("end"), false);
+});
+
+test("an abort during streamEnd keeps the committed destination", { timeout: 1_000 }, async () => {
+  const events: string[] = [];
+  const gate = Promise.withResolvers<void>();
+  const seen = Promise.withResolvers<void>();
+  const ctrl = new AbortController();
+  const bridge: ExportShellBridge = {
+    saveDialog: async () => ({ canceled: true, token: null }),
+    write: async () => ({ ok: true }),
+    streamBegin: async () => { events.push("begin"); return { ok: true }; },
+    streamChunk: async () => { events.push("chunk"); return { ok: true }; },
+    streamEnd: async () => { events.push("end"); seen.resolve(); await gate.promise; return { ok: true }; },
+    streamAbort: async () => { events.push("abort"); return { ok: true }; },
+    showInFolder: async () => ({ ok: true }),
+    downloadsDir: async () => "",
+  };
+  const pending = writeExportStream(bridge, "token-1", streamOf([[7]]), { recordId: "r1" }, () => !ctrl.signal.aborted, ctrl.signal);
+  await seen.promise;
+  ctrl.abort();
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.equal(events.filter((event) => event === "abort").length, 0, "abort is withheld while the destination is committing");
+  gate.resolve();
+  await pending;
+  assert.deepEqual(events, ["begin", "chunk", "end"]);
+});
+
+test("a call without a signal still saves in the background", async () => {
+  const { bridge, events, bytes } = recordingBridge();
+  await writeExportStream(bridge, "token-1", streamOf([[9, 8]]), { recordId: "bg" });
+  assert.deepEqual(events, ["begin", "chunk:2", "end"]);
+  assert.deepEqual(bytes, [9, 8]);
+});
+
 test("a shell without the streaming channels is refused rather than silently buffered", async () => {
   const legacy: ExportShellBridge = {
     saveDialog: async () => ({ canceled: true, token: null }),

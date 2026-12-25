@@ -31,6 +31,22 @@ manager = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(manager)
 
 
+class ManagedPythonTests(unittest.TestCase):
+    def test_conda_python_is_allowed_when_managed_env_is_off(self) -> None:
+        with mock.patch.dict(os.environ, {"ANTIBODY_REQUIRE_SCIENCEDISCOVERY_ENV": "0"}, clear=False):
+            errors = manager.managed_python_errors({
+                "python": "/home/miniconda3/envs/mindspore_py12/bin/python",
+            })
+        self.assertEqual(errors, [])
+
+    def test_host_pipeline_venv_stays_rejected_when_managed_env_is_off(self) -> None:
+        with mock.patch.dict(os.environ, {"ANTIBODY_REQUIRE_SCIENCEDISCOVERY_ENV": "0"}, clear=False):
+            errors = manager.managed_python_errors({
+                "python": "/home/lujiale/antibody_pipeline/venv/bin/python",
+            })
+        self.assertTrue(any("host pipeline environment" in item for item in errors))
+
+
 class SandboxConfigTests(unittest.TestCase):
     def test_hotspot_list_is_normalized(self) -> None:
         self.assertEqual(

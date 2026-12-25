@@ -34,7 +34,8 @@ export interface EvolveRuntimeIo {
 /** Sidecar-owned settings only; never inherit model/provider credentials or HOME. */
 export function evolveChildEnvironment(env: NodeJS.ProcessEnv, allowProvisioning: boolean): NodeJS.ProcessEnv {
   const keys = ["PATH", "LANG", "TMPDIR", "SCIENCE_AGENT_EVOLVE_CANDIDATE_DIR", "SCIENCE_AGENT_EVOLVE_LOG_LEVEL",
-    "SCIENCE_AGENT_LOG_LEVEL", "SCIENCE_AGENT_LOG_DIR", "SCIENCE_AGENT_LOG_MAX_BYTES", "SCIENCE_AGENT_LOG_BACKUP_COUNT"];
+    "SCIENCE_AGENT_LOG_LEVEL", "SCIENCE_AGENT_LOG_DIR", "SCIENCE_AGENT_LOG_MAX_BYTES", "SCIENCE_AGENT_LOG_BACKUP_COUNT",
+    "SCIENCE_AGENT_EVOLVE_MEMORY", "SCIENCE_AGENT_EVOLVE_MEMORY_DIR"];
   // Source/container runtimes explicitly retain their operator's provisioning
   // policy. Managed pinned runtimes never receive mutable-index/proxy settings.
   if (allowProvisioning) keys.push("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",

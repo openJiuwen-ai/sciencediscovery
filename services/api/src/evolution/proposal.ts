@@ -53,7 +53,7 @@ import type {
 } from "@sciencediscovery/schema";
 import { EVOLVE_CANDIDATE_TIMEOUT_SECONDS, EVOLVE_EXPANSIONS_PER_WORKER, SOLVED_THRESHOLD_BY_SCORING } from "@sciencediscovery/schema";
 
-import { DEFAULT_MAX_SECONDS, DEFAULT_MAX_TOKENS, perCallCeiling } from "./call-budget.js";
+import { DEFAULT_MAX_SECONDS, DEFAULT_MAX_TOKENS, NPU_CANDIDATE_TIMEOUT_SECONDS, NPU_MAX_SECONDS, NPU_MAX_TOKENS, perCallCeiling } from "./call-budget.js";
 import type { EvolveOrchestrator } from "./orchestrator.js";
 import type { EvolveSandboxCapability } from "./sandbox.js";
 import { EvolveSidecarError } from "./sidecar.js";
@@ -538,7 +538,7 @@ function shapeOf(proposal: EvolveRunProposal): string | undefined {
       + "or write the starting point into startingPointText";
   }
   const waveMinimum = proposal.workers * EVOLVE_EXPANSIONS_PER_WORKER;
-  if (proposal.expansions < waveMinimum) {
+  if (proposal.algorithm !== "cdr" && proposal.expansions < waveMinimum) {
     return `${proposal.workers} workers needs at least ${waveMinimum} expansions, or `
       + "the first wave spends most of the budget forking only the root and the tree stays flat";
   }
@@ -588,7 +588,14 @@ function shapeOf(proposal: EvolveRunProposal): string | undefined {
     }
   }
   if (proposal.mode === "npu_job") {
-    if (!proposal.evaluatorSource?.trim()) return "npu_job needs the fixed program that computes the score";
+    if (proposal.evaluatorSource?.trim() && proposal.evaluatorPath?.trim()) {
+      return "npu_job takes evaluatorSource or evaluatorPath, not both — pass the program text "
+        + "or point at the file that holds it";
+    }
+    if (!proposal.evaluatorSource?.trim() && !proposal.evaluatorPath?.trim()) {
+      return "npu_job needs the fixed program that computes the score: write it into "
+        + "evaluatorSource, or point evaluatorPath at the file";
+    }
     if (!proposal.editableFields?.length) return "npu_job needs editableFields: the JSON fields this run may change";
   }
   if (proposal.mode === "test_gate") {
@@ -671,7 +678,9 @@ async function assembleGoal(
   const scoringCas = proposal.mode === "llm_judge"
     ? await deps.store({ content: proposal.rubric! })
     : proposal.mode === "npu_job"
-      ? await deps.store({ content: proposal.evaluatorSource! })
+      ? proposal.evaluatorPath?.trim() && !proposal.evaluatorSource?.trim()
+        ? await storePath(deps, "evaluatorPath", proposal.evaluatorPath)
+        : await deps.store({ content: proposal.evaluatorSource! })
       : proposal.mode === "custom_script"
         ? await storeEvaluator(proposal, deps)
       : "";
@@ -704,11 +713,11 @@ async function assembleGoal(
       ? { allowUnisolated: true }
       : {}),
     budget: {
-      candidateTimeoutSeconds: EVOLVE_CANDIDATE_TIMEOUT_SECONDS,
+      candidateTimeoutSeconds: proposal.mode === "npu_job" ? NPU_CANDIDATE_TIMEOUT_SECONDS : EVOLVE_CANDIDATE_TIMEOUT_SECONDS,
       expansions: proposal.expansions,
       maxCostCents: 0,
-      maxSeconds: DEFAULT_MAX_SECONDS,
-      maxTokens: DEFAULT_MAX_TOKENS,
+      maxSeconds: proposal.mode === "npu_job" ? NPU_MAX_SECONDS : DEFAULT_MAX_SECONDS,
+      maxTokens: proposal.mode === "npu_job" ? NPU_MAX_TOKENS : DEFAULT_MAX_TOKENS,
       // Enough for a reasoning model to think *and* answer when thinking is on;
       // a ceiling below that produced whole runs of hidden reasoning and no
       // program, which read as a model that could not write code. Keyed on the
@@ -812,7 +821,7 @@ async function measureOf(
         kind: "custom_script", scriptCas: scoringCas, split, timeoutSeconds: 180,
       };
     case "npu_job":
-      return { kind: "npu_job", scriptCas: scoringCas, timeoutSeconds: 180 };
+      return { kind: "npu_job", scriptCas: scoringCas, timeoutSeconds: NPU_CANDIDATE_TIMEOUT_SECONDS };
     case "llm_judge":
       return {
         blind: true,

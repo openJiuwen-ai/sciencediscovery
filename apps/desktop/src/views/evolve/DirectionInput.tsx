@@ -88,7 +88,7 @@ const copy = {
     budgetTitle: "运行限制参考（不是本面板的设置）",
     budgetPeek: (expMin: number, expMax: number, workerMin: number, workerMax: number, total: number, seconds: number) =>
       `expansions ${expMin}–${expMax} 次 · workers ${workerMin}–${workerMax} 个 · maxTokens 上限 ${total} tokens · maxSeconds 固定 ${seconds} 秒`,
-    budgetIntro: "运行预算由助手在检查点 3 确定并展示；下面填写的起始参数属于被演进程序的 JSON，不会改变运行预算。以下限制仅作参考。",
+    budgetIntro: "运行预算由助手在检查点 3 确定并展示；下面填写的起始参数属于被演进程序的 JSON，不会改变运行预算。以下是 PUCT/OpenEvolve 普通评分模式的限制参考；CDR 不受每 worker 四次扩展规则限制，NPU 评分使用独立的时间与 token 预算，以检查点 3 展示的方案为准。",
     budgetExpansions: (min: number, max: number, step: number) =>
       `expansions：整数 ${min}–${max} 次，步长 ${step}；超出会被拒绝。`,
     budgetWorkers: (min: number, max: number, step: number, factor: number) =>
@@ -127,7 +127,7 @@ const copy = {
     budgetTitle: "Run limits for reference (not settings in this panel)",
     budgetPeek: (expMin: number, expMax: number, workerMin: number, workerMax: number, total: number, seconds: number) =>
       `expansions ${expMin}–${expMax} · workers ${workerMin}–${workerMax} · maxTokens cap ${total} tokens · maxSeconds fixed ${seconds} s`,
-    budgetIntro: "The assistant sets and shows the run budget at checkpoint 3; the starting parameters below belong to the JSON of the program under evolution and do not change it. The limits below are reference only.",
+    budgetIntro: "The assistant sets and shows the run budget at checkpoint 3; the starting parameters below belong to the JSON of the program under evolution and do not change it. These limits describe ordinary PUCT/OpenEvolve scoring. CDR does not require four expansions per worker, and NPU scoring has separate time and token budgets; use the plan shown at checkpoint 3.",
     budgetExpansions: (min: number, max: number, step: number) =>
       `expansions: whole number ${min}–${max}, step ${step}; a larger value is refused.`,
     budgetWorkers: (min: number, max: number, step: number, factor: number) =>

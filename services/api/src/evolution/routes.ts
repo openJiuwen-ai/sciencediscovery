@@ -17,7 +17,8 @@
  *
  * Kept beside the orchestrator rather than inline in `http/index.ts`: the route
  * table there is already 2k lines, and these five handlers share a validator and
- * an SSE writer that have no other callers.
+ * an SSE writer that have no other callers. Continue is the E03 entry: it
+ * names a committed parent round and creates one child run.
  *
  * The event route mirrors the session-run one: `Accept: text/event-stream` gets
  * a live stream that replays from disk first, anything else gets the JSON list.
@@ -34,6 +35,18 @@ import { sendError, sendJson } from "../http/response.js";
 import { SessionStoreHttpError, type SessionStore } from "../store.js";
 
 import type { EvolveOrchestrator } from "./orchestrator.js";
+import {
+  canInheritCompletedRounds,
+  ContinueRoundError,
+  historyViewOnlyReason,
+  readContinueReceiptForChild,
+  type ContinueAuthorizeItem,
+  type ContinueHistoryLookup,
+  type ContinueItemSpec,
+  type ContinueSessionGuard,
+  type RoundItemExecutor,
+} from "./round-continue.js";
+import { readLastReusableManifest, reusableItemIds, type ResolveRoundVersion } from "./round-manifest.js";
 import { EvolutionStoreError, type EvolutionStore } from "./store.js";
 
 interface CreateRunBody {
@@ -43,6 +56,11 @@ interface CreateRunBody {
   sessionId?: string;
 }
 
+function isEvolveGoal(value: unknown): value is EvolveGoal {
+  if (!value || typeof value !== "object") return false;
+  const goal = value as Partial<EvolveGoal>;
+  return typeof goal.algorithm === "string" && typeof goal.statement === "string" && goal.schemaVersion === 2;
+}
 
 
 
@@ -60,6 +78,57 @@ export function importedSnapshotSessions(
   return (sessionId) => store.getSession(sessionId)?.researchSnapshot?.role === "imported_snapshot";
 }
 
+
+
+/**
+ * Start one run through the same orchestrator entry the agent uses.
+ *
+ * The body names the session and a frozen goal. The orchestrator creates the
+ * run record and drives the engine; this handler does not write a manifest.
+ */
+export async function handleCreateRun(
+  request: IncomingMessage,
+  response: ServerResponse,
+  orchestrator: EvolveOrchestrator,
+  sessions?: Pick<SessionStore, "assertSessionWritable" | "getSession">,
+): Promise<void> {
+  let body: CreateRunBody;
+  try {
+    body = await readJson<CreateRunBody>(request);
+  } catch (error) {
+    return sendError(response, 400, error instanceof Error ? error.message : "create request is invalid");
+  }
+  if (!body.sessionId || !isEvolveGoal(body.goal)) {
+    return sendError(response, 400, "sessionId and a version 2 goal are required");
+  }
+  try {
+    const session = sessions?.assertSessionWritable(body.sessionId);
+    if (!session) {
+      return sendError(response, 404, "Session not found");
+    }
+    if (body.projectId && body.projectId !== session.projectId) {
+      return sendError(response, 409, "create request project does not match the session");
+    }
+    const researchScopeId = session.researchSnapshot?.operationId
+      ? `snapshot:${session.researchSnapshot.operationId}`
+      : `project:${session.projectId}`;
+    const run = await orchestrator.start({
+      goal: body.goal,
+      sessionId: body.sessionId,
+      projectId: session.projectId,
+      researchScopeId,
+    });
+    sendJson(response, 201, run);
+  } catch (error) {
+    if (error instanceof SessionStoreHttpError) {
+      return sendError(response, error.statusCode, error.message, error.code);
+    }
+    if (error instanceof Error && error.message === "Session not found") {
+      return sendError(response, 404, error.message);
+    }
+    throw error;
+  }
+}
 
 export async function handleListRuns(
   response: ServerResponse,
@@ -171,6 +240,148 @@ export async function handleRetryRun(
   const result = await orchestrator.retry(run);
   if ("refusedBecause" in result) return sendError(response, 409, result.refusedBecause);
   sendJson(response, 201, result.run);
+}
+
+/**
+ * Last committed round and whether this run may continue.
+ *
+ * Production engines and snapshot runs stay readable here and report why
+ * continue is closed. The desktop uses the committed items to call the
+ * existing continue entry.
+ */
+export async function handleGetContinuePlan(
+  response: ServerResponse,
+  store: EvolutionStore,
+  runId: string,
+): Promise<void> {
+  const run = await readRunOr404(response, store, runId);
+  if (!run) return;
+  const last = await readLastReusableManifest(store.dataDir, run.id);
+  let reason: string | undefined;
+  if (run.origin === "snapshot") {
+    reason = "a read-only snapshot run cannot start a continuation";
+  } else if (!canInheritCompletedRounds(run.goal)) {
+    reason = historyViewOnlyReason(run.goal);
+  } else if (!last || !reusableItemIds(last).length) {
+    reason = "this run has no committed round to continue from";
+  }
+  const items: ContinueItemSpec[] = (last?.items ?? [])
+    .filter((item) => item.status === "completed")
+    .map((item) => ({
+      itemId: item.itemId,
+      inputDigest: item.inputDigest,
+      programVersion: item.programVersion,
+      modelVersion: item.modelVersion,
+      configDigest: item.configDigest,
+      randomness: item.randomness,
+      dependsOn: item.dependsOn,
+      ...(item.caseId ? { caseId: item.caseId } : {}),
+      ...(item.versionId ? { versionId: item.versionId } : {}),
+      ...(item.sha256 ? { sha256: item.sha256 } : {}),
+    }));
+  sendJson(response, 200, {
+    runId: run.id,
+    sessionId: run.sessionId,
+    parentRunId: run.resumedFromRunId ?? null,
+    researchScopeId: run.researchScopeId ?? null,
+    origin: run.origin ?? null,
+    canContinue: reason === undefined,
+    reason: reason ?? null,
+    lastRound: last ? { engineRound: last.engineRound, commitId: last.commitId, items } : null,
+    nextItems: last ? nextContinueItems(items) : null,
+  });
+}
+
+/** Next round keeps every committed item and adds one new item derived from
+ *  that list. The desktop submits this list as-is; it does not invent ids. */
+export function nextContinueItems(items: ContinueItemSpec[]): ContinueItemSpec[] {
+  const reused = items.map((item) => ({ ...item, dependsOn: [...item.dependsOn] }));
+  const used = new Set(reused.map((item) => item.itemId));
+  let index = reused.length + 1;
+  let itemId = `n${index}`;
+  while (used.has(itemId)) {
+    index += 1;
+    itemId = `n${index}`;
+  }
+  const template = reused[reused.length - 1];
+  const added: ContinueItemSpec = {
+    itemId,
+    inputDigest: `digest-${itemId}`,
+    programVersion: template?.programVersion ?? "prog-1",
+    modelVersion: template?.modelVersion ?? "model-1",
+    configDigest: template?.configDigest ?? "cfg-1",
+    randomness: template?.randomness ?? "seed-0",
+    dependsOn: reused.map((item) => item.itemId),
+  };
+  return [...reused, added];
+}
+
+/**
+ * Continue from a specified committed round.
+ *
+ * The desktop still has no general create-run route, so continue is its own
+ * narrow entry. The body names the parent round, request id and next items.
+ * Unsupported engines, snapshots and unauthorized sessions are refused here
+ * rather than started as a full rerun.
+ */
+export async function handleGetContinueReceipt(
+  response: ServerResponse,
+  store: EvolutionStore,
+  runId: string,
+  retrieveHistory?: ContinueHistoryLookup,
+  sessions?: ContinueSessionGuard,
+): Promise<void> {
+  const run = await readRunOr404(response, store, runId);
+  if (!run) return;
+  try {
+    const receipt = await readContinueReceiptForChild(store, run.id, retrieveHistory, sessions);
+    if (!receipt) return sendError(response, 404, "continue receipt not found");
+    sendJson(response, 200, receipt);
+  } catch (error) {
+    if (error instanceof ContinueRoundError) {
+      return sendError(response, error.statusCode, error.message, error.code);
+    }
+    throw error;
+  }
+}
+
+export async function handleContinueRun(
+  request: IncomingMessage,
+  response: ServerResponse,
+  store: EvolutionStore,
+  orchestrator: EvolveOrchestrator,
+  runId: string,
+  sessions?: Pick<SessionStore, "assertSessionWritable" | "getSession">,
+  extras: {
+    resolveVersion?: ResolveRoundVersion;
+    executor?: RoundItemExecutor;
+    authorizeItem?: ContinueAuthorizeItem;
+    retrieveHistory?: import("./round-continue.js").ContinueHistoryLookup;
+  } = {},
+): Promise<void> {
+  const run = await readRunOr404(response, store, runId);
+  if (!run) return;
+  let body: unknown;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    return sendError(response, 400, error instanceof Error ? error.message : "continue request is invalid");
+  }
+  try {
+    const result = await orchestrator.continueFromRound(run.id, body, {
+      ...(sessions ? { sessions } : {}),
+      ...extras,
+    });
+    sendJson(response, 201, result);
+  } catch (error) {
+    if (error instanceof ContinueRoundError) {
+      return sendError(response, error.statusCode, error.message, error.code);
+    }
+    if (error instanceof SessionStoreHttpError) {
+      return sendError(response, error.statusCode, error.message, error.code);
+    }
+    throw error;
+  }
 }
 
 /**

@@ -29,7 +29,7 @@
 /** Which search algorithm runs the loop. Not two code paths — one field. */
 import type { ModelThinkingEffort, ModelThinkingMode } from "./model-usage.js";
 
-export type EvolveAlgorithm = "puct" | "openevolve";
+export type EvolveAlgorithm = "puct" | "openevolve" | "cdr";
 
 /**
  * How the design conversation paces its checkpoints.
@@ -49,10 +49,11 @@ export type EvolveCheckpointMode = "auto" | "confirm";
  * a migration would have to touch the run record, its events and the search
  * graph mirror at once, and getting one of the three wrong is a run that opens
  * to an empty panel. Accepting one extra string on read costs nothing and is
- * reversible.
+ * reversible. `cdr` is a stored algorithm too, and must come back as itself.
  */
 export function evolveAlgorithm(raw: unknown): EvolveAlgorithm {
-  return raw === "openevolve" ? "openevolve" : "puct";
+  if (raw === "openevolve" || raw === "cdr") return raw;
+  return "puct";
 }
 
 
@@ -662,6 +663,13 @@ export interface EvolveRun {
   lastSeq: number;
   projectId?: string;
   /**
+   * Trusted research scope for version isolation. Ordinary sessions use
+   * `project:<projectId>`; writable copies use `snapshot:<operationId>`.
+   * Child continues inherit this value. Absent on older ordinary runs, which
+   * still resolve against the global version catalog.
+   */
+  researchScopeId?: string;
+  /**
    * Set when this run was copied out of an imported research-package snapshot:
    * the id of the run it was copied from. The copy is a record of what the package
    * carried, not a search this installation ran, which is why read paths that
@@ -702,6 +710,13 @@ export type EvolveRejectionCategory =
    *  more budget rather than to read the candidate's code. */
   | "cancelled"
   | "below-threshold"
+  /** The fold passed its gate but the population refused it: the pool was
+   *  full of better members, the candidate sat too close to one it keeps, or
+   *  its positions/mutations were already reused to the cap. Distinct from
+   *  `candidate-failed` (the gate never ran) because the fix is a bigger pool
+   *  or a wider search, not a broken fold, and distinct from `below-threshold`
+   *  because the score may be perfectly good. */
+  | "not-retained"
   | "constraint-violated"
   | "stale"
   | "trust-region";
@@ -723,6 +738,10 @@ export type EvolveEvent =
      *  "before", which renders the whole candidate as added. */
     codeChars?: number;
     codeHash?: string;
+    /** The starting point's own gate verdict. It is never merged, so without
+     *  this a card can only guess, and guessing "not accepted = failed" paints
+     *  a perfectly good seed amber. Absent on older events. */
+    gatePassed?: boolean;
     nodeIndex: number;
     type: "seeded";
   }
@@ -740,6 +759,10 @@ export type EvolveEvent =
     codeHash?: string;
     depth: number;
     error?: string;
+    /** The fold's own gate verdict for a measured candidate. Absent on nodes
+     *  that never reached the gate, and on events written before it existed;
+     *  readers then fall back to the acceptance flag. */
+    gatePassed?: boolean;
     /** openevolve: the archive entries that were in the mutation prompt. */
     inspirationIndexes?: number[];
     island?: number;
@@ -851,7 +874,52 @@ export type EvolveEvent =
     type: "search_finished";
   }
   | { cents: number; tokens: number; type: "cost" }
-  | { level: "error" | "info" | "warn"; message: string; type: "log" };
+  /** The population a commit leaves behind, newest last.
+   *
+   *  A constrained-elite search can drop a member it kept earlier: a better
+   *  candidate takes its slot, or the reuse caps displace it. `merged` only
+   *  says whether the *new* node was kept, so without this event a consumer
+   *  cannot tell "was accepted once" from "is in the population now".
+   *  Absent on events written before the field existed; readers fall back to
+   *  the accepted set. */
+  | { capacity: number; nodeIndexes: number[]; type: "population" }
+  | { level: "error" | "info" | "warn"; message: string; type: "log" }
+  /**
+   * One engine compute round finished.
+   *
+   * Distinct from a conversation turn (`observe_turn`) and from the whole run
+   * (`search_finished`). The engine assigns `engineRound` and `commitId`; the
+   * record sequence is the round's end watermark. Production sidecars do not
+   * emit this event. An explicitly enabled local diagnostic stub may. A
+   * finished run is not a round. Duplicate or out-of-order records must not
+   * create a second commit for the same round.
+   */
+  | {
+    commitId: string;
+    engineRound: number;
+    type: "round_completed";
+    /** Completed compute items for this round. Absent on older records. */
+    items?: Array<{
+      itemId: string;
+      inputDigest: string;
+      programVersion: string;
+      modelVersion: string;
+      configDigest: string;
+      randomness: string;
+      status: "completed" | "failed" | "skipped";
+      versionId?: string;
+      sha256?: string;
+      dependsOn: string[];
+      caseId?: string;
+      artifactSource?: "file";
+      /**
+       * Bounded ordinary text from an explicitly enabled diagnostic stub.
+       * Absent on older records. SD rehashes these bytes and chooses the
+       * version id; a path or a digest that does not match is not a file.
+       */
+      content?: string;
+    }>;
+  };
 
 
 /** One line of a run's `events.ndjson`. Mirrors the shape run streams already

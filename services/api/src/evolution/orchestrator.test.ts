@@ -247,6 +247,7 @@ async function startFakeSidecar(options: {
 async function harness(sidecarUrl: string, name: string, options: {
   apiOrigin?: string;
   cas?: { read: (hash: string) => Promise<Buffer> };
+  publishMeasurement?: (input: { run: EvolveRun; codeHash: string }) => Promise<void>;
   publishResult?: (input: { run: EvolveRun; winnerCodeHash: string }) => Promise<void>;
   runTokens?: RunTokenRegistry;
   /** A fixed capability keeps the retry's isolation check independent of
@@ -647,6 +648,28 @@ test("adoption tells the sidecar to stop the search it left running", async () =
   assert.equal(stops[0]?.cause, "disconnect", "a restart is not a user stop");
   assert.deepEqual(sidecar.stopIds(), [run.id], "the stop went to a run that is not the orphan");
   assert.equal((await store.readRun(run.id))?.failure?.code, "service_restart");
+});
+
+test("a retry keeps the original research scope", async () => {
+  const sidecar = await startFakeSidecar({ events: [] });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-retry-scope", {
+    sandbox: async () => ({ backend: "bwrap", bwrapPath: "bwrap", disableUserns: false, procMode: "proc" }),
+  });
+  const original = await store.createRun({
+    goal: goal(), sessionId: "s1", projectId: "p1", researchScopeId: "snapshot:op1",
+  });
+  await store.patchRun(original.id, { status: "failed" });
+
+  const result = await orchestrator.retry({ id: original.id, sessionId: "s1" });
+  assert.ok("run" in result && result.run, "the retry did not start a search");
+  assert.equal(result.run.researchScopeId, "snapshot:op1");
+  await waitFor(() => sidecar.calls().includes("run"), "the new search to reach the sidecar");
+  assert.equal((sidecar.requests()[0]!.options as Record<string, unknown>).memory_scope, "snapshot:op1");
+  await waitFor(async () => {
+    const settled = await store.readRun(result.run.id);
+    return settled !== undefined && !["queued", "running", "stopping"].includes(settled.status);
+  }, "the new run to settle");
 });
 
 test("a retry stops the search it replaces before starting the next one", async () => {
@@ -1148,6 +1171,33 @@ test("nothing is published when the seed won", async () => {
   const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
   await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
 
+  assert.deepEqual(published, []);
+});
+
+test("a seed that won still publishes the measured design", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.5, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" },
+      { codeHash: "sha256:worse", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.2, type: "expanded", valid: true },
+      FINISHED("succeeded", 0),
+    ],
+  });
+  cleanup(() => sidecar.close());
+
+  const measured: string[] = [];
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "publish-seed-design", {
+    publishMeasurement: async ({ codeHash }) => { measured.push(codeHash); },
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+
+  const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+  await waitFor(() => measured.length > 0, "the measured design to be published");
+
+  assert.deepEqual(measured, ["sha256:seed"]);
   assert.deepEqual(published, []);
 });
 

@@ -1561,6 +1561,16 @@ test("Evolve draft validates task and model, and records usable and unusable moc
   assert.equal(noModel.status, 409);
   await noModel.json();
 
+  const startDir = resolve(root, "projects", project.body.id, "sessions", sessionId, "workspace", "antibody_pipeline", "inputs");
+  const startPath = resolve(startDir, "evolve_start.json");
+  const packagedStart = JSON.stringify({ num_designs: 1 });
+  await mkdir(startDir, { recursive: true });
+  await writeFile(startPath, packagedStart);
+  const withoutModel = await draft(sessionId, "Use the packaged draft");
+  assert.equal(withoutModel.status, 200);
+  assert.deepEqual(await withoutModel.json(), { baseline: packagedStart, editable: ["num_designs"] });
+  await rm(startPath);
+
   const startingFields = { weight: 1, fixed: 32 };
   let calls = 0;
   const provider = createHttpServer((request, response) => {
@@ -5479,22 +5489,30 @@ test("skill lifecycle APIs author, import, edit, select, audit impact, and delet
   assert.equal(initial.response.status, 200);
   assert.deepEqual(initial.body.map((item) => item.id), [
     "antibody-design",
+    "antigen-epitope-evolve",
     "assessment-screening",
     "citation-reviewer",
     "code-engineer",
     "computation-reviewer",
     "creative-material-design",
+    "developability-filter",
+    "epitope-analysis",
     "evidence-extractor",
+    "evolutionary-analysis",
     "evolve-design",
     "idea-tree-team",
     "insight-aggregator",
     "life-science-evidence-brief",
     "literature-searcher",
+    "pdb-lookup",
+    "pubmed-lookup",
     "report-writer",
     "result-evaluator",
     "science-research-team",
     "skill-creator",
+    "structure-analysis",
     "structure-pocket-inspection",
+    "uniprot-lookup",
   ]);
   assert.equal(initial.body[0]?.readOnly, true);
   assert.equal("instructions" in (initial.body[0] ?? {}), false);

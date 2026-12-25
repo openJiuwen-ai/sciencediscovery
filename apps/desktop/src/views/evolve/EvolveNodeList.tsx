@@ -19,52 +19,91 @@
  * score". Both are one selection, so pressing a row highlights the node and
  * opens the drawer, exactly as pressing the node does.
  *
- * The handoff sorts this list by time. That column is deliberately absent: the
- * list is in node order, which is the order the expanded events arrived in, so
- * a second ordering would only disagree with the tree beside it.
+ * Standard trees keep their original node order. CDR lists follow the
+ * visible branches in preorder so that folding a row hides its descendants.
  */
 
+import type { Ref } from "react";
 import type { EvolveCandidateView } from "../../evolve/model.js";
-import { formatScore, verdictOf } from "../../evolve/model.js";
+import { candidateScore, formatScore, gatePassed, nodeTone, verdictOf } from "../../evolve/model.js";
+import type { TreeBranch } from "../../evolve/tree-expansion.js";
 import { TEXT } from "../../text.js";
 import { CrownGlyph } from "./glyphs.js";
 
 export interface EvolveNodeListProps {
   bestIndex?: number;
   candidates: EvolveCandidateView[];
+  branches?: TreeBranch[];
+  bestPath?: ReadonlySet<number>;
+  bestRow?: Ref<HTMLLIElement>;
+  onToggle?: (node: TreeBranch) => void;
+  /** A CDR run shows the acceptance gate as its own column. */
+  cdr?: boolean;
   onSelect: (index: number) => void;
+  /** Nodes the population holds now; they carry a population tag. */
+  population?: ReadonlySet<number>;
   selectedIndex?: number;
 }
 
-export function EvolveNodeList({ bestIndex, candidates, onSelect, selectedIndex }: EvolveNodeListProps) {
-  const rows = [...candidates].sort((left, right) => left.nodeIndex - right.nodeIndex);
+export function EvolveNodeList({
+  bestIndex, bestPath, bestRow, branches, candidates, cdr = false, onSelect, onToggle, population, selectedIndex,
+}: EvolveNodeListProps) {
+  const rows = branches?.map((node) => node.candidate) ?? [...candidates].sort((left, right) =>
+    Number(Boolean(left.running)) - Number(Boolean(right.running)) || left.nodeIndex - right.nodeIndex);
   return <div className="evolve-node-list">
     <header className="evolve-node-list-head">{TEXT.evolve.detail.nodeList}</header>
     {rows.length === 0
-      ? <p className="evolve-tree-empty">{TEXT.evolve.detail.treeEmpty}</p>
-      : <ol className="evolve-node-rows">
+      ? <p className="evolve-node-list-empty">{TEXT.evolve.detail.treeEmpty}</p>
+      : <ol className={branches ? "evolve-node-rows is-grouped" : "evolve-node-rows"}>
         {rows.map((candidate, at) => {
-          const best = candidate.nodeIndex === bestIndex && candidate.valid;
-          const score = candidate.gateScore ?? candidate.score;
-          // Same distinction as the tree: 未评估 is not 失败. The row keeps the
-          // failure tone for a program that ran and failed, and uses a neutral
-          // one plus the localized status for a candidate nobody measured.
-          const cancelled = verdictOf(candidate) === "cancelled";
-          const tone = cancelled
-            ? "cancelled"
-            : !candidate.valid
-              ? "failed"
-              : best
-                ? "best"
-                : candidate.gateScore === undefined ? "quiet" : "significant";
-          return <li key={candidate.nodeIndex}>
+          const branch = branches?.[at];
+          const indent = branch ? { paddingInlineStart: Math.min(branch.depth, 5) * 8 } : undefined;
+          if (candidate.running) {
+            return <li key={candidate.nodeIndex} style={indent}>
+              <div aria-label={TEXT.evolve.detail.pendingNode} className="evolve-node-row is-running" role="status">
+                {branch ? null : <span aria-hidden="true" className="evolve-node-rank" />}
+                <span aria-hidden="true" className="evolve-node-dot" />
+                <span className="evolve-node-name">
+                  <span className="evolve-node-title">{TEXT.evolve.detail.pendingNode}</span>
+                  <span className="evolve-node-gen">{TEXT.evolve.detail.generation(candidate.depth)}</span>
+                </span>
+              </div>
+            </li>;
+          }
+          const passed = gatePassed(candidate, cdr);
+          const member = population?.has(candidate.nodeIndex) === true;
+          const cancelled = !cdr && verdictOf(candidate) === "cancelled";
+          const score = cdr ? candidateScore(candidate) : candidate.gateScore ?? candidate.score;
+          const best = cdr
+            ? candidate.nodeIndex === bestIndex && passed === true && candidate.valid
+            : candidate.nodeIndex === bestIndex && candidate.valid;
+          // 未评估 is not 失败. A CDR row still follows the gate verdict.
+          const tone = cdr
+            ? nodeTone(candidate, { bestIndex, cdr })
+            : cancelled
+              ? "cancelled"
+              : !candidate.valid
+                ? "failed"
+                : best
+                  ? "best"
+                  : candidate.gateScore === undefined ? "quiet" : "significant";
+          return <li key={candidate.nodeIndex} style={indent} ref={best ? bestRow : undefined}>
+            {branch && onToggle && branch.childCount > 0 ? <button
+              aria-expanded={branch.expanded}
+              aria-label={TEXT.evolve.detail.toggleBranch(candidate.nodeIndex, branch.childCount, branch.expanded)}
+              className="evolve-node-toggle"
+              onClick={() => onToggle(branch)}
+              type="button"
+            >
+              {branch.expanded ? "−" : `+${branch.childCount}`}
+            </button> : null}
             <button
               aria-pressed={candidate.nodeIndex === selectedIndex}
               className={`evolve-node-row is-${tone}${candidate.nodeIndex === selectedIndex ? " is-selected" : ""}`}
               onClick={() => onSelect(candidate.nodeIndex)}
               type="button"
             >
-              <span aria-hidden="true" className="evolve-node-rank">{at + 1}.</span>
+              {branch ? null : <span aria-hidden="true" className="evolve-node-rank">{at + 1}.</span>}
               <span aria-hidden="true" className="evolve-node-dot" />
               <span className="evolve-node-name">
                 <span className="evolve-node-title">
@@ -73,9 +112,28 @@ export function EvolveNodeList({ bestIndex, candidates, onSelect, selectedIndex 
                     <CrownGlyph size={13} />
                     {TEXT.evolve.detail.bestTag}
                   </span> : null}
+                  {!best && bestPath?.has(candidate.nodeIndex) ? <span className="cdr-path-crown"
+                    role="img" title={TEXT.evolve.detail.bestPath} aria-label={TEXT.evolve.detail.bestPath}>
+                    <CrownGlyph size={16} />
+                  </span> : null}
+                  {member ? <span
+                    aria-label={TEXT.evolve.detail.populationAria}
+                    className="evolve-node-population"
+                  >
+                    {TEXT.evolve.detail.populationTag}
+                  </span> : null}
                 </span>
                 <span className="evolve-node-gen">{TEXT.evolve.detail.generation(candidate.depth)}</span>
               </span>
+              {cdr ? <span
+                aria-label={passed === undefined ? undefined : TEXT.evolve.detail.gateAria(passed)}
+                className={`evolve-node-gate is-${passed === true ? "passed" : passed === false ? "failed" : "unknown"}`}
+              >
+                {!candidate.valid
+                  ? "-"
+                  : passed === true ? TEXT.evolve.detail.gatePassed
+                    : passed === false ? TEXT.evolve.detail.gateFailed : "-"}
+              </span> : null}
               <span className="evolve-node-score">
                 {cancelled
                   ? TEXT.evolve.inspector.notEvaluatedShort

@@ -273,6 +273,8 @@ export interface RunStreamState {
   terminalFiles?: WorkspaceFile[];
   /** Largest replay cursor seen, for `?after=` on a reconnect. */
   lastSequence?: number;
+  /** Connector diagnostics reported when a run starts with degraded sources. */
+  mcpReadiness: string[];
   modelName?: string;
   /** Every sandbox network grant Full access auto-approved, oldest first. */
   autoAuthorizedActions: AutoAuthorizedAction[];
@@ -344,6 +346,7 @@ export function emptyRunStream(): RunStreamState {
     continuedTurns: 0,
     droppedEvents: 0,
     evolveRunsCreated: 0,
+    mcpReadiness: [],
     ideaResearchesCreated: 0,
     pendingResponses: {},
     permissions: [],

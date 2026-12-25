@@ -75,6 +75,11 @@ export function remoteRunnerUnusableReason(host: RemoteHostTarget): string | und
  */
 export function normalizePersistedRemoteHost(saved: RemoteHostTarget): RemoteHostTarget {
   const connectionKind = saved.connectionKind === "direct" ? "direct" : "ssh";
+  // The two launch settings are rebuilt from their valid parts below, so a
+  // record written by an older or experimental build keeps nothing it could
+  // not have meant.
+  const { readOnlyBinds: savedBinds, bwrapPath: savedBwrap, ...rest } = saved;
+  const binds = sandboxBinds(savedBinds);
   let endpoint: RemoteHostEndpoint | undefined;
   if (connectionKind === "direct") {
     try {
@@ -84,7 +89,7 @@ export function normalizePersistedRemoteHost(saved: RemoteHostTarget): RemoteHos
     }
   }
   return {
-    ...saved,
+    ...rest,
     ...(saved.capabilities
       ? {
         capabilities: {
@@ -110,7 +115,62 @@ export function normalizePersistedRemoteHost(saved: RemoteHostTarget): RemoteHos
     runnerCommand: typeof saved.runnerCommand === "string" && saved.runnerCommand.trim()
       ? saved.runnerCommand.trim()
       : "sciencediscovery-runner",
+    ...(sandboxBinds(saved.readOnlyBinds).length ? { readOnlyBinds: sandboxBinds(saved.readOnlyBinds) } : {}),
+    ...(typeof savedBwrap === "string" && savedBwrap.trim().startsWith("/")
+      ? { bwrapPath: savedBwrap.trim() }
+      : {}),
   };
+}
+
+/** How many host directories one Runner may expose to its sandboxes. */
+export const MAX_SANDBOX_BINDS = 32;
+
+/**
+ * The host directories a sandbox may see, from whatever a record or a request
+ * carries.
+ *
+ * The Runner receives them as one `SCIENCE_AGENT_SANDBOX_RO_BINDS` value joined
+ * by `:`, so a colon inside a path would silently split it into two mounts.
+ * Control characters are refused for the same reason: the value is written into
+ * a shell `env` assignment when the Runner is launched.
+ *
+ * Persisted records are read leniently (bad entries are dropped, because a
+ * record written by an older or experimental build must not make the machine
+ * unopenable); a request is validated strictly, so the operator hears about a
+ * typo instead of losing a mount silently.
+ */
+export function sandboxBinds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const binds: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const path = entry.trim();
+    if (!path.startsWith("/") || path.includes(":") || /[\u0000-\u001f]/.test(path)) continue;
+    if (path.length > 1024 || binds.includes(path)) continue;
+    binds.push(path);
+    if (binds.length >= MAX_SANDBOX_BINDS) break;
+  }
+  return binds;
+}
+
+/** Validate what a registration request asks for; throws on the first bad entry. */
+export function validateSandboxBinds(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("Sandbox mounts must be a list of absolute host paths");
+  if (value.length > MAX_SANDBOX_BINDS) throw new Error(`At most ${MAX_SANDBOX_BINDS} sandbox mounts`);
+  const binds: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") throw new Error("Each sandbox mount must be a string");
+    const path = entry.trim();
+    if (!path.startsWith("/")) throw new Error(`"${path}" is not an absolute path`);
+    if (path.includes(":") || /[\u0000-\u001f]/.test(path)) {
+      throw new Error(`"${path}" cannot contain a colon or a control character`);
+    }
+    if (path.length > 1024) throw new Error("A sandbox mount path is longer than 1024 characters");
+    if (binds.includes(path)) throw new Error(`"${path}" is listed twice`);
+    binds.push(path);
+  }
+  return binds;
 }
 
 /**

@@ -54,9 +54,19 @@ import type { MemoryGraphSink } from "@sciencediscovery/memory";
 import { DatasetStagingError, casHash, needsData, stageDataset, type DatasetSource } from "./dataset.js";
 import type { RunTokenRegistry } from "./llm-proxy.js";
 import { isolationIssues } from "./preflight.js";
+import { OFFLINE_CDR, offlineCdrGoal } from "./offline-cdr.js";
 import { probeEvolveSandbox, toSidecarCapability, type EvolveSandboxCapability } from "./sandbox.js";
 import { EvolveSidecarError, type EvolveSidecarClient, type EvolveStopReason } from "./sidecar.js";
 import type { EvolutionStore } from "./store.js";
+import {
+  continueFromCommittedRound,
+  type ContinueAuthorizeItem,
+  type ContinueRoundResult,
+  type ContinueSessionGuard,
+  type RoundItemExecutor,
+} from "./round-continue.js";
+import type { ResolveRoundVersion } from "./round-manifest.js";
+import { publishComputeRound, recoverUnpublishedRounds } from "./round-publish.js";
 
 export type EvolveRunSubscriber = (record: EvolveEventRecord) => void;
 
@@ -115,6 +125,8 @@ function failureFrom(error: unknown): EvolveRunFailure {
 }
 
 export type RetryEvolveRunResult = { refusedBecause: string } | { run: EvolveRun };
+
+export type ContinueEvolveRunResult = ContinueRoundResult;
 
 /** Whether this goal is scored by running the project's tests. */
 function gatedByTests(goal: EvolveGoal): boolean {
@@ -183,6 +195,31 @@ function mergedOptions(
   return Object.keys(options).length ? { options } : {};
 }
 
+const STUB_DIAGNOSTIC_ENV = "SCIENCEDISCOVERY_STUB_DIAGNOSTIC";
+const STUB_DIAGNOSTIC_FAULT_ENV = "SCIENCEDISCOVERY_STUB_DIAGNOSTIC_FAULT";
+const STUB_DIAGNOSTIC_MODES = new Set([
+  "synthetic-strings",
+  "bad-digest",
+  "duplicate",
+  "hold",
+  "fail",
+  "path-content",
+]);
+
+/**
+ * Forward one diagnostic case to the stub sidecar.
+ *
+ * Off unless this process is explicitly armed and the engine actually sent is
+ * `stub`. Production engines never receive the option. An unknown case is
+ * omitted, so the sidecar keeps its default event sequence.
+ */
+function diagnosticStubOptions(engine: string): Record<string, unknown> | undefined {
+  if (process.env[STUB_DIAGNOSTIC_ENV] !== "1" || engine !== STUB_ENGINE) return undefined;
+  const requested = process.env[STUB_DIAGNOSTIC_FAULT_ENV] || "synthetic-strings";
+  if (!STUB_DIAGNOSTIC_MODES.has(requested)) return undefined;
+  return { diagnosticRound: requested };
+}
+
 const STUB_ENGINE = "stub";
 
 export interface EvolveOrchestratorOptions {
@@ -221,11 +258,27 @@ export interface EvolveOrchestratorOptions {
   /** Told whenever a run reaches a terminal status, including boots that
    *  adopt an orphaned run. Used by background watches. */
   onRunSettled?: (runId: string, status: EvolveRun["status"]) => void;
+  /**
+   * Save the best measured design's sequence and structure.
+   *
+   * Separate from `publishResult`: a seed that nothing beat is still a design
+   * the reader should be able to open, and it is not an improved program.
+   */
+  publishMeasurement?: (input: { run: EvolveRun; codeHash: string }) => Promise<void>;
+  /**
+   * Register the search summary as an artifact once the run is terminal.
+   *
+   * The measured structure is not the whole result: the reader also needs the
+   * note of what each step changed. The log already has that, so the summary
+   * does not wait for a later agent turn to declare it.
+   */
+  publishSummary?: (input: { bestNodeIndex: number; events: EvolveEvent[]; run: EvolveRun }) => Promise<void>;
 }
 
 export interface StartEvolveRunInput {
   goal: EvolveGoal;
   projectId?: string;
+  researchScopeId?: string;
   resumedFromRunId?: string;
   /** Set when this run was created by retrying a failed run. */
   retryOfRunId?: string;
@@ -514,6 +567,7 @@ export class EvolveOrchestrator {
    * never shows a run that has been "running" since last Tuesday.
    */
   async adoptOrphanedRuns(): Promise<number> {
+    await recoverUnpublishedRounds(this.store);
     const runs = await this.store.listRuns();
     let adopted = 0;
     for (const run of runs) {
@@ -541,12 +595,17 @@ export class EvolveOrchestrator {
       // that does not exist.
       await this.store.finishRun(run.id, "failed", {
         code: "service_restart",
-        message: run.algorithm === "puct"
-          ? "the control plane restarted and this search was interrupted. PUCT cannot be "
-            + "resumed (the tree cannot be rebuilt from the event log); the candidates it "
+        message: run.algorithm === "openevolve"
+        ? "the control plane restarted and this search was interrupted; it can be resumed"
+        : run.algorithm === "cdr"
+          ? "the control plane restarted and this search was interrupted. CDR cannot be "
+            + "resumed (the population is not rebuilt from the event log); the candidates it "
             + "already produced can be read, but continuing means starting again with the "
             + "same design"
-          : "the control plane restarted and this search was interrupted; it can be resumed",
+          : "the control plane restarted and this search was interrupted. PUCT cannot be "
+            + "resumed (the tree cannot be rebuilt from the event log); the candidates it "
+            + "already produced can be read, but continuing means starting again with the "
+            + "same design",
       });
       this.notifyRunSettled(run.id, "failed");
       adopted += 1;
@@ -593,6 +652,40 @@ export class EvolveOrchestrator {
   }
 
   /**
+   * Continue from one specified committed round.
+   *
+   * This is the scheduling entry: it reuses E01/E02 identity and manifests,
+   * refuses engines that cannot inherit, and never starts a silent full rerun.
+   * The synthetic stub path executes only the items the plan marks recompute.
+   */
+  async continueFromRound(
+    parentRunId: string,
+    request: unknown,
+    options: {
+      sessions?: ContinueSessionGuard;
+      resolveVersion?: ResolveRoundVersion;
+      executor?: RoundItemExecutor;
+      authorizeItem?: ContinueAuthorizeItem;
+      retrieveHistory?: import("./round-continue.js").ContinueHistoryLookup;
+    } = {},
+  ): Promise<ContinueEvolveRunResult> {
+    return continueFromCommittedRound(this.store, parentRunId, request, options);
+  }
+
+  async startOfflineCdr(sessionId: string, projectId: string): Promise<RetryEvolveRunResult> {
+    if (this.retriesInFlight.has(sessionId)) return { refusedBecause: "A search is starting in this session." };
+    this.retriesInFlight.add(sessionId);
+    try {
+      if ((await this.store.listRuns(sessionId)).some(run => isEvolveRunActive(run.status))) {
+        return { refusedBecause: "This session already has an active search." };
+      }
+      return { run: await this.start({ sessionId, projectId, goal: offlineCdrGoal() }) };
+    } finally {
+      this.retriesInFlight.delete(sessionId);
+    }
+  }
+
+  /**
    * Start a fresh run from a failed run's persisted goal.
    *
    * This deliberately does not repeat the design turn or the discrimination
@@ -627,7 +720,7 @@ export class EvolveOrchestrator {
             + "Wait for it to finish, or stop it, before retrying this one.",
         };
       }
-      const isolation = isolationIssues(run.goal, await this.sandboxCapability());
+      const isolation = run.goal.engine === OFFLINE_CDR ? [] : isolationIssues(run.goal, await this.sandboxCapability());
       if (isolation.length) return { refusedBecause: isolation[0]!.message };
       // The run this retry replaces may still be executing over there — a run
       // adopted at boot is failed in the store while the sidecar keeps going —
@@ -645,6 +738,7 @@ export class EvolveOrchestrator {
         run: await this.start({
           goal: run.goal,
           ...(run.projectId ? { projectId: run.projectId } : {}),
+          ...(run.researchScopeId ? { researchScopeId: run.researchScopeId } : {}),
           retryOfRunId: run.id,
           sessionId: run.sessionId,
         }),
@@ -689,14 +783,15 @@ export class EvolveOrchestrator {
       // Issued here and revoked in `finally`: the token's lifetime is the
       // search's, so a leaked one cannot outlive the thing it was for. The
       // provider key stays in this process and is never part of the spec.
-      const llmToken = this.runTokens?.issue(run.id, run.sessionId, run.goal.modelId ?? "", {
+      const offline = run.goal.engine === OFFLINE_CDR;
+      const llmToken = offline ? undefined : this.runTokens?.issue(run.id, run.sessionId, run.goal.modelId ?? "", {
         thinkingMode: run.goal.thinking,
         thinkingEffort: run.goal.thinkingEffort,
       });
       // Staged before the stream opens: a search whose dataset cannot be built
       // has nothing to measure, and finding that out at the first expansion
       // costs a model call and tells the user their candidate failed.
-      const engine = this.options.engine ?? run.goal.engine ?? run.goal.algorithm;
+      const engine = offline ? OFFLINE_CDR : this.options.engine ?? run.goal.engine ?? run.goal.algorithm;
       const staged = await this.stage(run, engine);
       // A judged scorecard needs its own model, and the proxy pins one model
       // per token — so the grader gets a token of its own, issued for the same
@@ -733,7 +828,13 @@ export class EvolveOrchestrator {
           }
           : {}),
         maxTokensPerCall: run.goal.budget.maxTokensPerCall,
-        ...mergedOptions(searchOptions(run.goal).options, usesNpu(run.goal)
+        ...mergedOptions({
+          ...(searchOptions(run.goal).options ?? {}),
+          ...(diagnosticStubOptions(engine) ?? {}),
+          ...((run.researchScopeId || run.projectId)
+            ? { memory_scope: run.researchScopeId || `project:${run.projectId}` }
+            : {}),
+        }, usesNpu(run.goal)
           ? this.npuSidecarOptions(run.id, run.sessionId, script, run.goal.budget.candidateTimeoutSeconds)
           : undefined),
         ...(run.goal.packages?.length ? { packages: run.goal.packages } : {}),
@@ -758,6 +859,12 @@ export class EvolveOrchestrator {
         // A record at or below the watermark was already applied; replaying it
         // to subscribers would double-count in every consumer downstream.
         if (!applied.applied.length) continue;
+        // A compute round is published from `round_completed` only. Whole-run
+        // success is folded later and must not stand in for that event.
+        if (record.event.type === "round_completed") {
+          const current = await this.store.readRun(run.id);
+          if (current) await publishComputeRound(this.store, current, record);
+        }
         // Fold into the run record *before* publishing: a client that sees the
         // terminal event and immediately reads the run must not find it still
         // "running". The stream closing is the signal the run has settled.
@@ -977,21 +1084,43 @@ export class EvolveOrchestrator {
    * was busy would lose the far more valuable fact.
    */
   private async publishWinner(runId: string, bestNodeIndex: number): Promise<void> {
-    if (!this.options.publishResult) return;
+    if (!this.options.publishResult && !this.options.publishMeasurement && !this.options.publishSummary) return;
     try {
       const run = await this.store.readRun(runId);
       if (!run) {
         apiLog.info("evolve_publish_skipped", { bestNodeIndex, reason: "run_read_miss", runId });
         return;
       }
+      if (run.goal.engine === OFFLINE_CDR) return;
       const records = await this.store.readEvents(runId);
-      // The winning node's own source. `seeded` carries one too, and node 0
-      // winning means nothing beat the seed — there is no result to save.
+      // The winning node's own source. Node 0 winning means nothing beat the
+      // seed, so the program artifact stays unpublished. The measured design
+      // is still saved: a sequence and a structure the reader can open.
       let winnerCodeHash: string | undefined;
+      let measuredCodeHash: string | undefined;
       for (const { event } of records) {
         const candidate = event as { codeHash?: string; nodeIndex?: number; type?: string };
-        if (candidate.type !== "expanded" || candidate.nodeIndex !== bestNodeIndex) continue;
-        winnerCodeHash = candidate.codeHash;
+        if (candidate.nodeIndex !== bestNodeIndex || !candidate.codeHash) continue;
+        if (candidate.type === "expanded") winnerCodeHash = candidate.codeHash;
+        if (candidate.type === "expanded" || candidate.type === "seeded") measuredCodeHash = candidate.codeHash;
+      }
+      if (measuredCodeHash && this.options.publishMeasurement) {
+        try {
+          await this.options.publishMeasurement({ run, codeHash: measuredCodeHash });
+        } catch (error) {
+          apiLog.warn("evolve_publish_measurement_failed", { reason: String(error), runId });
+        }
+      }
+      if (this.options.publishSummary) {
+        try {
+          await this.options.publishSummary({
+            bestNodeIndex,
+            events: records.map((record) => record.event),
+            run,
+          });
+        } catch (error) {
+          apiLog.warn("evolve_publish_summary_failed", { reason: String(error), runId });
+        }
       }
       if (!winnerCodeHash) {
         // Node 0 winning is the seed winning: no candidate improved on it, so
@@ -1005,6 +1134,7 @@ export class EvolveOrchestrator {
         });
         return;
       }
+      if (!this.options.publishResult) return;
       await this.options.publishResult({ run, winnerCodeHash });
     } catch (error) {
       apiLog.warn("evolve_publish_result_failed", { reason: String(error), runId });

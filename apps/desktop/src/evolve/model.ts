@@ -26,12 +26,13 @@
  * stream.
  */
 
-import type {
-  EvolveEvent,
-  EvolveEventRecord,
-  EvolveRejectionCategory,
-  EvolveRun,
-  EvolveRunStatus,
+import {
+  isEvolveRunActive,
+  type EvolveEvent,
+  type EvolveEventRecord,
+  type EvolveRejectionCategory,
+  type EvolveRun,
+  type EvolveRunStatus,
 } from "@sciencediscovery/schema";
 
 import { TITLE_COLUMNS, truncateColumns } from "../text/columns.js";
@@ -54,7 +55,11 @@ export interface EvolveCandidateView {
   /** `null` for a failed candidate: `-inf` never reaches the wire, and the
    *  node still belongs in the tree. */
   score: number | null;
-  /** What the acceptance gate read. Kept apart from `score` because they are
+  /** What the fold's own gate said, when the event carries it. Separate from
+   *  `accepted`: a candidate can pass the gate and still be refused a place in
+   *  a full population, and the two refusals need different words. */
+  gatePassed?: boolean;
+  /** What the acceptance gate read, kept apart from `score` because they are
    *  different measurements on different shards, and a chart that drew one
    *  line for both would hide the case the split exists for: better on what
    *  the search sees, worse on what decides. */
@@ -66,6 +71,8 @@ export interface EvolveCandidateView {
   selectedPuct?: number;
   valid: boolean;
   visits: number;
+  /** A round that has a parent but no score yet. It is drawn, and it is not a result. */
+  running?: boolean;
   complexityBin?: number;
   diversityBin?: number;
   cellVia?: "insert" | "migration";
@@ -88,12 +95,32 @@ export interface EvolveRunView {
   lastSequence: number;
   logLines: Array<{ level: "error" | "info" | "warn"; message: string }>;
   maxDepth: number;
+  /** The members the last commit left in the population, newest event wins.
+   *  A constrained-elite search can drop a member it kept earlier, so this is
+   *  the only place "in the population now" is knowable. Absent on runs whose
+   *  sidecar predates the event; `populationMembers` falls back then. */
+  population?: number[];
   rootVisits: number;
+  /** When the current round's parent was chosen. Cleared when that round lands. */
+  roundStartedAt?: string;
+  /** The pipeline stage of the round in flight. Absent once the round has a node. */
+  stage?: NpuStage;
   status: EvolveRunStatus;
   stopReason?: string;
   expansionsPlanned?: number;
   tokens: number;
 }
+
+/** Named stages a card job can report. The bar fills these; it does not estimate time. */
+export const NPU_STAGES = ["draft", "starting", "rfdiffusion", "proteinmpnn", "protenix", "screen"] as const;
+
+export type NpuStage = (typeof NPU_STAGES)[number];
+
+export function isNpuStage(value: string): value is NpuStage {
+  return (NPU_STAGES as readonly string[]).includes(value);
+}
+
+const STAGE_LINE = /^npu stage: ([a-z]+)$/;
 
 export function emptyRunView(): EvolveRunView {
   return {
@@ -123,16 +150,13 @@ export function reduceEvolveRecords(
 
 export function reduceEvolveRecord(state: EvolveRunView, record: EvolveEventRecord): EvolveRunView {
   if (record.sequence <= state.lastSequence) return state;
-  const next = applyEvent(state, record.event);
-  return next === state
-    ? { ...state, lastSequence: record.sequence }
-    : { ...next, lastSequence: record.sequence };
+  return { ...applyEvent(state, record.event, record.createdAt), lastSequence: record.sequence };
 }
 
-function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
+function applyEvent(state: EvolveRunView, event: EvolveEvent, createdAt: string): EvolveRunView {
   switch (event.type) {
     case "search_started":
-      return { ...state, algorithm: event.algorithm, status: "running" };
+      return { ...adoptRunStatus(state, "running"), algorithm: event.algorithm };
 
     case "seeded":
       return withCandidate(state, event.nodeIndex, (candidate) => ({
@@ -145,9 +169,13 @@ function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
         parentIndex: null,
         score: event.baselineScore,
         valid: true,
+        ...(event.gatePassed === undefined ? {} : { gatePassed: event.gatePassed }),
       }), { baselineScore: event.baselineScore });
 
     case "selected": {
+      // OpenEvolve reports the new iteration number here. PUCT reports the
+      // existing parent node and its updated visit counts.
+      if (state.algorithm === "openevolve") return state;
       // Absolute counts, so this is an assignment rather than an increment —
       // which is what makes a replayed record harmless.
       let next = state;
@@ -159,7 +187,8 @@ function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
         ...candidate,
         ...(event.puct === undefined ? {} : { selectedPuct: event.puct }),
       }));
-      return { ...next, rootVisits: root?.visits ?? next.rootVisits };
+      next = { ...next, rootVisits: root?.visits ?? next.rootVisits };
+      return isEvolveRunActive(state.status) ? attachPending(next, event.nodeIndex, createdAt) : next;
     }
 
     case "expanded": {
@@ -169,6 +198,7 @@ function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
         codeHash: event.codeHash,
         depth: event.depth,
         error: event.error,
+        ...(event.gatePassed === undefined ? {} : { gatePassed: event.gatePassed }),
         island: event.island,
         parentIndex: event.parentIndex,
         promise: event.promise,
@@ -179,11 +209,11 @@ function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
           ? {}
           : { inspirationIndex: event.inspirationIndexes[0] }),
       }));
-      return {
+      return clearRound({
         ...next,
         expansions: next.expansions + 1,
         maxDepth: Math.max(next.maxDepth, event.depth),
-      };
+      });
     }
 
     case "evaluated":
@@ -222,18 +252,29 @@ function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
     case "cost":
       return { ...state, costCents: event.cents, tokens: event.tokens };
 
+    case "population":
+      return { ...state, population: [...event.nodeIndexes] };
+
     case "search_finished":
-      return {
+      return clearRound({
         ...state,
         ...(event.bestNodeIndex === null ? {} : { bestNodeIndex: event.bestNodeIndex }),
         ...(event.bestTestScore === undefined ? {} : { bestTestScore: event.bestTestScore }),
         ...(event.stopReason === undefined ? {} : { stopReason: event.stopReason }),
         ...(event.expansionsPlanned === undefined ? {} : { expansionsPlanned: event.expansionsPlanned }),
-        status: event.status,
-      };
+        status: isEvolveRunActive(state.status) ? event.status : state.status,
+      });
 
-    case "log":
-      return { ...state, logLines: [...state.logLines, { level: event.level, message: event.message }] };
+    case "log": {
+      const match = STAGE_LINE.exec(event.message);
+      const stage = isEvolveRunActive(state.status) && state.algorithm !== "openevolve"
+        && match?.[1] !== undefined && isNpuStage(match[1]) ? match[1] : undefined;
+      return {
+        ...state,
+        ...(stage === undefined ? {} : { stage }),
+        logLines: [...state.logLines, { level: event.level, message: event.message }],
+      };
+    }
 
     default:
       return state;
@@ -251,7 +292,39 @@ function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
  * changed keeps this from re-rendering the panel on every poll.
  */
 export function adoptRunStatus(state: EvolveRunView, status: EvolveRunView["status"]): EvolveRunView {
-  return state.status === status ? state : { ...state, status };
+  if (state.status === status) return state;
+  if (!isEvolveRunActive(status)) return clearRound({ ...state, status });
+  if (status === "running" && state.status === "pending") return { ...state, status };
+  return state;
+}
+
+/** The blank child drawn from the moment a parent is chosen until its score exists. */
+function attachPending(state: EvolveRunView, parentIndex: number, startedAt: string): EvolveRunView {
+  const parent = state.candidates.find((candidate) => candidate.nodeIndex === parentIndex);
+  const running: EvolveCandidateView = {
+    depth: (parent?.depth ?? 0) + 1,
+    nodeIndex: -1,
+    parentIndex,
+    running: true,
+    score: null,
+    valid: true,
+    visits: 0,
+  };
+  const candidates = [...state.candidates.filter((candidate) => !candidate.running), running]
+    .sort((left, right) => left.nodeIndex - right.nodeIndex);
+  return { ...state, candidates, roundStartedAt: startedAt, stage: "draft" };
+}
+
+/** A finished round, or a finished search, has no blank node and no stage left. */
+function clearRound(state: EvolveRunView): EvolveRunView {
+  const pending = state.candidates.some((candidate) => candidate.running);
+  if (!pending && state.stage === undefined && state.roundStartedAt === undefined) return state;
+  return {
+    ...state,
+    candidates: pending ? state.candidates.filter((candidate) => !candidate.running) : state.candidates,
+    roundStartedAt: undefined,
+    stage: undefined,
+  };
 }
 
 /**
@@ -285,6 +358,29 @@ function placeholder(nodeIndex: number): EvolveCandidateView {
 /** The valid candidate with the highest acceptance-gate score. Failed nodes
  *  carry `null` and never win, even though they stay in the tree. */
 export function bestCandidate(view: EvolveRunView): EvolveCandidateView | undefined {
+  if (view.algorithm === "cdr") {
+    // The engine names its winner only when the search ends, so the recorded
+    // index wins once it exists.
+    const recorded = view.candidates.find((candidate) => candidate.nodeIndex === view.bestNodeIndex);
+    if (recorded) return recorded;
+    // While the run is going, the incumbent is the best *accepted* constrained
+    // elite: `merged` already says which nodes those are. Without this the
+    // headline, the chart's best marker and the node list's best chip stayed
+    // empty for the whole run and only appeared at the end.
+    let best: EvolveCandidateView | undefined;
+    let bestScore = -Infinity;
+    for (const candidate of view.candidates) {
+      if (candidate.accepted !== true) continue;
+      const score = candidate.score;
+      if (score === null || score === undefined || !Number.isFinite(score)) continue;
+      if (score > bestScore) {
+        best = candidate;
+        bestScore = score;
+      }
+    }
+    // Nothing admitted yet: the starting point is what the search has reached.
+    return best ?? view.candidates.find((candidate) => candidate.nodeIndex === 0);
+  }
   let best: EvolveCandidateView | undefined;
   let bestScore = -Infinity;
   for (const candidate of view.candidates) {
@@ -299,12 +395,87 @@ export function bestCandidate(view: EvolveRunView): EvolveCandidateView | undefi
   return best;
 }
 
+/** The tone one node is drawn in, shared by the tree and the row list so a
+ *  colour never means two things in the same panel.
+ *
+ *  A CDR candidate is decided by its acceptance gate (`merged accepted`), not by
+ *  having a gate score: its objective score is always present, so "measured"
+ *  says nothing about whether the search kept it. A refused one is drawn amber
+ *  instead of the quiet grey of a PUCT node nobody scored, which is what makes
+ *  "this was folded but the gate said no" legible at a glance.
+ */
+export type EvolveNodeTone = "best" | "failed" | "gate-failed" | "quiet" | "significant";
+
+/** A retention refusal is not a gate failure: the fold passed its gate and the
+ *  population had no room. Runs written before `gatePassed` existed only carry
+ *  this wording, so the reading is derived from it rather than lost. */
+const RETENTION_REFUSAL = /(?:duplicate|capacity|cdr_distance|position_reuse|mutation_reuse)_not_retained/;
+/** The engine's gate refusal wording: "CDR contact fraction … failed the 5 A gate". */
+const GATE_REFUSAL = /5\s*A gate|contact fraction/i;
+
+export function gatePassed(candidate: EvolveCandidateView, cdr: boolean): boolean | undefined {
+  // The fold's own verdict when the event carries one: a CDR candidate that
+  // passed the gate and was then refused a seat in a full population is not a
+  // gate failure, and the card must not call it one.
+  if (candidate.gatePassed !== undefined) return candidate.gatePassed;
+  if (!cdr) return candidate.gateScore !== undefined;
+  if (candidate.accepted === true) return true;
+  // The starting point is never merged, so it has no verdict of its own on
+  // runs recorded before the event carried one: unknown is not failed.
+  if (candidate.nodeIndex === 0 && candidate.reason === undefined) return undefined;
+  const reason = candidate.reason ?? candidate.error ?? "";
+  if (RETENTION_REFUSAL.test(reason)) return true;
+  if (GATE_REFUSAL.test(reason)) return false;
+  // A candidate nobody measured (fold failed, cancelled) never reached the gate.
+  return undefined;
+}
+
+export function nodeTone(
+  candidate: EvolveCandidateView,
+  options: { bestIndex?: number; cdr?: boolean },
+): EvolveNodeTone {
+  const cdr = options.cdr === true;
+  if (!candidate.valid) return "failed";
+  const verdict = gatePassed(candidate, cdr);
+  // The crown is only for a node this run kept. Passing the gate is not enough:
+  // bestIndex can name an unseated node, and painting that node best would mark
+  // a candidate the population refused. A rejected node is never the best of a
+  // CDR run.
+  const kept = !cdr || candidate.accepted === true;
+  if (verdict === true && candidate.nodeIndex === options.bestIndex && kept) return "best";
+  if (cdr) {
+    // Unknown is drawn quiet, never amber: nothing measured the gate, so
+    // claiming a failure would be a guess (the seed of an older run is the
+    // common case).
+    if (verdict === undefined) return "quiet";
+    return verdict ? "significant" : "gate-failed";
+  }
+  return candidate.gateScore === undefined ? "quiet" : "significant";
+}
+
+/** The score the tree and the list print on a node. */
+export function candidateScore(candidate: EvolveCandidateView): number | null {
+  return candidate.gateScore ?? candidate.score;
+}
+
+/** Which nodes are in the population right now.
+ *
+ *  A sidecar that predates the `population` event never writes it, and there
+ *  the accepted set is the best available reading: without the event the UI
+ *  cannot see an eviction, so it falls back rather than showing nothing. */
+export function populationMembers(view: EvolveRunView): ReadonlySet<number> {
+  if (view.population !== undefined) return new Set(view.population);
+  return new Set(view.candidates
+    .filter((candidate) => candidate.accepted === true)
+    .map((candidate) => candidate.nodeIndex));
+}
+
 /** The headline score: what the run achieved, or the starting point while
  *  nothing has beaten it yet. */
 export function headlineScore(view: EvolveRunView): number | null {
-  return bestCandidate(view)?.gateScore
-    ?? bestCandidate(view)?.score
-    ?? view.baselineScore;
+  const best = bestCandidate(view);
+  if (view.algorithm === "cdr") return best?.score ?? view.baselineScore ?? null;
+  return best?.gateScore ?? best?.score ?? view.baselineScore;
 }
 
 export type Verdict = "accepted" | "cancelled" | "failed" | "rejected" | "violated";

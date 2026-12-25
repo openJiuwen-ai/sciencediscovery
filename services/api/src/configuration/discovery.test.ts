@@ -45,9 +45,10 @@ test("CFG-Q01: only one small stable tool is exposed with 1000 installed resourc
 test("CFG-Q02: exact PubMed search returns relevant actual readiness without global inventory or mutation", async context => {
   const h = await fixture(context); const before = h.store.getSessionSettings(h.session.id).overrides;
   const found = await h.query({ action: "search", query: "请启用 PubMed" });
-  assert.equal(found.items.length, 1);
-  assert.equal(found.items[0].capabilityId, "connector.enable");
-  assert.equal(found.items[0].resource.id, "pubmed"); assert.equal(found.items[0].resource.canPropose, true);
+  assert.deepEqual(found.items.map((item: { capabilityId: string; resource: { id: string } }) =>
+    `${item.capabilityId}:${item.resource.id}`).sort(), ["connector.enable:pubmed", "skill.select:pubmed-lookup"]);
+  const connector = found.items.find((item: { capabilityId: string }) => item.capabilityId === "connector.enable");
+  assert.equal(connector.resource.canPropose, true);
   assert.ok(Buffer.byteLength(found.raw) <= 4096);
   assert.doesNotMatch(found.raw, /do-not-project-secret|127\.0\.0\.1|arxiv|enabledSkillIds|settingsInventory|providerApiKeys/);
   assert.deepEqual(h.store.getSessionSettings(h.session.id).overrides, before);

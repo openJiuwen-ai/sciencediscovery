@@ -116,6 +116,11 @@ function timeoutFromDiagnostic(message: string): FailureTimeout | undefined {
 
 type FailureScope = "run" | "notice";
 
+/** Includes historical empty-turn errors; a bare mention is not provider evidence. */
+function isContentFiltered(message: string): boolean {
+  return /\bfinishReason=content_filter(?:\s|\])/.test(message);
+}
+
 /**
  * The gateway's own account of the model stream that ended the run, when the backend
  * appended it to the fixed string the upstream round handler produces.
@@ -153,6 +158,7 @@ export function formatRunFailureTitle(
   timeout?: FailureTimeout,
   scope: FailureScope = "run",
 ): string {
+  if (isContentFiltered(message)) return TEXT.runFailure.contentFilterTitle;
   if (code === "timeout") {
     const detail = timeout ?? timeoutFromDiagnostic(message);
     if (detail && Object.hasOwn(TEXT.runFailure.timeoutTitles, detail.kind)) {
@@ -171,6 +177,7 @@ export function formatRunFailure(
   timeout?: FailureTimeout,
   scope: FailureScope = "run",
 ): string {
+  if (isContentFiltered(message)) return TEXT.runFailure.contentFilter;
   if (code === "timeout") {
     const detail = timeout ?? timeoutFromDiagnostic(message);
     if (detail && Number.isFinite(detail.timeoutMs) && detail.timeoutMs > 0 &&

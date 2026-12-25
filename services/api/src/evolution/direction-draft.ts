@@ -2,13 +2,41 @@
 // Licensed under the Apache License, Version 2.0 (the "License").
 
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
 import { completeChatRequest } from "@sciencediscovery/model";
 import { EVOLVE_EDITABLE_LIMIT, evolveBaselineFields, evolveFieldIsSelectable, type EvolveDirectionInput, type ModelProfile, type Session } from "@sciencediscovery/schema";
 
+import { workspaceFileMetadata } from "../artifacts/index.js";
 import { parseProviderUsage } from "../provider-usage.js";
 import type { SessionStore } from "../store.js";
 import { endpointCanDisableThinking } from "./model-thinking.js";
+
+export const WORKSPACE_EVOLVE_START = "antibody_pipeline/inputs/evolve_start.json";
+const START_EDITABLE = ["hotspots", "num_designs", "diffuser_t", "final_step", "protenix_n_sample", "protenix_use_msa"];
+
+/** The packaged start file is the constraint set. A later draft uses it as-is. */
+export function directionFromEvolveStart(text: string): EvolveDirectionInput | undefined {
+  const fields = evolveBaselineFields(text);
+  if (!fields?.length) return undefined;
+  const present = new Set(fields.map(([name]) => name));
+  const editable = START_EDITABLE.filter((name) => present.has(name));
+  if (!editable.length) return undefined;
+  return { baseline: JSON.stringify(Object.fromEntries(fields)), editable };
+}
+
+export async function readWorkspaceEvolveDirection(store: SessionStore, sessionId: string): Promise<EvolveDirectionInput | undefined> {
+  const root = store.workspacePath(sessionId);
+  try {
+    const metadata = await workspaceFileMetadata(root, WORKSPACE_EVOLVE_START);
+    if (!metadata || metadata.size > 256 * 1024) return undefined;
+    const text = await readFile(join(root, WORKSPACE_EVOLVE_START), "utf8");
+    return directionFromEvolveStart(text);
+  } catch {
+    return undefined;
+  }
+}
 
 const PROMPT = "Draft a compact starting JSON for an Evolve search based on the user's task. "
   + "Return one JSON object with baseline (an object of meaningful initial field values) and editable (an array "
