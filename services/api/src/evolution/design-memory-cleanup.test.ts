@@ -74,6 +74,32 @@ test("cleanup uses the configured memory directory", async () => {
   }
 });
 
+test("cleanup continues after one scope directory fails", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "design-memory-partial-"));
+  try {
+    await seedScope(root, "project:a");
+    await seedScope(root, "project:b");
+    await seedScope(root, "project:c");
+    const attempted: string[] = [];
+    await assert.rejects(
+      () => cleanupEvolveDesignMemoryScopes(root, ["project:a", "project:b", "project:c"], async (path) => {
+        attempted.push(path);
+        if (attempted.length === 1) {
+          const error = new Error("busy") as NodeJS.ErrnoException;
+          error.code = "EBUSY";
+          throw error;
+        }
+        await rm(path, { recursive: true, force: true });
+      }),
+      /design memory cleanup failed/,
+    );
+    assert.equal(attempted.length, 3);
+    assert.deepEqual((await listEvolveDesignMemoryScopes(root)).sort(), ["project_a"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("deleting one session of a shared snapshot keeps the other session's memory", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "design-memory-retire-"));
   const store = new SessionStore(root); store.setAvailableSkillIds([]); await store.load();

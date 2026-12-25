@@ -1013,7 +1013,7 @@ V01 联合回归在同一可写副本中同时挂载历史面板和继续面板�
 
 `SCIENCE_AGENT_HISTORY_NATIVE=1` 时接入 MMseqs2 与 Foldseek。程序可在本机解析，或通过 SSH 使用 `10.1.3.100` 上 `/root/.cache/protea/bin` 的已装程序。未开开关时正式启动仍关闭检索。CDR 进化按 harness 触发条件写入按靶序列分区的设计记忆，后续轮次和下一次运行读取这些经验。
 
-设计更新见 `docs/zh/design/evolve-protea.v2.87.md`。
+设计更新见 `docs/zh/design/evolve-protea.v2.90.md`。
 
 Protea 原生抽取链路（T15）作为独立评估方向，不阻塞第一阶段交付。评估结论见[Protea 原生抽取链路兼容性评估](../explanation/protea-extraction-assessment-20261217.md)：**其抽取产物不携带 SD 的产物版本引用，不能直接承担证据核验**，故不接入。
 

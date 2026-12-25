@@ -109,76 +109,71 @@ def _exclusive_lock(path: Path) -> Iterator[None]:
         handle.close()
 
 
-def _valid_utf8_prefix(data: bytes) -> bytes:
-    while data:
-        try:
-            data.decode("utf-8")
-            return data
-        except UnicodeDecodeError as error:
-            data = data[: error.start]
-    return b""
-
-
-def _repair_jsonl(path: Path) -> None:
-    if not path.is_file():
-        return
-    data = path.read_bytes()
-    repaired = _valid_utf8_prefix(data)
-    if repaired and not repaired.endswith(b"\n"):
-        newline = repaired.rfind(b"\n")
-        repaired = repaired[: newline + 1] if newline >= 0 else b""
-    if repaired != data:
-        path.write_bytes(repaired)
-        ids_file = _ids_path(path)
-        if ids_file.exists():
-            ids_file.unlink()
-
-
-def _ids_path(path: Path) -> Path:
-    return path.with_suffix(".ids")
-
-
 def _lock_path(path: Path) -> Path:
     return path.with_suffix(".lock")
 
 
-def _read_ids(path: Path) -> set[str]:
-    ids_file = _ids_path(path)
-    if ids_file.is_file():
-        try:
-            return {line.strip() for line in ids_file.read_text(encoding="utf-8").splitlines() if line.strip()}
-        except (OSError, UnicodeDecodeError):
-            pass
+def _repair_tail(path: Path) -> None:
+    try:
+        handle = path.open("rb+")
+    except FileNotFoundError:
+        return
+    with handle:
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        if size == 0:
+            return
+        handle.seek(-1, os.SEEK_END)
+        if handle.read(1) == b"\n":
+            return
+        position = size
+        buffered = b""
+        while position > 0:
+            step = min(TAIL_BYTES, position)
+            position -= step
+            handle.seek(position)
+            buffered = handle.read(step) + buffered
+            newline = buffered.rfind(b"\n")
+            if newline >= 0:
+                handle.truncate(position + newline + 1)
+                return
+        handle.truncate(0)
+
+
+def _parse_jsonl_record(raw: bytes) -> dict[str, Any] | None:
+    if not raw.strip():
+        return None
+    try:
+        line = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _read_jsonl_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def _scan_jsonl_ids(data: bytes) -> set[str]:
     found: set[str] = set()
-    if path.is_file():
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeDecodeError):
-            lines = []
-        for line in lines:
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(record, dict) and record.get("id"):
-                found.add(str(record["id"]))
-        try:
-            ids_file.write_text("".join(f"{item}\n" for item in sorted(found)), encoding="utf-8")
-        except OSError:
-            pass
+    if data and not data.endswith(b"\n"):
+        newline = data.rfind(b"\n")
+        data = data[: newline + 1] if newline >= 0 else b""
+    for raw in data.splitlines():
+        record = _parse_jsonl_record(raw)
+        if record and record.get("id"):
+            found.add(str(record["id"]))
     return found
 
 
-def _append_id(path: Path, identity: str) -> None:
-    with _ids_path(path).open("a", encoding="utf-8") as handle:
-        handle.write(identity + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-
-
-def _complete_tail_lines(path: Path) -> list[str]:
+def _complete_tail_records(path: Path) -> list[dict[str, Any]]:
     with path.open("rb") as handle:
         handle.seek(0, os.SEEK_END)
         size = handle.tell()
@@ -188,17 +183,21 @@ def _complete_tail_lines(path: Path) -> list[str]:
         data = handle.read()
         handle.seek(size - 1)
         ended_with_newline = handle.read(1) == b"\n"
-    text = data.decode("utf-8", errors="replace")
     if size > TAIL_BYTES:
-        newline = text.find("\n")
+        newline = data.find(b"\n")
         if newline >= 0:
-            text = text[newline + 1 :]
+            data = data[newline + 1 :]
         else:
             return []
-    lines = text.splitlines()
-    if text and not ended_with_newline and lines:
-        lines = lines[:-1]
-    return lines
+    if data and not ended_with_newline:
+        newline = data.rfind(b"\n")
+        data = data[: newline + 1] if newline >= 0 else b""
+    records: list[dict[str, Any]] = []
+    for raw in data.splitlines():
+        record = _parse_jsonl_record(raw)
+        if record is not None:
+            records.append(record)
+    return records
 
 
 class NullDesignMemory:
@@ -242,6 +241,9 @@ class DesignMemory:
         self.root = Path(root) if root is not None else default_memory_root()
         self.scope = scope_key(scope) or "local"
 
+    def _ids_for(self, path: Path) -> set[str]:
+        return _scan_jsonl_ids(_read_jsonl_bytes(path))
+
     def _dir(self) -> Path:
         return self.root / self.scope
 
@@ -254,18 +256,10 @@ class DesignMemory:
             return []
         notes: list[str] = []
         try:
-            lines = _complete_tail_lines(path)
+            records = _complete_tail_records(path)
         except (OSError, UnicodeDecodeError):
             return []
-        for line in lines:
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(record, dict):
-                continue
+        for record in records:
             text = str(record.get("text") or "").strip()
             if text:
                 notes.append(text)
@@ -284,15 +278,15 @@ class DesignMemory:
             self._dir().mkdir(parents=True, exist_ok=True)
             path = self._path(target)
             with _exclusive_lock(_lock_path(path)):
-                _repair_jsonl(path)
-                if identity in _read_ids(path):
+                _repair_tail(path)
+                identities = self._ids_for(path)
+                if identity in identities:
                     return True
                 payload = {**extra, "id": identity, "cycle": cycle, "text": note}
                 with path.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
                     handle.flush()
                     os.fsync(handle.fileno())
-                _append_id(path, identity)
             return True
         except (OSError, UnicodeDecodeError):
             return False

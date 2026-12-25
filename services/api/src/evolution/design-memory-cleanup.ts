@@ -23,6 +23,8 @@ import { resolve } from "node:path";
 
 const SAFE_SCOPE = /[^A-Za-z0-9._-]+/gu;
 
+export type DesignMemoryRemoveDir = (path: string) => Promise<void>;
+
 export function evolveDesignMemoryRoot(dataDir: string): string {
   const custom = process.env.SCIENCE_AGENT_EVOLVE_MEMORY_DIR?.trim();
   return custom ? resolve(custom) : resolve(dataDir, "evolve-design-memory");
@@ -36,10 +38,26 @@ export function evolveDesignMemoryScopeDir(dataDir: string, scope: string): stri
   return resolve(evolveDesignMemoryRoot(dataDir), evolveDesignMemoryScopeKey(scope));
 }
 
-export async function cleanupEvolveDesignMemoryScopes(dataDir: string, scopes: string[]): Promise<void> {
+async function removeScopeDir(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true });
+}
+
+export async function cleanupEvolveDesignMemoryScopes(
+  dataDir: string,
+  scopes: string[],
+  removeDir: DesignMemoryRemoveDir = removeScopeDir,
+): Promise<void> {
+  const failures: string[] = [];
   for (const scope of scopes) {
     if (!scope.trim()) continue;
-    await rm(evolveDesignMemoryScopeDir(dataDir, scope), { recursive: true, force: true });
+    try {
+      await removeDir(evolveDesignMemoryScopeDir(dataDir, scope));
+    } catch (error) {
+      failures.push(`${scope}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (failures.length) {
+    throw new Error(`design memory cleanup failed: ${failures.join("; ")}`);
   }
 }
 

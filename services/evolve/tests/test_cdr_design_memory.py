@@ -23,7 +23,7 @@ import pytest
 
 pytestmark = pytest.mark.science_tags(category="ut", os="linux", arch=("amd64", "arm64"))
 
-from sciencediscovery_evolve.cdr_design_memory import DesignMemory
+from sciencediscovery_evolve.cdr_design_memory import DesignMemory, record_id
 from sciencediscovery_evolve.cdr_engine import CdrEngine, POINT_SKILL
 from sciencediscovery_evolve.engine import RunSpec
 
@@ -238,6 +238,173 @@ def test_truncated_utf8_tail_does_not_hide_earlier_records(tmp_path):
     notes = memory.retrieve("GG")
     assert "second lesson" in notes
     assert "first lesson" in notes
+
+
+def test_middle_corruption_keeps_later_complete_records(tmp_path):
+    memory = DesignMemory(tmp_path, scope="project:a")
+    assert memory.record("GG", 0, "record A")
+    assert memory.record("GG", 1, "record B")
+    path = next((tmp_path / "project_a").glob("*.jsonl"))
+    parts = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(parts[0] + b"\xff\xfe\n" + parts[1])
+    assert "record A" in memory.retrieve("GG")
+    assert "record B" in memory.retrieve("GG")
+    assert memory.record("GG", 2, "record C")
+    notes = memory.retrieve("GG")
+    assert "record A" in notes
+    assert "record B" in notes
+    assert "record C" in notes
+
+
+def test_dedup_follows_the_jsonl_file_not_a_sidecar_index(tmp_path):
+    memory = DesignMemory(tmp_path, scope="project:a")
+    extra = {"search_id": "run-1"}
+    assert memory.record("GG", 0, "record A", extra)
+    assert memory.record("GG", 1, "record B", extra)
+    path = next((tmp_path / "project_a").glob("*.jsonl"))
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    first_id = json.loads(lines[0])["id"]
+    second_id = json.loads(lines[1])["id"]
+    path.with_suffix(".ids").write_text(f"{first_id}\n", encoding="utf-8")
+    assert memory.record("GG", 1, "record B", extra)
+    assert len([line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]) == 2
+
+    path.write_text(lines[0] + "\n", encoding="utf-8")
+    path.with_suffix(".ids").write_text(f"{first_id}\n{second_id}\n", encoding="utf-8")
+    restarted = DesignMemory(tmp_path, scope="project:a")
+    assert restarted.record("GG", 1, "record B", extra)
+    restored = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(restored) == 2
+    assert restarted.retrieve("GG") == ["record B", "record A"]
+
+
+def test_temporary_read_failure_does_not_poison_the_dedup_cache(tmp_path, monkeypatch):
+    memory = DesignMemory(tmp_path, scope="project:a")
+    extra = {"search_id": "run-1"}
+    assert memory.record("GG", 0, "record A", extra)
+    assert memory.record("GG", 1, "record C", extra)
+    path = next((tmp_path / "project_a").glob("*.jsonl"))
+    original = type(path).read_bytes
+
+    def boom(self):
+        if self == path:
+            raise OSError("temporary read failure")
+        return original(self)
+
+    fresh = DesignMemory(tmp_path, scope="project:a")
+    monkeypatch.setattr(type(path), "read_bytes", boom)
+    assert fresh.record("GG", 0, "record A", extra) is False
+    monkeypatch.setattr(type(path), "read_bytes", original)
+    assert fresh.record("GG", 0, "record A", extra)
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 2
+    assert fresh.retrieve("GG") == ["record C", "record A"]
+
+
+def test_same_size_replacement_rescans_disk_contents(tmp_path):
+    memory = DesignMemory(tmp_path, scope="project:a")
+    assert memory.record("GG", 0, "record A")
+    assert memory.record("GG", 1, "record B")
+    path = next((tmp_path / "project_a").glob("*.jsonl"))
+    lines = path.read_bytes().splitlines(keepends=True)
+    record_b = json.loads(lines[1])
+    replacement = dict(record_b)
+    replacement["cycle"] = 2
+    replacement["text"] = "record C"
+    replacement["id"] = record_id(memory.scope, "GG", 2, "record C")
+    raw = (json.dumps(replacement, ensure_ascii=False) + "\n").encode("utf-8")
+    pad = 0
+    while len(raw) != len(lines[1]) and pad < 32:
+        replacement["text"] = "record C" + ("x" * pad)
+        replacement["id"] = record_id(memory.scope, "GG", 2, replacement["text"])
+        raw = (json.dumps(replacement, ensure_ascii=False) + "\n").encode("utf-8")
+        pad += 1
+    assert len(raw) == len(lines[1])
+    path.write_bytes(lines[0] + raw)
+    assert memory.record("GG", 1, "record B")
+    texts = [json.loads(line)["text"] for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert "record B" in texts
+    assert memory.record("GG", 2, replacement["text"])
+    texts = [json.loads(line)["text"] for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert texts.count(replacement["text"]) == 1
+
+
+def test_invalid_utf8_inside_json_is_skipped_by_retrieve_and_dedup(tmp_path):
+    memory = DesignMemory(tmp_path, scope="project:a")
+    assert memory.record("GG", 0, "record A")
+    path = next((tmp_path / "project_a").glob("*.jsonl"))
+    path.write_bytes(path.read_bytes().replace(b"record A", b"record A\xff"))
+    assert memory.retrieve("GG") == []
+    assert memory.record("GG", 0, "record A")
+    notes = memory.retrieve("GG")
+    assert notes == ["record A"]
+
+
+def test_stat_failure_does_not_skip_tail_repair_or_lose_a_new_record(tmp_path, monkeypatch):
+    memory = DesignMemory(tmp_path, scope="project:a")
+    assert memory.record("GG", 0, "record A")
+    path = next((tmp_path / "project_a").glob("*.jsonl"))
+    with path.open("ab") as handle:
+        handle.write(b'{"text": "half')
+    original = type(path).stat
+
+    def boom(self, *args, **kwargs):
+        if self == path:
+            raise OSError("temporary stat failure")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "stat", boom)
+    wrote = memory.record("GG", 1, "record C")
+    monkeypatch.setattr(type(path), "stat", original)
+    raw = path.read_bytes()
+    notes = memory.retrieve("GG")
+    if wrote:
+        assert "record A" in notes
+        assert "record C" in notes
+        assert b'{"text": "half' not in raw
+    else:
+        assert b"record C" not in raw
+        assert memory.record("GG", 1, "record C")
+        notes = memory.retrieve("GG")
+        assert "record A" in notes
+        assert "record C" in notes
+
+
+def test_same_instance_follows_disk_after_the_file_is_rewritten(tmp_path):
+    memory = DesignMemory(tmp_path, scope="project:a")
+    extra = {"search_id": "run-1"}
+    assert memory.record("GG", 0, "record A", extra)
+    assert memory.record("GG", 1, "record B", extra)
+    path = next((tmp_path / "project_a").glob("*.jsonl"))
+    first = path.read_bytes().splitlines(keepends=True)[0]
+    path.write_bytes(first)
+    assert memory.retrieve("GG") == ["record A"]
+    assert memory.record("GG", 1, "record B", extra)
+    assert memory.retrieve("GG") == ["record B", "record A"]
+    restarted = DesignMemory(tmp_path, scope="project:a")
+    assert restarted.retrieve("GG") == ["record B", "record A"]
+
+
+def test_write_reads_the_jsonl_file_at_most_once(tmp_path, monkeypatch):
+    memory = DesignMemory(tmp_path, scope="project:a")
+    assert memory.record("GG", 0, "first lesson")
+    path = next((tmp_path / "project_a").glob("*.jsonl"))
+    reads = {"n": 0}
+    original = type(path).read_bytes
+
+    def counted(self):
+        data = original(self)
+        if self == path:
+            reads["n"] += 1
+        return data
+
+    monkeypatch.setattr(type(path), "read_bytes", counted)
+    assert memory.record("GG", 0, "first lesson")
+    assert reads["n"] <= 1
+    reads["n"] = 0
+    assert memory.record("GG", 1, "second lesson")
+    assert reads["n"] <= 1
+    assert "second lesson" in memory.retrieve("GG")
 
 
 def test_duplicate_record_is_idempotent(tmp_path):
