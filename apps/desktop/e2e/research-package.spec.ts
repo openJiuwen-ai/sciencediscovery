@@ -68,25 +68,35 @@ for (const kind of ["continuation", "branch"] as const) {
   });
 }
 
-for (const snapshot of [
-  { role: "imported_snapshot", state: "ready", continuationAvailable: false },
-  { role: "imported_snapshot", state: "ready" },
-  { role: "imported_snapshot", state: "importing", continuationAvailable: true },
-  { role: "research_copy", state: "failed", continuationAvailable: true },
-]) {
-  test(`unavailable snapshot ${JSON.stringify(snapshot)} offers no rejected actions`, async ({ page }, info) => {
-    await installMockApi(page, { sessions: [Object.assign(makeSession({ messages }), { researchSnapshot: snapshot })] });
-    await test.step("Inspect the unavailable snapshot", async () => {
-      await page.goto("/");
-      await expect(page.locator(".conversation")).toContainText("下文结论");
-      await expect(page.getByRole("button", { name: "继续聊天", exact: true })).toBeDisabled();
-      await expect(page.getByRole("button", { name: "回复菜单", exact: true })).toHaveCount(0);
-      await expect(page.locator("#composer-textarea")).toHaveCount(0);
-      await expect(page.locator(".research-package-resume")).toContainText("尚未完整恢复");
-    });
-    await info.attach("journey-report", { body: "Unavailable snapshot hides branch/send/upload and disables continuation with an explanation.", contentType: "text/plain" });
+async function assertUnavailableSnapshot(page: Page, info: { attach: (name: string, body: { body: string; contentType: string }) => Promise<void> }, snapshot: {
+  role: string;
+  state: string;
+  continuationAvailable?: boolean;
+}) {
+  await installMockApi(page, { sessions: [Object.assign(makeSession({ messages }), { researchSnapshot: snapshot })] });
+  await test.step("Inspect the unavailable snapshot", async () => {
+    await page.goto("/");
+    await expect(page.locator(".conversation")).toContainText("下文结论");
+    await expect(page.getByRole("button", { name: "继续聊天", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "回复菜单", exact: true })).toHaveCount(0);
+    await expect(page.locator("#composer-textarea")).toHaveCount(0);
+    await expect(page.locator(".research-package-resume")).toContainText("尚未完整恢复");
   });
+  await info.attach("journey-report", { body: "Unavailable snapshot hides branch/send/upload and disables continuation with an explanation.", contentType: "text/plain" });
 }
+
+test("unavailable snapshot imported_snapshot ready continuationAvailable=false offers no rejected actions", async ({ page }, info) => {
+  await assertUnavailableSnapshot(page, info, { role: "imported_snapshot", state: "ready", continuationAvailable: false });
+});
+test("unavailable snapshot imported_snapshot ready offers no rejected actions", async ({ page }, info) => {
+  await assertUnavailableSnapshot(page, info, { role: "imported_snapshot", state: "ready" });
+});
+test("unavailable snapshot imported_snapshot importing continuationAvailable=true offers no rejected actions", async ({ page }, info) => {
+  await assertUnavailableSnapshot(page, info, { role: "imported_snapshot", state: "importing", continuationAvailable: true });
+});
+test("unavailable snapshot research_copy failed continuationAvailable=true offers no rejected actions", async ({ page }, info) => {
+  await assertUnavailableSnapshot(page, info, { role: "research_copy", state: "failed", continuationAvailable: true });
+});
 
 test("a read-only copy that declared many lost versions keeps the strip bounded and Continue in view", async ({ page }, info) => {
   // 271 declared version objects is the package shape #1532 was reported for: the

@@ -224,24 +224,42 @@ async function mount(context: TestContext, options: {
     get state() { return handle.state; } };
 }
 
-for (const options of [
-  { replace: "foreign" }, { replace: "archived" }, { replace: "project" }, { replace: "branch" },
-  { replace: "foreign", failRefresh: true }, { replace: "foreign", failFirstRead: true },
-] as const) {
-  test("copy final detail verifies ownership " + JSON.stringify(options), async context => {
-    const ui = await mount(context, options);
-    await ui.enterNavigation();
-    await ui.releaseFirstRead();
-    if ("failFirstRead" in options) await ui.select(first);
-    await until(() => !ui.state.loadingSession, "destination read is still pending");
-    assert.deepEqual(ui.painted, [], "the replacement was rendered");
-    assert.equal(ui.state.detail?.id, source);
-    await ui.start();
-    await until(() => ui.state.detail?.id === first, "the corrected original copy must open");
-    assert.equal(ui.posts.length, 1);
-    assert.equal(ui.operationIds.size, 1);
-  });
+async function verifyCopyOwnership(context: TestContext, options: {
+  replace: "foreign" | "archived" | "project" | "branch";
+  failRefresh?: true;
+  failFirstRead?: true;
+}) {
+  const ui = await mount(context, options);
+  await ui.enterNavigation();
+  await ui.releaseFirstRead();
+  if (options.failFirstRead) await ui.select(first);
+  await until(() => !ui.state.loadingSession, "destination read is still pending");
+  assert.deepEqual(ui.painted, [], "the replacement was rendered");
+  assert.equal(ui.state.detail?.id, source);
+  await ui.start();
+  await until(() => ui.state.detail?.id === first, "the corrected original copy must open");
+  assert.equal(ui.posts.length, 1);
+  assert.equal(ui.operationIds.size, 1);
 }
+
+test("copy final detail verifies ownership replace=foreign", async context => {
+  await verifyCopyOwnership(context, { replace: "foreign" });
+});
+test("copy final detail verifies ownership replace=archived", async context => {
+  await verifyCopyOwnership(context, { replace: "archived" });
+});
+test("copy final detail verifies ownership replace=project", async context => {
+  await verifyCopyOwnership(context, { replace: "project" });
+});
+test("copy final detail verifies ownership replace=branch", async context => {
+  await verifyCopyOwnership(context, { replace: "branch" });
+});
+test("copy final detail verifies ownership replace=foreign failRefresh", async context => {
+  await verifyCopyOwnership(context, { replace: "foreign", failRefresh: true });
+});
+test("copy final detail verifies ownership replace=foreign failFirstRead", async context => {
+  await verifyCopyOwnership(context, { replace: "foreign", failFirstRead: true });
+});
 
 test("copy final detail does not paint or consume a cached ready receipt before GET", async context => {
   const ui = await mount(context, { preload: true, failFirstRead: true });
