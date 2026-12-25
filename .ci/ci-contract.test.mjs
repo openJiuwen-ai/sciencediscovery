@@ -1206,21 +1206,23 @@ test("every provisioning path installs the same pinned freeze build tool", async
     'scripts/jiuwenswarm.mjs must keep --no-default-groups and install PyInstaller explicitly');
 });
 
-test("the Linux first-chat smoke runs on daily and package, and never on release", async () => {
+test("the Linux first-chat smoke runs on daily, package, and release", async () => {
   // The step was daily-only, so a package dispatch skipped it and shipped
-  // Linux binaries with no first-chat record while macOS carried one. The
-  // whole fix is this one `if:`, so nothing else in the job would notice a
-  // later refactor dropping `package` — or silently adding `release`, which
-  // the comment above the step deliberately keeps out.
+  // Linux binaries with no first-chat record while macOS carried one. Release
+  // had the same gap: both Linux arches skipped the step while macOS ran its
+  // smoke unconditionally inside build-mac-from-scratch.sh, so release
+  // artifacts carried perf-5/perf-7 for mac but no
+  // perf-5-first-chat-linux.json or perf-7-prompt-size-linux.json. The whole
+  // fix is this one `if:`, so this is the regression guard: dropping any of
+  // the three tiers — including restoring the old daily/package-only
+  // condition — must fail here.
   const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
   const binary = workflowJobs(ci).binary;
   const step = binary.split(/\n(?= *- )/).find((item) => /name:\s*Linux first-chat smoke \+ api gate/.test(item));
   assert.ok(step, "the Linux first-chat smoke step must exist in the binary job");
   const condition = step.match(/^\s+if:\s*(.+)$/m)?.[1];
   assert.ok(condition, "the step must keep an explicit `if:`");
-  for (const tier of ["daily", "package"]) {
+  for (const tier of ["daily", "package", "release"]) {
     assert.match(condition, new RegExp(`profile == '${tier}'`), `${tier} must run the smoke`);
   }
-  // A tier the comment above the step excludes must stay excluded.
-  assert.doesNotMatch(condition, /'release'/, "release must stay out of the condition");
 });
