@@ -66,6 +66,7 @@ import {
 } from "./executor.js";
 import { agentExecutionKey, KeyedTaskQueue } from "./agent-execution.js";
 import { SessionEnvProfileStore } from "./session-env-profile.js";
+import { resolveRunnerCpuAffinity, type ResolvedCpuAffinity } from "./cpu-affinity.js";
 
 /**
  * Persistent shell worker. The driver loop runs inside
@@ -357,6 +358,8 @@ export interface ShellSessionManagerConfig {
   idleTimeoutMs?: number;
   maxOutputBytes?: number;
   maxWorkspaceBytes?: number;
+  maxCpuCores?: number;
+  cpuCoreIds?: number[];
 }
 
 /**
@@ -398,16 +401,18 @@ export class ShellSessionManager {
       ? SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID
       : SYSTEM_SHELL_ENVIRONMENT_REVISION_ID;
     const queueKey = agentExecutionKey(request.permissionEpoch.sessionId, request.agentId);
+    const cpuAffinity = await resolveRunnerCpuAffinity(request, this.config);
     const runtimeKey = JSON.stringify([
       request.permissionEpoch.sessionId,
       request.agentId,
       "shell",
       environmentRevisionId,
       request.permissionEpoch.id,
+      cpuAffinity?.cpuAffinity ?? "unlimited",
     ]);
     return await this.executionQueue.run(
       queueKey,
-      () => this.executeSerialized(request, runtimeKey, signal),
+      () => this.executeSerialized(request, runtimeKey, signal, cpuAffinity),
     );
   }
 
@@ -415,6 +420,7 @@ export class ShellSessionManager {
     request: ShellExecutionRequest,
     key: string,
     signal?: AbortSignal,
+    cpuAffinity?: ResolvedCpuAffinity,
   ): Promise<ShellExecutionResult> {
     if ((request.kernelMode ?? "ephemeral") !== "persistent") {
       throw new Error("Shell session manager requires persistent mode");
@@ -497,7 +503,7 @@ export class ShellSessionManager {
     const directoryMounts = await resolveDirectoryMounts(this.config.dataDir, request);
     const directoryMountsKey = directoryMountsKeyOf(directoryMounts);
     if (!shellSession) {
-      shellSession = await this.startSession(request, key, workspaceRoot, readOnlyWorkspaceRoot, skillRoots, networkAccess, directoryMounts);
+      shellSession = await this.startSession(request, key, workspaceRoot, readOnlyWorkspaceRoot, skillRoots, networkAccess, directoryMounts, cpuAffinity);
       this.sessions.set(key, shellSession);
     } else if (shellSession.workspaceRoot !== workspaceRoot
       || shellSession.readOnlyWorkspaceRoot !== readOnlyWorkspaceRoot
@@ -569,6 +575,9 @@ export class ShellSessionManager {
       .toSorted();
     return {
       cgroupMode: RESOURCE_LIMIT_MODE,
+      ...(shellSession.launch.cpuAffinity !== undefined
+        ? { assignedCpuCores: shellSession.launch.assignedCpuCores, cpuAffinity: shellSession.launch.cpuAffinity }
+        : {}),
       createdFiles,
       environmentRevisionId: executorSandboxKind(this.config) === "seatbelt"
         ? SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID
@@ -634,6 +643,7 @@ export class ShellSessionManager {
     skillRoots: SandboxSkillRoots | undefined,
     networkAccess: SandboxNetworkAccess,
     directoryMounts: ValidatedDirectoryMount[],
+    cpuAffinity?: ResolvedCpuAffinity,
   ): Promise<ManagedShellSession> {
     const id = `shell-${randomUUID()}`;
     const workspaceBinds = workspaceBindArguments(workspaceRoot, readOnlyWorkspaceRoot);
@@ -648,6 +658,8 @@ export class ShellSessionManager {
     }
     const launch = await prepareSandboxLaunch(this.config, {
       chdir: workspaceBinds.chdir,
+      cpuAffinity: cpuAffinity?.cpuAffinity,
+      assignedCpuCores: cpuAffinity?.assignedCpuCores,
       directoryBinds: directoryMounts,
       egress: await prepareSandboxEgress(this.config.dataDir, networkAccess, this.gateways, sandbox, request.sandboxEgressProxy),
       environmentBinds: [],

@@ -254,7 +254,8 @@ FROM ${NODE_RUNTIME_IMAGE} AS runtime
 # also probed at startup by services/api/src/environment.ts. git: authorized
 # skill imports. openssh-client: remote compute via /usr/bin/ssh. curl: the
 # entry point's health waits and the health check. tini: PID 1 signal forwarding
-# and zombie reaping for the three services.
+# and zombie reaping for the three services. util-linux: taskset for Runner CPU
+# affinity limits.
 RUN apt-get update \
  && apt-get install --yes --no-install-recommends \
       bubblewrap \
@@ -265,6 +266,7 @@ RUN apt-get update \
       procps \
       python3 \
       tini \
+      util-linux \
  && rm -rf /var/lib/apt/lists/*
 
 # In-container defaults. Everything the runner needs stays on container

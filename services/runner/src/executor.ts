@@ -68,6 +68,7 @@ import {
 import type { EgressGatewayRegistry } from "./egress-gateway.js";
 import { resolveExecutionNpu, type SandboxNpu } from "./npu-devices.js";
 import { ensureSeccompFilter, type SeccompVariant } from "./seccomp.js";
+import { resolveRunnerCpuAffinity, resolveTasksetExecutable } from "./cpu-affinity.js";
 import { profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
 import type { EnvironmentStore } from "./environment-store.js";
 import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, shimsCacheFromHost } from "./seatbelt.js";
@@ -160,6 +161,10 @@ export interface ExecutorConfig extends SandboxRuntimeConfig {
   maxWorkspaceBytes: number;
   /** Combined stdout+stderr retain budget; 0 disables truncation. */
   maxOutputBytes: number;
+  /** Default CPU core count limit; 0 leaves count affinity unset. */
+  maxCpuCores?: number;
+  /** Default CPU core ID list limit; empty leaves list affinity unset. */
+  cpuCoreIds?: number[];
   /**
    * Bound on observing a process's terminal event after its own exit or after
    * a kill. Tests shorten it; production uses DEFAULT_TERMINATION_GRACE_MS.
@@ -1436,6 +1441,10 @@ export interface SandboxLaunch {
   sandbox?: SandboxKind;
   /** Paths inside this launch that are writable, as the command sees them. */
   writableRoots?: string[];
+  /** Effective CPU affinity list applied to the spawned process tree. */
+  cpuAffinity?: string;
+  /** Effective number of CPU cores bound for this launch. */
+  assignedCpuCores?: number;
   /** Release per-launch resources such as a private temp directory. */
   cleanup?: () => Promise<void>;
 }
@@ -1860,6 +1869,10 @@ export interface PreparedSandboxOptions {
   workspaceMount?: string;
   /** External environment prefixes an authorized install may write. */
   writableEnvironmentPaths?: string[];
+  /** Effective CPU affinity list applied to the spawned process tree. */
+  cpuAffinity?: string;
+  /** Effective number of CPU cores bound for this launch. */
+  assignedCpuCores?: number;
 }
 
 /**
@@ -1869,6 +1882,8 @@ export interface PreparedSandboxOptions {
  */
 export function buildDirectLaunch(options: {
   chdir: string;
+  cpuAffinity?: string;
+  assignedCpuCores?: number;
   egress?: SandboxEgress;
   envProfile?: SessionEnvProfile;
   /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
@@ -1911,6 +1926,7 @@ export function buildDirectLaunch(options: {
     executable: options.executable,
     hostCwd: options.chdir,
     sandbox: "none",
+    ...(options.cpuAffinity !== undefined ? { cpuAffinity: options.cpuAffinity, assignedCpuCores: options.assignedCpuCores } : {}),
   };
 }
 
@@ -1942,16 +1958,21 @@ export async function prepareSandboxLaunch(
     // separate mount point, so the approved path itself has to be granted —
     // and its canonical target too, or walking through a symlinked ancestor
     // fails. buildSeatbeltProfile owns both spellings.
-    return await buildSeatbeltLaunch(config, {
+    const launch = await buildSeatbeltLaunch(config, {
       ...options,
       readPaths: options.environmentPaths,
     });
+    launch.cpuAffinity = options.cpuAffinity;
+    launch.assignedCpuCores = options.assignedCpuCores;
+    return launch;
   }
   const launch = buildSandboxLaunch({
     ...options,
     ...await sandboxLaunchProfile(config.bwrapPath),
   });
   launch.executable = config.bwrapPath;
+  launch.cpuAffinity = options.cpuAffinity;
+  launch.assignedCpuCores = options.assignedCpuCores;
   return launch;
 }
 
@@ -2179,6 +2200,8 @@ export async function spawnSandboxProcess(
   closeFilter: (handle: FileHandle) => Promise<void> = (handle) => handle.close(),
 ): Promise<ChildProcessWithoutNullStreams> {
   const kind = launch.sandbox ?? executorSandboxKind(config);
+  const taskset = process.platform === "linux" && launch.cpuAffinity ? await resolveTasksetExecutable() : undefined;
+  const affinityArgs = taskset ? ["-c", launch.cpuAffinity!] : [];
   // On POSIX every execution leads its own process group. Seatbelt and "none"
   // have no namespace that ends with the command, so without the group a cancel,
   // a timeout or a stop killed the command and left what it had started running
@@ -2190,7 +2213,11 @@ export async function spawnSandboxProcess(
     // terminateTree (taskkill /T on win32), so timeout/abort still work.
     try {
       await assertLaunchPaths(launch, launch.executable!);
-      const child = spawn(launch.executable!, [...launch.commandPrefix, ...commandArguments], {
+      const executable = taskset ?? launch.executable!;
+      const args = taskset
+        ? [...affinityArgs, launch.executable!, ...launch.commandPrefix, ...commandArguments]
+        : [...launch.commandPrefix, ...commandArguments];
+      const child = spawn(executable, args, {
         cwd: launch.hostCwd,
         env: launch.env,
         stdio: ["pipe", "pipe", "pipe"],
@@ -2211,13 +2238,17 @@ export async function spawnSandboxProcess(
     }
     await assertLaunchPaths(launch, launch.executable ?? config.bwrapPath);
     const processGroup = ownGroup;
-    const child = spawn(launch.executable ?? config.bwrapPath, [
+    const sandboxExecutable = launch.executable ?? config.bwrapPath;
+    const sandboxArgs = [
       // Node establishes a new session before exec. Keep bwrap's namespace init
       // in that group: --new-session would move it out of reach of group kill.
       ...launch.args.filter((arg) => !processGroup || arg !== "--new-session"),
       ...launch.commandPrefix,
       ...commandArguments,
-    ], {
+    ];
+    const executable = taskset ?? sandboxExecutable;
+    const args = taskset ? [...affinityArgs, sandboxExecutable, ...sandboxArgs] : sandboxArgs;
+    const child = spawn(executable, args, {
       detached: processGroup,
       ...(launch.hostCwd ? { cwd: launch.hostCwd } : {}),
       env: launch.sandbox === "seatbelt" ? launch.env : undefined,
@@ -2269,6 +2300,7 @@ export async function executePython(
 
   const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
+  const cpuAffinity = await resolveRunnerCpuAffinity(request, config);
   const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
   const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
@@ -2320,6 +2352,8 @@ export async function executePython(
   const launch = sandbox === "none"
     ? buildDirectLaunch({
         chdir: workspaceRoot,
+        cpuAffinity: cpuAffinity?.cpuAffinity,
+        assignedCpuCores: cpuAffinity?.assignedCpuCores,
         egress,
         envProfile,
         executable: runtime ? runtime.interpreterPath : hostPython!,
@@ -2333,6 +2367,8 @@ export async function executePython(
       })
     : await prepareSandboxLaunch(config, {
     npu,
+    cpuAffinity: cpuAffinity?.cpuAffinity,
+    assignedCpuCores: cpuAffinity?.assignedCpuCores,
     chdir: await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot),
     directoryBinds: directoryMounts,
     egress,
@@ -2413,6 +2449,9 @@ export async function executePython(
     // only the shell path left the noise in the stderr the model reads.
     stderr: stripShimCacheWarnings(processResult.stderr),
     cgroupMode: RESOURCE_LIMIT_MODE,
+    ...(launch.cpuAffinity !== undefined
+      ? { assignedCpuCores: launch.assignedCpuCores, cpuAffinity: launch.cpuAffinity }
+      : {}),
     createdFiles,
     environmentRevisionId,
     environmentVariables: launch.env,
@@ -2478,6 +2517,7 @@ export async function executeShell(
 
   const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
+  const cpuAffinity = await resolveRunnerCpuAffinity(request, config);
   const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
   const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
@@ -2532,6 +2572,8 @@ export async function executeShell(
   try {
     launch = await prepareSandboxLaunch(config, {
       npu,
+      cpuAffinity: cpuAffinity?.cpuAffinity,
+      assignedCpuCores: cpuAffinity?.assignedCpuCores,
       chdir,
       directoryBinds: directoryMounts,
       egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
@@ -2630,6 +2672,9 @@ export async function executeShell(
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
     cgroupMode: RESOURCE_LIMIT_MODE,
+    ...(launch.cpuAffinity !== undefined
+      ? { assignedCpuCores: launch.assignedCpuCores, cpuAffinity: launch.cpuAffinity }
+      : {}),
     createdFiles: shellCreatedFiles,
     environmentRevisionId: runtime?.revision.id ?? (sandbox === "seatbelt"
       ? SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID
@@ -2703,29 +2748,41 @@ export async function executeDirectShell(
   const cwd = resolve(workspaceRoot, canonicalCwd);
   const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
+  const cpuAffinity = await resolveRunnerCpuAffinity(request, config);
   const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const before = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
   // Do not inject Runner service credentials into the process environment. Host
   // filesystem/network access is still unrestricted and is disclosed at consent.
   const env = { PATH: "/usr/bin:/bin", HOME: userInfo().homedir, LANG: "C.UTF-8", PYTHONUNBUFFERED: "1" };
-  const launch: SandboxLaunch = { args: [], chdir: cwd, commandPrefix: [], env };
+  const launch: SandboxLaunch = {
+    args: [],
+    chdir: cwd,
+    commandPrefix: [],
+    env,
+    executable: "/bin/bash",
+    hostCwd: cwd,
+    sandbox: "none",
+    ...(cpuAffinity !== undefined
+      ? { cpuAffinity: cpuAffinity.cpuAffinity, assignedCpuCores: cpuAffinity.assignedCpuCores }
+      : {}),
+  };
   const result = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(config, launch, [], request.code,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs), workspaceRoot, signal,
     "Direct shell execution", workspaceLimit, maxOutputBytes, "baseline", onOutput, async () => {
       signal.throwIfAborted();
-      const child = spawn("/bin/bash", ["--noprofile", "--norc", "-euo", "pipefail", "-s"],
-        { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
-      sandboxProcessGroups.add(child);
-      child.once("close", () => sandboxProcessGroups.delete(child));
-      return child;
+      return await spawnSandboxProcess(config, launch, ["--noprofile", "--norc", "-euo", "pipefail", "-s"], "baseline");
     }));
   const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   // The direct host shell reaches the same shims as `runDirectShell`; this
   // exit builds its own result, so it strips on its own too (#2058).
   return { ...result, ...(diagnostic ? { diagnostic } : {}), stderr: stripShimCacheWarnings(result.stderr),
-    cgroupMode: "none", createdFiles: [...after.keys()].filter(path => !before.has(path)).sort(),
+    cgroupMode: "none",
+    ...(launch.cpuAffinity !== undefined
+      ? { assignedCpuCores: launch.assignedCpuCores, cpuAffinity: launch.cpuAffinity }
+      : {}),
+    createdFiles: [...after.keys()].filter(path => !before.has(path)).sort(),
     modifiedFiles: [...after.keys()].filter(path => before.has(path) && before.get(path) !== after.get(path)).sort(),
     environmentRevisionId: "system-shell-direct-v1", environmentVariables: env, executionId: request.executionId,
     finishedAt: new Date().toISOString(), kernelId: `ephemeral:${request.executionId}`, kernelMode: "ephemeral",
@@ -2873,6 +2930,7 @@ async function runDirectShell(
   if (request.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, request.workspaceExternalRoot);
   const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
+  const cpuAffinity = await resolveRunnerCpuAffinity(request, config);
   const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
   const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const before = await workspaceSnapshot(workspaceRoot);
@@ -2892,6 +2950,8 @@ async function runDirectShell(
   const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
   const launch = buildDirectLaunch({
     chdir,
+    cpuAffinity: cpuAffinity?.cpuAffinity,
+    assignedCpuCores: cpuAffinity?.assignedCpuCores,
     egress,
     envProfile,
     githubReadToken: request.githubReadToken,
@@ -2936,6 +2996,9 @@ async function runDirectShell(
     // unstripped (#2058).
     stderr: stripShimCacheWarnings(processResult.stderr),
     cgroupMode: RESOURCE_LIMIT_MODE,
+    ...(launch.cpuAffinity !== undefined
+      ? { assignedCpuCores: launch.assignedCpuCores, cpuAffinity: launch.cpuAffinity }
+      : {}),
     createdFiles,
     environmentRevisionId: source.environmentRevisionId,
     environmentVariables: redactSecretEnvironment(launch.env, shellSecrets),

@@ -271,7 +271,12 @@ export type RemoteRunnerConnectionState = "connecting" | "disconnected" | "error
 /** Point-in-time host readings, not workspace quotas or recursive directory sizes. */
 export interface RunnerResources {
   capturedAt: string;
+  /** Total host CPU cores, independent of any affinity mask. */
   cpuCores: number;
+  /** CPU cores currently available to this Runner (affinity and cgroup quota aware). */
+  availableCpuCores: number;
+  /** CPU core IDs this Runner may bind processes to, sorted. */
+  allowedCpuIds: number[];
   loadAverage1m: number;
   memoryTotalBytes: number;
   memoryFreeBytes: number;

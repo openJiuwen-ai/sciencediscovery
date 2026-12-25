@@ -28,6 +28,7 @@ import {
 } from "@sciencediscovery/schema";
 
 import { EnvironmentStore } from "./environment-store.js";
+import { resolveRunnerCpuAffinity, type ResolvedCpuAffinity } from "./cpu-affinity.js";
 import type { EgressGatewayRegistry } from "./egress-gateway.js";
 import {
   DEFAULT_MAX_OUTPUT_BYTES,
@@ -295,6 +296,8 @@ export interface KernelManagerConfig {
   idleTimeoutMs?: number;
   maxOutputBytes?: number;
   maxWorkspaceBytes?: number;
+  maxCpuCores?: number;
+  cpuCoreIds?: number[];
 }
 
 export class KernelManager {
@@ -332,16 +335,18 @@ export class KernelManager {
       language,
     ]);
     const runtime = this.environmentStore.resolveRuntime(request.environmentRevisionId, language);
+    const cpuAffinity = await resolveRunnerCpuAffinity(request, this.config);
     const runtimeKey = JSON.stringify([
       request.permissionEpoch.sessionId,
       request.agentId,
       language,
       runtime.revision.id,
       request.permissionEpoch.id,
+      cpuAffinity?.cpuAffinity ?? "unlimited",
     ]);
     return await this.executionQueue.run(
       queueKey,
-      () => this.executeSerialized(request, runtime.prefixPath, runtime.revision.id, language, runtimeKey, signal),
+      () => this.executeSerialized(request, runtime.prefixPath, runtime.revision.id, language, runtimeKey, signal, cpuAffinity),
     );
   }
 
@@ -352,6 +357,7 @@ export class KernelManager {
     language: ScientificLanguage,
     key: string,
     signal?: AbortSignal,
+    cpuAffinity?: ResolvedCpuAffinity,
   ): Promise<PythonExecutionResult> {
     if ((request.kernelMode ?? "ephemeral") !== "persistent") throw new Error("Kernel manager requires persistent mode");
     if (request.permissionEpoch.executeGrantScope === "once") {
@@ -426,6 +432,7 @@ export class KernelManager {
         skillRoots,
         networkAccess,
         directoryMounts,
+        cpuAffinity,
       );
       this.kernels.set(key, kernel);
     } else if (kernel.workspaceRoot !== workspaceRoot
@@ -477,6 +484,9 @@ export class KernelManager {
       .toSorted();
     return {
       cgroupMode: RESOURCE_LIMIT_MODE,
+      ...(kernel.launch.cpuAffinity !== undefined
+        ? { assignedCpuCores: kernel.launch.assignedCpuCores, cpuAffinity: kernel.launch.cpuAffinity }
+        : {}),
       createdFiles,
       environmentRevisionId,
       environmentVariables: response.env ?? kernel.launch.env,
@@ -569,6 +579,7 @@ export class KernelManager {
     skillRoots: SandboxSkillRoots | undefined,
     networkAccess: SandboxNetworkAccess,
     directoryMounts: ValidatedDirectoryMount[],
+    cpuAffinity?: ResolvedCpuAffinity,
   ): Promise<ManagedKernel> {
     const id = `kernel-${randomUUID()}`;
     const linuxInterpreter = `/opt/science-env/bin/${language === "python" ? "python" : "R"}`;
@@ -590,6 +601,8 @@ export class KernelManager {
     }
     const launch = await prepareSandboxLaunch(this.config, {
       chdir: await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot),
+      cpuAffinity: cpuAffinity?.cpuAffinity,
+      assignedCpuCores: cpuAffinity?.assignedCpuCores,
       directoryBinds: directoryMounts,
       egress: await prepareSandboxEgress(this.config.dataDir, networkAccess, this.gateways, sandbox, request.sandboxEgressProxy),
       environmentBinds: environmentPrefixBindArguments(prefixPath),

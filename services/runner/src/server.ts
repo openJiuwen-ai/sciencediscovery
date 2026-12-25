@@ -83,6 +83,7 @@ import { resolveEgressSocketDirectory } from "./egress-socket-root.js";
 import { SECCOMP_BASELINE_VERSION } from "./seccomp.js";
 import { CodedEnvironmentError, EnvironmentStore } from "./environment-store.js";
 import { collectRunnerResources } from "./resources.js";
+import { currentCpuCapacity, formatCpuIdList, parseCpuIdList } from "./cpu-affinity.js";
 import { KernelManager } from "./kernel-manager.js";
 import { SessionEnvProfileStore } from "./session-env-profile.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
@@ -369,6 +370,16 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
     }
     return value;
   };
+  const rawMaxCpuCores = env.SCIENCE_AGENT_MAX_CPU_CORES?.trim();
+  const maxCpuCores = rawMaxCpuCores ? Number(rawMaxCpuCores) : 0;
+  if (!Number.isSafeInteger(maxCpuCores) || maxCpuCores < 0) {
+    throw new Error("SCIENCE_AGENT_MAX_CPU_CORES must be a non-negative integer");
+  }
+  const rawCpuCoreIds = env.SCIENCE_AGENT_CPU_CORE_IDS?.trim();
+  const cpuCoreIds = rawCpuCoreIds ? parseCpuIdList(rawCpuCoreIds, "SCIENCE_AGENT_CPU_CORE_IDS") : [];
+  if (maxCpuCores > 0 && cpuCoreIds.length > 0) {
+    throw new Error("SCIENCE_AGENT_MAX_CPU_CORES and SCIENCE_AGENT_CPU_CORE_IDS cannot both be set");
+  }
   const requestedProvider = env.SCIENCE_AGENT_SANDBOX_PROVIDER?.trim() || "auto";
   if (!["auto", "bubblewrap", "seatbelt", "none"].includes(requestedProvider)) {
     throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, or none");
@@ -395,6 +406,8 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
     execTimeoutMs,
     maxOutputBytes: parseByteQuota("SCIENCE_AGENT_MAX_OUTPUT_BYTES", DEFAULT_MAX_OUTPUT_BYTES),
     maxWorkspaceBytes: parseByteQuota("SCIENCE_AGENT_MAX_WORKSPACE_BYTES", DEFAULT_MAX_WORKSPACE_BYTES),
+    maxCpuCores,
+    cpuCoreIds,
     host: env.SCIENCE_AGENT_RUNNER_HOST?.trim() || "127.0.0.1",
     ...(env.SCIENCE_AGENT_RUNNER_SOCKET?.trim() ? { socketPath: resolve(cwd, env.SCIENCE_AGENT_RUNNER_SOCKET.trim()) } : {}),
     npuBrokerEnabled: /^(?:1|true|yes)$/i.test(env.SCIENCE_AGENT_NPU_BROKER?.trim() || "0"),
@@ -653,6 +666,7 @@ export function createRunnerServer(
           sendJson(response, 200, { status: "ok" });
           return;
         }
+        const cpuCapacity = await currentCpuCapacity();
         sendJson(response, 200, {
           execution: await readiness.get(),
           cgroupDelegated: false,
@@ -666,6 +680,10 @@ export function createRunnerServer(
           maxFileBytes: MAX_RUNNER_FILE_BYTES,
           maxOutputBytes: config.maxOutputBytes,
           maxWorkspaceBytes: config.maxWorkspaceBytes,
+          maxCpuCores: config.maxCpuCores ?? 0,
+          cpuCoreIds: config.cpuCoreIds ?? [],
+          availableCpuCores: cpuCapacity.availableCpuCores,
+          allowedCpuIds: cpuCapacity.allowedCpuIds,
           networkPolicy: "none",
           noNewPrivileges: executorSandboxKind(config) === "bubblewrap",
           npuBroker: npuBroker.capability(),
@@ -1563,11 +1581,16 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
   const outputLabel = config.maxOutputBytes === 0
     ? "unlimited (no truncation)"
     : `${config.maxOutputBytes} bytes (truncate)`;
+  const cpuLabel = (config.cpuCoreIds?.length ?? 0) > 0
+    ? `cores ${formatCpuIdList(config.cpuCoreIds!)}`
+    : (config.maxCpuCores ?? 0) > 0
+      ? `first ${config.maxCpuCores} allowed cores`
+      : "unlimited";
   const sandboxNetwork = await sandboxNetworkCapability(sandbox, egressGateways);
   console.log(
     `Sandbox: ${sandbox} (${RUNNER_VERSION}); sandbox network access: default none`
     + sandboxNetworkBanner(sandboxNetwork)
-    + "; no CPU/memory quotas; "
+    + `; CPU affinity: ${cpuLabel}; no cgroup CPU/memory quotas; `
     + `workspace quota: ${workspaceLabel}; output budget: ${outputLabel}; `
     + `runner execution timeout bound: ${config.execTimeoutMs === 0 ? "none" : `${config.execTimeoutMs / 1000}s`}`
     + " (a request's Execution timeout applies too; the stricter one wins)",
