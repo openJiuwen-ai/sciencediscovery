@@ -78,7 +78,12 @@ const RUNNER_ERROR_CODE_MESSAGES: Readonly<Record<string, string>> = {
 };
 
 export class RunnerHttpError extends Error {
-  constructor(message: string, readonly statusCode: number, readonly code?: string) {
+  constructor(
+    message: string,
+    readonly statusCode: number,
+    readonly code?: string,
+    readonly runnerJson = false,
+  ) {
     super(message);
     this.name = "RunnerHttpError";
   }
@@ -89,12 +94,16 @@ export class RunnerHttpError extends Error {
  *
  * The Runner is reached through an SSH tunnel that opens one forwarded stream
  * per request; a stream that dies under load surfaces as `fetch failed` or as
- * the bridge's 502, and says nothing about the request itself. Replaying is
- * safe for every call this client makes: `startShellExecution` is deduped by
- * execution id plus request digest, reads are reads, and cancel is idempotent.
+ * a non-JSON gateway 502, and says nothing about the request itself. A JSON
+ * body is the Runner's own answer, including 502/503/504, and is not replayed.
+ * Replaying a transport failure is safe for every call this client makes:
+ * `startShellExecution` is deduped by execution id plus request digest, reads
+ * are reads, and cancel is idempotent.
  */
 function isTransientRunnerFailure(error: unknown): boolean {
-  if (error instanceof RunnerHttpError) return [502, 503, 504].includes(error.statusCode);
+  if (error instanceof RunnerHttpError) {
+    return [502, 503, 504].includes(error.statusCode) && !error.runnerJson;
+  }
   if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) return true;
   const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   return /fetch failed|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|socket hang up|network error/i.test(message);
@@ -390,7 +399,18 @@ export class RunnerClient {
     });
     this.observeClock(response.headers.get("date"), sentAt, Date.now());
     if (!response.ok) {
-      const body = await response.json().catch(() => ({ error: response.statusText })) as { error?: string; code?: string };
+      const text = await response.text();
+      let runnerJson = false;
+      let body: { error?: string; code?: string } = { error: response.statusText };
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (parsed && typeof parsed === "object") {
+          body = parsed as { error?: string; code?: string };
+          runnerJson = true;
+        }
+      } catch {
+        // A tunnel or gateway body is not a Runner answer.
+      }
       // The remote error text and any code outside the allowlist are untrusted:
       // only an allowlisted code survives (for non-retryable classification),
       // each mapped to a fixed local message. The remote body's message is never
@@ -399,7 +419,7 @@ export class RunnerClient {
       // keys such as constructor/toString/__proto__ from being accepted.
       const code = typeof body.code === "string" && Object.hasOwn(RUNNER_ERROR_CODE_MESSAGES, body.code) ? body.code : undefined;
       const message = (code ? RUNNER_ERROR_CODE_MESSAGES[code] : undefined) ?? `Runner request failed (${response.status})`;
-      throw new RunnerHttpError(message, response.status, code);
+      throw new RunnerHttpError(message, response.status, code, runnerJson);
     }
     return await response.json() as T;
   }

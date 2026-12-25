@@ -44,7 +44,9 @@ test("RunnerClient resolves environment proxy for each setup and install operati
 });
 
 test("RunnerClient retains an HTTP failure status but never copies the remote error text", async (context) => {
+  let hits = 0;
   const server = createServer((_request, response) => {
+    hits += 1;
     response.writeHead(503, { "content-type": "application/json" });
     response.end(JSON.stringify({ error: "SENTINEL_SECRET_XYZ temporarily unavailable" }));
   });
@@ -64,6 +66,30 @@ test("RunnerClient retains an HTTP failure status but never copies the remote er
     assert.doesNotMatch((error as Error).message, /SENTINEL_SECRET_XYZ/);
     return true;
   });
+  assert.equal(hits, 1, "a JSON 503 is the Runner answering, not a tunnel drop");
+});
+
+test("RunnerClient retries a non-JSON gateway failure and then surfaces the last status", async (context) => {
+  let hits = 0;
+  const server = createServer((_request, response) => {
+    hits += 1;
+    response.writeHead(502, { "content-type": "text/html" });
+    response.end("<html>tunnel dropped</html>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  context.after(() => new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  }));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const client = new RunnerClient(`http://127.0.0.1:${address.port}`, "test-token");
+  await assert.rejects(client.status(), (error: unknown) => {
+    assert.match((error as Error).message, /Runner request failed \(502\)/);
+    assert.equal((error as Error & { statusCode?: number }).statusCode, 502);
+    return true;
+  });
+  assert.equal(hits, 3);
 });
 
 test("allowlisted remote conflict codes survive classification but never carry remote text", async t => {
