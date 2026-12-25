@@ -281,7 +281,9 @@ test("buildAppContainerLaunch keeps the W20 encoding pins runner-owned against a
   // A session profile carrying hostile values must not undo the UTF-8 pins
   // or point matplotlib's cache back outside the granted temp: the pins are
   // applied after the profile loop (same contract as GH_TOKEN) and the keys
-  // are reserved in profileKeyAllowed.
+  // are reserved in the AppContainer profile domain (F39:
+  // APP_CONTAINER_PROFILE_RESERVED_KEYS — reserved here only, so other
+  // providers keep carrying user exports of them).
   const launch = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot, {
     envProfile: { variables: {
       PYTHONUTF8: "0", PYTHONIOENCODING: "gbk", MPLCONFIGDIR: "C:\\Users\\attacker\\.matplotlib",
