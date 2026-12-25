@@ -491,6 +491,23 @@ test.describe("the account page", () => {
     expect(Math.abs(available + spent - earned)).toBeLessThanOrEqual(0.1);
   });
 
+  test("below 821px the account page omits the sidebar toggle it cannot open", async ({ page }) => {
+    await seedAccount(page, "研究者");
+    await installMockApi(page, { models: [MODEL], sessions: [makeSession()] });
+    await installMockAccount(page, { displayName: "研究者" });
+    await page.setViewportSize({ width: 820, height: 800 });
+
+    await page.goto("/");
+    await openAccount(page);
+
+    // The task shell's drawer sits under the fixed account surface; a toggle
+    // here would neither show the session list nor clear itself (#2205 review).
+    const accountPage = page.locator(".account-page");
+    await expect(accountPage).toBeVisible();
+    await expect(accountPage.locator(".account-topbar")).toHaveCount(0);
+    await expect(accountPage.getByRole("button", { name: "显示侧栏" })).toHaveCount(0);
+  });
+
   test("the ledger stops at the 1000-row ceiling", async ({ page }) => {
     await seedAccount(page, "研究者");
     await installMockApi(page, { models: [MODEL], sessions: [makeSession()] });

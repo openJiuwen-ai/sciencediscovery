@@ -2587,8 +2587,12 @@ export function App({ initialToken }: Props) {
           account={accountSession}
           onAccountChange={updateAccountSession}
           onSignOut={signOut}
-          onToggleSidebar={expandSidebar}
-          sidebarOpen={taskSidebar}
+          // Below the column's breakpoint the drawer renders inside the task
+          // shell under the account surface, so a toggle here would open
+          // nothing the reader can see; omit it rather than leave a dead key
+          // (#2205 review).
+          onToggleSidebar={sidebarVisible ? expandSidebar : undefined}
+          sidebarOpen={sidebarVisible && taskSidebar}
         />
       ) : accountOpen ? (
         // After signing out the account surface shows a grey avatar and the
