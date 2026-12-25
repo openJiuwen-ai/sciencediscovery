@@ -181,7 +181,7 @@ test("stale submit after close and reopen", () => exercise("import", "reopen", f
 test("stale submit after client change", () => exercise("import", "client", false, "stale"));
 for (const stage of ["inspect", "import", "refresh"] as const) {
   for (const change of ["client", "request"] as const) {
-    for (const fail of [true, false]) test([stage, change, fail ? "reject" : "resolve"].join(" "), () => exercise(stage, change, fail));
+    for (const fail of [true, false]) test(stage + " " + change + " " + (fail ? "reject" : "resolve"), () => exercise(stage, change, fail));
   }
   test(stage + " client overlap", () => exercise(stage, "client", false, "overlap"));
   test(stage + " unmount", () => exercise(stage, "unmount"));
