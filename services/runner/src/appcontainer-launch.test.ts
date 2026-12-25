@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
 import type { PermissionEpoch, SandboxNetworkAccess } from "@sciencediscovery/schema";
@@ -526,6 +526,56 @@ test("AppContainer shell no longer requires m2-bash in the environment", async (
   );
 });
 
+test("the AppContainer shell wrapper exits with the child's code, so a truncated sentinel cannot report 0 (review F34)", async (context) => {
+  const realInterpreter = "D:/tmp/scientific-envs/revisions/starter-python/rev-58c9c81db2a0/python.exe";
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  const haveInterpreter = await access(realInterpreter).then(() => true, () => false);
+  if (!haveLauncher || !haveInterpreter) {
+    context.skip("developer machine without the built launcher or starter environment");
+    return;
+  }
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-f34-"));
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const workspaceRoot = resolve(dataDir, "projects", "project", "sessions", "session", "workspace");
+  await mkdir(workspaceRoot, { recursive: true });
+  const store = {
+    capability: { available: true },
+    resolveRuntime: () => ({
+      environment: { id: "env-starter" },
+      interpreterPath: realInterpreter,
+      prefixPath: dirname(realInterpreter),
+      revision: { id: "rev-starter", provisioner: "managed" },
+    }),
+  } as unknown as EnvironmentStore;
+  const result = await executeShell({
+    bwrapPath: "unused", dataDir, sandboxProvider: "appcontainer" as const, sdboxPath: launcher,
+    execTimeoutMs: 60_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0,
+  }, {
+    agentId: "main", code: "exit /b 7", executionId: "f34-child-exit", permissionEpoch: epoch(), workspaceRoot,
+  }, undefined, undefined, undefined, undefined, undefined, store);
+  // The sentinel path still carries the code when stdout is not truncated...
+  assert.equal(result.exitCode, 7, `sentinel/exit path must report 7 (got ${result.exitCode}, stdout: ${result.stdout.slice(0, 80)})`);
+  // ...and the truncated-sentinel path (F34's actual hole): fill the shared
+  // stdout+stderr budget from stderr so the stdout room hits zero and the
+  // wrapper's sentinel write is dropped (the starved-stream path keeps only
+  // what stdout already captured — a head/tail truncation would keep the
+  // tail and thus the sentinel). Then fail the child. Before the fix the
+  // wrapper exited 0 and the dropped sentinel left nothing to override it —
+  // a failed command reported exit 0. Now the wrapper exits with the child's
+  // code, which survives truncation.
+  const truncated = await executeShell({
+    bwrapPath: "unused", dataDir, sandboxProvider: "appcontainer" as const, sdboxPath: launcher,
+    execTimeoutMs: 60_000, maxOutputBytes: 128, maxWorkspaceBytes: 0,
+  }, {
+    agentId: "main",
+    code: "@echo off & (for /l %i in (1,1,40) do @echo 0123456789ABCDEF 1>&2) & echo child-done & exit /b 7",
+    executionId: "f34-truncated-sentinel", permissionEpoch: epoch(), workspaceRoot,
+  }, undefined, undefined, undefined, undefined, undefined, store);
+  assert.equal(truncated.exitCode, 7, `dropped sentinel must fall back to the wrapper's exit code (got ${truncated.exitCode})`);
+  assert.doesNotMatch(truncated.stdout + truncated.stderr, /__SD_EXIT__/);
+});
+
 test("prepareSandboxEgress fails closed for allowlist and open modes on AppContainer", async (context) => {
   const { dataDir } = await workspace(context);
   const gateways = new EgressGatewayRegistry(dataDir, () => undefined);
@@ -614,7 +664,7 @@ test("sandboxNetworkCapability reports the AppContainer boundary without a host 
 });
 
 test("appContainerLiveProbe demands the marker line from a real in-container run", async () => {
-  const realInterpreter = "D:/tmp/scientific-envs/revisions/starter-python/rev-d13df3c14280/python.exe";
+  const realInterpreter = "D:/tmp/scientific-envs/revisions/starter-python/rev-58c9c81db2a0/python.exe";
   const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
   // The probe runs only when both binaries exist (developer machines without
   // the installed environment keep the rest of the suite meaningful).
@@ -633,6 +683,25 @@ test("appContainerLiveProbe demands the marker line from a real in-container run
     const missing = await appContainerLiveProbe("D:/nonexistent/sdbox.exe", "D:/nonexistent/python.exe");
     assert.equal(missing.ok, false);
   }
+});
+
+test("appContainerLiveProbe grants every runtime root the execution would grant (review F32)", async (context) => {
+  const realInterpreter = "D:/tmp/scientific-envs/revisions/starter-python/rev-58c9c81db2a0/python.exe";
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  const haveInterpreter = await access(realInterpreter).then(() => true, () => false);
+  if (!haveLauncher || !haveInterpreter) {
+    context.skip("developer machine without the built launcher or starter environment");
+    return;
+  }
+  // A venv-style runtime: the interpreter sits in <venv>\Scripts while
+  // pyvenv.cfg lives in the venv root. Passing both roots (as a real
+  // execution does through externalRuntimeRoots) must keep the probe green —
+  // the extra grants are additive, and the previously granted
+  // dirname(interpreterPath) stays in the list.
+  const venvRoot = dirname(dirname(realInterpreter));
+  const probed = await appContainerLiveProbe(launcher, realInterpreter, [venvRoot]);
+  assert.equal(probed.ok, true, probed.detail);
 });
 
 test("probeAppContainer turns a failed live trial run into sandboxUsable=false (W17)", async () => {

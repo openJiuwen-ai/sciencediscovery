@@ -36,12 +36,20 @@ export const APP_CONTAINER_LIVE_MARKER = "SDBOX_LIVE_OK";
 export async function appContainerLiveProbe(
   sdboxExecutable: string,
   interpreterPath: string,
+  runtimeRoots: readonly string[] = [dirname(interpreterPath)],
 ): Promise<{ ok: boolean; detail: string }> {
   const profile = `sciencediscovery-probe-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+  // Read grants mirror a real execution (review F32): a venv interpreter sits
+  // in `<venv>\Scripts` while its `pyvenv.cfg` lives in the venv root, and an
+  // external runtime may need its linked trees too. Granting only the
+  // interpreter's own directory made a perfectly runnable venv probe fail —
+  // the container saw a bare base interpreter (L15: no pyvenv.cfg read, no
+  // prefix), and `sandboxUsable` reported the sandbox unusable.
+  const readRoots = [...new Set([...runtimeRoots, dirname(interpreterPath)])];
   try {
     const { stdout } = await execute(sdboxExecutable, [
       "--profile", profile,
-      "--ro", dirname(interpreterPath),
+      ...readRoots.flatMap((root) => ["--ro", root]),
       "--cwd", dirname(interpreterPath),
       "--network", "none",
       "--timeout-ms", "15000",

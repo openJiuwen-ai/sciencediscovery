@@ -82,6 +82,7 @@ import { assertUnixSocketPathFits, EgressGatewayRegistry } from "./egress-gatewa
 import { resolveEgressSocketDirectory } from "./egress-socket-root.js";
 import { SECCOMP_BASELINE_VERSION } from "./seccomp.js";
 import { CodedEnvironmentError, EnvironmentStore } from "./environment-store.js";
+import { externalRuntimeRoots } from "./external-environment.js";
 import { collectRunnerResources } from "./resources.js";
 import { currentCpuCapacity, formatCpuIdList, parseCpuIdList } from "./cpu-affinity.js";
 import { KernelManager } from "./kernel-manager.js";
@@ -1497,7 +1498,19 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     sandbox === "appcontainer" && config.scientificEnvsEnabled === true
       ? async (sdboxExecutable: string) => {
           const runtime = environmentStore.resolveRuntime(undefined, "python");
-          return await appContainerLiveProbe(sdboxExecutable, runtime.interpreterPath);
+          // Read grants mirror a real execution (review F32): the prefix
+          // (venv root with pyvenv.cfg / conda env root) plus the external
+          // runtime roots (linked trees, base interpreter) — exactly the
+          // environmentPaths a launch builds. Granting only
+          // dirname(interpreterPath) broke venv probes: the container saw a
+          // bare base interpreter without the venv prefix (L15).
+          const runtimeRoots = [
+            runtime.prefixPath,
+            ...(runtime.revision.provisioner === "external"
+              ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
+              : []),
+          ];
+          return await appContainerLiveProbe(sdboxExecutable, runtime.interpreterPath, runtimeRoots);
         }
       : undefined,
   );

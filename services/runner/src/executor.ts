@@ -2347,7 +2347,13 @@ const APP_CONTAINER_SHELL_WRAPPER = [
   // wrapper from user site packages; `-S` skips site setup for speed.
   "sys.stdout.write('\\n__SD_EXIT__:%d\\n' % completed.returncode)",
   "sys.stdout.flush()",
-  "sys.exit(0)",
+  // Exit with the child's code, not 0 (review F34): the runner's stdout
+  // budget can truncate the sentinel line away (a starved stream keeps only
+  // what it captured, never the wrapper's last write). The process-level
+  // exit code survives truncation, so a real nonzero failure can never be
+  // reported as exit 0; the sentinel stays as the primary path because it
+  // also delimits the child's stdout in the parsed result.
+  "sys.exit(completed.returncode)",
 ].join("; ");
 
 /** Sentinel the AppContainer shell wrapper prints with the child's exit code. */
@@ -3058,9 +3064,10 @@ export async function executeShell(
     undefined,
     shellSecrets,
   ));
-  // The wrapper exits 0 whenever cmd ran; the child's exit code arrives on
-  // the sentinel line. A missing sentinel (wrapper crash / hard kill) keeps
-  // the process-level failure visible through the runner's own exit code.
+  // The wrapper exits with the child's code (F34), so a truncated sentinel
+  // (starved stdout budget) falls back to the process-level code — same value,
+  // never a false 0. A missing sentinel with no wrapper exit (interpreter
+  // crash / hard kill) still surfaces through the runner's own exit code.
   const appContainerResult = appContainerShell
     ? parseAppContainerShellOutput(processResult.stdout)
     : undefined;
