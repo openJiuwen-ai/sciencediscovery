@@ -402,6 +402,7 @@ import { loadServerConfig, repositoryRoot, type ServerConfig } from "../bootstra
 import { isKnownClientInputError } from "./error-classification.js";
 import { researchPackageRefusal } from "./research-package-refusal.js";
 import { ApiStatusError } from "./api-status-error.js";
+import { assertQuotaCpuLimitWithinCapacity, normalizeQuotaSettings } from "../store/settings.js";
 import { send, sendError, sendJson } from "./response.js";
 import { handleCustomMcpRequest, handleMcpOAuthCallback } from "./custom-mcp.js";
 import { ScheduleError, ScheduleTargetUnavailableError } from "../schedule/errors.js";
@@ -2605,7 +2606,40 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (url.pathname === "/api/quota-settings" && request.method === "PUT") {
-        sendJson(response, 200, await store.replaceQuotaSettings(await readJson<SystemQuotaSettings>(request)));
+        const rawBody = await readJson<unknown>(request);
+        if (typeof rawBody !== "object" || rawBody === null || Array.isArray(rawBody)) {
+          throw new ApiStatusError(400, "Quota settings must be an object");
+        }
+        const body = rawBody as Record<string, unknown>;
+        const current = store.getQuotaSettings();
+        let next: SystemQuotaSettings;
+        try {
+          next = normalizeQuotaSettings({
+            ...body,
+            runnerMaxCpuCores: body.runnerMaxCpuCores ?? current.runnerMaxCpuCores ?? 0,
+            runnerCpuCoreIds: body.runnerCpuCoreIds ?? current.runnerCpuCoreIds ?? [],
+          });
+        } catch (error) {
+          throw new ApiStatusError(400, error instanceof Error ? error.message : String(error));
+        }
+        const cpuChanged = (next.runnerMaxCpuCores ?? 0) !== (current.runnerMaxCpuCores ?? 0)
+          || JSON.stringify(next.runnerCpuCoreIds ?? []) !== JSON.stringify(current.runnerCpuCoreIds ?? []);
+        const hasCpuLimit = (next.runnerMaxCpuCores ?? 0) > 0 || (next.runnerCpuCoreIds?.length ?? 0) > 0;
+        if (cpuChanged && hasCpuLimit) {
+          let resources;
+          try {
+            resources = await runnerClient.resources();
+          } catch (error) {
+            throw new ApiStatusError(503, `Runner unavailable; cannot verify the CPU core limit: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          try {
+            assertQuotaCpuLimitWithinCapacity(next, resources);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            throw new ApiStatusError(message.startsWith("Runner did not report") ? 503 : 400, message);
+          }
+        }
+        sendJson(response, 200, await store.replaceQuotaSettings(next));
         return;
       }
       if (url.pathname === "/api/sandbox-network-settings" && request.method === "GET") {

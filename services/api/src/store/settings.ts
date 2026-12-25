@@ -381,9 +381,94 @@ const QUOTA_SETTING_FIELDS = [
   "uploadMaxRequestBytes",
 ] as const satisfies readonly (keyof SystemQuotaSettings)[];
 
+/** Parse a `0-1,4` CPU core list environment value into sorted unique core IDs. */
+export function parseCpuCoreIdList(value: string, label = "CPU core list"): number[] {
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+  const ids = new Set<number>();
+  for (const rawPart of trimmed.split(",")) {
+    const part = rawPart.trim();
+    if (!part) throw new Error(`${label} contains an empty range`);
+    const range = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!range) throw new Error(`${label} must use core IDs or ranges such as 0-1,4`);
+    const start = Number(range[1]);
+    const end = range[2] === undefined ? start : Number(range[2]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+      throw new Error(`${label} contains an invalid range: ${part}`);
+    }
+    for (let id = start; id <= end; id += 1) ids.add(id);
+  }
+  return [...ids].sort((left, right) => left - right);
+}
+
+/** Compact sorted core IDs into the `0-1,4` spelling used in messages. */
+export function formatCpuCoreIdList(ids: readonly number[]): string {
+  const sorted = [...new Set(ids)].sort((left, right) => left - right);
+  const parts: string[] = [];
+  for (let index = 0; index < sorted.length; index += 1) {
+    const start = sorted[index]!;
+    let end = start;
+    while (index + 1 < sorted.length && sorted[index + 1] === end + 1) {
+      index += 1;
+      end = sorted[index]!;
+    }
+    parts.push(start === end ? String(start) : `${start}-${end}`);
+  }
+  return parts.join(",");
+}
+
+/**
+ * Validate a saved CPU affinity against the Runner's reported capacity.
+ * Throws a plain Error so the caller decides whether it is a 400 or a 503.
+ */
+export function assertQuotaCpuLimitWithinCapacity(
+  settings: SystemQuotaSettings,
+  capacity: { availableCpuCores?: unknown; allowedCpuIds?: unknown },
+): void {
+  const count = settings.runnerMaxCpuCores ?? 0;
+  const ids = settings.runnerCpuCoreIds ?? [];
+  if (count <= 0 && ids.length === 0) return;
+  if (!Number.isSafeInteger(capacity.availableCpuCores) || (capacity.availableCpuCores as number) < 1) {
+    throw new Error("Runner did not report available CPU cores; upgrade the Runner before setting a CPU limit");
+  }
+  if (!Array.isArray(capacity.allowedCpuIds) || capacity.allowedCpuIds.some((id) => !Number.isSafeInteger(id) || (id as number) < 0)) {
+    throw new Error("Runner did not report allowed CPU cores; upgrade the Runner before setting a CPU limit");
+  }
+  const available = capacity.availableCpuCores as number;
+  const allowedIds = capacity.allowedCpuIds as number[];
+  if (count > available) {
+    throw new Error(`runnerMaxCpuCores cannot exceed the Runner's ${available} available cores`);
+  }
+  if (ids.length > 0) {
+    const allowed = new Set(allowedIds);
+    const unavailable = ids.find((id) => !allowed.has(id));
+    if (unavailable !== undefined) {
+      throw new Error(`CPU core ${unavailable} is not available on this Runner (allowed: ${formatCpuCoreIdList(allowedIds)})`);
+    }
+    if (ids.length > available) {
+      throw new Error(`runnerCpuCoreIds selects ${ids.length} cores but only ${available} are available`);
+    }
+  }
+}
+
+function normalizeQuotaCpuCoreIds(value: unknown): number[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error("runnerCpuCoreIds must be an array of non-negative integers");
+  const ids = new Set<number>();
+  for (const id of value) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 0) {
+      throw new Error("runnerCpuCoreIds must contain non-negative integers");
+    }
+    ids.add(id);
+  }
+  return [...ids].sort((left, right) => left - right);
+}
+
 export function normalizeQuotaSettings(value: unknown): SystemQuotaSettings {
   if (!isRecord(value)) throw new Error("Quota settings must be an object");
-  const unknown = Object.keys(value).find((key) => key !== "maxConcurrentSubagents" && !QUOTA_SETTING_FIELDS.includes(key as typeof QUOTA_SETTING_FIELDS[number]));
+  const unknown = Object.keys(value).find((key) => key !== "maxConcurrentSubagents"
+    && key !== "runnerMaxCpuCores" && key !== "runnerCpuCoreIds"
+    && !QUOTA_SETTING_FIELDS.includes(key as typeof QUOTA_SETTING_FIELDS[number]));
   if (unknown) throw new Error(`Unknown quota setting: ${unknown}`);
   const result = {} as SystemQuotaSettings;
   if (value.maxConcurrentSubagents !== undefined) {
@@ -392,6 +477,16 @@ export function normalizeQuotaSettings(value: unknown): SystemQuotaSettings {
     }
     result.maxConcurrentSubagents = value.maxConcurrentSubagents as number;
   }
+  const cpuCores = value.runnerMaxCpuCores === undefined ? 0 : value.runnerMaxCpuCores;
+  if (!Number.isSafeInteger(cpuCores) || (cpuCores as number) < 0) {
+    throw new Error("runnerMaxCpuCores must be a non-negative integer");
+  }
+  const cpuCoreIds = normalizeQuotaCpuCoreIds(value.runnerCpuCoreIds);
+  if ((cpuCores as number) > 0 && cpuCoreIds.length > 0) {
+    throw new Error("runnerMaxCpuCores and runnerCpuCoreIds cannot both be set");
+  }
+  result.runnerMaxCpuCores = cpuCores as number;
+  result.runnerCpuCoreIds = cpuCoreIds;
   for (const field of QUOTA_SETTING_FIELDS) {
     const setting = value[field];
     if (!Number.isSafeInteger(setting) || (setting as number) < 0) {
@@ -407,6 +502,8 @@ export function resolveQuotaSettings(value: unknown, fallback: SystemQuotaSettin
   if (value === undefined || value === null) return structuredClone(fallback);
   if (!isRecord(value)) throw new Error("Quota settings must be an object");
   return normalizeQuotaSettings({
+    runnerMaxCpuCores: value.runnerMaxCpuCores ?? fallback.runnerMaxCpuCores ?? 0,
+    runnerCpuCoreIds: value.runnerCpuCoreIds ?? fallback.runnerCpuCoreIds ?? [],
     runnerMaxOutputBytes: value.runnerMaxOutputBytes ?? fallback.runnerMaxOutputBytes,
     runnerMaxWorkspaceBytes: value.runnerMaxWorkspaceBytes ?? fallback.runnerMaxWorkspaceBytes,
     uploadMaxFileBytes: value.uploadMaxFileBytes ?? fallback.uploadMaxFileBytes,

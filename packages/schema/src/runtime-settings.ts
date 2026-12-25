@@ -235,6 +235,17 @@ export const DEFAULT_SYSTEM_TIMEOUT_SETTINGS: SystemTimeoutSettings = {
 export interface SystemQuotaSettings {
   /** Per parent run, queued tasks wait without consuming a child execution deadline. Defaults to 10. */
   maxConcurrentSubagents?: number;
+  /**
+   * Built-in Runner CPU affinity by count: bind executions to the first N cores
+   * the Runner may use. 0 disables a count limit; mutually exclusive with
+   * `runnerCpuCoreIds`.
+   */
+  runnerMaxCpuCores?: number;
+  /**
+   * Built-in Runner CPU affinity by exact core IDs; empty disables a list
+   * limit and is mutually exclusive with a positive `runnerMaxCpuCores`.
+   */
+  runnerCpuCoreIds?: number[];
   /** Combined stdout+stderr retain budget for one execution; 0 disables truncation. */
   runnerMaxOutputBytes: number;
   /**
@@ -250,6 +261,8 @@ export interface SystemQuotaSettings {
 
 /** Defaults: 10 GiB workspace, 1 GiB output, 1 GiB upload file, 10 GiB upload request. */
 export const DEFAULT_SYSTEM_QUOTA_SETTINGS: SystemQuotaSettings = {
+  runnerMaxCpuCores: 0,
+  runnerCpuCoreIds: [],
   runnerMaxOutputBytes: 1_073_741_824,
   runnerMaxWorkspaceBytes: 10_737_418_240,
   uploadMaxFileBytes: 1_073_741_824,

@@ -302,6 +302,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/cpu-cores.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/cpu-cores.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/app/draft-store.ts",
       "risk": "P1",
       "owner": "desktop",

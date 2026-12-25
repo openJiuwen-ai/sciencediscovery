@@ -13369,3 +13369,80 @@ test("API validates, creates, defaults and deletes external environments without
   assert.equal(deleted.status, 200);
   assert.equal((await (await fetch(`${origin}/api/environments/default`, { headers: authorization })).json() as { environmentId: string | null }).environmentId, null);
 });
+
+test("quota settings validate Runner CPU core count and core IDs before saving", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `route-cpu-quota-${randomUUID()}`);
+  await mkdir(root, { recursive: true });
+  context.after(() => removeTestRoot(root));
+  const headers = { ...authorization, "content-type": "application/json" };
+  const { origin } = await startTestApi(context, root);
+  const health = await jsonRequest<{ runner: { allowedCpuIds: number[]; availableCpuCores: number } }>(
+    `${origin}/health`, { headers: authorization });
+  const allowed = health.body.runner.allowedCpuIds;
+  const available = health.body.runner.availableCpuCores;
+  assert.ok(allowed.length >= 1 && available >= 1);
+
+  const initial = await jsonRequest<Record<string, unknown>>(`${origin}/api/quota-settings`, { headers: authorization });
+  assert.equal(initial.body.runnerMaxCpuCores, 0);
+  assert.deepEqual(initial.body.runnerCpuCoreIds, []);
+
+  const tooMany = await jsonRequest<{ error: string }>(`${origin}/api/quota-settings`, {
+    method: "PUT", headers, body: JSON.stringify({ ...initial.body, runnerMaxCpuCores: available + 1, runnerCpuCoreIds: [] }),
+  });
+  assert.equal(tooMany.response.status, 400);
+  assert.match(tooMany.body.error, new RegExp(`cannot exceed the Runner's ${available} available cores`));
+  const afterRefusal = await jsonRequest<Record<string, unknown>>(`${origin}/api/quota-settings`, { headers: authorization });
+  assert.equal(afterRefusal.body.runnerMaxCpuCores, 0);
+
+  const both = await jsonRequest<{ error: string }>(`${origin}/api/quota-settings`, {
+    method: "PUT", headers, body: JSON.stringify({ ...initial.body, runnerMaxCpuCores: 1, runnerCpuCoreIds: [allowed[0]] }),
+  });
+  assert.equal(both.response.status, 400);
+  assert.match(both.body.error, /cannot both be set/);
+
+  const savedCount = await jsonRequest<Record<string, unknown>>(`${origin}/api/quota-settings`, {
+    method: "PUT", headers, body: JSON.stringify({ ...initial.body, runnerMaxCpuCores: 1, runnerCpuCoreIds: [] }),
+  });
+  assert.equal(savedCount.response.status, 200);
+  assert.equal(savedCount.body.runnerMaxCpuCores, 1);
+  assert.deepEqual(savedCount.body.runnerCpuCoreIds, []);
+
+  const invalidCore = allowed[allowed.length - 1]! + 1000;
+  const badList = await jsonRequest<{ error: string }>(`${origin}/api/quota-settings`, {
+    method: "PUT", headers, body: JSON.stringify({ ...initial.body, runnerMaxCpuCores: 0, runnerCpuCoreIds: [invalidCore] }),
+  });
+  assert.equal(badList.response.status, 400);
+  assert.match(badList.body.error, new RegExp(`CPU core ${invalidCore} is not available`));
+
+  const savedList = await jsonRequest<Record<string, unknown>>(`${origin}/api/quota-settings`, {
+    method: "PUT", headers, body: JSON.stringify({ ...initial.body, runnerMaxCpuCores: 0, runnerCpuCoreIds: [allowed[0]] }),
+  });
+  assert.equal(savedList.response.status, 200);
+  assert.equal(savedList.body.runnerMaxCpuCores, 0);
+  assert.deepEqual(savedList.body.runnerCpuCoreIds, [allowed[0]]);
+
+  const cleared = await jsonRequest<Record<string, unknown>>(`${origin}/api/quota-settings`, {
+    method: "PUT", headers, body: JSON.stringify({ ...initial.body, runnerMaxCpuCores: 0, runnerCpuCoreIds: [] }),
+  });
+  assert.equal(cleared.response.status, 200);
+  assert.equal(cleared.body.runnerMaxCpuCores, 0);
+  assert.deepEqual(cleared.body.runnerCpuCoreIds, []);
+});
+
+test("quota settings refuse a CPU limit when the Runner cannot be reached but allow clearing it", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `route-cpu-quota-offline-${randomUUID()}`);
+  await mkdir(root, { recursive: true });
+  context.after(() => removeTestRoot(root));
+  const headers = { ...authorization, "content-type": "application/json" };
+  const { origin } = await startTestApi(context, root, undefined, { runnerUrl: "http://127.0.0.1:1" });
+  const initial = await jsonRequest<Record<string, unknown>>(`${origin}/api/quota-settings`, { headers: authorization });
+  const refused = await jsonRequest<{ error: string }>(`${origin}/api/quota-settings`, {
+    method: "PUT", headers, body: JSON.stringify({ ...initial.body, runnerMaxCpuCores: 1, runnerCpuCoreIds: [] }),
+  });
+  assert.equal(refused.response.status, 503);
+  assert.match(refused.body.error, /Runner unavailable/);
+  const cleared = await jsonRequest<Record<string, unknown>>(`${origin}/api/quota-settings`, {
+    method: "PUT", headers, body: JSON.stringify({ ...initial.body, runnerMaxCpuCores: 0, runnerCpuCoreIds: [] }),
+  });
+  assert.equal(cleared.response.status, 200);
+});

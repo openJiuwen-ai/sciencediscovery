@@ -56,6 +56,7 @@ import {
   usableNpuCards,
 } from "../../app/resource-format.js";
 import { commitsOnEnter } from "../../app/ime-enter.js";
+import { formatCpuCoreIds } from "../../app/cpu-cores.js";
 import { TEXT } from "../../text.js";
 import { Tag } from "./rows.js";
 
@@ -150,6 +151,10 @@ export function RunnerResourcePanel({ host }: { host: RemoteHostTarget }) {
           <strong>{resources.cpuCores}</strong>
         </div>
         <div>
+          <small>{text.availableCores}</small>
+          <strong>{resources.availableCpuCores ?? resources.cpuCores}</strong>
+        </div>
+        <div>
           <small>{text.load1m}</small>
           <strong>{resources.loadAverage1m.toFixed(2)}</strong>
         </div>
@@ -161,6 +166,9 @@ export function RunnerResourcePanel({ host }: { host: RemoteHostTarget }) {
         </div>
       </div>
       {host.capabilities?.gpu ? <small className="row-note">{text.gpu(host.capabilities.gpu)}</small> : null}
+      {resources.allowedCpuIds?.length ? (
+        <small className="row-note">{text.allowedCores(formatCpuCoreIds(resources.allowedCpuIds))}</small>
+      ) : null}
       <small className="resource-captured">
         {text.updated} <time dateTime={resources.capturedAt}>{new Date(resources.capturedAt).toLocaleString(TEXT.languageTag)}</time>
       </small>

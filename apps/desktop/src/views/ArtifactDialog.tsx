@@ -836,6 +836,11 @@ function ArtifactProvenanceView({
                 <span>{text.workingDirectory}</span>
                 <code>{log.workingDirectory || text.unavailable}</code>
               </p>
+              {log.assignedCpuCores === undefined && log.cpuAffinity === undefined ? null : (
+                <p className="memory-working-dir">
+                  <span>{text.cpuAffinity(log.assignedCpuCores ?? 0, log.cpuAffinity)}</span>
+                </p>
+              )}
               <pre className="memory-log-body">
                 {log.stdout || text.stdoutEmpty}
                 {log.stderr ? `\n\nstderr:\n${log.stderr}` : ""}

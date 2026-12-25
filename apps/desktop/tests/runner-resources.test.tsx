@@ -40,6 +40,8 @@ function resources(over: Partial<RunnerResources> = {}): RunnerResources {
   return {
     capturedAt: "2026-10-01T09:30:00.000Z",
     cpuCores: 64,
+    availableCpuCores: 48,
+    allowedCpuIds: [0, 1, 2, 3, 4, 5, 27, 28],
     loadAverage1m: 1.25,
     memoryFreeBytes: 16 * GIB,
     memoryTotalBytes: 64 * GIB,
@@ -93,6 +95,8 @@ test("a connected Runner prints its disk, memory, cores, load and uptime", () =>
   // 64 GiB total with 16 GiB free is 48 GiB in use.
   assert.ok(markup.includes("48.0 GiB / 64.0 GiB"));
   assert.match(markup, /<small>CPU 核数<\/small><strong>64<\/strong>/);
+  assert.match(markup, /<small>可用 CPU 核数<\/small><strong>48<\/strong>/);
+  assert.ok(markup.includes(TEXT.settings.runtime.runner.resources.allowedCores("0-5,27-28")));
   assert.ok(markup.includes("1.25"));
   assert.match(markup, /3 <small>小时<\/small>/);
   // The captured time keeps its machine-readable datetime next to the local one.

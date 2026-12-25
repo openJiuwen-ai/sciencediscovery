@@ -92,7 +92,7 @@ function optionLabels(view: ReactTestRenderer, label: string): string[] | undefi
 function rowTitles(view: ReactTestRenderer) {
   return view.root.findAllByType("strong").map(node => node.children.join(""));
 }
-const quotas: SystemQuotaSettings = { maxConcurrentSubagents: 4, runnerMaxOutputBytes: 1024 ** 3, runnerMaxWorkspaceBytes: 10 * 1024 ** 3, uploadMaxFileBytes: 1024 ** 3, uploadMaxRequestBytes: 10 * 1024 ** 3 };
+const quotas: SystemQuotaSettings = { maxConcurrentSubagents: 4, runnerMaxCpuCores: 0, runnerCpuCoreIds: [], runnerMaxOutputBytes: 1024 ** 3, runnerMaxWorkspaceBytes: 10 * 1024 ** 3, uploadMaxFileBytes: 1024 ** 3, uploadMaxRequestBytes: 10 * 1024 ** 3 };
 function web(): WebSettingsDetails { return {
   backend: "jiuwenswarm", deepseekEnabled: false, fetchProvider: "jina", searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
   freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false, keenable: false }, paidSearchProviders: ["exa", "deepseek"],
@@ -174,6 +174,81 @@ test("quota edits keep empty input local, preserve other fields and notify uploa
   } finally { await close(view); }
 });
 
+test("Runner CPU quota supports unlimited, count and core ID modes with capacity hints", async () => {
+  let current: SystemQuotaSettings = { ...quotas, runnerMaxCpuCores: 0, runnerCpuCoreIds: [] };
+  const saved: SystemQuotaSettings[] = [];
+  const runner = {
+    id: "local",
+    location: "local",
+    runnerStatus: {
+      hostId: "local",
+      state: "ready",
+      resources: {
+        capturedAt: "",
+        cpuCores: 8,
+        availableCpuCores: 6,
+        allowedCpuIds: [0, 1, 2, 4, 5, 6],
+        loadAverage1m: 0,
+        memoryFreeBytes: 1,
+        memoryTotalBytes: 2,
+        uptimeSeconds: 1,
+        workspaceDisk: null,
+      },
+    },
+  } as unknown as RunnerTarget;
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [runner];
+    if (call.method === "PUT") current = call.body as SystemQuotaSettings;
+    return current;
+  });
+  const view = await mount(<QuotaSettings client={client} onSaved={value => saved.push(value)} />);
+  try {
+    const text = TEXT.settings.system.quotas;
+    assert.ok(markup(view).includes(text.cpuCapacity(8, 6, "0-2,4-6")));
+    const mode = () => view.root.findByProps({ "aria-label": text.cpuMode });
+    await act(async () => { handler(mode(), "onChange", { target: { value: "count" } }); });
+    assert.deepEqual(writes(client)[0]?.body, { ...quotas, runnerMaxCpuCores: 1, runnerCpuCoreIds: [] });
+    const countInput = () => view.root.findByProps({ "aria-label": text.cpuTitle });
+    await act(async () => { handler(countInput(), "onChange", { target: { value: "2" } }); });
+    await act(async () => { handler(countInput(), "onBlur"); });
+    assert.equal(saved.at(-1)?.runnerMaxCpuCores, 2);
+    assert.deepEqual(saved.at(-1)?.runnerCpuCoreIds, []);
+
+    await act(async () => { handler(mode(), "onChange", { target: { value: "list" } }); });
+    const listInput = () => view.root.findByProps({ "aria-label": text.cpuListLabel });
+    await act(async () => { handler(listInput(), "onChange", { target: { value: "0-1,4" } }); });
+    await act(async () => { handler(listInput(), "onBlur"); });
+    assert.equal(saved.at(-1)?.runnerMaxCpuCores, 0);
+    assert.deepEqual(saved.at(-1)?.runnerCpuCoreIds, [0, 1, 4]);
+
+    const writeCount = writes(client).length;
+    await act(async () => { handler(listInput(), "onChange", { target: { value: "bad" } }); });
+    await act(async () => { handler(listInput(), "onBlur"); });
+    assert.equal(writes(client).length, writeCount);
+    assert.ok(markup(view).includes(text.cpuInvalidList));
+
+    await act(async () => { handler(mode(), "onChange", { target: { value: "unlimited" } }); });
+    assert.equal(saved.at(-1)?.runnerMaxCpuCores, 0);
+    assert.deepEqual(saved.at(-1)?.runnerCpuCoreIds, []);
+  } finally { await close(view); }
+});
+
+test("Runner CPU save surfaces the server capacity error", async () => {
+  const current: SystemQuotaSettings = { ...quotas, runnerMaxCpuCores: 0, runnerCpuCoreIds: [] };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.method === "PUT") throw new Error("runnerMaxCpuCores cannot exceed the Runner's 6 available cores");
+    return current;
+  });
+  const view = await mount(<QuotaSettings client={client} onSaved={() => assert.fail("failed save must not notify")} />);
+  try {
+    const text = TEXT.settings.system.quotas;
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.cpuMode }), "onChange", { target: { value: "count" } }); });
+    assert.match(markup(view), /cannot exceed the Runner's 6 available cores/);
+    assert.equal(current.runnerMaxCpuCores, 0);
+  } finally { await close(view); }
+});
+
 test("#2401 keeps each quota and its unlimited toggle in one opted-in panel row", async () => {
   // The page's change is the three `is-row-panel` opt-ins plus keeping the
   // unlimited toggle inside the quota's own control slot with the wrapper kept
@@ -249,12 +324,13 @@ test("the quota page paints every explanation under its title and drops the excl
       assert.equal(marks.length, 0, "a quota hint is still hidden behind an exclamation mark");
       const rows = view.root.findAll((node) => typeof node.props?.className === "string"
         && node.props.className.split(/\s+/u).includes("row-title"));
-      assert.equal(rows.length, 5, "the quota page no longer renders five titled rows");
+      assert.equal(rows.length, 6, "the quota page no longer renders six titled rows");
       return rows.map((row) => [row.findByType("strong").children.join(""), row.findByType("small").children.join("")]);
     } finally { await close(view); }
   };
   const expected = (text: typeof TEXT.settings.system.quotas) => [
     [text.subagents, text.subagentsHint],
+    [text.cpuTitle, text.cpuHint],
     [text.workspace, text.workspaceHint],
     [text.output, text.outputHint],
     [text.uploadFile, text.uploadFileHint],

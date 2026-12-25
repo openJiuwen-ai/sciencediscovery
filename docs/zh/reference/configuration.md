@@ -57,8 +57,8 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_EXEC_TIMEOUT_MS` | `0` | 初始单次沙箱执行墙钟上限（`0` = 无限） |
 | `SCIENCE_AGENT_MAX_WORKSPACE_BYTES` | `10737418240`（10 GiB） | Runner 工作区总量上限（`0` = 无限）；亦作为设置初始值 |
 | `SCIENCE_AGENT_MAX_OUTPUT_BYTES` | `1073741824`（1 GiB） | 单次执行 stdout+stderr 保留上限（超限截断；`0` = 不截断） |
-| `SCIENCE_AGENT_MAX_CPU_CORES` | `0` | Runner CPU 核数限制（按数量取前 N 个允许核）；`0` = 未设置；与 `SCIENCE_AGENT_CPU_CORE_IDS` 互斥 |
-| `SCIENCE_AGENT_CPU_CORE_IDS` | 空 | Runner CPU 核号列表（如 `0-1,4`）；空 = 未设置；与 `SCIENCE_AGENT_MAX_CPU_CORES > 0` 互斥 |
+| `SCIENCE_AGENT_MAX_CPU_CORES` | `0` | Runner CPU 核数限制（按数量取前 N 个允许核）；`0` = 未设置；与 `SCIENCE_AGENT_CPU_CORE_IDS` 互斥；亦作为设置初始值 |
+| `SCIENCE_AGENT_CPU_CORE_IDS` | 空 | Runner CPU 核号列表（如 `0-1,4`）；空 = 未设置；与 `SCIENCE_AGENT_MAX_CPU_CORES > 0` 互斥；亦作为设置初始值 |
 | `SCIENCE_AGENT_WORKSPACE_MAX_BYTES` | `10737418240`（10 GiB） | API 上传累计工作区上限（`0` = 无限） |
 | `SCIENCE_AGENT_WORKSPACE_UPLOAD_MAX_FILE_BYTES` | `1073741824`（1 GiB） | API 上传单文件上限（与 runner 无关；`0` = 无限） |
 | `SCIENCE_AGENT_WORKSPACE_UPLOAD_MAX_REQUEST_BYTES` | `10737418240`（10 GiB） | 单个 multipart 请求体上限（`0` = 无限） |

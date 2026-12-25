@@ -295,17 +295,26 @@ The workspace path contract depends on the target Runner's sandbox. Bubblewrap m
 - Runner has no per-file execution quota (`maxFileBytes=0`).
 - Retained stdout+stderr defaults to 1 GiB; excess is head/tail truncated but does not fail the run; `0` disables truncation.
 - API upload limits are separate: 1 GiB per file and 10 GiB per multipart request.
+- Runner CPU cores are unlimited by default: configure a count (`runnerMaxCpuCores`, the first N allowed cores) or an explicit core ID list (`runnerCpuCoreIds`, for example `0-1,4`), mutually exclusive. On Linux every task shares the selected cores through `taskset -c` CPU affinity; non-Linux platforms ignore it. Changing the limit rebuilds persistent kernels/shells on the next execution.
 - Legacy synchronous endpoints support a wall-clock execution limit (unlimited by default). Managed Shell Executions have no automatic kill at the client waiting deadline.
-- There is no cgroup CPU or memory quota (`RESOURCE_LIMIT_MODE = "none"`). On Linux, Runner CPU cores can be limited through `taskset -c` affinity: a count of the first N allowed cores (`SCIENCE_AGENT_MAX_CPU_CORES` / request `maxCpuCores`) or an explicit core ID list (`SCIENCE_AGENT_CPU_CORE_IDS`, such as `0-1,4` / request `cpuCoreIds`), mutually exclusive. All tasks share the selected cores, non-Linux platforms ignore the limit, and changing it rebuilds persistent kernels/shells on the next execution.
+- There is no cgroup CPU bandwidth or memory quota (`RESOURCE_LIMIT_MODE = "none"`); CPU core limits use Linux affinity and do not depend on cgroups.
 
 ### Inspect or modify quotas
 
 ```bash
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:4310/health | jq '.workspace, .runner.maxWorkspaceBytes, .runner.maxFileBytes, .runner.maxOutputBytes'
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:4310/api/quota-settings
+# Limit by core count
+curl -s -X PUT -H "authorization: Bearer $TOKEN" -H "content-type: application/json" \
+  http://127.0.0.1:4310/api/quota-settings \
+  -d '{"runnerMaxCpuCores":2,"runnerCpuCoreIds":[],"runnerMaxWorkspaceBytes":10737418240,"runnerMaxOutputBytes":1073741824,"uploadMaxFileBytes":1073741824,"uploadMaxRequestBytes":10737418240}'
+# Limit by explicit core IDs (mutually exclusive with runnerMaxCpuCores)
+curl -s -X PUT -H "authorization: Bearer $TOKEN" -H "content-type: application/json" \
+  http://127.0.0.1:4310/api/quota-settings \
+  -d '{"runnerMaxCpuCores":0,"runnerCpuCoreIds":[0,1,4],"runnerMaxWorkspaceBytes":10737418240,"runnerMaxOutputBytes":1073741824,"uploadMaxFileBytes":1073741824,"uploadMaxRequestBytes":10737418240}'
 ```
 
-The Desktop Quotas settings persist values for new executions. Environment seeds are `SCIENCE_AGENT_MAX_WORKSPACE_BYTES`, `SCIENCE_AGENT_MAX_OUTPUT_BYTES`, `SCIENCE_AGENT_WORKSPACE_MAX_BYTES`, and the upload file/request limits; `0` means unlimited for the relevant dimension.
+The Desktop Quotas settings persist values for new executions. Runner CPU limits support Unlimited / By core count / By core IDs; saving validates the count against available cores and every ID against the Runner's allowed cores. Environment seeds are `SCIENCE_AGENT_MAX_WORKSPACE_BYTES`, `SCIENCE_AGENT_MAX_OUTPUT_BYTES`, `SCIENCE_AGENT_MAX_CPU_CORES`, `SCIENCE_AGENT_CPU_CORE_IDS`, `SCIENCE_AGENT_WORKSPACE_MAX_BYTES`, and the upload file/request limits; `0` / empty means unlimited for the relevant dimension.
 
 ## 5. Language runtimes
 

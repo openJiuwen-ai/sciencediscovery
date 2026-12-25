@@ -336,6 +336,8 @@ async function artifactVersionProvenanceFromGraph(
     tool: run.tool,
   } : undefined;
   const logEntry = run ? {
+    ...(run.assignedCpuCores !== undefined ? { assignedCpuCores: run.assignedCpuCores } : {}),
+    ...(run.cpuAffinity !== undefined ? { cpuAffinity: run.cpuAffinity } : {}),
     envSnapshot: run.envSnapshot ?? null,
     exitCode: graph.exitCode ?? run.exitCode,
     finishedAt: graph.finishedAt ?? run.finishedAt,
@@ -441,6 +443,8 @@ async function artifactVersionProvenanceFromStore(
     dependencies,
     environments: store.listEnvironmentRevisions().filter((revision) => environmentIds.has(revision.id)),
     executionLog: await Promise.all(runs.map(async (run) => ({
+      ...(run.assignedCpuCores !== undefined ? { assignedCpuCores: run.assignedCpuCores } : {}),
+      ...(run.cpuAffinity !== undefined ? { cpuAffinity: run.cpuAffinity } : {}),
       envSnapshot: run.envSnapshot ?? null,
       exitCode: run.exitCode,
       finishedAt: run.finishedAt,
