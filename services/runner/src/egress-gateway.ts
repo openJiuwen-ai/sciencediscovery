@@ -378,8 +378,10 @@ export class EgressGateway {
     }
     // A loopback entry authorizes the host's own machine (issue #2817): that
     // destination is by definition not behind this deployment's outbound proxy,
-    // so the connection dials the loopback address directly.
-    const direct = isLoopbackHost(host);
+    // so the connection dials the loopback address directly. Only the
+    // domain-allowlist path has such an entry; open mode keeps its configured
+    // proxy route (issue #2856).
+    const direct = this.access.mode === "domain-allowlist" && isLoopbackHost(host);
     let proxy: URL | undefined;
     if (!direct) {
       try {
@@ -467,8 +469,9 @@ export class EgressGateway {
       return;
     }
     // Same rule as CONNECT: a loopback entry reaches the host's own machine,
-    // which an outbound proxy never sits in front of (issue #2817).
-    const direct = isLoopbackHost(target.hostname);
+    // which an outbound proxy never sits in front of (issue #2817). Open mode
+    // has no loopback entry and keeps using the configured proxy (issue #2856).
+    const direct = this.access.mode === "domain-allowlist" && isLoopbackHost(target.hostname);
     let proxy: URL | undefined;
     let authorization: string | undefined;
     if (!direct) {
