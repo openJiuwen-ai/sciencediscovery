@@ -294,6 +294,22 @@ test("buildAppContainerLaunch keeps the W20 encoding pins runner-owned against a
   await launch.cleanup?.();
 });
 
+test("buildAppContainerLaunch carries the recovery execution ID in the env block when the dispatch has one (review follow-up)", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  // Recovery workloads read SCIENCEDISCOVERY_EXECUTION_ID to pick initial vs
+  // resume (recovery-fixture.py). Bash sandboxes export it as a stdin
+  // prefix; cmd.exe has no export, so the wrapper path carries it in the env
+  // block — and only when the dispatch actually has recovery metadata.
+  const withRecovery = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot, {
+    executionRecoveryId: "exec-recovery-1",
+  }));
+  assert.equal(withRecovery.env.SCIENCEDISCOVERY_EXECUTION_ID, "exec-recovery-1");
+  await withRecovery.cleanup?.();
+  const withoutRecovery = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot));
+  assert.equal(withoutRecovery.env.SCIENCEDISCOVERY_EXECUTION_ID, undefined);
+  await withoutRecovery.cleanup?.();
+});
+
 test("buildAppContainerLaunch forces UTF-8 Python streams and a writable matplotlib config dir (W20)", async (context) => {
   const { dataDir, workspaceRoot } = await workspace(context);
   const launch = await prepareSandboxLaunch(runtimeConfig(dataDir), launchOptions(workspaceRoot));
