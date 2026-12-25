@@ -9,7 +9,7 @@
 每次候选都用 OpenDDE 折叠一次、按置信度打分，按分数维护一个受约束的精英种群，
 再进入下一轮。产出是"分数更好、且通过结构门禁"的序列。
 
-```
+```text
 Electron/React 客户端
         │  create_evolve_run(mode=npu_job, algorithm=cdr, ...)
         ▼
@@ -116,7 +116,7 @@ GET /fold/{job_id}
 
 ### 同事"正常版"（exp_C_mixed）基线
 
-```
+```text
 n_cycles 50 × num_sequences 8 = 389 个候选
 cdr_contact_fraction_threshold 0.0（关闭）/ hotspot_contact_cutoff_a 7.0
 cdr_regions 26:35,50:59,99:110；designable_residues 99:110
@@ -132,7 +132,7 @@ seed        ranking 0.8897 / iptm 0.8840 / ptm 0.9124 / plddt 0.9020
 
 ### 我们客户端同任务、同 v2 服务（50 个候选）
 
-```
+```text
 seed 0.8738（未做折叠选项逐项对齐，仍差 0.016）
 最优 0.8914（node 32）
 前五 0.8914 / 0.8897 / 0.8856 / 0.8836 / 0.8812
