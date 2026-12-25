@@ -29,10 +29,11 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CasStore } from "@sciencediscovery/cas";
-import type { EvolveGoal } from "@sciencediscovery/schema";
+import type { EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
 
 import type { ServerConfig } from "../bootstrap/config.js";
 import { closeApiServer, createApiServer } from "../http/index.js";
+import type { EvolveOrchestrator } from "./orchestrator.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { SessionStore } from "../store.js";
 import { hashRoundArtifact, stubRoundItem } from "./round-artifact.js";
@@ -345,6 +346,47 @@ async function start(dataDir: string, mode = "none"): Promise<void> {
     await new Promise((done) => setTimeout(done, 50));
   }
   process.stdout.write(`${JSON.stringify({ origin })}\n`);
+  const orchestrator = (server as typeof server & { evolveOrchestrator?: EvolveOrchestrator }).evolveOrchestrator;
+  if (!orchestrator) throw new Error("helper server has no evolve orchestrator");
+  let stdinBuffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk: string) => {
+    stdinBuffer += chunk;
+    const lines = stdinBuffer.split(/\r?\n/);
+    stdinBuffer = lines.pop() ?? "";
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      void (async () => {
+        let id: unknown;
+        try {
+          const message = JSON.parse(line) as {
+            id?: unknown;
+            command?: string;
+            sessionId?: string;
+            projectId?: string;
+            goal?: EvolveGoal;
+          };
+          id = message.id;
+          if (message.command !== "start-run" || !message.sessionId || !message.projectId || !message.goal) {
+            throw new Error("start-run requires sessionId, projectId and goal");
+          }
+          const run: EvolveRun = await orchestrator.start({
+            goal: message.goal,
+            sessionId: message.sessionId,
+            projectId: message.projectId,
+            researchScopeId: `project:${message.projectId}`,
+          });
+          process.stdout.write(`${JSON.stringify({ id, run })}\n`);
+        } catch (error) {
+          process.stdout.write(`${JSON.stringify({
+            id,
+            error: error instanceof Error ? error.message : String(error),
+          })}\n`);
+        }
+      })();
+    }
+  });
   const stop = async () => {
     await closeApiServer(server);
     await new Promise<void>((done) => graph.close(() => done()));

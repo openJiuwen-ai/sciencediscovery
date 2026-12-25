@@ -1281,8 +1281,8 @@ test("the custom-parameter panel states the run limits and never rewrites a prog
   await expect(budget).toContainText("运行限制参考（不是本面板的设置）");
   expect(await budget.evaluate((node) => (node as HTMLDetailsElement).open)).toBe(false);
   await expect(budget.locator("summary")).toContainText("expansions 1–1000 次");
-  await expect(budget.locator("summary")).toContainText("maxTokens 上限 24000000 tokens");
-  await expect(budget.locator("summary")).toContainText("maxSeconds 固定 86400 秒");
+  await expect(budget.locator("summary")).toContainText("maxTokens 上限 600000 tokens");
+  await expect(budget.locator("summary")).toContainText("maxSeconds 固定 7200 秒");
   // A visible control says the reference opens; a static-looking block hid the
   // rules it holds.
   const indicator = () => budget.locator("summary").evaluate((node) => {
@@ -1304,12 +1304,12 @@ test("the custom-parameter panel states the run limits and never rewrites a prog
   await expect.poll(async () => (await indicator()).transform).not.toBe(closed.transform);
   await expect(budget.locator('[data-budget-field="expansions"]')).toContainText("整数 1–1000 次");
   await expect(budget.locator('[data-budget-field="workers"]')).toContainText("expansions ≥ 4 × workers");
-  await expect(budget.locator('[data-budget-field="maxTokens"]')).toContainText("上限 24000000 tokens");
-  await expect(budget.locator('[data-budget-field="maxSeconds"]')).toContainText("服务端固定 86400 秒，不可设置");
+  await expect(budget.locator('[data-budget-field="maxTokens"]')).toContainText("上限 600000 tokens");
+  await expect(budget.locator('[data-budget-field="maxSeconds"]')).toContainText("服务端固定 7200 秒，不可设置");
   const derivation = budget.locator("[data-budget-derivation]");
-  await expect(derivation).toContainText("最多 1000 次");
-  await expect(derivation).toContainText("最多 250 次");
-  await expect(derivation).toContainText("最多 187 次");
+  await expect(derivation).toContainText("最多 37 次");
+  await expect(derivation).toContainText("最多 6 次");
+  await expect(derivation).toContainText("最多 4 次");
   // zh-CN terminology matches the rest of the surface; internal tool names and
   // literal translations stay out.
   await expect(budget).toContainText("检查点 3");

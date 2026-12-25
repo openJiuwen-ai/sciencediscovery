@@ -16,7 +16,7 @@
  * The numbers an evolution run is sized against, in one place.
  *
  * These are limits and defaults, not a coercion: `create_evolve_run`'s schema
- * states an expansion count of 1–40 and a worker count of 1–8, pre-flight
+ * states an expansion count of 1–1000 and a worker count of 1–8, pre-flight
  * refuses a count outside those bounds (or a worker count that does not divide
  * the expansions), and the proposal path writes the run's own token and time
  * caps from the defaults here. The desktop create dialog has to *state* these
@@ -50,8 +50,8 @@ export const EVOLVE_WORKERS_MAX = 8;
 export const EVOLVE_EXPANSIONS_PER_WORKER = 4;
 
 /** The run's own caps. A per-call ceiling caps one call; these cap the search. */
-export const EVOLVE_MAX_TOKENS = 24_000_000;
-export const EVOLVE_MAX_SECONDS = 86_400;
+export const EVOLVE_MAX_TOKENS = 600_000;
+export const EVOLVE_MAX_SECONDS = 7_200;
 
 /** One candidate's measurement is killed after this long; written by the
  *  proposal path and not settable from a run proposal. */
@@ -113,9 +113,9 @@ export const EVOLVE_THINKING_CEILINGS: Record<EvolveAlgorithm, number> = {
  *
  * This is planning arithmetic, not a server rule: the server does not rewrite
  * an expansion count, it stops the run with `budget_exhausted` once the total
- * cap is gone. With the defaults, thinking off leaves `24000000 / 16000 = 1500`
- * whole expansions, capped by the tool bound of 1000; a thinking run leaves
- * 250 (PUCT, 96000) or 187 (OpenEvolve, 128000). The figure is derived, never
+ * cap is gone. With the defaults, thinking off leaves `600000 / 16000 = 37`
+ * whole expansions of the 1000 the tool accepts; a thinking run leaves
+ * 6 (PUCT, 96000) or 4 (OpenEvolve, 128000). The figure is derived, never
  * hard-coded, so it follows whichever ceiling the run ends up with.
  */
 export function evolveExpansionCeiling(perCallCeiling: number, maxTokens: number = EVOLVE_MAX_TOKENS): number {

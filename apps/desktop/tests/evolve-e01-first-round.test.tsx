@@ -15,7 +15,7 @@
 /**
  * E01–E03: the desktop continue panel starts from a stub first round.
  *
- * The run is created by the normal HTTP start after an empty project exists.
+ * The run is created through the helper orchestrator after an empty project exists.
  * Setup does not seed a published manifest. Counts come from the continue
  * receipt, including the full reused set.
  */
@@ -77,7 +77,7 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
   throw new Error(`timed out waiting for ${label}`);
 }
 
-async function startHelper(root: string): Promise<{ origin: string; stop: () => Promise<void> }> {
+async function startHelper(root: string) {
   return await startV01Helper({ helperPath: helper, root, mode: "none" });
 }
 
@@ -117,10 +117,7 @@ test("the continue panel reuses the stub first round and keeps counts after retr
       body: JSON.stringify({ name: "e01-desktop-first" }),
     }) as { id: string; firstSession: { id: string } };
     const sessionId = created.firstSession.id;
-    const started = await client.request("/api/evolve/runs", {
-      method: "POST",
-      body: JSON.stringify({ sessionId, projectId: created.id, goal: goal() }),
-    }) as EvolveRun;
+    const started = await server.startRun({ sessionId, projectId: created.id, goal: goal() });
     let run = started;
     for (let attempt = 0; attempt < 80; attempt += 1) {
       const listed = await client.request(`/api/evolve/runs?sessionId=${sessionId}`) as EvolveRun[];

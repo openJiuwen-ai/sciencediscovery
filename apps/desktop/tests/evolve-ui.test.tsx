@@ -1862,7 +1862,7 @@ test("the parameter panel states the run limits without claiming to change them"
   // bounds while closed.
   const details = html.match(/<details[^>]*class="evolve-json-budget"[^>]*>/)?.[0] ?? "";
   assert.equal(details.includes("open"), false);
-  assert.match(html, /expansions 1–1000 次 · workers 1–8 个 · maxTokens 上限 24000000 tokens · maxSeconds 固定 86400 秒/);
+  assert.match(html, /expansions 1–1000 次 · workers 1–8 个 · maxTokens 上限 600000 tokens · maxSeconds 固定 7200 秒/);
   // Every limit is the server's own: the tool bound, the defaults and the
   // per-call ceilings.
   assert.match(html, /data-budget-field="expansions"/);
@@ -1872,20 +1872,20 @@ test("the parameter panel states the run limits without claiming to change them"
   assert.match(html, /整数 1–8 个/);
   assert.match(html, /expansions ≥ 4 × workers/);
   assert.match(html, /data-budget-field="maxTokens"/);
-  assert.match(html, /上限 24000000 tokens（服务端固定上限）/);
+  assert.match(html, /上限 600000 tokens（服务端固定上限）/);
   assert.match(html, /data-budget-field="maxTokensPerCall"/);
   assert.match(html, /不可设置/);
   assert.match(html, /PUCT 96000/);
   assert.match(html, /OpenEvolve 128000/);
   assert.match(html, /data-budget-field="maxSeconds"/);
-  assert.match(html, /服务端固定 86400 秒，不可设置/);
+  assert.match(html, /服务端固定 7200 秒，不可设置/);
 
   // The per-call ceiling leaves a different number of whole expansions, and the
   // dialog shows all three derivations instead of one promised value.
   assert.match(html, /data-budget-derivation="expansions"/);
-  assert.match(html, /关闭思考 16000 × n ≤ 24000000，最多 1000 次/);
-  assert.match(html, /PUCT 思考 96000，最多 250 次/);
-  assert.match(html, /OpenEvolve 思考 128000，最多 187 次/);
+  assert.match(html, /关闭思考 16000 × n ≤ 600000，最多 37 次/);
+  assert.match(html, /PUCT 思考 96000，最多 6 次/);
+  assert.match(html, /OpenEvolve 思考 128000，最多 4 次/);
   assert.match(html, /由检查点 3 的模型与思考设置决定/);
 
   // A field with a budget name is described as a program field, not as a
@@ -1971,7 +1971,7 @@ test("a program field called expansions is honoured exactly as typed", async () 
     });
     assert.equal(panel!.root.findByType("details").props.open, true);
     const opened = nodeText(panel!.toJSON());
-    for (const text of ["整数 1–1000 次", "整数 1–8 个", "上限 24000000 tokens", "固定 86400 秒", "最多 1000 次", "最多 250 次", "最多 187 次"]) {
+    for (const text of ["整数 1–1000 次", "整数 1–8 个", "上限 600000 tokens", "固定 7200 秒", "最多 37 次", "最多 6 次", "最多 4 次"]) {
       assert.equal(opened.includes(text), true, `the opened reference must show ${text}`);
     }
   } finally {
@@ -2026,9 +2026,9 @@ test("a budget-named program field does not stop the design from starting", asyn
     assert.match(nodeText(dialog!.toJSON()), /程序字段「expansions」/);
     // The reference the panel adds is inside the dialog, with all three caps
     // and the zh-CN terminology the rest of the surface uses.
-    assert.match(nodeText(dialog!.toJSON()), /最多 1000 次/);
-    assert.match(nodeText(dialog!.toJSON()), /最多 250 次/);
-    assert.match(nodeText(dialog!.toJSON()), /最多 187 次/);
+    assert.match(nodeText(dialog!.toJSON()), /最多 37 次/);
+    assert.match(nodeText(dialog!.toJSON()), /最多 6 次/);
+    assert.match(nodeText(dialog!.toJSON()), /最多 4 次/);
     assert.match(nodeText(dialog!.toJSON()), /检查点 3/);
     assert.equal(nodeText(dialog!.toJSON()).includes("checkpoint"), false);
     assert.equal(nodeText(dialog!.toJSON()).includes("实际生效"), false);

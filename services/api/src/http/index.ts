@@ -178,7 +178,6 @@ import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
   handleContinueRun as handleEvolveContinueRun,
-  handleCreateRun as handleEvolveCreateRun,
   handleGetContinuePlan as handleEvolveGetContinuePlan,
   handleGetContinueReceipt as handleEvolveGetContinueReceipt,
   handleGetCandidate as handleEvolveGetCandidate,
@@ -5494,11 +5493,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
 
-      if (url.pathname === "/api/evolve/runs" && request.method === "POST") {
-        await handleEvolveCreateRun(request, response, evolveOrchestrator, store);
-        return;
-      }
-
       const evolveRunEventsMatch = url.pathname.match(/^\/api\/evolve\/runs\/([^/]+)\/events$/);
       if (evolveRunEventsMatch && request.method === "GET") {
         const after = Number(url.searchParams.get("after") ?? request.headers["last-event-id"] ?? "0");
@@ -7134,6 +7128,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   })().catch(() => undefined);
   server.once("close", () => { configurationClosed = true; clearInterval(configurationTimer); });
   patchEphemeralCallback(server);
+  (server as Server & { evolveOrchestrator: typeof evolveOrchestrator }).evolveOrchestrator = evolveOrchestrator;
   return server;
 }
 

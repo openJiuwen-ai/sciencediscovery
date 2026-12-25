@@ -19,9 +19,11 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import type { EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
 
 export interface V01HelperServer {
   origin: string;
+  startRun: (input: { sessionId: string; projectId: string; goal: EvolveGoal }) => Promise<EvolveRun>;
   stop: () => Promise<void>;
 }
 
@@ -86,12 +88,44 @@ export async function stopV01Helper(child: ChildProcess, stderr: () => string, t
 export async function startV01Helper(options: StartV01HelperOptions): Promise<V01HelperServer> {
   const child = spawn(process.execPath, ["--import", "tsx", options.helperPath, "start", options.root, options.mode], {
     env: options.env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
   let stderr = "";
   let stdout = "";
+  let nextRequestId = 1;
+  const pending = new Map<number, { resolve: (run: EvolveRun) => void; reject: (error: Error) => void }>();
   child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
   const readStderr = () => stderr;
+  const consumeStdout = (onOrigin?: (origin: string) => void, onFail?: (error: Error) => void) => {
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+      const lines = stdout.split(/\r?\n/);
+      stdout = lines.pop() ?? "";
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line) continue;
+        try {
+          const parsed = JSON.parse(line) as { origin?: string; id?: number; run?: EvolveRun; error?: string };
+          if (parsed.origin && onOrigin) {
+            onOrigin(parsed.origin);
+            onOrigin = undefined;
+            continue;
+          }
+          if (typeof parsed.id === "number") {
+            const waiter = pending.get(parsed.id);
+            if (!waiter) continue;
+            pending.delete(parsed.id);
+            if (parsed.error || !parsed.run) waiter.reject(new Error(parsed.error ?? "helper start-run returned no run"));
+            else waiter.resolve(parsed.run);
+            continue;
+          }
+          onFail?.(new Error(`helper start line has no origin: ${line}`));
+        } catch (error) {
+          onFail?.(new Error(`helper start line is not JSON: ${error instanceof Error ? error.message : String(error)}`));
+        }
+      }
+    });
+  };
   try {
     const origin = await new Promise<string>((resolveOrigin, reject) => {
       const timer = setTimeout(() => reject(new Error(`helper did not start: ${stderr}`)), options.startTimeoutMs ?? 30_000);
@@ -99,33 +133,24 @@ export async function startV01Helper(options: StartV01HelperOptions): Promise<V0
         clearTimeout(timer);
         reject(error);
       };
-      child.stdout?.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString();
-        const lines = stdout.split(/\r?\n/);
-        stdout = lines.pop() ?? "";
-        for (const raw of lines) {
-          const line = raw.trim();
-          if (!line) continue;
-          try {
-            const parsed = JSON.parse(line) as { origin?: string };
-            if (!parsed.origin) {
-              fail(new Error(`helper start line has no origin: ${line}`));
-              return;
-            }
-            clearTimeout(timer);
-            resolveOrigin(parsed.origin);
-            return;
-          } catch (error) {
-            fail(new Error(`helper start line is not JSON: ${error instanceof Error ? error.message : String(error)}`));
-            return;
-          }
-        }
-      });
+      consumeStdout((started) => {
+        clearTimeout(timer);
+        resolveOrigin(started);
+      }, fail);
       child.once("exit", (code) => fail(new Error(`helper exited ${code}: ${stderr}`)));
     });
     await waitForHealth(origin, options.healthAttempts ?? 120, options.healthTimeoutMs ?? 2_000);
     return {
       origin,
+      startRun: async (input) => {
+        const id = nextRequestId;
+        nextRequestId += 1;
+        const run = await new Promise<EvolveRun>((resolveRun, rejectRun) => {
+          pending.set(id, { resolve: resolveRun, reject: rejectRun });
+          child.stdin?.write(`${JSON.stringify({ id, command: "start-run", ...input })}\n`);
+        });
+        return run;
+      },
       stop: () => stopV01Helper(child, readStderr, options.stopTimeoutMs ?? 15_000),
     };
   } catch (error) {

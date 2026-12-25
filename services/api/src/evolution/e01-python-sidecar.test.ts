@@ -25,7 +25,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -35,6 +35,7 @@ import type { EvolveEventRecord, EvolveGoal, EvolveRun } from "@sciencediscovery
 
 import type { ServerConfig } from "../bootstrap/config.js";
 import { closeApiServer, createApiServer } from "../http/index.js";
+import type { EvolveOrchestrator } from "./orchestrator.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { waitUntil } from "../../../../test/helpers/wait-until.js";
 import { hashRoundArtifact, roundArtifactPath, stubRoundVersionId } from "./round-artifact.js";
@@ -137,11 +138,18 @@ async function startPythonSidecar(diagnostic: boolean): Promise<{ url: string; p
   };
 }
 
+function orchestratorOf(server: Server): EvolveOrchestrator {
+  const orchestrator = (server as Server & { evolveOrchestrator?: EvolveOrchestrator }).evolveOrchestrator;
+  assert.ok(orchestrator, "createApiServer must expose the evolve orchestrator");
+  return orchestrator;
+}
+
 async function withApi(evolveUrl: string, run: (ctx: {
   root: string;
   request: (path: string, init?: RequestInit) => Promise<unknown>;
   requestRaw: (path: string, init?: RequestInit) => Promise<{ status: number; body: unknown }>;
   restart: () => Promise<void>;
+  startRun: (sessionId: string, projectId: string, engine?: string) => Promise<EvolveRun>;
 }) => Promise<void>) {
   const root = await mkdtemp(resolve(tmpdir(), "e01-python-sidecar-"));
   const graph = createServer((_incoming, response) => {
@@ -185,8 +193,15 @@ async function withApi(evolveUrl: string, run: (ctx: {
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   };
+  const startRun = async (sessionId: string, projectId: string, engine = "stub") =>
+    await orchestratorOf(server).start({
+      goal: goal(engine),
+      sessionId,
+      projectId,
+      researchScopeId: `project:${projectId}`,
+    });
   try {
-    await run({ root, request, requestRaw, restart });
+    await run({ root, request, requestRaw, restart, startRun });
   } finally {
     await closeApiServer(server);
     await new Promise<void>((done) => graph.close(() => done()));
@@ -204,16 +219,14 @@ async function withApi(evolveUrl: string, run: (ctx: {
 
 async function startEmptyRun(
   request: (path: string, init?: RequestInit) => Promise<unknown>,
+  startRun: (sessionId: string, projectId: string, engine?: string) => Promise<EvolveRun>,
   engine = "stub",
   name = "e01-python-sidecar",
 ): Promise<{ sessionId: string; run: EvolveRun }> {
   const created = await request("/api/projects", {
     method: "POST", body: JSON.stringify({ name }),
   }) as { id: string; firstSession: { id: string } };
-  const run = await request("/api/evolve/runs", {
-    method: "POST",
-    body: JSON.stringify({ sessionId: created.firstSession.id, projectId: created.id, goal: goal(engine) }),
-  }) as EvolveRun;
+  const run = await startRun(created.firstSession.id, created.id, engine);
   return { sessionId: created.firstSession.id, run };
 }
 
@@ -295,8 +308,8 @@ test("the repository Python sidecar hands verified A and B to the existing conti
   const sidecar = await startPythonSidecar(true);
   try {
     assert.equal(Number.isInteger(sidecar.pid) && sidecar.pid > 0, true);
-    await withApi(sidecar.url, async ({ root, request, requestRaw, restart }) => {
-      const { sessionId, run } = await startEmptyRun(request, "stub", "e01-python-happy");
+    await withApi(sidecar.url, async ({ root, request, requestRaw, restart, startRun }) => {
+      const { sessionId, run } = await startEmptyRun(request, startRun, "stub", "e01-python-happy");
       const settled = await waitRun(request, sessionId, run.id);
       assert.equal(settled.status, "succeeded");
       const events = await readEvents(request, run.id);
@@ -366,7 +379,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
       assert.equal((await readFile(roundArtifactPath(root, on.childRun.id, onN3.versionId))).toString("utf8"), expectedN3);
 
       await withFault("duplicate", async () => {
-        const started = await startEmptyRun(request, "stub", "e01-python-duplicate");
+        const started = await startEmptyRun(request, startRun, "stub", "e01-python-duplicate");
         await waitRun(request, started.sessionId, started.run.id);
         const duplicateEvents = await readEvents(request, started.run.id);
         assert.equal(duplicateEvents.filter((record) => record.event.type === "round_completed").length, 2);
@@ -380,7 +393,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
       assert.deepEqual((await readFile(diagnosticLog, "utf8")).trim().split("\n"), ["n3", "n3", "n3"]);
 
       await withFault("bad-digest", async () => {
-        const started = await startEmptyRun(request, "stub", "e01-python-bad-digest");
+        const started = await startEmptyRun(request, startRun, "stub", "e01-python-bad-digest");
         const finished = await waitRun(request, started.sessionId, started.run.id);
         assert.equal(finished.status, "succeeded");
         const badEvents = await readEvents(request, started.run.id);
@@ -400,7 +413,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
       });
 
       await withFault("path-content", async () => {
-        const started = await startEmptyRun(request, "stub", "e01-python-path");
+        const started = await startEmptyRun(request, startRun, "stub", "e01-python-path");
         await waitRun(request, started.sessionId, started.run.id);
         const pathEvents = await readEvents(request, started.run.id);
         const pathRound = pathEvents.find((record) => record.event.type === "round_completed");
@@ -415,7 +428,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
       });
 
       await withFault("hold", async () => {
-        const started = await startEmptyRun(request, "stub", "e01-python-stop");
+        const started = await startEmptyRun(request, startRun, "stub", "e01-python-stop");
         await waitUntil(async () => {
           const current = await readEvents(request, started.run.id);
           return current.some((record) => record.event.type === "expanded");
@@ -431,7 +444,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
       });
 
       await withFault("fail", async () => {
-        const started = await startEmptyRun(request, "stub", "e01-python-fail");
+        const started = await startEmptyRun(request, startRun, "stub", "e01-python-fail");
         const failed = await waitRun(request, started.sessionId, started.run.id);
         assert.equal(failed.status, "failed");
         assert.match(failed.error ?? failed.failure?.message ?? "", /diagnostic stub failed before publishing a round/);
@@ -441,7 +454,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
       });
 
       await withFault("not-a-mode", async () => {
-        const started = await startEmptyRun(request, "stub", "e01-python-unknown");
+        const started = await startEmptyRun(request, startRun, "stub", "e01-python-unknown");
         const finished = await waitRun(request, started.sessionId, started.run.id);
         assert.equal(finished.status, "succeeded");
         const unknownEvents = await readEvents(request, started.run.id);
@@ -453,7 +466,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
       const previous = process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
       delete process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC;
       try {
-        const started = await startEmptyRun(request, "stub", "e01-python-default");
+        const started = await startEmptyRun(request, startRun, "stub", "e01-python-default");
         const finished = await waitRun(request, started.sessionId, started.run.id);
         assert.equal(finished.status, "succeeded");
         const defaultEvents = await readEvents(request, started.run.id);
@@ -467,7 +480,7 @@ test("the repository Python sidecar hands verified A and B to the existing conti
         else process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = previous;
       }
 
-      const production = await startEmptyRun(request, "puct", "e01-python-puct");
+      const production = await startEmptyRun(request, startRun, "puct", "e01-python-puct");
       await waitRun(request, production.sessionId, production.run.id);
       const productionPlan = await request(`/api/evolve/runs/${production.run.id}/round`) as {
         canContinue: boolean;
@@ -480,8 +493,8 @@ test("the repository Python sidecar hands verified A and B to the existing conti
     const plain = await startPythonSidecar(false);
     try {
       process.env.SCIENCEDISCOVERY_STUB_DIAGNOSTIC = "1";
-      await withApi(plain.url, async ({ request, root }) => {
-        const started = await startEmptyRun(request, "stub", "e01-python-env-off");
+      await withApi(plain.url, async ({ request, root, startRun }) => {
+        const started = await startEmptyRun(request, startRun, "stub", "e01-python-env-off");
         const finished = await waitRun(request, started.sessionId, started.run.id);
         assert.equal(finished.status, "succeeded");
         const events = await readEvents(request, started.run.id);

@@ -53,7 +53,7 @@ test("an endpoint that cannot stop thinking is priced as a thinking run", () => 
   assert.equal(plan.thinking.effective, "enabled");
   assert.match(plan.thinking.note ?? "", /no thinking-control field/);
   assert.deepEqual(plan.perCallCeiling, { cdr: 32_000, openevolve: 128_000, puct: 96_000 });
-  assert.equal(plan.totalTokenCap, 24_000_000);
+  assert.equal(plan.totalTokenCap, 600_000);
 });
 
 test("a dialect with a toggle but no disabled stop is priced as a thinking run", () => {
