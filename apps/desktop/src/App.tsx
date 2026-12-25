@@ -2305,7 +2305,10 @@ export function App({ initialToken }: Props) {
           <div aria-hidden="true" className="sidebar-drawer-scrim" onClick={closeSidebar} />
         ) : null}
 
-        {taskSidebar || drawerOpen ? (
+        {/* Below the column's breakpoint the aside stays mounted (hidden by
+            the stylesheet while the drawer is closed) so the sidebar still owns
+            the Ctrl+K listener and search dialog there (#2205 review). */}
+        {taskSidebar || drawerOpen || !sidebarVisible ? (
           <Sidebar
             actions={actions}
             drawer={drawerOpen}

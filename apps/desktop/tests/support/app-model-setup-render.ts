@@ -737,7 +737,7 @@ try {
     const sideNew = () => root().findAllByProps({ className: "side-new" }).length;
     assert.ok(shellClasses().includes("sidebar-hidden"), "below 820 the column is closed");
     assert.equal(drawer().length, 0, "no drawer before it is asked for");
-    assert.equal(sideNew(), 0, "the column is not rendered while it cannot show");
+    assert.equal(sideNew(), 1, "the hidden sidebar host keeps Ctrl+K search available");
     // Both entries stay on screen: the page head's toggle and the rail's 会话.
     assert.equal(sidebarToggle(false).props["aria-label"], TEXT.sidebar.expandSidebar);
     assert.ok(railItem(TEXT.rail.task), "the rail keeps its 会话 entry at narrow widths");

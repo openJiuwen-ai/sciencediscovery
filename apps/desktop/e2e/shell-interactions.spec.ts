@@ -598,7 +598,7 @@ test.describe("sidebar", () => {
 
     for (const width of [800, 819, 820]) {
       await page.setViewportSize({ width, height: 800 });
-      await expect(page.locator(".sidebar")).toHaveCount(0);
+      await expect(page.locator(".sidebar")).toBeHidden();
       await expect(page.locator(".sidebar.is-drawer")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "显示侧栏" })).toBeVisible();
     }
@@ -636,6 +636,14 @@ test.describe("sidebar", () => {
     const expand = page.getByRole("button", { name: "显示侧栏" });
     await expect(expand).toBeVisible();
     await expect(page.locator(".rail").getByRole("button", { name: "会话", exact: true })).toBeVisible();
+
+    // With the drawer closed below 821px, Ctrl+K still opens the search; the
+    // hidden sidebar host stays mounted so the shortcut is not lost.
+    await page.keyboard.press("Control+K");
+    await expect(page.locator(".search-overlay")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".search-overlay")).toHaveCount(0);
+    await expect(drawer).toHaveCount(0);
 
     await expand.click();
     await expect(drawer).toBeVisible();
