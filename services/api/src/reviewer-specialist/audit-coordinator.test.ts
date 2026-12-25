@@ -107,6 +107,79 @@ test("automatic audit is durable, non-blocking, and creates bounded feedback", a
   assert.equal(feedback[0]?.delivery?.runId, undefined);
 });
 
+test("feedback keeps every finding in critical-first order when the pool exceeds the render cap", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-feedback-order-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer feedback order");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  const registered = await store.createArtifactVersion({
+    content: { hash: "2".repeat(64), size: 3 },
+    kind: "markdown",
+    logicalName: "result.md",
+    mediaType: "text/markdown",
+    origin: "llm_declared",
+    sessionId: session.id,
+    sourcePath: "result.md",
+  });
+  const finding = (code: string, severity: "critical" | "warning"): ArtifactReviewRun["findings"][number] => ({
+    code,
+    evidenceRefs: ["artifact:version-1"],
+    id: `finding-${code}`,
+    message: `Finding ${code}`,
+    severity,
+    status: "open",
+  });
+  const review = (task: ReviewerAuditTask, id: string, findings: ArtifactReviewRun["findings"]): ArtifactReviewRun => ({
+    artifactContentHash: registered.version.content.hash,
+    artifactId: registered.artifact.id,
+    artifactLogicalName: registered.artifact.logicalName,
+    artifactVersionId: registered.version.id,
+    checkpointId: task.id,
+    createdAt: new Date().toISOString(),
+    decision: "ACCEPT_AND_PROCEED",
+    finishedAt: new Date().toISOString(),
+    findings,
+    id,
+    reviewerSpecialistVersion: "test",
+    reviewLevel: "quick",
+    sessionId: task.sessionId,
+    status: "completed",
+    toolCallId: task.toolCallId,
+  });
+  const coordinator = new ReviewerAuditCoordinator(store, {
+    run: async (task) => [
+      // 12 warnings complete first; the only critical is late in the second
+      // review's own order, so flatMap order would have dropped it at 12.
+      review(task, `review-a-${task.id}`, Array.from({ length: 12 }, (_, index) => finding(`W-A-${index}`, "warning"))),
+      review(task, `review-b-${task.id}`, [
+        ...Array.from({ length: 8 }, (_, index) => finding(`W-B-${index}`, "warning")),
+        finding("C-LAST", "critical"),
+      ]),
+    ],
+  }, { quickBatchQuietMs: 0 });
+
+  await coordinator.enqueueArtifactVersion({
+    artifactVersionId: registered.version.id,
+    contentHash: registered.version.content.hash,
+    mediaType: registered.version.mediaType,
+    sessionId: session.id,
+  });
+  await waitFor(async () => (await store.listReviewerAuditTasks(session.id))[0]?.status === "completed");
+  const [feedback] = await store.listReviewFeedback(session.id);
+  assert.ok(feedback, "completed audit persists feedback");
+  assert.deepEqual(feedback.summary, { critical: 1, inconclusive: 0, warning: 20 });
+  assert.equal(feedback.findings.length, 21, "persistence keeps findings beyond the display budget");
+  assert.equal(feedback.findings[0]?.code, "C-LAST", "critical findings are ordered first");
+  assert.equal(feedback.findings[0]?.severity, "critical");
+  assert.equal(feedback.findings.filter((item) => item.severity === "critical").length, feedback.summary.critical);
+  assert.equal(feedback.findings.filter((item) => item.severity === "warning").length, feedback.summary.warning);
+  assert.equal(new Set(feedback.findings.map((item) => item.code)).size, 21, "no finding is dropped or duplicated");
+});
+
 test("feedback persistence failure leaves the audit task failed instead of completed", async (context) => {
   const dataDir = resolve(process.cwd(), ".tmp", `reviewer-feedback-failure-${Date.now()}-${process.pid}`);
   await mkdir(dataDir, { recursive: true });

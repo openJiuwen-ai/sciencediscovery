@@ -51,7 +51,7 @@ test("R2-CAPI-009 actual Native artifact declaration automatically admits a dura
   const reviews = await (await api.request(`/api/sessions/${sessionId}/artifact-reviews`)).json() as ArtifactReviewRun[];
   assert.equal(reviews.length, 1); assert.equal(reviews[0]?.artifactVersionId, version.id); assert.deepEqual(finished.reviewIds, [reviews[0]!.id]);
   const feedback = await (await api.request(`/api/sessions/${sessionId}/review-feedback`)).json() as ReviewFeedback[];
-  assert.equal(feedback.length, 1); assert.equal(feedback[0]?.taskId, finished.id); assert.equal(feedback[0]?.policy, "record"); assert.equal(feedback[0]?.status, "ready"); assert.ok(feedback[0]!.findings.length <= 12);
+  assert.equal(feedback.length, 1); assert.equal(feedback[0]?.taskId, finished.id); assert.equal(feedback[0]?.policy, "record"); assert.equal(feedback[0]?.status, "ready"); assert.equal(feedback[0]!.findings.length, feedback[0]!.summary.critical + feedback[0]!.summary.warning);
   const detail = await (await api.request(`/api/sessions/${sessionId}`)).json() as { messages: ChatMessage[] };
   const checkpoint = detail.messages.filter(value => value.id === finished.checkpointMessageId); assert.equal(checkpoint.length, 1); assert.equal(checkpoint[0]?.reviewerCheckpoint?.status, "completed");
   assert.equal(detail.messages.filter(value => value.id === completedRun.userMessageId).length, 1); assert.equal(detail.messages.filter(value => value.id === completedRun.assistantMessageId).length, 1);

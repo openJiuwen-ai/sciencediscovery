@@ -477,7 +477,11 @@ export interface ReviewFeedbackDelivery {
   status: ReviewFeedbackDeliveryStatus;
 }
 
-/** Bounded, structured review output that can be safely handed to the lead Agent. */
+/**
+ * Structured review output handed to the lead Agent. Every finding is persisted
+ * (per-field bounded); the prompt renderer caps the visible list and reports
+ * the omitted counts explicitly.
+ */
 export interface ReviewFeedback {
   artifactVersionIds: string[];
   consumedAt?: string;
@@ -489,7 +493,7 @@ export interface ReviewFeedback {
   /** Legacy metadata; newly completed reviews are always read-only. */
   policy: ReviewerFeedbackPolicy;
   reviewIds: string[];
-  /** Capped, location-preserving findings safe to hand to the lead Agent. */
+  /** Complete location-preserving findings in critical-first order; display capping happens at render time. */
   findings: Array<Pick<ArtifactReviewFinding, "code" | "evidenceRefs" | "message" | "severity">>;
   sessionId: string;
   status: "consumed" | "dismissed" | "ready";
