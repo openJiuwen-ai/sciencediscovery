@@ -102,7 +102,7 @@ def test_later_cycle_and_later_run_see_recorded_memory(tmp_path):
 
     memory = DesignMemory(tmp_path)
     events: list[dict] = []
-    CdrEngine(measure=measure, complete=complete, memory=memory).run(
+    CdrEngine(measure=measure, complete=complete, memory=memory, store_root=tmp_path / "candidates").run(
         spec(expansions=8, baseline_code=json.dumps({**json.loads(baseline()), "cycles": 4})),
         events.append, lambda: False,
     )
@@ -122,7 +122,7 @@ def test_later_cycle_and_later_run_see_recorded_memory(tmp_path):
         later.append(prompt)
         return json.dumps({"mutations": [[["D", 2, "F"]]]})
 
-    CdrEngine(measure=measure, complete=again, memory=DesignMemory(tmp_path)).run(
+    CdrEngine(measure=measure, complete=again, memory=DesignMemory(tmp_path), store_root=tmp_path / "candidates").run(
         spec(expansions=2), lambda _event: None, lambda: False,
     )
     assert later, "the second run never asked for a design"
@@ -156,7 +156,7 @@ def test_default_interval_still_records_a_best_improvement(tmp_path):
         prompts.append(prompt)
         return json.dumps({"mutations": [[["D", 2, "W"]]]})
 
-    CdrEngine(measure=improve, complete=complete, memory=memory).run(
+    CdrEngine(measure=improve, complete=complete, memory=memory, store_root=tmp_path / "candidates").run(
         spec(expansions=4, baseline_code=json.dumps({
             **json.loads(baseline()),
             "reflection_interval": 20,
@@ -178,7 +178,7 @@ def test_default_interval_still_records_a_best_improvement(tmp_path):
         later.append(prompt)
         return json.dumps({"mutations": [[["D", 2, "F"]]]})
 
-    CdrEngine(measure=improve, complete=again, memory=DesignMemory(tmp_path)).run(
+    CdrEngine(measure=improve, complete=again, memory=DesignMemory(tmp_path), store_root=tmp_path / "candidates").run(
         spec(expansions=2, baseline_code=json.dumps({
             **json.loads(baseline()),
             "reflection_interval": 20,
@@ -451,7 +451,7 @@ def test_shared_engine_keeps_concurrent_scopes_apart(tmp_path, monkeypatch):
         residue = "W" if proposals[label] % 2 else "Y"
         return json.dumps({"mutations": [[["D", position, residue]]]})
 
-    engine = CdrEngine(measure=improve, complete=complete)
+    engine = CdrEngine(measure=improve, complete=complete, store_root=tmp_path / "candidates")
 
     def run_scope(scope: str) -> None:
         try:
