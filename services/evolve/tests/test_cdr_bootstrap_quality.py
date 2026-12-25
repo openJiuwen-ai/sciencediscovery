@@ -27,7 +27,7 @@ def test_CDR8_001_empty_population_excludes_point_and_esm_without_enabling_inver
         assert cdr.FULL_SKILL in menu and cdr.POINT_SKILL not in menu and cdr.ESM_SKILL not in menu
 
 
-@pytest.mark.parametrize("backbone,expected", [(False, cdr.FULL_SKILL), (True, cdr.MPNN_SKILL)])
+@pytest.mark.parametrize("backbone,expected", [(False, "cdr-full-redesign"), (True, "antibody-inverse-folding")])
 def test_CDR8_001_bootstrap_respects_enabled_inverse_and_structure(backbone, expected):
     assert cdr._choose_skill(None, 42, 0, backbone, {cdr.MPNN_SKILL: 1},
         chat_ok=True, strategy="weighted", bootstrap=True) == expected
