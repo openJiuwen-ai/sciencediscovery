@@ -2023,7 +2023,7 @@ test("run_shell pins the environment's current revision at dispatch (W18, F-D)",
     rootRunId: "run-rev", runnerClient: { executionCapability: async () => ({ ready: true }) } as unknown as RunnerClient,
     sessionId: "session-rev",
     store: {
-      assertSessionWritable() {}, assertSessionAllowsRemoteRunner() {},
+      assertSessionWritable() {}, assertSessionAllowsRemoteRunner() {}, assertSessionAllowsRunner() {},
       notifications: { markRead() {} }, npuDeviceSelection: () => [],
       resolveSandboxEgressProxy: () => undefined, shellExecutions: { list: () => [] },
       getSessionSettings: () => ({ effective: {}, overrides: {}, sources: {} }),
