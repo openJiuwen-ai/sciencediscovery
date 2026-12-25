@@ -340,6 +340,180 @@ def _resolve_backend(path: str) -> str:
     return shutil.which(path) or path
 
 
+#: Where the Windows AppContainer launcher looks for the interpreter it starts.
+#: Only the system directories: the host PATH may name private directories that
+#: have not been granted, and a candidate has no reason to exec anything else.
+_APPCONTAINER_PATH = os.pathsep.join(
+    [os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"),
+     os.environ.get("SystemRoot", r"C:\Windows")]
+)
+
+
+def _appcontainer_read_roots() -> List[str]:
+    """The directories the interpreter needs to read in order to start.
+
+    AppContainer is ACL-based: nothing is readable that was not granted, so
+    this has to cover every file the interpreter opens before and while it runs
+    a candidate: the executable, its DLLs and its packages.
+
+    The list is derived from ``sys.executable`` and not from ``sys.prefix`` /
+    ``sysconfig``. Those describe *this* process, which is the right answer
+    only when the candidate runs on this process's own interpreter, and a read
+    grant is not something to hand out on an assumption. What the loader opens
+    first is the executable, so its directory is always granted. A frozen
+    PyInstaller launcher keeps everything it loads beside it in ``_internal``,
+    so that one directory is the whole interpreter. A plain ``python.exe`` on
+    Windows finds its standard library and its packages in that same directory
+    tree, unless it is a venv, whose ``pyvenv.cfg`` ``home`` names the base
+    installation the standard library and the DLLs actually live in. That is
+    read here rather than guessed, and granted too.
+
+    Each root is the directory itself and never a parent of it. A parent would
+    be a wider grant than the interpreter needs, and on Windows the parent of
+    ``C:\\Python312\\python.exe`` is the drive root.
+    """
+    executable = Path(sys.executable).resolve()
+    roots = {str(executable.parent)}
+    # `pyvenv.cfg` sits in the venv's root, one level above `Scripts`.
+    venv = executable.parent.parent
+    base = venv / "pyvenv.cfg"
+    if base.exists():
+        # The venv's root is granted too, and not only read here. Python finds
+        # its packages by reading this file at startup; denied it, the
+        # interpreter inside the container comes up as the bare base
+        # installation, with the venv's site-packages missing from sys.path,
+        # and a candidate that imports numpy fails with ModuleNotFoundError
+        # rather than a permission error. The root holds that file, `Scripts`
+        # and `Lib` alone — a project's own source lives outside it — so
+        # granting it widens nothing but the packages the candidate is meant
+        # to have.
+        roots.add(str(venv))
+        for line in base.read_text(encoding="utf-8").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip().lower() == "home" and value.strip():
+                roots.add(str(Path(value.strip()).resolve()))
+                break
+    return sorted(root for root in roots if Path(root).is_dir())
+
+
+def _appcontainer_read_roots_of_inner(
+    inner: Sequence[str],
+    granted: Sequence[str],
+) -> List[str]:
+    """Read roots for the first ``inner`` script, when it is not covered yet.
+
+    The interpreter launch is ``sys.executable -I *inner`` and ``inner[0]`` is
+    the script Python executes. On Linux the ERA profile binds the whole host
+    filesystem read-only into the sandbox, so a runner script that lives next
+    to this module is reachable as its host path. The AppContainer grants
+    nothing by default (review F25): a source checkout's runner script sits
+    outside the interpreter roots, and without a grant the container cannot
+    read it — the candidate never starts, and the search reports every
+    individual as broken.
+
+    The grant is the script's own directory, read-only, and only when the
+    script is a real file the host can read. A bare name or a file that is
+    already inside a granted root widens nothing and is skipped. Frozen
+    installs carry the runner inside the executable's ``_internal`` tree, so
+    those are covered by the interpreter roots and this adds nothing.
+    """
+    if not inner:
+        return []
+    script = Path(inner[0])
+    if not script.is_absolute():
+        return []
+    try:
+        resolved = script.resolve(strict=True)
+    except OSError:
+        return []
+    if not resolved.is_file():
+        return []
+    try:
+        for root in granted:
+            if resolved.is_relative_to(Path(root).resolve(strict=True)):
+                return []
+    except OSError:
+        pass
+    return [str(resolved.parent)]
+
+
+def _appcontainer_command(
+    scratch: Path,
+    inner: Sequence[str],
+    *,
+    capability: SandboxCapability,
+    timeout: float,
+    extra_env: Optional[Mapping[str, str]] = None,
+) -> Tuple[List[str], Dict[str, str]]:
+    """Wrap ``inner`` in a Windows AppContainer through ``sdbox.exe``.
+
+    The launcher never inherits an environment — it starts the command with a
+    block built from the Windows variables a process needs plus whatever
+    ``--env`` entries it was given — so the candidate's environment is passed
+    here explicitly rather than through ``subprocess.run(env=...)``. The
+    returned ``env`` is for the launcher itself (it needs ``SystemRoot`` to
+    resolve its own imports); the candidate never sees it.
+
+    A fresh profile name per launch: the launcher deletes the profile it
+    created and revokes the grants it made when the launch exits, and a unique
+    name keeps one run's grants from ever being another run's.
+
+    ``--timeout-ms`` is passed as well as the caller's own deadline. The
+    caller ends the candidate and waits for the launcher when its deadline
+    arrives (``sandbox_run.end_confined_run``), which lets the launcher revoke
+    its grants and delete its profile; the launcher's own timeout covers the
+    case where the caller itself was killed and never gets that far.
+    """
+    env = dict(_THREAD_ENV)
+    # `tempfile` checks TMPDIR first and falls back to TEMP/TMP; all three point
+    # at the scratch directory so the three cannot disagree, and so the
+    # candidate's temporaries stay with the rest of its run.
+    for key in ("TMPDIR", "TEMP", "TMP"):
+        env[key] = str(scratch)
+    env["HOME"] = str(scratch)
+    env["PATH"] = _APPCONTAINER_PATH
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if extra_env:
+        env.update(extra_env)
+
+    command = [
+        _appcontainer_launcher(capability.sdbox_path),
+        "--profile", f"sciencediscovery-evolve-{os.getpid()}-{uuid.uuid4().hex[:16]}",
+        "--cwd", str(scratch),
+    ]
+    read_roots = _appcontainer_read_roots()
+    for root in _appcontainer_read_roots_of_inner(inner, read_roots):
+        read_roots.append(root)
+    for root in read_roots:
+        command.extend(("--ro", root))
+    command.extend(("--rw", str(scratch)))
+    for name, value in env.items():
+        command.extend(("--env", f"{name}={value}"))
+    command.extend((
+        "--no-network",
+        "--timeout-ms", str(int(math.ceil(timeout)) * 1000),
+        "--",
+        sys.executable, "-I", *inner,
+    ))
+    # The launcher is the only thing that reads this environment, and it reads
+    # it for the handful of Windows variables it keeps by default.
+    launcher_env = {
+        key: os.environ[key] for key in _DIRECT_ENV_KEYS if os.environ.get(key)
+    }
+    return command, launcher_env
+
+
+def _appcontainer_launcher(path: str) -> str:
+    """``sdbox.exe``, resolved against this process's PATH when given as a name.
+
+    The same reasoning as :func:`_resolve_backend`: the control plane probed a
+    specific launcher, and that is the one that should confine the candidate.
+    """
+    if os.path.isabs(path) or "/" in path or "\\" in path:
+        return path
+    return shutil.which(path) or path
+
+
 def cpu_seconds_for(timeout: float) -> int:
     """The runner's ``--cpu-seconds``. At least 2: a one-second budget is spent
     before an interpreter has finished importing pandas."""
