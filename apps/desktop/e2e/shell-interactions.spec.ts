@@ -667,14 +667,21 @@ test.describe("sidebar", () => {
     await page.locator(".sidebar-drawer-scrim").click({ position: { x: 500, y: 200 } });
     await expect(drawer).toHaveCount(0);
 
-    // Double-clicking a row renames it inside the drawer; Escape leaves the
-    // rename field without closing the drawer.
+    // The row menu opens inline rename inside the drawer; clicking inside the
+    // field must not navigate or close the drawer, and Escape leaves only the
+    // rename field.
     await expand.click();
     await expect(drawer).toBeVisible();
-    await drawer.locator(".side-session-name", { hasText: "轨道分析" }).dblclick();
+    const otherRow = drawer.locator(".side-row.side-sub", { hasText: "轨道分析" });
+    await otherRow.hover();
+    await otherRow.getByRole("button", { name: "会话菜单" }).click();
+    await page.getByRole("menuitem", { name: /重命名/u }).click();
     const rename = drawer.locator(".side-rename-input");
     await expect(rename).toBeVisible();
     await expect(drawer).toBeVisible();
+    await rename.click();
+    await expect(drawer).toBeVisible();
+    await expect(rename).toBeVisible();
     await rename.press("Escape");
     await expect(rename).toHaveCount(0);
     await expect(drawer).toBeVisible();
