@@ -3,7 +3,7 @@
 /** E2E-META
  * Purpose: a researcher draws a formula on the sketchpad and has it read, has an attached photo read the same way, is refused a model that does not read images, and is told plainly where reading is not installed.
  * Steps: owned API with a stand-in reading library; check the reader is available; refuse a text-only model; read strokes; upload a PNG and read it; check the spend and that the Session still answers a turn; restart the API with the library hidden and see the refusal.
- * Environment: immutable compiled Native API, fresh data, ephemeral loopback ports, the gateway Python environment, test/fixtures/stevin-ink-standin first on PYTHONPATH (test/fixtures/stevin-ink-absent for the last step).
+ * Environment: immutable compiled product API with the in-process fake JiuwenSwarm adapter, fresh data, ephemeral loopback ports, the gateway Python environment, test/fixtures/stevin-ink-standin first on PYTHONPATH (test/fixtures/stevin-ink-absent for the last step).
  * Type: mocked. The ink worker, its loopback grant and the API routes are real; the reading library is a stand-in that makes one real chat-completions call with an image; the vision model and the chat model are owned loopback stubs. No real model, library, Runner or memory graph.
  * Credentials: generated own API token and synthetic model keys only; redact all evidence.
  * CostSideEffects: create/delete exact own model/Project fixtures, stop owned processes. No cost.
@@ -213,7 +213,7 @@ finally {
     config: { executor: 'jiuwenswarm', readingLibrary: 'test/fixtures/stevin-ink-standin', runner: 'deliberately unavailable', memoryGraph: false, realModels: false },
     ownedFixtures: { projectId: project?.id, sessionId: session?.id, models: [textModel?.id, visionModel?.id, chatModel?.id] },
     steps, requests, visionCalls,
-    boundary: 'The worker, the grant and the routes are real; the reading library is a stand-in and the models are owned stubs. No recognition quality, no browser evidence.',
+    boundary: 'The worker, the grant and the routes are real, and the Session turn runs on the fake JiuwenSwarm adapter; the reading library is a stand-in and the models are owned stubs. No recognition quality, no browser evidence.',
     serverExit: { code: product?.exitCode, signal: product?.signalCode, pid: product?.pid },
   }, null, 2));
   await writeFile(resolve(directory, 'report.md'), `# Ink reading: ${outcome}\n\nCommit: ${sha ?? 'unknown'}\n\n${steps.map((item) => '- ' + item.name + ': ' + item.status + (item.error ? ' — ' + item.error : '')).join('\n')}\n`);

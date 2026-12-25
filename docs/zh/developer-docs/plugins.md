@@ -106,7 +106,7 @@ runtime 在调用 assembler 前采集检查点，再把固定视图交给 `Dynam
 
 ## 4. Bridge 与统一设置写入
 
-Web 通过独立 `./web` 入口交付受宿主登记的组件/视图工厂；设置宿主提供表单、翻译与图标等能力，项目视图和 Artifact 预览通过各自注册入口装配。不是“上传任意 React 文件立即执行”，也不把数据库、凭据或 NativeAgent 实例交给浏览器。
+Web 通过独立 `./web` 入口交付受宿主登记的组件/视图工厂；设置宿主提供表单、翻译与图标等能力，项目视图和 Artifact 预览通过各自注册入口装配。不是“上传任意 React 文件立即执行”，也不把数据库、凭据或 Agent 实例交给浏览器。
 
 Bridge 复用现有 API bearer 认证和单用户控制面。路径为 `/api/projects/:projectId/plugins`，Session 通过 `?sessionId=...` 限定；路径和 envelope 的 scope 必须一致，Session 必须属于该 Project。
 
