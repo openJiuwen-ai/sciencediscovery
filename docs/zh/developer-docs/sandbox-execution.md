@@ -293,6 +293,8 @@ launch 具体做的事：
 
 当 `run_shell` 显式传入 `ptc_sources`（例如 `["pubmed", "pdb", "uniprot"]`）时，API 会为本次执行启动临时的 HTTP/1.1 JSON 桥接服务（后端直连 `McpGovernanceBroker`），并通过 `PYTHONPATH` 只读注入纯标准库 Python 客户端 `sd_tools`（不修改 `/opt/science-env`）。脚本即可在单次 shell 调用内批量查询、过滤并关联只读 MCP 数据，同时将凭证、限流、缓存和溯源保留在 API 侧。
 
+`sd_tools.batch_call` 自动将长列表分批发送（默认每批最多 20 次调用），按输入顺序返回各项结果，包括失败项。每批请求分别使用指定的超时时间，所有批次共享本次执行的预算。请求失败时停止发送后续批次，可通过 `PtcToolError.partial_results` 获取已完成批次的结果。
+
 - **独立于 `networkPolicy`：** 即使 `networkPolicy` 为 `none`，PTC 仍经由 API 的 MCP broker 访问已启用的内置只读源。该能力默认关闭，按单次 `run_shell` 显式开启。授权卡默认提示即使沙箱禁网，查询内容仍可能发送给外部数据源。展开详情可了解 API 如何代为查询，脚本自身的网络权限保持不变。
 - **平台矩阵与传输协议：** 所有支持的本地 Runner 共用同一套 HTTP/1.1 JSON + 256-bit CSPRNG Bearer Token（`timingSafeEqual` 校验）协议：
   - **Linux / Docker bubblewrap：** 以 `--bind` 挂载单次执行的 Unix domain socket（目录 `0700` / socket `0600`，校验 `sun_path` ≤100 字节）至 `/run/sciencediscovery/ptc.sock`，并以 `--ro-bind` 挂载辅助包至 `/opt/sciencediscovery-ptc`。seccomp 切换为 `"ptc"` 变体（`multiarch-v1-ptc-af-unix`），对 `socket` / `socketpair` 做参数级 BPF（同时校验 `args[0]` 高低 32 位），仅放行 `AF_UNIX`；仍保持 `--unshare-all` 且无 egress bridge，`AF_INET` / `AF_INET6` 继续被内核以 `EPERM` 拒绝。

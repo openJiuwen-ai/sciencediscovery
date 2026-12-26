@@ -153,7 +153,7 @@ import json, sd_tools
 timeouts = []
 def capture(method, path, payload, timeout):
     timeouts.append(timeout)
-    return 200, {"ok": True}
+    return 200, {"ok": True, "results": [{"ok": True}] * len(payload.get("calls", []))}
 sd_tools._request = capture
 sd_tools.call_tool("pubmed", "search")
 sd_tools.batch_call([{}] * ${DEFAULT_PTC_LIMITS.maxBatchSize})
@@ -168,6 +168,52 @@ print(json.dumps(timeouts))
   assert.deepEqual(overrides, [3, 7]);
 });
 
+test("sd_tools splits iterables and keeps earlier outcomes when a later request fails", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-ptc-batch-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const helperDir = await ensurePtcHelperDir(dataDir);
+  await execFileAsync(python, ["-c", `
+import sd_tools
+requests = []
+def capture(method, path, payload=None, timeout=None):
+    if path == "/v1/tools":
+        return 200, {"ok": True, "tools": [], "budgets": {"maxBatchSize": 2}}
+    assert path == "/v1/batch" and timeout == 7
+    requests.append([item["arguments"]["i"] for item in payload["calls"]])
+    if len(requests) == 2:
+        return failure
+    return 200, {"ok": True, "results": [{"ok": True}, {"ok": False}]}
+
+sd_tools._request = capture
+sd_tools.list_tools()
+for invalid in ([], [{}, {}, None]):
+    try:
+        sd_tools.batch_call(invalid)
+        raise AssertionError("expected validation error")
+    except sd_tools.PtcToolError as exc:
+        assert exc.code == "INVALID_INPUT" and not requests
+
+try:
+    sd_tools.batch_call([{}, {}, {"arguments": {"bad": object()}}])
+    raise AssertionError("expected serialization failure before dispatch")
+except TypeError:
+    assert not requests
+
+for failure, code in [
+    ((413, {"ok": False, "error": {"code": "REQUEST_TOO_LARGE"}}), "REQUEST_TOO_LARGE"),
+    ((200, {"ok": True, "results": []}), "PTC_INVALID_RESPONSE"),
+]:
+    requests.clear()
+    try:
+        sd_tools.batch_call(({"arguments": {"i": i}} for i in range(5)), timeout=7)
+        raise AssertionError("expected second request to fail")
+    except sd_tools.PtcToolError as exc:
+        assert exc.code == code
+        assert exc.partial_results == [{"ok": True}, {"ok": False}]
+        assert requests == [[0, 1], [2, 3]]
+`], { env: { ...process.env, PYTHONPATH: helperDir } });
+});
+
 for (const mode of ["unix", "tcp"] as const) {
   test(`Python sd_tools client works over ${mode} transport and surfaces structured PtcToolError`, {
     tags: mode === "unix" ? ["os:linux"] : [],
@@ -177,7 +223,8 @@ for (const mode of ["unix", "tcp"] as const) {
     const dataDir = await mkdtemp(join(tmpdir(), "sd-ptc-py-"));
     t.after(() => rm(dataDir, { recursive: true, force: true }));
     const helperDir = await ensurePtcHelperDir(dataDir);
-    const token = "py-test-token-123";
+    const token = crypto.randomUUID();
+    const batchSizes: number[] = [];
     const socketPath = join(dataDir, "b.sock");
     const server = createServer((req, res) => {
       if (req.headers.authorization !== `Bearer ${token}`) {
@@ -210,10 +257,13 @@ for (const mode of ["unix", "tcp"] as const) {
           return;
         }
         if (req.method === "POST" && req.url === "/v1/batch") {
-          const parsed = JSON.parse(bodyText) as { calls: unknown[] };
+          const parsed = JSON.parse(bodyText) as { calls: { arguments: { query: string } }[] };
+          batchSizes.push(parsed.calls.length);
           res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
             ok: true,
-            results: parsed.calls.map((_, i) => ({ ok: true, invocationId: `b-${i}`, result: { i } })),
+            results: parsed.calls.map(({ arguments: { query } }) => query === "1"
+              ? { ok: false, error: { code: "TOOL_NOT_ALLOWED" } }
+              : { ok: true, invocationId: `b-${query}`, result: { query } }),
           }));
           return;
         }
@@ -226,12 +276,16 @@ for (const mode of ["unix", "tcp"] as const) {
     });
     t.after(() => new Promise<void>((r) => server.close(() => r())));
     const port = mode === "tcp" ? (server.address() as AddressInfo).port : 0;
+    const { maxBatchSize } = DEFAULT_PTC_LIMITS;
+    const count = maxBatchSize * 2 + 1;
     const script = [
       "import json, sd_tools",
       "assert sd_tools.is_available()",
       "tools = sd_tools.list_tools()",
       "res = sd_tools.call_tool('pubmed', 'search', {'query': 'tp53'})",
-      "batch = sd_tools.batch_call([{'source_id': 'pubmed', 'tool_id': 'search', 'arguments': {'query': str(i)}} for i in range(10)])",
+      `batch = sd_tools.batch_call([{'source_id': 'pubmed', 'tool_id': 'search', 'arguments': {'query': str(i)}} for i in range(${count})])`,
+      "assert batch[1]['error']['code'] == 'TOOL_NOT_ALLOWED'",
+      "assert all(item['result']['query'] == str(i) for i, item in enumerate(batch) if i != 1)",
       "err_code = None",
       "try:",
       "    sd_tools.call_tool('pubmed', 'prepare_paper_download', {'identifier': '1'})",
@@ -252,7 +306,8 @@ for (const mode of ["unix", "tcp"] as const) {
     const parsed = JSON.parse(stdout) as { batch: number; err_code: string; res: { records: unknown[] }; tools: number };
     assert.equal(parsed.tools, 1);
     assert.equal(parsed.res.records.length, 1);
-    assert.equal(parsed.batch, 10);
+    assert.equal(parsed.batch, count);
+    assert.deepEqual(batchSizes, [maxBatchSize, maxBatchSize, 1]);
     assert.equal(parsed.err_code, "TOOL_NOT_ALLOWED");
   });
 }

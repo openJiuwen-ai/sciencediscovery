@@ -23,7 +23,7 @@ export const PTC_HELPER_MOUNT_PREFIX = "/opt/sciencediscovery-ptc";
 /** Bind-mounted Unix domain socket path inside Linux bubblewrap. */
 export const PTC_SOCKET_MOUNT_PATH = "/run/sciencediscovery/ptc.sock";
 
-export const PTC_HELPER_VERSION = "2";
+export const PTC_HELPER_VERSION = "3";
 
 // The bridge replies once all workers finish. Allow time for the final
 // response (including a structured timeout) to reach the Python client.
@@ -60,6 +60,7 @@ class PtcToolError(RuntimeError):
 
     def __init__(self, code, message, retryable=False, retry_after_ms=None, invocation_id=None):
         super().__init__("%s: %s" % (code, message))
+        self.partial_results = []
         self.code = code
         self.message = message
         self.retryable = bool(retryable)
@@ -115,7 +116,7 @@ def _request(method, path, payload=None, timeout=60):
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
         raw = response.read().decode("utf-8", errors="replace")
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise PtcToolError("PTC_TRANSPORT_ERROR", str(error), retryable=True) from error
     finally:
         conn.close()
@@ -123,6 +124,8 @@ def _request(method, path, payload=None, timeout=60):
         data = json.loads(raw)
     except ValueError as error:
         raise PtcToolError("PTC_INVALID_RESPONSE", "Bridge returned non-JSON response") from error
+    if not isinstance(data, dict):
+        raise PtcToolError("PTC_INVALID_RESPONSE", "Expected a JSON object from the bridge")
     return response.status, data
 
 
@@ -138,11 +141,18 @@ def _raise_error(error):
     )
 
 
+_batch_size = ${maxBatchSize}
+
+
 def list_tools(timeout=30):
     """Return the read-only MCP tools authorized for this PTC execution."""
     status, data = _request("GET", "/v1/tools", timeout=timeout)
     if status != 200 or not data.get("ok"):
         _raise_error(data.get("error"))
+    global _batch_size
+    size = data.get("budgets", {}).get("maxBatchSize")
+    if type(size) is int and size > 0:
+        _batch_size = size
     return data.get("tools", [])
 
 
@@ -170,17 +180,34 @@ def _normalize_batch_item(item):
 
 
 def batch_call(calls, timeout=${batchTimeoutSeconds}):
-    """Invoke a batch of authorized read-only MCP tools in one HTTP request.
+    """Return one outcome per input in order, splitting large batches automatically.
 
-    Returns a list of per-call outcome dicts: either
-    {"ok": True, "result": ..., "invocationId": ..., "cacheHit": ...} or
-    {"ok": False, "error": {"code": ..., "message": ..., "retryable": ...}}.
+    Each request uses the given timeout and shares the shell's execution budget.
+    Individual failures stay in the list. A request failure stops dispatch and
+    raises PtcToolError with earlier outcomes in partial_results.
     """
-    payload = {"calls": [_normalize_batch_item(item) for item in calls]}
-    status, data = _request("POST", "/v1/batch", payload=payload, timeout=timeout)
-    if status != 200 or not data.get("ok"):
-        _raise_error(data.get("error"))
-    return data.get("results", [])
+    items = [_normalize_batch_item(item) for item in calls]
+    if not items:
+        raise PtcToolError("INVALID_INPUT", "At least one batch call is required")
+    size = _batch_size
+    if len(items) > size:
+        # Check all arguments before a later serialization failure can strand earlier calls.
+        json.dumps(items)
+    results = []
+    for start in range(0, len(items), size):
+        chunk = items[start:start + size]
+        try:
+            status, data = _request("POST", "/v1/batch", payload={"calls": chunk}, timeout=timeout)
+            if status != 200 or not data.get("ok"):
+                _raise_error(data.get("error"))
+            outcomes = data.get("results")
+            if not isinstance(outcomes, list) or len(outcomes) != len(chunk):
+                raise PtcToolError("PTC_INVALID_RESPONSE", "Expected one result per batch item")
+        except PtcToolError as error:
+            error.partial_results = results
+            raise
+        results.extend(outcomes)
+    return results
 `;
 
 const stagedHelpers = new Map<string, Promise<string>>();
