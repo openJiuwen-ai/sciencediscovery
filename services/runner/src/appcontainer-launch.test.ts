@@ -37,7 +37,7 @@ import { EgressGatewayRegistry } from "./egress-gateway.js";
 import { EnvironmentStore } from "./environment-store.js";
 import { KernelManager } from "./kernel-manager.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
-import { appContainerLiveProbe, RunnerReadiness } from "./readiness.js";
+import { appContainerLiveProbe, appContainerShellUtilitiesProbe, APP_CONTAINER_SHELL_WRAPPER, RunnerReadiness } from "./readiness.js";
 import { loadRunnerConfig, sandboxNetworkBanner, sandboxNetworkCapability } from "./server.js";
 
 function epoch(id = "epoch-appcontainer"): PermissionEpoch {
@@ -410,25 +410,22 @@ test("EnvironmentStore.shellCapability reports cmd with only Windows utilities t
     revision: { id: "rev-python" },
   });
   const capability = await available.shellCapability();
-  // W19: the probe is a real spawn, not the old m2-* file-exists check that
-  // advertised utilities which crashed 0xC0000022 inside the container. Every
-  // listed utility must name a tool cmd.exe actually executed during this
-  // test, the shell is cmd.exe semantics, and "bash" is never claimed.
+  // W21: the probe now runs inside the container through the real wrapper
+  // path. This test configures no launcher (config.sdboxPath unset → a bare
+  // "sdbox.exe" name the test host will not spawn successfully), so the
+  // in-container probe fails and the report must fail CLOSED: available=false
+  // with the probe's detail, never a host-probed list presented as container
+  // evidence. The available-with-utilities verdict is covered by the real
+  // launcher test below ("shellCapability reports only container-executed
+  // utilities when a real launcher and interpreter are present").
   assert.equal(capability.name, "cmd");
-  assert.equal(capability.available, true);
-  for (const utility of capability.utilities) {
-    assert.ok(["echo", "type", "findstr", "where", "sort", "more"].includes(utility), `${utility} must be a Windows-native utility`);
-    const probe = spawnSync("cmd.exe", ["/d", "/c", `${utility} /? > NUL 2>&1`], { stdio: "ignore", windowsHide: true });
-    assert.equal(probe.status, 0, `${utility} was reported but does not execute on this host`);
-  }
-  // The list is non-empty on a healthy Windows host (every probe ran during
-  // the test); a fully empty list would mean the host lost cmd.exe.
-  assert.ok(capability.utilities.length > 0, "a healthy Windows host reports at least one runnable utility");
-  // The old report claimed bash with MSYS2 utilities that cannot start in the
-  // container at all; the new report must never mention them.
-  for (const utility of capability.utilities) {
-    assert.doesNotMatch(utility, /^m2-|cat$|grep$|head$|sed$|tail$|wc$/, "MSYS2 utilities must never be advertised");
-  }
+  assert.equal(capability.available, false);
+  assert.deepEqual(capability.utilities, []);
+  assert.match(
+    capability.unavailableReason ?? "",
+    /in-container utility probe|wrapper is unavailable/u,
+    "the unavailable reason must carry the container probe failure, not a host-side message",
+  );
 });
 
 test("executePython and executeShell refuse the routes AppContainer v1 does not carry", async (context) => {
@@ -825,4 +822,93 @@ test("executeShell rejects a queued request whose environment revision moved (W1
     }, undefined, undefined, gateways, undefined, undefined, store),
     (error: Error) => !/Environment revision changed/.test(error.message),
   );
+});
+
+test("appContainerShellUtilitiesProbe reports missing-container and bad-launcher paths without throwing (W21)", async () => {
+  // A nonexistent launcher: the probe resolves not-ok with the container
+  // probe's failure detail, exactly like appContainerLiveProbe — it never
+  // throws and never invents a list.
+  const missing = await appContainerShellUtilitiesProbe("D:/nonexistent/sdbox.exe", "D:/nonexistent/python.exe");
+  assert.equal(missing.utilities.length, 0);
+  assert.match(missing.detail, /in-container utility probe failed/u);
+  // A real launcher but an interpreter that is not one: the container runs,
+  // the wrapper cannot start, no sentinel → no utilities, no throw.
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  if (haveLauncher) {
+    const plainFile = await mkdtemp(join(tmpdir(), "sd-shell-probe-"));
+    try {
+      const stub = join(plainFile, "python.exe");
+      await writeFile(stub, "");
+      const stubResult = await appContainerShellUtilitiesProbe(launcher, stub);
+      assert.equal(stubResult.utilities.length, 0);
+    } finally {
+      await rm(plainFile, { force: true, recursive: true });
+    }
+  }
+});
+
+test("appContainerShellUtilitiesProbe reports only container-executed utilities when a real launcher and interpreter are present (W21)", async (context) => {
+  const realInterpreter = "D:/tmp/scientific-envs/revisions/starter-python/rev-58c9c81db2a0/python.exe";
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  const haveInterpreter = await access(realInterpreter).then(() => true, () => false);
+  if (!haveLauncher || !haveInterpreter) {
+    context.skip("developer machine without the built launcher or starter environment");
+    return;
+  }
+  // One real container launch through the wrapper: every reported utility
+  // must have executed its `/?` inside the container (marker parsed from the
+  // wrapper stdout). On a healthy host with the granted System32 the core
+  // utilities all execute, but the assertion stays on the contract —
+  // whatever is listed is container evidence, and the probe detail carries
+  // the count.
+  const probe = await appContainerShellUtilitiesProbe(launcher, realInterpreter);
+  for (const utility of probe.utilities) {
+    assert.ok(["echo", "type", "findstr", "where", "sort", "more"].includes(utility), `${utility} must be a Windows-native utility`);
+  }
+  assert.match(probe.detail, /in-container utility probe: \d+\/6 executed/u);
+  // The command shape is the dispatch shape (W21's whole point): the wrapper
+  // script handed to `-c` is the exact constant executor.ts launches.
+  assert.equal(APP_CONTAINER_SHELL_WRAPPER.includes("subprocess.run(code, shell=True)"), true);
+});
+
+test("shellCapability reports only container-executed utilities when a real launcher and interpreter are present (W19+W21)", async (context) => {
+  const realInterpreter = "D:/tmp/scientific-envs/revisions/starter-python/rev-58c9c81db2a0/python.exe";
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  const haveInterpreter = await access(realInterpreter).then(() => true, () => false);
+  if (!haveLauncher || !haveInterpreter) {
+    context.skip("developer machine without the built launcher or starter environment");
+    return;
+  }
+  const { dataDir } = await workspace(context);
+  const store = new EnvironmentStore({
+    allowedChannels: [],
+    bwrapPath: "unused",
+    enabled: true,
+    root: resolve(dataDir, "env-store-w21"),
+    runnerVersion: "test",
+    sandboxProvider: "appcontainer",
+    sdboxPath: launcher,
+  });
+  context.after(() => rm(resolve(dataDir, "env-store-w21"), { force: true, recursive: true }));
+  const probeStore = store as unknown as {
+    capability: { available: boolean };
+    resolveRuntime: (revisionId: undefined, language: "python") => unknown;
+  };
+  Object.defineProperty(probeStore, "capability", { get: () => ({ available: true }) });
+  probeStore.resolveRuntime = () => ({
+    interpreterPath: realInterpreter,
+    prefixPath: dirname(realInterpreter),
+    revision: { id: "rev-python", provisioner: "managed" },
+  });
+  const capability = await store.shellCapability();
+  assert.equal(capability.name, "cmd");
+  assert.equal(capability.available, true, `probe detail: ${capability.unavailableReason}`);
+  assert.ok(capability.utilities.length > 0, "a healthy container reports at least one runnable utility");
+  for (const utility of capability.utilities) {
+    assert.ok(["echo", "type", "findstr", "where", "sort", "more"].includes(utility), `${utility} must be a Windows-native utility`);
+    assert.doesNotMatch(utility, /^m2-|cat$|grep$|head$|sed$|tail$|wc$/, "MSYS2 utilities must never be advertised");
+  }
 });

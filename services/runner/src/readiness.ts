@@ -3,8 +3,9 @@
 // you may not use this file except in compliance with the License.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants, access } from "node:fs/promises";
-import { dirname, isAbsolute } from "node:path";
+import { constants, access, mkdtemp, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { detectAppContainerCapability, detectSandboxCapability, detectSeatbeltCapability, appContainerUnusableMessage, sandboxUnusableMessage, procFallbackMessage, disableUsernsOmittedMessage, missingSandboxExecutableMessage } from "@sciencediscovery/sandbox-capability";
 import type { RunnerExecutionCapability, SandboxKind } from "@sciencediscovery/schema";
@@ -17,6 +18,182 @@ export const HOST_SHELL_PATH = "/bin/bash";
 
 /** Marker the live probe demands from the interpreter inside the container. */
 export const APP_CONTAINER_LIVE_MARKER = "SDBOX_LIVE_OK";
+
+/**
+ * The AppContainer shell wrapper (W15, D3 F-B): m2-bash cannot start inside
+ * the container (MSYS2 shared objects and the signal pipe both hit
+ * access-denied), but the environment's python.exe runs fine. This script is
+ * handed to `python -I -S -c` with the agent's shell code on stdin; it runs
+ * the code through cmd.exe (`subprocess.run(..., shell=True)`), streams the
+ * child's stdout/stderr straight to the process's own descriptors (so the
+ * runner's pipe limits still apply), then prints a sentinel line with the
+ * child's exit code that the runner parses below.
+ *
+ * Lives here (not only in executor.ts) so the utility probe below can run the
+ * exact command shape a real shell execution launches — the capability report
+ * then cannot diverge from the dispatch path (W21).
+ */
+export const APP_CONTAINER_SHELL_WRAPPER = [
+  "import subprocess, sys",
+  "code = sys.stdin.read()",
+  "completed = subprocess.run(code, shell=True)",
+  // Text mode + no captured output: inherit the wrapper's own stdout/stderr,
+  // which are the sdbox pipes back to the runner. `-I` also isolates the
+  // wrapper from user site packages; `-S` skips site setup for speed.
+  "sys.stdout.write('\\n__SD_EXIT__:%d\\n' % completed.returncode)",
+  "sys.stdout.flush()",
+  // Exit with the child's code, not 0 (review F34): the runner's stdout
+  // budget can truncate the sentinel line away (a starved stream keeps only
+  // what it captured, never the wrapper's last write). The process-level
+  // exit code survives truncation, so a real nonzero failure can never be
+  // reported as exit 0; the sentinel stays as the primary path because it
+  // also delimits the child's stdout in the parsed result.
+  "sys.exit(completed.returncode)",
+].join("; ");
+
+/** Sentinel the AppContainer shell wrapper prints with the child's exit code. */
+export const APP_CONTAINER_SHELL_EXIT_SENTINEL = "__SD_EXIT__:";
+
+/**
+ * Split a wrapper output stream into the child's real output and the exit
+ * code carried by the sentinel line. The sentinel is the last line the
+ * wrapper writes; the child's own trailing newline (if any) precedes it.
+ */
+export function parseAppContainerShellOutput(
+  stdout: string,
+): { stdout: string; exitCode: number | undefined } {
+  const marker = `\n${APP_CONTAINER_SHELL_EXIT_SENTINEL}`;
+  const index = stdout.lastIndexOf(marker);
+  if (index === -1) {
+    // No sentinel: the wrapper died before finishing (interpreter crash,
+    // hard kill). The runner's own exit code path reports that failure.
+    return { stdout, exitCode: undefined };
+  }
+  const tail = stdout.slice(index + marker.length).trim();
+  const exitCode = Number.parseInt(tail, 10);
+  return {
+    stdout: stdout.slice(0, index + 1),
+    exitCode: Number.isNaN(exitCode) ? undefined : exitCode,
+  };
+}
+
+/** Utilities the AppContainer shell capability probes inside the container. */
+export const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where", "sort", "more"] as const;
+
+/**
+ * One probe line per utility: a minimal command whose OUTPUT proves the tool
+ * executed (echo the marker, produce it through the tool). Not `/?` with an
+ * `&&` on the exit code — cmd's internal commands (`echo /?`, `type /?`,
+ * `sort /?`) print help and exit 1, so an exit-code gate would drop them all
+ * while external ones (findstr/where/more) pass; output evidence is the only
+ * signal that works for both kinds.
+ */
+const APP_CONTAINER_UTILITY_PROBE: Record<(typeof APP_CONTAINER_SHELL_UTILITIES)[number], string> = {
+  // echo: prints the marker itself.
+  echo: "echo __SD_UTIL__echo",
+  // type: echo writes the marker to a temp file, type must print it back. The
+  // probe's cwd is the interpreter's directory (read-only), so the file goes
+  // to %TEMP% — the private writable temp the probe grants, exactly like a
+  // dispatched shell's TEMP.
+  type: "echo __SD_UTIL__type > %TEMP%\\sd-shell-probe.tmp & type %TEMP%\\sd-shell-probe.tmp",
+  // findstr: the marker line must survive the filter. A bare search string,
+  // not /c:"..." — the quoted /c form trips findstr's argument parser inside
+  // the combined script (exit 2, no output), while the bare substring form
+  // reliably passes the line through.
+  findstr: "echo __SD_UTIL__findstr | findstr __SD_UTIL__findstr",
+  // where: an external command, so its exit code is meaningful; gate the
+  // marker on finding a real binary.
+  where: "where findstr > NUL 2>&1 && echo __SD_UTIL__where",
+  // sort: the marker line must come back sorted (single line: passthrough).
+  sort: "echo __SD_UTIL__sort | sort",
+  // more: the marker line must come back through the pager.
+  more: "echo __SD_UTIL__more | more",
+};
+
+/**
+ * W21: probe the AppContainer shell utilities **through the real container
+ * launch path** — the same sdbox.exe call, the same `python -I -S -c
+ * APP_CONTAINER_SHELL_WRAPPER` command shape, the same code-on-stdin contract
+ * a dispatched run_shell uses. One container launch probes every utility: the
+ * probe script is one cmd.exe batch whose per-utility line prints
+ * `__SD_UTIL__<name>` only when the utility actually executed, and the
+ * reported list is parsed out of the wrapper's stdout — a utility the
+ * container could not execute simply never prints its marker.
+ *
+ * Two details mirror the real dispatch exactly (they are the difference
+ * between a probe that proves the dispatch and one that only proves itself):
+ * - the environment block carries a PATH built like a shell execution's
+ *   (`condaActivationPaths(prefix)` then the host PATH; sdbox's default block
+ *   keeps Windows variables but not PATH, and cmd.exe without PATH can find
+ *   neither external utilities nor the interpreter's neighbours);
+ * - the read grants are the runtime roots a real launch grants (review F32).
+ *
+ * The probe profile is throwaway (the launcher deletes it at exit). Returns
+ * the list of utilities that executed inside the container; an empty list
+ * means the container path itself failed (the caller reports the shell
+ * unavailable rather than falling back to a host-side probe — W19's lesson:
+ * a host success is not container evidence).
+ */
+export async function appContainerShellUtilitiesProbe(
+  sdboxExecutable: string,
+  interpreterPath: string,
+  runtimeRoots: readonly string[] = [dirname(interpreterPath)],
+  pathEnvironment?: string,
+): Promise<{ utilities: string[]; detail: string }> {
+  const profile = `sciencediscovery-shell-probe-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+  // Same read-grant shape as appContainerLiveProbe: the interpreter's
+  // directory plus any venv/external roots a real launch grants (F32).
+  const readRoots = [...new Set([...runtimeRoots, dirname(interpreterPath)])];
+  const code = APP_CONTAINER_SHELL_UTILITIES.map((utility) => APP_CONTAINER_UTILITY_PROBE[utility]).join(" & ");
+  // The container's PATH, exactly as a shell dispatch builds it. The default
+  // environment block keeps COMSPEC (cmd.exe itself starts) but no PATH, and
+  // without one cmd cannot resolve `where`, `findstr` or the interpreter's
+  // directory neighbours — the probe would report nothing while a real
+  // execution works.
+  const path = pathEnvironment ?? process.env.PATH ?? "";
+  // A private writable temp, like a dispatched shell's privateTemp: the
+  // probe's cwd is the interpreter directory (read-only), and the type probe
+  // line (plus any tool needing a scratch file) writes to %TEMP% — a real
+  // execution grants its own private temp, so the probe must too or the
+  // probe would under-report tools a dispatched run can actually use.
+  const privateTemp = await mkdtemp(join(tmpdir(), "sd-shell-probe-"));
+  try {
+    // Not the promisified form: this call passes the wrapper's stdin (the
+    // probe script), which the promisify overload drops from its option type.
+    const { stdout } = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+      execFile(sdboxExecutable, [
+        "--profile", profile,
+        ...readRoots.flatMap((root) => ["--ro", root]),
+        "--rw", privateTemp,
+        "--cwd", dirname(interpreterPath),
+        "--network", "none",
+        "--timeout-ms", "15000",
+        ...(path ? ["--env", `PATH=${path}`] : []),
+        "--env", `TEMP=${privateTemp}`,
+        "--env", `TMP=${privateTemp}`,
+        "--",
+        interpreterPath, "-I", "-S",
+        "-c", APP_CONTAINER_SHELL_WRAPPER,
+      ], { timeout: 20_000, maxBuffer: 1024 * 64, windowsHide: true }, (error, stdout, stderr) => {
+        if (error) reject(error);
+        else resolve({ stdout, stderr });
+      }).stdin?.end(code);
+    });
+    const parsed = parseAppContainerShellOutput(stdout);
+    // The probe script itself must have run (wrapper exit sentinel present):
+    // otherwise the container or wrapper failed and no utility is evidence.
+    if (parsed.exitCode === undefined) {
+      return { utilities: [], detail: `in-container utility probe produced no wrapper sentinel (exit output: ${stdout.trim().slice(0, 200) || "none"})` };
+    }
+    const utilities = APP_CONTAINER_SHELL_UTILITIES.filter((utility) => parsed.stdout.includes(`__SD_UTIL__${utility}`));
+    return { utilities, detail: `in-container utility probe: ${utilities.length}/${APP_CONTAINER_SHELL_UTILITIES.length} executed (wrapper exit ${parsed.exitCode})` };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { utilities: [], detail: `in-container utility probe failed: ${message.slice(0, 400)}` };
+  } finally {
+    await rm(privateTemp, { force: true, recursive: true }).catch(() => undefined);
+  }
+}
 
 /**
  * One real in-container trial run (W17, D3 F-C): start the managed

@@ -1468,6 +1468,7 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     provisionerPath: config.provisionerPath,
     root: resolve(config.dataDir, "scientific-envs"),
     runnerVersion: RUNNER_VERSION,
+    ...(config.sdboxPath ? { sdboxPath: config.sdboxPath } : {}),
     sandboxProvider: config.sandboxProvider,
     ...(config.seatbeltPath ? { seatbeltPath: config.seatbeltPath } : {}),
   });

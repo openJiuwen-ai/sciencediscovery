@@ -2328,59 +2328,12 @@ export function runtimeSandboxInterpreterPath(
 
 const SHELL_ALIAS_MOUNT = "/opt/science-python-aliases";
 
-/**
- * The AppContainer shell wrapper (W15, D3 F-B): m2-bash cannot start inside
- * the container (MSYS2 shared objects and the signal pipe both hit
- * access-denied), but the environment's python.exe runs fine. This script is
- * handed to `python -I -S -c` with the agent's shell code on stdin; it runs
- * the code through cmd.exe (`subprocess.run(..., shell=True)`), streams the
- * child's stdout/stderr straight to the process's own descriptors (so the
- * runner's pipe limits still apply), then prints a sentinel line with the
- * child's exit code that the runner parses below.
- */
-const APP_CONTAINER_SHELL_WRAPPER = [
-  "import subprocess, sys",
-  "code = sys.stdin.read()",
-  "completed = subprocess.run(code, shell=True)",
-  // Text mode + no captured output: inherit the wrapper's own stdout/stderr,
-  // which are the sdbox pipes back to the runner. `-I` also isolates the
-  // wrapper from user site packages; `-S` skips site setup for speed.
-  "sys.stdout.write('\\n__SD_EXIT__:%d\\n' % completed.returncode)",
-  "sys.stdout.flush()",
-  // Exit with the child's code, not 0 (review F34): the runner's stdout
-  // budget can truncate the sentinel line away (a starved stream keeps only
-  // what it captured, never the wrapper's last write). The process-level
-  // exit code survives truncation, so a real nonzero failure can never be
-  // reported as exit 0; the sentinel stays as the primary path because it
-  // also delimits the child's stdout in the parsed result.
-  "sys.exit(completed.returncode)",
-].join("; ");
-
-/** Sentinel the AppContainer shell wrapper prints with the child's exit code. */
-const APP_CONTAINER_SHELL_EXIT_SENTINEL = "__SD_EXIT__:";
-
-/**
- * Split a wrapper output stream into the child's real output and the exit
- * code carried by the sentinel line. The sentinel is the last line the
- * wrapper writes; the child's own trailing newline (if any) precedes it.
- */
-export function parseAppContainerShellOutput(
-  stdout: string,
-): { stdout: string; exitCode: number | undefined } {
-  const marker = `\n${APP_CONTAINER_SHELL_EXIT_SENTINEL}`;
-  const index = stdout.lastIndexOf(marker);
-  if (index === -1) {
-    // No sentinel: the wrapper died before finishing (interpreter crash,
-    // hard kill). The runner's own exit code path reports that failure.
-    return { stdout, exitCode: undefined };
-  }
-  const tail = stdout.slice(index + marker.length).trim();
-  const exitCode = Number.parseInt(tail, 10);
-  return {
-    stdout: stdout.slice(0, index + 1),
-    exitCode: Number.isNaN(exitCode) ? undefined : exitCode,
-  };
-}
+// The AppContainer shell wrapper, its exit sentinel and the output parser
+// live in readiness.ts: the capability probe runs the exact command shape a
+// dispatch launches, so the two must be one definition (W21). executor.ts
+// re-exports the parser for its callers and imports the wrapper it launches.
+import { APP_CONTAINER_SHELL_WRAPPER, parseAppContainerShellOutput } from "./readiness.js";
+export { parseAppContainerShellOutput } from "./readiness.js";
 
 /**
  * `python`/`python3` aliases for an environment whose `bin/` ships only a
