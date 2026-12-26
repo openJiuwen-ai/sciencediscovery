@@ -17,6 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:windows
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -134,4 +135,27 @@ test("packageInstallGuidance explains missing win-64 builds with alternatives", 
   }
   assert.equal(packageInstallGuidance("error    libmamba SSL certificate verify failed"), null);
   assert.equal(packageInstallGuidance("disk full"), null);
+});
+
+test("currentUserSid survives a POSIX whoami shadowing the system binary on PATH (#1690)", () => {
+  // Same pin as the api-side platform test: a coreutils `whoami` first on
+  // PATH rejects `/user` and used to break the SID lookup here too. The fix
+  // resolves %SystemRoot%\System32\whoami.exe explicitly. Child process for
+  // the same caching reason.
+  const shimDir = mkdtempSync(join(tmpdir(), "sd-runner-whoami-shadow-"));
+  try {
+    writeFileSync(join(shimDir, "whoami.cmd"), "@echo extra operand '/user'\r\n@exit /b 1\r\n");
+    const probe = spawnSync(
+      process.execPath,
+      ["--import", "tsx", "--input-type=module", "-e", `
+        import { currentUserSid } from ${JSON.stringify(new URL("./win32.js", import.meta.url).href)};
+        console.log(currentUserSid());
+      `],
+      { encoding: "utf8", env: { ...process.env, PATH: `${shimDir};${process.env.PATH}` }, timeout: 30_000 },
+    );
+    assert.equal(probe.status, 0, `child failed: ${probe.stderr}\nstdout: ${probe.stdout}`);
+    assert.match(probe.stdout, /S-1-\d+(?:-\d+)+/, `the SID must come from the real system whoami, not the shadowing shim: ${probe.stdout}`);
+  } finally {
+    rmSync(shimDir, { force: true, recursive: true });
+  }
 });
