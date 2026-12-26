@@ -12321,6 +12321,14 @@
       "source": "api-journey",
       "type": "existing-driver",
       "priority": "P0"
+    },
+    {
+      "id": "APIJ-057",
+      "scenario": "sandbox-appcontainer-shell-journey",
+      "anchor": "test/api/sandbox-appcontainer-shell-journey.mjs",
+      "source": "api-journey",
+      "type": "existing-driver",
+      "priority": "P0"
     }
   ]
 }

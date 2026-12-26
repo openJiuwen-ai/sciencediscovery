@@ -53,8 +53,10 @@ import {
   externalHostEnvironment,
   externalPathKey,
   externalPlatformName,
+  externalRuntimeRoots,
   probeExternalEnvironment,
 } from "./external-environment.js";
+import { appContainerShellUtilitiesProbe } from "./readiness.js";
 
 import micromambaManifest from "./micromamba-releases.json" with { type: "json" };
 import { EnvironmentAccess } from "./environment-access.js";
@@ -71,7 +73,7 @@ import {
 } from "./environment-paths.js";
 // [windows-desktop] win-64 binary name (.exe), conda interpreter layout
 // and rename retry live in the platform adaptation layer ().
-import { environmentInterpreterPath, environmentShellPath, environmentShellUtilityPath, micromambaBinaryName, packageInstallGuidance, renameReplace, starterPackages } from "./platform/index.js";
+import { condaActivationPaths, environmentInterpreterPath, environmentShellPath, environmentShellUtilityPath, micromambaBinaryName, packageInstallGuidance, renameReplace, starterPackages } from "./platform/index.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { withProxyFetch, proxyProcessEnvironment, redactNetworkError, type NetworkProxy } from "@sciencediscovery/network";
 
@@ -132,7 +134,9 @@ const MANAGED_SHELL_UTILITIES = ["cat", "grep", "head", "sed", "tail", "wc"] as 
  * W19: tools the AppContainer shell (cmd.exe semantics through the F-B python
  * wrapper) can really execute. MSYS2 utilities cannot start inside the
  * container (W15), so the Windows-native equivalents are listed and each is
- * verified by an actual spawn before it is reported.
+ * verified **inside the container** (W21) through the same wrapper a
+ * dispatched run_shell launches before it is reported. The canonical list and
+ * the probe live in readiness.ts (`appContainerShellUtilitiesProbe`).
  */
 const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where", "sort", "more"] as const;
 /** W19 review: cache the AppContainer utility probe so readiness polls don't respawn every call. */
@@ -180,6 +184,12 @@ export interface EnvironmentStoreConfig {
   provisionerPath?: string;
   root: string;
   runnerVersion: string;
+  /**
+   * Windows AppContainer launcher (sdbox.exe); the W21 in-container utility
+   * probe launches it exactly like a dispatched shell execution. Absent on
+   * POSIX providers, where no AppContainer path exists.
+   */
+  sdboxPath?: string;
   /** Resolved sandbox provider; capability follows the provider actually in use. */
   sandboxProvider?: "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   /** macOS sandbox-exec; defaults to /usr/bin/sandbox-exec. */
@@ -768,18 +778,23 @@ export class EnvironmentStore {
         return { available: false, name: "cmd", utilities: [],
           unavailableReason: bounded(this.capability.unavailableReason ?? "The managed environment for the AppContainer shell is unavailable") };
       }
+      let runtime: EnvironmentRuntime;
       try {
-        this.resolveRuntime(undefined, "python");
+        runtime = this.resolveRuntime(undefined, "python");
       } catch (error) {
         return { available: false, name: "cmd", utilities: [],
           unavailableReason: bounded(error instanceof Error ? error.message : String(error)) };
       }
-      const utilities = await this.appContainerShellUtilities();
+      // W21: the utilities are probed inside the container through the real
+      // wrapper path. An empty list means the container probe itself failed —
+      // report the shell unavailable with the probe's detail instead of
+      // advertising host-side tools (W19's original defect).
+      const utilities = await this.appContainerShellUtilities(runtime);
       return utilities.length
         ? { available: true, name: "cmd", utilities,
             unavailableReason: undefined }
         : { available: false, name: "cmd", utilities: [],
-            unavailableReason: "The AppContainer shell wrapper is unavailable: cmd.exe did not execute on this host" };
+            unavailableReason: bounded(`The AppContainer shell wrapper is unavailable: ${this.appContainerShellUtilitiesProbeDetail ?? "the in-container utility probe returned no runnable tools"}`) };
     }
     if (!this.capability.available) {
       return { available: false, name: "bash", utilities: [],
@@ -806,35 +821,53 @@ export class EnvironmentStore {
   }
 
   /**
-   * W19 review follow-up: the Windows-native utility probe, cached for a
-   * bounded time. The original synchronous spawnSync loop blocked the Runner
+   * W19 review follow-up + W21: the Windows-native utility probe, cached for
+   * a bounded time. The original synchronous spawnSync loop blocked the Runner
    * event loop on every capability/health call (RunnerReadiness.get() re-runs
-   * the shell probe per request); execFile is async and the result is reused
-   * for APP_CONTAINER_SHELL_PROBE_TTL_MS. Still a host-side probe of the
-   * wrapper's cmd.exe semantics — running every probe through sdbox.exe
-   * (in-container) is tracked as W21; the live trial run in readiness already
-   * exercises the real container launch path once.
+   * the shell probe per request); the result is reused for
+   * APP_CONTAINER_SHELL_PROBE_TTL_MS. Since W21 the probe runs **inside the
+   * container** — one sdbox.exe launch through the same
+   * `python -I -S -c APP_CONTAINER_SHELL_WRAPPER` shape a dispatched
+   * run_shell uses — so the reported list is container evidence, not host
+   * evidence (a host-side cmd.exe success says nothing about the container's
+   * ACL grants or the wrapper path). A probe that cannot run the container
+   * (missing launcher, launch failure) yields an empty list, and
+   * shellCapability() then reports the shell unavailable — fail-closed, the
+   * opposite of advertising host-probed tools the container cannot execute.
    */
   private appContainerShellUtilitiesCache?: { at: number; utilities: string[] };
+  private appContainerShellUtilitiesProbeDetail?: string;
 
-  private async appContainerShellUtilities(): Promise<string[]> {
+  private async appContainerShellUtilities(runtime: EnvironmentRuntime): Promise<string[]> {
     const now = Date.now();
     if (this.appContainerShellUtilitiesCache
       && now - this.appContainerShellUtilitiesCache.at < APP_CONTAINER_SHELL_PROBE_TTL_MS) {
       return this.appContainerShellUtilitiesCache.utilities;
     }
-    const utilities: string[] = [];
-    for (const utility of APP_CONTAINER_SHELL_UTILITIES) {
-      // `/?` prints help and exits 0 only when the tool really executes; a
-      // missing tool fails to launch, a broken one fails the run.
-      const ok = await new Promise<boolean>((resolve) => {
-        execFile("cmd.exe", ["/d", "/c", `${utility} /? > NUL 2>&1`], { windowsHide: true, timeout: 10_000 },
-          (error) => resolve(!error));
-      });
-      if (ok) utilities.push(utility);
-    }
-    this.appContainerShellUtilitiesCache = { at: now, utilities };
-    return utilities;
+    // No launcher path means the container probe cannot run at all; an empty
+    // list then makes shellCapability report unavailable instead of falling
+    // back to a host probe (W21: no container evidence, no claim).
+    const launcher = this.config.sdboxPath ?? "sdbox.exe";
+    // Read grants mirror a real execution (review F32): the prefix (venv root
+    // with pyvenv.cfg / conda env root) plus the external runtime roots.
+    const runtimeRoots = [
+      runtime.prefixPath,
+      ...(runtime.revision.provisioner === "external"
+        ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
+        : []),
+    ];
+    // The container's PATH, built exactly as the executor builds a shell
+    // dispatch's (condaActivationPaths(prefix) then the host PATH): sdbox's
+    // default environment block keeps no PATH, and without one the probe's
+    // cmd.exe cannot resolve any external utility.
+    const pathEnvironment = [
+      ...condaActivationPaths(runtime.prefixPath),
+      process.env.PATH ?? "",
+    ].filter(Boolean).join(delimiter);
+    const probe = await appContainerShellUtilitiesProbe(launcher, runtime.interpreterPath, runtimeRoots, pathEnvironment);
+    this.appContainerShellUtilitiesProbeDetail = probe.detail;
+    this.appContainerShellUtilitiesCache = { at: now, utilities: probe.utilities };
+    return probe.utilities;
   }
 
   async initialize(): Promise<void> {
