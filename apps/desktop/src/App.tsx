@@ -299,6 +299,10 @@ export function App({ initialToken }: Props) {
     turnActive: state.running,
     onScheduleActive: setScheduleActive,
   });
+  // A task belongs to the Session that listed it; never paint it under another.
+  const activeAutomationTask = automationTask !== undefined && automationTask.sessionId === state.sessionId
+    ? automationTask
+    : undefined;
   useEffect(() => {
     if (!scheduleActive || state.sessionId === undefined) return undefined;
     const timer = setInterval(() => { void actions.refreshOpenSession(); }, 3_000);
@@ -306,6 +310,12 @@ export function App({ initialToken }: Props) {
   }, [actions.refreshOpenSession, scheduleActive, state.sessionId]);
   useEffect(() => {
     setSessionView("conversation");
+  }, [state.sessionId]);
+  // A task detail opened from a Session's card belongs to that Session. Leaving
+  // the Session drops it instead of mounting the old Session's task under the
+  // new one (#2360 H1).
+  useEffect(() => {
+    setAutomationTask(undefined);
   }, [state.sessionId]);
   // A Git Skill import keeps running in the API across a reload, but switching
   // its new packages on is the client's work. Pick the job back up once the
@@ -645,11 +655,11 @@ export function App({ initialToken }: Props) {
   // thing the tab shows, so a selected one keeps the tab: without it, opening
   // a research's card landed on 产物 and the panel never appeared.
   useEffect(() => {
-    if (panelGroup !== "task" || automationTask !== undefined) return;
+    if (panelGroup !== "task" || activeAutomationTask !== undefined) return;
     const selected = idea.views.some((view) => view.research.id === ideaResearchId);
     if (taskTabKept(evolve.runs.length, selected)) return;
     setPanelGroup("artifacts");
-  }, [automationTask, evolve.runs.length, idea.views, ideaResearchId, panelGroup]);
+  }, [activeAutomationTask, evolve.runs.length, idea.views, ideaResearchId, panelGroup]);
 
   // A search is created by the server while the agent's turn is running, and
   // the list is not polled until one is active. The created event is therefore
@@ -2569,11 +2579,11 @@ export function App({ initialToken }: Props) {
           subagent={openSubagent}
           subagentLoading={subagentLoading && (openSubagent?.steps.length ?? 0) === 0}
           subagentStale={subagentStale}
-          task={automationTask !== undefined
+          task={activeAutomationTask !== undefined
             ? <AutomationPage
               client={client}
-              initialTask={automationTask}
-              key={`${state.sessionId}:${automationTask.id}`}
+              initialTask={activeAutomationTask}
+              key={`${state.sessionId}:${activeAutomationTask.id}`}
               onClose={closeAutomationTask}
               onOpenSession={(sessionId) => {
                 if (sessionId !== state.sessionId) {

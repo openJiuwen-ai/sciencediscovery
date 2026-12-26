@@ -69,3 +69,56 @@ test("the dispatcher delivers a due scheduled prompt once through the run enqueu
   assert.equal(schedules.history(owner, recurring.id)[0]!.state, "delivered");
   dispatcher.close();
 });
+
+test("H4: concurrent dispatcher ticks enqueue a due scheduled prompt once while delivery awaits", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  let now = Date.parse("2026-01-01T00:00:00Z");
+  const notifications = new AgentNotifications(db, () => false, () => now);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const enqueued: Array<{ sessionId: string; prompt: string }> = [];
+  const schedules = new ScheduleService(db, {
+    clock: () => now,
+    newSessionId: () => "reserved-session",
+    sessionStatus: () => "active",
+    deliver: async (request) => {
+      enqueued.push({ sessionId: request.targetSessionId, prompt: request.prompt });
+      await gate;
+      return { sessionId: request.targetSessionId, runId: `run-${enqueued.length}` };
+    },
+  });
+  const store = {
+    notifications, schedules,
+    getSession: (id: string) => id === "session" ? { id } : undefined,
+    listSessionRuns: async () => [] as SessionRun[],
+  } as unknown as SessionStore;
+  let notificationWakes = 0;
+  const dispatcher = new NotificationDispatcher(store, async () => { notificationWakes++; return {} as SessionRun; }, () => {});
+  const owner = { sessionId: "session", agentId: "main" };
+  const task = schedules.create(owner, {
+    projectId: "project", title: "Recurring", prompt: "Check the deployment",
+    timing: { kind: "every", seconds: 60 }, target: "this_session",
+  });
+  now += 60_000;
+
+  const first = dispatcher.tick();
+  const second = dispatcher.tick();
+  assert.equal(enqueued.length, 1, "the first pass is awaiting the delivery handler");
+  await second;
+  assert.equal(await schedules.tick(), 0, "a direct schedule tick also skips the in-flight pass");
+  release();
+  await first;
+  await dispatcher.tick();
+
+  assert.equal(enqueued.length, 1, "concurrent ticks enqueue the due occurrence once");
+  assert.deepEqual(enqueued[0], { sessionId: "session", prompt: "Check the deployment" });
+  assert.equal(notificationWakes, 0, "no extra model wake is started for the schedule itself");
+  assert.equal(schedules.history(owner, task.id).length, 1);
+  const after = schedules.get(owner, task.id);
+  assert.equal(after.state, "active");
+  assert.equal(after.nextAt, new Date(now + 60_000).toISOString());
+  assert.equal(after.lastDelivery?.state, "delivered");
+  assert.equal(after.lastDelivery?.runId, "run-1");
+  dispatcher.close();
+});

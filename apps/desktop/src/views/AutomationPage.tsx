@@ -265,7 +265,7 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
   const [selectedId, setSelectedId] = useState<string | undefined>(initialTask?.id);
   const [mode, setMode] = useState<ViewMode>(initialTask || initialScheduleId ? "edit" : "list");
   const [openTabs, setOpenTabs] = useState<Array<{ key: string; isNew?: boolean }>>(() => initialKey ? [{ key: initialKey }] : []);
-  const [activeTabKey, setActiveTabKey] = useState(initialKey);
+  const [activeTabKey, setActiveTabKey] = useState<string | undefined>(initialKey || undefined);
   const newTabSeq = useRef(1);
   const [tab, setTab] = useState<EditorTab>("rules");
   const [form, setForm] = useState<FormState>(initialTask ? formFromTask(initialTask) : emptyForm);
@@ -278,6 +278,9 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
   const [infoOpen, setInfoOpen] = useState(false);
   const [missing, setMissing] = useState(false);
   const deleteTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Tasks this panel has seen in a loaded list; a tab whose task later stops
+   *  being listed was deleted outside this view and must not stay editable. */
+  const knownTaskIds = useRef<Set<string>>(new Set(initialTask ? [initialTask.id] : []));
 
   const selected = useMemo(() => schedules.find((task) => task.id === selectedId), [schedules, selectedId]);
 
@@ -327,6 +330,45 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
     return () => { if (deleteTimer.current) clearTimeout(deleteTimer.current); };
   }, [armedDelete]);
 
+  // A tab whose task was listed before and is no longer listed (deleted from
+  // the list or another window) must not keep an editable stale form.
+  useEffect(() => {
+    const present = new Set(schedules.map((task) => task.id));
+    for (const id of present) knownTaskIds.current.add(id);
+    const stale = openTabs.filter((entry) => !entry.isNew && knownTaskIds.current.has(entry.key) && !present.has(entry.key));
+    if (stale.length === 0) return;
+    for (const entry of stale) knownTaskIds.current.delete(entry.key);
+    const staleKeys = new Set(stale.map((entry) => entry.key));
+    const remaining = openTabs.filter((entry) => !staleKeys.has(entry.key));
+    setOpenTabs(remaining);
+    if (activeTabKey === undefined || !staleKeys.has(activeTabKey)) return;
+    const index = openTabs.findIndex((entry) => entry.key === activeTabKey);
+    const next = remaining[Math.min(index, remaining.length - 1)];
+    setActionsOpen(false);
+    setTab("rules");
+    setError(undefined);
+    setDeliveries([]);
+    if (next === undefined) {
+      setActiveTabKey(undefined);
+      setSelectedId(undefined);
+      if (mode !== "list") onClose();
+      return;
+    }
+    setActiveTabKey(next.key);
+    if (next.isNew) {
+      setMode("new");
+      setSelectedId(undefined);
+      setForm(emptyForm());
+      return;
+    }
+    const task = schedules.find((entry) => entry.id === next.key);
+    if (task) {
+      setMode("edit");
+      setSelectedId(next.key);
+      setForm(formFromTask(task));
+    }
+  }, [activeTabKey, mode, onClose, openTabs, schedules]);
+
   useEffect(() => {
     if (mode === "list" || tab !== "history" || selectedId === undefined || !sessionId) return undefined;
     const controller = new AbortController();
@@ -339,31 +381,43 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
     return () => controller.abort();
   }, [client, mode, selectedId, sessionId, tab]);
 
+  const refresh = () => {
+    setError(undefined);
+    void load();
+  };
+
   const openList = () => {
     setActionsOpen(false);
     setMode("list");
     setSelectedId(undefined);
+    setActiveTabKey(undefined);
     setError(undefined);
     setTab("rules");
   };
 
   const activateTab = (tab: { key: string; isNew?: boolean }) => {
     setActionsOpen(false);
-    setActiveTabKey(tab.key);
     setTab("rules");
     setError(undefined);
     setDeliveries([]);
     if (tab.isNew) {
+      setActiveTabKey(tab.key);
       setMode("new");
       setSelectedId(undefined);
       setForm(emptyForm());
       return;
     }
-    const task = schedules.find((entry) => entry.id === tab.key)
-      ?? (initialTask !== undefined && initialTask.id === tab.key ? initialTask : undefined);
+    const task = schedules.find((entry) => entry.id === tab.key);
+    if (task === undefined) {
+      // The task is gone: never show the previously active task's form under
+      // this tab; drop the stale tab and keep the neighbour or list.
+      closeTab(tab.key);
+      return;
+    }
+    setActiveTabKey(tab.key);
     setMode("edit");
     setSelectedId(tab.key);
-    if (task) setForm(formFromTask(task));
+    setForm(formFromTask(task));
   };
 
   const openNew = () => {
@@ -474,7 +528,8 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
     try {
       await deleteSchedule(client, sessionId, task.id, task.updatedAt);
       setSchedules((current) => current.filter((entry) => entry.id !== task.id));
-      if (selectedId === task.id) closeTab(task.id);
+      // Close the deleted task's tab whether it was active or in the background.
+      closeTab(task.id);
     } catch (reason) {
       setError(errorMessage(reason, TEXT.automation.errors.delete));
     } finally {
@@ -513,8 +568,7 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
       {editing ? (
         <div className="automation-tabstrip">
           {openTabs.map((tab) => {
-            const task = schedules.find((entry) => entry.id === tab.key)
-              ?? (initialTask !== undefined && initialTask.id === tab.key ? initialTask : undefined);
+            const task = schedules.find((entry) => entry.id === tab.key);
             const label = tab.isNew
               ? TEXT.automation.editorTitleNew
               : tab.key === activeTabKey ? (form.title.trim() || task?.title || TEXT.automation.editorTitleNew) : (task?.title ?? tab.key);
@@ -617,6 +671,20 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
               {TEXT.automation.tabs.history}
             </button>
             <span className="automation-tab-icons">
+              {mode === "edit" ? (
+                <button aria-label={TEXT.automation.actions.backToList} onClick={openList} title={TEXT.automation.actions.backToList} type="button">
+                  <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" viewBox="0 0 24 24" width="16">
+                    <path d="M15 6l-6 6 6 6" />
+                  </svg>
+                </button>
+              ) : null}
+              {mode === "edit" ? (
+                <button aria-label={TEXT.automation.refresh} disabled={loading} onClick={refresh} title={TEXT.automation.refresh} type="button">
+                  <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" viewBox="0 0 24 24" width="16">
+                    <path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4" />
+                  </svg>
+                </button>
+              ) : null}
               <button aria-label={TEXT.automation.subtitle} onClick={() => setInfoOpen((open) => !open)} title={TEXT.automation.subtitle} type="button">
                 <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" viewBox="0 0 24 24" width="16">
                   <circle cx="12" cy="12" r="8.5" /><path d="M12 10.5v5M12 7.8v.2" />
@@ -824,7 +892,7 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
           </div>
           {tab === "rules" ? (
             <footer className="automation-panel-foot">
-              <button className="automation-discard" disabled={saving} onClick={() => closeTab(activeTabKey)} type="button">{TEXT.automation.actions.cancel}</button>
+              <button className="automation-discard" disabled={saving} onClick={() => { if (activeTabKey !== undefined) closeTab(activeTabKey); }} type="button">{TEXT.automation.actions.cancel}</button>
               <button className="automation-save" disabled={saving || !dirty} onClick={() => void save()} type="button">
                 {saving ? TEXT.automation.actions.saving : mode === "new" ? TEXT.automation.actions.create : TEXT.automation.actions.save}
               </button>

@@ -293,3 +293,106 @@ test("a task created in the panel is reachable from the conversation after the p
   await created.locator(".schedule-task-card-open").click();
   await expect(page.locator(".automation-detail-title")).toHaveText("面板创建任务");
 });
+
+test("H1 switching sessions closes the task detail instead of editing the old session's task", { tag: ["@ui-st", "@category:st", "@os:linux"] }, async ({ page }) => {
+  const messages = (prefix: string) => [
+    { content: "管理定时任务", createdAt: CREATED_AT, id: `${prefix}-m1`, role: "user" },
+    { content: "好的。", createdAt: CREATED_AT, id: `${prefix}-m2`, role: "assistant" },
+  ];
+  const sessionA = makeSession({ id: "session-a", messages: messages("a"), title: "会话A" });
+  const sessionB = makeSession({ id: "session-b", messages: messages("b"), title: "会话B" });
+  const makeTask = (id: string, sessionId: string, title: string): Task => ({
+    id, sessionId, agentId: "main", projectId: sessionA.projectId,
+    title, prompt: `${title}的内容`,
+    timing: { kind: "every", expression: "60", intervalSeconds: 60 },
+    target: "this_session", state: "active", createdAt: CREATED_AT, updatedAt: CREATED_AT,
+    nextAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  let tasks: Task[] = [
+    makeTask("task-a", sessionA.id, "会话A的任务"),
+    makeTask("task-b", sessionB.id, "会话B的任务"),
+  ];
+  const requests: Array<{ method: string; path: string; sessionId: string; body?: Record<string, unknown> }> = [];
+  await installMockApi(page, { sessions: [sessionA, sessionB] });
+  await page.route("**/api/sessions/*/idea-tree/research", (route) => route.fulfill({ json: { items: [] } }));
+  await page.route("**/api/sessions/*/idea-tree/graph*", (route) => route.fulfill({ json: { graph: null, hasIdeaTreeRun: false, treeIds: [] } }));
+  await page.route("**/api/sessions/*/schedules**", async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const path = new URL(request.url()).pathname;
+    const segments = path.split("/");
+    const sessionId = decodeURIComponent(segments[3]!);
+    const id = segments[5] ? decodeURIComponent(segments[5]) : undefined;
+    const body = method === "GET" ? undefined : request.postDataJSON() as Record<string, unknown>;
+    requests.push({ method, path, sessionId, ...(body ? { body } : {}) });
+    if (method === "GET" && segments[6] === "history") return route.fulfill({ json: { deliveries: [] } });
+    if (method === "GET" && id === undefined) {
+      const own = tasks.filter((task) => task.sessionId === sessionId);
+      return route.fulfill({ json: { schedules: own, total: own.length } });
+    }
+    if (method === "GET") {
+      const found = tasks.find((task) => task.id === id && task.sessionId === sessionId);
+      return route.fulfill({ status: found ? 200 : 404, json: found ?? { error: "missing" } });
+    }
+    if (method === "PATCH") {
+      const current = tasks.find((task) => task.id === id && task.sessionId === sessionId);
+      if (!current) return route.fulfill({ status: 404, json: { error: "missing" } });
+      if (typeof body?.expectedUpdatedAt === "string" && body.expectedUpdatedAt !== current.updatedAt) {
+        return route.fulfill({ status: 409, json: { code: "SCHEDULE_CONFLICT", error: "conflict" } });
+      }
+      const updated: Task = {
+        ...current,
+        title: String(body?.title ?? current.title),
+        updatedAt: new Date(Date.now() + 1_000).toISOString(),
+      };
+      tasks = tasks.map((task) => task.id === id ? updated : task);
+      return route.fulfill({ json: updated });
+    }
+    if (method === "DELETE") {
+      tasks = tasks.filter((task) => !(task.id === id && task.sessionId === sessionId));
+      return route.fulfill({ json: { deleted: true } });
+    }
+    return route.fulfill({ status: 404, json: { error: "not mocked" } });
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".task-head-title")).toHaveText("会话A");
+  const cardA = page.locator(".schedule-task-card").filter({ hasText: "会话A的任务" });
+  await expect(cardA).toHaveCount(1);
+  await cardA.locator(".schedule-task-card-open").click();
+  const panel = page.locator(".automation-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel.locator(".automation-detail-title")).toHaveText("会话A的任务");
+  await panel.locator(".automation-field input").first().fill("会话A未保存修改");
+
+  // Switch to session B: the old session's task must not be shown or saved here.
+  const showSidebar = page.getByRole("button", { name: "Show sidebar", exact: true });
+  if (await showSidebar.isVisible()) await showSidebar.click();
+  await page.locator(".side-session").filter({ hasText: "会话B" }).click();
+  await expect(page.locator(".task-head-title")).toHaveText("会话B");
+  await expect(page.locator(".automation-panel")).toHaveCount(0);
+  await expect(page.locator(".automation-detail-title")).toHaveCount(0);
+  await expect(page.locator('input[placeholder*="每 5 分钟"]')).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("会话A未保存修改");
+
+  // Session B's own card opens session B's task and saves against session B.
+  const cardB = page.locator(".schedule-task-card").filter({ hasText: "会话B的任务" });
+  await expect(cardB).toHaveCount(1, { timeout: 8_000 });
+  await cardB.locator(".schedule-task-card-open").click();
+  await expect(panel.locator(".automation-detail-title")).toHaveText("会话B的任务");
+  await panel.locator(".automation-field input").first().fill("会话B修改");
+  await panel.getByRole("button", { name: "保存修改" }).click();
+  await expect(panel.locator(".automation-detail-title")).toHaveText("会话B修改");
+  const patches = requests.filter((entry) => entry.method === "PATCH");
+  expect(patches).toHaveLength(1);
+  expect(patches[0]!.sessionId).toBe("session-b");
+  expect(patches[0]!.path).toBe("/api/sessions/session-b/schedules/task-b");
+  expect(patches[0]!.body?.expectedUpdatedAt).toBe(CREATED_AT);
+  expect(requests.some((entry) => entry.method === "PATCH" && entry.sessionId === "session-a")).toBe(false);
+
+  // Returning to session A does not resurrect the task detail that was open before.
+  if (await showSidebar.isVisible()) await showSidebar.click();
+  await page.locator(".side-session").filter({ hasText: "会话A" }).click();
+  await expect(page.locator(".task-head-title")).toHaveText("会话A");
+  await expect(page.locator(".automation-panel")).toHaveCount(0);
+});

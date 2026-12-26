@@ -34,6 +34,17 @@ function input(overrides: Partial<ScheduleCreateInput> = {}): ScheduleCreateInpu
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function countHistoryOf(db: DatabaseSync, scheduleId: string): number {
+  return Number((db.prepare("SELECT COUNT(*) AS count FROM schedule_deliveries WHERE schedule = ?").get(scheduleId) as { count: number }).count);
+}
+
 function expectCode(run: () => unknown, code: string, status?: number) {
   assert.throws(run, (error: unknown) => {
     assert.ok(error instanceof ScheduleError, error instanceof Error ? error.message : String(error));
@@ -386,6 +397,188 @@ test("list filters by active state with pagination", (t) => {
   assert.equal(service.listSession(main.sessionId).total, 3);
   const history = service.historyForSession(main.sessionId, first.id);
   assert.deepEqual(history, []);
+});
+
+test("H4: pausing a task while its delivery handler is awaiting stops later slots and records one delivery", async (t) => {
+  let gate: ReturnType<typeof deferred<ScheduleDeliveryResult>> | undefined;
+  const state = fixture(t, {
+    deliver: async (request) => await gate!.promise.then(() => ({ sessionId: request.targetSessionId, runId: "run-in-flight" })),
+  });
+  const { service, delivered, advance } = state;
+  const task = service.create(main, input({ timing: { kind: "every", seconds: 60 } }));
+  advance(60_000);
+  gate = deferred();
+  const pending = service.tick();
+  assert.equal(delivered.length, 1, "the handler started and is awaiting its result");
+  const paused = service.pause(main, task.id);
+  assert.equal(paused.state, "paused");
+  assert.equal(paused.nextAt, undefined);
+  gate.resolve({ sessionId: main.sessionId });
+  assert.equal(await pending, 1);
+  const after = service.get(main, task.id);
+  assert.equal(after.state, "paused");
+  assert.equal(after.nextAt, undefined);
+  assert.equal(after.lastDelivery?.state, "delivered");
+  assert.equal(after.lastDelivery?.runId, "run-in-flight");
+  assert.equal(service.history(main, task.id).length, 1, "the in-flight delivery is recorded once");
+  advance(600_000);
+  assert.equal(await service.tick(), 0, "the paused task delivers no further occurrence");
+  assert.equal(delivered.length, 1);
+  assert.equal(service.history(main, task.id).length, 1);
+});
+
+test("H4: updating a task while its delivery handler is awaiting keeps the edit and records one delivery", async (t) => {
+  let gate: ReturnType<typeof deferred<ScheduleDeliveryResult>> | undefined;
+  const state = fixture(t, {
+    deliver: async (request) => await gate!.promise.then(() => ({ sessionId: request.targetSessionId, runId: "run-edited" })),
+  });
+  const { service, delivered, advance } = state;
+  const task = service.create(main, input({ timing: { kind: "every", seconds: 60 } }));
+  advance(60_000);
+  gate = deferred();
+  const pending = service.tick();
+  assert.equal(delivered.length, 1);
+  const edited = service.update(main, task.id, { prompt: "Edited prompt", timing: { kind: "every", seconds: 120 } });
+  assert.equal(edited.prompt, "Edited prompt");
+  assert.equal(edited.timing.intervalSeconds, 120);
+  assert.equal(edited.state, "active");
+  assert.equal(edited.nextAt, iso(BASE + 180_000));
+  gate.resolve({ sessionId: main.sessionId });
+  assert.equal(await pending, 1);
+  const after = service.get(main, task.id);
+  assert.equal(after.prompt, "Edited prompt");
+  assert.equal(after.state, "active");
+  assert.equal(after.nextAt, iso(BASE + 180_000), "recording the in-flight delivery does not overwrite the edited next time");
+  assert.equal(after.lastDelivery?.state, "delivered");
+  assert.equal(after.lastDelivery?.runId, "run-edited");
+  assert.equal(service.history(main, task.id).length, 1);
+  advance(60_000); // t = 120 s, the old cadence slot
+  assert.equal(await service.tick(), 0, "the superseded cadence slot is not delivered");
+  advance(60_000); // t = 180 s, the edited cadence slot
+  assert.equal(await service.tick(), 1);
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered[1]!.prompt, "Edited prompt");
+  assert.equal(service.get(main, task.id).nextAt, iso(BASE + 300_000));
+  assert.equal(service.history(main, task.id).length, 2);
+});
+
+test("H4: concurrent tick calls deliver a due occurrence exactly once", async (t) => {
+  let gate: ReturnType<typeof deferred<ScheduleDeliveryResult>> | undefined;
+  const state = fixture(t, {
+    deliver: async (request) => await gate!.promise.then(() => ({ sessionId: request.targetSessionId, runId: "run-once" })),
+  });
+  const { service, delivered, advance, db } = state;
+  const task = service.create(main, input({ timing: { kind: "every", seconds: 60 } }));
+  advance(60_000);
+  gate = deferred();
+  const first = service.tick();
+  const second = service.tick();
+  assert.equal(await second, 0, "a concurrent tick skips while a delivery pass is in flight");
+  assert.equal(delivered.length, 1);
+  gate.resolve({ sessionId: main.sessionId });
+  assert.equal(await first, 1);
+  assert.equal(delivered.length, 1);
+  assert.equal(await service.tick(), 0, "the claimed slot is not delivered again after the pass finishes");
+  assert.equal(delivered.length, 1);
+  const after = service.get(main, task.id);
+  assert.equal(after.state, "active");
+  assert.equal(after.nextAt, iso(BASE + 120_000));
+  assert.equal(after.lastDelivery?.state, "delivered");
+  const historyRows = Number((db.prepare("SELECT COUNT(*) AS count FROM schedule_deliveries WHERE schedule = ?").get(task.id) as { count: number }).count);
+  assert.equal(historyRows, 1, "exactly one history entry exists for the occurrence");
+  assert.equal(service.history(main, task.id).length, 1);
+});
+
+test("H5: deleting a task while its delivery handler is awaiting leaves no orphan history", async (t) => {
+  let gate: ReturnType<typeof deferred<ScheduleDeliveryResult>> | undefined;
+  const state = fixture(t, {
+    deliver: async (request) => await gate!.promise.then(() => ({ sessionId: request.targetSessionId, runId: "run-orphan" })),
+  });
+  const { service, delivered, advance, db } = state;
+  const task = service.create(main, input({ timing: { kind: "every", seconds: 60 } }));
+  advance(60_000);
+  gate = deferred();
+  const pending = service.tick();
+  assert.equal(delivered.length, 1);
+  assert.deepEqual(service.delete(main, task.id), { id: task.id, deleted: true });
+  gate.resolve({ sessionId: main.sessionId });
+  assert.equal(await pending, 1);
+  expectCode(() => service.get(main, task.id), "SCHEDULE_NOT_FOUND", 404);
+  expectCode(() => service.history(main, task.id), "SCHEDULE_NOT_FOUND", 404);
+  assert.equal(countHistoryOf(db, task.id), 0, "a successful in-flight delivery leaves no orphan history after delete");
+  advance(600_000);
+  assert.equal(await service.tick(), 0);
+  assert.equal(delivered.length, 1);
+  assert.equal(countHistoryOf(db, task.id), 0);
+
+  // A failing in-flight delivery after delete also leaves no orphan history.
+  let failingGate: ReturnType<typeof deferred<ScheduleDeliveryResult>> | undefined;
+  const failing = fixture(t, {
+    deliver: async () => {
+      await failingGate!.promise;
+      throw new Error("handler exploded");
+    },
+  });
+  const second = failing.service.create(main, input({ prompt: "Fails after delete", timing: { kind: "every", seconds: 60 } }));
+  failing.advance(60_000);
+  failingGate = deferred();
+  const failingPending = failing.service.tick();
+  assert.equal(failing.delivered.length, 1);
+  failing.service.delete(main, second.id);
+  failingGate.resolve({ sessionId: main.sessionId });
+  assert.equal(await failingPending, 1);
+  expectCode(() => failing.service.history(main, second.id), "SCHEDULE_NOT_FOUND", 404);
+  assert.equal(countHistoryOf(failing.db, second.id), 0, "a failed in-flight delivery leaves no orphan history after delete");
+});
+
+test("H5: without a delivery handler due occurrences stay unclaimed and a later process delivers at most once", async (t) => {
+  const state = fixture(t);
+  const { delivered, advance } = state;
+  const headless = state.makeService({ deliver: undefined });
+  const task = headless.create(main, input({ title: "Offline", prompt: "Offline delivery", timing: { kind: "every", seconds: 60 } }));
+  advance(1_000_000); // many intervals missed with no delivery channel
+  assert.equal(await headless.tick(), 0);
+  assert.equal(delivered.length, 0);
+  const unclaimed = headless.get(main, task.id);
+  assert.equal(unclaimed.state, "active");
+  assert.equal(unclaimed.nextAt, iso(BASE + 60_000), "the pending occurrence is restored, not claimed");
+  assert.equal(unclaimed.updatedAt, iso(BASE), "leaving the occurrence unclaimed leaves updatedAt unchanged");
+  assert.equal(unclaimed.lastDelivery, undefined);
+  assert.equal(headless.history(main, task.id).length, 0);
+
+  // Restart into a process with a delivery handler: one catch-up delivery, not a burst.
+  const restarted = state.makeService();
+  assert.equal(await restarted.tick(), 1);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0]!.dueAt, BASE + 60_000);
+  const afterRestart = restarted.get(main, task.id);
+  assert.equal(afterRestart.state, "active");
+  assert.equal(afterRestart.nextAt, iso(BASE + 1_020_000), "nextAt is the first future slot, not a missed one");
+  assert.equal(afterRestart.lastDelivery?.state, "delivered");
+  assert.equal(afterRestart.lastDelivery?.dueAt, iso(BASE + 60_000));
+  assert.equal(restarted.history(main, task.id).length, 1);
+  assert.equal(await restarted.tick(), 0);
+  assert.equal(delivered.length, 1);
+
+  // Attaching a handler later with setDelivery behaves the same way at the next slot.
+  advance(20_000); // t = 1 020 000, exactly the next slot
+  const late = state.makeService({ deliver: undefined });
+  assert.equal(await late.tick(), 0);
+  assert.equal(late.get(main, task.id).nextAt, iso(BASE + 1_020_000), "the second process also leaves the occurrence unclaimed");
+  assert.equal(delivered.length, 1);
+  late.setDelivery(async (request) => {
+    delivered.push(request);
+    return { sessionId: request.targetSessionId, runId: "run-late" };
+  });
+  assert.equal(await late.tick(), 1);
+  assert.equal(delivered.length, 2);
+  const afterLate = late.get(main, task.id);
+  assert.equal(afterLate.state, "active");
+  assert.equal(afterLate.nextAt, iso(BASE + 1_080_000));
+  assert.equal(afterLate.lastDelivery?.runId, "run-late");
+  assert.equal(late.history(main, task.id).length, 2);
+  assert.equal(await late.tick(), 0);
+  assert.equal(delivered.length, 2);
 });
 
 test("archiving and deleting a Session pauses or removes its scheduled tasks", (t) => {
