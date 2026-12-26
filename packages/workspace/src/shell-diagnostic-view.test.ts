@@ -93,3 +93,42 @@ test("Shell model view omits networkPolicy for a legacy result that does not car
   const metadata = JSON.parse(response.content[0]!.text.split("\n")[0]!) as Record<string, unknown>;
   assert.equal("networkPolicy" in metadata, false);
 });
+
+test("Shell model view surfaces networkPolicyDowngraded when the runner adapted the epoch's policy (F31)", async () => {
+  // F31: the AppContainer has no egress broker, so the runner downgrades a
+  // non-none policy snapshot to none instead of failing closed. The model
+  // needs the flag to tell a user-granted `none` apart from a runner-adapted
+  // one — the run's output is trustworthy, its network assumptions are not.
+  const result = {
+    executionId: "probe", exitCode: 0, stdout: "offline result", stderr: "",
+    networkPolicy: "none", networkPolicyDowngraded: true,
+  } as unknown as ShellExecutionResult;
+  const execution = { id: "probe", state: "completed", outcome: "succeeded", result } as AgentShellExecution;
+  for (const entry of ["synchronous", "managed"] as const) {
+    const tools = createWorkspaceTools(process.cwd(), {
+      enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+      executeShell: async () => result,
+      ...(entry === "managed" ? { shellExecutions: {
+        start: async () => execution, wait: async () => execution, get: async () => execution, list: () => [execution],
+        logs: async () => { throw new Error("unused"); }, cancel: async () => execution,
+      } } : {}),
+    });
+    const response = await tools.find(tool => tool.name === "run_shell")!.execute("call", { command: "offline work" });
+    const metadata = JSON.parse(response.content[0]!.text.split("\n")[0]!) as Record<string, unknown>;
+    assert.equal(metadata.networkPolicy, "none", entry);
+    assert.equal(metadata.networkPolicyDowngraded, true, `${entry}: the downgrade flag must reach the model`);
+  }
+});
+
+test("Shell model view omits networkPolicyDowngraded when nothing was downgraded (F31)", async () => {
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    executeShell: async () => ({
+      executionId: "probe", exitCode: 0, stdout: "ok", stderr: "", networkPolicy: "none",
+    }) as ShellExecutionResult,
+  });
+  const response = await tools.find(tool => tool.name === "run_shell")!.execute("call", { command: "true" });
+  const metadata = JSON.parse(response.content[0]!.text.split("\n")[0]!) as Record<string, unknown>;
+  assert.equal(metadata.networkPolicy, "none");
+  assert.equal("networkPolicyDowngraded" in metadata, false, "a user-granted none must not claim a downgrade");
+});

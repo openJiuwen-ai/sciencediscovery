@@ -74,7 +74,8 @@
       "values": [
         "none",
         "bubblewrap",
-        "seatbelt"
+        "seatbelt",
+        "appcontainer"
       ],
       "default": "none"
     },

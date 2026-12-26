@@ -79,6 +79,10 @@
 #      否则会每轮都全量重建一次却什么也改变不了。签名记录「哪些包因何陈旧」
 #      和两侧的时间戳：没重写任何文件的重建得到同一个签名，而换入更旧的产物
 #      会得到不同的签名。
+#      还有一个重建修不好的死角：tsc 从不删产物。rebase 带入上游删源的重构后，
+#      旧的 dist/<name>.js 留在原地；code 阶段容忍它（warn 后照样盖章），dist
+#      阶段却按新鲜度门禁 die，按提示「先跑 code 重建」也清不掉。所以 code 阶段
+#      在 build 之前先跑一次 --prune-orphans，把门禁自己会点名的孤儿删掉。
 #
 # 版本号备忘：产物名 = artifactName 模板（electron-builder.yml），其中 ${version} 直接
 # 展开 application/package.json 的 version（含 rc 连字符形式，如 0.5.0-rc1）。
@@ -309,6 +313,25 @@ gate_artifact_freshness() {
   return "$rc"
 }
 
+# 清理「源已不存在的产物」（孤儿）。只删门禁自己会点名的那一类文件，所以不会
+# 误伤有源产物；删除失败（rc=2）必须 die——那不是重建能修的问题，照「陈旧」处理
+# 只会让每一轮都卡在同一个地方。老 checkout 没有这个参数时静默跳过。
+prune_orphaned_output() {
+  local checker="$REPO/scripts/check-artifact-freshness.mjs"
+  [[ -f "$checker" ]] || return 0
+  local out rc=0
+  out="$(node "$checker" --root "$REPO" --prune-orphans 2>&1)" || rc=$?
+  if [[ $rc -eq 2 ]]; then
+    printf '%s\n' "$out" >&2
+    die "孤儿产物清理没能完成（见上）。有文件删不掉时手工删除后重跑。"
+  fi
+  # `|| true`: a run with nothing to remove is the common case, and grep
+  # exiting 1 on "no match" must not abort the script under set -e/pipefail.
+  printf '%s\n' "$out" | grep -E '^check-artifact-freshness: removed ' | while IFS= read -r line; do
+    log "产物清理: ${line#check-artifact-freshness: removed }（源已不存在，tsc 不会删）"
+  done || true
+}
+
 # --------------------------------------------------------------------------
 # code —— 同步代码并全量构建
 do_code() {
@@ -355,6 +378,12 @@ do_code() {
 
   log "== code: pnpm install（根仓库） =="
   pnpm -C "$REPO" install --frozen-lockfile
+  # 清掉「源已不存在的产物」再构建。tsc 是增量的且从不删文件：rebase 带入上游
+  # 删源的重构后，旧的 dist/<name>.js 留在原地，重建多少次都清不掉——code 阶段
+  # 会容忍它（warn 后照样盖章），dist 阶段却按新鲜度门禁直接 die，出包卡死在
+  # 一个「按提示重建也修不好」的死循环里（2026-12-24 实测：services/api 的
+  # agent-watches.js/.d.ts）。清理范围严格等于门禁会点名的孤儿，不会碰有源产物。
+  prune_orphaned_output
   log "== code: pnpm build（全 workspace，约 2-4 分钟） =="
   # 坑 1 的完整形态：shim 拦的不只是 assemble 的批量删除。vite build 每次都会
   # 清空 outDir（Desktop renderer dist/assets 实测 88 个文件），超过每轮 50 个的额度就
@@ -403,6 +432,30 @@ ensure_services_pyinstaller() {
     || die "sd-services PyInstaller 安装失败"
   "$py" -c "import PyInstaller" >/dev/null 2>&1 \
     || die "sd-services venv 安装后仍无法 import PyInstaller"
+}
+
+# Windows AppContainer 启动器（issue #1690，设计决策 D6）。安装包必须携带
+# sdbox.exe，否则随包 Runner 无法提供沙箱执行。它是编译产物（已 gitignore），
+# 不入库：每次出包前由 native/sdbox/sdbox.c 现场编译（单文件、数秒）。
+# 编译器：任意 x86_64-windows-gnu C 编译器，build-sdbox.mjs 默认找 zig
+# （ZIG 环境变量或 PATH 上的 zig），不需要 Visual Studio。CI 的 windows-desktop
+# job 先安装固定版本的 zig 再调用本脚本。
+# 没有 sdbox.c（旧分支/裁剪过的树）时跳过并说明；有源码但编不出来则中止：
+# 一个"声称支持 AppContainer 却没有启动器"的安装包不能发出去。
+ensure_sdbox() {
+  local src="$REPO/native/sdbox/sdbox.c"
+  if [[ ! -f "$src" ]]; then
+    warn "  [WARN] 未找到 $src —— 本次安装包不带 AppContainer 启动器"
+    return 1
+  fi
+  log "== dist: 编译 AppContainer 启动器 sdbox.exe =="
+  node "$REPO/scripts/build-sdbox.mjs" || die "sdbox.exe 编译失败：需要 zig（https://ziglang.org/download/）或设 ZIG 指向 zig 可执行文件"
+  [[ -f "$REPO/native/sdbox/sdbox.exe" ]] || die "build-sdbox.mjs 未生成 native/sdbox/sdbox.exe"
+  # 探针自检：证明这次编出来的二进制在构建机上真能起 AppContainer 进程。
+  # 只打印结果不据此中止——构建机可能禁止 AppContainer（如沙箱化的 CI 容器），
+  # 那属于运行环境限制，不是二进制损坏；runner 启动时会再做同一探针并如实回退。
+  node "$REPO/native/sdbox/escape-check.mjs" || warn "  [WARN] sdbox escape-check 未全过（见上方输出）；安装包仍会携带该二进制，Runner 启动时会复核能力"
+  return 0
 }
 
 # --------------------------------------------------------------------------
@@ -711,8 +764,12 @@ do_dist() {
   log "== dist: 壳目录（$(basename "$WIN_DESKTOP")）依赖 =="
   pnpm -C "$WIN_DESKTOP" install --frozen-lockfile
 
+  # 先编启动器，再让 assemble 以 --expect-sdbox 语义组包：编不出来就在
+  # 跑完几十分钟的 NSIS 之前失败，而不是发一个不带启动器的安装包。
+  SD_EXPECT_SDBOX=1
+  ensure_sdbox || SD_EXPECT_SDBOX=0
   log "== dist: shell 打包、payload 组装和自检、NSIS 安装包 =="
-  pnpm -C "$WIN_DESKTOP" dist --publish never
+  SD_EXPECT_SDBOX="$SD_EXPECT_SDBOX" pnpm -C "$WIN_DESKTOP" dist --publish never
 
   local exe2=""
   if [[ -f "$(this_build_installer "$version")" ]]; then exe2="$(this_build_installer "$version")"; fi

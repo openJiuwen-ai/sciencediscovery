@@ -24,7 +24,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { PermissionEpoch } from "@sciencediscovery/schema";
 
 import { executePython, executeShell } from "./executor.js";
-import { SessionEnvProfileStore, sedimentableVariables } from "./session-env-profile.js";
+import { APP_CONTAINER_PROFILE_RESERVED_KEYS, SessionEnvProfileStore, sedimentableVariables } from "./session-env-profile.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
 
 const BWRAP_PATH = process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap";
@@ -405,4 +405,23 @@ test("sedimentable variable policy filters reserved, blocked, and malformed keys
     SCIENCEDISCOVERY_SKILL_EXTENSIONS_DIR: "/workspace/.sciencediscovery/skill-extensions",
   });
   assert.deepEqual(variables, { FOO: "ok", SAFE_TOKEN: "123" });
+});
+
+test("the W20 encoding keys stay sedimentable outside the AppContainer domain (review F39)", () => {
+  // F39: reserving PYTHONUTF8/PYTHONIOENCODING/MPLCONFIGDIR globally silently
+  // dropped session variables on bubblewrap/Seatbelt/direct, where the Runner
+  // sets no such pins. The default domain must keep carrying them; only the
+  // AppContainer domain (its launch owns those pins) filters them out.
+  const dump = {
+    FOO: "ok",
+    MPLCONFIGDIR: "/home/user/.matplotlib",
+    PYTHONIOENCODING: "utf-8",
+    PYTHONUTF8: "1",
+  };
+  assert.deepEqual(sedimentableVariables(dump), dump, "default domain carries all four");
+  assert.deepEqual(
+    sedimentableVariables(dump, APP_CONTAINER_PROFILE_RESERVED_KEYS),
+    { FOO: "ok" },
+    "AppContainer domain drops the three pinned keys",
+  );
 });

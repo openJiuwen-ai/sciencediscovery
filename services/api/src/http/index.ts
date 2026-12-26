@@ -286,7 +286,7 @@ import {
 
 import { isDeliveredRun, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { ExternalWorkspaceError } from "../store/external-workspace.js";
-import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
+import { providerBadgeLabel, unsandboxedApprovalModeMessage, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
 import { ModelSecretKeyError, modelSecretKey, normalizeApiToken, warmModelSecretKey } from "../store/secrets.js";
 import { remoteWorkspaceKey, syncRemoteWorkspace } from "../remote-runner.js";
@@ -830,6 +830,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     evolveOrchestrator,
     evolveRunTokens,
     evolveRuntimeFactory,
+    executionGovernance,
     ideaResearch,
     ideaTreeAuthorities,
     ideaTreeRepository,
@@ -854,6 +855,24 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   /** How much room a package operation has. The test seam lets a case report a
    *  short volume without filling one; production measures `dataDir`'s. */
   const skillLibraryCatalog = new SkillLibraryCatalog(config.dataDir);
+  /**
+   * F16 / issue #1690: `always_allow` skips every approval on the host, so it
+   * is only offered when the execution provider actually runs a sandbox. The
+   * badge text comes from the router's single wording source; a provider that
+   * cannot prove its sandbox (probe error, sandbox=none, sandbox unusable)
+   * falls back to the direct badge, which is what the user is really getting.
+   */
+  const alwaysAllowRefusal = async (): Promise<string | undefined> => {
+    if (await executionGovernance.sandboxed()) return undefined;
+    let badge: ExecutionBadge = "direct";
+    try {
+      const capability = await platform.executionRouter.capability();
+      badge = platform.executionRouter.registry.get(capability.provider)?.badge ?? "direct";
+    } catch {
+      // Probe error already means unsandboxed; keep the direct badge wording.
+    }
+    return unsandboxedApprovalModeMessage(badge);
+  };
   /** The Skill marketplace reads the hub and keeps the last good catalog under
    *  the data directory. Its proxy policy is read per request, like every other
    *  outbound caller's, so a setting changed in between applies to the next one. */
@@ -946,7 +965,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
         artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
         ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
-        config, memoryGraphClient, evolveRuntimeFactory,
+        config, memoryGraphClient, evolveRuntimeFactory, executionGovernance,
       );
       return continuation;
     },
@@ -2586,7 +2605,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (url.pathname === "/api/settings" && request.method === "PUT") {
-        sendJson(response, 200, await store.replaceGlobalSettings(await readJson<RuntimeSettingsOverrides>(request)));
+        const body = await readJson<RuntimeSettingsOverrides>(request);
+        // F16: a saved default of `always_allow` would hand every session
+        // created without an explicit mode the unsandboxed bypass, so the
+        // default obeys the same gate as the per-Session switch.
+        if (body.defaultApprovalMode === "always_allow") {
+          const refusal = await alwaysAllowRefusal();
+          if (refusal) return sendError(response, 409, refusal, "APPROVAL_MODE_REQUIRES_SANDBOX");
+        }
+        sendJson(response, 200, await store.replaceGlobalSettings(body));
         return;
       }
       if (url.pathname === "/api/settings/clear-model-if-current" && request.method === "POST") {
@@ -3075,7 +3102,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
           artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
           ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
-          config, memoryGraphClient, evolveRuntimeFactory);
+          config, memoryGraphClient, evolveRuntimeFactory, executionGovernance);
         return;
       }
       const teardownKernelMatch = url.pathname.match(/^\/api\/runtime-status\/kernels\/([^/]+)\/teardown$/);
@@ -4208,6 +4235,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (body.workspaceKind !== "external" && externalRoot) {
           throw new SessionStoreHttpError("A managed Project does not take an external folder", 400);
         }
+        // F16: a Project default of always_allow applies to every Session the
+        // Project creates, so it passes the same sandbox gate as an explicit
+        // Session choice before anything is persisted.
+        if (body.settingsOverrides?.defaultApprovalMode === "always_allow") {
+          const refusal = await alwaysAllowRefusal();
+          if (refusal) return sendError(response, 409, refusal, "APPROVAL_MODE_REQUIRES_SANDBOX");
+        }
         const project = await store.createProject(body.name ?? "", body.settingsOverrides, body.remoteRunnerHostIds, body.runnerIds, body.description,
           body.workspaceKind === "external" ? externalRoot : undefined);
         try {
@@ -4261,9 +4295,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (projectSettingsMatch && request.method === "PUT") {
+        const body = await readJson<RuntimeSettingsOverrides>(request);
+        if (body.defaultApprovalMode === "always_allow") {
+          const refusal = await alwaysAllowRefusal();
+          if (refusal) return sendError(response, 409, refusal, "APPROVAL_MODE_REQUIRES_SANDBOX");
+        }
         sendJson(response, 200, await store.replaceProjectSettings(
           projectSettingsMatch[1]!,
-          await readJson<RuntimeSettingsOverrides>(request),
+          body,
         ));
         return;
       }
@@ -4401,6 +4440,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const body = await readJson<CreateSessionRequest>(request);
         if (body.modelId && body.settingsOverrides?.modelId && body.modelId !== body.settingsOverrides.modelId) {
           return sendError(response, 400, "modelId conflicts with settingsOverrides.modelId");
+        }
+        // F16: `always_allow` skips approvals on the host, so it is refused
+        // unless the execution provider runs a real sandbox.
+        if (body.approvalMode === "always_allow") {
+          const refusal = await alwaysAllowRefusal();
+          if (refusal) return sendError(response, 409, refusal, "APPROVAL_MODE_REQUIRES_SANDBOX");
         }
         const settingsOverrides: RuntimeSettingsOverrides = {
           ...body.settingsOverrides,
@@ -4731,7 +4776,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
             artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
             ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
-            config, memoryGraphClient, evolveRuntimeFactory,
+            config, memoryGraphClient, evolveRuntimeFactory, executionGovernance,
           );
         }
         sendJson(response, 200, store.getConnectorConfigurationRequest(sessionId, decided.id) ?? decided);
@@ -4770,6 +4815,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // recording a no-op re-selection and the "from" side of the audit entry.
         const previousApprovalMode = requestedApprovalMode ? store.getSession(sessionId)?.approvalMode : undefined;
         if (requestedApprovalMode && previousApprovalMode !== requestedApprovalMode) {
+          // F16: switching to `always_allow` needs a real sandbox behind the
+          // provider; the 400 above (mixed changes) and the 404 (missing
+          // session) keep their precedence over this refusal.
+          if (requestedApprovalMode === "always_allow") {
+            const refusal = await alwaysAllowRefusal();
+            if (refusal) return sendError(response, 409, refusal, "APPROVAL_MODE_REQUIRES_SANDBOX");
+          }
           const teardown = await teardownSessionKernels(sessionId, "Approval mode changed; persistent memory was lost");
           const modeChange = await store.setApprovalMode(
             sessionId,
@@ -5424,6 +5476,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           config,
           memoryGraphClient,
           evolveRuntimeFactory,
+          executionGovernance,
         );
         sendJson(response, 201, run);
         return;
@@ -5551,6 +5604,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           config,
           memoryGraphClient,
           evolveRuntimeFactory,
+          executionGovernance,
         );
         sendJson(response, 201, run);
         return;
@@ -5635,7 +5689,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
           artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
           ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
-          config, memoryGraphClient, evolveRuntimeFactory);
+          config, memoryGraphClient, evolveRuntimeFactory, executionGovernance);
         sendJson(response, 200, run);
         return;
       }
@@ -5649,14 +5703,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
             artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
             ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
-            config, memoryGraphClient, evolveRuntimeFactory);
+            config, memoryGraphClient, evolveRuntimeFactory, executionGovernance);
           return;
         }
         await cancelSessionRun(response, store, sessionId, runId, shellExecutionRunnerFor(sessionId));
         scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
           artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
           ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
-          config, memoryGraphClient, evolveRuntimeFactory);
+          config, memoryGraphClient, evolveRuntimeFactory, executionGovernance);
         return;
       }
 
@@ -6465,7 +6519,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
           artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
           ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId,
-          config, memoryGraphClient, evolveRuntimeFactory);
+          config, memoryGraphClient, evolveRuntimeFactory, executionGovernance);
         return;
       }
 
@@ -6495,6 +6549,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           config,
           memoryGraphClient,
           evolveRuntimeFactory,
+          executionGovernance,
         );
         return;
       }
@@ -6796,7 +6851,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     (batch) => createNotificationRun(store, skillLibraryCatalog, batch),
     (sessionId) => scheduleSessionRuns(store, runnerClient, provenanceRecorder, mcpBroker, webBroker,
       mcpRegistry, mcpCatalog, artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
-      ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId, config, memoryGraphClient, evolveRuntimeFactory));
+      ideaTreeAuthorities, ideaTreeRepository(sessionId), memoryGraphSink, sessionId, config, memoryGraphClient, evolveRuntimeFactory, executionGovernance));
   let notificationTimer: ReturnType<typeof setInterval> | undefined;
   let exportPreviewTimer: ReturnType<typeof setInterval> | undefined;
   let notificationClosed = false;
@@ -6864,7 +6919,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             store, runnerClient, provenanceRecorder, mcpBroker, webBroker, mcpRegistry, mcpCatalog,
             artifactManager, paperService, remoteCompute, skillCatalog, skillLibraryCatalog,
             ideaTreeAuthorities, ideaTreeRepository(session.id), memoryGraphSink, session.id,
-            config, memoryGraphClient, evolveRuntimeFactory,
+            config, memoryGraphClient, evolveRuntimeFactory, executionGovernance,
           );
         } catch (error) {
           store.withdrawConnectorAutoApply(session.id, pending.id);

@@ -132,7 +132,10 @@ describe("the first-run setup wizard", () => {
     // probe: ok/failed speak only when the switch is OFF; optedOut is the
     // honest line when it is ON, and it names the switch (not
     // "restore + restart") as the way back. [F14] notApplicable is gone —
-    // the IPC normalizes non-darwin verdicts to null.
+    // the IPC answers null for a host with no desktop sandbox.
+    // [windows-desktop] Windows is sandboxed by default too (#1690); its two
+    // sentences and two launcher failCodes are pinned alongside, and must
+    // never point at an opt-in switch Windows does not have.
     const original = getLanguage();
     for (const lang of ["zh-CN", "en"] as const) {
       setLanguage(lang);
@@ -146,6 +149,15 @@ describe("the first-run setup wizard", () => {
       assert.ok(status.failCause["spawn-error"], `missing failCause.spawn-error in ${lang}`);
       assert.ok(status.failCause.signal, `missing failCause.signal in ${lang}`);
       assert.ok(status.failCause["exit-code"], `missing failCause.exit-code in ${lang}`);
+      assert.ok(status.okWindows, `missing sandboxStatus.okWindows in ${lang}`);
+      assert.ok(status.failedWindows, `missing sandboxStatus.failedWindows in ${lang}`);
+      assert.ok(status.failCause["launcher-refused"], `missing failCause["launcher-refused"] in ${lang}`);
+      assert.ok(status.failCause.timeout, `missing failCause.timeout in ${lang}`);
+      assert.ok(status.attachedWindows, `missing sandboxStatus.attachedWindows in ${lang}`);
+      assert.ok(status.failCauseWindows["spawn-error"], `missing failCauseWindows["spawn-error"] in ${lang}`);
+      assert.ok(status.failCauseWindows["exit-code"], `missing failCauseWindows["exit-code"] in ${lang}`);
+      assert.ok(status.failCauseWindows["launcher-refused"], `missing failCauseWindows["launcher-refused"] in ${lang}`);
+      assert.ok(status.failCauseWindows.timeout, `missing failCauseWindows.timeout in ${lang}`);
     }
     setLanguage("zh-CN");
     assert.ok(TEXT.settings.network.sandbox.status.failed.includes("无沙箱"),
@@ -156,6 +168,23 @@ describe("the first-run setup wizard", () => {
       "the opted-out line names the switch as the way back");
     assert.ok(TEXT.settings.network.sandbox.status.optedOut.includes("重启"),
       "the opted-out line says a restart applies the change");
+    // [windows-desktop] The Windows sentences speak the Windows sandbox's
+    // name, keep the per-run confirmation promise, and — [F41] — the ok line
+    // states the truth that evolution candidates are sandboxed on Windows
+    // too (they run direct only when the probe fails), never claiming they
+    // run outside. The Windows failure causes speak Windows semantics (a
+    // missing sdbox.exe, an inconclusive probe), never macOS Seatbelt/MDM.
+    const zhWindowsOk = TEXT.settings.network.sandbox.status.okWindows;
+    assert.ok(zhWindowsOk.includes("AppContainer"), "the Windows ok line names the AppContainer sandbox");
+    assert.ok(zhWindowsOk.includes("单独确认"), "the Windows ok line keeps the per-run confirmation promise");
+    assert.ok(!zhWindowsOk.includes("不在沙箱内"), "[F41] the Windows ok line must not claim evolution candidates run outside the sandbox");
+    const zhWindowsSpawnCause = TEXT.settings.network.sandbox.status.failCauseWindows["spawn-error"];
+    assert.ok(zhWindowsSpawnCause.includes("sdbox.exe"), "[F41] the Windows spawn-error cause names the launcher, not sandbox-exec");
+    assert.ok(!zhWindowsSpawnCause.includes("sandbox-exec"), "[F41] the Windows spawn-error cause must not mention the macOS command");
+    const zhWindowsFailed = TEXT.settings.network.sandbox.status.failedWindows;
+    assert.ok(zhWindowsFailed.includes("无沙箱"), "the Windows failed line names the mode the session is in");
+    assert.ok(zhWindowsFailed.includes("单独确认"), "the Windows failed line keeps the per-run confirmation promise");
+    assert.ok(!zhWindowsFailed.includes("开关"), "the Windows failed line must not point at a switch Windows does not have");
     setLanguage("en");
     assert.ok(TEXT.settings.network.sandbox.status.failed.includes("unsandboxed"),
       "the English failed line names the mode");
@@ -163,6 +192,9 @@ describe("the first-run setup wizard", () => {
       "the English failed line keeps the per-run confirmation promise");
     assert.ok(TEXT.settings.network.sandbox.status.optedOut.includes("switch"),
       "the English opted-out line names the switch");
+    const enWindowsFailed = TEXT.settings.network.sandbox.status.failedWindows;
+    assert.ok(enWindowsFailed.includes("unsandboxed"), "the English Windows failed line names the mode");
+    assert.ok(!enWindowsFailed.includes("switch"), "the English Windows failed line must not point at a switch");
     setLanguage(original);
   });
 

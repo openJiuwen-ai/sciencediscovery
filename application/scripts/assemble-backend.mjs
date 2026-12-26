@@ -69,6 +69,14 @@ const out = arg("out", join(shellRoot, "build", "resources"));
 const runnerSeaDir = join(repo, "services", "runner", "dist", "sea");
 const expectRunnerSea = process.argv.includes("--expect-runner-sea")
   || process.env.SD_EXPECT_RUNNER_SEA === "1";
+// Windows AppContainer launcher (issue #1690). The win32 installer must carry
+// sdbox.exe, so installer builds pass --expect-sdbox and a missing binary
+// fails before the installer is produced; an unflagged assemble stays
+// available for a local staging build without a C compiler. Mirrors
+// --expect-runner-sea's shape.
+const sdboxSource = join(repo, "native", "sdbox", "sdbox.exe");
+const expectSdbox = process.argv.includes("--expect-sdbox")
+  || process.env.SD_EXPECT_SDBOX === "1";
 
 const say = (line) => console.log(`[assemble] ${line}`);
 const fail = (line) => { console.error(`[assemble] FAIL: ${line}`); process.exit(1); };
@@ -349,6 +357,9 @@ if (!existsSync(join(deployDir, "node_modules", ".pnpm"))) {
 
 const backendOut = join(out, "backend");
 const nmOut = join(backendOut, "node_modules");
+// Where the payload carries the Windows AppContainer launcher; start-stack.mjs
+// resolves the same relative path for the packaged Runner.
+const sdboxPayload = join(backendOut, "native", "sdbox", "sdbox.exe");
 const pnpmStore = join(deployDir, "node_modules", ".pnpm");
 
 /** Is this filesystem entry a junction/symlink? */
@@ -598,6 +609,27 @@ if (dialect.family === "darwin") {
     fail("Linux Runner SEA assets are required for this package but services/runner/dist/sea is absent; run pnpm runner:binary first");
   }
   say("Linux Runner SEA assets not present; Windows package will use its local Node Runner");
+}
+// Windows AppContainer launcher (issue #1690): the win32 installer carries
+// sdbox.exe so the packaged Runner can offer sandboxed execution. The binary
+// is a build output (gitignored), produced by `node scripts/build-sdbox.mjs`
+// before assemble. --expect-sdbox turns an absent binary into a failure
+// before the installer is produced (the packaging script passes it); an
+// unflagged assemble only stages it when present, so a local staging build
+// without a C compiler still works. A darwin payload never carries it.
+if (dialect.family === "darwin") {
+  if (expectSdbox) {
+    fail("--expect-sdbox was passed for a darwin payload: sdbox.exe is the Windows AppContainer launcher and is never staged for darwin — check the build script's platform gating");
+  }
+  say("darwin payload: sdbox.exe skipped by design (Windows AppContainer launcher)");
+} else if (existsSync(sdboxSource)) {
+  await mkdir(dirname(sdboxPayload), { recursive: true });
+  await copyFile(sdboxSource, sdboxPayload);
+  say(`staged Windows AppContainer launcher at ${relative(out, sdboxPayload)}`);
+} else if (expectSdbox) {
+  fail(`sdbox.exe is required for this package but ${relative(repo, sdboxSource)} is absent; run node scripts/build-sdbox.mjs first (it needs a C compiler such as zig)`);
+} else {
+  say("sdbox.exe not present; Windows package will ship without the AppContainer launcher (build it with node scripts/build-sdbox.mjs)");
 }
 // The four Python sidecar services: their venvs' editable .pth files point at
 // <backend>/services/<name>/src, so the source trees must ride along.
@@ -1767,6 +1799,13 @@ const requiredFiles = [
   join(out, "micromamba", dialect.micromambaName),
   join(out, "python", ...dialect.bundledBasePythonPath.split("/")),
 ];
+// Windows AppContainer launcher: required exactly when this build asked for
+// it (--expect-sdbox, the installer gate). An unflagged assemble that found
+// no binary legitimately ships without it, and darwin never carries it, so
+// neither case lists the file here.
+if (dialect.family === "win32" && (expectSdbox || existsSync(sdboxPayload))) {
+  requiredFiles.push(sdboxPayload);
+}
 // SEA manifest entries (upstream fc9e0b71 shape + W15 darwin exclusion):
 // win32 installer builds gate on --expect-runner-sea (fail before the
 // installer is produced when the Linux remote-Runner binaries are absent);

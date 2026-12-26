@@ -394,6 +394,17 @@ export async function main(args=process.argv.slice(2)) {
   const checked=await preflightPlan(plan,{env});
   const requireSandbox=plan.entries.some(e=>e.tags.includes('sandbox:bubblewrap'));
   if(requireSandbox && spawnSync('bwrap',['--ro-bind','/','/','--dev','/dev','true'],{env,encoding:'utf8'}).status!==0)checked.problems.push({code:'BUBBLEWRAP_UNAVAILABLE'});
+  // The Windows counterpart, on the same terms: a plan that asks for the
+  // AppContainer must be able to show the launcher working, not merely have
+  // the file. `--probe` is what the desktop shell runs at startup, so the plan
+  // is checked against the same verdict a user's session would get. Without
+  // this the cases would skip themselves on a runner that lacks the launcher
+  // and nothing in the job log would say the sandbox went untested.
+  if(plan.entries.some(e=>e.tags.includes('sandbox:appcontainer'))){
+    const sdbox=process.env.SCIENCE_AGENT_SDBOX_PATH?.trim();
+    if(!sdbox||!existsSync(sdbox))checked.problems.push({code:'APPCONTAINER_UNAVAILABLE',detail:'SCIENCE_AGENT_SDBOX_PATH does not name the bundled launcher'});
+    else if(spawnSync(sdbox,['--probe'],{env,encoding:'utf8',timeout:20000}).status!==0)checked.problems.push({code:'APPCONTAINER_UNAVAILABLE',detail:'sdbox.exe --probe failed'});
+  }
   if(!light && plan.entries.some(e=>e.tags.includes('category:ut')) && process.getuid?.()===0)checked.problems.push({code:'NON_ROOT_REQUIRED'});
   checked.ok=!checked.problems.length;json(join(outputDir,'preflight.json'),checked);
   const results=[], errors=checked.problems.map(p=>JSON.stringify(p));

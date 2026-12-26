@@ -32,6 +32,7 @@ import {
   externalPathKey,
   externalRuntimeRoot,
   externalRuntimeRoots,
+  interpreterTreeFromPath,
   probeExternalEnvironment,
   RECOMMENDED_PYTHON,
   resolveExternalInterpreter,
@@ -455,4 +456,13 @@ test("the runtime a venv interpreter links into is mounted read-only", async (co
   assert.equal(result.status, "valid");
   assert.equal(result.interpreterPath, interpreter);
   assert.equal(result.prefixPath, prefix);
+});
+
+test("a bare python on a Windows PATH resolves to the interpreter tree, skipping the Store alias (review F2)", () => {
+  const env = "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps;C:\\Python311";
+  const exists = (path: string) => path === "C:\\Python311\\python.exe";
+  assert.equal(interpreterTreeFromPath("python", env, exists), "C:\\Python311");
+  assert.equal(interpreterTreeFromPath("python", "C:\\Windows\\System32", exists), undefined);
+  assert.equal(interpreterTreeFromPath("C:\\Python311\\python.exe", env, exists), undefined);
+  assert.equal(interpreterTreeFromPath("python", undefined, exists), undefined);
 });

@@ -28,6 +28,7 @@ import type {
   ExternalEnvironmentCapability,
   ExternalEnvironmentDetails,
   ExternalEnvironmentValidationResult,
+  RunnerExecutionCapability,
   ScientificEnvironmentSetup,
   ScientificEnvsCapability,
   ScientificLanguage,
@@ -52,8 +53,10 @@ import {
   externalHostEnvironment,
   externalPathKey,
   externalPlatformName,
+  externalRuntimeRoots,
   probeExternalEnvironment,
 } from "./external-environment.js";
+import { appContainerShellUtilitiesProbe } from "./readiness.js";
 
 import micromambaManifest from "./micromamba-releases.json" with { type: "json" };
 import { EnvironmentAccess } from "./environment-access.js";
@@ -70,7 +73,7 @@ import {
 } from "./environment-paths.js";
 // [windows-desktop] win-64 binary name (.exe), conda interpreter layout
 // and rename retry live in the platform adaptation layer ().
-import { environmentInterpreterPath, environmentShellPath, environmentShellUtilityPath, micromambaBinaryName, packageInstallGuidance, renameReplace, starterPackages } from "./platform/index.js";
+import { condaActivationPaths, environmentInterpreterPath, environmentShellPath, environmentShellUtilityPath, micromambaBinaryName, packageInstallGuidance, renameReplace, starterPackages } from "./platform/index.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { withProxyFetch, proxyProcessEnvironment, redactNetworkError, type NetworkProxy } from "@sciencediscovery/network";
 
@@ -127,6 +130,17 @@ const BUILT_IN_CONDA_CHANNELS = new Set<string>(
   ENVIRONMENT_PACKAGE_SOURCE_PRESETS.flatMap((preset) => [...preset.condaChannels]),
 );
 const MANAGED_SHELL_UTILITIES = ["cat", "grep", "head", "sed", "tail", "wc"] as const;
+/**
+ * W19: tools the AppContainer shell (cmd.exe semantics through the F-B python
+ * wrapper) can really execute. MSYS2 utilities cannot start inside the
+ * container (W15), so the Windows-native equivalents are listed and each is
+ * verified **inside the container** (W21) through the same wrapper a
+ * dispatched run_shell launches before it is reported. The canonical list and
+ * the probe live in readiness.ts (`appContainerShellUtilitiesProbe`).
+ */
+const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where", "sort", "more"] as const;
+/** W19 review: cache the AppContainer utility probe so readiness polls don't respawn every call. */
+const APP_CONTAINER_SHELL_PROBE_TTL_MS = 60_000;
 /** Longest provisioning transcript kept in a capability payload (#1108 criterion 8). */
 const MANAGED_SHELL_REASON_LIMIT = 1200;
 // [windows-desktop] starter specs are platform-dispatched (win32 uses
@@ -170,8 +184,14 @@ export interface EnvironmentStoreConfig {
   provisionerPath?: string;
   root: string;
   runnerVersion: string;
+  /**
+   * Windows AppContainer launcher (sdbox.exe); the W21 in-container utility
+   * probe launches it exactly like a dispatched shell execution. Absent on
+   * POSIX providers, where no AppContainer path exists.
+   */
+  sdboxPath?: string;
   /** Resolved sandbox provider; capability follows the provider actually in use. */
-  sandboxProvider?: "bubblewrap" | "seatbelt" | "none";
+  sandboxProvider?: "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   /** macOS sandbox-exec; defaults to /usr/bin/sandbox-exec. */
   seatbeltPath?: string;
 }
@@ -675,8 +695,9 @@ export class EnvironmentStore {
     }
     const support = externalEnvironmentSupport(this.platform);
     // Linux promises read-only reuse through bubblewrap and macOS through
-    // Seatbelt; each needs its own sandbox executable. Windows has no sandbox
-    // and says so up front, so it does not need one.
+    // Seatbelt; each needs its own sandbox executable. Windows (AppContainer,
+    // issue #1690) does not mount an external prefix read-only, so its
+    // capability says readOnlyEnforced:false up front and needs no probe here.
     if (support.supported && support.readOnlyEnforced && !this.externalIsolationAvailable) {
       return {
         ...support,
@@ -729,7 +750,7 @@ export class EnvironmentStore {
     };
   }
 
-  async shellCapability(): Promise<{ available: boolean; name: "bash"; utilities: string[]; unavailableReason?: string }> {
+  async shellCapability(): Promise<NonNullable<RunnerExecutionCapability["shell"]>> {
     // A provisioning failure can carry a whole libmamba transcript. It reaches
     // the model through `check_runner`, whose result is repeated in the stream,
     // the step records and the parent's history; one bounded copy is enough to
@@ -737,6 +758,44 @@ export class EnvironmentStore {
     const bounded = (reason: string) => (reason.length <= MANAGED_SHELL_REASON_LIMIT
       ? reason
       : `${reason.slice(0, MANAGED_SHELL_REASON_LIMIT)}… (transcript truncated; see the Runner log for the rest)`);
+    // W19: on the AppContainer sandbox the Shell is the F-B wrapper (python +
+    // cmd.exe semantics), not m2-bash, and MSYS2 utilities cannot start inside
+    // the container at all (W15). Reporting "bash" with the m2-* file check
+    // advertised utilities that crashed on every call. Report what actually
+    // runs: cmd.exe semantics plus the Windows-native tools the wrapper can
+    // execute. The probe is a real spawn (not a file-exists check) so the list
+    // can only contain tools that executed.
+    //
+    // Review W19-regression: the wrapper still runs the managed environment's
+    // python.exe (executor throws "requires the scientific environment
+    // capability" without one), so the managed-environment gate applies here
+    // too — a disabled store, a failed starter, or an unavailable runtime must
+    // not be papered over by a host cmd.exe spawn succeeding. And resolve the
+    // runtime before advertising: a capability that is available but has no
+    // usable python yet (still provisioning) is equally not ready.
+    if (this.config.sandboxProvider === "appcontainer") {
+      if (!this.capability.available) {
+        return { available: false, name: "cmd", utilities: [],
+          unavailableReason: bounded(this.capability.unavailableReason ?? "The managed environment for the AppContainer shell is unavailable") };
+      }
+      let runtime: EnvironmentRuntime;
+      try {
+        runtime = this.resolveRuntime(undefined, "python");
+      } catch (error) {
+        return { available: false, name: "cmd", utilities: [],
+          unavailableReason: bounded(error instanceof Error ? error.message : String(error)) };
+      }
+      // W21: the utilities are probed inside the container through the real
+      // wrapper path. An empty list means the container probe itself failed —
+      // report the shell unavailable with the probe's detail instead of
+      // advertising host-side tools (W19's original defect).
+      const utilities = await this.appContainerShellUtilities(runtime);
+      return utilities.length
+        ? { available: true, name: "cmd", utilities,
+            unavailableReason: undefined }
+        : { available: false, name: "cmd", utilities: [],
+            unavailableReason: bounded(`The AppContainer shell wrapper is unavailable: ${this.appContainerShellUtilitiesProbeDetail ?? "the in-container utility probe returned no runnable tools"}`) };
+    }
     if (!this.capability.available) {
       return { available: false, name: "bash", utilities: [],
         unavailableReason: bounded(this.capability.unavailableReason ?? "The managed shell environment is unavailable") };
@@ -761,6 +820,56 @@ export class EnvironmentStore {
     }
   }
 
+  /**
+   * W19 review follow-up + W21: the Windows-native utility probe, cached for
+   * a bounded time. The original synchronous spawnSync loop blocked the Runner
+   * event loop on every capability/health call (RunnerReadiness.get() re-runs
+   * the shell probe per request); the result is reused for
+   * APP_CONTAINER_SHELL_PROBE_TTL_MS. Since W21 the probe runs **inside the
+   * container** — one sdbox.exe launch through the same
+   * `python -I -S -c APP_CONTAINER_SHELL_WRAPPER` shape a dispatched
+   * run_shell uses — so the reported list is container evidence, not host
+   * evidence (a host-side cmd.exe success says nothing about the container's
+   * ACL grants or the wrapper path). A probe that cannot run the container
+   * (missing launcher, launch failure) yields an empty list, and
+   * shellCapability() then reports the shell unavailable — fail-closed, the
+   * opposite of advertising host-probed tools the container cannot execute.
+   */
+  private appContainerShellUtilitiesCache?: { at: number; utilities: string[] };
+  private appContainerShellUtilitiesProbeDetail?: string;
+
+  private async appContainerShellUtilities(runtime: EnvironmentRuntime): Promise<string[]> {
+    const now = Date.now();
+    if (this.appContainerShellUtilitiesCache
+      && now - this.appContainerShellUtilitiesCache.at < APP_CONTAINER_SHELL_PROBE_TTL_MS) {
+      return this.appContainerShellUtilitiesCache.utilities;
+    }
+    // No launcher path means the container probe cannot run at all; an empty
+    // list then makes shellCapability report unavailable instead of falling
+    // back to a host probe (W21: no container evidence, no claim).
+    const launcher = this.config.sdboxPath ?? "sdbox.exe";
+    // Read grants mirror a real execution (review F32): the prefix (venv root
+    // with pyvenv.cfg / conda env root) plus the external runtime roots.
+    const runtimeRoots = [
+      runtime.prefixPath,
+      ...(runtime.revision.provisioner === "external"
+        ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
+        : []),
+    ];
+    // The container's PATH, built exactly as the executor builds a shell
+    // dispatch's (condaActivationPaths(prefix) then the host PATH): sdbox's
+    // default environment block keeps no PATH, and without one the probe's
+    // cmd.exe cannot resolve any external utility.
+    const pathEnvironment = [
+      ...condaActivationPaths(runtime.prefixPath),
+      process.env.PATH ?? "",
+    ].filter(Boolean).join(delimiter);
+    const probe = await appContainerShellUtilitiesProbe(launcher, runtime.interpreterPath, runtimeRoots, pathEnvironment);
+    this.appContainerShellUtilitiesProbeDetail = probe.detail;
+    this.appContainerShellUtilitiesCache = { at: now, utilities: probe.utilities };
+    return probe.utilities;
+  }
+
   async initialize(): Promise<void> {
     await mkdir(this.config.root, { recursive: true });
     await mkdir(this.revisionsRoot, { recursive: true });
@@ -768,6 +877,9 @@ export class EnvironmentStore {
     await mkdir(this.wheelsRoot, { recursive: true });
     const provider = this.config.sandboxProvider
       ?? (this.platform === "linux" ? "bubblewrap" : this.platform === "darwin" ? "seatbelt" : "none");
+    // AppContainer is an isolation provider, but Windows external environments
+    // already report `readOnlyEnforced: false` (no read-only reuse is promised),
+    // so it never enters the isolation downgrade below.
     this.externalIsolationAvailable = provider === "none"
       ? false
       : this.platform === "linux"
@@ -1200,9 +1312,9 @@ export class EnvironmentStore {
       prefixPath: details.prefixPath,
       // Authorized installs run outside the sandbox. Where the platform can
       // mount a prefix (Linux/macOS) execution mounts it read-only so ordinary
-      // code cannot rewrite the interpreter; the direct-execution provider
-      // (Windows) has no sandbox, so a session can write there — the capability
-      // reports readOnlyEnforced: false and settings say so.
+      // code cannot rewrite the interpreter; AppContainer v1 on Windows does
+      // not mount the prefix read-only, so a session can write there — the
+      // capability reports readOnlyEnforced: false and settings say so.
       writable: false,
       revision: {
         channels: [],

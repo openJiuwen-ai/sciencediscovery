@@ -13,7 +13,7 @@ import { promisify } from "node:util";
 import { CasStore } from "../../packages/cas/src/index.js";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { ArtifactCandidate, McpInvocation, McpToolResult } from "../../packages/schema/src/index.js";
-import { ownedHttp } from "../../services/api/src/http.fixture.js";
+import { ownedHttp, sandboxedRunnerFixture } from "../../services/api/src/http.fixture.js";
 import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
@@ -86,7 +86,10 @@ async function setup(t: TestContext, reply: Provider) {
       NO_PROXY: "127.0.0.1,localhost" },
   } } }));
   process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = extensions;
-  const f = await swarmArtifactFixture(t, {}, undefined, {
+  // F16 (issue #1690): switching a Session to `always_allow` requires a provider
+  // with a proven sandbox, so point the API at a Runner that reports one.
+  const runner = await sandboxedRunnerFixture(t);
+  const f = await swarmArtifactFixture(t, { runnerUrl: runner.url }, undefined, {
     mcpTransport: undefined,
     disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id)
       .filter(id => !sources.some(source => id === `connector.${source}`)),

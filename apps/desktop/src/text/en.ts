@@ -2226,6 +2226,11 @@ export const EN: Text = {
         status: {
           field: "Sandbox status",
           ok: "✓ macOS sandbox (Seatbelt) running — local code executes sandboxed",
+          /** [windows-desktop] Windows has no opt-in switch, so a green
+           *  row is simply "sandboxed". [F41] Evolution candidates are
+           *  confined on Windows too (probe passing), so the sentence
+           *  says so instead of claiming they run outside. */
+          okWindows: "✓ Windows sandbox (AppContainer) running — local code and evolution candidates both execute sandboxed; evolution still asks to confirm each time.",
           /** [F26] The adopted-stack window: this session attached to an
            *  already-running backend, so the mode the ok/optedOut sentences
            *  would assert is an inference from this shell's inputs, not the
@@ -2235,6 +2240,10 @@ export const EN: Text = {
            *  surviving stack. The honest way to verify is to stop that
            *  backend and let the app spawn its own. */
           attached: "This session attached to an already-running backend stack; its sandbox mode is not verified by this session (not knowable from outside). To have the mode confirmed, stop that backend process first — interrupt it in the terminal that started it, or quit it from Activity Monitor — then let the app spawn its own stack.",
+          /** [F41] The Windows twin of `attached`: the stop route names the
+           *  tool this platform actually has (Task Manager), never Activity
+           *  Monitor. */
+          attachedWindows: "This session attached to an already-running backend stack; its sandbox mode is not verified by this session (not knowable from outside). To have the mode confirmed, stop that backend process first — interrupt it in the terminal that started it, or quit it from Task Manager — then let the app spawn its own stack.",
           /** [F16] The honest row: when the switch is ON, the session runs
            *  direct no matter what the probe said — the row must say so. The
            *  way back is the switch, not "restore and restart". */
@@ -2251,12 +2260,33 @@ export const EN: Text = {
            *  dot's tooltip with the diagnostics. R execution needs a sandbox
            *  and is refused in this session too (F17). */
           failed: "The sandbox is unavailable: this session runs local code unsandboxed; R execution and persistent shell sessions/kernels are unavailable (see the switch below for what that means); evolution runs still ask to confirm each time.",
+          /** [windows-desktop] The same honest statement for Windows, which
+           *  has no switch below to point at. The way back is a repair. */
+          failedWindows: "The sandbox is unavailable: this session runs local code unsandboxed; R execution and persistent shell sessions/kernels are unavailable; evolution runs still ask to confirm each time. Repairing or reinstalling the app restores the sandbox.",
           /** Composed from detail.failCode — en sentences for the three
-           *  structured causes (spawn-error / signal / exit-code). */
+           *  structured causes (spawn-error / signal / exit-code) plus the two
+           *  the Windows launcher adds (launcher-refused / timeout). */
           failCause: {
             "spawn-error": "Cause: the sandbox-exec command was not found.",
             signal: "Cause: the probe process was killed by a signal before it could confirm Seatbelt.",
             "exit-code": "Cause: Seatbelt may be disabled under MDM control or nested virtualization.",
+            "launcher-refused": "Cause: the Windows sandbox launcher (sdbox.exe) could not create the AppContainer isolation.",
+            timeout: "Cause: the Windows sandbox launcher did not answer within the time limit.",
+            },
+          /** [F41] The Windows cause table — same failCode keys, Windows
+           *  semantics: spawn-error means the launcher (sdbox.exe) is
+           *  missing, exit-code means the probe returned no clear verdict
+           *  (not macOS's MDM/Seatbelt causes). The Windows probe never
+           *  emits `signal` (a SIGKILL reads as timeout), so its entry is
+           *  a type-completing twin of the macOS line, unreachable by
+           *  render. launcher-refused/timeout are already Windows-native
+           *  and carry the same copy as the shared table. */
+          failCauseWindows: {
+            "spawn-error": "Cause: the Windows sandbox launcher (sdbox.exe) was not found.",
+            signal: "Cause: the probe process was killed by a signal before it could confirm AppContainer.",
+            "exit-code": "Cause: the Windows sandbox probe returned no clear verdict, so AppContainer availability is unconfirmed.",
+            "launcher-refused": "Cause: the Windows sandbox launcher (sdbox.exe) could not create the AppContainer isolation.",
+            timeout: "Cause: the Windows sandbox launcher did not answer within the time limit.",
             },
         },
       },

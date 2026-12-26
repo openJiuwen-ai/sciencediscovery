@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { CustomMcpServerDetails, McpInvocation, McpSourceManifest, SessionRun } from "../../packages/schema/src/index.js";
-import { apiFixture, discoverOwnedModelTool, ownedHttp } from "../../services/api/src/http.fixture.js";
+import { apiFixture, discoverOwnedModelTool, ownedHttp, sandboxedRunnerFixture } from "../../services/api/src/http.fixture.js";
 import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
@@ -129,7 +129,11 @@ async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
   });
   t.after(provider.close);
 
-  const api = await apiFixture(t, {}, { mcpTransport: undefined, disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id) });
+  // F16 (issue #1690): a Session created with `approvalMode: "always_allow"`
+  // requires a provider with a proven sandbox, so point the API at a Runner
+  // that reports one.
+  const runner = await sandboxedRunnerFixture(t);
+  const api = await apiFixture(t, { runnerUrl: runner.url }, { mcpTransport: undefined, disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id) });
   const model = await json<{ id: string }>(await api.json("/api/models", { name: "Owned instrument model", model: "owned-instrument-model",
     apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-instrument-fixture", baseUrl: `${provider.url}/v1` }, "POST"), 201);
   const project = await json<{ id: string }>(await api.json("/api/projects", { name: "Owned instrument collaboration" }, "POST"), 201);

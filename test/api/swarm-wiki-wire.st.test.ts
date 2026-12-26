@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { CasStore } from "../../packages/cas/src/index.js";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { McpInvocation, McpToolResult } from "../../packages/schema/src/index.js";
-import { ownedHttp } from "../../services/api/src/http.fixture.js";
+import { ownedHttp, sandboxedRunnerFixture } from "../../services/api/src/http.fixture.js";
 import { nativeArtifactFixture } from "../../services/api/src/native-artifact.fixture.js";
 import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
@@ -81,7 +81,10 @@ async function setup(t: TestContext, reply: (call: Call, response: ServerRespons
     }
   });
   Object.assign(process.env, changed);
-  const f = await nativeArtifactFixture(t, {}, undefined, {
+  // F16 (issue #1690): switching a Session to `always_allow` requires a provider
+  // with a proven sandbox, so point the API at a Runner that reports one.
+  const runner = await sandboxedRunnerFixture(t);
+  const f = await nativeArtifactFixture(t, { runnerUrl: runner.url }, undefined, {
     mcpTransport: undefined,
     disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id).filter(id => id !== "connector.llm-wiki"),
   });

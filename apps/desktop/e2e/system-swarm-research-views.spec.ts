@@ -75,8 +75,11 @@ const test = base.extend<{}, { researchRuntime: { origin: string; token: string;
     }
   }, { scope: "worker" }],
   productEnvironment: [async ({ researchRuntime }, use) => {
+    // [windows-desktop, issue #1690] `always_allow` is refused unless a sandboxed
+    // provider backs it (F16), so the real bubblewrap Runner is started too.
     await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_EVOLVE_URL: researchRuntime.origin,
-      SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: researchRuntime.token, SCIENCE_AGENT_EVOLVE_CANDIDATE_DIR: researchRuntime.candidateDir });
+      SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: researchRuntime.token, SCIENCE_AGENT_EVOLVE_CANDIDATE_DIR: researchRuntime.candidateDir,
+      ROUND2_REAL_RUNNER: "1" });
   }, { scope: "worker" }],
 });
 test.beforeAll(verifySwarmRuntime);

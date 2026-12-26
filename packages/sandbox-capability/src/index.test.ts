@@ -21,9 +21,13 @@ import { join } from "node:path";
 
 
 import {
+  appContainerProbeOutput,
+  appContainerUnusableMessage,
+  detectAppContainerCapability,
   detectSandboxCapability,
   detectSeatbeltCapability,
   disableUsernsOmittedMessage,
+  missingSandboxExecutableMessage,
   procFallbackMessage,
   procMountArguments,
   resetSandboxCapabilityCache,
@@ -290,5 +294,116 @@ describe("Seatbelt capability detection", () => {
     await detectSeatbeltCapability(stub, { timeoutMs: 5_000 });
     const calls = (await readFile(callLog, "utf8")).split("\n").filter(Boolean);
     assert.equal(calls.length, 1);
+  });
+});
+
+describe("AppContainer capability detection", () => {
+  let workspace = "";
+
+  before(async () => {
+    workspace = await mkdtemp(join(tmpdir(), "sciencediscovery-appcontainer-capability-"));
+  });
+
+  after(async () => {
+    await rm(workspace, { force: true, recursive: true });
+  });
+
+  beforeEach(() => {
+    resetSandboxCapabilityCache();
+  });
+
+  async function writeStub(name: string, script: string): Promise<string> {
+    const path = join(workspace, name);
+    await writeFile(path, script);
+    await chmod(path, 0o755);
+    return path;
+  }
+
+  test("recognises only the exact verdict line", () => {
+    assert.equal(appContainerProbeOutput("sdbox-probe-child in-appcontainer=1\nappcontainer=ok\n"), true);
+    // sdbox.exe is a Windows program: its stdout is CRLF.
+    assert.equal(appContainerProbeOutput("sdbox-probe-child in-appcontainer=1\r\nappcontainer=ok\r\n"), true);
+    assert.equal(appContainerProbeOutput("appcontainer=ok"), true);
+    assert.equal(appContainerProbeOutput("appcontainer=ok\n"), true);
+    assert.equal(appContainerProbeOutput("appcontainer=ok\r\n"), true);
+    // A prefix or a suffix is not the verdict.
+    assert.equal(appContainerProbeOutput("not-appcontainer=ok\n"), false);
+    assert.equal(appContainerProbeOutput("appcontainer=okay\n"), false);
+    assert.equal(appContainerProbeOutput("appcontainer=fail:CreateAppContainerProfile"), false);
+    assert.equal(appContainerProbeOutput(""), false);
+  });
+
+  test("probes --probe and reports a usable launcher", async () => {
+    const argsLog = join(workspace, "appcontainer-args.log");
+    const stub = await writeStub(
+      "sdbox-ok",
+      `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\necho 'sdbox-probe-child in-appcontainer=1'\necho 'appcontainer=ok'\nexit 0\n`,
+    );
+    const capability = await detectAppContainerCapability(stub, { timeoutMs: 5_000 });
+    assert.deepEqual(capability, { reason: "supported", sandboxUsable: true });
+    const args = (await readFile(argsLog, "utf8")).split("\n").filter(Boolean);
+    assert.deepEqual(args, ["--probe"]);
+  });
+
+  test("reports a failing verdict with its detail and the fallback message", async () => {
+    const stub = await writeStub(
+      "sdbox-fails",
+      "#!/bin/sh\necho 'sdbox-probe-child in-appcontainer=0'\necho 'appcontainer=fail:CreateAppContainerProfile failed (5)'\nexit 1\n",
+    );
+    const capability = await detectAppContainerCapability(stub, { timeoutMs: 5_000 });
+    assert.equal(capability.sandboxUsable, false);
+    assert.equal(capability.reason, "sandbox-unusable");
+    assert.match(capability.detail ?? "", /CreateAppContainerProfile failed/);
+    const message = appContainerUnusableMessage(stub, capability);
+    assert.match(message, /could not verify an AppContainer process/);
+    assert.match(message, /CreateAppContainerProfile failed/);
+    assert.match(message, /The runner stays on the unsandboxed direct-execution path/);
+    assert.match(message, /run_shell and run_python are not isolated/);
+  });
+
+  test("treats a missing verdict line as unusable", async () => {
+    const stub = await writeStub("sdbox-nothing", "#!/bin/sh\nexit 0\n");
+    const capability = await detectAppContainerCapability(stub, { timeoutMs: 5_000 });
+    assert.equal(capability.sandboxUsable, false);
+    assert.equal(capability.reason, "sandbox-unusable");
+    assert.match(capability.detail ?? "", /appcontainer probe returned no verdict/);
+  });
+
+  test("treats a missing binary as usable=false instead of throwing", async () => {
+    const capability = await detectAppContainerCapability(join(workspace, "absent-sdbox"), {
+      timeoutMs: 5_000,
+    });
+    assert.equal(capability.sandboxUsable, false);
+    assert.equal(capability.reason, "sandbox-unusable");
+  });
+
+  test("caches one probe per sdbox executable", async () => {
+    const callLog = join(workspace, "appcontainer-calls.log");
+    await writeFile(callLog, "");
+    const stub = await writeStub(
+      "sdbox-counted",
+      `#!/bin/sh\necho call >> '${callLog}'\necho 'appcontainer=ok'\nexit 0\n`,
+    );
+    await Promise.all([
+      detectAppContainerCapability(stub, { timeoutMs: 5_000 }),
+      detectAppContainerCapability(stub, { timeoutMs: 5_000 }),
+    ]);
+    await detectAppContainerCapability(stub, { timeoutMs: 5_000 });
+    const calls = (await readFile(callLog, "utf8")).split("\n").filter(Boolean);
+    assert.equal(calls.length, 1);
+  });
+
+  test("a missing sdbox executable says how to build or point at it, in at most three lines", () => {
+    const message = missingSandboxExecutableMessage(
+      "appcontainer",
+      "C:\\Program Files\\ScienceDiscovery\\sdbox.exe",
+      "spawn ENOENT",
+    );
+    const lines = message.split("\n");
+    assert.ok(lines.length <= 3, `expected at most 3 lines, got ${lines.length}`);
+    assert.match(message, /sdbox\.exe is not available/);
+    assert.match(message, /node scripts\/build-sdbox\.mjs/);
+    assert.match(message, /SCIENCE_AGENT_SDBOX_PATH/);
+    assert.match(message, /docs\/en\/design\/windows-native-sandbox\.md/);
   });
 });

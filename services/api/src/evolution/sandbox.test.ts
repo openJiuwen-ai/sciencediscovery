@@ -66,23 +66,9 @@ test("a configured absolute path is passed through untouched", async () => {
   assert.equal(capability.bwrapPath, "/opt/custom/bwrap");
 });
 
-test("Windows has no backend unless the installation opted in", () => {
-  // The opt-in is the desktop's own, never a default: a server deployment that
-  // happened to run on Windows must not start executing model-written code
-  // unconfined because the platform has no bwrap.
-  const refused = sandboxForPlatform("win32");
-  assert.equal(refused?.backend, null);
-  assert.match(refused?.reason ?? "", /has not enabled direct execution/);
-
-  const optedIn = sandboxForPlatform("win32", { unisolated: true });
-  // `assert.ok` narrows the optional return; a `!` does the same narrowing by
-  // assertion, which the repo's CodeCheck reads as redundant.
-  assert.ok(optedIn);
-  assert.equal(optedIn.backend, "direct");
-  assert.equal(toSidecarCapability(optedIn).backend, "direct");
-  // An explicit `false` is not a truthy accident either.
-  assert.equal(sandboxForPlatform("win32", { unisolated: false })?.backend, null);
-});
+// The Windows decision (AppContainer, the opt-in, or no backend) lives in
+// `sandbox-windows.test.ts`, which runs on every host: it is a pure function
+// of a probe verdict, so it does not need Windows to be decided correctly.
 
 test("macOS is answered without probing, and Linux is left to the probe", () => {
   assert.equal(sandboxForPlatform("darwin")?.backend, "seatbelt");

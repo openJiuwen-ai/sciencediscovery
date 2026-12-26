@@ -538,6 +538,17 @@ test("Windows distribution gate builds the native Electron installer", async () 
   // Without the flag, electron-builder may attempt an implicit GitHub publish.
   assert.match(packagingScript, /pnpm -C "\$WIN_DESKTOP" dist --publish never/,
     "the shared installer entry point must build only (#1187)");
+  // `tsc` never deletes output, so an orphan left by an upstream source removal
+  // survives every rebuild; the code stage tolerated it while the dist stage's
+  // freshness gate refused it, and packaging dead-ended (2026-12-24). The
+  // prune must run before the build, and a prune that could not run (exit 2)
+  // must stop the run rather than be read as "stale, rebuild".
+  assert.match(packagingScript, /pnpm -C "\$REPO" install --frozen-lockfile\n(?:[ \t]*#[^\n]*\n)*[ \t]*prune_orphaned_output\n/,
+    "orphaned output must be pruned before the build, not after it");
+  assert.match(packagingScript, /node "\$checker" --root "\$REPO" --prune-orphans/,
+    "the prune must go through the freshness checker's own orphan rule");
+  assert.match(packagingScript, /if \[\[ \$rc -eq 2 \]\]; then\s+printf '%s\\n' "\$out" >&2\s+die "/,
+    "a prune that could not run must die instead of handing a dead-end to the dist stage");
   // ?. because the two single-file uploads below carry no `name:`.
   const installer = artifactUploads(job).find((upload) => upload.artifact?.includes("windows-desktop-installer"));
   assert.ok(installer, "Windows installer artifact was not found");
@@ -579,6 +590,23 @@ test("Windows distribution gate builds the native Electron installer", async () 
     "the stamp short-circuit must gate the feed it is about to hand back");
   assert.match(packagingScript, /gate_update_feed "\$exe"\n\s+log "== dist: 跳过/,
     "the gate must run before the skip message, not after it");
+
+  // Windows AppContainer launcher (issue #1690): the installer must carry
+  // sdbox.exe or the packaged Runner cannot offer sandboxed execution. The
+  // dist stage compiles it from source right before the payload is assembled
+  // (the binary is a gitignored build output, never committed) and hands the
+  // assemble step a flag that turns a missing launcher into a failure BEFORE
+  // the long NSIS step, instead of shipping an installer without it. Pinned
+  // so the compile step cannot be dropped back out of the entry point.
+  const assembleBackend = await readFile(join(defaultRepositoryRoot, "application", "scripts", "assemble-backend.mjs"), "utf8");
+  assert.match(packagingScript, /node "\$REPO\/scripts\/build-sdbox\.mjs"/,
+    "the Windows dist stage must compile sdbox.exe through scripts/build-sdbox.mjs");
+  assert.match(packagingScript, /SD_EXPECT_SDBOX="\$SD_EXPECT_SDBOX" pnpm -C "\$WIN_DESKTOP" dist --publish never/,
+    "the assemble step must be told the launcher is required for this installer");
+  assert.match(assembleBackend, /process\.argv\.includes\("--expect-sdbox"\)\s*\|\| process\.env\.SD_EXPECT_SDBOX === "1"/,
+    "assemble-backend must honour SD_EXPECT_SDBOX so the packaging script can require the launcher");
+  assert.match(assembleBackend, /join\(backendOut, "native", "sdbox", "sdbox\.exe"\)/,
+    "the launcher must be staged where start-stack.mjs's bundledSdboxPath looks for it (native/sdbox/sdbox.exe under the backend)");
 
   // ?. because an upload step may carry no `name:` — `archive: false` takes a
   // single file and names the artifact after it.

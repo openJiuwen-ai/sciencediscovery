@@ -887,17 +887,27 @@ contextBridge.exposeInMainWorld("sdShell", {
    *  2026-11-23: the boot neither blocks nor mentions the sandbox). Replies
    *  `{ kind: "failed", reason, diagnostics }` when the probe failed (the
    *  session then runs unsandboxed, and the per-run confirmation stays armed
-   *  for evolution candidates), or `{ kind: "ok" | "not-applicable" }`.
-   *  A plain browser has no bridge at all. Pull on demand: the verdict is
-   *  decided once in whenReady and never changes while the app runs. */
+   *  for evolution candidates), or `{ kind: "ok" }`. `platform` names the
+   *  native sandbox that answered: "darwin" (Seatbelt) or "win32"
+   *  (AppContainer, issue #1690). null when this host has no desktop sandbox
+   *  to probe (Linux, a development host). A plain browser has no bridge at
+   *  all. Pull on demand: the verdict is decided once in whenReady and never
+   *  changes while the app runs. */
   seatbeltStatus: (): Promise<
-    | { kind: "ok"; platform: "darwin"; directActive: boolean; modeKnown: boolean }
+    | { kind: "ok"; platform: "darwin" | "win32"; directActive: boolean; modeKnown: boolean }
     | {
       kind: "failed";
-      platform: "darwin";
+      platform: "darwin" | "win32";
       reason: string;
       diagnostics: string[];
-      detail: { failCode: "spawn-error" | "signal" | "exit-code"; signal?: string; exitCode?: number; spawnError?: string };
+      detail: {
+        failCode: "spawn-error" | "signal" | "exit-code" | "launcher-refused" | "timeout";
+        signal?: string;
+        exitCode?: number;
+        spawnError?: string;
+        /** The launcher's own `appcontainer=fail:` text (failCode "launcher-refused"). */
+        launcherReason?: string;
+      };
       directActive: boolean;
       modeKnown: boolean;
     }

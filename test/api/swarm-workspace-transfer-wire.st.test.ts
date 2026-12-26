@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { RemoteHostTarget, SessionRun, WorkspaceFileProvenance, WorkspaceTransfer } from "../../packages/schema/src/index.js";
 import { remoteWorkspaceKey } from "../../services/api/src/remote-runner.js";
-import { ownedHttp } from "../../services/api/src/http.fixture.js";
+import { ownedHttp, sandboxedRunnerFixture } from "../../services/api/src/http.fixture.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
@@ -26,7 +26,11 @@ type Workspace = { id: string; runnerId: string };
 type Mapping = { source_path: string; target_path: string };
 
 async function setup(t: TestContext) {
-  const f = await swarmArtifactFixture(t);
+  // F16 (issue #1690): switching a Session to `always_allow` requires a provider
+  // with a proven sandbox, so point the API at a Runner that reports one. The
+  // remote runners this suite starts for transfers are separate from it.
+  const runner = await sandboxedRunnerFixture(t);
+  const f = await swarmArtifactFixture(t, { runnerUrl: runner.url });
   const permit = async (session: string) => {
     const endpoint = `/api/sessions/${session}`;
     const approval = await f.api.json(endpoint, { approvalMode: "always_allow" }, "PATCH");

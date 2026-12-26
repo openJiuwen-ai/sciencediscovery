@@ -350,6 +350,8 @@ export interface ShellSessionManagerConfig {
   bwrapPath: string;
   sandboxProvider?: SandboxKind;
   seatbeltPath?: string;
+  /** Windows AppContainer launcher (sdbox.exe). */
+  sdboxPath?: string;
   dataDir: string;
   /** [windows-desktop] user-authorized extra workspace roots (validated alongside dataDir). */
   extraWorkspaceRoots?: string[];
@@ -656,6 +658,11 @@ export class ShellSessionManager {
       // m2-bash (executor.executeEnvironmentShell); this guard protects persistent
       // shell sessions (resident workers), which wait for the WSL sandbox plugin.
       throw new Error("Persistent shell sessions require a sandboxed runner; the direct-execution provider (Windows) supports ephemeral shell only");
+    }
+    if (sandbox === "appcontainer") {
+      // AppContainer v1 launches one process per execution through sdbox.exe;
+      // a resident shell session has no supported launch yet.
+      throw new Error("Persistent shell sessions are not available in the AppContainer sandbox; use ephemeral shell execution");
     }
     const launch = await prepareSandboxLaunch(this.config, {
       chdir: workspaceBinds.chdir,

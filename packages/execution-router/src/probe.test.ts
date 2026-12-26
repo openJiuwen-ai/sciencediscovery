@@ -220,3 +220,28 @@ test("concurrent capability refreshes await one downgrade after WSL and remote b
   assert.ok((await pending).every(result => result.provider === "windows-direct" && !result.sandboxed));
   assert.equal(transitions.length, 1);
 });
+
+test("probe forwards the runner's fallbackFrom record so a direct fallback cannot read as a chosen none (#1690 item 8)", async () => {
+  // Normal case: the runner tried a sandbox provider, the probe failed, and it
+  // fell back to direct. The record rides the capability so consumers can tell
+  // "fell back" from "chose none".
+  const registry = new ExecutionProviderRegistry([{ id: "windows-direct", available: true, sandboxed: false, badge: "direct" }]);
+  const probe = new ExecutionProbe(registry, sources({
+    capability: async () => ({
+      ...capability("none", false),
+      fallbackFrom: { provider: "appcontainer", reason: "probe failed: sdbox.exe missing" },
+    }),
+  }), { wslState: async () => null });
+  const cap = await probe.get();
+  assert.deepEqual(cap.fallbackFrom, { provider: "appcontainer", reason: "probe failed: sdbox.exe missing" });
+  assert.equal(cap.sandboxed, false, "the fallback still reports unsandboxed (fail-closed)");
+});
+
+test("probe omits fallbackFrom when the runner did not fall back", async () => {
+  const registry = new ExecutionProviderRegistry([{ id: "windows-direct", available: true, sandboxed: false, badge: "direct" }]);
+  const probe = new ExecutionProbe(registry, sources({
+    capability: async () => capability("none", false),
+  }), { wslState: async () => null });
+  const cap = await probe.get();
+  assert.equal(cap.fallbackFrom, undefined);
+});

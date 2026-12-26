@@ -65,8 +65,10 @@ export function apiHeapBudgetMb(env: NodeJS.ProcessEnv): number {
 
 export interface ServeSettings {
   bwrapPath: string;
-  sandboxProvider?: "auto" | "bubblewrap" | "seatbelt" | "none";
+  sandboxProvider?: "auto" | "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   seatbeltPath?: string;
+  /** Windows AppContainer launcher (`sdbox.exe`); defaults to `sdbox.exe` on PATH. */
+  sdboxPath?: string;
   dataDir: string;
   host: string;
   port: number;
@@ -185,6 +187,7 @@ export function planServices(context: ServicePlanContext): ServiceDefinition[] {
     SCIENCE_AGENT_BWRAP_PATH: settings.bwrapPath,
     SCIENCE_AGENT_SANDBOX_PROVIDER: settings.sandboxProvider ?? "auto",
     SCIENCE_AGENT_SEATBELT_PATH: settings.seatbeltPath ?? "/usr/bin/sandbox-exec",
+    ...(settings.sdboxPath ? { SCIENCE_AGENT_SDBOX_PATH: settings.sdboxPath } : {}),
     SCIENCE_AGENT_PYTHON_PATH: pythonBinary,
     SCIENCE_AGENT_DATA_DIR: settings.dataDir,
     SCIENCE_AGENT_RUNNER_HOST: settings.runnerHost,
@@ -293,6 +296,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
     bwrapPath: settings.bwrapPath,
     sandboxProvider: settings.sandboxProvider ?? "auto",
     seatbeltPath: settings.seatbeltPath,
+    sdboxPath: settings.sdboxPath,
     dataDir: settings.dataDir,
     env: context.baseEnv,
     // Management/UI availability is independent of compute readiness.
@@ -323,7 +327,14 @@ export async function serve(context: ServeContext, log: (message: string) => voi
   let evolveControl: EvolveControl | undefined;
   let hyperbotControl: BundledHyperbotHandle | undefined;
   const evolveAbort = new AbortController();
-  const services = planServices({ ...context, credentials });
+  // The Runner receives the launcher preflight resolved (an absolute path when
+  // it was found on PATH), so the path the probe verified is the one the
+  // Runner launches instead of searching PATH again. On the POSIX providers
+  // preflight resolves no sdbox and the setting passes through untouched.
+  const plannedContext = preflight.sdboxPath
+    ? { ...context, settings: { ...settings, sdboxPath: preflight.sdboxPath } }
+    : context;
+  const services = planServices({ ...plannedContext, credentials });
 
   const supervisor = new Supervisor({ log });
   const memorySupervisor = new Supervisor({ log });
