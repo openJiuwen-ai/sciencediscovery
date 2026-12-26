@@ -41,11 +41,9 @@ const layerEntryPoints = {
 
 /**
  * The one runner every hermetic layer calls. `st-npu` runs the opt-in `npu`
- * policy of that same plan, so it obeys the rule below too; only `st-real`
- * still drives its own script, which is why it alone is exempt.
+ * policy of that same plan, so it obeys the rule below too.
  */
 const sharedRunner = "test/support/tagged/shared.mjs";
-const optInLayers = new Set(["st-real"]);
 const testSourcePattern = /\.test\.(?:mjs|cjs|js|jsx|ts|tsx)$/;
 const skippedDirectories = new Set(["node_modules", "dist", "build", ".venv", "__pycache__"]);
 
@@ -195,7 +193,6 @@ export async function utContractProblems(catalog = defaultCatalog, repositoryRoo
   // that declare it should get (the shared runner starts JiuwenSwarm itself
   // for `swarm:required` tests).
   for (const [name, steps] of Object.entries(layers)) {
-    if (optInLayers.has(name)) continue;
     for (const [command, args] of steps) {
       const full = [command, ...args];
       const [runner, script] = full;

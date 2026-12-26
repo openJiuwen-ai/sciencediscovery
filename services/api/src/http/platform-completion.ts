@@ -18,7 +18,7 @@ import { pipeline } from "node:stream/promises";
 import { resolveModelClientPolicy, type streamModelTurn } from "@sciencediscovery/model";
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
 import { startModelGateway } from "../agent-run/jiuwenswarm-model-gateway.js";
-import { modelEndpointFor } from "../native-agent/index.js";
+import { modelEndpointFor } from "../agent-run/agent-runtime.js";
 import type { SessionStore } from "../store.js";
 import { readBytes } from "./body.js";
 import { sendError } from "./response.js";

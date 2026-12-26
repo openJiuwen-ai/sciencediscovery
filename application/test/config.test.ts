@@ -54,7 +54,7 @@ test("stack entry points at start-stack.mjs", () => {
 test("the packaged Hyperbot executor uses the direct API even with a legacy environment", () => {
   assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }, "hyperbot"), false);
   assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }), false);
-  assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "native" }), false);
+  assert.throws(() => usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "native" }), /SCIENCE_AGENT_EXECUTOR=native has been removed/);
   assert.equal(usesJiuwenAdapter({}, "jiuwenswarm"), true);
   assert.equal(usesJiuwenAdapter({}, "hyperbot"), false);
   assert.equal(usesJiuwenAdapter({}), false);

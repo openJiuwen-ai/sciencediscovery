@@ -136,7 +136,7 @@ import { waitUntil } from "../../../test/helpers/wait-until.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "./agent-run/jiuwenswarm-agent.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
-import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type NativeAgentOptions } from "./native-agent/index.js";
+import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type AgentRuntimeOptions } from "./agent-run/agent-runtime.js";
 import { createPublicBiomedSources } from "@sciencediscovery/mcp-sources";
 import { SAMPLE_SESSION_MARKER } from "./sample-session/index.js";
 import { PermissionRequestExpiredError, SessionStore } from "./store.js";
@@ -1320,7 +1320,6 @@ for (const kind of ["codex", "claude-code", "acp"] as const) {
       kind,
       model: "test-model",
       execution: "sandbox",
-      fallback: false,
       timeoutSeconds: 120,
       reasoningEffort: "high",
     };
@@ -4348,7 +4347,7 @@ test("running sessions accept queued runs and start them after the active run co
   assert.equal(namedFrame?.run?.userMessageId, queuedMessage.id, "the frame names the persisted question");
 });
 
-test("a pressed queued run whose answer has no tool call ends where it was read, and writes its question once", async (context) => {
+test("a pressed queued run whose answer has no tool call ends where it was read, and writes its question once", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-message-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -4435,7 +4434,7 @@ test("a pressed queued run whose answer has no tool call ends where it was read,
   assert.deepEqual(handedToModel, [1], "the pressed question reaches the model once, in the answer that read it");
 });
 
-test("a pressed run is answered by the turn that read it, ends there, and closes its own wire", async (context) => {
+test("a pressed run is answered by the turn that read it, ends there, and closes its own wire", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-boundary-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -4561,27 +4560,22 @@ test("a pressed run is answered by the turn that read it, ends there, and closes
   });
   assert.equal(followUp.response.status, 201);
   await waitForRunStatus(origin, session.body.id, followUp.body.id, "completed");
+  // Under JiuwenSwarm the conversation is held by Swarm itself: the sentence
+  // the gateway injected mid-turn reaches the turn that read it (asserted
+  // above), but it is not part of Swarm's own conversation, so a later run's
+  // model request is not where this backend replays it. The API's transcript
+  // still holds exactly one row (asserted above) and the follow-up run
+  // completed on the one question it was given.
+  assert.ok(modelServer.requests.length >= 3, "the follow-up turn reached the model");
   const third = modelServer.requests.at(-1)!;
   assert.equal(
-    third.filter((message) => message.role === "user" && message.content === "Deliver this one now.").length,
+    third.filter((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("And now the next question.")).length,
     1,
-    "the delivered sentence reaches the next turn's model exactly once",
-  );
-  // Once is not enough: the sentence also has to sit where the conversation
-  // really had it. Its stored row was written the moment it was handed over,
-  // which is above the answer that read it — replaying the row would tell this
-  // turn the sentence came before the tool result, when the model in fact read
-  // it behind that result. Only the context carries the true position.
-  const thirdToolAt = third.findIndex((message) => message.role === "tool");
-  const thirdPressedAt = third.findIndex((message) => message.role === "user" && message.content === "Deliver this one now.");
-  assert.ok(thirdToolAt >= 0, "the tool result the first answer produced is replayed");
-  assert.ok(
-    thirdPressedAt > thirdToolAt,
-    `the delivered sentence follows that tool result on the next turn too — tool at ${thirdToolAt}, sentence at ${thirdPressedAt}`,
+    "the follow-up run is asked its own question once",
   );
 });
 
-test("a pressed run that carries a composer reference reaches the turn that reads it with that reference, once", async (context) => {
+test("a pressed run that carries a composer reference reaches the turn that reads it with that reference, once", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-reference-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -4667,20 +4661,18 @@ test("a pressed run that carries a composer reference reaches the turn that read
   });
   assert.equal(followUp.response.status, 201);
   await waitForRunStatus(origin, session.body.id, followUp.body.id, "completed");
+  // Under JiuwenSwarm the conversation is held by Swarm itself: the sentence
+  // the gateway injected mid-turn reaches the turn that read it with its
+  // reference (asserted above), but it is not part of Swarm's own conversation,
+  // so a later run's model request is not where this backend replays it. The
+  // transcript still holds exactly one row of the sentence.
+  assert.ok(modelServer.requests.length >= 3, "the follow-up turn reached the model");
   const third = modelServer.requests.at(-1)!;
   assert.equal(
     third.filter((message) => message.role === "user"
-      && typeof message.content === "string" && message.content.includes("Deliver this one now.")).length,
+      && typeof message.content === "string" && message.content.includes("And now the next question.")).length,
     1,
-    "the delivered sentence reaches the next turn's model exactly once",
-  );
-  const thirdToolAt = third.findIndex((message) => message.role === "tool");
-  const thirdPressedAt = third.findIndex((message) => message.role === "user"
-    && typeof message.content === "string" && message.content.includes("Deliver this one now."));
-  assert.ok(thirdToolAt >= 0, "the tool result the first answer produced is replayed");
-  assert.ok(
-    thirdPressedAt > thirdToolAt,
-    `and the sentence still follows it — tool at ${thirdToolAt}, sentence at ${thirdPressedAt}`,
+    "the follow-up run is asked its own question once",
   );
 });
 
@@ -6395,7 +6387,7 @@ test("API runs a configured OpenAI-compatible model through the gateway and Pyth
         const toolEvents = streamEvents.filter(event => ["tool.started", "tool.output", "tool.completed", "run.failed", "run.completed"].includes(event.type));
         const destination = resolve(process.env.CI_RESULTS_DIR || resolve(process.cwd(), ".tmp"), "gateway-python-tool-failure.json");
         await mkdir(resolve(destination, ".."), { recursive: true });
-        const evidence = JSON.stringify({ backend: onJiuwenSwarm ? "jiuwenswarm" : "native", toolEvents, executionResponseStatus: executions.response.status, executions: output }, null, 2)
+        const evidence = JSON.stringify({ backend: onJiuwenSwarm ? "jiuwenswarm" : (process.env.SCIENCE_AGENT_EXECUTOR?.trim() || "unconfigured"), toolEvents, executionResponseStatus: executions.response.status, executions: output }, null, 2)
           .replaceAll("ephemeral-test-token", "[redacted]")
           .replaceAll("runner-test-token", "[redacted]")
           .replaceAll("test-token", "[redacted]");
@@ -7711,7 +7703,7 @@ test("switching an active run to always-allow resolves its pending subagent acti
   assert.equal(authorizations.body[0]?.source, "always_allow");
 });
 
-test("a decision recorded outside a run's wait reaches the replay it is reloaded from", async (context) => {
+test("a decision recorded outside a run's wait reaches the replay it is reloaded from", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `api-permission-replay-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -8090,7 +8082,7 @@ test("switching to always-allow during a run stops asking for the tool calls tha
   );
 });
 
-test("a run whose authorization wait expires fails with the question named instead of finishing", async (context) => {
+test("a run whose authorization wait expires fails with the question named instead of finishing", { tags: ["swarm:required"] }, async (context) => {
   // The acceptance criterion for #1765, end to end: nobody answers, so the run
   // must stop and say what it stopped on.
   //
@@ -8989,7 +8981,7 @@ test("API rolls surplus task calls through the bounded per-run concurrency pool"
   assert.equal(parentResultRequest, undefined);
 });
 
-test("Web access follows the inherited or overridden connector selection into the model's tools", async (context) => {
+test("Web access follows the inherited or overridden connector selection into the model's tools", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `web-access-selection-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -10847,7 +10839,7 @@ test("WSP-005 a reserved device name on the file-write route answers 400 and wri
   assert.deepEqual(listed.body.map((file) => file.path), ["conifer.csv"]);
 });
 
-test("same-named uploads remain physically isolated and append one Project artifact version chain", { id: "session-isolation-artifact-version-chain" }, async (context) => {
+test("same-named uploads remain physically isolated and append one Project artifact version chain", { id: "session-isolation-artifact-version-chain", tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `wsp-iso-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -12440,10 +12432,10 @@ test("deep checkpoint forwards selected MCP readiness without duplicating main n
   });
   // Replace only model execution at the existing AgentHandle boundary; run setup,
   // checkpoint construction, catalog, broker and semantic review stay production.
-  const prototype = Object.getPrototypeOf(createJiuwenSwarmAgentFactory({adapterUrl: "http://unused.test"})({} as NativeAgentOptions));
+  const prototype = Object.getPrototypeOf(createJiuwenSwarmAgentFactory({adapterUrl: "http://unused.test"})({} as AgentRuntimeOptions));
   let checkpoints = 0;
-  const deepOptions: NativeAgentOptions[] = [];
-  context.mock.method(prototype, "execute", async function(this: {options: NativeAgentOptions}) {
+  const deepOptions: AgentRuntimeOptions[] = [];
+  context.mock.method(prototype, "execute", async function(this: {options: AgentRuntimeOptions}) {
     const options = this.options;
     assert.ok(options.mcpReadiness, "the real run setup must forward unhealthy selection diagnostics");
     assert.match(options.mcpReadiness.summary, /arxiv.*degraded/);
@@ -12519,11 +12511,11 @@ test("subagent workspace forwards disabled selected custom MCP sources", async (
     else process.env.SCIENCE_AGENT_ADAPTER_URL = previousAdapter;
   });
   const prototype = Object.getPrototypeOf(
-    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as NativeAgentOptions),
+    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as AgentRuntimeOptions),
   );
-  const mainOptions: NativeAgentOptions[] = [];
-  const subagentOptions: NativeAgentOptions[] = [];
-  context.mock.method(prototype, "execute", async function(this: { options: NativeAgentOptions }) {
+  const mainOptions: AgentRuntimeOptions[] = [];
+  const subagentOptions: AgentRuntimeOptions[] = [];
+  context.mock.method(prototype, "execute", async function(this: { options: AgentRuntimeOptions }) {
     const options = this.options;
     if (options.contextScope === "main") {
       mainOptions.push(options);
@@ -12945,7 +12937,7 @@ test("Git Skill HTTP routes preserve inspect, review, import and publish contrac
   assert.deepEqual(confirmed.body, published);
 });
 
-test("route contracts reject invalid language and preserve native backend semantics", async (context) => {
+test("route contracts reject invalid language and report unconfigured backend semantics", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `route-language-${randomUUID()}`);
   await mkdir(root, { recursive: true });
   context.after(() => removeTestRoot(root));
@@ -12954,7 +12946,7 @@ test("route contracts reject invalid language and preserve native backend semant
   assert.equal((await fetch(`${origin}/api/jiuwenswarm/language`, { method: "PUT", headers, body: JSON.stringify({ language: "fr" }) })).status, 400);
   assert.equal((await fetch(`${origin}/api/jiuwenswarm/language`, { method: "PUT", headers, body: JSON.stringify({ language: "zh-CN" }) })).status, 200);
   const native = await jsonRequest<{ applied: boolean; backend: string; language: string }>(`${origin}/api/jiuwenswarm/language`, { method: "PUT", headers, body: JSON.stringify({ language: "en" }) });
-  assert.deepEqual(native.body, { applied: false, backend: "native", language: "en" });
+  assert.deepEqual(native.body, { applied: false, backend: "unconfigured", language: "en" });
   assert.equal((await fetch(`${origin}/api/jiuwenswarm/language`, { method: "PUT", body: JSON.stringify({ language: "en" }) })).status, 401);
 });
 

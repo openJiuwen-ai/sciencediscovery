@@ -111,7 +111,7 @@ export const nodeSources = Object.freeze([
 ]);
 
 /** Declarations that are not named like one, and so cannot be found by a pattern. */
-export const nodeExtraSources = Object.freeze(['test/api/agent_loop_smoke.ts']);
+export const nodeExtraSources = Object.freeze([]);
 
 /** The Python service suites, each collected against its own project virtualenv. */
 export const pythonProjects = Object.freeze(['paper', 'gateway', 'memory-graph', 'evolve', 'adapter']);

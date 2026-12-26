@@ -4082,11 +4082,6 @@
           "source": "packages/model/src/empty-turn-recovery.test.ts",
           "layer": "ut",
           "complexity": "C2"
-        },
-        {
-          "source": "services/api/src/native-agent/empty-turn-replay.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
         }
       ]
     },
@@ -5096,6 +5091,23 @@
       ]
     },
     {
+      "source": "services/api/src/agent-run/agent-runtime.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/create-agent-run.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/agent-run/analysis-delivery.ts",
       "risk": "P2",
       "owner": "api",
@@ -5450,6 +5462,18 @@
           "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/versioning.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/versioning.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -6115,35 +6139,6 @@
       ]
     },
     {
-      "source": "services/api/src/native-agent/index.ts",
-      "risk": "P1",
-      "owner": "api",
-      "tests": [
-        {
-          "source": "services/api/src/native-agent/native-agent.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
-        },
-        {
-          "source": "services/api/src/agent-run/jiuwenswarm-agent.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "services/api/src/native-agent/versioning.ts",
-      "risk": "P1",
-      "owner": "api",
-      "tests": [
-        {
-          "source": "services/api/src/native-agent/versioning.test.ts",
-          "layer": "ut",
-          "complexity": "C3"
-        }
-      ]
-    },
-    {
       "source": "services/api/src/native-artifact.fixture.ts",
       "risk": "P2",
       "owner": "api",
@@ -6677,6 +6672,28 @@
         },
         {
           "source": "services/api/src/mcp/transport-fault-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/testing/fake-swarm-adapter.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/model-token-rotation.integration.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/model-view-retention-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/reviewer-specialist/deep-review.st.test.ts",
           "layer": "st",
           "complexity": "C2"
         }

@@ -19,7 +19,6 @@ import { setTimeout as runtimeDelay } from "node:timers/promises";
 import { ApiStatusError } from "../http/api-status-error.js";
 export { ApiStatusError };
 import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js";
-import { createNativeAgent } from "../native-agent/index.js";
 import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
 import { localContextMountsFromReferences } from "../agent-run/local-context-mounts.js";
 import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry, type SteerRefusal } from "./steer.js";
@@ -55,7 +54,7 @@ import { performance } from "node:perf_hooks";
 
 import type { EvolveToolRuntime } from "@sciencediscovery/evolve";
 import { RefStore, VersionStore, type TrajectoryStep } from "@sciencediscovery/cas";
-import { agentHeadName } from "../native-agent/versioning.js";
+import { agentHeadName } from "../agent-run/versioning.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 
 import {
@@ -335,10 +334,8 @@ function formatSubagentToolInput(args: Record<string, unknown>): string {
 
 /** Record the turn bound the executor actually enforced.
  *
- * Only a native loop can name one: JiuwenSwarm and a specialist's external
- * runtime enforce the configured value through the `turn_start` observer, and the
- * fallback native loop that replaces an unavailable external runtime reports its
- * own clamped bound — which is why this reads the handle the run used instead of
+ * JiuwenSwarm and a specialist's external runtime enforce the configured value
+ * through the `turn_start` observer; the handle the run used is read rather than
  * predicting the executor when the record is created (#1113 review).
  */
 function stampEnforcedBound(
@@ -2855,8 +2852,7 @@ async function executeAgentRun(
         let progressFlushQueue = Promise.resolve();
         let maxTurnsExceeded = false;
         /** The handle whose loop actually ran. Kept in this scope so the failure
-         *  path can ask it for the bound it enforced, after `execute()` has
-         *  chosen between an external runtime and its native fallback (#1113). */
+         *  path can ask it for the bound it enforced (#1113). */
         let subagentBoundHandle: ReturnType<typeof runSubagentTask> | undefined;
         const enqueueProgressFlush = () => {
           const snapshot = structuredClone({ ...subagent, steps });
@@ -3364,13 +3360,6 @@ async function executeAgentRun(
                   await store.updateSubagent({ ...subagent, steps });
                   await emit({ subagent: { ...subagent, steps }, type: "subagent.updated" });
                 },
-                fallbackFactory: options => {
-                  const builtin = store.getSpecialist("builtin-code-engineer")!;
-                  const skills = scopeRuntimeSkills(skillCatalog.resolve(builtin.enabledSkillIds), "subagent");
-                  return createNativeAgent({ ...options, specialist: builtin,
-                    skills: [...(options.skills ?? []), ...skills],
-                  });
-                },
                 maxTurns: subagentConfig.maxTurns,
                 credential: async (runtimeSignal, needInput) => {
                   // [W34-① blind spot] runtimeApiKey is a synchronous
@@ -3400,22 +3389,16 @@ async function executeAgentRun(
                     await store.updateSubagent({ ...subagent, steps });
                     await emit({ subagent: { ...subagent, steps }, type: "subagent.updated" });
                   }
-                  if (event.type === "failure" || event.type === "sandbox_probe" || event.type === "fallback") {
+                  if (event.type === "failure" || event.type === "sandbox_probe") {
                     const diagnostics = subagent.runtimeDiagnostics ?? { fallbackCount: 0 };
                     subagent.runtimeDiagnostics = { ...diagnostics,
                       ...(event.type === "failure" ? { failureReason: event.reason } : {}),
                       ...(event.type === "sandbox_probe" ? { sandboxProbe: { ok: event.ok, mode: event.mode } } : {}),
-                      ...(event.type === "fallback" ? { fallbackCount: diagnostics.fallbackCount + 1 } : {}),
                     };
                     await store.updateSubagent({ ...subagent, steps });
                     await emit({ subagent: { ...subagent, steps }, type: "subagent.updated" });
                   }
                   if (event.type === "started") subagent.runtimeSessionId = event.runtimeSessionId;
-                  if (event.type === "fallback") {
-                    subagent.runtimeInput = undefined;
-                    publishStep({ id: randomUUID(), kind: "system", status: "completed",
-                      content: `${codexRuntime.kind} cannot run. Falling back to builtin-code-engineer.`, createdAt: new Date().toISOString() });
-                  }
                 },
               }),
             } : {}),

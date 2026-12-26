@@ -201,7 +201,6 @@ describe("the Specialist routes answer a rejected input as a client error", () =
   test("a PUT without runtime preserves the stored advanced runtime options", async () => {
     const runtime = {
       execution: "direct",
-      fallback: false,
       kind: "codex",
       model: "gpt-5.5",
       reasoningEffort: "high",

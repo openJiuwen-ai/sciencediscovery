@@ -41,7 +41,7 @@ on:
       backend:
         description: "Agent test backend. Distribution packages default to Hyperbot."
         type: choice
-        options: [hyperbot, jiuwenswarm, legacy]
+        options: [hyperbot, jiuwenswarm]
         default: hyperbot
       e2e-model:
         description: "Optional generator model for this Real E2E run"
@@ -90,7 +90,7 @@ on:
         type: string
         default: ""
       backend:
-        description: "E2E backend: jiuwenswarm, legacy (native), or hyperbot (requires prepared deployment)"
+        description: "E2E backend: jiuwenswarm or hyperbot (requires prepared deployment)"
         type: string
         default: ""
       e2e-model:
@@ -255,39 +255,6 @@ jobs:
       e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 8)) }}
 
-  st-real:
-    name: Real model ST
-    needs: [policy, l1]
-    if: ${{ success() && needs.policy.outputs.docs_only != 'true' && github.event_name != 'pull_request' && (needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'release') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    environment: nightly-research
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.19.0
-          cache: pnpm
-      - name: Run the real-model agent loop and workspace tool
-        env:
-          CI_ALLOW_REAL: "1"
-          CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
-          CI_RUNTIME_DIR: ${{ runner.temp }}/real-st
-          SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
-          SCIENCE_AGENT_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
-          SCIENCE_AGENT_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
-          SCIENCE_AGENT_LLM_API_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
-        run: pnpm ci:st:real
-      - name: Upload real-model ST evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: st-real-results
-          path: .ci-results/st-real
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 7
 
   ut:
     needs: [policy, l1]
@@ -604,10 +571,8 @@ jobs:
             binary-cache-${{ runner.os }}-${{ steps.runtime.outputs.pin }}-
             binary-cache-${{ runner.os }}-
 
-      # The hermetic agent loop drives a scripted local endpoint and performs a
-      # real workspace tool round trip; no sandbox and no model credential. It
-      # runs the API's native agent in process, so `--coverage` records what
-      # the loop executes, exactly as it does for UT.
+      # The hermetic ST suite exercises the API, Runner, Launcher and
+      # supported Agent backends with `--coverage` recording executed lines.
       - name: Run ST
         env:
           CI_ST_WORKERS: ${{ needs.policy.outputs.self_hosted == 'true' && '6' || '2' }}
@@ -2464,7 +2429,7 @@ jobs:
     # Keep the required check name for PR and queue events. Manual package
     # runs report a distinct check even if the policy fails to resolve inputs.
     name: ${{ inputs.profile == 'package' && github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'package-gate' || 'merge-gate' }}
-    needs: [policy, l1, ut, st, st-legacy, st-real, desktop-mocked, desktop-system, client-e2e, real-merge, real-scheduled, binary, docker, windows-desktop, windows-installed-e2e, macos-desktop]
+    needs: [policy, l1, ut, st, st-legacy, desktop-mocked, desktop-system, client-e2e, real-merge, real-scheduled, binary, docker, windows-desktop, windows-installed-e2e, macos-desktop]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 5

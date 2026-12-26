@@ -142,7 +142,7 @@ test("CFG-X09a conversational global-off suppresses a queued audit at its real a
   const task = await f.enqueue(worker, await f.report("conversation-global-switch", run.id)); assert.ok(task);
   await atAdmission;
   try {
-    const framework = configurationFramework(f.store, { nativeExecutor: true, connector: () => undefined });
+    const framework = configurationFramework(f.store, { checkpointContinuation: true, connector: () => undefined });
     const card = await framework.propose(f.session.id, { protocolVersion: 3, capabilityId: "reviewer.enable", values: { enabled: false } });
     const saved = await framework.decide(f.session.id, card.id, { revision: card.revision, previewDigest: card.previewDigest!, decision: "apply", selectedOptionId: "persist" });
     assert.equal(saved.state, "applied"); assert.equal(saved.resumption.state, "not_requested");

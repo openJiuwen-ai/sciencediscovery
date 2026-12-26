@@ -75,14 +75,14 @@ Specialist through `POST /api/specialists`:
   "name": "Codex coder",
   "description": "Delegate coding work to Codex",
   "instructions": "Implement and verify the request. Explicitly declare deliverables.",
-  "runtime": { "kind": "codex", "fallback": true }
+  "runtime": { "kind": "codex", "model": "gpt-5-codex" }
 }
 ```
 
 Omit `runtime`, or use `{"kind":"native"}`, for native behavior. Codex options
 are `model`, `reasoningEffort` (`minimal`, `low`, `medium`, `high`, `xhigh`),
-`timeoutSeconds` (1–86400), `fallback` (default true), and `execution` (default
-`sandbox`; `direct` requires separate `direct_code` consent). Credentials,
+`timeoutSeconds` (1–86400), and `execution` (default `sandbox`; `direct`
+requires separate `direct_code` consent). Credentials,
 commands, argv and arbitrary environment variables are rejected. Non-native
 runtime options participate in `specialistConfigHash`; native hashes are unchanged.
 
@@ -90,16 +90,15 @@ Ask the lead to delegate explicitly with `task(specialistId=…)`. The Specialis
 uses the same conversation channel for messages, permission requests and config.
 Ask it in chat to adjust advanced settings; `configure_specialist_runtime`
 validates and applies model/reasoning to the next decision, the total wall-clock
-budget to the current task, and fallback to runtime recovery. Settings survive
-platform continuations in `runtimeOptions`; the frozen profile hash is retained.
-A reduced deadline already in the past expires immediately. Stop cancels both
-credential waits and provider streaming. Cancellation, deadlines, exhausted
-turns and ordinary task failures do not trigger fallback.
+budget to the current task. Settings survive platform continuations in
+`runtimeOptions`; the frozen profile hash is retained. A reduced deadline
+already in the past expires immediately. Stop cancels both credential waits and
+provider streaming. Cancellation, deadlines, exhausted turns and ordinary task
+failures reject the task; there is no recovery fallback to another runtime.
 
-The **Connect Codex to continue** card is the fallback configuration surface.
+The **Connect Codex to continue** card is the credential configuration surface.
 Enter the API key only there; never put secrets in chat or Specialist instructions.
-The card also lets you disable native fallback before Codex starts. Keys use the
-authenticated secret endpoint, encrypted separately and scoped to the Session;
+Keys use the authenticated secret endpoint, encrypted separately and scoped to the Session;
 Full access cannot supply a key. API-key authentication is supported; host
 ChatGPT OAuth state is never imported. Setup waits count toward the deadline.
 
@@ -126,16 +125,15 @@ selected file through the normal Artifact boundary. Do not declare private
 Codex runtime state. The parent reads Artifact IDs/versions, not child-local paths.
 
 If process startup, provider authentication or unavailable platform tools prevent
-Codex from running, recovery defaults to `builtin-code-engineer`, with a visible
-status step. Set `runtime.fallback=false`, ask the Specialist to disable it, or
-uncheck fallback on the config card. A provider failure after platform work was
-dispatched stays a failure so potentially completed work is not replayed.
+Codex from running, the task fails explicitly; there is no fallback to
+`builtin-code-engineer` or to another runtime. A provider failure after platform
+work was dispatched stays a failure so potentially completed work is not replayed.
 Missing credentials first wait for the config card; cancelling or timing out that
-wait does not launch native work. A denied direct-execution request also stays denied.
+wait does not launch another task. A denied direct-execution request also stays denied.
 
 Developer contract: `services/api/src/specialist-runtime/adapter.ts` defines the
-adapter and normalized `started | progress | tool_call | need_input | fallback |
-done` events. A continuation carries its closed conversation and frozen Brief
+adapter and normalized `started | progress | tool_call | need_input | done`
+events. A continuation carries its closed conversation and frozen Brief
 into a fresh private Codex thread. Durable provider-thread resume, shared
 sandboxes, additional SDKs/ACP, full observability and full Skills/MCP bridging
 remain outside Phase 2. See [Issue #385](https://github.com/openJiuwen-ai/sciencediscovery/issues/385),
@@ -150,7 +148,7 @@ Ask the **main agent** to use `configure_specialist_runtime(specialistId, settin
 before delegation. This changes future tasks; active tasks retain their snapshot.
 Enter credentials in the private runtime card in the same conversation. The
 runtime-neutral endpoint is `POST /api/subagents/:id/runtime-config` with
-`inputId`, `apiKey`, and optional `fallback`; `codex-config` remains compatible.
+`inputId` and `apiKey`; `codex-config` remains compatible.
 Keys are encrypted and scoped independently by Session **and runtime**. Never
 copy tokens from chat into Specialist instructions, model IDs, command arguments
 or configuration metadata. The main-agent tool intentionally has no secret field.

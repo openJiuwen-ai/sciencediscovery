@@ -927,8 +927,7 @@ export function windowsInstallDuration(installDir) {
 function chatRuns(apiText, shellText = "") {
   const events = parsePerfTimeline(apiText);
   // [SD-PERF-⑤] The model records are NOT in api.log — they are a console.info
-  // from the gateway (jiuwenswarm-model-gateway.ts:476,
-  // native-agent/index.ts:184) and land in shell.log. Without them ⑤ cannot be
+  // from the gateway (jiuwenswarm-model-gateway.ts:476) and land in shell.log. Without them ⑤ cannot be
   // split at all: `first-chat-app` would be absent on every real install and
   // the card would report "无法拆分" about a log that contains the records.
   // shellText is optional so an api-only fragment (the shape this function was

@@ -75,7 +75,7 @@ export interface ServeSettings {
   scientificEnvironments: boolean;
   skipSandboxCheck: boolean;
   /** Explicit CLI or environment choice. Otherwise use the packaged backend. */
-  executor?: "jiuwenswarm" | "hyperbot" | "native";
+  executor?: "jiuwenswarm" | "hyperbot";
 }
 
 export interface ServeContext {

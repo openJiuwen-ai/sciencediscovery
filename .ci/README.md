@@ -13,7 +13,7 @@ plans. Distribution jobs build and validate the deliverable artifacts.
 | L1 | Every PR, including drafts, runs architecture, catalog, metadata, and documentation checks. Documentation-only changes use the documentation fast path. |
 | L2 / `pr` | Non-draft PRs add hermetic UT/ST and Linux binary and Docker gates. Changed paths can also select Desktop browser checks and manifest-driven ST groups. |
 | L3 / `merge` | The merge queue reruns L1, UT, and ST on the group SHA and adds Desktop mocked checks, UI-ST, the basic real shard, and the isolated Desktop smoke. Changed paths also select applicable system ST. |
-| L4 / `daily` | Nightly runs when dispatched by the project schedule or manually and adds the full scheduled real plan, Linux binary, Windows installer, macOS ARM64 DMG/ZIP, and Docker gates. Nightly also requires native real ST and Linux external ST. |
+| L4 / `daily` | Nightly runs when dispatched by the project schedule or manually and adds the full scheduled real plan, Linux binary, Windows installer, macOS ARM64 DMG/ZIP, and Docker gates. Nightly also requires Linux external ST. |
 | L5 / `release` | Release adds the active public release benchmark cases and requires Linux external ST. A passing version-tag run prepares the draft Release and its assets for maintainer publication. |
 | `package` | Manual packaging runs L1 and the selected distribution builds. |
 
@@ -94,8 +94,8 @@ TC-E2E-01 (Research Team) starts at L5 and retains its Release case identity.
 The `basic` shard runs its cases serially. Each research worker runs one
 planned identity. The merge profile also runs the isolated Desktop smoke and
 reports it separately from the frozen matrix. Real E2E uses the
-`nightly-research` Environment. Scheduled profiles also run native real ST
-through `CI_ALLOW_REAL=1 pnpm ci:st:real`.
+`nightly-research` Environment. Scheduled profiles run the real-model and Desktop real E2E suites
+through the Real E2E workflow.
 
 The matrix workers start a fresh stack through `.ci/run-desktop-research.sh`.
 Daily and Release retry eligible failed cases once on a fresh stack. The case

@@ -18,7 +18,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   const child = await store.materializeProviderModel(provider.id, "owned-child", { setGlobalDefault: false }), sibling = await store.materializeProviderModel(provider.id, "owned-sibling", { setGlobalDefault: false });
   await store.updateModel(child.id, { ...child, apiVariant: "qwen", apiToken: "synthetic-child-override" }); await store.replaceGlobalSettings({});
   const project = await store.createProject("Provider connection"), session = await store.createSession(project.id, "Owned", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: ConfigurationValues = { baseUrl: "https://owned-new.invalid/gateway" }) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "provider.connection", values: { providerId: provider.id, ...values } });
   const consent = (card: ConfigurationRequestView) => framework.confirmEndpoint(session.id, card.id, { revision: card.revision, endpointTarget: card.endpointAuthorization!.endpointTarget });
   return { store, root, provider, other, child, sibling, project, session, framework, propose, consent };

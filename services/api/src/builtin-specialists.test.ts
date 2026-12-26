@@ -100,6 +100,48 @@ test("a legacy custom Specialist without capabilityAccess is normalized on load"
   }
 });
 
+test("a legacy custom Specialist whose runtime carries the removed fallback loads and drops it", async () => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `legacy-specialist-fallback-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  const now = new Date().toISOString();
+  await writeFile(resolve(tempRoot, "catalog.json"), `${JSON.stringify({
+    specialists: [
+      {
+        connectorIds: [],
+        createdAt: now,
+        description: "legacy with the removed fallback option",
+        enabledSkillIds: [],
+        id: "legacy-fallback",
+        instructions: "i",
+        name: "Legacy fallback",
+        runtime: {
+          execution: "direct",
+          fallback: false,
+          kind: "codex",
+          model: "gpt-5",
+          reasoningEffort: "high",
+          timeoutSeconds: 120,
+        },
+        updatedAt: now,
+      },
+    ],
+  }, null, 2)}\n`, "utf8");
+  const store = new SessionStore(tempRoot);
+  try {
+    await store.load();
+    assert.deepEqual(store.getSpecialist("legacy-fallback")?.runtime, {
+      execution: "direct",
+      kind: "codex",
+      model: "gpt-5",
+      reasoningEffort: "high",
+      timeoutSeconds: 120,
+    }, "a stored fallback must not block the catalog and is dropped from the runtime");
+  } finally {
+    store.close();
+    await rm(tempRoot, { force: true, recursive: true });
+  }
+});
+
 test("built-in specialists cannot be deleted", async () => {
   await withStore(async (store) => {
     await assert.rejects(

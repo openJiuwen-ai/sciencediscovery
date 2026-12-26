@@ -121,7 +121,7 @@ test("CI uses official PyPI on fixed hosted jobs and preserves runner settings o
   const realJobs = workflowJobs(realE2e);
   const extJobs = workflowJobs(externalSt);
 
-  for (const name of ["binary", "docker", "windows-desktop", "macos-desktop", "desktop-system", "st-real", "st-legacy"]) {
+  for (const name of ["binary", "docker", "windows-desktop", "macos-desktop", "desktop-system", "st-legacy"]) {
     assert.match(ciJobs[name], /SCIENCE_AGENT_PYPI_INDEX:\s*https:\/\/pypi\.org\/simple/, `ci.yml:${name}`);
   }
   assert.match(extJobs["st-external"], /SCIENCE_AGENT_PYPI_INDEX:\s*https:\/\/pypi\.org\/simple/);
@@ -300,15 +300,12 @@ test("the opt-in NPU layer is a slice of the shared plan, not a fixed script lis
   assert.deepEqual(catalog.layers["st-npu"], [
     ["node", ["test/support/tagged/shared.mjs", "run", "--profile", "npu", "--slice", "st", "--label", "st-npu"]],
   ]);
-  // The exemption that let this layer run a hand-written script list is gone:
-  // the same mutation is now reported, while `st-real` keeps its own script.
+  // The exemption that let a layer run a hand-written script list is gone:
+  // the same mutation is now reported for every layer.
   const copy = mutableCatalog();
   copy.layers["st-npu"] = [["python3", ["services/runner/workloads/npu-smoke-test.py"]]];
   assert.match((await utContractProblems(copy)).join("\n"),
     /layer st-npu runs python3 services\/runner\/workloads\/npu-smoke-test\.py/);
-  const real = mutableCatalog();
-  real.layers["st-real"] = [["bash", ["test/api/run_real_smoke.sh"]]];
-  assert.deepEqual(await utContractProblems(real), []);
 });
 
 test("a package test file outside the collection scope is rejected", async (t) => {

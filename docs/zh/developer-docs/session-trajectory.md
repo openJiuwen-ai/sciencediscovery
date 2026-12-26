@@ -20,7 +20,7 @@ Session 标题旁的 **轨迹** 入口打开只读查看器。它将主 Agent、
 下图和后文的 `ProviderModelClient.invoke` 细节描述 **native recorder 路径**。API 模型网关通过 `external-agent-trajectory.ts` 记录 JiuwenSwarm 与 Hyperbot 的模型调用。轨迹将外部执行器组装的系统提示词记录为一个段落，并标注执行器来源。Hyperbot 需使用 ScienceDiscovery 的模型网关。见 [Agent 后端](../reference/agent-backends.md)。
 
 ```text
-NativeAgent / AgentVersionRecorder ── SessionStore 原有 Run 事件 JSONL
+AgentVersionRecorder ── SessionStore 原有 Run 事件 JSONL
                                   │ 正文 / 思考 / 工具事件 + evidence
                                   │ contextRef / stateRef / payloadRef
                                   └───────── CAS：State / Context / Step / 正文

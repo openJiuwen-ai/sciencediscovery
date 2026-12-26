@@ -17,7 +17,7 @@ const jobs = Object.fromEntries(workflow.split('\njobs:\n')[1].split(/\n(?=  [\w
   .map(block => [block.match(/^  ([\w-]+):/)[1], block]));
 const condition = block => block.match(/\bif: (?:>-\s*)?\$\{\{([\s\S]*?)\}\}/)?.[1].trim();
 const dependencies = name => (jobs[name].match(/^    needs: (.+)/m)?.[1] ?? '').replace(/[\[\]]/g, '').split(', ').filter(Boolean);
-const unaffected = ['client-e2e', 'ut', 'st', 'st-legacy', 'st-real', 'desktop-mocked', 'desktop-system', 'coverage', 'binary', 'docker', 'windows-desktop', 'windows-installed-e2e', 'macos-desktop', 'real-merge', 'real-scheduled'];
+const unaffected = ['client-e2e', 'ut', 'st', 'st-legacy', 'desktop-mocked', 'desktop-system', 'coverage', 'binary', 'docker', 'windows-desktop', 'windows-installed-e2e', 'macos-desktop', 'real-merge', 'real-scheduled'];
 const desktopSpecFiles = [
   'ui-st-smoke.spec.ts', 'workspace.spec.ts', 'system-readiness.spec.ts',
   'system-git-swarm.spec.ts', 'system-swarm-skill-editor.spec.ts',
@@ -302,7 +302,7 @@ test('mixed, non-documentation and unknown diffs preserve all existing profile s
         assert.deepEqual(gate(selectedProfile, needs), []);
         const artifacts = jobs['merge-gate'].split(/\n      - /).filter(step => /download-artifact|desktop-report|upload-artifact/.test(step));
         for (const step of artifacts) assert.equal(eligible(condition(step), needs), needs['desktop-mocked'].result !== 'skipped', `${selectedProfile}: E2E artifacts`);
-        for (const name of ['ut', 'st', 'st-legacy', 'st-real', 'desktop-mocked', 'desktop-system']) {
+        for (const name of ['ut', 'st', 'st-legacy', 'desktop-mocked', 'desktop-system']) {
           const result = needs[name].result === 'skipped' ? 'success' : 'skipped';
           assert.ok(gate(selectedProfile, { ...needs, [name]: { result } }).length, `${event}: ${name}`);
         }

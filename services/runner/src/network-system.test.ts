@@ -68,10 +68,12 @@ test("R2C-RUN-010 actual sandbox egress uses its authenticated upstream without 
   const proxyPort = await listen(proxy);
   t.after(() => close(proxy)); t.after(() => close(target));
   const access = policy("authenticated-upstream", true);
+  // Loopback targets bypass outbound proxies by design (#2817); TEST-NET-3 is
+  // non-loopback, so the gateway must route this request through the proxy.
   const response = await runner.request("/execute-shell", "POST", { ...executionOwner, executionId: "authenticated-proxy",
     workspaceRoot: runner.workspace, permissionEpoch: systemEpoch({ networkPolicy: "open", networkAccess: access }),
     sandboxEgressProxy: { mode: "url", url: `http://owned:secret@127.0.0.1:${proxyPort}` },
-    code: `env > environment.txt; curl --noproxy '' -fsS --max-time 5 http://127.0.0.1:${targetPort}/through` });
+    code: `env > environment.txt; curl --noproxy '' -fsS --max-time 5 http://203.0.113.7:${targetPort}/through` });
   const result = await response.json() as ShellExecutionResult;
   assert.equal(result.exitCode, 0, JSON.stringify(result));
   assert.equal(result.stdout, "actual origin bytes");

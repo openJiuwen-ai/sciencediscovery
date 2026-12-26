@@ -48,9 +48,9 @@ import {
   createToolRegistry,
   modelEndpointFor,
   startPluginScope,
-  type NativeAgentHandle,
-  type NativeAgentOptions,
-} from "../native-agent/index.js";
+  type AgentRuntimeHandle,
+  type AgentRuntimeOptions,
+} from "./agent-runtime.js";
 
 /**
  * An agent whose loop runs on JiuwenSwarm, behind the adapter.
@@ -265,7 +265,7 @@ const JIUWENSWARM_SUBAGENT_LIFECYCLE_TOOLS = [
   ...JIUWENSWARM_SUBAGENT_TOOLS, "subagent_list", "subagent_send_input", "subagent_close", "subagent_resume",
 ] as const;
 
-/** Selected by SCIENCE_AGENT_EXECUTOR=jiuwenswarm; direct API startup without that setting uses native. */
+/** Selected by SCIENCE_AGENT_EXECUTOR=jiuwenswarm; omitting SCIENCE_AGENT_EXECUTOR leaves no executor configured. */
 export function jiuwenSwarmConfigFromEnv(env: NodeJS.ProcessEnv = process.env): JiuwenSwarmAgentConfig | undefined {
   if (env.SCIENCE_AGENT_EXECUTOR?.trim() !== "jiuwenswarm") return undefined;
   const adapterUrl = env.SCIENCE_AGENT_ADAPTER_URL?.trim();
@@ -302,8 +302,8 @@ export function jiuwenSwarmWebBackend(config: JiuwenSwarmAgentConfig | undefined
  * The `backend` and `webBackend` fields of a Web settings response: the executor, and the implementation that
  * answers Web calls. They differ exactly when a JiuwenSwarm run uses the product Web tools.
  */
-export function webSettingsBackends(config: JiuwenSwarmAgentConfig | undefined): { backend: WebBackend; webBackend: WebBackend } {
-  return { backend: config ? "jiuwenswarm" : "native", webBackend: jiuwenSwarmWebBackend(config) };
+export function webSettingsBackends(config: JiuwenSwarmAgentConfig | undefined): { backend?: "jiuwenswarm"; webBackend: WebBackend } {
+  return { ...(config ? { backend: "jiuwenswarm" as const } : {}), webBackend: jiuwenSwarmWebBackend(config) };
 }
 
 type Listener = (event: AgentEvent) => void;
@@ -317,10 +317,10 @@ type RunLine =
   | { done: { finalText: string; status?: "completed" | "failed" | "cancelled"; unmapped?: string[]; cancelled?: boolean } };
 
 export function createJiuwenSwarmAgentFactory(config: JiuwenSwarmAgentConfig) {
-  return (options: NativeAgentOptions): NativeAgentHandle => new JiuwenSwarmAgent(config, options);
+  return (options: AgentRuntimeOptions): AgentRuntimeHandle => new JiuwenSwarmAgent(config, options);
 }
 
-class JiuwenSwarmAgent implements NativeAgentHandle {
+class JiuwenSwarmAgent implements AgentRuntimeHandle {
   private readonly listeners = new Set<Listener>();
   private readonly usage = new UsageReporter(event => this.emit(event));
   private readonly controller = new AbortController();
@@ -360,7 +360,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
    *  the wiring decision is made, and read back by `deliversPendingUserMessages`. */
   private pendingUserMessagesWired = false;
 
-  constructor(private readonly config: JiuwenSwarmAgentConfig, private readonly options: NativeAgentOptions) {}
+  constructor(private readonly config: JiuwenSwarmAgentConfig, private readonly options: AgentRuntimeOptions) {}
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -447,7 +447,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       lastProgressSource: this.lastProgressSource, activeModelRequests: gateway.diagnostics() })}`);
   }
 
-  async execute(text: string): Promise<{ finalMessages: Awaited<ReturnType<NativeAgentHandle["execute"]>>["finalMessages"] }> {
+  async execute(text: string): Promise<{ finalMessages: Awaited<ReturnType<AgentRuntimeHandle["execute"]>>["finalMessages"] }> {
     if (this.executed) throw new Error("Agent handle has already been executed");
     this.executed = true;
     // [SD-PERF] api agent-build enter: first-chat S5.3 (context store,
@@ -489,7 +489,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     // approval at dispatch with the concrete identity, never an adapter-wide
     // remembered grant for the generic mcp_recovered_call name.
     const mcpReadiness = runtimeOptions.mcpReadiness;
-    const registryOptions: NativeAgentOptions = mcpReadiness ? {
+    const registryOptions: AgentRuntimeOptions = mcpReadiness ? {
       ...runtimeOptions,
       mcpReadiness: {
         ...mcpReadiness,
@@ -796,7 +796,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   }
 
   /** Filter before plugins register readers, resources and skill-dependent tools. */
-  private async skillRuntimeOptions(): Promise<NativeAgentOptions> {
+  private async skillRuntimeOptions(): Promise<AgentRuntimeOptions> {
     const skills = this.options.skills ?? [];
     // [SD-PERF] api skills-list: first-chat S5.3a, an independent HTTP round
     // trip to the jw adapter — timed apart from agent-build so a slow jw and
@@ -984,7 +984,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
   }
 
   /** JiuwenSwarm's todo list, as the run's plan: what the plan panel and the API's plan events read. */
-  private async recordPlan(store: NonNullable<NativeAgentOptions["planStore"]>, items: Array<{ content: string; status: string }>, toolCallId: string): Promise<void> {
+  private async recordPlan(store: NonNullable<AgentRuntimeOptions["planStore"]>, items: Array<{ content: string; status: string }>, toolCallId: string): Promise<void> {
     const plan = items.flatMap(({ content, status }) => {
       const step = content.trim().slice(0, 1_000);
       // A cancelled todo is not part of the plan; the plan knows pending, in progress and completed.
@@ -1565,7 +1565,7 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
  * session's own id, a subagent its own key, so a resumed subagent finds its conversation. Nothing of the
  * conversation is sent along: JiuwenSwarm is the only holder of the model's context.
  */
-export function jiuwenSwarmSessionKey(options: Pick<NativeAgentOptions, "sessionId" | "versioning">): string {
+export function jiuwenSwarmSessionKey(options: Pick<AgentRuntimeOptions, "sessionId" | "versioning">): string {
   const agentId = options.versioning?.agentId ?? "main";
   if (agentId.startsWith("main")) return options.sessionId;
   return `${options.sessionId}--${agentId.replace(/[^A-Za-z0-9_-]+/g, "-")}`;

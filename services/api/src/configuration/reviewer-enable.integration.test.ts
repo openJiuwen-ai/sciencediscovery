@@ -17,7 +17,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   const project = await store.createProject("Global Reviewer switch");
   const session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
   const other = await store.createSession(project.id, "Other", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: ConfigurationValues) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "reviewer.enable", values });
   return { store, root, session, other, framework, propose };
 }

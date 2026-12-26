@@ -121,7 +121,7 @@ try {
 
 // [SD-PERF-⑤] The model records live in a DIFFERENT file from the segments.
 // api.log is written by the operational logger; `[model-sse-summary]` is a
-// `console.info` (jiuwenswarm-model-gateway.ts:476, native-agent/index.ts:184),
+// `console.info` (jiuwenswarm-model-gateway.ts:476),
 // and `serve` starts the API through Supervisor with `stdio: "inherit"`
 // (services/launcher/src/supervisor.ts:92), so it lands in serve.log — with no
 // ISO line prefix, which is why parsePerfLine accepts a model line without a

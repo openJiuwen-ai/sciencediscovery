@@ -98,7 +98,7 @@ async function startProduct() {
   const env = {
     ...process.env, SCIENCE_AGENT_HOST: '127.0.0.1', SCIENCE_AGENT_PORT: String(port), SCIENCE_AGENT_AUTH_TOKEN: token,
     SCIENCE_DISCOVERY_DATA_DIR: resolve(directory, 'data'), SCIENCE_AGENT_DATA_DIR: resolve(directory, 'data'),
-    SCIENCE_AGENT_SAMPLE_SESSION: '0', SCIENCE_AGENT_EXECUTOR: 'native',
+    SCIENCE_AGENT_SAMPLE_SESSION: '0', SCIENCE_AGENT_EXECUTOR: 'hyperbot',
     SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: '0', SCIENCE_AGENT_MEMORY_GRAPH_URL: 'http://127.0.0.1:1',
     SCIENCE_AGENT_RUNNER_URL: 'http://127.0.0.1:1', SCIENCE_AGENT_SKILL_HUB_URL: 'http://127.0.0.1:' + hubPort,
   };

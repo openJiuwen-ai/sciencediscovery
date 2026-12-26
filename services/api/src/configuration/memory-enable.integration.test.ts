@@ -16,7 +16,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
   context.after(async () => { store.close(); assert.ok(root.startsWith(parent + sep)); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); });
   const project = await store.createProject("Memory participation");
   const session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: ConfigurationValues) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "memory.enable", values });
   return { store, root, session, framework, propose };
 }

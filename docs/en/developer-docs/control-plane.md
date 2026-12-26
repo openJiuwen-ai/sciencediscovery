@@ -2,7 +2,7 @@
 
 `services/api` is ScienceDiscovery's **authoritative product control plane**. It owns Project / Session / Run lifecycle, effective configuration, permissions, tool bindings, Artifact/provenance orchestration, product persistence, and Agent-executor selection.
 
-It is not synonymous with the native Agent loop. Native, JiuwenSwarm, and Hyperbot all attach through the same Run seam.
+It is not synonymous with any one Agent executor: JiuwenSwarm and Hyperbot both attach through the same Run seam.
 
 ## 1. Process entry and composition root
 
@@ -13,7 +13,6 @@ It is not synonymous with the native Agent loop. Native, JiuwenSwarm, and Hyperb
 | `src/store.ts`, `src/store/` | authoritative Project / Session / Run / settings / secret catalog state |
 | `src/runs/` | Session Run state, SSE streams, event persistence/recovery |
 | `src/agent-run/` | executor seam, main/subagent orchestration, workspace bindings, deadlines |
-| `src/native-agent/` | native executor, one of three executors |
 | `src/plugins/` | host composition/control for capability plugins |
 | `src/evolution/` | control-plane routes and model proxy for evolve |
 | `src/reviewer-specialist/` | API-level Reviewer orchestration and evidence gateways |
@@ -32,16 +31,16 @@ runMainRequestExecution / runSubagentTask
 createAgentRun(profile, bindings, input)
              │
       configuredAgentExecutor()
-     ┌─────────┼──────────────┐
-     ▼         ▼              ▼
-createHyperbot  createJiuwenSwarm  createNativeAgent
-AgentFactory    AgentFactory
+        ┌────┴──────────────┐
+        ▼                   ▼
+createJiuwenSwarmAgentFactory   createHyperbotAgentFactory
 ```
 
-`configuredAgentExecutor()` in `create-agent-run.ts` reads `SCIENCE_AGENT_EXECUTOR` (`hyperbot`, `jiuwenswarm`, or `native`) and resolves the matching configuration; Hyperbot connection settings may also come from the data directory.
+`configuredAgentExecutor()` in `create-agent-run.ts` reads `SCIENCE_AGENT_EXECUTOR` (`hyperbot` or `jiuwenswarm`) and resolves the matching configuration; Hyperbot connection settings may also come from the data directory.
 
-- official desktop installers, Linux binaries, Docker, and `scripts/start-stack.sh` default to Hyperbot. A directly started API without `SCIENCE_AGENT_EXECUTOR` uses native;
-- `--jiuwenswarm` / `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` selects JiuwenSwarm; `--hyperbot` / `hyperbot` selects Hyperbot; `--no-jiuwenswarm` / `native` selects native;
+- official desktop installers, Linux binaries, Docker, and `scripts/start-stack.sh` default to Hyperbot; a directly started API without `SCIENCE_AGENT_EXECUTOR` fails when a run is created instead of falling back;
+- `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` / `--jiuwenswarm` selects the JiuwenSwarm adapter path; `SCIENCE_AGENT_EXECUTOR=hyperbot` / `--hyperbot` selects the Hyperbot path;
+- `SCIENCE_AGENT_EXECUTOR=native` and `--no-jiuwenswarm` were removed and are errors;
 - tests may inject a double with `bindings.createAgent`.
 
 `createAgentRun` should remain executor-neutral. It maps `AgentProfile`, Workspace bindings, tool policy, budgets, context contributors, versioning authority, and abort lifecycle into one `AgentRunHandle`.
@@ -85,9 +84,8 @@ Hyperbot works the same way at the ownership boundary: `createHyperbotAgentFacto
 
 When adding behavior, decide whether it belongs to:
 - executor-independent control plane;
-- native executor;
 - JiuwenSwarm adapter;
-- Hyperbot executor (model gateway and host tool bridge);
+- Hyperbot backend;
 - capability package.
 
 Do not duplicate Session/Artifact/permission persistence in the adapter.
@@ -110,9 +108,8 @@ packages/* capability
        ▼
 services/api composition
        │
-       ├─ native executor
-       ├─ JiuwenSwarm bridge
-       └─ Hyperbot executor
+       ├─ Hyperbot backend
+       └─ JiuwenSwarm bridge
 ```
 
 Typical owners include `tools`, `workspace`, `governance`, `executor`, `skill`, `specialist`, `mcp`, `mcp-sources`, `data-source`, `artifact-manager`, `artifact-json`, `provenance`, `memory`, `evolve`, and `idea-tree`.
@@ -142,7 +139,7 @@ See [Storage layout](../reference/configuration.md#storage-layout).
 Check:
 
 - Is capability policy being put back into API incorrectly?
-- Do native, JiuwenSwarm and Hyperbot executors preserve the same semantics?
+- Do both executors (JiuwenSwarm and Hyperbot) preserve the same semantics?
 - Are Run-event and Artifact semantics stable?
 - Does permission external-wait / timeout behavior change?
 - Are recovery, cancel, or serialization affected?
@@ -159,7 +156,7 @@ pnpm --filter @sciencediscovery/api test
 ## Related documentation
 
 - [Runtime architecture](architecture.md)
-- [Native Agent backend](agent-backend.md)
+- [Agent backend](agent-backend.md)
 - [Repository layout](repository-layout.md)
 - [Plugin architecture](plugins.md)
 - [Sandbox execution](sandbox-execution.md)

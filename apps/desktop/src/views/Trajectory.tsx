@@ -320,7 +320,7 @@ function messageText(content: unknown): string {
 }
 
 /**
- * A user message's own words, unwrapping the native backend's envelope. The
+ * A user message's own words, unwrapping legacy recorded message envelopes. The
  * shape is matched, not the sentence, so a different wording or locale still
  * unwraps while a user who quotes a JSON object keeps their words.
  */

@@ -2,7 +2,7 @@
 
 This page lists tools visible inside the agent loop. `createWorkspaceTools` in `packages/workspace` builds them, while `packages/tools` owns registration and dispatch policy; implementations live in the Node control plane while the gateway receives only names, descriptions, and JSON Schema. Except for tools marked always available, Session configuration controls visibility, and `toolPolicy` can further restrict a subagent to a whitelist.
 
-The tables describe **product-owned tools** and the native executor's visible names. The Hyperbot backend submits the same tables but drops or renames a few entries and adds Hyperbot's native tools; [Agent backends](agent-backends.md#use-the-hyperbot-backend) lists them. The same page covers the JiuwenSwarm backend's replacements and switches.
+The tables describe **product-owned tools** and the names the model sees under JiuwenSwarm. The Hyperbot backend submits the same tables but drops or renames a few entries and adds Hyperbot's native tools; [Agent backends](agent-backends.md#hyperbot) lists them. The same page covers the JiuwenSwarm backend's replacements and switches.
 
 ## Base tools (always available)
 

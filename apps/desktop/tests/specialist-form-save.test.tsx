@@ -51,7 +51,6 @@ const codex: Specialist = {
   ...base,
   runtime: {
     execution: "direct",
-    fallback: false,
     kind: "codex",
     model: "gpt-5",
     reasoningEffort: "high",
@@ -211,7 +210,6 @@ describe("the Specialist form's saved body", () => {
       const body = json(stub.calls[0]!) as { runtime?: Record<string, unknown> };
       assert.deepEqual(body.runtime, {
         execution: "direct",
-        fallback: false,
         kind: "codex",
         reasoningEffort: "high",
         timeoutSeconds: 120,

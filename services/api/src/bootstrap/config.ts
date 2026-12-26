@@ -22,7 +22,7 @@ import { DEFAULT_SYSTEM_QUOTA_SETTINGS, DEFAULT_SYSTEM_TIMEOUT_SETTINGS } from "
 import {
   DEFAULT_AGENT_IDLE_TIMEOUT_MS as DEFAULT_GATEWAY_IDLE_TIMEOUT_MS,
   DEFAULT_AGENT_TURN_TIMEOUT_MS as DEFAULT_GATEWAY_TURN_TIMEOUT_MS,
-} from "../native-agent/index.js";
+} from "../agent-run/agent-runtime.js";
 import {
   AUTH_TOKEN_FILE,
   resolveBootstrapToken,

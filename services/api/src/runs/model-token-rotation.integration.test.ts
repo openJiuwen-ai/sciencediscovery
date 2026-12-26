@@ -14,6 +14,7 @@ import { NativeWebProviderClient } from "@sciencediscovery/data-source";
 import type { ModelProfile, Project, Session, SessionRun } from "@sciencediscovery/schema";
 
 import { closeApiServer, createApiServer } from "../http/index.js";
+import { startFakeSwarmAdapter } from "../testing/fake-swarm-adapter.fixture.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 import { cleanupTempDir } from "../testing/temp-dir.js";
@@ -73,8 +74,21 @@ test("a run follows a model token rotated while its first tool is still running"
   const tmp = resolve(process.cwd(), ".tmp");
   await mkdir(tmp, { recursive: true });
   const root = await mkdtemp(resolve(tmp, "model-token-rotation-"));
-  const previousExecutor = process.env.SCIENCE_AGENT_EXECUTOR;
-  process.env.SCIENCE_AGENT_EXECUTOR = "native";
+  const adapter = await startFakeSwarmAdapter();
+  const previousEnv = {
+    SCIENCE_AGENT_EXECUTOR: process.env.SCIENCE_AGENT_EXECUTOR,
+    SCIENCE_AGENT_ADAPTER_URL: process.env.SCIENCE_AGENT_ADAPTER_URL,
+    SCIENCE_AGENT_JIUWENSWARM_TOOLS: process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS,
+    SCIENCE_AGENT_JIUWENSWARM_SKILLS: process.env.SCIENCE_AGENT_JIUWENSWARM_SKILLS,
+    SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS,
+  };
+  Object.assign(process.env, {
+    SCIENCE_AGENT_EXECUTOR: "jiuwenswarm",
+    SCIENCE_AGENT_ADAPTER_URL: adapter.url,
+    SCIENCE_AGENT_JIUWENSWARM_TOOLS: "ours",
+    SCIENCE_AGENT_JIUWENSWARM_SKILLS: "ours",
+    SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: "task",
+  });
 
   // The first tool waits here until the fixture has rotated the token.
   let releaseSearch!: () => void;
@@ -138,10 +152,13 @@ test("a run follows a model token rotated while its first tool is still running"
     try {
       if (api) await closeApiServer(api);
     } finally {
+      await adapter.close();
       await close(provider);
       await close(runner);
-      if (previousExecutor === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR;
-      else process.env.SCIENCE_AGENT_EXECUTOR = previousExecutor;
+      for (const [k, v] of Object.entries(previousEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
       assert.ok(root.startsWith(tmp + sep));
       await cleanupTempDir(root, { label: "model-token-rotation dataDir" });
     }

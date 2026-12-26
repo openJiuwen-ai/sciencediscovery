@@ -50,8 +50,8 @@ class Settings:
     # Default per-run tool deadline enforced by the adapter. The shared Swarm
     # transport must not impose a shorter execution deadline on child runs.
     tool_timeout_s: int = 3600
-    # Which executor the API runs agent turns on (SCIENCE_AGENT_EXECUTOR): "jiuwenswarm" or "native".
-    executor: str = "native"
+    # Which executor the API runs agent turns on (SCIENCE_AGENT_EXECUTOR): "jiuwenswarm" or "hyperbot" (or "unconfigured").
+    executor: str = "jiuwenswarm"
     # The API's own access token (SCIENCE_AGENT_AUTH_TOKEN), which people already hold: it also opens /agent/info.
     api_token: str = ""
 
@@ -61,13 +61,17 @@ class Settings:
         port = int(env.get("SCIENCE_AGENT_PORT", "4310"))
         legacy_port = int(env.get("SCIENCE_AGENT_LEGACY_PORT", str(port + 100)))
         overrides = env.get("SCIENCE_AGENT_JIUWENSWARM_OVERRIDES") == "1"
-        executor = "jiuwenswarm" if env.get("SCIENCE_AGENT_EXECUTOR", "").strip() == "jiuwenswarm" else "native"
+        raw_executor = env.get("SCIENCE_AGENT_EXECUTOR", "").strip()
+        if raw_executor == "native":
+            raise ValueError("SCIENCE_AGENT_EXECUTOR=native has been removed; SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot")
+        if raw_executor and raw_executor not in {"jiuwenswarm", "hyperbot"}:
+            raise ValueError("SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot")
+        executor = raw_executor or "unconfigured"
         if executor == "jiuwenswarm" and (not overrides or not env.get("JIUWENSWARM_GATEWAY_URL") or not env.get("JIUWENSWARM_MGMT_URL")):
             raise ValueError("JiuwenSwarm requires explicit SD-owned endpoints; start with the SD launcher or set SCIENCE_AGENT_JIUWENSWARM_OVERRIDES=1 and both endpoint URLs")
         # An inherited JIUWENSWARM_* endpoint must not redirect SD: only the
         # explicit opt-in may replace the documented defaults with the
-        # endpoints SD owns. Without it the jiuwenswarm executor was already
-        # refused above, so the defaults are what the native executor uses.
+        # endpoints SD owns.
         api_token = env.get("SCIENCE_AGENT_AUTH_TOKEN", "").strip()
         if not api_token:
             data_dir = env.get("SCIENCE_AGENT_DATA_DIR", "").strip()

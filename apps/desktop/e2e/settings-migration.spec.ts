@@ -352,7 +352,7 @@ test("narrow proxy settings test the saved route without committing an unsaved e
     return route.fulfill({ json: { ok: false, message: "Fixture connection refused", elapsedMs: 5 } });
   });
   await page.route("**/api/mcp/proxy-policies", route => route.fulfill({ json: { policies: {} } }));
-  await page.route("**/api/web/settings", route => route.fulfill({ json: { backend: "native", proxyPolicy: "inherit" } }));
+  await page.route("**/api/web/settings", route => route.fulfill({ json: { webBackend: "native", proxyPolicy: "inherit" } }));
   await page.setViewportSize({ width: 600, height: 900 });
   await page.goto("/");
   const settings = await openSettings(page, "Network proxies", "Settings");

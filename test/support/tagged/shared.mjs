@@ -55,15 +55,11 @@ export function coverageSourceMapStep(repositoryRoot=root) {
  * them — `npu`, or an explicit `--model real` query — executes it, so the
  * identity it freezes carries the argv as well as the path.
  */
-export const optInSources=Object.freeze(['test/api/agent_loop_real_smoke.ts','services/runner/workloads/npu-smoke-test.py']);
+export const optInSources=Object.freeze(['services/runner/workloads/npu-smoke-test.py']);
 
 /** The argv of an opt-in entry point, runnable from the repository root. */
 export function optInCommand(source,env=process.env){
   if(source==='services/runner/workloads/npu-smoke-test.py')return [env.SCIENCE_AGENT_NPU_PYTHON?.trim()||'python3',source];
-  // `pnpm exec` keeps the repository root as its working directory; a
-  // `--filter` would run from services/api and the repository-relative path
-  // would not resolve.
-  if(source==='test/api/agent_loop_real_smoke.ts')return ['pnpm','exec','tsx',source];
   throw new Error(`No command for opt-in entry point: ${source}`);
 }
 const json=(path,value)=>writeFileSync(path,JSON.stringify(value,null,2)+'\n');

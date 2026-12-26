@@ -16,7 +16,7 @@ The launcher:
 2. validates dependencies;
 3. installs and builds as needed;
 4. selects Bubblewrap on Linux or Seatbelt on macOS;
-5. starts the API/Web and Runner components, using the configured Hyperbot deployment for agent turns (`--jiuwenswarm` or `--no-jiuwenswarm` selects the other backends);
+5. starts the API/Web and Runner components, using the configured Hyperbot deployment for agent turns (`--jiuwenswarm` selects JiuwenSwarm instead);
 6. prints the `Open to sign in` URL and local service access token.
 
 Historical entry points `./scripts/run-local.sh [--no-build]`, `pnpm start`, and `pnpm server` remain compatibility wrappers.

@@ -1,6 +1,6 @@
 # Runtime Core boundaries
 
-This page describes the in-process **native executor** kernel. JiuwenSwarm and Hyperbot run their own agent loops; the shared product control plane is described in [Runtime architecture](architecture.md).
+This page describes the `@sciencediscovery/runtime-core` kernel contracts. The in-process native executor that once wired this kernel to the API has been removed; JiuwenSwarm and Hyperbot run their own agent loops. The shared product control plane is described in [Runtime architecture](architecture.md).
 
 `@sciencediscovery/runtime-core` is the stable, domain-neutral execution kernel.
 It owns the Agent Loop state machine and only the invariants common to every
@@ -22,11 +22,11 @@ composition and freezes a run's port registry before execution:
 - `ToolDispatcher` applies tool policy and returns a canonical history message;
 - `RunEventSink` projects neutral lifecycle events to logs, SSE, or metrics.
 
-`services/api/src/bootstrap/runtime.ts` is the composition root. Its
-native-agent adapter wires the ports to prompt construction, history
-compaction, model transport, the tool registry, permission gates, provenance
-hooks, and SSE events. These policies deliberately remain outside Runtime
-Core. A
+`services/api/src/bootstrap/runtime.ts` is the composition root; no production
+executor is wired to it now that the native executor is gone. The policies it
+kept outside Runtime Core (prompt construction, history compaction, model
+transport, the tool registry, permission gates, provenance hooks and SSE
+events) live in the two real backends. A
 subagent is dispatched through the existing `task` tool, so the core does not
 define a separate agent-dispatch path.
 

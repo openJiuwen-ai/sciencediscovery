@@ -7077,1501 +7077,1501 @@
     {
       "id": "M-EXEC-001",
       "scenario": "permission allow · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-002",
       "scenario": "permission allow · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-003",
       "scenario": "allow once · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-004",
       "scenario": "allow once · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-005",
       "scenario": "allow same type · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-006",
       "scenario": "allow same type · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-007",
       "scenario": "permission deny · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-008",
       "scenario": "permission deny · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-009",
       "scenario": "queue full · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-010",
       "scenario": "queue full · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-011",
       "scenario": "runtime exception · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-012",
       "scenario": "runtime exception · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-013",
       "scenario": "stale epoch · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-014",
       "scenario": "stale epoch · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-015",
       "scenario": "stop invalidation · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-016",
       "scenario": "stop invalidation · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-017",
       "scenario": "decision idempotent · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-018",
       "scenario": "decision idempotent · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-019",
       "scenario": "wrong session · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-020",
       "scenario": "wrong session · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-021",
       "scenario": "runner auth · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-022",
       "scenario": "runner auth · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-023",
       "scenario": "runner body · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-024",
       "scenario": "runner body · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-025",
       "scenario": "unknown execution · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-026",
       "scenario": "unknown execution · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-027",
       "scenario": "readiness · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-028",
       "scenario": "readiness · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-029",
       "scenario": "queued · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-030",
       "scenario": "queued · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-031",
       "scenario": "running · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-032",
       "scenario": "running · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-033",
       "scenario": "completed · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-034",
       "scenario": "completed · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-035",
       "scenario": "failed · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-036",
       "scenario": "failed · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-037",
       "scenario": "cancelled · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-038",
       "scenario": "cancelled · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-039",
       "scenario": "interrupted · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-040",
       "scenario": "interrupted · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-041",
       "scenario": "timeout · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-042",
       "scenario": "timeout · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-043",
       "scenario": "cancel · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-044",
       "scenario": "cancel · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-045",
       "scenario": "orphan cleanup · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-046",
       "scenario": "orphan cleanup · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-047",
       "scenario": "concurrency · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-048",
       "scenario": "concurrency · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-049",
       "scenario": "CPU · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-050",
       "scenario": "CPU · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-051",
       "scenario": "memory · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-052",
       "scenario": "memory · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-053",
       "scenario": "workspace quota · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-054",
       "scenario": "workspace quota · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-055",
       "scenario": "stdout/stderr · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-056",
       "scenario": "stdout/stderr · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-057",
       "scenario": "exit code · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-058",
       "scenario": "exit code · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-059",
       "scenario": "artifact scan · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-060",
       "scenario": "artifact scan · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-061",
       "scenario": "CAS write · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-062",
       "scenario": "CAS write · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-063",
       "scenario": "write failure · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-064",
       "scenario": "write failure · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-065",
       "scenario": "restart recovery · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-066",
       "scenario": "restart recovery · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-067",
       "scenario": "sidecar disconnect · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-068",
       "scenario": "sidecar disconnect · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-069",
       "scenario": "SSH execution · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-070",
       "scenario": "SSH execution · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-071",
       "scenario": "remote disconnect · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-072",
       "scenario": "remote disconnect · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-073",
       "scenario": "Docker · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-074",
       "scenario": "Docker · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-075",
       "scenario": "Seatbelt · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-076",
       "scenario": "Seatbelt · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-077",
       "scenario": "Windows direct · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-078",
       "scenario": "Windows direct · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-079",
       "scenario": "bubblewrap unavailable · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-080",
       "scenario": "bubblewrap unavailable · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-081",
       "scenario": "seccomp missing · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-082",
       "scenario": "seccomp missing · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-083",
       "scenario": "network none · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-084",
       "scenario": "network none · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-085",
       "scenario": "network allowlist · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-086",
       "scenario": "network allowlist · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-087",
       "scenario": "network open · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-088",
       "scenario": "network open · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-089",
       "scenario": "private address · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-090",
       "scenario": "private address · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-091",
       "scenario": "egress proxy · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-092",
       "scenario": "egress proxy · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-093",
       "scenario": "NPU broker · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-094",
       "scenario": "NPU broker · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-095",
       "scenario": "NPU conflict · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-096",
       "scenario": "NPU conflict · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-097",
       "scenario": "kernel teardown · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-098",
       "scenario": "kernel teardown · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-099",
       "scenario": "kernel idle · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-100",
       "scenario": "kernel idle · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-101",
       "scenario": "environment setup · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-102",
       "scenario": "environment setup · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-103",
       "scenario": "environment install · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-104",
       "scenario": "environment install · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-105",
       "scenario": "revision · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-106",
       "scenario": "revision · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-107",
       "scenario": "environment remove · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-108",
       "scenario": "environment remove · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-109",
       "scenario": "agent first turn · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-110",
       "scenario": "agent first turn · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-111",
       "scenario": "agent multi-turn · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-112",
       "scenario": "agent multi-turn · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-113",
       "scenario": "tool selection · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-114",
       "scenario": "tool selection · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-115",
       "scenario": "tool invalid args · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-116",
       "scenario": "tool invalid args · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-117",
       "scenario": "tool exception · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-118",
       "scenario": "tool exception · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-119",
       "scenario": "tool result · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-120",
       "scenario": "tool result · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-121",
       "scenario": "context budget · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-122",
       "scenario": "context budget · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-123",
       "scenario": "compression · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-124",
       "scenario": "compression · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-125",
       "scenario": "token limit · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-126",
       "scenario": "token limit · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-127",
       "scenario": "max turns · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-128",
       "scenario": "max turns · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-129",
       "scenario": "loop guard · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-130",
       "scenario": "loop guard · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-131",
       "scenario": "provider retry · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-132",
       "scenario": "provider retry · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-133",
       "scenario": "provider 401 · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-134",
       "scenario": "provider 401 · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-135",
       "scenario": "provider timeout · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-136",
       "scenario": "provider timeout · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-137",
       "scenario": "provider malformed · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-138",
       "scenario": "provider malformed · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-139",
       "scenario": "Codex specialist · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-140",
       "scenario": "Codex specialist · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-141",
       "scenario": "Claude specialist · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-142",
       "scenario": "Claude specialist · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-143",
       "scenario": "ACP specialist · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-144",
       "scenario": "ACP specialist · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-145",
       "scenario": "missing executable · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-146",
       "scenario": "missing executable · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-147",
       "scenario": "stdout protocol · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-148",
       "scenario": "stdout protocol · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-149",
       "scenario": "specialist timeout · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-150",
       "scenario": "specialist timeout · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-151",
       "scenario": "specialist cancel · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-152",
       "scenario": "specialist cancel · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-153",
       "scenario": "parallel subagent · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-154",
       "scenario": "parallel subagent · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-155",
       "scenario": "subagent max turns · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-156",
       "scenario": "subagent max turns · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-157",
       "scenario": "subagent failure · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-158",
       "scenario": "subagent failure · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-159",
       "scenario": "subagent persistence · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-160",
       "scenario": "subagent persistence · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-161",
       "scenario": "subagent isolation · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-162",
       "scenario": "subagent isolation · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-163",
       "scenario": "activity audit · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-164",
       "scenario": "activity audit · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-165",
       "scenario": "activity final · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-166",
       "scenario": "activity final · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-167",
       "scenario": "tool discovery · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-168",
       "scenario": "tool discovery · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-169",
       "scenario": "tool metadata · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-170",
       "scenario": "tool metadata · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-171",
       "scenario": "tool audit · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-172",
       "scenario": "tool audit · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-173",
       "scenario": "tool truncation · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-174",
       "scenario": "tool truncation · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-175",
       "scenario": "tool binary · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-176",
       "scenario": "tool binary · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-177",
       "scenario": "tool timeout · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-178",
       "scenario": "tool timeout · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-179",
       "scenario": "tool cancel · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-180",
       "scenario": "tool cancel · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-181",
       "scenario": "tool retry · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-182",
       "scenario": "tool retry · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-183",
       "scenario": "tool artifact · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-184",
       "scenario": "tool artifact · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-185",
       "scenario": "chat completions · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-186",
       "scenario": "chat completions · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-187",
       "scenario": "messages protocol · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-188",
       "scenario": "messages protocol · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-189",
       "scenario": "stream protocol · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-190",
       "scenario": "stream protocol · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-191",
       "scenario": "usage protocol · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-192",
       "scenario": "usage protocol · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-193",
       "scenario": "tool call protocol · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-194",
       "scenario": "tool call protocol · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-195",
       "scenario": "error mapping · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-196",
       "scenario": "error mapping · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-197",
       "scenario": "retry-after · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-198",
       "scenario": "retry-after · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-199",
       "scenario": "cache race · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-200",
       "scenario": "cache race · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-201",
       "scenario": "catalog stale · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-202",
       "scenario": "catalog stale · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-203",
       "scenario": "catalog invalid · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-204",
       "scenario": "catalog invalid · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-205",
       "scenario": "default removal · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-206",
       "scenario": "default removal · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-207",
       "scenario": "duplicate submit · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-208",
       "scenario": "duplicate submit · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-209",
       "scenario": "idempotency behavior · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-210",
       "scenario": "idempotency behavior · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-211",
       "scenario": "concurrent submit · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-212",
       "scenario": "concurrent submit · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-213",
       "scenario": "illegal transition · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-214",
       "scenario": "illegal transition · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-215",
       "scenario": "durable final · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-216",
       "scenario": "durable final · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-217",
       "scenario": "event order · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-218",
       "scenario": "event order · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-219",
       "scenario": "SSE resume · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-220",
       "scenario": "SSE resume · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-221",
       "scenario": "SSE auth loss · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-222",
       "scenario": "SSE auth loss · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-223",
       "scenario": "reload consistency · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-224",
       "scenario": "reload consistency · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-225",
       "scenario": "stop side effect · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-226",
       "scenario": "stop side effect · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-227",
       "scenario": "failure no duplicate · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-228",
       "scenario": "failure no duplicate · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-229",
       "scenario": "API crash cleanup · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-230",
       "scenario": "API crash cleanup · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-231",
       "scenario": "Runner crash cleanup · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-232",
       "scenario": "Runner crash cleanup · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-233",
       "scenario": "signal cleanup · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-234",
       "scenario": "signal cleanup · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-235",
       "scenario": "quota exhaustion · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-236",
       "scenario": "quota exhaustion · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-237",
       "scenario": "timeout application · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-238",
       "scenario": "timeout application · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-239",
       "scenario": "network application · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-240",
       "scenario": "network application · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-241",
       "scenario": "skill application · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-242",
       "scenario": "skill application · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-243",
       "scenario": "specialist application · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-244",
       "scenario": "specialist application · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-245",
       "scenario": "model application · 成功最终状态",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-246",
       "scenario": "model application · 错误/边界路径",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-247",
       "scenario": "permission allow · 成功最终状态 · 独立状态矩阵 1",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-248",
       "scenario": "permission allow · 错误/边界路径 · 独立状态矩阵 2",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-249",
       "scenario": "allow once · 成功最终状态 · 独立状态矩阵 3",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
       "id": "M-EXEC-250",
       "scenario": "allow once · 错误/边界路径 · 独立状态矩阵 4",
-      "anchor": "`services/api/src/native-agent; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
+      "anchor": "`services/api/src/agent-run; packages/governance; services/runner/src; packages/executor; packages/sandbox-capability`",
       "source": "audit"
     },
     {
@@ -9269,7 +9269,7 @@
       "scenario": "全局 Reviewer settings GET 返回持久化启用状态",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9278,7 +9278,7 @@
       "scenario": "全局 Reviewer settings PUT 启用后新任务可入队",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9287,7 +9287,7 @@
       "scenario": "全局 Reviewer settings PUT 禁用后已排队任务在 admission 处跳过",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9296,7 +9296,7 @@
       "scenario": "Session Reviewer settings GET/PUT 的 level 与 automaticReviewEnabled reload 一致",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9305,7 +9305,7 @@
       "scenario": "手动 Quick review 仅使用显式报告 Artifact",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9314,7 +9314,7 @@
       "scenario": "手动 Deep review 聚合当前每个 Artifact 最新版本",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9323,7 +9323,7 @@
       "scenario": "自动报告注册只接受 markdown/html/json 等报告媒介类型",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9332,7 +9332,7 @@
       "scenario": "自动注册忽略用户上传、代码、数据和日志 Artifact",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9341,7 +9341,7 @@
       "scenario": "同一 source Run 的连续版本合并到一个 queued task",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9350,7 +9350,7 @@
       "scenario": "不同 source Run 的同级别任务保持隔离",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9359,7 +9359,7 @@
       "scenario": "Quick review cooldown 在 quiet window 前不启动",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9368,7 +9368,7 @@
       "scenario": "Deep review cooldown 在冷却期前不启动",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9377,7 +9377,7 @@
       "scenario": "Lead Agent 忙碌时自动 Reviewer 延迟并在空闲后唤醒",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9386,7 +9386,7 @@
       "scenario": "手动 Reviewer 不被自动 Reviewer 阻塞",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9395,7 +9395,7 @@
       "scenario": "自动任务 fingerprint 相同的重复注册保持幂等",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9404,7 +9404,7 @@
       "scenario": "自动任务 fingerprint 不同的版本替换只保留最新版本",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9413,7 +9413,7 @@
       "scenario": "nested subagent Artifact 解析到冻结 root Run",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9422,7 +9422,7 @@
       "scenario": "unknown parent/cyclic ancestry 回退到 session 规则且不伪造 source Run",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9431,7 +9431,7 @@
       "scenario": "source Run 删除后自动任务失败并写 checkpoint error",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9440,7 +9440,7 @@
       "scenario": "无 eligible report Artifact 的任务进入 superseded/completed 终态",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9449,7 +9449,7 @@
       "scenario": "global specialist disabled 任务 skipReason 为 specialist_disabled",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9458,7 +9458,7 @@
       "scenario": "session automaticReviewEnabled=false 任务 skipReason 为 automatic_review_disabled",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9467,7 +9467,7 @@
       "scenario": "Reviewer checkpoint 发布与 task 状态持久化原子可观察",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9476,7 +9476,7 @@
       "scenario": "checkpoint 写入失败时 task 为 failed 且可重试",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9485,7 +9485,7 @@
       "scenario": "feedback 持久化失败时不把 task 标成 completed",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9494,7 +9494,7 @@
       "scenario": "Reviewer cancel 只取消 Reviewer，不取消 lead Agent Run",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9503,7 +9503,7 @@
       "scenario": "取消 queued task 不启动 executor",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9512,7 +9512,7 @@
       "scenario": "取消 running task 传播 AbortSignal 并写 failed checkpoint",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9521,7 +9521,7 @@
       "scenario": "Stop 与 disabled skip 竞态由 cancellation 胜出",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9530,7 +9530,7 @@
       "scenario": "服务重启后 running task 安全重排为 queued",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9539,7 +9539,7 @@
       "scenario": "服务重启后 skipped checkpoint 重新 reconcile",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9548,7 +9548,7 @@
       "scenario": "late executor callback 不能覆盖 terminal task",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9557,7 +9557,7 @@
       "scenario": "已完成 task 的 late cancel 为安全 no-op",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9566,7 +9566,7 @@
       "scenario": "当前 Artifact version 的 review 标记 current",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9575,7 +9575,7 @@
       "scenario": "新版本写入后旧 review 标记 stale",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9584,7 +9584,7 @@
       "scenario": "不同 Artifact 新版本不影响旧 review staleness",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9593,7 +9593,7 @@
       "scenario": "run-scoped deliverable requirement 只约束所属 run",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9602,7 +9602,7 @@
       "scenario": "cancelled/failed subagent 的 deliverable 不进入要求集合",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9611,7 +9611,7 @@
       "scenario": "非法绝对路径、URL、目录穿越的 deliverable 被拒绝",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9620,7 +9620,7 @@
       "scenario": "session fallback deliverable 只在 run 无 subagent 时使用",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9629,7 +9629,7 @@
       "scenario": "paper DOI/PMID/PMCID/URL 归一化匹配同一来源",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9638,7 +9638,7 @@
       "scenario": "Paper CAS provenance paperId 不匹配时拒绝读取",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9647,7 +9647,7 @@
       "scenario": "Paper fulltext 与 table cell 截断上限生效",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -9656,7 +9656,7 @@
       "scenario": "Computation evidence 未 pin version 时拒绝 E4 证据",
       "anchor": "services/api/src/reviewer-specialist/{audit-coordinator.ts,required-deliverables.ts,paper-evidence-gateway.ts,computation-evidence-gateway.ts,review-staleness.ts}; services/api/src/http/index.ts reviewer routes",
       "source": "audit",
-      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-runtime.integration.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/reviewer-specialist/*.test.ts; services/api/src/run-cancel.test.ts; services/api/src/configuration/p1-adapters.integration.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API System Test + Integration",
       "priority": "P0"
     },
@@ -10943,7 +10943,7 @@
       "scenario": "create-agent-run 校验 session/project ownership",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -10952,7 +10952,7 @@
       "scenario": "create-agent-run 捕获 settings snapshot 不受后续 settings mutation 影响",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -10961,7 +10961,7 @@
       "scenario": "history seed 恢复旧消息且不重复注入",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -10970,7 +10970,7 @@
       "scenario": "history seed 损坏记录跳过并保留诊断",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -10979,7 +10979,7 @@
       "scenario": "JiuwenSwarm bridge token 只允许对应 run",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -10988,7 +10988,7 @@
       "scenario": "bridge request 取消不启动 queued tool",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -10997,7 +10997,7 @@
       "scenario": "bridge request unknown tool 返回稳定 error",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11006,7 +11006,7 @@
       "scenario": "bridge tool arguments schema 错误不调用 tool",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11015,7 +11015,7 @@
       "scenario": "并发 tool 调用按 owner/limit 隔离",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11024,7 +11024,7 @@
       "scenario": "tool timeout 取消上游并写 execution terminal",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11033,7 +11033,7 @@
       "scenario": "tool result 超长按 contract 截断并保留摘要",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11042,7 +11042,7 @@
       "scenario": "model gateway 无 token/错 token 返回 401",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11051,7 +11051,7 @@
       "scenario": "model gateway malformed chat body 返回 400",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11060,7 +11060,7 @@
       "scenario": "model gateway upstream 401/429/5xx 分类保真",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11069,7 +11069,7 @@
       "scenario": "model gateway streaming disconnect 关闭上游",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11078,7 +11078,7 @@
       "scenario": "model gateway tool-call delta 拼接完整参数",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11087,7 +11087,7 @@
       "scenario": "model gateway usage 记录 prompt/completion tokens",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11096,7 +11096,7 @@
       "scenario": "model gateway abort 在上游请求发送前不产生 usage",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11105,7 +11105,7 @@
       "scenario": "model argument diagnostics 拒绝不兼容 sampling 参数",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11114,7 +11114,7 @@
       "scenario": "selected skills 快照 hash 与 agent request 一致",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11123,7 +11123,7 @@
       "scenario": "skill resource 不允许越过 snapshot root",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11132,7 +11132,7 @@
       "scenario": "trajectory recorder 在取消/失败后仍写终态",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11141,7 +11141,7 @@
       "scenario": "recording wait cancellation 不阻塞 run settlement",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11150,7 +11150,7 @@
       "scenario": "run deadline 到期写 timed_out 并取消 child work",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11159,7 +11159,7 @@
       "scenario": "sandbox network consent denial 不发 token",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11168,7 +11168,7 @@
       "scenario": "consent allow once token 只绑定一个 execution",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11177,7 +11177,7 @@
       "scenario": "workspace binding switch/retry/cancel 不串 owner",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },
@@ -11186,7 +11186,7 @@
       "scenario": "versioning authority 与 provenance/inbox/timers 同一 execution",
       "anchor": "services/api/src/agent-run/{create-agent-run.ts,history-seed.ts,jiuwenswarm-agent.ts,jiuwenswarm-model-gateway.ts,jiuwenswarm-skills.ts,jiuwenswarm-trajectory.ts,recording-wait.ts,run-deadlines.ts,sandbox-network-consent.ts,workspace-bindings.ts,versioning-authorities.ts}",
       "source": "audit",
-      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/agent-runtime.integration.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
+      "evidence": "services/api/src/agent-run/*.test.ts; services/api/src/configuration/jiuwen-live-wait.test.ts; services/api/src/run-cancel.test.ts；现有证据未闭合真实跨服务最终状态",
       "type": "API/Runner Integration",
       "priority": "P0"
     },

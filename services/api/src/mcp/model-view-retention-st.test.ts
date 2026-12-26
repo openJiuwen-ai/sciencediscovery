@@ -31,6 +31,7 @@ import { resolve } from "node:path";
 import type { ModelProfile, Project, Session, SessionRun } from "@sciencediscovery/schema";
 
 import { createApiServer, closeApiServer } from "../http/index.js";
+import { startFakeSwarmAdapter } from "../testing/fake-swarm-adapter.fixture.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 
 const END_MARKER = "END-MARKER-M08";
@@ -96,8 +97,21 @@ function bigResultServer() {
 test("M08: a large MCP result is projected, and the retained copy reads back through read_tool_output", async (context) => {
   const tmp = resolve(process.cwd(), ".tmp"); await mkdir(tmp, { recursive: true });
   const root = await mkdtemp(resolve(tmp, "mcp-model-view-st-"));
-  const oldExecutor = process.env.SCIENCE_AGENT_EXECUTOR;
-  process.env.SCIENCE_AGENT_EXECUTOR = "native";
+  const adapter = await startFakeSwarmAdapter();
+  const oldEnv = {
+    SCIENCE_AGENT_EXECUTOR: process.env.SCIENCE_AGENT_EXECUTOR,
+    SCIENCE_AGENT_ADAPTER_URL: process.env.SCIENCE_AGENT_ADAPTER_URL,
+    SCIENCE_AGENT_JIUWENSWARM_TOOLS: process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS,
+    SCIENCE_AGENT_JIUWENSWARM_SKILLS: process.env.SCIENCE_AGENT_JIUWENSWARM_SKILLS,
+    SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS,
+  };
+  Object.assign(process.env, {
+    SCIENCE_AGENT_EXECUTOR: "jiuwenswarm",
+    SCIENCE_AGENT_ADAPTER_URL: adapter.url,
+    SCIENCE_AGENT_JIUWENSWARM_TOOLS: "ours",
+    SCIENCE_AGENT_JIUWENSWARM_SKILLS: "ours",
+    SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: "task",
+  });
 
   const fault = bigResultServer();
   const faultOrigin = await listen(fault.server);
@@ -164,8 +178,8 @@ test("M08: a large MCP result is projected, and the retained copy reads back thr
   const api = createApiServer(config);
   context.after(async () => {
     try { await closeApiServer(api); } finally {
-      await close(provider); await close(runner); await close(fault.server);
-      if (oldExecutor === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR; else process.env.SCIENCE_AGENT_EXECUTOR = oldExecutor;
+      await adapter.close(); await close(provider); await close(runner); await close(fault.server);
+      for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
       await rm(root, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
     }
   });

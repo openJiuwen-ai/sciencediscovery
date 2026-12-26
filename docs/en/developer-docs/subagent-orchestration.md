@@ -4,8 +4,8 @@
 
 ScienceDiscovery defaults to platform `task` dispatch: each child receives an independent
 AgentRun. Dispatch and execution are separate choices. With the JiuwenSwarm executor,
-both the main and platform-dispatched children execute through Swarm; the built-in
-executor instead uses the Node agent loop.
+both the main and platform-dispatched children execute through Swarm; with the Hyperbot
+executor, both execute through Hyperbot.
 
 ```text
 main (Swarm) → platform task / child AgentRun → child (Swarm)
@@ -76,11 +76,11 @@ The schema compiles on create and PATCH; invalid, unknown-keyword, or oversized 
 
 ## 5. Tool-loop protection
 
-The native loop's tool dispatch detects the same tool with identical arguments; main and child share the same `executeTool` path, so both are covered. Call 10 returns `REPEATED_TOOL_CALL`; call 20 returns hard-stop `TOOL_LOOP_DETECTED`. In the native runtime, a tool result carrying `TOOL_LOOP_DETECTED` records that turn's results, runs the after-turn hooks, marks the run as failed, and ends it without another model turn. This does not depend on prompt compliance.
+The product tool dispatch detects the same tool with identical arguments; main and child share the same `executeTool` path, so both are covered. Call 10 returns `REPEATED_TOOL_CALL`; call 20 returns hard-stop `TOOL_LOOP_DETECTED`. A tool result carrying `TOOL_LOOP_DETECTED` records that turn's results, runs the after-turn hooks, marks the run as failed, and ends it without another model turn. This does not depend on prompt compliance.
 
 ## 6. History summarization and handoff
 
-Compaction happens inside the native loop (`packages/context/src/compaction.ts`). Within a run, older messages are summarized into one hidden checkpoint message, and the next compaction merges the previous summary forward rather than stacking layers; see [agent-backend.md](agent-backend.md) §7. There is only one summarization layer, `finalMessages` controls cross-run handoff with no extra pre-summarization, and non-droppable boundaries live in `runContract`.
+JiuwenSwarm and Hyperbot manage their own model context and compaction; the implementation that once lived inside the removed native loop (`packages/context/src/compaction.ts`) is no longer wired into a production executor. `finalMessages` controls cross-run handoff, and non-droppable boundaries live in `runContract`.
 
 ## 7. Child workspace
 
@@ -101,12 +101,11 @@ Shared state and re-nesting would add orchestration power but require a shared c
 - `packages/workspace/src/workspace.ts`
 - `packages/orchestration/src/subagents.ts`, `run-profile.ts`
 - `services/api/src/runs/index.ts`
-- `services/api/src/native-agent/index.ts`, `packages/context/src/compaction.ts`
 - `services/runner/src/executor.ts`
 
 ## 10. Agent-scoped audit snapshots
 
-Native task dispatch owns the task catalog whether the executor is the native loop or JiuwenSwarm. Snapshot collection receives the session ID, the current request execution ID, and the child task ID when applicable. A child captures its own task record, execution provenance, notification inbox, timers, shell executions, and transfers. It does not capture the sibling task catalog. The main Agent captures the task directory and its own execution authorities; shared permissions, artifacts and environment records remain session resources.
+The product task dispatch owns the task catalog whichever executor runs the model loop. Snapshot collection receives the session ID, the current request execution ID, and the child task ID when applicable. A child captures its own task record, execution provenance, notification inbox, timers, shell executions, and transfers. It does not capture the sibling task catalog. The main Agent captures the task directory and its own execution authorities; shared permissions, artifacts and environment records remain session resources.
 
 Task directory entries contain immutable `SubagentAuthority` references rather than inline transcripts. Each reference preserves the complete task record at capture time, including its continuation context reference. Unchanged catalog objects reuse their reference; updating a task or its Brief creates a new revision. UI and native task APIs continue to read full records from the catalog. Existing snapshots remain readable; no persisted catalog migration is required.
 

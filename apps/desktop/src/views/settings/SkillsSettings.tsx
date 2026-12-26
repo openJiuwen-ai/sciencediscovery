@@ -87,13 +87,13 @@ type SkillView =
  *  handoff draws them, so the page behind them keeps its scroll and its rows. */
 type SkillDialogKind = "git" | "upload";
 
-type SkillBackend = "jiuwenswarm" | "hyperbot" | "native" | "unavailable";
+type SkillBackend = "jiuwenswarm" | "hyperbot" | "unconfigured" | "unavailable";
 
 interface SkillPage {
   backend: SkillBackend;
   switchesAvailable: boolean;
   switchError?: string;
-  native: boolean;
+  unconfigured: boolean;
   enabled: string[];
   /** JiuwenSwarm's own name for each installed ScienceDiscovery skill. It can
    *  differ from the id: a name JiuwenSwarm already uses renames the import. */
@@ -351,7 +351,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
         skill.skillId === undefined ? [] : [[skill.skillId, skill.name]]
       ))),
       jiuwenSwarmSkills: backendSkills.filter((skill) => skill.source !== "sciencediscovery"),
-      native: backend === "native",
+      unconfigured: backend === "unconfigured",
       skills: catalog.value,
       switchesAvailable: backend === "jiuwenswarm" || backend === "hyperbot",
       ...(backend === "hyperbot" ? {
@@ -577,7 +577,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
             }
           }
         }
-      } else if (!page?.native && !wasInstalled) {
+      } else if (!page?.unconfigured && !wasInstalled) {
         problem = page?.switchError ?? TEXT.settings.saveFailed;
         setFailure(problem);
       }
@@ -591,7 +591,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
     return problem;
   };
 
-  /** Enable a new skill when JiuwenSwarm is available; native creation needs no import. */
+  /** Enable a new skill when JiuwenSwarm or Hyperbot is available. */
   const afterCreate = async (skill: SkillDetail) => {
     // A created package is a list item from now on, and the list is where the
     // user would go to look at it, so the form does not linger.
@@ -946,7 +946,7 @@ export function SkillsSettings({ client, onConfirm }: Props) {
             };
             return (
               <>
-                {page.native ? <p className="row-note">{TEXT.settings.skills.jiuwenSwarmOnly}</p> : null}
+                {page.unconfigured ? <p className="row-note">{TEXT.settings.skills.jiuwenSwarmOnly}</p> : null}
                 {page.switchError ? <div className="row-note is-error" role="alert">
                   {page.switchError}
                   <button className="bulk-button" disabled={loaded.loading} onClick={() => { setFailure(undefined); loaded.reload(); }} type="button">

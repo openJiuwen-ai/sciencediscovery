@@ -2,7 +2,7 @@
 
 本文列出 Agent 循环中模型可见的全部工具。工具由 `packages/workspace` 的 `createWorkspaceTools` 构建，并由 `packages/tools` 注册和调度：**实现全部在 Node 控制面**，模型请求里只带名称、描述与 JSON Schema（见 [agent-backend.md](../developer-docs/agent-backend.md)）。除标注「恒有」外，工具是否出现取决于会话配置；最终列表还会经 `toolPolicy` 过滤（子 Agent 可被限制为白名单子集）。
 
-下表描述**产品自有工具**及 native executor 的可见名称。Hyperbot 后端提交同一张表，但去掉或改名其中几项，并叠加 Hyperbot 原生工具，清单见 [Agent 后端](agent-backends.md#使用-hyperbot-后端)。JiuwenSwarm 后端的替换关系与开关同样见 [Agent 后端](agent-backends.md)。
+下表描述**产品自有工具**及 JiuwenSwarm 下模型看到的名称。Hyperbot 后端提交同一张表，但去掉或改名其中几项，并叠加 Hyperbot 原生工具，清单见 [Agent 后端](agent-backends.md#hyperbot)。JiuwenSwarm 后端的替换关系与开关同样见 [Agent 后端](agent-backends.md)。
 
 ## 基础工具（恒有）
 

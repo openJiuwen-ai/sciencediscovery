@@ -101,8 +101,8 @@ export function parsePerfLine(line, lastTsMs) {
     return event;
   }
   // [SD-PERF-⑤] model domain: the gateway's one-line wire record per model
-  // request, written by jiuwenswarm-model-gateway.ts:476 and
-  // native-agent/index.ts:184 (`console.info("[model-sse-summary] " + JSON)`).
+  // request, written by jiuwenswarm-model-gateway.ts:476
+  // (`console.info("[model-sse-summary] " + JSON)`).
   // modelEventOf owns the parsing and the drop rules; see it for the shape.
   const modelEvent = modelEventOf(rest, atMs, line);
   if (modelEvent !== undefined) return modelEvent;
@@ -1384,7 +1384,7 @@ export function firstChatAccounting(session, allEvents = session) {
   const window = apiSpanMs(scope, "run-enqueue-enter", "first-chat-run-end-mark");
   const jwSkipped = hasJwSkippedMarker(session);
   const hasApiEvent = (event) => scope.some((e) => e.domain === "api" && e.event === event);
-  // A non-Swarm path without its own agent-build (e.g. native) joins
+  // A non-Jiuwen path without its own agent-build joins
   // run-schedule-done -> first-byte-enter directly. Hyperbot emits its own
   // agent-build pair while still carrying jw-skipped, so it keeps the full
   // partition and only omits the Jiuwen-only skills nested segments.
@@ -1540,7 +1540,7 @@ export function firstChatAccounting(session, allEvents = session) {
     // gate — the metric the owner watches daily would silently stop reporting.
     //
     // Scoped to the Jiuwen path. A session carrying the `jw-skipped` marker
-    // runs a non-Jiuwen backend (Hyperbot, native), whose agent is reached
+    // runs Hyperbot, whose agent is reached
     // through the control API rather than the model gateway, so no
     // [model-sse-summary] record is ever written for it. That absence is the
     // backend's shape, not a lost record, and it must not red a Hyperbot run

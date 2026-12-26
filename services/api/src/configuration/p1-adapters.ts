@@ -54,9 +54,9 @@ export function thinkingChoices(model: ModelProfile | undefined): { modes: Model
   };
 }
 /** P1 reuses formal runtime/reviewer settings; no active run or model is hot-swapped. */
-export function createP1ConfigurationAdapters(store: SessionStore, nativeExecutor: () => boolean = () => true): ConfigurationAdapter[] {
-  // Both executors consume frozen thinking/review settings on newly queued runs.
-  const assertBackend = () => { if (!nativeExecutor()) throw new ConfigurationError("CONFIGURATION_BACKEND_UNSUPPORTED", "No configuration interaction adapter is installed", 409); };
+export function createP1ConfigurationAdapters(store: SessionStore, interactionSupported: () => boolean = () => true): ConfigurationAdapter[] {
+  // Supported executors consume frozen thinking/review settings on newly queued runs.
+  const assertBackend = () => { if (!interactionSupported()) throw new ConfigurationError("CONFIGURATION_BACKEND_UNSUPPORTED", "No configuration interaction adapter is installed", 409); };
   const ids = ["skill.select", "thinking.configure", "review.configure"] as const;
   return ids.map((id): ConfigurationAdapter => ({
     id, version: 1, schemaVersion: 1, scopes: id === "skill.select" ? ["session", "project"] : ["session"], persistence: "local_transaction",

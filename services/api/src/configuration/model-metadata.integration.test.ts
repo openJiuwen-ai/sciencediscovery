@@ -16,7 +16,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }) {
   const provider = await store.createProvider({ name: "Owned provider", baseUrl: "https://owned-private.invalid/v1", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "synthetic-old-key" });
   const model = await store.materializeProviderModel(provider.id, "owned-model", { setGlobalDefault: false, facts: { contextWindow: 4096, maxOutputTokens: 1024, pricing: { currency: "USD", input: 1.5, output: 3 } } });
   const other = await store.materializeProviderModel(provider.id, "owned-other", { setGlobalDefault: false }); const project = await store.createProject("Metadata"), session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   return { store, model, other, provider, session, project, framework };
 }
 test("removed metadata capability is neither advertised nor writable", async context => {

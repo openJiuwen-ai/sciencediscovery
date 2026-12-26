@@ -59,7 +59,7 @@ export async function preflight(plan, {
       const supported = capability === 'swarm-task'
         ? entry.backend === 'jiuwenswarm'
         : capability === 'task-delegation'
-          ? ['jiuwenswarm', 'hyperbot', 'legacy'].includes(entry.backend)
+          ? ['jiuwenswarm', 'hyperbot'].includes(entry.backend)
           : capability === 'managed-python' && entry.runner === 'playwright';
       if (!supported) problems.push({ key: entry.key, code: 'UNSUPPORTED_BACKEND_CAPABILITY', requirement: capability, backend: entry.backend });
     }
