@@ -862,6 +862,13 @@ export interface DownloadPackageOptions {
   fetchImpl?: FetchLike;
   onProgress?: (message: string) => void;
   timeoutMs?: number;
+  /** Test hook: replace the staging-file write, e.g. to simulate ENOSPC without filling the disk. */
+  writeChunk?: (
+    file: Awaited<ReturnType<typeof open>>,
+    chunk: Buffer,
+    offset: number,
+    length: number,
+  ) => Promise<{ bytesWritten: number }>;
 }
 
 export interface DownloadedPackage {
@@ -893,6 +900,12 @@ export async function downloadPackage(options: DownloadPackageOptions): Promise<
     );
   }
 
+  const writeChunk = options.writeChunk ?? ((
+    handle: Awaited<ReturnType<typeof open>>,
+    part: Buffer,
+    start: number,
+    length: number,
+  ) => handle.write(part, start, length));
   let keep = false;
   let fileClosed = false;
   let downloaded = 0;
@@ -926,7 +939,7 @@ export async function downloadPackage(options: DownloadPackageOptions): Promise<
         const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
         let offset = 0;
         while (offset < chunk.length) {
-          const { bytesWritten } = await file.write(chunk, offset, chunk.length - offset);
+          const { bytesWritten } = await writeChunk(file, chunk, offset, chunk.length - offset);
           offset += bytesWritten;
         }
         downloaded += chunk.length;

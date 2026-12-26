@@ -767,6 +767,67 @@ describe("atomic replacement", () => {
   });
 });
 
+describe("Linux upgrade permission and disk faults", () => {
+  test("reports a read-only Linux staging directory and leaves no partial file", async () => {
+    const destination = join("/sys", `science-discovery-update-${process.pid}-${Date.now()}`);
+    const bytes = Buffer.from("new Linux binary\n");
+    await assert.rejects(
+      downloadPackage({
+        url: "https://obs.example/pkg.bin",
+        destination,
+        expectedSha256: sha256(bytes),
+        label: "ScienceDiscovery-linux-x86_64",
+        fetchImpl: async () => new Response(bytes, { status: 200 }),
+      }),
+      /Could not create the update staging file.*(?:read-only file system|permission denied).*Check that .* is writable/is,
+    );
+    await assert.rejects(stat(destination), { code: "ENOENT" });
+  });
+
+  test("cleans up the staged file when a Linux download hits ENOSPC", async () => {
+    const root = await tempRoot();
+    const destination = join(root, "staged.bin");
+    const bytes = Buffer.from("new Linux binary\n");
+    const enospc = Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    await assert.rejects(
+      downloadPackage({
+        url: "https://obs.example/pkg.bin",
+        destination,
+        expectedSha256: sha256(bytes),
+        label: "ScienceDiscovery-linux-x86_64",
+        fetchImpl: async () => new Response(bytes, { status: 200 }),
+        writeChunk: async () => {
+          throw enospc;
+        },
+      }),
+      /Download of ScienceDiscovery-linux-x86_64 from https:\/\/obs\.example\/pkg\.bin failed: ENOSPC: no space left on device/,
+    );
+    await assert.rejects(stat(destination), { code: "ENOENT" });
+    assert.deepEqual(await readdir(root), []);
+  });
+
+  test("refuses a read-only Linux install directory and keeps the old executable", async (t) => {
+    const root = await tempRoot();
+    const locked = join(root, "locked");
+    await mkdir(locked);
+    const executable = join(locked, "ScienceDiscovery");
+    const staged = join(locked, "ScienceDiscovery.update");
+    await writeFile(executable, "old binary\n", { mode: 0o755 });
+    await writeFile(staged, "new binary\n", { mode: 0o755 });
+    await chmod(locked, 0o555);
+    try {
+      if (process.getuid?.() === 0) return t.skip("root bypasses directory mode bits");
+      await assert.rejects(
+        replaceExecutable({ executablePath: executable, stagedPath: staged }),
+        /not writable|permission denied/,
+      );
+      assert.equal(await readFile(executable, "utf8"), "old binary\n");
+    } finally {
+      await chmod(locked, 0o755);
+    }
+  });
+});
+
 function payloadManifest(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     formatVersion: 1,
