@@ -270,4 +270,14 @@ test("MCP hints identify operations without prescribing a direct call", () => {
   assert.match(visible, /Preferred operation for PubMed: pubmed\.search\./u);
   assert.doesNotMatch(visible, /tool_search|prefer the .* tool/u);
   assert.match(routingHintsPromptSection([tool], new Set([tool.name])), /pubmed\.search .*mcp__pubmed__search via tool_search/u);
+  const eligible = { ...tool, mcp: { ...tool.mcp, ptcEligible: true } };
+  const shell = { ...tool, name: "run_shell", mcp: undefined, routing: undefined };
+  assert.doesNotMatch(routingHintsPromptSection([eligible], new Set()), /PTC/u);
+  assert.doesNotMatch(routingHintsPromptSection([shell, tool], new Set()), /PTC/u);
+  for (const deferred of [new Set<string>(), new Set([tool.name])]) {
+    const prompt = routingHintsPromptSection([shell, eligible], deferred);
+    assert.match(prompt, /one lookup call MCP directly.*multiple IDs.*sd_tools\.batch_call/u);
+    assert.match(prompt, /pubmed\.search.*\[PTC\]/u);
+    assert.equal(prompt.includes("via tool_search"), deferred.size > 0);
+  }
 });

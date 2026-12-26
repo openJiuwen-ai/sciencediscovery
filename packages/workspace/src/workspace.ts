@@ -708,6 +708,8 @@ export interface WorkspaceToolOptions {
     name: string;
     /** Trusted MCP manifest classified this operation as a read-only lookup or search. */
     parallelSafe?: boolean;
+    /** Trusted allowlist eligibility only. The local Runner still requires authorization. */
+    ptcEligible?: boolean;
     routing: {
       keywords: string[];
       mode: "off" | "prefer";
@@ -3161,7 +3163,9 @@ export function createMcpTools(options: Pick<WorkspaceToolOptions, "mcpTools" | 
   for (const mcpTool of options.mcpTools ?? []) {
     tools.push({
       deferred: true,
-      description: mcpTool.description,
+      description: mcpTool.ptcEligible
+        ? `${mcpTool.description} For one lookup call directly. For multiple IDs, queries or pages, use one local run_shell with ptc_sources and sd_tools.batch_call when available. Avoid parallel direct calls.`
+        : mcpTool.description,
       execute: async (toolCallId, params, signal, onProgress) => {
         const result = await mcpTool.execute(toolCallId, params as JsonValue, signal, onProgress);
         const projection = mcpModelResultView(result, mcpTool.sourceId, mcpTool.toolId);
@@ -3173,7 +3177,7 @@ export function createMcpTools(options: Pick<WorkspaceToolOptions, "mcpTools" | 
         };
       },
       label: mcpTool.displayName,
-      mcp: { sourceId: mcpTool.sourceId, toolId: mcpTool.toolId },
+      mcp: { sourceId: mcpTool.sourceId, toolId: mcpTool.toolId, ...(mcpTool.ptcEligible ? { ptcEligible: true } : {}) },
       name: mcpTool.name,
       parameters: mcpTool.inputSchema as TSchema,
       ...(mcpTool.parallelSafe ? { isConcurrencySafe: () => true } : {}),
@@ -3337,7 +3341,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
     const projectArtifactReadTool = options.projectArtifactReadTool ?? "read_artifact";
     const task: AgentTool<typeof taskParameters> = {
       description: [
-        "Run one focused subagent task and wait for its terminal result. Supply description and prompt. Independent calls may run concurrently; nested delegation is disabled by default.",
+        "Run one focused subagent task and wait for its terminal result. Supply description and prompt. If the user requests an available specialist, delegate to that specialistId before doing the work, even for a short answer. Independent calls may run concurrently; nested delegation is disabled by default.",
         `The child workspace is isolated: deliver parent inputs via inputPaths. For long deliverables, request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps. Read returned artifacts with ${projectArtifactReadTool} or copy them with workspace_transfer; child paths are not parent-local files, and an undeclared path is not an artifact reference. Request full inline output only when the user needs it.`,
         "Use inputSources to hand retained files from finished tasks to a successor without rebuilding completed work. After an interruption, discover subagent_files to inspect saved paths and checkpoints before rebuilding; use checkpointId for a retained version. For revised analyses, deliver the accepted task's matching data, code and generated summary together; do not mix them with an earlier parent summary.",
       ].join(" "),

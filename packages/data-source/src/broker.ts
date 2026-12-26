@@ -33,7 +33,7 @@ import {
   type ToolGraphProduct,
   toolGraphSpec,
 } from "@sciencediscovery/schema";
-import { filterEnabledMcpSources, type McpSourceRegistry } from "@sciencediscovery/mcp-sources";
+import { filterEnabledMcpSources, isPtcToolAllowed, type McpSourceRegistry } from "@sciencediscovery/mcp-sources";
 import { CasStore } from "@sciencediscovery/cas";
 
 import type {
@@ -641,13 +641,16 @@ export class McpGovernanceBroker {
       if (error instanceof ResourceRateLimitQueueFullError
         || error instanceof ResourceRateLimitQueueTimeoutError) {
         const full = error instanceof ResourceRateLimitQueueFullError;
+        const batchHint = !request.ptcExecutionId && isPtcToolAllowed(request.sourceId, tool)
+          ? " For multiple outstanding lookups, use one authorized local run_shell with ptc_sources and sd_tools.batch_call if available. Retry only unresolved items."
+          : "";
         const rateError: McpError = {
           code: full ? "RATE_LIMIT_QUEUE_FULL" : "RATE_LIMIT_QUEUE_TIMEOUT",
           message: full
             ? `${request.sourceId} is receiving too many parallel requests and its wait queue is full. `
-              + "Reduce parallel calls to this source and retry later."
+              + "Reduce parallel calls to this source and retry later." + batchHint
             : `${request.sourceId} is rate limited and no slot became free within the wait window. `
-              + "The source is busy; retry later or reduce parallel calls.",
+              + "The source is busy. Retry later or reduce parallel calls." + batchHint,
           retryable: true,
         };
         const invocation = await this.appendFailure({

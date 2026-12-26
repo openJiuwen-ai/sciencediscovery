@@ -324,7 +324,9 @@ function formatKeywordList(keywords: string[]): string {
 
 export function routingHintsPromptSection(tools: Iterable<AgentTool>, deferredNames: ReadonlySet<string>): string {
   const hints: Array<{ keywords: string[]; mcp?: AgentTool["mcp"]; name: string; priority: number }> = [];
+  let hasShell = false;
   for (const tool of tools) {
+    if (tool.name === "run_shell") hasShell = true;
     const routing = tool.routing;
     if (!routing || routing.mode !== "prefer" || !routing.keywords.length) continue;
     hints.push({
@@ -337,12 +339,16 @@ export function routingHintsPromptSection(tools: Iterable<AgentTool>, deferredNa
   if (!hints.length) return "";
   hints.sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name));
   const lines = ["<mcp_routing_hints>"];
+  const guideBatches = hasShell && hints.some(hint => hint.mcp?.ptcEligible);
+  if (guideBatches) {
+    lines.push("For operations marked PTC, count lookups across the task before calling tools. For one lookup call MCP directly. For multiple IDs, queries or pages, use one authorized local run_shell with ptc_sources and sd_tools.batch_call in Python (python3 on Linux). Group compatible queries within the native schema limit first. Avoid separate direct calls per ID. If PTC is unavailable, use direct MCP for outstanding work. Never bypass a denial.");
+  }
   for (const hint of hints) {
     const escapedName = escapeHtml(hint.name);
     if (hint.mcp) {
       const operation = `${escapeHtml(hint.mcp.sourceId)}.${escapeHtml(hint.mcp.toolId)}`;
       const discovery = deferredNames.has(hint.name) ? ` (direct tool: ${escapedName} via tool_search)` : "";
-      lines.push(`Preferred operation for ${formatKeywordList(hint.keywords)}: ${operation}${discovery}.`);
+      lines.push(`Preferred operation for ${formatKeywordList(hint.keywords)}: ${operation}${discovery}.${guideBatches && hint.mcp.ptcEligible ? " [PTC]" : ""}`);
       continue;
     }
     lines.push(`When the user's request involves ${formatKeywordList(hint.keywords)}:`);

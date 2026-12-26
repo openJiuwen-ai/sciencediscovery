@@ -1939,6 +1939,7 @@ test("MCP tools retain metadata and remain exclusive unless explicitly classifie
   assert.ok(tool);
   assert.equal(tool.deferred, true);
   assert.equal(tool.isConcurrencySafe, undefined, "opaque MCP tools must fail closed to exclusive execution");
+  assert.doesNotMatch(tool.description, /ptc_sources/u);
   assert.deepEqual(tool.mcp, { sourceId: "uniprot", toolId: "lookup" });
   assert.deepEqual(tool.routing?.keywords, ["protein", "accession"]);
   const result = await tool.execute("call-1", { accession: "P04637" });
@@ -1957,13 +1958,18 @@ test("MCP tools marked parallel-safe opt into concurrent dispatch", () => {
       inputSchema: { type: "object" },
       name: "mcp__pubmed__search",
       parallelSafe: true,
+      ptcEligible: true,
       routing: { keywords: ["search"], mode: "prefer", priority: 90 },
       sourceId: "pubmed",
       toolId: "search",
     }],
   });
 
-  assert.equal(tools.find((tool) => tool.name === "mcp__pubmed__search")?.isConcurrencySafe?.({}), true);
+  const search = tools.find(tool => tool.name === "mcp__pubmed__search");
+  assert.ok(search);
+  assert.equal(search.isConcurrencySafe?.({}), true);
+  assert.equal(search.mcp?.ptcEligible, true);
+  assert.match(search.description, /one lookup.*multiple IDs.*ptc_sources.*sd_tools\.batch_call/u);
 });
 
 test("MCP evidence results keep canonical details but expose a compact bounded model view", async () => {
@@ -2832,6 +2838,7 @@ test("subagent tools preserve structured governance inputs", async () => {
   assert.equal(JSON.stringify(task.parameters).split("Reviews biomedical evidence and citation quality.").length - 1, 1);
   assert.doesNotMatch(task.description, /Available specialists|specialist-code|specialist-evidence/);
   assert.match(task.description, /wait for its terminal result/);
+  assert.match(task.description, /user requests an available specialist.*specialistId.*short answer/u);
   assert.match(task.description, /artifact ID\/version/);
   assert.match(JSON.stringify(taskProperties.prompt), /description never substitutes for prompt/);
   assert.match(JSON.stringify(taskProperties.prompt), /Group related lookups in one task/u);

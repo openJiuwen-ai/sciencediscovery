@@ -22,7 +22,7 @@ export interface AgentTool<S extends TSchema = TSchema> {
   deferred?: boolean;
   description: string;
   label: string;
-  mcp?: { sourceId: string; toolId: string };
+  mcp?: { sourceId: string; toolId: string; ptcEligible?: boolean };
   name: string;
   parameters: S;
   /** Explicit fail-closed read-only marker; omitted or false is treated as non-read-only. */
