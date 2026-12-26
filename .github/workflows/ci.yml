@@ -119,12 +119,17 @@ jobs:
   # Routing must survive a failing L1 check so L4/L5 can still collect real evidence.
   policy:
     name: Select CI policy
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && (github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login || (github.event.pull_request.head.repo.full_name == github.event.pull_request.base.repo.full_name && github.event.pull_request.head.repo.owner.login == github.event.pull_request.base.repo.owner.login)) && github.actor == github.event.pull_request.user.login && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'pr' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'merge' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || ((github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch') && (inputs.profile == 'daily' || inputs.profile == 'release') && '["self-hosted","Linux","sciencediscovery-light"]') || '"ubuntu-latest"') }}
     # A cold self-hosted runner must download and cache the pinned Node runtime
     # before policy can run; allow time for the release asset on either architecture.
     timeout-minutes: 15
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
+      run_st: ${{ steps.policy.outputs.run_st }}
       mocked: ${{ steps.policy.outputs.mocked }}
       backend: ${{ steps.policy.outputs.backend }}
       desktop_specs: ${{ steps.policy.outputs.desktop_specs }}
@@ -169,6 +174,7 @@ jobs:
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
           CI_DIFF_ENABLED: ${{ !contains(toJSON(inputs), '"profile"') }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: node .ci/tier-policy.mjs
 
   l1:
@@ -544,15 +550,16 @@ jobs:
   st:
     needs: [policy, l1]
     name: ST
-    if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    if: ${{ success() && needs.policy.outputs.run_st == 'true' && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     # Same selected architecture as UT for opted-in self-hosted runs.
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     # Swarm-required STs each hold one JiuwenSwarm instance of their own, so
-    # they run concurrently; scheduled and manual full plans run the full suite.
+    # they run concurrently. PR, scheduled and manual runs execute the full ST
+    # plan; merge_group reuses a passing PR full-ST proof when the exact tree
+    # matches, and otherwise falls back to running the full ST plan.
     timeout-minutes: 90
     env:
       CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
-      CI_ST_MAX_GROUPS: "999"
     steps:
       - uses: actions/checkout@v4
 
@@ -611,7 +618,6 @@ jobs:
       - name: Run ST
         env:
           CI_ST_WORKERS: ${{ needs.policy.outputs.self_hosted == 'true' && '6' || '2' }}
-          CI_ST_PATHS: ${{ needs.policy.outputs.st_paths }}
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
           # Where the cache step above restores the verified archive, and where
@@ -630,6 +636,43 @@ jobs:
         env:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
         run: node .ci/tagged-summary.mjs
+
+      - name: Record PR full ST proof
+        if: ${{ success() && github.event_name == 'pull_request' }}
+        env:
+          CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
+        run: |
+          node --input-type=module <<'NODE'
+          import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { buildStProof, ST_PROOF_FILE } from './.ci/merge-st-reuse.mjs';
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const proof = buildStProof({
+            eventName: process.env.GITHUB_EVENT_NAME,
+            payload: event,
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+          });
+          if (!proof) {
+            console.log('Skipping PR full ST proof (checkout is not a matching two-parent PR merge commit).');
+            process.exit(0);
+          }
+          const dir = join(process.env.CI_RESULTS_DIR || '.ci-results', 'st-pr-proof');
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, ST_PROOF_FILE), JSON.stringify(proof, null, 2) + '\n');
+          console.log(`Recorded PR full ST proof for PR #${proof.pr_number} tree ${proof.tree_sha.slice(0, 12)}`);
+          NODE
+
+      - name: Upload PR full ST proof
+        if: ${{ success() && github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: st-pr-proof
+          path: .ci-results/st-pr-proof/st-pr-proof.json
+          include-hidden-files: true
+          overwrite: true
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload ST results
         if: always()
