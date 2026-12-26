@@ -156,12 +156,24 @@ function anchorPaths(anchor = '') {
     .match(/(?:apps\/|services\/|packages\/|application\/|vendor\/|test\/|scripts\/|\.ci(?:\/|\b))[\w./-]*/gu) ?? [];
 }
 
+const legacyHarness = /^(?:\.github\/workflows\/ci\.yml|\.ci\/(?:st-selection|tier-policy|dependency-graph)\.mjs|tsconfig(?:\.[^/]+)?\.json|(?:services|packages|apps)\/[^/]+\/(?:package\.json|pyproject\.toml))$/u;
+const legacyCrossSuite = /^(?:vendor\/hyperbot\/|packages\/schema\/|services\/gateway\/)/u;
+const legacyServiceAll = {
+  'research-mcp': [/^services\/evolve\//u],
+  'agent-runner': [/^services\/launcher\//u],
+};
+
 export function selectLegacySt(paths, inventory, assignments) {
   const registryChanged = paths?.some(path => /^test\/st-case-registry\/st-(?:inventory|branch-map)\.json$/u.test(path));
   const runtimeChanged = paths?.some(path => sharedRuntime.test(path));
   const versionsChanged = paths?.some(path => toolchain.test(path));
+  const harnessChanged = paths?.some(path => legacyHarness.test(path));
+  const crossSuiteChanged = paths?.some(path => legacyCrossSuite.test(path));
   return Object.entries(stSuiteNames).flatMap(([suite, name]) => {
-    const all = paths === null || registryChanged || versionsChanged || (runtimeChanged && suite !== 'data-ci')
+    const serviceAll = (legacyServiceAll[suite] ?? []).some(pattern => paths?.some(path => pattern.test(path)));
+    const all = paths === null || registryChanged || versionsChanged || harnessChanged
+      || ((runtimeChanged || crossSuiteChanged) && suite !== 'data-ci')
+      || serviceAll
       || paths.some(path => drivers[suite].includes(path));
     const ids = all ? 'all' : inventory.filter(entry => assignments[entry.id] === suite && paths.some(path => {
       const anchors = anchorPaths(entry.anchor);
@@ -183,10 +195,17 @@ export function filterStIds(entries, selection = process.env.CI_ST_CASE_IDS) {
 }
 
 const desktopDir = 'apps/desktop/e2e/';
-// Shared Desktop orchestration, API, and i18n modules shape requests and
-// rendering across many black-box mocked specs, so edits there require the
-// full mocked suite instead of filename/domain heuristics.
-const desktopCore = /^apps\/desktop\/src\/(?:App\.tsx|app\/use-workspace\.ts|api\/(?:client|sessions|types)\.ts|text\.ts|text\/.+)$/u;
+// Shared Desktop orchestration, bootstrap, state, styles, API, and i18n
+// modules shape requests and rendering across many specs, so edits there
+// require the full suite instead of filename/domain heuristics.
+const desktopCore = /^apps\/desktop\/src\/(?:App\.tsx|main\.tsx|Markdown(?:Prose)?\.tsx|run-failure\.ts|local-access-token\.ts|app\/(?:use-workspace|bootstrap|use-language)\.ts|api\/(?:client|sessions|types|stream|settings)\.ts|text\.ts|text\/.+|state\/.+|styles\/.+|auth\/.+|run-stream\/.+)$/u;
+const desktopConfig = /^(?:apps\/desktop\/(?:package\.json|index\.html|vite\.config\.[^/]+|tsconfig(?:\.[^/]+)?\.json)|tsconfig(?:\.[^/]+)?\.json|\.github\/workflows\/ci\.yml|\.ci\/(?:st-selection|tier-policy|desktop-result|dependency-graph)\.mjs)$/u;
+const systemCore = /^(?:services\/api\/src\/(?:server|store|agent-loop|run-manager)\.ts|services\/api\/src\/http\/index\.ts|services\/(?:api|runner)\/package\.json|services\/evolve\/pyproject\.toml|vendor\/hyperbot\/.+|\.ci\/desktop-system-lanes\.mjs)$/u;
+const systemServiceRoutes = [
+  { source: /^services\/gateway\//u, specs: new Set(['system-models.spec.ts', 'system-swarm-model-form.spec.ts', 'system-readiness.spec.ts']) },
+  { source: /^services\/launcher\//u, specs: new Set(['system-readiness.spec.ts', 'system-runs.spec.ts']) },
+  { source: /^services\/memory-graph\//u, specs: new Set(['system-readiness.spec.ts', 'system-first-session.spec.ts']) },
+];
 const systemSlices = ['main', 'git', 'skills'];
 
 export function desktopSystemSlice(name) {
@@ -212,28 +231,35 @@ const desktopDomains = [
 export function selectDesktopSt(
   paths,
   availableSpecs = readdirSync(new URL(`../${desktopDir}`, import.meta.url)),
-  { repositoryRoot = fileURLToPath(new URL('..', import.meta.url)), dependencyGraph } = {},
+  { repositoryRoot = fileURLToPath(new URL('..', import.meta.url)), dependencyGraph, includeTransitive = false } = {},
 ) {
   const specFiles = availableSpecs.filter(name => /^(?!(?:native-|macos-|client-electron-manifest\.spec\.ts$))[\w-]+\.spec\.ts$/u.test(name)).sort();
   const allSystem = systemSlices.filter(slice => specFiles.some(name => desktopSystemSlice(name) === slice))
     .map(slice => ({ slice, specs: 'all' }));
   if (paths === null) return { mocked: 'all', system: allSystem };
-  const allMocked = paths.some(path => [
+  let allMocked = paths.some(path => [
     `${desktopDir}fixtures.ts`, `${desktopDir}playwright.config.ts`, 'apps/desktop/e2e-real/support.ts',
     'apps/desktop/e2e-real/playwright.config.ts', '.ci/run-desktop-e2e.mjs', 'test/sync-e2e.mjs',
-  ].includes(path) || desktopCore.test(path) || toolchain.test(path));
-  const allSystemAffected = paths.some(path => [
+  ].includes(path) || desktopCore.test(path) || desktopConfig.test(path) || toolchain.test(path));
+  let allSystemAffected = paths.some(path => [
     `${desktopDir}system-fixture.ts`, `${desktopDir}system.config.ts`, '.ci/run-desktop-e2e.mjs', 'test/sync-e2e.mjs',
-  ].includes(path) || toolchain.test(path) || sharedRuntime.test(path));
-  const graph = dependencyGraph ?? (repositoryRoot && paths.length
-    ? buildDependencyGraph(repositoryRoot, specFiles.map(name => desktopDir + name), {
-      requireBabel: false, includeTransitive: false,
+  ].includes(path) || desktopCore.test(path) || desktopConfig.test(path) || systemCore.test(path) || toolchain.test(path) || sharedRuntime.test(path));
+  if (allMocked && allSystemAffected) return { mocked: 'all', system: allSystem };
+  const specsToScan = specFiles.filter(name => desktopSystemSlice(name) ? !allSystemAffected : !allMocked);
+  const graph = dependencyGraph ?? (repositoryRoot && paths.length && specsToScan.length
+    ? buildDependencyGraph(repositoryRoot, specsToScan.map(name => desktopDir + name), {
+      requireBabel: process.env.CI === '1', includeTransitive,
     })
     : null);
+  if ((graph?.stats?.jsFallbackCount ?? 0) > 0) {
+    allMocked = true;
+    allSystemAffected = true;
+  }
   const graphImpacted = new Set();
-  if (graph?.directImports) {
+  for (const map of [graph?.directImports, graph?.transitiveImports]) {
+    if (!map) continue;
     for (const path of paths) {
-      for (const specPath of graph.directImports.get(path) ?? []) graphImpacted.add(specPath);
+      for (const specPath of map.get(path) ?? []) graphImpacted.add(specPath);
     }
   }
   const direct = new Set(paths.filter(path => path.startsWith(desktopDir)));
@@ -257,8 +283,10 @@ export function selectDesktopSt(
     || graphImpacted.has(desktopDir + name)
     || (name === 'reviewer.spec.ts' && reviewerNavigationChanged)
     || impacted(name, desktopSources) || (name === 'ui-st-smoke.spec.ts' && desktopSources.length))).map(name => desktopDir + name);
+  const activeSystemRoutes = systemServiceRoutes.filter(rule => paths.some(path => rule.source.test(path)));
   const system = specFiles.filter(name => desktopSystemSlice(name) && (direct.has(desktopDir + name)
     || graphImpacted.has(desktopDir + name)
+    || activeSystemRoutes.some(rule => rule.specs.has(name))
     || impacted(name, [...desktopSources, ...productSources])
     || (name.includes('git') && direct.has(`${desktopDir}git-protocol-fixture.ts`))
     || (name.includes('skill') && direct.has(`${desktopDir}skill-adapter.fixture.ts`))
