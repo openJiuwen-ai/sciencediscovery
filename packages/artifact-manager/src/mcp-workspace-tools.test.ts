@@ -116,6 +116,8 @@ test("ready literature sources expose every declared MCP tool", async () => {
   assert.ok(names.includes("mcp__arxiv__get_paper"), `mounted tools: ${names.join(", ")}`);
   assert.ok(names.includes("mcp__pubmed__search"));
   assert.equal(tools.find((tool) => tool.name === "mcp__pubmed__search")?.parallelSafe, true);
+  assert.equal(tools.find(tool => tool.name === "mcp__arxiv__get_paper")?.ptcEligible, true);
+  assert.equal(tools.find(tool => tool.name === "mcp__arxiv__prepare_paper_download")?.ptcEligible, false);
 });
 
 for (const failure of ["missing server", "disabled server", "server error", "missing tool", "incompatible tool"] as const) {

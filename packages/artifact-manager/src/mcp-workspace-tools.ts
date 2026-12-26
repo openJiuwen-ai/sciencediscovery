@@ -23,7 +23,7 @@ import type {
   PaperAcquisition,
   PermissionRequest,
 } from "@sciencediscovery/schema";
-import type { McpSourceRegistry } from "@sciencediscovery/mcp-sources";
+import { isPtcToolAllowed, type McpSourceRegistry } from "@sciencediscovery/mcp-sources";
 
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { GovernedDownloadManager } from "./governed-download-manager.js";
@@ -120,6 +120,7 @@ export function describeMcpWorkspaceTools(
       .filter(tool => options.includeUnavailable === true || available.includes(tool.id))
       .map(tool => ({
         description: [tool.description, tool.promptFragment, adapter.manifest.prompt.summary, adapter.manifest.prompt.citationPolicy, ...adapter.manifest.prompt.caveats].filter(Boolean).join(" "),
+        ptcEligible: isPtcToolAllowed(adapter.manifest.id, tool),
         displayName: `${adapter.manifest.displayName}: ${tool.displayName}`,
         inputSchema: structuredClone(tool.inputSchema), routing: structuredClone(tool.routing), parallelSafe: tool.idempotent && (tool.kind === "lookup" || tool.kind === "search"),
         name: `mcp__${adapter.manifest.id.replace(/[^A-Za-z0-9_-]/g, "_")}__${tool.id.replace(/[^A-Za-z0-9_-]/g, "_")}`,

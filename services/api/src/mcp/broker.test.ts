@@ -760,13 +760,24 @@ test("governance broker bounds admission, maps queue guards, and feeds 429s back
   await assert.rejects(invoke("call-full", "P04638"), /too many parallel requests/);
   invocation = (await store.listMcpInvocations(session.id)).at(-1);
   assert.equal(invocation?.error?.code, "RATE_LIMIT_QUEUE_FULL");
+  assert.match(invocation?.error?.message ?? "", /ptc_sources.*sd_tools\.batch_call/u);
   assert.equal(invocation?.error?.retryable, true);
 
   nextAcquire = async () => { throw new ResourceRateLimitQueueTimeoutError("rest.uniprot.org", 20_000); };
   await assert.rejects(invoke("call-timeout", "P04639"), /no slot became free/);
   invocation = (await store.listMcpInvocations(session.id)).at(-1);
   assert.equal(invocation?.error?.code, "RATE_LIMIT_QUEUE_TIMEOUT");
+  assert.match(invocation?.error?.message ?? "", /sd_tools\.batch_call.*unresolved/u);
   assert.equal(invocation?.queueWaitMs, 20_000);
+
+  await assert.rejects(broker.invoke({
+    input: { accession: "P04640" }, projectId: project.id, sessionId: session.id,
+    sourceId: "uniprot", toolId: "lookup", toolCallId: "nested", turnId: "turn-rate",
+    ptcExecutionId: "existing-ptc", parentToolCallId: "shell",
+  }), /no slot became free/);
+  const nested = (await store.listMcpInvocations(session.id)).at(-1);
+  assert.equal(nested?.error?.code, "RATE_LIMIT_QUEUE_TIMEOUT");
+  assert.doesNotMatch(nested?.error?.message ?? "", /sd_tools/u);
 });
 
 test("arxiv get_paper mirrors a paper product so declare_evidence can cite it", async (context) => {

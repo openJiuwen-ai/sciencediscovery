@@ -277,6 +277,8 @@ test("system prompt injects lead subagent orchestration when enabled", () => {
   assert.match(prompt, /<subagent_system>/);
   assert.match(prompt, /SUBAGENT MODE ACTIVE - DECOMPOSE, DELEGATE, SYNTHESIZE/);
   assert.match(prompt, /Keep related record lookups together in one task/u);
+  assert.match(prompt, /explicitly asks an available specialist.*call task with that specialistId.*short answer/u);
+  assert.match(prompt, /UNLESS THE USER REQUESTED A SPECIALIST, DO NOT USE SUBAGENTS/u);
   assert.match(prompt, /Maximum 10 task calls in a single model response/);
   assert.match(prompt, /Maximum 50 task calls for the current user request\/run/);
   assert.match(prompt, /Before launching subagents, count the sub-tasks in your private reasoning/);
