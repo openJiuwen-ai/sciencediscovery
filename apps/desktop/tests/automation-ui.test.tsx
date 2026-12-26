@@ -21,7 +21,7 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type { ApiClient } from "../src/api/client.js";
+import { ApiRequestError, type ApiClient } from "../src/api/client.js";
 import {
   createSchedule,
   deleteSchedule,
@@ -87,6 +87,49 @@ async function click(view: ReactTestRenderer, control: ReactTestInstance) {
   });
 }
 
+function windowTabs(view: ReactTestRenderer): ReactTestInstance[] {
+  return view.root.findAll((node) => typeof node.props.className === "string" && node.props.className.includes("automation-window-tab"));
+}
+
+function cardFor(view: ReactTestRenderer, title: string): ReactTestInstance {
+  const found = view.root.findAll((node) => node.type === "article" && String(node.props.className ?? "").includes("automation-card"))
+    .find((node) => nodeText(node).includes(title));
+  assert.ok(found, `card ${title} not found`);
+  return found;
+}
+
+function buttonIn(node: ReactTestInstance, label: string): ReactTestInstance {
+  const found = node.findAll((child) => child.type === "button")
+    .find((child) => nodeText(child).trim() === label || child.props["aria-label"] === label);
+  assert.ok(found, `button ${label} not found`);
+  return found;
+}
+
+async function selectTab(view: ReactTestRenderer, title: string) {
+  const tab = windowTabs(view).find((entry) => nodeText(entry).includes(title));
+  assert.ok(tab, `tab ${title} not found`);
+  const label = tab.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("automation-tab-label"))[0];
+  assert.ok(label, `tab label ${title} not found`);
+  await click(view, label);
+}
+
+async function deleteActiveViaMenu(view: ReactTestRenderer, armedTitle: string) {
+  await click(view, button(view, TEXT.automation.actions.more));
+  const deleteItem = () => {
+    const found = view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem")
+      .find((node) => nodeText(node).includes("删除"));
+    assert.ok(found, "delete menu item not found");
+    return found;
+  };
+  await click(view, deleteItem());
+  assert.ok(nodeText(deleteItem()).includes(armedTitle), "the delete item should be armed");
+  await click(view, deleteItem());
+}
+
+function alertText(view: ReactTestRenderer): string {
+  return view.root.findAll((node) => node.props.role === "alert").map((node) => nodeText(node)).join("");
+}
+
 function sampleTask(over: Partial<ScheduleTask> = {}): ScheduleTask {
   return {
     id: "task-1",
@@ -106,10 +149,18 @@ function sampleTask(over: Partial<ScheduleTask> = {}): ScheduleTask {
   };
 }
 
+const CONFLICT_MESSAGE = "The scheduled task changed since it was read; reload it and retry";
+
 function fakeClient(options: { tasks?: ScheduleTask[]; deliveries?: ScheduleDelivery[]; failLoad?: boolean; failSave?: boolean } = {}) {
   const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
   let tasks = [...(options.tasks ?? [sampleTask()])];
   let counter = 1;
+  let clock = Math.max(Date.parse("2026-01-01T00:00:00.000Z"), ...tasks.map((task) => Date.parse(task.updatedAt) || 0));
+  const nextUpdatedAt = (previous?: string) => {
+    clock = Math.max(clock + 1_000, previous ? Date.parse(previous) + 1_000 : 0);
+    return new Date(clock).toISOString();
+  };
+  const conflict = () => new ApiRequestError(CONFLICT_MESSAGE, 409, "SCHEDULE_CONFLICT");
   const client = {
     request: async <T,>(path: string, init: RequestInit = {}) => {
       const method = init.method ?? "GET";
@@ -137,29 +188,47 @@ function fakeClient(options: { tasks?: ScheduleTask[]; deliveries?: ScheduleDeli
         const id = decodeURIComponent(path.split("/").slice(-1)[0]!);
         const current = tasks.find((task) => task.id === id);
         assert.ok(current);
+        if (typeof body?.expectedUpdatedAt === "string" && body.expectedUpdatedAt !== current.updatedAt) throw conflict();
         const action = body?.action;
-        const updated: ScheduleTask = action === "pause" ? { ...current, state: "paused" }
-          : action === "resume" ? { ...current, state: "active" }
+        const updated: ScheduleTask = action === "pause"
+          ? { ...current, state: "paused", updatedAt: nextUpdatedAt(current.updatedAt) }
+          : action === "resume"
+            ? { ...current, state: "active", updatedAt: nextUpdatedAt(current.updatedAt) }
             : {
               ...current,
               title: String(body?.title ?? current.title),
               prompt: String(body?.prompt ?? current.prompt),
               target: (body?.target as ScheduleTask["target"] ?? current.target),
               timing: body?.timing === undefined ? current.timing : { kind: "cron", expression: String((body.timing as { expression?: string }).expression ?? ""), timezone: String((body.timing as { timezone?: string }).timezone ?? "") },
-              updatedAt: "2026-01-02T00:00:00.000Z",
+              updatedAt: nextUpdatedAt(current.updatedAt),
             };
         tasks = tasks.map((task) => task.id === id ? updated : task);
         return updated as T;
       }
       if (method === "DELETE") {
-        const id = decodeURIComponent(path.split("/")[6]!.split("?")[0]!);
+        const [rawId, query] = path.split("/").at(-1)!.split("?");
+        const id = decodeURIComponent(rawId!);
+        const current = tasks.find((task) => task.id === id);
+        assert.ok(current, `task ${id} not found`);
+        const expected = new URLSearchParams(query ?? "").get("expectedUpdatedAt");
+        if (expected !== null && expected !== current.updatedAt) throw conflict();
         tasks = tasks.filter((task) => task.id !== id);
         return { deleted: true } as T;
       }
       throw new Error(`unexpected request ${method} ${path}`);
     },
   } as unknown as ApiClient;
-  return { client, calls, tasks: () => tasks };
+  return {
+    client,
+    calls,
+    tasks: () => tasks,
+    serverUpdate: (id: string, patch: Partial<ScheduleTask>) => {
+      tasks = tasks.map((task) => task.id === id ? { ...task, ...patch } : task);
+    },
+    serverDelete: (id: string) => {
+      tasks = tasks.filter((task) => task.id !== id);
+    },
+  };
 }
 
 test("schedule timing and status helpers produce localized summaries", () => {
@@ -518,4 +587,193 @@ test("an active turn keeps the created-task anchor unresolved until its assistan
   assert.equal(scheduleAnchorFor([user, assistant], createdAt, false), "a1");
   assert.equal(scheduleAnchorFor([user], "2026-01-01T00:03:00.000Z", false), undefined);
   assert.equal(scheduleAnchorFor([user], "2026-01-01T00:03:00.000Z", true), "u1");
+});
+
+test("H2 deleting a background task from the list closes its tab without disturbing the active task", async () => {
+  const taskA = sampleTask({ id: "task-a", title: "任务A", prompt: "提示A" });
+  const taskB = sampleTask({ id: "task-b", title: "任务B", prompt: "提示B" });
+  const { client, tasks } = fakeClient({ tasks: [taskA, taskB] });
+  let closed = 0;
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} onClose={() => { closed += 1; }} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    // Open A and B as tabs, then return to the list where both cards are visible.
+    await click(view, buttonIn(cardFor(view, "任务A"), TEXT.automation.actions.edit));
+    await click(view, button(view, TEXT.automation.actions.backToList));
+    await click(view, buttonIn(cardFor(view, "任务B"), TEXT.automation.actions.edit));
+    assert.equal(windowTabs(view).length, 2, "both tasks are open as tabs");
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "任务B");
+    await click(view, button(view, TEXT.automation.actions.backToList));
+
+    // B is a background tab now: deleting its card must remove B's tab too.
+    const deleteB = () => buttonIn(cardFor(view, "任务B"), TEXT.automation.actions.delete);
+    await click(view, deleteB());
+    await click(view, buttonIn(cardFor(view, "任务B"), TEXT.automation.actions.deleteConfirm("任务B")));
+    assert.deepEqual(tasks().map((task) => task.id), ["task-a"]);
+    assert.equal(closed, 0, "deleting a background task keeps the panel open");
+    assert.ok(nodeText(view.root).includes("任务A"), "the list still shows the remaining task");
+
+    await click(view, buttonIn(cardFor(view, "任务A"), TEXT.automation.actions.edit));
+    const remainingTabs = windowTabs(view);
+    assert.equal(remainingTabs.length, 1, "the deleted task's tab must be gone");
+    assert.ok(nodeText(remainingTabs[0]!).includes("任务A"));
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "任务A");
+    assert.equal(nodeText(view.root).includes("任务B"), false, "no stale form or label for the deleted task remains");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("H2 deleting the current task closes its tab and selects the neighbour, then closes the panel", async () => {
+  const taskA = sampleTask({ id: "task-a", title: "任务A", prompt: "提示A" });
+  const taskB = sampleTask({ id: "task-b", title: "任务B", prompt: "提示B" });
+  const { client, tasks } = fakeClient({ tasks: [taskA, taskB] });
+  let closed = 0;
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} initialTask={taskA} onClose={() => { closed += 1; }} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    await click(view, button(view, TEXT.automation.actions.backToList));
+    await click(view, buttonIn(cardFor(view, "任务B"), TEXT.automation.actions.edit));
+    assert.equal(windowTabs(view).length, 2);
+
+    // Delete the active tab B: it closes and A becomes the active tab.
+    await deleteActiveViaMenu(view, "再按一次删除");
+    assert.deepEqual(tasks().map((task) => task.id), ["task-a"]);
+    assert.equal(closed, 0, "the panel stays open while a neighbouring tab remains");
+    assert.equal(windowTabs(view).length, 1);
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "任务A");
+
+    // Delete the last tab A: the panel closes.
+    await deleteActiveViaMenu(view, "再按一次删除");
+    assert.deepEqual(tasks(), []);
+    assert.equal(closed, 1, "closing the last tab closes the panel");
+    assert.equal(windowTabs(view).length, 0);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("H2 a background tab whose task disappeared after refresh is removed, never edited as stale data", async () => {
+  const taskA = sampleTask({ id: "task-a", title: "任务A", prompt: "提示A" });
+  const taskB = sampleTask({ id: "task-b", title: "任务B", prompt: "提示B" });
+  const { client, serverDelete } = fakeClient({ tasks: [taskA, taskB] });
+  let closed = 0;
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} initialTask={taskA} onClose={() => { closed += 1; }} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    await click(view, button(view, TEXT.automation.actions.backToList));
+    await click(view, buttonIn(cardFor(view, "任务B"), TEXT.automation.actions.edit));
+    await selectTab(view, "任务A");
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "任务A");
+
+    // Another window deletes B; refreshing this panel closes B's stale tab.
+    serverDelete("task-b");
+    await click(view, button(view, TEXT.automation.refresh));
+    const tabs = windowTabs(view);
+    assert.equal(tabs.length, 1, "the background tab of the deleted task is closed");
+    assert.ok(nodeText(tabs[0]!).includes("任务A"));
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "任务A");
+    assert.equal(closed, 0);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("H3 a save conflict keeps the user's input and succeeds after refresh", async () => {
+  const task = sampleTask({ id: "task-1", title: "原任务", updatedAt: "2026-01-01T00:00:00.000Z" });
+  const { client, calls, tasks, serverUpdate } = fakeClient({ tasks: [task] });
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} initialTask={task} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    await change(view, fieldInput(view, TEXT.automation.fields.titlePlaceholder), "我的修改");
+    serverUpdate("task-1", { title: "另一窗口修改", updatedAt: "2026-01-03T00:00:00.000Z" });
+
+    await click(view, button(view, TEXT.automation.actions.save));
+    assert.ok(alertText(view).includes(CONFLICT_MESSAGE), "the server conflict message is visible");
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "我的修改", "the input is preserved");
+    assert.ok(nodeText(view.root).includes("我的修改"));
+    assert.equal(windowTabs(view).length, 1, "the tab stays open");
+    assert.equal(tasks()[0]!.title, "另一窗口修改", "the conflict does not silently overwrite the server");
+    const patches = calls.filter((call) => call.method === "PATCH");
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0]!.body?.expectedUpdatedAt, "2026-01-01T00:00:00.000Z");
+    assert.equal(button(view, TEXT.automation.actions.save).props.disabled, false, "the user can retry after conflict");
+
+    await click(view, button(view, TEXT.automation.refresh));
+    assert.equal(alertText(view), "", "refresh clears the stale conflict message");
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "我的修改", "refresh keeps the user's input");
+
+    await click(view, button(view, TEXT.automation.actions.save));
+    const retried = calls.filter((call) => call.method === "PATCH");
+    assert.equal(retried.length, 2, "retry after refresh sends the update");
+    assert.equal(retried[1]!.body?.expectedUpdatedAt, "2026-01-03T00:00:00.000Z", "retry uses the refreshed revision");
+    assert.equal(tasks()[0]!.title, "我的修改");
+    assert.equal(alertText(view), "");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("H3 pause, resume and delete conflicts keep the task open and succeed after refresh", async () => {
+  const task = sampleTask({ id: "task-1", title: "冲突任务", prompt: "内容", state: "active", updatedAt: "2026-01-01T00:00:00.000Z" });
+  const { client, calls, tasks, serverUpdate } = fakeClient({ tasks: [task] });
+  let closed = 0;
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} initialTask={task} onClose={() => { closed += 1; }} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    // Pause conflict from another writer: the task stays open and active locally.
+    serverUpdate("task-1", { updatedAt: "2026-01-02T00:00:00.000Z" });
+    await click(view, button(view, TEXT.automation.actions.more));
+    await click(view, view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem" && nodeText(node).trim() === TEXT.automation.actions.pause)[0]!);
+    assert.ok(alertText(view).includes(CONFLICT_MESSAGE));
+    assert.equal(tasks()[0]!.state, "active", "no silent pause");
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "冲突任务");
+    assert.equal(windowTabs(view).length, 1);
+    assert.equal(calls.filter((call) => call.method === "PATCH").at(-1)?.body?.expectedUpdatedAt, "2026-01-01T00:00:00.000Z");
+
+    await click(view, button(view, TEXT.automation.refresh));
+    assert.equal(alertText(view), "");
+    await click(view, button(view, TEXT.automation.actions.more));
+    await click(view, view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem" && nodeText(node).trim() === TEXT.automation.actions.pause)[0]!);
+    assert.equal(tasks()[0]!.state, "paused", "pause succeeds after refresh");
+    assert.equal(alertText(view), "");
+
+    // Resume conflict.
+    serverUpdate("task-1", { updatedAt: "2026-01-04T00:00:00.000Z" });
+    await click(view, button(view, TEXT.automation.actions.more));
+    await click(view, view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem" && nodeText(node).trim() === TEXT.automation.actions.resume)[0]!);
+    assert.ok(alertText(view).includes(CONFLICT_MESSAGE));
+    assert.equal(tasks()[0]!.state, "paused", "no silent resume");
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "冲突任务");
+
+    await click(view, button(view, TEXT.automation.refresh));
+    assert.equal(alertText(view), "");
+    await click(view, button(view, TEXT.automation.actions.more));
+    await click(view, view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem" && nodeText(node).trim() === TEXT.automation.actions.resume)[0]!);
+    assert.equal(tasks()[0]!.state, "active", "resume succeeds after refresh");
+    assert.equal(alertText(view), "");
+
+    // Delete conflict: the tab and task stay until the user refreshes and retries.
+    serverUpdate("task-1", { updatedAt: "2026-01-06T00:00:00.000Z" });
+    await click(view, button(view, TEXT.automation.actions.more));
+    const menuDelete = () => view.root.findAll((node) => node.type === "button" && node.props.role === "menuitem" && nodeText(node).includes("删除"))[0]!;
+    await click(view, menuDelete());
+    await click(view, menuDelete());
+    assert.ok(alertText(view).includes(CONFLICT_MESSAGE));
+    assert.equal(tasks().length, 1, "the conflict does not delete the task");
+    assert.equal(windowTabs(view).length, 1, "the tab remains open");
+    assert.equal(closed, 0);
+    assert.equal(fieldInput(view, TEXT.automation.fields.titlePlaceholder).props.value, "冲突任务");
+
+    await click(view, button(view, TEXT.automation.refresh));
+    assert.equal(alertText(view), "");
+    await click(view, button(view, TEXT.automation.actions.more));
+    await click(view, menuDelete());
+    assert.equal(tasks().length, 1, "the first press only arms the delete");
+    await click(view, menuDelete());
+    assert.deepEqual(tasks(), []);
+    assert.equal(closed, 1, "delete succeeds after refresh");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
 });

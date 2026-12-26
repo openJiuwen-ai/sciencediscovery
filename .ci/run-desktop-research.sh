@@ -19,10 +19,27 @@ results="${CI_RESULTS_DIR:-.ci-results}"
 mkdir -p "$results"
 root="$(mktemp -d "${RUNNER_TEMP:-/tmp}/sd-desktop-research.XXXXXXXX")"
 stack_pid=""
+stack_pid_file=""
 hyperbot_pid=""
 swarm_setup=0
 cleanup() {
-  if [[ -n "$stack_pid" ]]; then
+  local active_stack_pid="$stack_pid"
+  if [[ -n "$stack_pid_file" && -f "$stack_pid_file" ]]; then
+    active_stack_pid="$(cat "$stack_pid_file" 2>/dev/null || true)"
+  fi
+  if [[ -n "$active_stack_pid" ]]; then
+    kill -TERM -- "-$active_stack_pid" 2>/dev/null || true
+    if [[ "$active_stack_pid" == "$stack_pid" ]]; then
+      wait "$stack_pid" 2>/dev/null || true
+    else
+      for _ in $(seq 1 50); do
+        kill -0 "-$active_stack_pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -KILL -- "-$active_stack_pid" 2>/dev/null || true
+    fi
+  fi
+  if [[ -n "$stack_pid" && "$active_stack_pid" != "$stack_pid" ]]; then
     kill -TERM -- "-$stack_pid" 2>/dev/null || true
     wait "$stack_pid" 2>/dev/null || true
   fi
@@ -117,6 +134,10 @@ printf -v E2E_STARTUP_COMMAND '%q ' "${stack[@]}"
 export E2E_STARTUP_COMMAND="${E2E_STARTUP_COMMAND% }"
 setsid "${stack[@]}" >> "$results/stack.log" 2>&1 &
 stack_pid=$!
+stack_pid_file="$results/stack.pid"
+printf '%s\n' "$stack_pid" > "$stack_pid_file"
+export E2E_STACK_PID_FILE="$stack_pid_file"
+export E2E_STACK_LOG="$results/stack.log"
 for ((seconds=0; seconds<900; seconds++)); do
   if curl --noproxy 127.0.0.1 --max-time 2 --silent --fail "$E2E_BASE_URL/health" >/dev/null; then
     if [[ "$mocked" == 0 ]]; then
