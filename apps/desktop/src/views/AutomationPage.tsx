@@ -274,6 +274,7 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
   const [armedDelete, setArmedDelete] = useState<string>();
   const [deliveries, setDeliveries] = useState<ScheduleDelivery[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [refreshEpoch, setRefreshEpoch] = useState(0);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [missing, setMissing] = useState(false);
@@ -379,10 +380,11 @@ export function AutomationPage({ client, initialTask, initialScheduleId, session
       .catch((reason: unknown) => { if (!controller.signal.aborted) setError(errorMessage(reason, TEXT.automation.errors.history)); })
       .finally(() => { if (!controller.signal.aborted) setHistoryLoading(false); });
     return () => controller.abort();
-  }, [client, mode, selectedId, sessionId, tab]);
+  }, [client, mode, refreshEpoch, selectedId, sessionId, tab]);
 
   const refresh = () => {
     setError(undefined);
+    setRefreshEpoch((epoch) => epoch + 1);
     void load();
   };
 

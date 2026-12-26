@@ -384,6 +384,10 @@ test("R6: a failed scheduled target auto-pauses and stays visible in the task pa
     expect(created.timing).toMatchObject({ kind: "every", intervalSeconds: SCHEDULE_SECONDS });
     const reservedSessionId = created.targetSessionId;
     expect(reservedSessionId).toBeTruthy();
+    // Open the detail from the creation card while the task is still active;
+    // after the failed delivery the editor's refresh control reloads both the
+    // task state and its run history.
+    const panel = await openSchedulePanel(page, title);
 
     let afterFirst: ScheduleTask | undefined;
     await expect.poll(async () => {
@@ -449,8 +453,7 @@ test("R6: a failed scheduled target auto-pauses and stays visible in the task pa
     expect(failedDeliveries[0]!.error ?? "").toMatch(/target_session_missing|target.*(?:missing|not found|deleted)/i);
     expect(history.deliveries.some((entry) => entry.state === "delivered" && entry.runId === firstRunId)).toBe(true);
 
-    await openSession(page, fixture);
-    const panel = await openSchedulePanel(page, title);
+    await panel.getByRole("button", { name: /^(刷新|Refresh)$/ }).click();
     await expectPausedDetail(panel);
     await panel.getByRole("tab", { name: /任务运行记录|Run history/ }).click();
     const deliveries = panel.locator(".automation-history");

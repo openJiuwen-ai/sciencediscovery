@@ -414,6 +414,24 @@ test("editing validates fields, saves changed values and handles pause, resume, 
   }
 });
 
+test("refreshing the editor reloads the run history tab as well as the task list", async () => {
+  const { client, calls } = fakeClient({ tasks: [sampleTask()], deliveries: [] });
+  let view!: ReactTestRenderer;
+  await act(async () => { view = create(<AutomationPage client={client} initialTask={sampleTask()} onClose={() => {}} sessionId="s1" sessionTitle="验收会话" />); await flush(); });
+  try {
+    await click(view, view.root.findAll((node) => node.type === "button" && node.props.role === "tab")[1]!);
+    await flush();
+    const historyCalls = () => calls.filter((call) => call.method === "GET" && call.path.includes("/history")).length;
+    assert.equal(historyCalls(), 1);
+    await click(view, button(view, TEXT.automation.refresh));
+    await flush();
+    assert.equal(historyCalls(), 2, "refresh on the history tab must reload deliveries");
+    assert.ok(calls.some((call) => call.method === "GET" && call.path.endsWith("/schedules")), "refresh still reloads the task list");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
 test("load and save failures stay visible and the form is preserved", async () => {
   const failedLoad = fakeClient({ failLoad: true });
   let view!: ReactTestRenderer;

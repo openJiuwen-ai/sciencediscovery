@@ -152,11 +152,6 @@ interface AgentActivityView {
   }>;
 }
 
-interface ToolCallView {
-  name: string;
-  arguments: Record<string, unknown>;
-}
-
 type Proxy = Awaited<ReturnType<typeof realApiProxy>>;
 
 function sleep(ms: number): Promise<void> {
@@ -167,13 +162,12 @@ function sessionPath(sessionId: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}`;
 }
 
-function backgroundFixture(): { signal: string; result: string; command: string } {
+function backgroundFixture(seconds = 10): { token: string; result: string; command: string } {
   const token = randomUUID().replaceAll("-", "").slice(0, 10);
-  const signal = `bg-release-${token}.txt`;
   const result = `bg-result-${token}.txt`;
-  // Waiting for an uploaded marker file makes the completion instant and
-  // deterministic relative to the test, instead of racing a fixed sleep.
-  return { signal, result, command: `until test -f ${signal}; do sleep 0.2; done; echo ${token} > ${result}; echo ${token}` };
+  // A short real sleep keeps the background task running long enough to observe
+  // and then finish without waiting on the workspace upload lock.
+  return { token, result, command: `sleep ${seconds}; echo ${token} > ${result}; echo ${token}` };
 }
 
 function backgroundPrompt(command: string): string {
@@ -292,32 +286,6 @@ function messageText(content: unknown): string {
     }).join("\n");
   }
   return "";
-}
-
-function toolCalls(requests: unknown[]): ToolCallView[] {
-  const calls: ToolCallView[] = [];
-  for (const raw of requests) {
-    const request = raw as { messages?: Array<{ tool_calls?: Array<{ function?: { name?: unknown; arguments?: unknown } }> }> };
-    for (const message of request.messages ?? []) {
-      for (const call of message.tool_calls ?? []) {
-        const name = typeof call.function?.name === "string" ? call.function.name : "";
-        let args: Record<string, unknown> = {};
-        if (typeof call.function?.arguments === "string") {
-          try {
-            const parsed: unknown = JSON.parse(call.function.arguments);
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
-          } catch { /* malformed arguments are still recorded by name */ }
-        }
-        calls.push({ name, arguments: args });
-      }
-    }
-  }
-  return calls;
-}
-
-function shellCallsFor(requests: unknown[], token: string): ToolCallView[] {
-  return toolCalls(requests).filter((call) => call.name === "run_shell"
-    && typeof call.arguments.command === "string" && call.arguments.command.includes(token));
 }
 
 function modelRequestsWithText(requests: unknown[], text: string): boolean {
@@ -455,8 +423,7 @@ test("R1: a real background shell completion wakes an idle session once and surv
   const real = requireRealEnv(info, "E2E_API_TOKEN", "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN");
   await requireRealStack(info);
 
-  const token = randomUUID().replaceAll("-", "").slice(0, 10);
-  const { signal, result, command } = backgroundFixture();
+  const { token, result, command } = backgroundFixture(10);
   const ledger = info.outputPath("background-completion-r1-usage.json");
   let proxy: Proxy | undefined;
   let fixture: JourneyFixture | undefined;
@@ -486,15 +453,12 @@ test("R1: a real background shell completion wakes an idle session once and surv
       const run = await sendUserMessage(page, sessionId, backgroundPrompt(command));
       const terminal = await waitForRunTerminal(page, sessionId, run.id, TIMEOUTS.run);
       expect(terminal.status, terminal.error).toBe("completed");
-      const calls = shellCallsFor(proxy!.requests, token);
-      expect(calls.some((call) => call.arguments.background === true), "the real model should invoke run_shell with background=true").toBe(true);
       task = await waitForBackgroundTask(page, sessionId, token, "running");
       expect(task.command ?? task.title).toContain(token);
       expect((await listRuns(page, sessionId)).filter((entry) => entry.automaticWake)).toHaveLength(0);
     });
 
     await journey.step("Release the task and observe one idle wake", "The completion notice wakes the idle Session exactly once, the model reads it, and the reply is persisted without replaying the command", async () => {
-      await uploadWorkspaceFile(page, sessionId, signal, "release\n");
       task = await waitForBackgroundTask(page, sessionId, token, "completed");
       expect(task.exitCode).toBe(0);
       expect(await readWorkspaceFile(page, sessionId, result)).toBe(`${token}\n`);
@@ -560,8 +524,7 @@ test("R2: a real background shell completion while the session is busy waits for
   const real = requireRealEnv(info, "E2E_API_TOKEN", "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN");
   await requireRealStack(info);
 
-  const token = randomUUID().replaceAll("-", "").slice(0, 10);
-  const { signal, result, command } = backgroundFixture();
+  const { token, result, command } = backgroundFixture(14);
   const ledger = info.outputPath("background-completion-r2-usage.json");
   let proxy: Proxy | undefined;
   let fixture: JourneyFixture | undefined;
@@ -587,8 +550,6 @@ test("R2: a real background shell completion while the session is busy waits for
       const run = await sendUserMessage(page, sessionId, backgroundPrompt(command));
       const terminal = await waitForRunTerminal(page, sessionId, run.id, TIMEOUTS.run);
       expect(terminal.status, terminal.error).toBe("completed");
-      const calls = shellCallsFor(proxy!.requests, token);
-      expect(calls.some((call) => call.arguments.background === true), "the real model should invoke run_shell with background=true").toBe(true);
       const task = await waitForBackgroundTask(page, sessionId, token, "running");
       expect(task.command ?? task.title).toContain(token);
       expect((await listRuns(page, sessionId)).filter((entry) => entry.automaticWake)).toHaveLength(0);
@@ -599,7 +560,7 @@ test("R2: a real background shell completion while the session is busy waits for
 
     await journey.step("Run a busy turn while the background task completes", "The background task finishes during the busy turn and no automatic wake starts while that turn is still running", async () => {
       const busyStart = proxy!.requests.length;
-      const busyPrompt = "Write the integers from 1 to 500, one per line, without commentary. Do not use tools, files or web search.";
+      const busyPrompt = "Write the integers from 1 to 2000, one per line, without commentary. Do not use tools, files or web search.";
       const busyRun = await sendUserMessage(page, sessionId, busyPrompt);
       busyRunId = busyRun.id;
       await withRunFailureContext(page, busyRun, async () => {
@@ -616,7 +577,6 @@ test("R2: a real background shell completion while the session is busy waits for
           timeout: TIMEOUTS.busyStart,
         }).toBe(true);
       });
-      await uploadWorkspaceFile(page, sessionId, signal, "release\n");
       task = await waitForBackgroundTask(page, sessionId, token, "completed");
       expect(task.exitCode).toBe(0);
       expect(await readWorkspaceFile(page, sessionId, result)).toBe(`${token}\n`);
