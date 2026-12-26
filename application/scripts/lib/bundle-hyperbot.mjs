@@ -9,9 +9,13 @@ import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writ
 import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnService } from "../../../scripts/lib/stack-platform.mjs";
+import { precompileWorkerBytecode, removeExcludedWorkerBytecode } from "./hyperbot-pyc.mjs";
 
 const HYPERBOT_REVISION = "5aef38978702cf4734ef9796348bede68d79457d";
 const SERVER_SKILLS_PATCH = fileURLToPath(new URL("../../../vendor/hyperbot/server-skills.patch", import.meta.url));
+const WORKER_TIMING_PATCH = fileURLToPath(new URL("../../../vendor/hyperbot/worker-timing.patch", import.meta.url));
+const HYPERBOT_PYC_HELPER = fileURLToPath(new URL("./hyperbot-pyc.mjs", import.meta.url));
+const PYC_BUDGET_HELPER = fileURLToPath(new URL("./pyc-budget.mjs", import.meta.url));
 const NODE_VERSION = "24.22.0";
 const NODE_DISTRIBUTIONS = new Map([
   ["darwin-arm64", {
@@ -159,7 +163,17 @@ export async function scrubHyperbotBuildMetadata(bundleRoot) {
   }
 }
 
-async function prepareRuntime(stage, python, distribution) {
+/**
+ * uv installs for the Worker must not compile bytecode during extraction.
+ * Dockerfile sets UV_COMPILE_BYTECODE=1 globally for other Python tools; the
+ * Worker's normalized `compileall` pass is the only producer of shipped
+ * Worker `.pyc` files (and optional packages are intentionally left out).
+ */
+export function workerUvInstallEnv(baseEnv = process.env) {
+  return { ...baseEnv, UV_COMPILE_BYTECODE: "0" };
+}
+
+async function prepareRuntime(stage, python, distribution, { precompileWorker = false } = {}) {
   const bundle = join(stage, "bundle");
   const bin = join(bundle, "bin");
   const worker = join(bundle, "worker");
@@ -189,6 +203,7 @@ async function prepareRuntime(stage, python, distribution) {
   // SD's Hyperbot profile loads nativeSkillsPlugin; ship @hyperbot/skills with the server deploy.
   // Apply the manifest and lockfile delta together so installation cannot re-resolve it.
   run("git", ["-C", source, "apply", "--whitespace=error", SERVER_SKILLS_PATCH]);
+  run("git", ["-C", source, "apply", "--whitespace=error", WORKER_TIMING_PATCH]);
   const workspaceLockSha256 = createHash("sha256").update(await readFile(join(source, "pnpm-lock.yaml"))).digest("hex");
   await runPnpm(["install", "--frozen-lockfile", "--ignore-scripts"], source, env);
   await runPnpm(["build"], source, env);
@@ -220,7 +235,10 @@ async function prepareRuntime(stage, python, distribution) {
   }
   // Leave room for __pycache__ paths under the Windows installer root.
   const packages = join(worker, windows ? "lib" : "site-packages");
-  run("uv", ["pip", "install", "--python", python, "--target", packages, "-r", join(worker, "requirements.txt")]);
+  const workerInstallEnv = workerUvInstallEnv(process.env);
+  run("uv", ["pip", "install", "--python", python, "--target", packages, "-r", join(worker, "requirements.txt")], {
+    env: workerInstallEnv,
+  });
   // The upstream requirements pin openjiuwen, whose model clients speak through
   // httpx. httpx only grows SOCKS support when `socksio` is installed beside it,
   // and upstream's pin does not ask for the `httpx[socks]` extra — so a reader
@@ -228,8 +246,14 @@ async function prepareRuntime(stage, python, distribution) {
   // the first request instead of an answer. Installing it here rather than
   // patching the upstream requirements keeps the checkout pristine: the file is
   // copied from the pinned revision above and is not ours to edit.
-  run("uv", ["pip", "install", "--python", python, "--target", packages, "socksio==1.0.0"]);
+  run("uv", ["pip", "install", "--python", python, "--target", packages, "socksio==1.0.0"], {
+    env: workerInstallEnv,
+  });
   await removeWorkerTestFiles(packages);
+  const removedExcluded = removeExcludedWorkerBytecode(worker);
+  if (removedExcluded.files > 0) {
+    console.log(`[hyperbot-bundle] removed ${removedExcluded.files} excluded optional .pyc files (${(removedExcluded.bytes / 1024 / 1024).toFixed(1)} MiB) from the Worker tree`);
+  }
   // The headless launcher imports Python modules directly. Console wrappers
   // would retain the build interpreter's absolute path in their shebang.
   for (const name of ["bin", "Scripts"]) {
@@ -248,6 +272,16 @@ async function prepareRuntime(stage, python, distribution) {
   // wheel direct_url.json can name the same machine. Scrub before the bundle
   // is cached or copied into a payload / installer.
   await scrubHyperbotBuildMetadata(bundle);
+  if (precompileWorker) {
+    // Linux binary and container payloads do not go through assemble-backend's
+    // compileall step, so precompile the Worker here before caching the bundle.
+    precompileWorkerBytecode({
+      workerRoot: worker,
+      python,
+      platform: distribution.target,
+      warn: (line) => console.warn(line),
+    });
+  }
   const pythonInventory = execFileSync(python, ["-c", `
 import json, platform, sys
 from importlib.metadata import distributions
@@ -265,7 +299,7 @@ print(json.dumps({"version": platform.python_version(), "packages": [
   return bundle;
 }
 
-export async function bundleDesktopHyperbot({ platform, destination, cache, python }) {
+export async function bundleDesktopHyperbot({ platform, destination, cache, python, precompileWorker }) {
   const distribution = NODE_DISTRIBUTIONS.get(platform);
   if (!distribution || platform !== `${process.platform}-${process.arch}`) {
     throw new Error(
@@ -273,15 +307,25 @@ export async function bundleDesktopHyperbot({ platform, destination, cache, pyth
     );
   }
   const pythonVersion = execFileSync(python, ["-c", "import platform; print(platform.python_version())"], { encoding: "utf8" }).trim();
+  // Linux binary/container payloads have no later compileall step; desktop
+  // macOS/Windows installers keep their existing assemble-backend compile gate
+  // (including the Windows optional-package exclusions).
+  const compileWorker = precompileWorker ?? platform.startsWith("linux-");
   // The integration can change the deployed dependencies while keeping the same Hyperbot revision.
+  // Include the compile helper and its env filter so a compile-plan change
+  // cannot reuse cached bytecode produced by an older plan.
   const recipe = createHash("sha256").update(await readFile(new URL(import.meta.url)))
-    .update(await readFile(SERVER_SKILLS_PATCH)).digest("hex").slice(0, 12);
+    .update(await readFile(SERVER_SKILLS_PATCH))
+    .update(await readFile(WORKER_TIMING_PATCH))
+    .update(await readFile(HYPERBOT_PYC_HELPER))
+    .update(await readFile(PYC_BUDGET_HELPER))
+    .update(compileWorker ? "worker-pyc" : "worker-source").digest("hex").slice(0, 12);
   const cached = join(cache, `${platform}-node${NODE_VERSION}-py${pythonVersion}-${HYPERBOT_REVISION}-${recipe}`);
   if (!existsSync(join(cached, "revision"))) {
     await mkdir(cache, { recursive: true });
     const stage = await mkdtemp(join(cache, "build-"));
     try {
-      const prepared = await prepareRuntime(stage, python, distribution);
+      const prepared = await prepareRuntime(stage, python, distribution, { precompileWorker: compileWorker });
       try {
         await rename(prepared, cached);
       } catch (error) {

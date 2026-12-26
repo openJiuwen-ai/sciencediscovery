@@ -44,6 +44,7 @@ import { makeJwSrcFilter } from "./lib/jw-src-filter.mjs";
 import { matchJwVenvSweep, isDeadVenvScript, JW_VENV_SWEEP_NESTED, codexVendorDirs, leftoverCodexVendorDirs } from "./lib/payload-slim.mjs";
 import { pycSuffixForVersion, pycSuffixFrom, uncompilablePycFiles } from "./lib/pyc-path.mjs";
 import { payloadCompileEnv, pycBudgetVerdict, regionsBelowRatio, PYC_MIN_RATIO } from "./lib/pyc-budget.mjs";
+import { collectWorkerPycStats, formatWorkerPycStats, workerCompileOptions, workerPycVerdict } from "./lib/hyperbot-pyc.mjs";
 import { stagedPatchTag, patchVerifyCommand, patchVerifyFailureDetail } from "./lib/patch-consistency.mjs";
 import { parseAssemblePlatform, assembleDialect, finderAnchorLevel, sitePackagesDepth } from "./lib/assemble-platform.mjs";
 import {
@@ -1387,9 +1388,9 @@ say("precompiling Python bytecode for bundled venvs");
 // the same defence already applied to SD_PROBE_DEV_TREE for the runtime probe;
 // A6 further down is the net for a cause nobody thought to blocklist.
 const compileEnv = payloadCompileEnv(process.env, { warn: say });
-const compileAll = (pythonExe, target, exclude) =>
+const compileAll = (pythonExe, target, exclude, extra = []) =>
   execFileSync(pythonExe, ["-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
-    ...(exclude ? ["-x", exclude] : []), target], { env: compileEnv, windowsHide: true, stdio: "pipe", maxBuffer: 64 * 1024 * 1024 });
+    ...extra, ...(exclude ? ["-x", exclude] : []), target], { env: compileEnv, windowsHide: true, stdio: "pipe", maxBuffer: 64 * 1024 * 1024 });
 
 /** A `compileall -x` pattern covering the .py files whose bytecode cannot be
  *  written, or null when every file fits.
@@ -1487,16 +1488,26 @@ const pycSuffix = (() => {
 // resolution as jwVenvPython above.
 const sdServicesVenvPython = join(out, "envs-template", "sd-services", dialect.venvBin, dialect.venvPythonName);
 const jwSitePackages = join(jwPayload, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/"));
+const workerRoot = includeHyperbot ? join(backendOut, "hyperbot", "worker") : undefined;
+const workerCompile = workerRoot ? workerCompileOptions(workerRoot) : undefined;
 const compileTargets = [
   { label: "python stdlib", python: basePythonExe, path: join(out, "python", ...dialect.stdlibCompileTarget(PYTHON_MINOR)) },
   ...VENV_NAMES.map(name => ({ label: `venv ${name}`, python: basePythonExe, path: join(out, "envs-template", name, ...dialect.sitePackages(PYTHON_MINOR).split("/")) })),
   ...(includeHyperbot ? [{
-    label: "Hyperbot Worker", python: basePythonExe, path: join(backendOut, "hyperbot", "worker"),
-    // On Windows, precompiling all SDK and model definitions adds thousands of
-    // files to NSIS extraction. Python can compile these sources when imported.
-    ...(dialect.family === "win32" ? {
-      exclude: String.raw`[/\\]worker[/\\]lib[/\\](?:anthropic|openai|transformers)(?:[/\\]|$)`,
-    } : {}),
+    label: "Hyperbot Worker", python: basePythonExe, path: workerCompile.root, extra: workerCompile.args,
+    // The Worker's top-level import chain loads openai (through openjiuwen),
+    // so its bytecode is precompiled on every platform: shipping it uncompiled
+    // made Windows cold starts compile thousands of openai sources at runtime.
+    // anthropic and transformers are not imported at startup; on Windows they
+    // remain excluded to keep NSIS extraction smaller. Files whose .pyc would
+    // exceed the platform path limit are excluded through the same computed
+    // pattern the other trees use, so compileall exits 0. workerCompile.args
+    // also strips the payload root and prepends hyperbot/worker so shipped
+    // bytecode does not embed build-machine paths in co_filename.
+    exclude: [
+      ...(dialect.family === "win32" ? [String.raw`[/\\]worker[/\\]lib[/\\](?:anthropic|transformers)(?:[/\\]|$)`] : []),
+      uncompilablePattern(workerCompile.root),
+    ].filter(Boolean).join("|") || undefined,
   }] : []),
   ...(includeSwarm ? [
     // jw's venv compiles with ITS OWN interpreter (site-packages + the editable
@@ -1527,10 +1538,10 @@ const compileTargets = [
     ].filter(Boolean).join("|") },
   ] : []),
 ];
-for (const { label, python, path: target, exclude } of compileTargets) {
+for (const { label, python, path: target, exclude, extra = [] } of compileTargets) {
   if (!existsSync(target)) continue;
   try {
-    compileAll(python, target, exclude);
+    compileAll(python, target, exclude, extra);
     say(`precompiled bytecode for ${label}`);
   } catch (error) {
     // SIZEOPT (problems W4): the JW venv/src precompile is W15-critical — a
@@ -1559,6 +1570,23 @@ for (const { label, python, path: target, exclude } of compileTargets) {
 // Belt and suspenders: whatever re-created test bytecode above (regex misses,
 // future code paths) gets swept here, after ALL compileall runs.
 if (includeSwarm) await sweepPycache(join(jwSrcOut, "tests"));
+
+// The generic A6 face only covers the payload's stdlib `python` region, so
+// the embedded Hyperbot Worker dependencies need their own bytecode gate.
+// openai is on the Worker's startup import path and must be compiled; the
+// optional packages intentionally left uncompiled on Windows are excluded
+// from the startup-surface ratio but still printed for visibility.
+if (includeHyperbot) {
+  if (existsSync(workerRoot)) {
+    const stats = collectWorkerPycStats(workerRoot);
+    const verdict = workerPycVerdict(stats);
+    say(`Hyperbot Worker bytecode check: ${formatWorkerPycStats(stats, verdict)}`);
+    if (!verdict.ok) {
+      fail(`Hyperbot Worker bytecode coverage failed: ${verdict.reason}.\n` +
+        `  The Worker runs with PYTHONDONTWRITEBYTECODE=1 and reads its shipped .pyc; missing bytecode becomes a runtime compile on every start.`);
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 8. micromamba

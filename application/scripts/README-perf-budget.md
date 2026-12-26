@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（95 项，fixture 钉死 2026-11-24 真机实数；含 ⑤b 后续对话切窗 10 项、G1/G3/G4 Hyperbot 行 6 项、sidecar 结算 1 项、PR #2603 评审回归 3 项、⑦ prompt-size 3 项）
+# 单测（96 项，fixture 钉死 2026-11-24 真机实数；含 ⑤b 后续对话切窗 10 项、G1/G3/G4 Hyperbot 行 6 项、sidecar 结算 1 项、PR #2603 评审回归 3 项、⑦ prompt-size 3 项）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -148,6 +148,33 @@ shell.log ──parse-perf-timeline.mjs──▶ 事件流（按 module-load 切
   只判挂死层（绝对秒数跨机器成立），其余行报
   `no baseline for this machine`；从属归因照常。CI 首采基线（P3-2）
   落地后换回全量判定。
+
+### Hyperbot Worker 分段诊断（复用 hyperbot-ready 行）
+
+打包 Hyperbot 启动时，Worker 在 stdout 输出既有 `[SD-PERF] stack` 家族的
+分段行，用于定位 `hyperbot-ready`（`hyperbot-start → hyperbot-ready`）内部
+慢在哪一段，不新增并行指标或预算行：
+
+```text
+[SD-PERF] stack hyperbot-worker-boot +0ms
+[SD-PERF] stack hyperbot-worker-imports +3144ms
+[SD-PERF] stack hyperbot-worker-runtime-init +3145ms
+[SD-PERF] stack hyperbot-worker-listen +3146ms
+Hyperbot worker listening at http://127.0.0.1:<port>
+```
+
+`boot` 标记 Python 解释器已进入 Worker（启动前耗时看父进程 `hyperbot-spawn`
+与该行时间戳之差），`imports` 覆盖依赖导入，`runtime-init`/`listen` 覆盖
+运行时构造与监听。就绪协议不变；桌面/Launcher 超时与提前退出错误会附带
+最后到达的阶段。`HYPERBOT_WORKER_IMPORTTIME=1` 仅在排查时重执行解释器加
+`-X importtime`（stderr 输出导入明细）；`HYPERBOT_WORKER_PYC_REPORT=1` 在
+`imports` 行追加依赖模块的 `.pyc` 命中/未命中统计（有额外开销，默认关闭；
+打包校验脚本会开启并断言无未命中）。
+
+打包路径会预编译 Worker 启动依赖并门禁 `.pyc` 覆盖率（`workerPycVerdict`）：
+Linux 单文件/Docker 在共享 bundle 阶段用目标 Python 预编译并剔除
+`PYTHONPYCACHEPREFIX`；Windows 桌面与 Linux/容器打包均跳过不参与启动的
+`anthropic`/`transformers` 以控制包体与解包成本，`openai` 必须编译。
 
 ### 首对话端到端与各段之和的对账
 
