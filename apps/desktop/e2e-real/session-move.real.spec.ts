@@ -31,7 +31,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, request, test, type Page } from "@playwright/test";
 
 import {
   API_ORIGIN,
@@ -69,13 +69,45 @@ async function createProject(page: Page, name: string): Promise<{ project: RealP
   return { firstSession: created.firstSession, project: created.project ?? created };
 }
 
-async function deleteProject(page: Page, id: string): Promise<void> {
-  await api(page, `/api/projects/${encodeURIComponent(id)}`, { data: { confirmationId: id }, method: "DELETE" }).catch(() => undefined);
+async function deleteResource(path: string, confirmationId: string): Promise<void> {
+  const context = await request.newContext();
+  try {
+    await context.delete(`${API_ORIGIN}${path}`, {
+      data: { confirmationId },
+      headers: authorization(),
+      timeout: 30_000,
+    }).catch(() => undefined);
+  } finally {
+    await context.dispose();
+  }
 }
 
-async function deleteSession(page: Page, id: string): Promise<void> {
-  const session = await api<RealSession>(page, `/api/sessions/${encodeURIComponent(id)}`).catch(() => undefined);
-  if (session) await api(page, `/api/sessions/${encodeURIComponent(id)}`, { data: { confirmationId: id }, method: "DELETE" }).catch(() => undefined);
+async function deleteProject(id: string): Promise<void> {
+  if (!id) return;
+  await deleteResource(`/api/projects/${encodeURIComponent(id)}`, id);
+}
+
+async function deleteSession(id: string): Promise<void> {
+  await deleteResource(`/api/sessions/${encodeURIComponent(id)}`, id);
+}
+
+/** Inbox-owned Artifacts survive deleting their Session, so remove them explicitly. */
+async function deleteOwnedArtifacts(projectId: string, sessionId: string): Promise<void> {
+  const context = await request.newContext();
+  try {
+    const response = await context.get(`${API_ORIGIN}/api/projects/${encodeURIComponent(projectId)}/artifacts`, {
+      headers: authorization(),
+    });
+    if (!response.ok()) return;
+    const artifacts = await response.json() as Array<{ createdInSessionId: string; id: string }>;
+    for (const artifact of artifacts.filter((item) => item.createdInSessionId === sessionId)) {
+      await context.delete(`${API_ORIGIN}/api/projects/${encodeURIComponent(projectId)}/artifacts/${encodeURIComponent(artifact.id)}`, {
+        headers: authorization(),
+      }).catch(() => undefined);
+    }
+  } finally {
+    await context.dispose();
+  }
 }
 
 async function uploadFile(page: Page, sessionId: string, name: string, content: string, mimeType = "text/plain"): Promise<string> {
@@ -88,32 +120,46 @@ async function uploadFile(page: Page, sessionId: string, name: string, content: 
   return (JSON.parse(text) as { uploaded: Array<{ path: string }> }).uploaded[0]!.path;
 }
 
-/** Run one real model turn through the public API and return the terminal Run. */
+/** Queue one real model turn through the public API and return the terminal Run. */
 async function runTurn(page: Page, sessionId: string, prompt: string): Promise<RealRun> {
-  const path = `/api/sessions/${encodeURIComponent(sessionId)}`;
-  const before = new Set((await api<RealRun[]>(page, `${path}/runs`)).map((run) => run.id));
-  const response = await page.request.post(`${API_ORIGIN}${path}/messages`, {
+  // Use the non-streaming queue route: the `/messages` SSE stream leaves
+  // Playwright's request context answering the next call with an empty HTTP 400.
+  const run = await api<RealRun>(page, `/api/sessions/${encodeURIComponent(sessionId)}/runs`, {
     data: { content: prompt },
-    headers: authorization(),
+    method: "POST",
     timeout: 180_000,
   });
-  const text = await response.text();
-  expect(response.status(), text).toBe(200);
-  const runs = await api<RealRun[]>(page, `${path}/runs`);
-  const created = runs.find((run) => !before.has(run.id)
-    && !run.automaticWake && !run.configurationContinuation && !run.configurationResume);
-  expect(created, `expected one new user Run after ${JSON.stringify(text.slice(0, 200))}`).toBeTruthy();
-  return await waitForRun(page, sessionId, created!.id);
+  return await waitForRun(page, sessionId, run.id);
 }
 
-async function publishArtifact(page: Page, sessionId: string, runId: string, path: string): Promise<{ artifact: { id: string; name: string }; version: { id: string; version: number } }> {
-  const response = await page.request.post(`${API_ORIGIN}/api/sessions/${encodeURIComponent(sessionId)}/workspace/artifacts`, {
-    data: { path, runId },
-    headers: authorization(),
-  });
-  const text = await response.text();
-  expect(response.status(), text).toBe(201);
-  return JSON.parse(text) as { artifact: { id: string; name: string }; version: { id: string; version: number } };
+interface RealArtifact {
+  currentVersion: number;
+  id: string;
+  logicalName: string;
+  name: string;
+  projectId: string;
+}
+
+interface RealArtifactVersion {
+  id: string;
+  projectId: string;
+  sessionId: string;
+  version: number;
+}
+
+/** Uploaded workspace files are registered as imported Artifacts when they arrive. */
+async function artifactForPath(page: Page, sessionId: string, path: string): Promise<RealArtifact> {
+  const artifacts = await api<RealArtifact[]>(page, `/api/sessions/${encodeURIComponent(sessionId)}/artifacts`);
+  const artifact = artifacts.find((item) => item.logicalName === path || item.name === path);
+  expect(artifact, `artifact for ${path}`).toBeTruthy();
+  return artifact!;
+}
+
+async function artifactVersions(page: Page, sessionId: string, artifactId: string): Promise<RealArtifactVersion[]> {
+  return await api<RealArtifactVersion[]>(
+    page,
+    `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}/versions`,
+  );
 }
 
 async function ensureSidebar(page: Page): Promise<void> {
@@ -148,7 +194,11 @@ async function moveViaMenu(page: Page, title: string, targetName: string, projec
   }
   const row = group.locator(".side-row.side-sub").filter({ hasText: title }).first();
   await expect(row).toBeVisible();
+  // The sidebar scrolls a row into view; a scroll event arriving just after the
+  // menu opens dismisses it (a context menu closes on outside scroll). Let the
+  // hover scroll settle before pressing the menu trigger.
   await row.hover();
+  await page.waitForTimeout(200);
   await row.getByRole("button", { name: /^(会话菜单|Session menu)$/ }).click();
   await page.getByRole("menuitem", { name: /^(移动到项目|Move to project)$/ }).click();
   const target = page.getByRole("menuitem", { name: targetName, exact: true });
@@ -174,7 +224,9 @@ async function startAndPauseIdeaResearch(page: Page, sessionId: string): Promise
     data: {
       content: "Compare two candidate catalyst synthesis routes for a short screening exercise.",
       operation: "create",
-      settings: { candidatesPerRound: 1, explorationIntensity: "quick", maxRounds: 1, maxTokens: 2000 },
+      // A small round budget exhausts before pause and wakes the Agent, adding a
+      // background Run that blocks the move. Leave room for one round, then pause.
+      settings: { candidatesPerRound: 1, explorationIntensity: "quick", maxRounds: 5, maxTokens: 200_000 },
     },
     headers: authorization(),
     timeout: 60_000,
@@ -197,7 +249,7 @@ async function startAndPauseIdeaResearch(page: Page, sessionId: string): Promise
     if (!status.ok()) return "";
     const body = await status.json() as { research?: { status?: string } };
     return body.research?.status ?? "";
-  }, { timeout: 180_000 }).toMatch(/^(paused|interrupted|ended|completed|budget_exhausted)$/u);
+  }, { timeout: 180_000 }).toMatch(/^(paused|interrupted|ended)$/u);
   return view.research.id;
 }
 
@@ -208,13 +260,16 @@ test.beforeEach(async ({ page }, info) => {
   await seedToken(page);
 });
 
-test("ST-SESSION-MOVE-REAL-001 an inbox Session moves into a Project with artifact, workspace, scheduled task and Idea Tree refresh", { tag: [...REAL_MOVE_TAGS] }, async ({ page }) => {
+test("R1 an inbox Session moves into a Project with artifact, workspace, scheduled task and Idea Tree refresh", { tag: [...REAL_MOVE_TAGS] }, async ({ page }) => {
   let fixture: RealFixture | undefined;
+  let inboxProjectId: string | undefined;
   let inboxSession: RealSession | undefined;
   try {
     fixture = await createFixture(page);
     expect(fixture.model, "a real model profile is required").toBeTruthy();
     const inbox = await api<RealProject>(page, "/api/inbox", { data: {}, method: "POST" });
+    inboxProjectId = inbox.id;
+    const suffix = randomUUID().slice(0, 8);
     const title = unique("Real inbox move");
     const session = await api<RealSession>(page, `/api/projects/${encodeURIComponent(inbox.id)}/sessions`, {
       data: { modelId: fixture.model!.id, title },
@@ -224,9 +279,11 @@ test("ST-SESSION-MOVE-REAL-001 an inbox Session moves into a Project with artifa
     const run = await runTurn(page, session.id, "Reply with exactly OK and nothing else.");
     expect(run.status).toBe("completed");
     await api<RealSession>(page, `/api/sessions/${encodeURIComponent(session.id)}`, { data: { title }, method: "PATCH" });
-    const reportPath = await uploadFile(page, session.id, "real-move-report.md", "# Owned real move report\n\nContent survives the move.\n", "text/markdown");
-    const notesPath = await uploadFile(page, session.id, "real-move-notes.txt", "Owned real workspace file");
-    const artifact = await publishArtifact(page, session.id, run.id, reportPath);
+    const reportName = `real-move-report-${suffix}.md`;
+    const notesName = `real-move-notes-${suffix}.txt`;
+    const reportPath = await uploadFile(page, session.id, reportName, "# Owned real move report\n\nContent survives the move.\n", "text/markdown");
+    const notesPath = await uploadFile(page, session.id, notesName, "Owned real workspace file");
+    const artifact = await artifactForPath(page, session.id, reportPath);
     const schedule = await api<{ id: string }>(page, `/api/sessions/${encodeURIComponent(session.id)}/schedules`, {
       data: { prompt: "Check the moved real schedule", target: "this_session", timing: { expression: "30 8 * * *", kind: "cron", timezone: "UTC" }, title: "Moved real schedule" },
       method: "POST",
@@ -238,7 +295,8 @@ test("ST-SESSION-MOVE-REAL-001 an inbox Session moves into a Project with artifa
     expect(moved.status, JSON.stringify(moved.body)).toBe(200);
     await expect.poll(async () => (await api<RealSession>(page, `/api/sessions/${encodeURIComponent(session.id)}`)).projectId, { timeout: 30_000 }).toBe(fixture.project.id);
 
-    expect((await api<Array<{ artifact: { id: string } }>>(page, `/api/sessions/${encodeURIComponent(session.id)}/artifact-outputs`))[0]!.artifact.id).toBe(artifact.artifact.id);
+    const movedArtifact = (await api<RealArtifact[]>(page, `/api/sessions/${encodeURIComponent(session.id)}/artifacts`)).find((item) => item.id === artifact.id);
+    expect(movedArtifact?.projectId).toBe(fixture.project.id);
     expect((await api<Array<{ path: string }>>(page, `/api/sessions/${encodeURIComponent(session.id)}/files`)).some((file) => file.path === notesPath)).toBe(true);
     const scheduleAfter = await api<{ schedules: Array<{ id: string; projectId: string }> }>(page, `/api/sessions/${encodeURIComponent(session.id)}/schedules`);
     expect(scheduleAfter.schedules.find((task) => task.id === schedule.id)?.projectId).toBe(fixture.project.id);
@@ -248,12 +306,12 @@ test("ST-SESSION-MOVE-REAL-001 an inbox Session moves into a Project with artifa
     await expect(page.locator(".task-head-title")).toHaveText(title);
     await expect(page.locator(".task-head-meta")).toContainText(fixture.project.name, { timeout: 20_000 });
     await openPanelTab(page, "产物");
-    await expect(page.locator(".panel-list-row").filter({ hasText: "real-move-report.md" })).toBeVisible({ timeout: 20_000 });
-    await page.locator(".panel-list-row").filter({ hasText: "real-move-report.md" }).click();
+    await expect(page.locator(".panel-list-row").filter({ hasText: reportName })).toBeVisible({ timeout: 20_000 });
+    await page.locator(".panel-list-row").filter({ hasText: reportName }).click();
     await expect(page.locator(".doc-body")).toContainText("Content survives the move.", { timeout: 30_000 });
     await openPanelTab(page, "工作区");
-    await expect(page.locator(".panel-list-row").filter({ hasText: "real-move-notes.txt" })).toBeVisible({ timeout: 20_000 });
-    await page.locator(".panel-list-row").filter({ hasText: "real-move-notes.txt" }).click();
+    await expect(page.locator(".panel-list-row").filter({ hasText: notesName })).toBeVisible({ timeout: 20_000 });
+    await page.locator(".panel-list-row").filter({ hasText: notesName }).click();
     await expect(page.locator(".doc-body")).toContainText("Owned real workspace file", { timeout: 30_000 });
 
     await expect(page.locator(".schedule-task-card").filter({ hasText: "Moved real schedule" })).toBeVisible({ timeout: 20_000 });
@@ -270,13 +328,14 @@ test("ST-SESSION-MOVE-REAL-001 an inbox Session moves into a Project with artifa
     const fold = page.locator(".side-project-toggle").filter({ has: page.getByText(fixture.project.name, { exact: true }) });
     await expect(fold.locator("xpath=../..").locator(".side-row.side-sub").filter({ hasText: title })).toBeVisible();
   } finally {
-    if (inboxSession) await deleteSession(page, inboxSession.id);
+    if (inboxProjectId && inboxSession) await deleteOwnedArtifacts(inboxProjectId, inboxSession.id);
+    if (inboxSession) await deleteSession(inboxSession.id);
     await cleanupFixture(fixture);
-    await deleteProject(page, fixture?.project.id ?? "");
+    await deleteProject(fixture?.project.id ?? "");
   }
 });
 
-test("ST-SESSION-MOVE-REAL-002 a Project Session moves to another Project and survives deleting the old Project", { tag: [...REAL_MOVE_TAGS] }, async ({ page }) => {
+test("R2 a Project Session moves to another Project and survives deleting the old Project", { tag: [...REAL_MOVE_TAGS] }, async ({ page }) => {
   let fixture: RealFixture | undefined;
   let targetId: string | undefined;
   try {
@@ -284,14 +343,17 @@ test("ST-SESSION-MOVE-REAL-002 a Project Session moves to another Project and su
     expect(fixture.model, "a real model profile is required").toBeTruthy();
     const target = await createProject(page, unique("Real move destination"));
     targetId = target.project.id;
+    const suffix = randomUUID().slice(0, 8);
     const sourceTitle = unique("Real project move");
     await api<RealSession>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}`, { data: { title: sourceTitle }, method: "PATCH" });
     const run = await runTurn(page, fixture.session.id, "Reply with exactly OK and nothing else.");
     expect(run.status).toBe("completed");
     await api<RealSession>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}`, { data: { title: sourceTitle }, method: "PATCH" });
-    const reportPath = await uploadFile(page, fixture.session.id, "real-project-move.md", "# Owned project move\n\nStill readable.\n", "text/markdown");
-    const notesPath = await uploadFile(page, fixture.session.id, "real-project-notes.txt", "Owned project workspace file");
-    const artifact = await publishArtifact(page, fixture.session.id, run.id, reportPath);
+    const reportName = `real-project-move-${suffix}.md`;
+    const notesName = `real-project-notes-${suffix}.txt`;
+    const reportPath = await uploadFile(page, fixture.session.id, reportName, "# Owned project move\n\nStill readable.\n", "text/markdown");
+    const notesPath = await uploadFile(page, fixture.session.id, notesName, "Owned project workspace file");
+    const artifact = await artifactForPath(page, fixture.session.id, reportPath);
 
     await openSessionRow(page, sourceTitle, fixture.project.name);
     const moved = await moveViaMenu(page, sourceTitle, target.project.name, fixture.project.name);
@@ -300,27 +362,28 @@ test("ST-SESSION-MOVE-REAL-002 a Project Session moves to another Project and su
     expect(await api<Array<{ id: string }>>(page, `/api/projects/${encodeURIComponent(fixture.project.id)}/sessions?state=active`)).toHaveLength(0);
     expect((await api<Array<{ id: string }>>(page, `/api/projects/${encodeURIComponent(target.project.id)}/sessions?state=active`)).map((item) => item.id)).toContain(fixture.session.id);
 
-    await api(page, `/api/projects/${encodeURIComponent(fixture.project.id)}`, { data: { confirmationId: fixture.project.id }, method: "DELETE" });
+    await deleteResource(`/api/projects/${encodeURIComponent(fixture.project.id)}`, fixture.project.id);
     await expect.poll(async () => (await api<Array<{ id: string }>>(page, "/api/projects")).some((project) => project.id === fixture!.project.id), { timeout: 30_000 }).toBe(false);
     expect((await api<RealSession>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}`)).projectId).toBe(target.project.id);
-    expect((await api<Array<{ artifact: { id: string } }>>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}/artifact-outputs`))[0]!.artifact.id).toBe(artifact.artifact.id);
+    const movedArtifact = (await api<RealArtifact[]>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}/artifacts`)).find((item) => item.id === artifact.id);
+    expect(movedArtifact?.projectId).toBe(target.project.id);
     expect((await api<Array<{ path: string }>>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}/files`)).some((file) => file.path === notesPath)).toBe(true);
 
     await openSessionRow(page, sourceTitle, target.project.name);
     await expect(page.locator(".task-head-meta")).toContainText(target.project.name, { timeout: 20_000 });
     await openPanelTab(page, "产物");
-    await expect(page.locator(".panel-list-row").filter({ hasText: "real-project-move.md" })).toBeVisible({ timeout: 20_000 });
-    await page.locator(".panel-list-row").filter({ hasText: "real-project-move.md" }).click();
+    await expect(page.locator(".panel-list-row").filter({ hasText: reportName })).toBeVisible({ timeout: 20_000 });
+    await page.locator(".panel-list-row").filter({ hasText: reportName }).click();
     await expect(page.locator(".doc-body")).toContainText("Still readable.", { timeout: 30_000 });
     await openPanelTab(page, "工作区");
-    await expect(page.locator(".panel-list-row").filter({ hasText: "real-project-notes.txt" })).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator(".panel-list-row").filter({ hasText: notesName })).toBeVisible({ timeout: 20_000 });
   } finally {
-    if (targetId) await deleteProject(page, targetId);
+    if (targetId) await deleteProject(targetId);
     await cleanupFixture(fixture);
   }
 });
 
-test("ST-SESSION-MOVE-REAL-003 a shared-Artifact conflict refuses the move in the UI and leaves everything in place", { tag: [...REAL_MOVE_TAGS] }, async ({ page }) => {
+test("R3 a shared-Artifact conflict refuses the move in the UI and leaves everything in place", { tag: [...REAL_MOVE_TAGS] }, async ({ page }) => {
   let fixture: RealFixture | undefined;
   let targetId: string | undefined;
   let siblingId: string | undefined;
@@ -329,6 +392,7 @@ test("ST-SESSION-MOVE-REAL-003 a shared-Artifact conflict refuses the move in th
     expect(fixture.model, "a real model profile is required").toBeTruthy();
     const target = await createProject(page, unique("Real conflict target"));
     targetId = target.project.id;
+    const suffix = randomUUID().slice(0, 8);
     const ownerTitle = unique("Real shared owner");
     const siblingTitle = unique("Real shared sibling");
     await api<RealSession>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}`, { data: { title: ownerTitle }, method: "PATCH" });
@@ -340,19 +404,22 @@ test("ST-SESSION-MOVE-REAL-003 a shared-Artifact conflict refuses the move in th
       method: "POST",
     });
     siblingId = sibling.id;
-    const ownerPath = await uploadFile(page, fixture.session.id, "real-shared-report.md", "# Owned shared artifact v1\n", "text/markdown");
-    const siblingPath = await uploadFile(page, sibling.id, "real-shared-report.md", "# Owned shared artifact v2\n", "text/markdown");
-    const owner = await publishArtifact(page, fixture.session.id, ownerRun.id, ownerPath);
-    const prompt = `Call the declare_artifact tool now with exactly these arguments: ${JSON.stringify({
-      artifact_id: owner.artifact.id,
-      base_version_id: owner.version.id,
+    const ownerName = `real-shared-report-${suffix}.md`;
+    const ownerPath = await uploadFile(page, fixture.session.id, ownerName, "# Owned shared artifact v1\n", "text/markdown");
+    const owner = await artifactForPath(page, fixture.session.id, ownerPath);
+    const ownerVersions = await artifactVersions(page, fixture.session.id, owner.id);
+    expect(ownerVersions).toHaveLength(1);
+    const siblingPath = `real-shared-report-v2-${suffix}.md`;
+    const prompt = `Call the write_file tool with exactly ${JSON.stringify({ content: "# Owned shared artifact v2\n", path: siblingPath })}. Then call the declare_artifact tool with exactly ${JSON.stringify({
+      artifact_id: owner.id,
+      base_version_id: ownerVersions[0]!.id,
       path: siblingPath,
-    })}. After the tool succeeds, reply with exactly DONE and do not call any other tool.`;
+    })}. Reply with exactly DONE after both calls succeed and do not call any other tool.`;
     const siblingRun = await runTurn(page, sibling.id, prompt);
     expect(["completed", "failed"].includes(siblingRun.status)).toBe(true);
     await expect.poll(async () => {
-      const outputs = await api<Array<{ artifact: { id: string }; version: { version: number } }>>(page, `/api/sessions/${encodeURIComponent(sibling.id)}/artifact-outputs`);
-      return outputs.some((output) => output.artifact.id === owner.artifact.id && output.version.version === 2);
+      const versions = await artifactVersions(page, sibling.id, owner.id);
+      return versions.some((version) => version.sessionId === sibling.id && version.version === 2);
     }, { timeout: 60_000 }).toBe(true);
 
     await openSessionRow(page, ownerTitle, fixture.project.name);
@@ -364,13 +431,16 @@ test("ST-SESSION-MOVE-REAL-003 a shared-Artifact conflict refuses the move in th
     await expect(toast).toContainText(siblingTitle, { timeout: 20_000 });
     expect((await api<RealSession>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}`)).projectId).toBe(fixture.project.id);
     expect((await api<Array<{ id: string }>>(page, `/api/projects/${encodeURIComponent(target.project.id)}/sessions?state=active`)).map((item) => item.id)).not.toContain(fixture.session.id);
-    expect((await api<Array<{ artifact: { id: string } }>>(page, `/api/sessions/${encodeURIComponent(fixture.session.id)}/artifact-outputs`))[0]!.artifact.id).toBe(owner.artifact.id);
+    const ownerAfter = await artifactForPath(page, fixture.session.id, ownerPath);
+    expect(ownerAfter.id).toBe(owner.id);
+    expect(ownerAfter.projectId).toBe(fixture.project.id);
+    expect(await artifactVersions(page, fixture.session.id, owner.id)).toHaveLength(2);
     await ensureSidebar(page);
     const targetFold = page.locator(".side-project-toggle").filter({ has: page.getByText(target.project.name, { exact: true }) });
     await expect(targetFold.locator("xpath=../..").locator(".side-row.side-sub").filter({ hasText: ownerTitle })).toHaveCount(0);
   } finally {
-    if (targetId) await deleteProject(page, targetId);
-    if (siblingId) await deleteSession(page, siblingId);
+    if (targetId) await deleteProject(targetId);
+    if (siblingId) await deleteSession(siblingId);
     await cleanupFixture(fixture);
   }
 });
