@@ -23,7 +23,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { PYC_MIN_RATIO, payloadCompileEnv } from "./pyc-budget.mjs";
 
@@ -152,6 +152,28 @@ export const WORKER_OPTIONAL_BYTECODE_EXCLUDE = String.raw`[/\\]worker[/\\](?:li
 export const WORKER_WINDOWS_BYTECODE_EXCLUDE = WORKER_OPTIONAL_BYTECODE_EXCLUDE;
 
 /**
+ * Runtime-neutral prefix stored in pyc `co_filename` instead of the build
+ * cache stage path (which is renamed/deleted after the bundle is cached).
+ */
+export const WORKER_COMPILE_PREFIX = "hyperbot/worker";
+
+/**
+ * Normalize a Worker compile root and return the compileall flags that keep
+ * build-machine paths out of shipped `.pyc` filenames. `-p` is paired with
+ * `-s`; compileall writes `hyperbot/worker/...` co_filenames, which remain
+ * valid after the bundle is moved to its install location. `-f` forces a
+ * rewrite even if an upstream wheel step already produced unchecked or
+ * build-path-bearing bytecode.
+ */
+export function workerCompileOptions(workerRoot) {
+  const root = isAbsolute(workerRoot) ? workerRoot : resolve(workerRoot);
+  return {
+    root,
+    args: ["-f", "-s", root, "-p", WORKER_COMPILE_PREFIX],
+  };
+}
+
+/**
  * Build the target-interpreter compileall invocation for a Worker tree.
  * `payloadCompileEnv` removes PYTHONPYCACHEPREFIX so bytecode cannot be
  * silently redirected outside the payload (W25).
@@ -162,12 +184,14 @@ export function workerCompilePlan({
   env = process.env,
   warn = () => {},
 } = {}) {
+  const { root, args: normalizeArgs } = workerCompileOptions(workerRoot);
   return {
     command: python,
     args: [
       "-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
+      ...normalizeArgs,
       "-x", WORKER_OPTIONAL_BYTECODE_EXCLUDE,
-      workerRoot,
+      root,
     ],
     env: payloadCompileEnv(env, { warn }),
   };
