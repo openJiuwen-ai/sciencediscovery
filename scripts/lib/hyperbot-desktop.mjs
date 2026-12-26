@@ -10,6 +10,28 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const HYPERBOT_READY_PREFIX = "Hyperbot API listening at ";
+const WORKER_STAGE_RE = /^\[SD-PERF\] stack (hyperbot-worker-[\w-]+) \+(\d+)ms(?:\s+(.*))?$/;
+
+/** Parse one Worker stage perf line (`[SD-PERF] stack hyperbot-worker-*`). */
+export function parseWorkerStageLine(line) {
+  const match = WORKER_STAGE_RE.exec(line);
+  if (!match) return null;
+  return { event: match[1], offsetMs: Number(match[2]), detail: match[3] ?? "" };
+}
+
+/** Human-readable last-stage suffix for startup failures. */
+export function formatWorkerStage(stage) {
+  if (!stage) return "none observed";
+  return `${stage.event} +${stage.offsetMs}ms${stage.detail ? ` ${stage.detail}` : ""}`;
+}
+
+export function hyperbotStartupTimeoutMessage(seconds, stage) {
+  return `Bundled Hyperbot did not become ready in ${seconds} seconds (last worker stage: ${formatWorkerStage(stage)})`;
+}
+
+export function hyperbotStartupExitMessage(status, stage) {
+  return `Bundled Hyperbot exited during startup (${status}) (last worker stage: ${formatWorkerStage(stage)})`;
+}
 
 export async function startBundledHyperbot({ home, repositoryRoot, directory, python, publicPort }) {
   const node = join(home, "bin", process.platform === "win32" ? "node.exe" : "node");
@@ -58,19 +80,33 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
     },
   });
   const exited = new Promise((resolve) => {
-    child.once("exit", (code, signal) => resolve(signal ?? code));
-    child.once("error", (error) => resolve(error.message));
+    let settled = false;
+    const settle = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    child.once("close", (code, signal) => settle(signal ?? code));
+    child.once("error", (error) => settle(error.message));
   });
   child.stdout.pipe(process.stdout, { end: false });
   const lines = createInterface({ input: child.stdout });
+  const workerStages = [];
+  let lastWorkerStage = null;
   // Windows Defender can delay the first import of the installed Worker.
   const startupSeconds = process.platform === "win32" ? 150 : 90;
   const deadline = AbortSignal.timeout(startupSeconds * 1_000);
   let timeout;
   const listening = new Promise((resolve, reject) => {
-    timeout = () => reject(new Error(`Bundled Hyperbot did not become ready in ${startupSeconds} seconds`));
+    timeout = () => reject(new Error(hyperbotStartupTimeoutMessage(startupSeconds, lastWorkerStage)));
     deadline.addEventListener("abort", timeout, { once: true });
     lines.on("line", (line) => {
+      const stage = parseWorkerStageLine(line);
+      if (stage) {
+        lastWorkerStage = stage;
+        workerStages.push(stage);
+        return;
+      }
       if (!line.startsWith(HYPERBOT_READY_PREFIX)) return;
       const address = line.slice(HYPERBOT_READY_PREFIX.length).trim();
       if (/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(address)) resolve(address);
@@ -78,7 +114,7 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
   });
   const ready = Promise.race([
     listening,
-    exited.then((status) => { throw new Error(`Bundled Hyperbot exited during startup (${status})`); }),
+    exited.then((status) => { throw new Error(hyperbotStartupExitMessage(status, lastWorkerStage)); }),
   ]).then((address) => ({
     ...bridge,
     SCIENCE_AGENT_HYPERBOT_URL: address,
@@ -92,5 +128,5 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
     deadline.removeEventListener("abort", timeout);
     lines.close();
   });
-  return { child, ready, exited };
+  return { child, ready, exited, workerStages };
 }

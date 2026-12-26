@@ -1,0 +1,175 @@
+// Copyright (C) 2026 Huawei Technologies Co., Ltd
+// SPDX-License-Identifier: Apache-2.0
+
+// Bytecode coverage helpers for the embedded Hyperbot Python Worker.
+//
+// The Worker ships its own dependency tree under <hyperbot>/worker
+// (site-packages on POSIX, lib on Windows) and runs with
+// PYTHONDONTWRITEBYTECODE=1. That switch stops the runtime from writing new
+// bytecode, but Python still reads precompiled .pyc beside each source file.
+// The generic payload A6 gate only walks the payload's stdlib `python`
+// region, so a Worker dependency excluded from precompilation could otherwise
+// ship without any gate noticing and be compiled from source on every cold
+// start.
+//
+// openai is imported by openjiuwen during the Worker's top-level import chain;
+// anthropic and transformers are also shipped in the Worker dependency tree
+// but are not imported at startup. Windows deliberately leaves those two
+// uncompiled to keep NSIS extraction smaller, so the gate measures the startup
+// dependency surface (everything except those optional packages) and names
+// openai explicitly. The 0.9 ratio is reused from pyc-budget.mjs so the Worker
+// tree and the rest of the payload share one threshold.
+
+import { readdirSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+
+import { PYC_MIN_RATIO } from "./pyc-budget.mjs";
+
+export const WORKER_PYC_MIN_RATIO = PYC_MIN_RATIO;
+export const WORKER_OPTIONAL_PACKAGES = ["anthropic", "transformers"];
+export const WORKER_STARTUP_PACKAGES = ["openai"];
+
+/** Classify a Worker tree path by its top-level dependency package, if any. */
+function packageOf(relativePath) {
+  const parts = relativePath.split(sep);
+  const root = parts.findIndex((part) => part === "site-packages" || part === "lib");
+  if (root < 0 || root + 1 >= parts.length) return null;
+  const next = parts[root + 1];
+  const hasChild = parts.length > root + 2;
+  if (!hasChild && (next.endsWith(".py") || next.endsWith(".pyc"))) return null;
+  return next;
+}
+
+/**
+ * Walk a packaged Worker tree and count `.py` / `.pyc` files per dependency.
+ * Pure with respect to `workerRoot`: reads the filesystem, writes nothing.
+ *
+ * @param {string} workerRoot directory containing worker.py and lib/site-packages
+ * @returns {{root: string, py: number, pyc: number, packages: Record<string, {py: number, pyc: number}>}}
+ */
+export function collectWorkerPycStats(workerRoot) {
+  const packages = {};
+  const bucket = (name) => (packages[name] ??= { py: 0, pyc: 0 });
+  let py = 0;
+  let pyc = 0;
+  const stack = [workerRoot];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const isPy = entry.name.endsWith(".py");
+      const isPyc = entry.name.endsWith(".pyc");
+      if (!isPy && !isPyc) continue;
+      if (isPy) py += 1;
+      else pyc += 1;
+      const pkg = packageOf(relative(workerRoot, full));
+      if (!pkg) continue;
+      const target = bucket(pkg);
+      if (isPy) target.py += 1;
+      else target.pyc += 1;
+    }
+  }
+  return { root: workerRoot, py, pyc, packages };
+}
+
+function ratioOf(pyc, py) {
+  return py === 0 ? 0 : pyc / py;
+}
+
+/**
+ * Judge the Worker dependency bytecode coverage.
+ *
+ * The startup surface excludes optional packages that are intentionally not
+ * compiled on Windows. `openai` is always checked explicitly because it is on
+ * the startup import chain; compiling it is the data-driven Windows
+ * optimisation this gate protects.
+ *
+ * @param {{py: number, pyc: number, packages: Record<string, {py: number, pyc: number}>}} stats
+ * @param {{minRatio?: number}} [options]
+ * @returns {{ok: boolean, reason: string, ratio: number, startup: {py: number, pyc: number, ratio: number}, optionalPackages: Record<string, {py: number, pyc: number}>}}
+ */
+export function workerPycVerdict(stats, { minRatio = WORKER_PYC_MIN_RATIO } = {}) {
+  const pct = (n) => `${(n * 100).toFixed(1)}%`;
+  const packages = stats?.packages ?? {};
+  const optionalPackages = Object.fromEntries(
+    WORKER_OPTIONAL_PACKAGES.map((name) => [name, packages[name] ?? { py: 0, pyc: 0 }]),
+  );
+  const optionalPy = Object.values(optionalPackages).reduce((sum, entry) => sum + entry.py, 0);
+  const optionalPyc = Object.values(optionalPackages).reduce((sum, entry) => sum + entry.pyc, 0);
+  const startup = {
+    py: Math.max(0, (stats?.py ?? 0) - optionalPy),
+    pyc: Math.max(0, (stats?.pyc ?? 0) - optionalPyc),
+  };
+  startup.ratio = ratioOf(startup.pyc, startup.py);
+  const fail = (reason) => ({ ok: false, reason, ratio: startup.ratio, startup, optionalPackages });
+  if (!stats || stats.py === 0) {
+    return fail("the Worker tree walk counted 0 .py files, so this measurement measured nothing");
+  }
+  if (startup.py === 0) {
+    return fail("the Worker startup dependency surface counted 0 .py files");
+  }
+  if (startup.ratio < minRatio) {
+    return fail(
+      `only ${pct(startup.ratio)} of the Worker startup dependencies have bytecode ` +
+        `(${startup.pyc} .pyc for ${startup.py} .py, limit ${pct(minRatio)}; ` +
+        `optional packages excluded: ${WORKER_OPTIONAL_PACKAGES.join(", ")})`,
+    );
+  }
+  for (const name of WORKER_STARTUP_PACKAGES) {
+    const entry = packages[name] ?? { py: 0, pyc: 0 };
+    if (entry.py === 0) return fail(`Worker startup dependency ${name} was not found in the packaged tree`);
+    const ratio = ratioOf(entry.pyc, entry.py);
+    if (ratio < minRatio) {
+      return fail(
+        `Worker startup dependency ${name} has only ${entry.pyc} .pyc for ${entry.py} .py ` +
+          `(${pct(ratio)}, limit ${pct(minRatio)})`,
+      );
+    }
+  }
+  return { ok: true, reason: "", ratio: startup.ratio, startup, optionalPackages };
+}
+
+/** One-line human summary for build logs and verify-packaged-hyperbot. */
+export function formatWorkerPycStats(stats, verdict) {
+  const pct = (pyc, py) => `${pyc}/${py} (${(py === 0 ? 0 : (pyc / py) * 100).toFixed(1)}%)`;
+  const parts = [
+    `startup ${pct(verdict.startup.pyc, verdict.startup.py)}${
+      WORKER_STARTUP_PACKAGES.map((name) => {
+        const entry = stats.packages?.[name] ?? { py: 0, pyc: 0 };
+        return ` ${name} ${pct(entry.pyc, entry.py)}`;
+      }).join("")}`,
+  ];
+  for (const name of WORKER_OPTIONAL_PACKAGES) {
+    const entry = stats.packages?.[name];
+    if (!entry || entry.py === 0) continue;
+    parts.push(`optional ${name} ${pct(entry.pyc, entry.py)}`);
+  }
+  return parts.join(", ");
+}
+
+/** Parse the optional detail fields emitted on the Worker imports stage line. */
+export function parseWorkerPycDetail(detail) {
+  if (typeof detail !== "string") return null;
+  const match = /(?:^|\s)deps=(\d+) pyc_hits=(\d+) pyc_misses=(\d+) openai_modules=(\d+) openai_hits=(\d+) openai_misses=(\d+)(?:\s|$)/.exec(detail);
+  if (!match) return null;
+  const [, deps, pycHits, pycMisses, openaiModules, openaiHits, openaiMisses] = match;
+  return {
+    deps: Number(deps),
+    pycHits: Number(pycHits),
+    pycMisses: Number(pycMisses),
+    openaiModules: Number(openaiModules),
+    openaiHits: Number(openaiHits),
+    openaiMisses: Number(openaiMisses),
+  };
+}

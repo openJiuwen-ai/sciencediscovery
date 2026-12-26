@@ -41,6 +41,14 @@ lockfile with build paths removed, plus the Python version and the resolved
 Worker package names and versions. Worker transitive versions still resolve
 at build time. The inventory records what shipped for that platform.
 
+The bundler also applies [`worker-timing.patch`](./worker-timing.patch) to the
+pinned Worker source. It adds `[SD-PERF] stack hyperbot-worker-{boot,imports,runtime-init,listen} +Nms`
+lines on stdout while keeping the `Hyperbot worker listening at ...` readiness
+line unchanged, and adds opt-in `HYPERBOT_WORKER_IMPORTTIME` (`-X importtime`
+re-exec) and `HYPERBOT_WORKER_PYC_REPORT=1` startup bytecode hit/miss reporting.
+The patch participates in the bundle cache key so cached runtimes are rebuilt
+when timing instrumentation changes.
+
 To rebuild, check out the pinned Hyperbot commit and use Node 24 and the
 upstream project's pinned pnpm version. In the upstream checkout run:
 
