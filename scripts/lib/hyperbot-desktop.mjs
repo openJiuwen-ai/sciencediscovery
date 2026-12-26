@@ -75,10 +75,10 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
   return { child, ready, exited };
 }
 
-export function waitForHyperbotAddress(stdout, exited, platform = process.platform) {
+export function waitForHyperbotAddress(stdout, exited) {
   const lines = createInterface({ input: stdout });
-  // Windows allows 300s for cold Python imports plus 60s for the API.
-  const startupSeconds = platform === "win32" ? 360 : 90;
+  // Allow 300s for cold Python imports plus 60s for the API.
+  const startupSeconds = 360;
   const deadline = AbortSignal.timeout(startupSeconds * 1_000);
   let timeout;
   const listening = new Promise((resolve, reject) => {
@@ -93,8 +93,8 @@ export function waitForHyperbotAddress(stdout, exited, platform = process.platfo
   return Promise.race([
     listening,
     exited.then((status) => {
-      // windows-worker.patch reserves 124 for the inner readiness deadline.
-      if (platform === "win32" && status === 124) {
+      // worker-startup.patch reserves 124 for the inner readiness deadline.
+      if (status === 124) {
         throw new DOMException("Bundled Hyperbot worker timed out after 300 seconds", "TimeoutError");
       }
       throw new Error(`Bundled Hyperbot exited during startup (${status})`);

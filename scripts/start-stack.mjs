@@ -807,10 +807,10 @@ try {
       Object.assign(process.env, await hyperbot.ready);
       perf("hyperbot-ready");
     } catch (error) {
-      // A Windows cold-start timeout needs the shell's retry action. Starting
+      // A cold-start timeout needs the shell's retry action. Starting
       // a healthy API here would leave subsequent launches reusing a stack
       // without its Worker. Keep the connection guide for other failures (#2173).
-      if (isMac || (isWindows && error?.name === "TimeoutError")) throw error;
+      if (isMac || error?.name === "TimeoutError") throw error;
       say(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
         + "continuing so the Hyperbot connection guide can open.");
       hyperbot = undefined;
