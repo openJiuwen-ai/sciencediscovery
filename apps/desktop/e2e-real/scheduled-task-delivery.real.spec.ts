@@ -254,7 +254,7 @@ test.beforeEach(async ({ page }, info) => {
   await seedToken(page);
 });
 
-test("R5 定时任务真实到期投递并完成模型回合", { tag: L3_TAGS }, async ({ page }) => {
+test("R5: a real scheduled task delivers once and completes a model turn", { tag: L3_TAGS }, async ({ page }) => {
   test.setTimeout(480_000);
   let fixture: RealFixture | undefined;
   let scheduleId: string | undefined;
@@ -361,7 +361,7 @@ test("R5 定时任务真实到期投递并完成模型回合", { tag: L3_TAGS },
   }
 });
 
-test("R6 定时任务失败目标自动暂停在 UI 可见", { tag: L4_TAGS }, async ({ page }) => {
+test("R6: a failed scheduled target auto-pauses and stays visible in the task panel", { tag: L4_TAGS }, async ({ page }) => {
   test.setTimeout(420_000);
   let fixture: RealFixture | undefined;
   let scheduleId: string | undefined;
@@ -487,7 +487,7 @@ test("R6 定时任务失败目标自动暂停在 UI 可见", { tag: L4_TAGS }, a
   }
 });
 
-test("R7 定时任务归档目标自动暂停在 UI 可见", { tag: L4_TAGS }, async ({ page }) => {
+test("R7: an archived scheduled target auto-pauses and stays visible in the task panel", { tag: L4_TAGS }, async ({ page }) => {
   test.setTimeout(300_000);
   let fixture: RealFixture | undefined;
   let scheduleId: string | undefined;
