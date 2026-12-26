@@ -3,7 +3,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -16,6 +17,7 @@ import {
   precompileWorkerBytecode,
   workerCompilePlan,
   workerPycVerdict,
+  WORKER_COMPILE_PREFIX,
   WORKER_OPTIONAL_BYTECODE_EXCLUDE,
   WORKER_WINDOWS_BYTECODE_EXCLUDE,
 } from "../scripts/lib/hyperbot-pyc.mjs";
@@ -128,6 +130,17 @@ function compileFixtureBytecode(rootDir: string, exclude?: RegExp) {
   }
 }
 
+function pythonForCompileallProbe(): string | undefined {
+  for (const candidate of [process.env.PYTHON, process.env.PYTHON3, "python3", "python"]) {
+    if (!candidate) continue;
+    const probe = spawnSync(candidate, ["-c", "import sys; print(sys.version_info[0] * 100 + sys.version_info[1])"], {
+      encoding: "utf8",
+    });
+    if (probe.status === 0 && Number(probe.stdout.trim()) >= 308) return candidate;
+  }
+  return undefined;
+}
+
 test("worker compile plan strips PYTHONPYCACHEPREFIX and only excludes unused optional packages", () => {
   const warnings: string[] = [];
   const plan = workerCompilePlan({
@@ -142,6 +155,10 @@ test("worker compile plan strips PYTHONPYCACHEPREFIX and only excludes unused op
   const index = plan.args.indexOf("-x");
   assert.ok(index >= 0);
   assert.equal(plan.args[index + 1], WORKER_OPTIONAL_BYTECODE_EXCLUDE);
+  assert.equal(plan.args[plan.args.indexOf("-s") + 1], "/payload/hyperbot/worker");
+  assert.equal(plan.args[plan.args.indexOf("-p") + 1], WORKER_COMPILE_PREFIX);
+  assert.ok(plan.args.includes("-f"), "compileall must force a rewrite with normalized filenames");
+  assert.equal(plan.args.at(-1), "/payload/hyperbot/worker");
   assert.equal(WORKER_WINDOWS_BYTECODE_EXCLUDE, WORKER_OPTIONAL_BYTECODE_EXCLUDE);
   assert.match(WORKER_OPTIONAL_BYTECODE_EXCLUDE, /anthropic\|transformers/);
   assert.match(WORKER_OPTIONAL_BYTECODE_EXCLUDE, /\(\?:lib\|site-packages\)/);
@@ -161,6 +178,8 @@ test("worker compile plan strips PYTHONPYCACHEPREFIX and only excludes unused op
   });
   assert.ok(windowsPlan.args.includes("-x"));
   assert.equal(windowsPlan.args[windowsPlan.args.indexOf("-x") + 1], WORKER_OPTIONAL_BYTECODE_EXCLUDE);
+  assert.equal(windowsPlan.args[windowsPlan.args.indexOf("-s") + 1], windowsPlan.args.at(-1));
+  assert.equal(windowsPlan.args[windowsPlan.args.indexOf("-p") + 1], WORKER_COMPILE_PREFIX);
 });
 
 test("precompileWorkerBytecode compiles with the target interpreter and enforces the gate", () => {
@@ -233,6 +252,73 @@ test("precompileWorkerBytecode compiles with the target interpreter and enforces
   }
 });
 
+test("precompileWorkerBytecode writes runtime-neutral co_filenames that hit after relocation", (t) => {
+  const python = pythonForCompileallProbe();
+  if (!python) {
+    t.skip("no Python >= 3.8 available for compileall co_filename probe");
+    return;
+  }
+  const temp = mkdtempSync(join(tmpdir(), "sd-hyperbot-cofilename-"));
+  try {
+    const stageWorker = join(temp, "build-stage", "bundle", "worker");
+    writeFixture(stageWorker, "worker.py");
+    writeFixture(stageWorker, "site-packages/openai/__init__.py", "");
+    writeFixture(stageWorker, "site-packages/openai/m0.py", "def hello():\n    return 'hi'\n");
+    writeFixture(stageWorker, "site-packages/openjiuwen/__init__.py", "");
+    writeFixture(stageWorker, "site-packages/openjiuwen/a.py", "VALUE = 1\n");
+    const compiled = precompileWorkerBytecode({ workerRoot: stageWorker, python, log: () => {} });
+    assert.equal(compiled.verdict.ok, true, compiled.verdict.reason);
+
+    const pycache = join(stageWorker, "site-packages", "openai", "__pycache__");
+    const pycName = readdirSync(pycache).find((name) => name.startsWith("m0.") && name.endsWith(".pyc"));
+    assert.ok(pycName, "precompile must create openai bytecode");
+    const inspect = spawnSync(python, ["-c", [
+      "import json, marshal, pathlib, sys, types",
+      "data = pathlib.Path(sys.argv[1]).read_bytes()",
+      "code = marshal.loads(data[16:])",
+      "names = []",
+      "def walk(c):",
+      "    names.append(c.co_filename)",
+      "    for value in c.co_consts:",
+      "        if isinstance(value, types.CodeType): walk(value)",
+      "walk(code)",
+      "print(json.dumps({'names': names, 'flags': int.from_bytes(data[4:8], 'little')}))",
+    ].join("\n"), join(pycache, pycName!)], { encoding: "utf8" });
+    assert.equal(inspect.status, 0, inspect.stderr);
+    const info = JSON.parse(inspect.stdout) as { names: string[]; flags: number };
+    assert.ok(info.names.length > 0);
+    for (const name of info.names) {
+      assert.equal(name.replaceAll("\\", "/"), "hyperbot/worker/site-packages/openai/m0.py");
+      assert.ok(!name.includes("build-stage") && !name.includes(temp), `co_filename leaked build path: ${name}`);
+    }
+    assert.equal(info.flags & 3, 3, "bytecode must use checked-hash invalidation");
+
+    const installedWorker = join(temp, "installed", "hyperbot", "worker");
+    mkdirSync(dirname(installedWorker), { recursive: true });
+    renameSync(stageWorker, installedWorker);
+    const sitePackages = join(installedWorker, "site-packages");
+    const imported = spawnSync(python, ["-c", [
+      "import json, sys",
+      "compiled = []",
+      "def audit(event, args):",
+      "    if event == 'compile' and str(args[1]).startswith(sys.argv[2]): compiled.append(str(args[1]))",
+      "sys.addaudithook(audit)",
+      "sys.path.insert(0, sys.argv[1])",
+      "import openai.m0 as mod",
+      "print(json.dumps({'filename': mod.hello.__code__.co_filename, 'cached': mod.__cached__, 'compiled': compiled}))",
+    ].join("\n"), sitePackages, sitePackages], {
+      encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONNOUSERSITE: "1" },
+    });
+    assert.equal(imported.status, 0, imported.stderr);
+    const loaded = JSON.parse(imported.stdout) as { filename: string; cached: string; compiled: string[] };
+    assert.deepEqual(loaded.compiled, [], "relocated checked-hash pyc must load without compiling source");
+    assert.equal(loaded.filename.replaceAll("\\", "/"), join(installedWorker, "site-packages", "openai", "m0.py").replaceAll("\\", "/"));
+    assert.match(loaded.cached.replaceAll("\\", "/"), /installed\/hyperbot\/worker\/site-packages\/openai\/__pycache__/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("worker imports stage parses opt-in bytecode hit/miss stats", () => {
   const stage = parseWorkerStageLine(
     "[SD-PERF] stack hyperbot-worker-imports +3144ms deps=3583 pyc_hits=3583 pyc_misses=0 openai_modules=626 openai_hits=626 openai_misses=0",
@@ -292,6 +378,12 @@ test("packaging wiring applies the Worker timing patch and gates Worker bytecode
   assert.match(bundleLib, /precompileWorkerBytecode\(/);
   assert.match(bundleLib, /platform\.startsWith\("linux-"\)/);
   assert.match(bundleLib, /precompileWorker: compileWorker/);
+  assert.match(bundleLib, /HYPERBOT_PYC_HELPER = fileURLToPath\(new URL\("\.\/hyperbot-pyc\.mjs"/);
+  assert.match(bundleLib, /PYC_BUDGET_HELPER = fileURLToPath\(new URL\("\.\/pyc-budget\.mjs"/);
+  assert.match(bundleLib, /\.update\(await readFile\(HYPERBOT_PYC_HELPER\)\)/);
+  assert.match(bundleLib, /\.update\(await readFile\(PYC_BUDGET_HELPER\)\)/);
+  assert.match(assemble, /workerCompileOptions/);
+  assert.match(assemble, /path: workerCompile\.root, extra: workerCompile\.args/);
   assert.match(readFileSync(join(root, "scripts/binary-release/build-payload.sh"), "utf8"),
     /bundle-payload-hyperbot\.mjs/);
   assert.match(readFileSync(join(root, "Dockerfile"), "utf8"),

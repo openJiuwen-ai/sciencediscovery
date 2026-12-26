@@ -14,6 +14,8 @@ import { precompileWorkerBytecode } from "./hyperbot-pyc.mjs";
 const HYPERBOT_REVISION = "5aef38978702cf4734ef9796348bede68d79457d";
 const SERVER_SKILLS_PATCH = fileURLToPath(new URL("../../../vendor/hyperbot/server-skills.patch", import.meta.url));
 const WORKER_TIMING_PATCH = fileURLToPath(new URL("../../../vendor/hyperbot/worker-timing.patch", import.meta.url));
+const HYPERBOT_PYC_HELPER = fileURLToPath(new URL("./hyperbot-pyc.mjs", import.meta.url));
+const PYC_BUDGET_HELPER = fileURLToPath(new URL("./pyc-budget.mjs", import.meta.url));
 const NODE_VERSION = "24.22.0";
 const NODE_DISTRIBUTIONS = new Map([
   ["darwin-arm64", {
@@ -291,9 +293,13 @@ export async function bundleDesktopHyperbot({ platform, destination, cache, pyth
   // (including the Windows optional-package exclusions).
   const compileWorker = precompileWorker ?? platform.startsWith("linux-");
   // The integration can change the deployed dependencies while keeping the same Hyperbot revision.
+  // Include the compile helper and its env filter so a compile-plan change
+  // cannot reuse cached bytecode produced by an older plan.
   const recipe = createHash("sha256").update(await readFile(new URL(import.meta.url)))
     .update(await readFile(SERVER_SKILLS_PATCH))
     .update(await readFile(WORKER_TIMING_PATCH))
+    .update(await readFile(HYPERBOT_PYC_HELPER))
+    .update(await readFile(PYC_BUDGET_HELPER))
     .update(compileWorker ? "worker-pyc" : "worker-source").digest("hex").slice(0, 12);
   const cached = join(cache, `${platform}-node${NODE_VERSION}-py${pythonVersion}-${HYPERBOT_REVISION}-${recipe}`);
   if (!existsSync(join(cached, "revision"))) {

@@ -56,7 +56,12 @@ Python (excluding unused `anthropic`/`transformers` bytecode so package size
 and extraction stay smaller) and reject startup coverage below 90%. Desktop
 builds precompile through `assemble-backend.mjs`, where Windows applies the
 same optional-package exclusion while compiling `openai`, which `openjiuwen`
-imports during Worker startup.
+imports during Worker startup. Worker compileall runs with
+`-f -s <workerRoot> -p hyperbot/worker` and checked-hash invalidation, so shipped
+`.pyc` files carry runtime-neutral `hyperbot/worker/...` filenames instead of
+build cache paths and still hit after relocation. The bundle cache recipe
+includes `hyperbot-pyc.mjs` and `pyc-budget.mjs` so compile-plan changes
+invalidate cached bytecode.
 
 To rebuild, check out the pinned Hyperbot commit and use Node 24 and the
 upstream project's pinned pnpm version. In the upstream checkout run:
