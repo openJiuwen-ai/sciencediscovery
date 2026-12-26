@@ -31,7 +31,11 @@ def lookup_arxiv(identifiers):
             print(record.get("identifier"), record.get("title"), record.get("url"))
 ```
 
-`sd_tools.batch_call` splits calls automatically and returns outcomes in input order. All batches share the execution budget (default 50 MCP calls). For searches using `queries`, check `result.data.groups` for individual failures even when the tool succeeds. Filter and deduplicate in Python, preserve provenance and save requested records before returning a compact summary. Respect the coverage and stopping rules below. If PTC is unsupported or a required tool is unavailable through it, use an enabled direct MCP tool only for outstanding work. Never bypass a permission denial. Report failures and uncovered gaps.
+`sd_tools.batch_call` splits calls automatically and returns outcomes in input order. All batches share 100 units per execution by default. Each entry in a supported `queries` array costs one unit. Other calls cost one unit each.
+
+For topic searches, first group queries sharing the same source, filters and pagination in the native `queries` array up to its schema limit (8 for arXiv, PubMed and Europe PMC). Pass those groups to `sd_tools.batch_call`. Use `detail="compact"` when supported and request full abstracts only for keepers. Check each item's `ok`, then inspect `result.data.groups` even on success. Preserve successful records, report failed queries and retry only unresolved queries when appropriate. If a request raises `PtcToolError`, use `partial_results` to retain completed batches.
+
+Filter and deduplicate in Python, preserve provenance and save requested records before returning a compact summary. Respect the coverage and stopping rules below. If PTC is unsupported or a required tool is unavailable through it, use an enabled direct MCP tool only for outstanding work. Never bypass a permission denial. Report failures and uncovered gaps.
 
 ## Context Budget: Title Shortlist Before Abstracts
 
