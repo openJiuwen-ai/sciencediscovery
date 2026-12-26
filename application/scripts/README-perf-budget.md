@@ -171,6 +171,11 @@ Hyperbot worker listening at http://127.0.0.1:<port>
 `imports` 行追加依赖模块的 `.pyc` 命中/未命中统计（有额外开销，默认关闭；
 打包校验脚本会开启并断言无未命中）。
 
+打包路径会预编译 Worker 启动依赖并门禁 `.pyc` 覆盖率（`workerPycVerdict`）：
+Linux 单文件/Docker 在共享 bundle 阶段用目标 Python 预编译并剔除
+`PYTHONPYCACHEPREFIX`；Windows 桌面与 Linux/容器打包均跳过不参与启动的
+`anthropic`/`transformers` 以控制包体与解包成本，`openai` 必须编译。
+
 ### 首对话端到端与各段之和的对账
 
 首对话的 8 个 api 段（run-enqueue / run-schedule / agent-build /
