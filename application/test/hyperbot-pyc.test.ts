@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -15,6 +15,7 @@ import {
   formatWorkerPycStats,
   parseWorkerPycDetail,
   precompileWorkerBytecode,
+  removeExcludedWorkerBytecode,
   workerCompilePlan,
   workerPycVerdict,
   WORKER_COMPILE_PREFIX,
@@ -193,6 +194,8 @@ test("precompileWorkerBytecode compiles with the target interpreter and enforces
     }
     writeFixture(temp, "worker/lib/anthropic/__init__.py");
     writeFixture(temp, "worker/lib/transformers/__init__.py");
+    writeFixture(temp, "worker/lib/anthropic/__pycache__/__init__.cpython-312.pyc", "stale");
+    writeFixture(temp, "worker/lib/transformers/__pycache__/__init__.cpython-312.pyc", "stale");
     const workerRoot = join(temp, "worker");
     const logs: string[] = [];
     let seen: { command?: string; args?: string[]; env?: NodeJS.ProcessEnv } = {};
@@ -215,6 +218,7 @@ test("precompileWorkerBytecode compiles with the target interpreter and enforces
     assert.equal(linux.verdict.startup.pyc, linux.verdict.startup.py);
     assert.deepEqual(linux.stats.packages.anthropic, { py: 1, pyc: 0 });
     assert.deepEqual(linux.stats.packages.transformers, { py: 1, pyc: 0 });
+    assert.match(logs.join("\n"), /removed 2 excluded optional \.pyc files/);
     assert.match(logs.join("\n"), /Worker bytecode check:.*openai 10\/10/);
 
     const windows = precompileWorkerBytecode({
@@ -247,6 +251,31 @@ test("precompileWorkerBytecode compiles with the target interpreter and enforces
     } finally {
       rmSync(empty, { recursive: true, force: true });
     }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("removeExcludedWorkerBytecode strips pre-existing optional bytecode in both layouts", () => {
+  const temp = mkdtempSync(join(tmpdir(), "sd-hyperbot-clean-excluded-"));
+  try {
+    writeFixture(temp, "site-packages/openai/__init__.py");
+    writeFixture(temp, "site-packages/openai/__pycache__/__init__.cpython-312.pyc", "keep");
+    writeFixture(temp, "site-packages/anthropic/__init__.py");
+    writeFixture(temp, "site-packages/anthropic/__pycache__/__init__.cpython-312.pyc", "12345");
+    writeFixture(temp, "site-packages/anthropic/stray.pyc", "12");
+    writeFixture(temp, "lib/transformers/__init__.py");
+    writeFixture(temp, "lib/transformers/sub/__pycache__/m.cpython-312.pyc", "1234567");
+    const result = removeExcludedWorkerBytecode(temp);
+    assert.equal(result.files, 3);
+    assert.equal(result.bytes, 14);
+    assert.equal(result.directories, 2);
+    assert.equal(existsSync(join(temp, "site-packages/anthropic/__init__.py")), true);
+    assert.equal(existsSync(join(temp, "lib/transformers/__init__.py")), true);
+    assert.equal(existsSync(join(temp, "site-packages/anthropic/__pycache__")), false);
+    assert.equal(existsSync(join(temp, "site-packages/anthropic/stray.pyc")), false);
+    assert.equal(existsSync(join(temp, "lib/transformers/sub/__pycache__")), false);
+    assert.equal(existsSync(join(temp, "site-packages/openai/__pycache__/__init__.cpython-312.pyc")), true);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -382,6 +411,11 @@ test("packaging wiring applies the Worker timing patch and gates Worker bytecode
   assert.match(bundleLib, /PYC_BUDGET_HELPER = fileURLToPath\(new URL\("\.\/pyc-budget\.mjs"/);
   assert.match(bundleLib, /\.update\(await readFile\(HYPERBOT_PYC_HELPER\)\)/);
   assert.match(bundleLib, /\.update\(await readFile\(PYC_BUDGET_HELPER\)\)/);
+  assert.match(bundleLib, /UV_COMPILE_BYTECODE: "0"/);
+  assert.match(bundleLib, /const workerInstallEnv = workerUvInstallEnv\(process\.env\)/);
+  assert.match(bundleLib, /run\("uv", \["pip", "install", "--python", python, "--target", packages, "-r", join\(worker, "requirements\.txt"\)\], \{\s*env: workerInstallEnv,/);
+  assert.match(bundleLib, /run\("uv", \["pip", "install", "--python", python, "--target", packages, "socksio==1\.0\.0"\], \{\s*env: workerInstallEnv,/);
+  assert.match(bundleLib, /removeExcludedWorkerBytecode\(worker\)/);
   assert.match(assemble, /workerCompileOptions/);
   assert.match(assemble, /path: workerCompile\.root, extra: workerCompile\.args/);
   assert.match(readFileSync(join(root, "scripts/binary-release/build-payload.sh"), "utf8"),

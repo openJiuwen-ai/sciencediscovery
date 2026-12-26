@@ -22,7 +22,7 @@
 // threshold.
 
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { PYC_MIN_RATIO, payloadCompileEnv } from "./pyc-budget.mjs";
@@ -197,6 +197,87 @@ export function workerCompilePlan({
   };
 }
 
+function collectPycStats(root) {
+  let files = 0;
+  let bytes = 0;
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile() && entry.name.endsWith(".pyc")) {
+        try {
+          bytes += statSync(full).size;
+        } catch {
+          // The entry may have disappeared while walking; count it anyway.
+        }
+        files += 1;
+      }
+    }
+  }
+  return { files, bytes };
+}
+
+/**
+ * Delete any pre-existing bytecode under intentionally excluded packages.
+ * `compileall -x` skips excluded files without deleting existing `.pyc`, so
+ * an upstream `UV_COMPILE_BYTECODE=1` install (Dockerfile sets it globally)
+ * could otherwise leave optional packages with build-stage paths beside the
+ * normalized startup bytecode. Sources stay intact.
+ */
+export function removeExcludedWorkerBytecode(workerRoot, packages = WORKER_OPTIONAL_PACKAGES) {
+  let files = 0;
+  let bytes = 0;
+  let directories = 0;
+  for (const layout of ["site-packages", "lib"]) {
+    for (const name of packages) {
+      const packageRoot = join(workerRoot, layout, name);
+      if (!existsSync(packageRoot)) continue;
+      const stack = [packageRoot];
+      while (stack.length) {
+        const dir = stack.pop();
+        let entries;
+        try {
+          entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const entry of entries) {
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (entry.name === "__pycache__") {
+              const nested = collectPycStats(full);
+              files += nested.files;
+              bytes += nested.bytes;
+              rmSync(full, { recursive: true, force: true });
+              directories += 1;
+            } else {
+              stack.push(full);
+            }
+          } else if (entry.isFile() && entry.name.endsWith(".pyc")) {
+            try {
+              bytes += statSync(full).size;
+            } catch {
+              // Ignore a racing removal and still drop the file.
+            }
+            rmSync(full, { force: true });
+            files += 1;
+          }
+        }
+      }
+    }
+  }
+  return { files, bytes, directories };
+}
+
 /**
  * Precompile the embedded Worker with the target interpreter and gate its
  * bytecode coverage. Used by the shared Linux binary/container bundler path;
@@ -214,6 +295,10 @@ export function precompileWorkerBytecode({
   log = (line) => console.log(line),
 } = {}) {
   if (!workerRoot || !python) throw new Error("precompileWorkerBytecode requires workerRoot and python");
+  const cleaned = removeExcludedWorkerBytecode(workerRoot);
+  if (cleaned.files > 0) {
+    log(`[hyperbot-bundle] removed ${cleaned.files} excluded optional .pyc files (${(cleaned.bytes / 1024 / 1024).toFixed(1)} MiB) before Worker bytecode precompile`);
+  }
   const plan = workerCompilePlan({ workerRoot, python, env, warn });
   try {
     execFileSyncImpl(plan.command, plan.args, {

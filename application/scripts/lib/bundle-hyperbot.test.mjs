@@ -12,7 +12,14 @@ import {
   isAbsoluteFileDependency,
   removeWorkerTestFiles,
   scrubHyperbotBuildMetadata,
+  workerUvInstallEnv,
 } from "./bundle-hyperbot.mjs";
+
+test("workerUvInstallEnv disables inherited UV_COMPILE_BYTECODE for Worker dependency installs", () => {
+  const env = workerUvInstallEnv({ ...process.env, UV_COMPILE_BYTECODE: "1", UV_HTTP_TIMEOUT: "123" });
+  assert.equal(env.UV_COMPILE_BYTECODE, "0");
+  assert.equal(env.UV_HTTP_TIMEOUT, "123");
+});
 
 test("Windows Worker waits for parent stdin closure without add_reader", () => {
   const source = "    loop = asyncio.get_running_loop()\n    parent_pipe = sys.stdin.fileno()";
