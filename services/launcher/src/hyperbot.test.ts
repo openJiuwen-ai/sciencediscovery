@@ -4,7 +4,8 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { describe, test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -50,6 +51,45 @@ describe("bundled Hyperbot payload helpers", () => {
       assert.equal(await bundledHyperbotAvailable(root, manifestWithHyperbot()), true);
       await rm(join(home, "worker", "worker.py"));
       assert.equal(await bundledHyperbotAvailable(root, manifestWithHyperbot()), false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("distinguishes Worker timeouts and reaps a stalled server on cancellation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "sd-hb-timeout-"));
+    const home = join(root, "hyperbot");
+    const server = join(home, "server", "dist", "headless.js");
+    const dataDir = join(root, "data");
+    const options = { payloadRoot: root, manifest: manifestWithHyperbot(), dataDir, python: "python3", publicPort: 8765 };
+    try {
+      await mkdir(join(home, "bin"), { recursive: true });
+      await mkdir(join(home, "scripts"), { recursive: true });
+      await mkdir(join(home, "server", "dist"), { recursive: true });
+      await mkdir(join(dataDir, "hyperbot"), { recursive: true });
+      await symlink(process.execPath, join(home, "bin", "node"));
+      await writeFile(join(home, "scripts", "hyperbot-identity.mjs"),
+        'console.log(JSON.stringify({ ownerToken: "owner", database: "db", bindingFile: "binding" }));');
+      await writeFile(server, "process.exit(124);");
+      await assert.rejects(startBundledHyperbot(options), { name: "TimeoutError" });
+      await writeFile(server, "process.exit(1);");
+      await assert.rejects(startBundledHyperbot(options), { name: "Error", message: /exited during startup/ });
+
+      await writeFile(server, 'require("node:fs").writeFileSync("pid", String(process.pid)); setInterval(() => {}, 1000);');
+      const controller = new AbortController();
+      const pending = assert.rejects(startBundledHyperbot({ ...options, signal: controller.signal }), { name: "AbortError" });
+      let pid = 0;
+      try {
+        for (let attempt = 0; !pid && attempt < 100; attempt++) {
+          await delay(50);
+          pid = Number(await readFile(join(dataDir, "hyperbot", "pid"), "utf8").catch(() => ""));
+        }
+      } finally {
+        controller.abort();
+        await pending;
+      }
+      assert.ok(pid > 0);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

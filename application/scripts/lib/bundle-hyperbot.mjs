@@ -12,6 +12,7 @@ import { spawnService } from "../../../scripts/lib/stack-platform.mjs";
 
 const HYPERBOT_REVISION = "5aef38978702cf4734ef9796348bede68d79457d";
 const SERVER_SKILLS_PATCH = fileURLToPath(new URL("../../../vendor/hyperbot/server-skills.patch", import.meta.url));
+const WORKER_STARTUP_PATCH = fileURLToPath(new URL("../../../vendor/hyperbot/worker-startup.patch", import.meta.url));
 const NODE_VERSION = "24.22.0";
 const NODE_DISTRIBUTIONS = new Map([
   ["darwin-arm64", {
@@ -189,6 +190,7 @@ async function prepareRuntime(stage, python, distribution) {
   // SD's Hyperbot profile loads nativeSkillsPlugin; ship @hyperbot/skills with the server deploy.
   // Apply the manifest and lockfile delta together so installation cannot re-resolve it.
   run("git", ["-C", source, "apply", "--whitespace=error", SERVER_SKILLS_PATCH]);
+  run("git", ["-C", source, "apply", "--whitespace=error", WORKER_STARTUP_PATCH]);
   const workspaceLockSha256 = createHash("sha256").update(await readFile(join(source, "pnpm-lock.yaml"))).digest("hex");
   await runPnpm(["install", "--frozen-lockfile", "--ignore-scripts"], source, env);
   await runPnpm(["build"], source, env);
@@ -275,7 +277,8 @@ export async function bundleDesktopHyperbot({ platform, destination, cache, pyth
   const pythonVersion = execFileSync(python, ["-c", "import platform; print(platform.python_version())"], { encoding: "utf8" }).trim();
   // The integration can change the deployed dependencies while keeping the same Hyperbot revision.
   const recipe = createHash("sha256").update(await readFile(new URL(import.meta.url)))
-    .update(await readFile(SERVER_SKILLS_PATCH)).digest("hex").slice(0, 12);
+    .update(await readFile(SERVER_SKILLS_PATCH))
+    .update(await readFile(WORKER_STARTUP_PATCH)).digest("hex").slice(0, 12);
   const cached = join(cache, `${platform}-node${NODE_VERSION}-py${pythonVersion}-${HYPERBOT_REVISION}-${recipe}`);
   if (!existsSync(join(cached, "revision"))) {
     await mkdir(cache, { recursive: true });

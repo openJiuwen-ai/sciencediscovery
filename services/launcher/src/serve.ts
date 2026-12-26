@@ -322,7 +322,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
 
   let evolveControl: EvolveControl | undefined;
   let hyperbotControl: BundledHyperbotHandle | undefined;
-  const evolveAbort = new AbortController();
+  const startupAbort = new AbortController();
   const services = planServices({ ...context, credentials });
 
   const supervisor = new Supervisor({ log });
@@ -332,7 +332,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
   const shutdown = (signal: NodeJS.Signals): void => {
     if (stopping) return;
     stopping = true;
-    evolveAbort.abort();
+    startupAbort.abort();
     log(`\nReceived ${signal}; stopping the ScienceDiscovery stack...`);
     void supervisor.stop().then(() => Promise.all([
       memorySupervisor.stop(),
@@ -347,7 +347,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
     const [runnerService, apiService, memoryService] = services;
     if (!context.baseEnv.SCIENCE_AGENT_EVOLVE_URL?.trim()) {
       evolveControl = await startEvolveControl({ dataDir: settings.dataDir, payloadRoot: context.payloadRoot,
-        manifest, env: context.baseEnv, log, signal: evolveAbort.signal });
+        manifest, env: context.baseEnv, log, signal: startupAbort.signal });
       Object.assign(apiService!.env, evolveControl.env);
     }
 
@@ -368,11 +368,14 @@ export async function serve(context: ServeContext, log: (message: string) => voi
           dataDir: settings.dataDir,
           python: payloadPath(context.payloadRoot, manifest.python.path),
           publicPort: settings.port,
+          signal: startupAbort.signal,
           log,
         });
         Object.assign(apiService!.env, hyperbotControl.env);
         Object.assign(context.baseEnv, hyperbotControl.env);
       } catch (error) {
+        // A stalled local Worker cannot be repaired by entering remote credentials.
+        if (stopping || (error instanceof Error && error.name === "TimeoutError")) throw error;
         log(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
           + "continuing so the Hyperbot connection guide can open.");
         hyperbotControl = undefined;

@@ -6,6 +6,8 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { waitForHyperbotAddress } from "../../../scripts/lib/hyperbot-desktop.mjs";
 import {
   linuxHyperbotPlatform,
   patchWindowsWorkerShutdown,
@@ -13,6 +15,32 @@ import {
   removeWorkerTestFiles,
   scrubHyperbotBuildMetadata,
 } from "./bundle-hyperbot.mjs";
+
+test("The bundled runtime allows a slow Worker to start before the API announces its address", async (t) => {
+  const stdout = new PassThrough();
+  const deadline = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const ready = waitForHyperbotAddress(stdout, new Promise(() => {}));
+  assert.equal(timeout.mock.calls[0].arguments[0], 360_000);
+  stdout.write("Hyperbot worker listening at http://127.0.0.1:1234\n");
+  stdout.end("Hyperbot API listening at http://127.0.0.1:5678\n");
+  assert.equal(await ready, "http://127.0.0.1:5678");
+});
+
+test("The inner and outer deadlines both signal a retryable startup timeout", async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  await assert.rejects(waitForHyperbotAddress(new PassThrough(), Promise.resolve(124)),
+    { name: "TimeoutError", message: /worker timed out/ });
+  const pending = waitForHyperbotAddress(new PassThrough(), new Promise(() => {}));
+  deadline.abort();
+  await assert.rejects(pending, { name: "TimeoutError", message: /360 seconds/ });
+});
+
+test("ordinary exits retain the original startup error", async () => {
+  await assert.rejects(waitForHyperbotAddress(new PassThrough(), Promise.resolve(1)),
+    { name: "Error", message: "Bundled Hyperbot exited during startup (1)" });
+});
 
 test("Windows Worker waits for parent stdin closure without add_reader", () => {
   const source = "    loop = asyncio.get_running_loop()\n    parent_pipe = sys.stdin.fileno()";

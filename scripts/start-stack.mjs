@@ -807,11 +807,10 @@ try {
       Object.assign(process.env, await hyperbot.ready);
       perf("hyperbot-ready");
     } catch (error) {
-      // macOS keeps the old contract: a bundled runtime that cannot start is a
-      // fatal installation fault. Windows and Linux continue without it so the
-      // control API comes up and the shell can show the Hyperbot connection
-      // guide instead of a dead "retry" page (#2173).
-      if (isMac) throw error;
+      // A cold-start timeout needs the shell's retry action. Starting
+      // a healthy API here would leave subsequent launches reusing a stack
+      // without its Worker. Keep the connection guide for other failures (#2173).
+      if (isMac || error?.name === "TimeoutError") throw error;
       say(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
         + "continuing so the Hyperbot connection guide can open.");
       hyperbot = undefined;
