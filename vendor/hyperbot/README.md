@@ -59,9 +59,12 @@ same optional-package exclusion while compiling `openai`, which `openjiuwen`
 imports during Worker startup. Worker compileall runs with
 `-f -s <workerRoot> -p hyperbot/worker` and checked-hash invalidation, so shipped
 `.pyc` files carry runtime-neutral `hyperbot/worker/...` filenames instead of
-build cache paths and still hit after relocation. The bundle cache recipe
-includes `hyperbot-pyc.mjs` and `pyc-budget.mjs` so compile-plan changes
-invalidate cached bytecode.
+build cache paths and still hit after relocation. Worker `uv pip install`
+commands force `UV_COMPILE_BYTECODE=0`, and any pre-existing optional-package
+`.pyc` trees are removed before the normalized compileall pass, so Docker's
+global bytecode setting cannot leave excluded bytecode with build-stage paths.
+The bundle cache recipe includes `hyperbot-pyc.mjs` and `pyc-budget.mjs` so
+compile-plan changes invalidate cached bytecode.
 
 To rebuild, check out the pinned Hyperbot commit and use Node 24 and the
 upstream project's pinned pnpm version. In the upstream checkout run:

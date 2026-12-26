@@ -9,7 +9,7 @@ import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writ
 import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnService } from "../../../scripts/lib/stack-platform.mjs";
-import { precompileWorkerBytecode } from "./hyperbot-pyc.mjs";
+import { precompileWorkerBytecode, removeExcludedWorkerBytecode } from "./hyperbot-pyc.mjs";
 
 const HYPERBOT_REVISION = "5aef38978702cf4734ef9796348bede68d79457d";
 const SERVER_SKILLS_PATCH = fileURLToPath(new URL("../../../vendor/hyperbot/server-skills.patch", import.meta.url));
@@ -190,6 +190,16 @@ export async function scrubHyperbotBuildMetadata(bundleRoot) {
   }
 }
 
+/**
+ * uv installs for the Worker must not compile bytecode during extraction.
+ * Dockerfile sets UV_COMPILE_BYTECODE=1 globally for other Python tools; the
+ * Worker's normalized `compileall` pass is the only producer of shipped
+ * Worker `.pyc` files (and optional packages are intentionally left out).
+ */
+export function workerUvInstallEnv(baseEnv = process.env) {
+  return { ...baseEnv, UV_COMPILE_BYTECODE: "0" };
+}
+
 async function prepareRuntime(stage, python, distribution, { precompileWorker = false } = {}) {
   const bundle = join(stage, "bundle");
   const bin = join(bundle, "bin");
@@ -252,9 +262,10 @@ async function prepareRuntime(stage, python, distribution, { precompileWorker = 
   }
   // Leave room for __pycache__ paths under the Windows installer root.
   const packages = join(worker, windows ? "lib" : "site-packages");
+  const workerInstallEnv = workerUvInstallEnv(process.env);
   run("uv", hyperbotPipInstallArgs({
     python, packages, target: distribution.target, specs: ["-r", join(worker, "requirements.txt")],
-  }));
+  }), { env: workerInstallEnv });
   // The upstream requirements pin openjiuwen, whose model clients speak through
   // httpx. httpx only grows SOCKS support when `socksio` is installed beside it,
   // and upstream's pin does not ask for the `httpx[socks]` extra — so a reader
@@ -264,8 +275,12 @@ async function prepareRuntime(stage, python, distribution, { precompileWorker = 
   // copied from the pinned revision above and is not ours to edit.
   run("uv", hyperbotPipInstallArgs({
     python, packages, target: distribution.target, specs: ["socksio==1.0.0"],
-  }));
+  }), { env: workerInstallEnv });
   await removeWorkerTestFiles(packages);
+  const removedExcluded = removeExcludedWorkerBytecode(worker);
+  if (removedExcluded.files > 0) {
+    console.log(`[hyperbot-bundle] removed ${removedExcluded.files} excluded optional .pyc files (${(removedExcluded.bytes / 1024 / 1024).toFixed(1)} MiB) from the Worker tree`);
+  }
   // The headless launcher imports Python modules directly. Console wrappers
   // would retain the build interpreter's absolute path in their shebang.
   for (const name of ["bin", "Scripts"]) {
