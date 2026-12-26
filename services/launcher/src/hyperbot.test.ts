@@ -125,6 +125,51 @@ describe("bundled Hyperbot payload helpers", () => {
     }
   });
 
+  test("keeps forwarding and draining child stdout after readiness", async () => {
+    const root = await mkdtemp(join(tmpdir(), "sd-hb-post-ready-"));
+    const home = join(root, "hyperbot");
+    const dataDir = join(root, "data");
+    const identity = join(home, "scripts", "hyperbot-identity.mjs");
+    const binding = { botId: "test-bot", token: "test-bot-token", gatewayToken: "test-gateway-token",
+      ownerToken: "test-owner-token", bindingFile: join(dataDir, "binding.json"), database: join(dataDir, "test.sqlite") };
+    const marker = "post-ready-stdout-line";
+    const originalWrite = process.stdout.write;
+    let output = "";
+    let runtime: Awaited<ReturnType<typeof startBundledHyperbot>> | undefined;
+    try {
+      await mkdir(join(home, "bin"), { recursive: true });
+      await mkdir(join(home, "scripts"), { recursive: true });
+      await mkdir(join(home, "server", "dist"), { recursive: true });
+      await mkdir(join(dataDir, "hyperbot"), { recursive: true });
+      await symlink(process.execPath, join(home, "bin", "node"));
+      await writeFile(identity, `console.log(JSON.stringify(${JSON.stringify(binding)}));\n`);
+      await writeFile(join(home, "server", "dist", "headless.js"), [
+        'console.log("Hyperbot API listening at http://127.0.0.1:12347");',
+        `setTimeout(() => console.log(${JSON.stringify(marker)}), 150);`,
+        'setInterval(() => {}, 1000);',
+        "",
+      ].join("\n"));
+
+      process.stdout.write = ((chunk: string | Uint8Array) => {
+        output += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        return true;
+      }) as typeof process.stdout.write;
+      runtime = await startBundledHyperbot({
+        payloadRoot: root, manifest: manifestWithHyperbot(), dataDir, python: "python3", publicPort: 8765,
+      });
+      const deadline = Date.now() + 5_000;
+      while (!output.includes(marker) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.match(output, new RegExp(marker), "child stdout printed after readiness must reach the parent");
+      assert.equal(runtime.child.stdout?.isPaused(), false, "child stdout must stay drained after readiness");
+    } finally {
+      process.stdout.write = originalWrite;
+      await runtime?.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("early Worker exit reports the last observed stage", async () => {
     const root = await mkdtemp(join(tmpdir(), "sd-hb-stage-exit-"));
     const home = join(root, "hyperbot");

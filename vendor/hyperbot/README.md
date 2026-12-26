@@ -49,6 +49,15 @@ re-exec) and `HYPERBOT_WORKER_PYC_REPORT=1` startup bytecode hit/miss reporting.
 The patch participates in the bundle cache key so cached runtimes are rebuilt
 when timing instrumentation changes.
 
+The bundlers gate Worker dependency bytecode coverage (`workerPycVerdict`).
+Linux binary and Docker payloads precompile the Worker startup dependency tree
+during `bundleDesktopHyperbot` / `bundle-payload-hyperbot.mjs` with the target
+Python (excluding unused `anthropic`/`transformers` bytecode so package size
+and extraction stay smaller) and reject startup coverage below 90%. Desktop
+builds precompile through `assemble-backend.mjs`, where Windows applies the
+same optional-package exclusion while compiling `openai`, which `openjiuwen`
+imports during Worker startup.
+
 To rebuild, check out the pinned Hyperbot commit and use Node 24 and the
 upstream project's pinned pnpm version. In the upstream checkout run:
 
