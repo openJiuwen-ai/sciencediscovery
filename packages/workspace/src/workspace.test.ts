@@ -102,6 +102,8 @@ test("run_shell describes PTC batches and the target-specific Windows shell cont
     properties: Record<"scriptPath" | "ptc_sources", { description?: string }>;
   }).properties;
   const example = ptcSources.description ?? "";
+  assert.match(example, /100 units per execution.*per entry.*queries/u);
+  assert.match(example, /group queries.*detail="compact".*result\.data\.groups/u);
   assert.match(example, /"result"\]\["warnings"/u);
   assert.match(example, /sd_tools\.list_tools\(\).*same script/u);
   assert.match(example, /"sourceId".*"toolId".*"arguments"/u);

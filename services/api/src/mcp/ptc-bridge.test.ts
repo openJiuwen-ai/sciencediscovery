@@ -32,7 +32,7 @@ import { createBuiltinMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
 import type { McpCatalog, McpInvokeResponse, PermissionAuthorization } from "@sciencediscovery/schema";
 
 import { SessionStore } from "../store.js";
-import { startPtcBridge, type PtcBridgeEndpoint, type PtcCallOutcome } from "./ptc-bridge.js";
+import { DEFAULT_PTC_LIMITS, startPtcBridge, type PtcBridgeEndpoint, type PtcCallOutcome } from "./ptc-bridge.js";
 
 function sendRequest(
   endpoint: PtcBridgeEndpoint,
@@ -349,6 +349,55 @@ test("PTC bridge enforces bearer auth, allowlist, grants, input validation, and 
   });
   assert.equal(over.status, 429);
   assert.equal((JSON.parse(over.body) as { error: { code: string } }).error.code, "CALL_BUDGET_EXCEEDED");
+});
+
+test("PTC shares query units across calls and batches without splitting native searches", async (context) => {
+  const fixture = await createFixture(context);
+  const bridge = await startPtcBridge({
+    authorization: fixture.authorization,
+    broker: fixture.broker,
+    enabledSourceIds: ["pubmed"],
+    limits: { maxCalls: 6 },
+    parentToolCallId: "shell-native-search",
+    projectId: fixture.project.id,
+    registry: fixture.registry,
+    sessionId: fixture.session.id,
+    transport: { kind: "tcp" },
+    turnId: "turn-native-search",
+  });
+  context.after(() => bridge.close());
+  assert.equal(DEFAULT_PTC_LIMITS.maxCalls, 100);
+  const tools = await sendRequest(bridge.endpoint, "GET", "/v1/tools", { token: bridge.token });
+  const { detail } = JSON.parse(tools.body).tools[0].inputSchema.properties;
+  assert.equal(detail.default, undefined);
+  assert.match(detail.description, /compact for multiple queries/u);
+  assert.deepEqual(fixture.registry.getTool("pubmed", "search").inputSchema.properties, {
+    ...JSON.parse(tools.body).tools[0].inputSchema.properties,
+    detail: { type: "string", enum: ["compact", "full"], default: "full" },
+  });
+  const search = (args: object) => ({ arguments: args, sourceId: "pubmed", toolId: "search" });
+  const post = (path: string, body: object) => sendRequest(bridge.endpoint, "POST", path, {
+    body: JSON.stringify(body), token: bridge.token,
+  });
+  assert.equal((await post("/v1/call", search({ queries: ["a", "b", "c"] }))).status, 200);
+  const batch = await post("/v1/batch", { calls: [
+    search({ queries: ["d", "e"], detail: "full" }),
+    search({ queries: ["f", "g"] }),
+    search({ query: "h" }),
+  ] });
+  const { results } = JSON.parse(batch.body);
+  assert.deepEqual(results.map((item: PtcCallOutcome) => item.ok), [true, false, true]);
+  assert.equal(results[1].error.code, "CALL_BUDGET_EXCEEDED");
+  assert.equal((await post("/v1/call", search({ query: "i" }))).status, 429);
+  assert.equal(bridge.stats().callCount, 3);
+  assert.equal(bridge.stats().usedCallUnits, 6);
+  // Concurrent workers can reach the transport out of order.
+  assert.equal(fixture.invokeCalls.length, 3);
+  assert.deepEqual(new Set(fixture.invokeCalls.map(call => call.args)), new Set([
+    { queries: ["a", "b", "c"], detail: "compact" },
+    { queries: ["d", "e"], detail: "full" },
+    { query: "h" },
+  ]));
 });
 
 test("PTC bridge enforces response byte budget and aborts cleanly on parent signal", async (context) => {

@@ -29,6 +29,7 @@ test("literature Specialist instructions require governed MCP retrieval", () => 
   assert.match(literature.description, /related identifiers or queries together in one task/u);
   assert.match(literature.instructions, /multiple identifiers.*run_shell.*ptc_sources/u);
   assert.match(literature.instructions, /sd_tools\.batch_call/u);
+  assert.match(literature.instructions, /native queries.*sd_tools\.batch_call.*detail="compact".*result\.data\.groups/u);
   assert.match(literature.instructions, /Never bypass denied access/u);
   assert.match(literature.instructions, /batch_call.*sourceId.*toolId.*get_paper.*arguments.*identifier/u);
   assert.doesNotMatch(literature.instructions, /Prefer available scripts and real API calls/u);
@@ -39,6 +40,7 @@ test("literature Skill keeps single lookups direct and batches governed retrieva
   assert.match(skill, /one identifier or a single bounded search.*MCP tool directly/u);
   assert.match(skill, /multiple identifiers.*run_shell.*ptc_sources/u);
   assert.match(skill, /sd_tools\.batch_call\(calls\)/u);
+  assert.match(skill, /native `queries`.*sd_tools\.batch_call.*detail="compact".*result\.data\.groups.*partial_results/u);
   assert.match(skill, /Never bypass a permission denial/u);
 });
 

@@ -25,6 +25,7 @@ import { invalidToolArguments, missingRequiredArguments } from "@sciencediscover
 import type { SandboxKind, WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
 import {
   executionOutcome,
+  DEFAULT_PTC_LIMITS,
   DEFAULT_SHELL_FOREGROUND_WAIT_MS,
   MAX_SHELL_FOREGROUND_WAIT_MS,
   DEFAULT_EXECUTION_STATUS_WAIT_MS,
@@ -2382,6 +2383,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         minItems: 1,
         description: [
           "Enable governed Programmatic Tool Calling (PTC) for enabled built-in read-only MCP sources on the local Runner only. Each execution requires one pre-authorization listing the exact tools, independent of sandbox networkPolicy.",
+          `sd_tools.batch_call splits automatically. Budget: ${DEFAULT_PTC_LIMITS.maxCalls} units per execution, one per entry in supported queries arrays or one per other call.`,
+          'For literature searches, group queries within the tool schema limit before batching. Use detail="compact" for shortlists when supported. Check result.data.groups for failed queries even on success.',
           "Check result warnings before citing records. For graph limits, retrieve the selected records separately with a graph-registered tool.",
           'For a batch, discover tools if needed with sd_tools.list_tools() and fetch results in the same script. Example with ptc_sources=["arxiv"] and input list ids:',
           "import sd_tools",

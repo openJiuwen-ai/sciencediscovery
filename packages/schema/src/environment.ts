@@ -436,7 +436,7 @@ export interface PtcBridgeLimits {
   executionTtlMs: number;
   /** Maximum number of sub-calls accepted in a single `/v1/batch` request. */
   maxBatchSize: number;
-  /** Maximum total tool invocations allowed across one `run_shell` execution. */
+  /** Shared execution budget. Each native search query costs one unit, as does any other tool call. */
   maxCalls: number;
   /** Maximum concurrent in-flight broker invocations for this bridge. */
   maxConcurrency: number;
@@ -455,7 +455,7 @@ export interface PtcBridgeLimits {
 export const DEFAULT_PTC_LIMITS: Readonly<PtcBridgeLimits> = {
   executionTtlMs: 10 * 60_000,
   maxBatchSize: 20,
-  maxCalls: 50,
+  maxCalls: 100,
   maxConcurrency: 4,
   maxGraphRecordsPerCall: 20,
   maxGraphRecords: 200,

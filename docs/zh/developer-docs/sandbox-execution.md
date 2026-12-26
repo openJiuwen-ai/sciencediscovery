@@ -295,6 +295,8 @@ launch 具体做的事：
 
 `sd_tools.batch_call` 自动将长列表分批发送（默认每批最多 20 次调用），按输入顺序返回各项结果，包括失败项。每批请求分别使用指定的超时时间，所有批次共享本次执行的预算。请求失败时停止发送后续批次，可通过 `PtcToolError.partial_results` 获取已完成批次的结果。
 
+支持 `queries` 数组的工具按提交的查询条数占用预算，其他调用每次占 1 个单位。Bridge 在调用前一次扣除整组额度，缓存命中和部分失败也计入预算。余额不足时整组返回 `CALL_BUDGET_EXCEEDED`，不扣减余额。单次提交多条文献查询时，PTC 对支持的工具默认使用 `detail="compact"`。需要摘要时可指定 `detail="full"`。即使调用成功，也应检查 `result.data.groups` 中的失败项。
+
 - **独立于 `networkPolicy`：** 即使 `networkPolicy` 为 `none`，PTC 仍经由 API 的 MCP broker 访问已启用的内置只读源。该能力默认关闭，按单次 `run_shell` 显式开启。授权卡默认提示即使沙箱禁网，查询内容仍可能发送给外部数据源。展开详情可了解 API 如何代为查询，脚本自身的网络权限保持不变。
 - **平台矩阵与传输协议：** 所有支持的本地 Runner 共用同一套 HTTP/1.1 JSON + 256-bit CSPRNG Bearer Token（`timingSafeEqual` 校验）协议：
   - **Linux / Docker bubblewrap：** 以 `--bind` 挂载单次执行的 Unix domain socket（目录 `0700` / socket `0600`，校验 `sun_path` ≤100 字节）至 `/run/sciencediscovery/ptc.sock`，并以 `--ro-bind` 挂载辅助包至 `/opt/sciencediscovery-ptc`。seccomp 切换为 `"ptc"` 变体（`multiarch-v1-ptc-af-unix`），对 `socket` / `socketpair` 做参数级 BPF（同时校验 `args[0]` 高低 32 位），仅放行 `AF_UNIX`；仍保持 `--unshare-all` 且无 egress bridge，`AF_INET` / `AF_INET6` 继续被内核以 `EPERM` 拒绝。
@@ -303,7 +305,7 @@ launch 具体做的事：
   - **远程 SSH Runner 与未知 sandbox 类型：** 在弹卡和起桥前 fail-closed 报错 `PTC_UNSUPPORTED`。
 - **双门控启动前预授权：** 保持 `action: "code"`（`workspace-code`）与 `action: "connector"`（`ptc:<sha256-24>`）分离，遵循最小权限原则，避免 shell 的 `always_allow` 静默放行外部数据读取。哈希放在第二个冒号分段中，确保服务端的 `permissionMatcherResource` 与桌面端的 `permissionMatchingKey` 不会把不同 PTC 工具集合折叠到同一个 `ptc:read-only` 前缀；Auto 模式下 `ptc:<hash>` 始终弹卡询问。Hyperbot 与 JiuwenSwarm 均原样透传 `ptc_sources` 并经过同一 `prepareShell` 门控，脚本执行期间零弹窗。
 - **Fail-closed 只读白名单：** 仅放行经人工审校的内置 `sourceId:toolId`，且同时要求 `readOnly === true`、`kind !== "artifact-plan"`、`permission.action === "connector"`（见 `packages/mcp-sources/src/ptc-allowlist.ts`）。所有 `artifact-plan` / 下载准备工具、缺失或为 `false` 的 `readOnly` 工具以及自定义 MCP 连接器一律拒绝。
-- **预算、取消与脱敏：** API 侧默认限制单次执行最多 50 次调用、并发 4、单批 20、请求体 256 KiB、累计响应 10 MiB、单次超时 60 s、总 TTL 10 min。执行结束（`finally`）或父信号取消时关闭 bridge 并清理 UDS socket。`SD_PTC_SOCKET`、`SD_PTC_TOKEN`、`SD_PTC_URL` 已加入 `PROFILE_RESERVED_KEYS` 防止会话环境覆盖；`ptcBridge` 会从重启安全的 `ShellExecutionContext` 中剥离，token 在 Runner 与 `ProvenanceRecorder` 双层脱敏。
+- **预算、取消与脱敏：** API 侧默认限制单次执行最多 100 个预算单位、并发 4、单批 20、请求体 256 KiB、累计响应 10 MiB、单次超时 60 s、总 TTL 10 min。执行结束（`finally`）或父信号取消时关闭 bridge 并清理 UDS socket。`SD_PTC_SOCKET`、`SD_PTC_TOKEN`、`SD_PTC_URL` 已加入 `PROFILE_RESERVED_KEYS` 防止会话环境覆盖；`ptcBridge` 会从重启安全的 `ShellExecutionContext` 中剥离，token 在 Runner 与 `ProvenanceRecorder` 双层脱敏。
 - **审计与 Memory Graph：** 嵌套调用（成功、缓存命中、失败）均写入完整 `McpInvocation`，通过 `parentToolCallId`、`ptcExecutionId` 和唯一合成子 `toolCallId` 关联到父 `run_shell`；轨迹归属通过 `parentToolCallId` 解析且不伪造模型工具步骤。已在图谱注册的工具按调用顺序分配镜像额度，单次调用最多 20 条，每次执行共 200 条，缓存命中同样计入。PTC 对每次图写入最多等待 3 秒确认。超限或写入未确认时，查询结果仍会返回，并在 warnings 中提示。引用未覆盖的记录前，请通过已注册的工具单独检索。
 
 ## 4. 执行模型与配额

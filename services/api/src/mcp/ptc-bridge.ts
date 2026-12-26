@@ -86,6 +86,7 @@ export type PtcCallOutcome =
 
 export interface PtcBridgeStats {
   callCount: number;
+  usedCallUnits: number;
   closed: boolean;
   inFlight: number;
   maxCalls: number;
@@ -235,6 +236,27 @@ function parseCallPayload(raw: unknown): { arguments: JsonValue; sourceId: strin
   return { arguments: args as JsonValue, sourceId, toolId };
 }
 
+function nativeQueryOptions(schema: Record<string, unknown>) {
+  const properties = schema.properties;
+  if (!isPlainObject(properties) || !isPlainObject(properties.queries)
+    || properties.queries.type !== "array") return undefined;
+  const detail = properties.detail;
+  const compactDetail = isPlainObject(detail) && Array.isArray(detail.enum) && detail.enum.includes("compact")
+    ? detail : undefined;
+  return { compactDetail };
+}
+
+// Reserve submitted queries before dispatch, including cache hits and partial failures.
+function preparePtcInput(schema: Record<string, unknown>, input: JsonValue) {
+  const options = nativeQueryOptions(schema);
+  if (!options || !isPlainObject(input) || !Array.isArray(input.queries)) return { input, units: 1 };
+  const units = Math.max(1, input.queries.length);
+  if (units > 1 && input.detail === undefined && options.compactDetail) {
+    return { input: { ...input, detail: "compact" }, units };
+  }
+  return { input, units };
+}
+
 function mapBrokerError(error: unknown, timedOut: boolean, executionAborted: boolean): PtcBridgeErrorPayload {
   const audit = error instanceof McpInvocationError ? { invocationId: error.invocation.id } : {};
   if (executionAborted) {
@@ -333,6 +355,14 @@ export async function startPtcBridge(options: PtcBridgeOptions): Promise<PtcBrid
   const grantedSet = options.grantedToolKeys ? new Set(options.grantedToolKeys) : undefined;
   const allowedTools = listPtcAllowedTools(options.registry, options.enabledSourceIds)
     .filter((entry) => !grantedSet || grantedSet.has(ptcToolKey(entry.sourceId, entry.toolId)));
+  // listPtcAllowedTools clones schemas. Only the PTC view has a conditional default.
+  for (const tool of allowedTools) {
+    const detail = nativeQueryOptions(tool.inputSchema)?.compactDetail;
+    if (detail) {
+      delete detail.default;
+      detail.description = "Defaults to compact for multiple queries and full for a single query.";
+    }
+  }
   const allowedToolKeys = new Set(allowedTools.map((entry) => ptcToolKey(entry.sourceId, entry.toolId)));
   const allowedSourceIds = [...new Set(allowedTools.map((entry) => entry.sourceId))];
   const authorize = buildAuthorizeCallback(options);
@@ -355,7 +385,7 @@ export async function startPtcBridge(options: PtcBridgeOptions): Promise<PtcBrid
   let closed = false;
   let expired = false;
   let callCount = 0;
-  let callSequence = 0;
+  let usedCallUnits = 0;
   let inFlight = 0;
   let responseBytes = 0;
   const executionAbort = new AbortController();
@@ -411,14 +441,14 @@ export async function startPtcBridge(options: PtcBridgeOptions): Promise<PtcBrid
         ok: false,
       };
     }
-    let liveAllowed = false;
+    let schema: Record<string, unknown> | undefined;
     try {
       const tool = options.registry.getTool(parsed.sourceId, parsed.toolId);
-      liveAllowed = isPtcToolAllowed(parsed.sourceId, tool);
+      if (isPtcToolAllowed(parsed.sourceId, tool)) schema = tool.inputSchema;
     } catch {
-      liveAllowed = false;
+      // A tool removed after authorization is no longer eligible.
     }
-    if (!liveAllowed) {
+    if (!schema) {
       return {
         error: {
           code: "TOOL_NOT_ALLOWED",
@@ -428,11 +458,13 @@ export async function startPtcBridge(options: PtcBridgeOptions): Promise<PtcBrid
         ok: false,
       };
     }
-    if (callCount >= limits.maxCalls) {
+    const { input, units } = preparePtcInput(schema, parsed.arguments);
+    const remaining = limits.maxCalls - usedCallUnits;
+    if (units > remaining) {
       return {
         error: {
           code: "CALL_BUDGET_EXCEEDED",
-          message: `PTC execution exceeded maxCalls limit (${limits.maxCalls})`,
+          message: `PTC call requires ${units} units, ${remaining} of ${limits.maxCalls} remaining`,
           retryable: false,
         },
         ok: false,
@@ -449,9 +481,9 @@ export async function startPtcBridge(options: PtcBridgeOptions): Promise<PtcBrid
       };
     }
     callCount += 1;
-    callSequence += 1;
+    usedCallUnits += units;
     inFlight += 1;
-    const childToolCallId = `${ptcExecutionId}:${callSequence}`;
+    const childToolCallId = `${ptcExecutionId}:${callCount}`;
 
     const callAbort = new AbortController();
     // Order only the budget decisions, not the MCP calls or graph writes.
@@ -483,7 +515,7 @@ export async function startPtcBridge(options: PtcBridgeOptions): Promise<PtcBrid
       const invoked = await options.broker.invoke({
         allowedSourceIds,
         authorize,
-        input: parsed.arguments,
+        input,
         ...(options.parentSubagentId ? { parentSubagentId: options.parentSubagentId } : {}),
         parentToolCallId: options.parentToolCallId,
         projectId: options.projectId,
@@ -691,6 +723,7 @@ export async function startPtcBridge(options: PtcBridgeOptions): Promise<PtcBrid
     ptcExecutionId,
     stats: () => ({
       callCount,
+      usedCallUnits,
       closed,
       inFlight,
       maxCalls: limits.maxCalls,
