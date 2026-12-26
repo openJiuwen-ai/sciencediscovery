@@ -31,7 +31,7 @@ def lookup_arxiv(identifiers):
             print(record.get("identifier"), record.get("title"), record.get("url"))
 ```
 
-Keep batches within the bridge limits (default 20 calls per batch, 50 per execution). Filter and deduplicate in Python, preserve provenance and save requested records before returning a compact summary. Respect the coverage and stopping rules below. If PTC is unsupported or a required tool is unavailable through it, use an enabled direct MCP tool only for outstanding work. Never bypass a permission denial. Report failures and uncovered gaps.
+`sd_tools.batch_call` splits calls automatically and returns outcomes in input order. All batches share the execution budget (default 50 MCP calls). For searches using `queries`, check `result.data.groups` for individual failures even when the tool succeeds. Filter and deduplicate in Python, preserve provenance and save requested records before returning a compact summary. Respect the coverage and stopping rules below. If PTC is unsupported or a required tool is unavailable through it, use an enabled direct MCP tool only for outstanding work. Never bypass a permission denial. Report failures and uncovered gaps.
 
 ## Context Budget: Title Shortlist Before Abstracts
 
