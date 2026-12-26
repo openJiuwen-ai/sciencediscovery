@@ -49,6 +49,8 @@
  *                  finally. R1 restarts the isolated stack on the same data dir.
  */
 import { randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 
 import { expect, type Page } from "@playwright/test";
@@ -162,18 +164,21 @@ function sessionPath(sessionId: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}`;
 }
 
-function backgroundFixture(seconds = 10): { token: string; result: string; command: string } {
+function backgroundFixture(): { token: string; signal: string; result: string; command: string } {
   const token = randomUUID().replaceAll("-", "").slice(0, 10);
+  const signal = `bg-release-${token}.txt`;
   const result = `bg-result-${token}.txt`;
-  // A short real sleep keeps the background task running long enough to observe
-  // and then finish without waiting on the workspace upload lock.
-  return { token, result, command: `sleep ${seconds}; echo ${token} > ${result}; echo ${token}` };
+  // The background execution waits on a workspace marker created directly on
+  // the isolated host after the test's observation point, so completion is
+  // deterministic and never races the real-model turn latency.
+  return { token, signal, result, command: `until test -f ${signal}; do sleep 0.2; done; echo ${token} > ${result}; echo ${token}` };
 }
 
 function backgroundPrompt(command: string): string {
   return [
     `Use the run_shell tool exactly once to start this command in the background: ${command}`,
-    `Pass these exact tool arguments: {"command": ${JSON.stringify(command)}, "background": true}.`,
+    `Pass only these two tool fields: {"command": ${JSON.stringify(command)}, "background": true}.`,
+    "Do not include scriptPath, arguments, wait_ms, timeout, or any other field.",
     "Do not change the command, run it in the foreground, wait for it, or call execution_status or any other tool after that call.",
     "The command waits for a file before finishing. After run_shell accepts the background command, reply with one short sentence that it started and end your turn.",
   ].join("\n");
@@ -211,19 +216,12 @@ async function prepareMinimalProject(page: Page, fixture: JourneyFixture): Promi
   });
 }
 
-async function uploadWorkspaceFile(page: Page, sessionId: string, name: string, content: string): Promise<void> {
-  const response = await page.request.post(
-    `${API_ORIGIN}${sessionPath(sessionId)}/workspace/upload?conflict=overwrite`,
-    {
-      headers: { ...authorizationHeader(), connection: "close" },
-      multipart: { files: { name, mimeType: "text/plain", buffer: Buffer.from(content) } },
-    },
-  );
-  const body = await response.text();
-  expect(response.status(), `upload ${name} returned HTTP ${response.status()}: ${body}`).toBe(201);
-  const parsed = JSON.parse(body) as { errors?: unknown[]; uploaded?: Array<{ path: string }> };
-  expect(parsed.errors ?? []).toEqual([]);
-  expect(parsed.uploaded?.some((item) => item.path === name)).toBe(true);
+function releaseWorkspaceMarker(fixture: JourneyFixture, sessionId: string, name: string): void {
+  const dataDir = process.env.SCIENCE_DISCOVERY_DATA_DIR;
+  if (!dataDir) throw new Error("SCIENCE_DISCOVERY_DATA_DIR is required to release the isolated workspace marker");
+  const workspace = join(dataDir, "projects", fixture.project.id, "sessions", sessionId, "workspace");
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(workspace, name), "release\n");
 }
 
 async function readWorkspaceFile(page: Page, sessionId: string, name: string): Promise<string> {
@@ -423,7 +421,7 @@ test("R1: a real background shell completion wakes an idle session once and surv
   const real = requireRealEnv(info, "E2E_API_TOKEN", "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN");
   await requireRealStack(info);
 
-  const { token, result, command } = backgroundFixture(10);
+  const { token, signal, result, command } = backgroundFixture();
   const ledger = info.outputPath("background-completion-r1-usage.json");
   let proxy: Proxy | undefined;
   let fixture: JourneyFixture | undefined;
@@ -459,6 +457,7 @@ test("R1: a real background shell completion wakes an idle session once and surv
     });
 
     await journey.step("Release the task and observe one idle wake", "The completion notice wakes the idle Session exactly once, the model reads it, and the reply is persisted without replaying the command", async () => {
+      releaseWorkspaceMarker(fixture!, sessionId, signal);
       task = await waitForBackgroundTask(page, sessionId, token, "completed");
       expect(task.exitCode).toBe(0);
       expect(await readWorkspaceFile(page, sessionId, result)).toBe(`${token}\n`);
@@ -524,7 +523,7 @@ test("R2: a real background shell completion while the session is busy waits for
   const real = requireRealEnv(info, "E2E_API_TOKEN", "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN");
   await requireRealStack(info);
 
-  const { token, result, command } = backgroundFixture(14);
+  const { token, signal, result, command } = backgroundFixture();
   const ledger = info.outputPath("background-completion-r2-usage.json");
   let proxy: Proxy | undefined;
   let fixture: JourneyFixture | undefined;
@@ -577,6 +576,7 @@ test("R2: a real background shell completion while the session is busy waits for
           timeout: TIMEOUTS.busyStart,
         }).toBe(true);
       });
+      releaseWorkspaceMarker(fixture!, sessionId, signal);
       task = await waitForBackgroundTask(page, sessionId, token, "completed");
       expect(task.exitCode).toBe(0);
       expect(await readWorkspaceFile(page, sessionId, result)).toBe(`${token}\n`);
