@@ -17,6 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:windows
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -150,4 +151,30 @@ test("unwrap fails loudly on a blob that DPAPI cannot decrypt", async () => {
   const garbage = Buffer.concat([DPAPI_SPEC_PREFIX, Buffer.alloc(64, 9)]);
   await assert.rejects(win32SecretProtector.unwrap(garbage), /ProtectedData unprotect failed/);
   await assert.rejects(win32SecretProtector.unwrap(Buffer.alloc(32, 7)), /ProtectedData unprotect failed/);
+});
+
+test("currentUserSid survives a POSIX whoami shadowing the system binary on PATH (#1690)", () => {
+  // The fix this pins: a POSIX coreutils `whoami` (Git Bash / MSYS) first on
+  // PATH rejects the `/user` flag and used to take currentUserSid down with
+  // spawn status 1 ("extra operand '/user'"). windowsWhoamiPath must resolve
+  // %SystemRoot%\System32\whoami.exe explicitly, so PATH shadowing is
+  // irrelevant. Run in a child process: the module caches the SID, and this
+  // test must exercise the resolution itself.
+  const shimDir = mkdtempSync(join(tmpdir(), "sd-whoami-shadow-"));
+  try {
+    // A shim that mimics coreutils whoami: exits 1 with "extra operand".
+    writeFileSync(join(shimDir, "whoami.cmd"), "@echo extra operand '/user'\r\n@exit /b 1\r\n");
+    const probe = spawnSync(
+      process.execPath,
+      ["--import", "tsx", "--input-type=module", "-e", `
+        import { currentUserSid } from ${JSON.stringify(new URL("./win32.js", import.meta.url).href)};
+        console.log(currentUserSid());
+      `],
+      { encoding: "utf8", env: { ...process.env, PATH: `${shimDir};${process.env.PATH}` }, timeout: 30_000 },
+    );
+    assert.equal(probe.status, 0, `child failed: ${probe.stderr}\nstdout: ${probe.stdout}`);
+    assert.match(probe.stdout, /S-1-\d+(?:-\d+)+/, `the SID must come from the real system whoami, not the shadowing shim: ${probe.stdout}`);
+  } finally {
+    rmSync(shimDir, { force: true, recursive: true });
+  }
 });

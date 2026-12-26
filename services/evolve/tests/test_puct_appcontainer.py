@@ -491,3 +491,49 @@ def test_temporary_files_stay_in_the_scratch_by_default(tmp_path):
     # writable root, whichever spelling of the temp directory a library asks for.
     command, _ = _command(tmp_path, SandboxCapability(backend="appcontainer"))
     assert command.count("--rw") == 1
+
+
+@needs_appcontainer
+def test_named_pipe_creation_is_blocked_so_multiprocessing_pool_fails(tmp_path):
+    """W23: the known constraint, pinned so a behavior change cannot pass silently.
+
+    The AppContainer profile denies named-pipe creation (the same root cause
+    class as the shell broker decision). ``multiprocessing.Pool`` needs a
+    listener pipe before any worker starts, so a candidate that uses Pool
+    fails with ``OSError`` WinError 5 (access denied) inside the container,
+    while thread-based concurrency is unaffected.
+
+    If this test ever FAILS with a successful Pool, the container boundary
+    changed: raise the finding with the maintainers (the shipped copy and
+    the docs both state the constraint, W23 is the open item deciding
+    whether to document or relax it). If it fails with a DIFFERENT error
+    than pipe denial, something else moved — investigate before touching
+    the assertion.
+    """
+    inner = (
+        "-c",
+        "import multiprocessing\n"
+        "try:\n"
+        "    with multiprocessing.Pool(1) as pool:\n"
+        "        pool.map(abs, [-1])\n"
+        "    print('POOL-OK')\n"
+        "except OSError as err:\n"
+        "    print('PIPE-DENIED', err.winerror)\n"
+        "except Exception as err:  # noqa: BLE001 - report whatever shape\n"
+        "    print('OTHER-FAILURE', type(err).__name__)\n",
+    )
+    command, env = sandbox_command(tmp_path, list(inner), capability=_confining_capability(), timeout=240)
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=240, env=env, cwd=str(tmp_path))
+    # The candidate itself runs to completion either way: the constraint is
+    # about what Pool can do inside, not about the run failing.
+    assert completed.returncode == 0, (completed.stdout or "")[-400:] + (completed.stderr or "")[-600:]
+    if "POOL-OK" in (completed.stdout or ""):
+        pytest.fail(
+            "multiprocessing.Pool succeeded inside the AppContainer — the "
+            "named-pipe constraint moved. Update the shipped docs and W23 "
+            "with the maintainers before adjusting this pin."
+        )
+    # The documented failure shape: access denied on the listener pipe.
+    assert "PIPE-DENIED 5" in (completed.stdout or ""), (
+        f"Pool failed with an unexpected shape: {(completed.stdout or '')[-300:]}"
+    )
