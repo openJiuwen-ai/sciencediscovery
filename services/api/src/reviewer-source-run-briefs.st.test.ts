@@ -6,11 +6,14 @@ import { randomUUID } from "node:crypto";
 import type { Subagent, SessionRun, ScientificArtifactVersion } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ownedHttp } from "./http.fixture.js";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { runnerReviewFixture, waitRunnerReview } from "./runner-review.fixture.js";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
+const createAgentApi = (ctx: Parameters<typeof agentApiFixture>[0], overrides?: Parameters<typeof agentApiFixture>[2]) =>
+  agentApiFixture(ctx, { model: "owned-review-model", token: "owned-review-token" }, overrides);
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 
 test("R2-REV-004 two formal Native source runs retain independent child Brief requirements and a cancelled owner cannot borrow the Session fallback", { timeout: 180_000 }, async context => {
-  const f = await runnerReviewFixture(context); await f.configure(f.sessionId, "quick");
+  const f = await runnerReviewFixture(context, { createApi: createAgentApi }); await f.configure(f.sessionId, "quick");
   const turns = new Map<string, number>(); let heldCancelledChild = false, abortedCancelledChild = false;
   const modelRoles: string[] = [];
   const model = await ownedHttp(async (request, response) => {

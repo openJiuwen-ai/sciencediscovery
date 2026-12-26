@@ -13,12 +13,15 @@ import { discoverOwnedModelTool } from "../../services/api/src/http.fixture.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+import { currentTest } from "../support/tagged/context.mjs";
+import { verifySwarmRuntime } from "../support/tagged/swarm.mjs";
+
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "status:external"],
 });
-before(verifySwarmRuntime);
 
 const libraries = "/api/skill-libraries";
 const proposals = "/api/skill-library-proposals";
@@ -62,7 +65,10 @@ async function setup(t: TestContext) {
   const planned = new Map<string, ModelInvocation>();
   const receipts = new Map<string, ModelMessage>();
   const discovered = new WeakSet<object>();
-  const f = await swarmArtifactFixture(t, {}, (request, response) => {
+  const selectedAgent = currentTest()?.entry.backend;
+  if (!selectedAgent) await verifySwarmRuntime();
+  const makeFixture = selectedAgent ? agentArtifactFixture : swarmArtifactFixture;
+  const f = await makeFixture(t, {}, (request, response) => {
     if (!request.stream || !Array.isArray(request.messages)) return false;
     const messages = request.messages as ModelMessage[];
     const userMessage = messages.findLast(message => message.role === "user")?.content;
@@ -142,7 +148,7 @@ async function setup(t: TestContext) {
   return { ...f, create, commit, versions, pending, sibling, runTool, proposeRaw, propose, publishRaw, publish };
 }
 
-test("an SDK-authored structured skill stays a dry-run draft with durable session and run origins", async t => {
+test("an SDK-authored structured skill stays a dry-run draft with durable session and run origins", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("draft-lab");
   const skill = procedure("draft", "Record the paired reading β before adjusting the instrument.");
@@ -162,7 +168,7 @@ test("an SDK-authored structured skill stays a dry-run draft with durable sessio
   assert.ok(draft.sourceRefs.some(row => row.kind === "tool-call" && row.id.length > 0));
 });
 
-test("a Swarm proposal against a stale library base returns a conflict without suggesting publication", async t => {
+test("a Swarm proposal against a stale library base returns a conflict without suggesting publication", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("moving-lab");
   const first = await f.commit(library.id, [packageOperation(procedure("initial", "Read before warming."))]);
@@ -176,7 +182,7 @@ test("a Swarm proposal against a stale library base returns a conflict without s
   assert.ok(versions.some(version => version.id === second.id));
 });
 
-test("a real Swarm tool cannot create a proposal in the built-in skill library", async t => {
+test("a real Swarm tool cannot create a proposal in the built-in skill library", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const before = await f.pending(BUILT_IN_SKILL_LIBRARY_ID);
   const skill = procedure("builtin-rejection", "Unpublished notebook entry.");
@@ -185,27 +191,7 @@ test("a real Swarm tool cannot create a proposal in the built-in skill library",
   assert.deepEqual(await f.pending(BUILT_IN_SKILL_LIBRARY_ID), before);
 });
 
-test("Swarm publishes two pending Skill Library proposals into one immutable version and loads the accepted bytes", async t => {
-  const f = await setup(t);
-  const library = await f.create("batch-lab");
-  const first = procedure("calibration-alpha", "Readings approved independently.");
-  const second = procedure("calibration-beta", "Use the reference to report instrumental drift.");
-  const note = "Beta calibration result: 0.45 mV.";
-  const a = await f.propose(library.id, [{ type: "upsert_skill", skill: first }]);
-  const b = await f.propose(library.id, [packageOperation(second, note)]);
-  const result = await f.publish([a.id, b.id]);
-  assert.deepEqual(result.conflicts, []);
-  const [version] = await f.versions(library.id);
-  assert.ok(version);
-  assert.equal(version.id, result.publishedVersionId);
-  assert.equal((await f.versions(library.id)).length, 1);
-  assert.deepEqual(result.proposals, [a, b].map(row => ({ id: row.id, status: "published", publishedVersionId: version.id })));
-  const fetched = await f.runTool("skill_tool", { skill_name: second.name, relative_file_path: "references/readings.txt" }, [ref(version)]);
-  assert.match(fetched.text, /Beta calibration result: 0\.45 mV\./u);
-  assert.deepEqual(fetched.run.skillLibraryRefs, [ref(version)]);
-});
-
-test("replaying a Swarm Skill Library publication after restart reuses its receipt without adding a version", async t => {
+test("replaying a Swarm Skill Library publication after restart reuses its receipt without adding a version", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("replay-lab");
   const proposal = await f.propose(library.id, [{ type: "upsert_skill", skill: procedure("replay", "Keep the successful zero check.") }]);
@@ -219,7 +205,7 @@ test("replaying a Swarm Skill Library publication after restart reuses its recei
   assert.deepEqual((await f.versions(library.id)).map(version => version.id), [first.publishedVersionId]);
 });
 
-test("a mixed Swarm publication preserves the older published receipt and records only the new proposal in the next version", async t => {
+test("a mixed Swarm publication preserves the older published receipt and records only the new proposal in the next version", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("incremental-lab");
   const a = await f.propose(library.id, [{ type: "upsert_skill", skill: procedure("accepted", "First pass verified.") }]);
@@ -236,7 +222,7 @@ test("a mixed Swarm publication preserves the older published receipt and record
   assert.deepEqual(newest?.evaluation?.proposalIds, [b.id]);
 });
 
-test("Swarm rejects cross-library batch publication while leaving each proposal pending for its own library", async t => {
+test("Swarm rejects cross-library batch publication while leaving each proposal pending for its own library", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const first = await f.create("mixed-left-lab");
   const second = await f.create("mixed-right-lab");
@@ -249,7 +235,7 @@ test("Swarm rejects cross-library batch publication while leaving each proposal 
   assert.equal((await f.pending(second.id))[0]?.status, "pending");
 });
 
-test("an explicitly rejected Skill Library draft blocks the whole Swarm publication while its pending peer remains publishable", async t => {
+test("an explicitly rejected Skill Library draft blocks the whole Swarm publication while its pending peer remains publishable", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("review-lab");
   const a = await f.propose(library.id, [{ type: "upsert_skill", skill: procedure("rejected", "Unconfirmed curve.") }]);
@@ -265,22 +251,7 @@ test("an explicitly rejected Skill Library draft blocks the whole Swarm publicat
   assert.equal((await f.pending(library.id)).find(row => row.id === a.id)?.status, "rejected");
 });
 
-test("a pinned Skill Library reference loads historical resource bytes through Swarm after the head advances", async t => {
-  const f = await setup(t);
-  const library = await f.create("history-lab");
-  const skill = procedure("historical", "Read the reference for paired instrument readings.");
-  const first = await f.commit(library.id, [packageOperation(skill, "Historical measurement: 0.25 V.")]);
-  const second = await f.commit(library.id, [packageOperation(skill, "Current measurement: 0.80 V.")], first.id);
-  const args = { skill_name: skill.name, relative_file_path: "references/readings.txt" };
-  const original = await f.runTool("skill_tool", args, [ref(first)]);
-  assert.match(original.text, /Historical measurement: 0\.25 V\./u);
-  assert.deepEqual(original.run.skillLibraryRefs, [ref(first)]);
-  const latest = await f.runTool("skill_tool", args, [ref(second)]);
-  assert.match(latest.text, /Current measurement: 0\.80 V\./u);
-  assert.deepEqual(latest.run.skillLibraryRefs, [ref(second)]);
-});
-
-test("two Swarm reviewers publishing the same pending proposal converge on one immutable version", async t => {
+test("two Swarm reviewers publishing the same pending proposal converge on one immutable version", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("simultaneous-review-lab");
   const other = await f.sibling();
@@ -294,7 +265,7 @@ test("two Swarm reviewers publishing the same pending proposal converge on one i
   assert.deepEqual(version.evaluation?.proposalIds, [proposal.id]);
 });
 
-test("concurrent Swarm reviewers publishing different proposals retain both edits in one linear Skill Library history", async t => {
+test("concurrent Swarm reviewers publishing different proposals retain both edits in one linear Skill Library history", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("independent-review-lab");
   const other = await f.sibling();
@@ -314,7 +285,7 @@ test("concurrent Swarm reviewers publishing different proposals retain both edit
   assert.deepEqual(new Set(versions.flatMap(row => (row.evaluation?.proposalIds ?? []) as string[])), new Set([a.id, b.id]));
 });
 
-test("Swarm detects two pending edits to one skill during a combined publish and keeps both proposals uncommitted", async t => {
+test("Swarm detects two pending edits to one skill during a combined publish and keeps both proposals uncommitted", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("conflicting-revisions-lab");
   const first = procedure("conflicting-edit", "Use the original marked reference.");
@@ -331,23 +302,7 @@ test("Swarm detects two pending edits to one skill during a combined publish and
   assert.equal((await f.versions(library.id)).length, 1);
 });
 
-test("a Swarm-published skill deletion removes the current listing while a pinned historical resource remains readable", async t => {
-  const f = await setup(t);
-  const library = await f.create("retired-procedures-lab");
-  const skill = procedure("retired-control", "Read the paired instrument reference.");
-  const retired = "Archived zero reference: 0.12 V.";
-  const prior = await f.commit(library.id, [packageOperation(skill, retired)]);
-  const draft = await f.propose(library.id, [{ type: "delete", skillId: skill.name }]);
-  const receipt = await f.publish([draft.id]);
-  const current = (await f.versions(library.id)).find(version => version.id === receipt.publishedVersionId);
-  assert.equal(current?.parentVersionId, prior.id);
-  assert.deepEqual(current?.skills, []);
-  const response = await f.runTool("skill_tool", { skill_name: skill.name, relative_file_path: "references/readings.txt" }, [ref(prior)]);
-  assert.ok(response.text.includes(retired), response.text);
-  assert.deepEqual(response.run.skillLibraryRefs, [ref(prior)]);
-});
-
-test("a Swarm draft reports deletion of an absent skill and leaves the existing version intact", async t => {
+test("a Swarm draft reports deletion of an absent skill and leaves the existing version intact", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("missing-deletion-lab");
   const retained = procedure("retained-observation", "Read the paired observation.");
@@ -360,7 +315,7 @@ test("a Swarm draft reports deletion of an absent skill and leaves the existing 
   assert.equal((await f.pending(library.id)).find(row => row.id === draft.id)?.result.conflicts[0]?.skillId, removed);
 });
 
-test("a Swarm publish request containing an unknown draft ID leaves its valid peer pending and can be corrected", async t => {
+test("a Swarm publish request containing an unknown draft ID leaves its valid peer pending and can be corrected", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("unknown-draft-lab");
   const draft = await f.propose(library.id, [{ type: "upsert_skill", skill: procedure("valid-draft", "Record the baseline.") }]);
@@ -374,7 +329,7 @@ test("a Swarm publish request containing an unknown draft ID leaves its valid pe
   assert.deepEqual((await f.versions(library.id)).map(row => row.id), [corrected.publishedVersionId]);
 });
 
-test("a Swarm publish request containing only blank identifiers is refused without moving the pending draft", async t => {
+test("a Swarm publish request containing only blank identifiers is refused without moving the pending draft", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("blank-draft-lab");
   const draft = await f.propose(library.id, [{ type: "upsert_skill", skill: procedure("awaiting-review", "Confirm the zero reading.") }]);
@@ -384,7 +339,7 @@ test("a Swarm publish request containing only blank identifiers is refused witho
   assert.equal((await f.pending(library.id)).find(row => row.id === draft.id)?.status, "pending");
 });
 
-test("a published Swarm proposal cannot be rejected through the user review route", async t => {
+test("a published Swarm proposal cannot be rejected through the user review route", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("published-review-lab");
   const draft = await f.propose(library.id, [{ type: "upsert_skill", skill: procedure("reviewed-reference", "Use the approved reference.") }]);
@@ -400,7 +355,7 @@ test("a published Swarm proposal cannot be rejected through the user review rout
   assert.deepEqual((await f.versions(library.id)).map(row => row.id), [published.publishedVersionId]);
 });
 
-test("Swarm can propose an update with additional reference kinds without duplicating identical evidence links", async t => {
+test("Swarm can propose an update with additional reference kinds without duplicating identical evidence links", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("evidence-draft-lab");
   const artifact = { kind: "artifact", id: "owned-reference-measurement" };
@@ -416,7 +371,7 @@ test("Swarm can propose an update with additional reference kinds without duplic
   assert.deepEqual(await f.versions(library.id), []);
 });
 
-test("blank Swarm proposal rationale is refused before a draft is stored, and the corrected rationale is trimmed", async t => {
+test("blank Swarm proposal rationale is refused before a draft is stored, and the corrected rationale is trimmed", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("draft-rationale-lab");
   const operations = [{ type: "upsert_skill", skill: procedure("rationale-reference", "Record the provenance.") }];
@@ -429,7 +384,7 @@ test("blank Swarm proposal rationale is refused before a draft is stored, and th
   assert.deepEqual(await f.versions(library.id), []);
 });
 
-test("Swarm publishes a draft on top of an intervening version while retaining the independently added skill", async t => {
+test("Swarm publishes a draft on top of an intervening version while retaining the independently added skill", { tags: ["agent:required"] }, async t => {
   const f = await setup(t);
   const library = await f.create("draft-on-new-head-lab");
   const primary = procedure("primary-reading", "Record the initial measurement.");

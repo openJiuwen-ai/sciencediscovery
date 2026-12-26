@@ -1,0 +1,25 @@
+# Copyright (C) 2026 Huawei Technologies Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+name: Provision tagged Hyperbot
+description: Build the pinned Hyperbot runtime for tagged tests
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: echo "revision=$(node .ci/hyperbot-revision.mjs)" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        repository: ThinkFlowLab/hyperbot
+        ref: ${{ steps.pin.outputs.revision }}
+        path: hyperbot
+    - shell: bash
+      run: |
+        export SCIENCE_E2E_HYPERBOT_HOME="$RUNNER_TEMP/tagged-hyperbot"
+        export SCIENCE_E2E_HYPERBOT_PYTHON="$SCIENCE_E2E_HYPERBOT_HOME/.venv/bin/python"
+        bash .ci/provision-hyperbot-e2e.sh
+        {
+          echo "SCIENCE_E2E_HYPERBOT_HOME=$SCIENCE_E2E_HYPERBOT_HOME"
+          echo "SCIENCE_E2E_HYPERBOT_PYTHON=$SCIENCE_E2E_HYPERBOT_PYTHON"
+        } >> "$GITHUB_ENV"

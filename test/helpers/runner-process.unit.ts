@@ -226,12 +226,12 @@ test("the notifications ST setup keeps one shared cleanup owner on its concrete 
   assert.notEqual(runnerContext.trim(), "t", "runnerProcess must not own the shared root through the test context");
   assert.equal(runnerRoot.trim(), "sharedRoot", "runnerProcess must use the shared root instead of creating its own");
 
-  const fixtureCalls = callArguments(source, "swarmArtifactFixture");
+  const fixtureCalls = callArguments(source, "agentArtifactFixture");
   assert.equal(fixtureCalls.length, 1);
   const [fixtureContext, fixtureOptions] = fixtureCalls[0]!;
   assert.ok(fixtureContext && fixtureOptions);
-  assert.match(fixtureContext, /\bafter\s*:/u, "swarmArtifactFixture must receive a collecting context");
+  assert.match(fixtureContext, /\bafter\s*:/u, "agentArtifactFixture must receive a collecting context");
   assert.match(fixtureContext, /\bapiCleanup\.push\s*\(\s*cleanup\s*\)/u);
-  assert.notEqual(fixtureContext.trim(), "t", "swarmArtifactFixture must not own the shared root through the test context");
+  assert.notEqual(fixtureContext.trim(), "t", "agentArtifactFixture must not own the shared root through the test context");
   assert.match(fixtureOptions, /\bdataDir\s*:\s*sharedRoot\b/u);
 });

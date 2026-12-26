@@ -7,12 +7,11 @@ import type { Session, SessionDetail, SessionRun } from "../../packages/schema/s
 import type { TrajectoryDetail, TrajectoryIndex } from "../../packages/trajectory/src/index.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external", "fixture:sdk"],
 });
-before(verifySwarmRuntime);
 
 type Project = { id: string; firstSession: Session };
 
@@ -22,7 +21,7 @@ async function json<T>(response: Response, status = 200): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const f = await swarmArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   await json(await f.api.json("/api/memory/settings", { enabled: false }));
   const project = (name: string) => f.api.json("/api/projects", { name }, "POST").then(response => json<Project>(response, 201));
   const sibling = () => f.api.json(`/api/projects/${f.project.id}/sessions`, { title: "Parallel calibration record" }, "POST")

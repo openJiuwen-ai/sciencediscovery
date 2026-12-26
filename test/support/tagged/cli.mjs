@@ -21,6 +21,7 @@ import { schema } from './tags.mjs';
 import { createPlan, validatePlan } from './plan.mjs';
 import { preflightPlan } from './probes.mjs';
 import { profiles } from './profiles.mjs';
+import { executionConfig } from './execution.mjs';
 import { discoverFiles, collect, execute } from './coordinator.mjs';
 
 const defaultRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -30,7 +31,7 @@ export function parse(args) {
   const options = { action, paths: [], nodeImports: [] };
   const fields = { '--root': 'root', '--path': 'paths', '--select': 'selector', '--os': 'os', '--arch': 'arch',
     '--profile': 'profile', '--target-arch': 'targetArch', '--plan': 'plan', '--output': 'output', '--python': 'python',
-    '--revision': 'revision', '--import': 'nodeImports' };
+    '--revision': 'revision', '--import': 'nodeImports', '--backend': 'backend' };
   const seen = new Set();
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--') continue;
@@ -44,7 +45,7 @@ export function parse(args) {
       seen.add(key); options[key] = value;
     }
   }
-  if (options.plan && (options.paths.length || options.selector || options.profile || options.os || options.arch || options.targetArch)) {
+  if (options.plan && (options.paths.length || options.selector || options.profile || options.os || options.arch || options.targetArch || options.backend)) {
     throw new Error('--plan cannot be combined with a new selection or target');
   }
   if (options.profile && (options.selector || options.os || options.arch)) {
@@ -75,7 +76,8 @@ export async function main(args = process.argv.slice(2)) {
     const catalog = collect({ root, files, outputDir, python: options.python, nodeImports: options.nodeImports });
     const revision = options.revision ?? spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout?.trim();
     plan = createPlan(catalog, { revision, selector: profile?.selector ?? options.selector,
-      targets, ...(profile ? { profile: options.profile } : {}) });
+      targets, ...(profile ? { profile: options.profile } : {}),
+      ...(options.backend ? { execution: executionConfig(process.env, options.backend) } : {}) });
   }
   writeFileSync(join(outputDir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n');
   if (options.action === 'list') { console.log(JSON.stringify(plan, null, 2)); return 0; }

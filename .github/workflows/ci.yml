@@ -304,7 +304,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 24.22.3
           cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
@@ -363,43 +363,26 @@ jobs:
           rm -f "$probe"
           echo "Host-mount test root: $root"
           echo "SD_TEST_MOUNT_ROOT=$root" >> "$GITHUB_ENV"
-
-      # UT tests that declare `swarm:required` run their agent turns on
-      # JiuwenSwarm: the shared runner starts it through
-      # scripts/with-jiuwenswarm.sh, which installs the pinned release when
-      # missing (about 1.5 GB with its virtualenv), starts one instance and one
-      # adapter for those tests, and stops them afterwards.
-      - name: Cache the JiuwenSwarm install
-        if: ${{ needs.policy.outputs.self_hosted != 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: |
-            .sciencediscovery-data/jiuwenswarm/src
-            ~/.local/share/uv/python
-          key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
-
-      - name: Use local JiuwenSwarm cache
-        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
-        env:
-          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
-        run: bash .ci/use-local-swarm-cache.sh
-
       # The `category:ut` slice, including the tests that drive the real
       # bubblewrap sandbox provisioned above. `--coverage` records coverage in
       # this same execution — per-file Node workers with V8 coverage, pytest
       # with `coverage run` in front — and changes nothing about what is
       # selected. The Coverage job below only merges what this step writes; a
       # version tag push does not record it.
+      - name: Prepare pinned Hyperbot
+        uses: ./.github/actions/provision-tagged-hyperbot
+
       - name: Run UT
         env:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-runtime
-        run: pnpm ci:ut -- --profile ${{ needs.policy.outputs.profile }} --target-arch "${{ needs.policy.outputs.target_arch }}" ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
+        run: pnpm ci:ut -- --backend hyperbot --profile ${{ needs.policy.outputs.profile }} --target-arch "${{ needs.policy.outputs.target_arch }}" ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
 
       - name: Verify release plan stability
         if: ${{ success() && needs.policy.outputs.profile == 'release' }}
         env:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
+          CI_E2E_BACKEND: hyperbot
         run: |
           pnpm ci:plan:stability -- --profile release --slice shared
 
@@ -560,7 +543,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 24.22.3
           cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
@@ -604,10 +587,9 @@ jobs:
             binary-cache-${{ runner.os }}-${{ steps.runtime.outputs.pin }}-
             binary-cache-${{ runner.os }}-
 
-      # The hermetic agent loop drives a scripted local endpoint and performs a
-      # real workspace tool round trip; no sandbox and no model credential. It
-      # runs the API's native agent in process, so `--coverage` records what
-      # the loop executes, exactly as it does for UT.
+      - name: Prepare pinned Hyperbot
+        uses: ./.github/actions/provision-tagged-hyperbot
+
       - name: Run ST
         env:
           CI_ST_WORKERS: ${{ needs.policy.outputs.self_hosted == 'true' && '6' || '2' }}
@@ -623,7 +605,7 @@ jobs:
           # and a slower read now fails in seconds with one readable line
           # instead of being killed by the journey's own 300 s cap (#1026).
           BINARY_DOWNLOAD_MIN_BYTES_PER_SECOND: "131072"
-        run: pnpm ci:st -- --profile ${{ needs.policy.outputs.profile }} --target-arch "${{ needs.policy.outputs.target_arch }}" ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
+        run: pnpm ci:st -- --backend hyperbot --profile ${{ needs.policy.outputs.profile }} --target-arch "${{ needs.policy.outputs.target_arch }}" ${{ !inputs['skip-coverage'] && '--coverage' || '' }}
 
       - name: Report the shared plan
         if: always()
@@ -677,17 +659,11 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: ${{ matrix.suite == 'api-reviewer' && '24.22.3' || '22.19.0' }}
           cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
-      - uses: astral-sh/setup-uv@v6
+      - name: Prepare pinned Hyperbot
         if: matrix.suite == 'api-reviewer'
-        with:
-          enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
-      - name: Use local JiuwenSwarm cache
-        if: ${{ needs.policy.outputs.self_hosted == 'true' && matrix.suite == 'api-reviewer' }}
-        env:
-          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
-        run: bash .ci/use-local-swarm-cache.sh
+        uses: ./.github/actions/provision-tagged-hyperbot
       - run: pnpm install --frozen-lockfile
       - name: Provision Bubblewrap for the Runner suite
         if: matrix.suite == 'agent-runner'
@@ -837,16 +813,13 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 24.22.3
           cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
-      - name: Use local JiuwenSwarm cache
-        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
-        env:
-          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
-        run: bash .ci/use-local-swarm-cache.sh
+      - name: Prepare pinned Hyperbot
+        uses: ./.github/actions/provision-tagged-hyperbot
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: node test/sync-e2e.mjs --write
@@ -874,6 +847,7 @@ jobs:
           node scripts/fetch-managed-micromamba.mjs --arch ${{ needs.policy.outputs.target_arch == 'arm64' && 'arm64' || 'x64' }} --output "$RUNNER_TEMP/st-micromamba"
       - name: Run Desktop System Chromium ST
         env:
+          ROUND2_SYSTEM_EXECUTOR: hyperbot
           ROUND2_MICROMAMBA: ${{ runner.temp }}/st-micromamba
           CI_DESKTOP_SYSTEM_SLICE: ${{ matrix.slice }}
           CI_DESKTOP_SYSTEM_CONCURRENCY: ${{ matrix.slice == 'main' && needs.policy.outputs.self_hosted == 'true' && '4' || '1' }}

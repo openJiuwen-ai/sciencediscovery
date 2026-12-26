@@ -32,8 +32,13 @@ test("R2-APPC-107 an offline migrated interrupted run retains its actual partial
     const run = (await product.api(`/api/sessions/${workspace.sessionId}/runs`)).at(-1);
     const before = await product.api(`/api/sessions/${workspace.sessionId}/runs/${run.id}/events?after=0`);
     const tool = before.find((record: any) => record.event.type === "tool.completed").event.trace;
-    await product.migrateOfflineStore(`const run = await store.updateSessionRunStatus(${JSON.stringify(workspace.sessionId)}, ${JSON.stringify(run.id)}, "interrupted", { error: undefined, blockedReason: undefined, finishedAt: new Date().toISOString() }); await store.appendSessionRunEvent(${JSON.stringify(workspace.sessionId)}, run.id, { type: "run.status", run, status: "interrupted" });`);
+    // Stop the active turn cleanly before shutting down the API; otherwise aborting
+    // the held Hyperbot model stream emits run.failed during teardown, which makes
+    // replay render the error card instead of the migrated interrupted divider.
+    await product.api(`/api/sessions/${workspace.sessionId}/runs/current/cancel`, {}, "POST");
     product.protocol.release();
+    await expect.poll(async () => (await product.api(`/api/sessions/${workspace.sessionId}/runs`)).find((entry: any) => entry.id === run.id)?.status).toBe("cancelled");
+    await product.migrateOfflineStore(`const run = await store.updateSessionRunStatus(${JSON.stringify(workspace.sessionId)}, ${JSON.stringify(run.id)}, "interrupted", { error: undefined, blockedReason: undefined, finishedAt: new Date().toISOString() }); await store.appendSessionRunEvent(${JSON.stringify(workspace.sessionId)}, run.id, { type: "run.status", run, status: "interrupted" });`);
     const stored = (await product.api(`/api/sessions/${workspace.sessionId}/runs`)).find((entry: any) => entry.id === run.id);
     expect(stored.status).toBe("interrupted"); expect(stored.error).toBeUndefined();
     await page.reload(); await expect(page.locator(".side-row.is-active .side-session-name")).toHaveText("Owned interrupted history");

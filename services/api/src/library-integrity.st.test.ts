@@ -1,12 +1,13 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ServerResponse } from "node:http";
 import type { SessionRun, SkillLibraryVersion } from "@sciencediscovery/schema";
 import { SessionStore } from "./store.js";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { ownedHttp } from "./http.fixture.js";
 
 test("R2-SVC-026 published pinned packages reject valid altered bytes on historical HTTP reads and before a queued Agent reaches its model", { timeout: 90_000 }, async context => {
   for (const changedPath of ["SKILL.md", "resources/notes.txt"]) {
@@ -20,7 +21,7 @@ test("R2-SVC-026 published pinned packages reject valid altered bytes on histori
       if ((JSON.parse(input) as { stream?: boolean }).stream === false) { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: '{"title":"Owned library boundary"}' }, finish_reason: "stop" }] })); return; }
       prompts.push(input); if (released) finish(response); else held.push(response);
     }); context.after(async () => { released = true; held.forEach(finish); await model.close(); });
-    const api = await apiFixture(context);
+    const api = await agentApiFixture(context, { model: "owned-library-model", token: "owned-library-token" });
     const skillId = "owned-pinned-skill", libraryId = "owned-integrity-library";
     const packageBody = (instructions: string) => ({ files: [
       { path: "SKILL.md", content: `---\nname: ${skillId}\ndescription: Owned pinned package integrity fixture.\nmetadata:\n  version: 1.0.0\n---\n\n${instructions}\n` },

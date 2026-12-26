@@ -22,19 +22,34 @@ import { resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { swarmVariables, verifySwarmRuntime } from '../support/tagged/swarm.mjs';
+import { currentTest, recordAgentBackend } from '../support/tagged/context.mjs';
+import { prepareHyperbotRuntime } from '../helpers/hyperbot-runtime.mjs';
 
 export function registerScientificSourceJourneys({ test: register, before, after }, group = 'sources') {
 const groups={
-  sources:['R2-CPY-004','R2-CPY-005','R2-CPY-006','R2-CPY-007','R2-CPY-008','R2-CPY-009','R2-CPY-010','R2-CPY-011','R2-BPY-007'],
-  paired:['R2-BPY-013'],faults:['R2-BPY-011','R2-BPY-012'],heartbeat:['R2-BPY-009'],frozen:['R2-CPY-001 puct'],frozenOpen:['R2-CPY-001 openevolve'],judge:['R2-CPY-002 OWNED_CONSISTENT'],judgeMissing:['R2-CPY-002 OWNED_MISSING'],judgeSpread:['R2-CPY-002 OWNED_SPREAD'],
+  sources:['R2-CPY-004','R2-CPY-005','R2-CPY-006','R2-CPY-007','R2-CPY-008','R2-CPY-010','R2-BPY-007'],
+  paired:['R2-BPY-013'],faults:['R2-BPY-012'],heartbeat:['R2-BPY-009'],frozen:['R2-CPY-001 puct'],frozenOpen:['R2-CPY-001 openevolve'],judge:['R2-CPY-002 OWNED_CONSISTENT'],judgeMissing:['R2-CPY-002 OWNED_MISSING'],judgeSpread:['R2-CPY-002 OWNED_SPREAD'],
   finalPuct:['R2-CPY-003 puct budget'],finalOpenEvolve:['R2-CPY-003 openevolve budget'],finalPuctUser:['R2-CPY-003 puct user'],finalOpenEvolveUser:['R2-CPY-003 openevolve user'],contract:['R2-CPY-012'],provenance:['R2-CPY-016','R2-BPY-001'],
 };
 assert.ok(groups[group],'Unknown static scientific journey group');
-const test=(name,...arguments_)=>{if(groups[group].some(prefix=>name.startsWith(prefix+' ')))register(name,...arguments_);};
+const test = (name, options, run) => {
+  if (!groups[group].some(prefix => name.startsWith(prefix + ' '))) return;
+  if (group === 'sources' || group === 'faults') {
+    register(name, { ...options, tags: [...(options.tags ?? []), 'agent:required'] }, run);
+  } else {
+    register(name, options, run);
+  }
+};
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const token = randomUUID(), calls = [], children = [], tunnels = new Set();
-let root, origin, source, proxy, provider, model, fixtureError, serviceLog = '';
+let root, origin, source, proxy, provider, model, modelScript = [], modelIndex = 0, fixtureError, serviceLog = '';
 const scriptsBySession = new Map();
+const backend = process.env.SCIENCE_AGENT_EXECUTOR?.trim();
+const projectArtifactReader = backend === 'hyperbot' ? 'read_project_artifact' : 'read_artifact';
+let hyperbotSidecar, observedBackend, apiReservation;
+let modelToolReplies = new Map(), activeTaskSession;
+const offeredSchemas = new Map();
+const modelToolNames = new Map();
 let evolvePrograms=[], evolveDelay=0, evolveMutationCalls=0, evolveUsage=20, evolveUsageSequence=[], evolveRaw=false;
 const judgeRequests=[];let judgeModel;
 const evolveWire=new Map();let evolveTap;
@@ -68,8 +83,11 @@ function send(response, body, type = 'application/json', headers = {}) {
 }
 async function requestBody(request) { let text = ''; for await (const chunk of request) text += chunk; return text; }
 
+const runtimeScoped = group === 'sources' || group === 'faults';
+const taggedRun = Boolean(process.env.SCIENCE_TAG_RUN_REQUEST);
 before(async () => {
-  await verifySwarmRuntime();
+  if (runtimeScoped && !taggedRun) return;
+  if (backend !== 'hyperbot') await verifySwarmRuntime();
   root = await mkdtemp(resolve(tmpdir(), 'science-source-'));
   const config = JSON.parse(await readFile(resolve(repo, 'config/external-urls.json'), 'utf8'));
   const hosts = [...new Set(Object.values(config.connector_hosts).flat())];
@@ -170,9 +188,10 @@ before(async () => {
       }
       // A completion can wake an earlier session while the next task is starting.
       // Only the current user turn may consume its script or record tool receipts.
-      const user = JSON.stringify(body.messages.findLast(item => item.role === 'user')?.content ?? '');
+      const users = body.messages.filter(item => item.role === 'user');
+      const user = JSON.stringify(users.at(-1)?.content ?? '');
       const wake = user.includes('[Execution notifications]');
-      const sessionId = user.match(/\[scientific-session:([^\]]+)\]/u)?.[1];
+      const sessionId = users.map(item => JSON.stringify(item.content ?? '').match(/\[scientific-session:([^\]]+)\]/u)?.[1]).findLast(Boolean);
       const script = wake ? undefined : scriptsBySession.get(sessionId);
       assert.ok(wake || script, 'Unrecognized scientific task turn');
       if (script) {
@@ -233,13 +252,28 @@ before(async () => {
   const memory=spawn(memoryPython,['-m','uvicorn','sciencediscovery_memory_graph.server:app','--host','127.0.0.1','--port','0'],{cwd:repo,env:{...process.env,PYTHONPATH:resolve(repo,'services/memory-graph/src'),SCIENCE_AGENT_MEMORY_GRAPH_BACKEND:'local',SCIENCE_AGENT_MEMORY_GRAPH_DATA_DIR:resolve(root,'memory'),SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN:token},stdio:['ignore','pipe','pipe']});children.push(memory);
   for(const stream of [memory.stdout,memory.stderr])stream.on('data',chunk=>{serviceLog+=chunk.toString();memoryOrigin??=chunk.toString().match(/Uvicorn running on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];});
   await until(()=>{if(memory.exitCode!==null)throw new Error(serviceLog);return memoryOrigin;},90000);
-  const reservation=createServer();await listen(reservation);const apiPort=reservation.address().port;await new Promise(done=>reservation.close(done));
   let runnerOrigin;
   const runner=spawn(process.execPath,[resolve(repo,'services/runner/dist/server.js')],{cwd:repo,env:{PATH:process.env.PATH,HOME:root,TMPDIR:root,SCIENCE_AGENT_DATA_DIR:resolve(root,'data'),SCIENCE_AGENT_RUNNER_TOKEN:token,SCIENCE_AGENT_RUNNER_HOST:'127.0.0.1',SCIENCE_AGENT_RUNNER_PORT:'0',SCIENCE_AGENT_BWRAP_PATH:'/usr/bin/bwrap',SCIENTIFIC_ENVS:'0',SCIENCE_AGENT_NPU_BROKER:'0'},stdio:['ignore','pipe','pipe']});children.push(runner);
   for(const stream of [runner.stdout,runner.stderr])stream.on('data',chunk=>{serviceLog+=chunk.toString();runnerOrigin??=chunk.toString().match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];});
   await until(()=>{if(runner.exitCode!==null)throw new Error(serviceLog);return runnerOrigin;},60000);
+  apiReservation = createServer((_request, response) => response.writeHead(503).end());
+  const apiOrigin = await listen(apiReservation);
+  const apiPort = apiReservation.address().port;
+  let backendEnv = Object.fromEntries(swarmVariables.map(name => [name, process.env[name]]));
+  if (backend === 'hyperbot') {
+    const runtime = await prepareHyperbotRuntime(resolve(root, 'hyperbot'), {
+      tools: true, dynamicPort: true, dataDir: resolve(root, 'data'),
+    });
+    hyperbotSidecar = await runtime.start(apiOrigin, {
+      url: 'http://127.0.0.1:1/v1', token: 'local-only', model: 'local-source',
+    });
+    await hyperbotSidecar.checkWorker();
+    backendEnv = runtime.env;
+  }
+  await new Promise(done => apiReservation.close(done));
+  apiReservation = undefined;
   const child = spawn(process.execPath, [resolve(repo, 'services/api/dist/server.js')], { cwd: repo, env: {
-    ...Object.fromEntries(swarmVariables.map(name => [name, process.env[name]])),
+    ...backendEnv,
     SCIENCE_AGENT_JIUWENSWARM_TOOLS: 'ours',
     PATH: process.env.PATH, HOME: root, TMPDIR: root, SCIENCE_AGENT_DATA_DIR: resolve(root, 'data'), SCIENCE_AGENT_AUTH_TOKEN: token,
     SCIENCE_AGENT_HOST: '127.0.0.1', SCIENCE_AGENT_PORT: String(apiPort), SCIENCE_AGENT_RUNNER_TOKEN: token,
@@ -252,6 +286,10 @@ before(async () => {
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { serviceLog += chunk.toString().replaceAll(token, '[redacted]'); origin ??= chunk.toString().match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]; });
   await until(() => { if (child.exitCode !== null) throw new Error(serviceLog); return origin; }, 180000);
   await until(async () => (await fetch(origin + '/health')).ok, 60000);
+  const health = await json('/api/health');
+  observedBackend = health.agentExecutor;
+  assert.equal(observedBackend, backend);
+  if (backend === 'hyperbot') assert.equal(health.hyperbotConfigured, true);
   await json('/api/memory/settings',{enabled:true,backend:'local'},'PUT');
   const configuredProxy = await json('/api/proxy/servers', { name: 'Owned scientific source', kind: 'custom_url', url: proxyUrl }, 'POST', 201);
   await json('/api/mcp/proxy-policies', { policies: { biomed: `proxy:${configuredProxy.id}`, uniprot: `proxy:${configuredProxy.id}` } }, 'PUT');
@@ -261,10 +299,12 @@ before(async () => {
 }, { timeout: 240000 });
 
 after(async () => {
+  if (apiReservation) await new Promise(done => apiReservation.close(done));
   for (const child of children) {
     const done = new Promise(resolveDone => child.once('exit', resolveDone)); child.kill('SIGTERM');
     await Promise.race([done, new Promise(done => setTimeout(done, 5000))]); if (child.exitCode === null) child.kill('SIGKILL');
   }
+  await hyperbotSidecar?.close();
   for(const socket of tunnels)socket.destroy();
   await Promise.all([source, proxy, provider, evolveTap].filter(Boolean).map(server => new Promise(done => { server.closeAllConnections(); server.close(done); })));
   if (root) await rm(root, { recursive: true, force: true });
@@ -348,6 +388,7 @@ async function download(task, index, expectedBytes, expectedState = 'completed')
 }
 
 async function journey(id, operation) {
+  if (currentTest()?.entry.backend) recordAgentBackend(observedBackend);
   const steps = [];
   try { const disposition=await operation(steps); const report = { id, status: 'PASS', steps, ...(disposition??{}) }; if (process.env.SCIENCE_ST_JOURNEY_REPORT) appendFileSync(process.env.SCIENCE_ST_JOURNEY_REPORT, JSON.stringify(report) + '\n'); }
   catch (error) { const report = { id, status: 'FAIL', error: String(error.stack), steps, serviceLog: serviceLog.slice(-7000) }; if (process.env.SCIENCE_ST_JOURNEY_REPORT) appendFileSync(process.env.SCIENCE_ST_JOURNEY_REPORT, JSON.stringify(report) + '\n'); throw error; }
@@ -430,9 +471,12 @@ test('R2-CPY-009 Reactome actual plaintext POST yields bounded analysis results 
   const start = calls.length;
   const task = await scientificTask('R2-CPY-009', [['reactome', 'enrichment', { identifiers: ['TP53', 'BRCA1'], species: 'Homo sapiens' }], ['reactome', 'enrichment', { identifiers: [] }], ['reactome', 'enrichment', { identifiers: Array.from({length:501}, (_,i) => 'GENE'+i) }]], ['reactome'], 1);
   assert.equal(task.invocations.filter(item => item.status === 'failed').length, 0);
-  const replies = task.toolReplies.map(item => String(item.content));
-  assert.ok(replies.some(content => content.includes('identifiers: has too few items')), JSON.stringify(replies));
-  assert.ok(replies.some(content => content.includes('identifiers: has too many items')), JSON.stringify(replies));
+  const replies = task.toolReplies.filter(reply => reply.name === 'mcp__reactome__enrichment');
+  assert.equal(replies.length, 3);
+  // Schema validation rejects both invalid calls before the MCP invocation ledger is written.
+  assert.match(String(replies[1].content), /identifiers: has too few items/u);
+  assert.match(String(replies[2].content), /identifiers: has too many items/u);
+  assert.equal(task.invocations.length, 1, 'only the valid request reaches the MCP invocation ledger');
   assert.equal(calls.slice(start).filter(item => item.path === '/AnalysisService/identifiers/projection').length, 1);
   const request = calls.slice(start).find(item => item.path === '/AnalysisService/identifiers/projection');
   assert.equal(request.method, 'POST'); assert.equal(request.body, 'TP53\nBRCA1');
@@ -776,16 +820,16 @@ test('R2-CPY-016 actual Node producers and Python sink preserve exact artifact v
     ['','run_shell',{command:"printf 'Original input revision two' > input.txt"}],['','declare_artifact',async({session})=>{inputArtifact=(await json(`/api/sessions/${session.id}/artifacts`)).find(item=>item.name==='input.txt');v1=(await json(`/api/sessions/${session.id}/artifacts/${inputArtifact.id}/versions`)).find(item=>item.version===1);assert.ok(v1);return{path:'input.txt',force_new_version:true};}],
     ['','run_shell',{command:'rm input.txt'}],
     ['','materialize_artifact',async({session})=>{v2=(await json(`/api/sessions/${session.id}/artifacts/${inputArtifact.id}/versions`)).find(item=>item.version===2);assert.ok(v2);assert.notEqual(v1.content.hash,v2.content.hash);return{artifact_id:inputArtifact.id,version:1,path:'input.txt'};}],
-    ['','read_artifact',{artifact_id:'owned-placeholder',version:1}],
+    ['',projectArtifactReader,{artifact_id:'owned-placeholder',version:1}],
     ['','declare_evidence',evidence(paperA,'Evidence from paper A')],['','declare_evidence',evidence(paperB,'Evidence from paper B')],
     ['','declare_claim',({messages})=>({content:'Claim supported only by evidence A [evidence1]',claim_type:'finding',confidence:'high',locator:'report',cites_evidence_aliases:{evidence1:toolJson(messages,'declare_evidence').evidenceId},cites_artifact_aliases:{}})],
     ['','run_shell',{command:"cat input.txt > report.md && printf '\\nOwned report: claim supported by paper A [evidence1].\\n' >> report.md"}],
     ['','declare_artifact',{path:'report.md',force_new_version:true}],
-  ].map(([source,name,input])=>[source,name,name==='read_artifact'?()=>({artifact_id:inputArtifact.id,version:1}):input]),['pubmed'],2);
+  ].map(([source,name,input])=>[source,name,name===projectArtifactReader?()=>({artifact_id:inputArtifact.id,version:1}):input]),['pubmed'],2);
   const evidenceA=toolJson(task.toolReplies,'declare_evidence'),evidenceB=toolJson(task.toolReplies,'declare_evidence',1),claim=toolJson(task.toolReplies,'declare_claim');
   assert.equal(evidenceA.status,'ok',JSON.stringify(evidenceA));assert.equal(evidenceB.status,'ok',JSON.stringify(evidenceB));assert.equal(claim.status,'ok',JSON.stringify(claim));
   for(const reply of task.toolReplies.filter(item=>item.name==='run_shell'))assert.doesNotMatch(reply.content,/"isError":true|"state":"failed"|"status":"failed"/,reply.content);
-  assert.match(toolJson(task.toolReplies,'read_artifact').content,/Original input revision one/);
+  assert.match(toolJson(task.toolReplies,projectArtifactReader).content,/Original input revision one/);
   assert.equal(toolJson(task.toolReplies,'materialize_artifact').version_id,v1.id,JSON.stringify(task.toolReplies));
   assert.ok(toolJson(task.toolReplies,'declare_artifact',2).version,JSON.stringify(task.toolReplies));
   const report=(await json(`/api/sessions/${task.session.id}/artifacts`)).find(item=>item.name==='report.md');const [reportVersion]=await json(`/api/sessions/${task.session.id}/artifacts/${report.id}/versions`);

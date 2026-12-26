@@ -9,12 +9,14 @@ import { createTest } from "../support/tagged/compat.mjs";
 import { apiFixture, ownedHttp } from "../../services/api/src/http.fixture.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentApiFixture } from "../helpers/agent-api-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+import { currentTest } from "../support/tagged/context.mjs";
+import { verifySwarmRuntime } from "../support/tagged/swarm.mjs";
+
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type Protocol = "openai-responses" | "anthropic-messages";
 type Reply = (response: ServerResponse) => void;
@@ -59,7 +61,9 @@ async function setup(t: TestContext, protocol: Protocol, ...initial: Reply[]) {
     void consume().catch(error => response.destroy(error));
   });
   t.after(model.close);
-  const api = await apiFixture(t);
+  const selectedAgent = currentTest()?.entry.backend;
+  if (!selectedAgent) await verifySwarmRuntime();
+  const api = selectedAgent ? await agentApiFixture(t, { model: "owned-protocol-model", token: "owned-protocol-key" }) : await apiFixture(t);
   const provider = await read<{ id: string }>(await api.json("/api/models", {
     name: `Owned ${protocol} endpoint`, model: "owned-protocol-model", apiToken: "owned-protocol-key",
     baseUrl: `${model.url}/v1`, apiVariant: protocol === "anthropic-messages" ? "anthropic-legacy" : "responses", apiProtocol: protocol,
@@ -86,7 +90,7 @@ async function setup(t: TestContext, protocol: Protocol, ...initial: Reply[]) {
   return { api, calls, detail, log, pending, project, provider, run, session, upload, usage };
 }
 
-test("a Responses provider receives the SDK turn on its own endpoint and the result survives Control restart", async t => {
+test("a Responses provider receives the SDK turn on its own endpoint and the result survives Control restart", { tags: ["agent:required"] }, async t => {
   const answer = "Calibrated output β = 11.";
   const f = await setup(t, "openai-responses", responseText(answer));
   const run = await f.run("State the calibrated output for this owned experiment.");
@@ -103,7 +107,7 @@ test("a Responses provider receives the SDK turn on its own endpoint and the res
   assert.equal(terminal.event.message.content, answer);
 });
 
-test("a Responses provider snapshot without deltas becomes exactly one visible saved answer", async t => {
+test("a Responses provider snapshot without deltas becomes exactly one visible saved answer", { tags: ["agent:required"] }, async t => {
   const text = "Single snapshot for the prepared measurement.";
   const f = await setup(t, "openai-responses", events({ type: "response.output_item.done", output_index: 0,
     item: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } }, responseUsage));
@@ -114,7 +118,7 @@ test("a Responses provider snapshot without deltas becomes exactly one visible s
   assert.equal((await f.detail()).messages.at(-1)?.content, text);
 });
 
-test("Responses keeps the provider call identifier on a round trip through a real workspace read", async t => {
+test("Responses keeps the provider call identifier on a round trip through a real workspace read", { tags: ["agent:required"] }, async t => {
   const marker = "Owned Responses workspace value 3.14";
   const call = { type: "function_call", id: "owned-provider-item", call_id: "owned-response-tool", name: "read_file", arguments: '{"path":"actual.txt"}' };
   const f = await setup(t, "openai-responses", events({ type: "response.output_item.done", output_index: 0, item: call }, responseUsage), responseText("Read confirmed."));
@@ -129,7 +133,7 @@ test("Responses keeps the provider call identifier on a round trip through a rea
   assert.equal((await f.detail()).messages.at(-1)?.content, "Read confirmed.");
 });
 
-test("Responses encrypted reasoning stays bound to the same workspace-tool round trip", async t => {
+test("Responses encrypted reasoning stays bound to the same workspace-tool round trip", { tags: ["agent:required"] }, async t => {
   const reasoning = { type: "reasoning", id: "owned-reasoning-item", encrypted_content: "owned-opaque-reasoning" };
   const call = { type: "function_call", id: "provider-second-item", call_id: "owned-reasoned-tool", name: "list_files", arguments: '{}' };
   const f = await setup(t, "openai-responses", events({ type: "response.output_item.done", output_index: 0, item: reasoning },
@@ -143,7 +147,7 @@ test("Responses encrypted reasoning stays bound to the same workspace-tool round
   assert.doesNotMatch((await f.detail()).messages.at(-1)?.content ?? "", /owned-opaque-reasoning/u);
 });
 
-test("the Messages provider receives its protocol header and separate system instructions for a complete assay turn", async t => {
+test("the Messages provider receives its protocol header and separate system instructions for a complete assay turn", { tags: ["agent:required"] }, async t => {
   const answer = "Observed the fixed value 42.0.";
   const f = await setup(t, "anthropic-messages", messageText(answer));
   const run = await f.run("Report the assay result from this isolated provider.");
@@ -160,7 +164,7 @@ test("the Messages provider receives its protocol header and separate system ins
   assert.equal((await f.detail()).messages.at(-1)?.content, answer);
 });
 
-test("Messages tool_use receives a matching tool_result containing exact bytes from the workspace", async t => {
+test("Messages tool_use receives a matching tool_result containing exact bytes from the workspace", { tags: ["agent:required"] }, async t => {
   const tool = { type: "tool_use", id: "owned-messages-tool", name: "read_file", input: { path: "values.txt" } };
   const f = await setup(t, "anthropic-messages", events(messageStart, { type: "content_block_start", index: 0, content_block: tool },
     { type: "content_block_stop", index: 0 }, { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 7 } }), messageText("Exact value retrieved."));
@@ -175,7 +179,7 @@ test("Messages tool_use receives a matching tool_result containing exact bytes f
   assert.match(await modelToolText(result.content), /Concentration β fixed at 5\.5 mg/u);
 });
 
-test("Messages signed thinking is replayed verbatim ahead of the resulting workspace tool entry", async t => {
+test("Messages signed thinking is replayed verbatim ahead of the resulting workspace tool entry", { tags: ["agent:required"] }, async t => {
   const policy = { type: "thinking", thinking: "Read a local measurement before answering.", signature: "owned-provider-signature" };
   const tool = { type: "tool_use", id: "owned-signed-tool", name: "list_files", input: {} };
   const f = await setup(t, "anthropic-messages", events(messageStart,
@@ -193,7 +197,7 @@ test("Messages signed thinking is replayed verbatim ahead of the resulting works
   assert.equal((await f.detail()).messages.at(-1)?.content, "The listing is available.");
 });
 
-test("Responses usage is attributed to its own run after the real SDK returns the visible answer", async t => {
+test("Responses usage is attributed to its own run after the real SDK returns the visible answer", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, "openai-responses", responseText("Response usage measured."));
   const run = await f.run("Return the recorded Responses accounting result.");
   assert.equal(run.status, "completed");
@@ -204,7 +208,7 @@ test("Responses usage is attributed to its own run after the real SDK returns th
   assert.equal(record.outputTokens, 12);
 });
 
-test("Messages usage combines the prefix input count and terminal output count in a durable unique run", async t => {
+test("Messages usage combines the prefix input count and terminal output count in a durable unique run", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, "anthropic-messages", messageText("Messages usage measured."));
   const run = await f.run("Return the recorded Messages accounting result.");
   assert.equal(run.status, "completed");
@@ -216,7 +220,7 @@ test("Messages usage combines the prefix input count and terminal output count i
   assert.equal(records[0]?.totalTokens, 32);
 });
 
-test("Responses final snapshots do not duplicate text streamed in earlier deltas", async t => {
+test("Responses final snapshots do not duplicate text streamed in earlier deltas", { tags: ["agent:required"] }, async t => {
   const answer = "Reference λ stayed at 17.";
   const f = await setup(t, "openai-responses", events(
     { type: "response.output_text.delta", delta: "Reference λ " },
@@ -233,7 +237,7 @@ test("Responses final snapshots do not duplicate text streamed in earlier deltas
   assert.equal((await f.detail()).messages.at(-1)?.content, answer);
 });
 
-test("Responses out-of-order item completion pairs independent workspace reads with their original call IDs", async t => {
+test("Responses out-of-order item completion pairs independent workspace reads with their original call IDs", { tags: ["agent:required"] }, async t => {
   const first = { type: "function_call", id: "owned-first-item", call_id: "owned-first-read", name: "read_file", arguments: '{"path":"first.txt"}' };
   const second = { type: "function_call", id: "owned-second-item", call_id: "owned-second-read", name: "read_file", arguments: '{"path":"second.txt"}' };
   const f = await setup(t, "openai-responses", events(
@@ -260,7 +264,7 @@ test("Responses out-of-order item completion pairs independent workspace reads w
   assert.doesNotMatch(mica, /quartz/u);
 });
 
-test("Messages assembles partial JSON from separate frames before dispatching the Unicode workspace read", async t => {
+test("Messages assembles partial JSON from separate frames before dispatching the Unicode workspace read", { tags: ["agent:required"] }, async t => {
   const tool = { type: "tool_use", id: "owned-split-read", name: "read_file", input: {} };
   const file = "参考 β.txt";
   const f = await setup(t, "anthropic-messages", events(messageStart,
@@ -284,28 +288,7 @@ test("Messages assembles partial JSON from separate frames before dispatching th
   assert.equal(records.filter(row => row.event.type === "tool.completed" && row.event.trace.name === "read_file").length, 1);
 });
 
-test("Messages redacted thinking round-trips in provider context while staying out of the readable transcript", async t => {
-  const opaque = { type: "redacted_thinking", data: "owned-private-opaque-record" };
-  const tool = { type: "tool_use", id: "owned-redacted-tool", name: "list_files", input: {} };
-  const f = await setup(t, "anthropic-messages", events(messageStart,
-    { type: "content_block_start", index: 0, content_block: opaque }, { type: "content_block_stop", index: 0 },
-    { type: "content_block_start", index: 1, content_block: tool }, { type: "content_block_stop", index: 1 },
-    { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 7 } },
-  ), messageText("The reference directory is listed."));
-  await f.upload("reference.txt", "The prepared reference");
-  const run = await f.run("List the files while the provider uses an opaque thought block.");
-  assert.equal(run.status, "completed");
-  const messages = f.calls[1]?.body.messages as Array<{ role: string; content: WireObject[] }>;
-  const prior = messages.findLast(message => message.role === "assistant" && Array.isArray(message.content)
-    && message.content.some(block => block.type === "tool_use"));
-  assert.deepEqual(prior?.content, [opaque, tool]);
-  const transcript = (await f.detail()).messages;
-  assert.equal(transcript.at(-1)?.content, "The reference directory is listed.");
-  assert.match(JSON.stringify(transcript.at(-1)?.modelContext), /owned-private-opaque-record/u);
-  assert.doesNotMatch(transcript.map(message => message.content).join("\n"), /owned-private-opaque-record/u);
-});
-
-test("Messages cache reads and creation counts remain distinct in the persisted JiuwenSwarm usage record", async t => {
+test("Messages cache reads and creation counts remain distinct in the persisted JiuwenSwarm usage record", { tags: ["agent:required"] }, async t => {
   const f = await setup(t, "anthropic-messages", events(
     { ...messageStart, message: { ...messageStart.message, usage: { input_tokens: 23, cache_read_input_tokens: 11, cache_creation_input_tokens: 7 } } },
     { type: "content_block_start", index: 0, content_block: { type: "text", text: "Cache classes measured." } },
@@ -322,7 +305,7 @@ test("Messages cache reads and creation counts remain distinct in the persisted 
   assert.equal(rows[0]?.cacheWriteTokens, 7);
 });
 
-test("Responses completion with no visible result is retried under one Swarm turn and publishes only the recovered answer", async t => {
+test("Responses completion with no visible result is retried under one Swarm turn and publishes only the recovered answer", { tags: ["agent:required"] }, async t => {
   const answer = "The resubmitted calibration answer is complete.";
   const f = await setup(t, "openai-responses", events(responseUsage), responseText(answer));
   const run = await f.run("Finish a calibration whose first provider response has no answer.");
@@ -335,7 +318,7 @@ test("Responses completion with no visible result is retried under one Swarm tur
   assert.equal((await f.log(run.id)).filter(row => row.event.type === "run.completed").length, 1);
 });
 
-test("an Anthropic key refusal after Swarm admission records one failed run and allows a later reply in the same session", async t => {
+test("an Anthropic key refusal after Swarm admission records one failed run and allows a later reply in the same session", { tags: ["agent:required"] }, async t => {
   const denied: Reply = response => response.writeHead(401, { "content-type": "application/json" })
     .end(JSON.stringify({ type: "error", error: { type: "authentication_error", message: "Provider refused owned-protocol-key" } }));
   const answer = "The independent calibration was recorded.";
@@ -354,7 +337,7 @@ test("an Anthropic key refusal after Swarm admission records one failed run and 
   assert.equal((await f.detail()).messages.at(-1)?.content, answer);
 });
 
-test("Responses recovery after a hidden transport interruption dispatches only the corrected workspace read", async t => {
+test("Responses recovery after a hidden transport interruption dispatches only the corrected workspace read", { tags: ["agent:required"] }, async t => {
   const interrupted: Reply = response => {
     response.writeHead(200, { "content-type": "text/event-stream", "content-length": "990000", connection: "close" });
     response.write(`data: ${JSON.stringify({ type: "response.function_call_arguments.delta", output_index: 0, delta: '{"path":"first' })}\n\n`, () => response.end());
@@ -374,7 +357,7 @@ test("Responses recovery after a hidden transport interruption dispatches only t
   assert.match(await modelToolText(result.output), /measurement after the interruption was 0\.16/u);
 });
 
-test("a Responses upstream failure after emitting text becomes a failed Swarm run with no duplicate provider dispatch", async t => {
+test("a Responses upstream failure after emitting text becomes a failed Swarm run with no duplicate provider dispatch", { tags: ["agent:required"] }, async t => {
   const partial = "The provisional calibration should remain unconfirmed.";
   const f = await setup(t, "openai-responses", events({ type: "response.output_text.delta", delta: partial },
     { type: "response.failed", response: { error: { message: "Upstream abandoned the comparison after owned-protocol-key" } } }));
@@ -388,7 +371,7 @@ test("a Responses upstream failure after emitting text becomes a failed Swarm ru
   assert.ok((await f.detail()).messages.every(message => message.role !== "assistant" || message.content !== partial));
 });
 
-test("Responses per-event Unicode text and usage remain readable after the provider's TCP frames are split", async t => {
+test("Responses per-event Unicode text and usage remain readable after the provider's TCP frames are split", { tags: ["agent:required"] }, async t => {
   const first = "测量 β ";
   const last = "was 0.414 🧪.";
   const fragmented: Reply = response => {

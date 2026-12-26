@@ -1,12 +1,13 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import type { ArtifactReviewRun, ScientificArtifact, ScientificArtifactVersion } from "@sciencediscovery/schema";
 import { SessionStore } from "./store.js";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 test("R2-CAPI-018 actual Native declarations coalesce latest versions per source Run while a report published during review receives a later durable task", { timeout: 220000 }, async context => {
-  const f = await nativeArtifactFixture(context);
+  const f = await agentArtifactFixture(context);
   const first = await f.upload("batch-input-a1.md", "# First report A\nOwned preliminary observation one.\n");
   const second = await f.upload("batch-input-a2.md", "# Latest report A\nOwned preliminary observation two.\n");
   const third = await f.upload("batch-input-b.md", "# Report B\nAn independent owned observation.\n");

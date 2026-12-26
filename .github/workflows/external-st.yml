@@ -38,7 +38,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [standard, sdk, privileged]
+        fixture:
+          - standard
+          - sdk
+          - privileged
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,7 +49,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: "24.22.3"
           cache: ${{ matrix.fixture == 'privileged' && 'pnpm' || '' }}
       - uses: astral-sh/setup-uv@v6
         with:
@@ -91,29 +94,8 @@ jobs:
             echo "SCIENCE_ST_NEO4J_HOME=$RUNNER_TEMP/neo4j-community-5.26.18"
             echo "SCIENCE_ST_JAVA_HOME=$JAVA_HOME"
           } >> "$GITHUB_ENV"
-      - name: Use local JiuwenSwarm cache
-        if: ${{ matrix.fixture == 'standard' }}
-        env:
-          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
-        run: bash .ci/use-local-swarm-cache.sh
-      - name: Cache the pinned Swarm SDK
-        if: ${{ matrix.fixture != 'standard' }}
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/st-jiuwenswarm/src
-          key: jiuwenswarm-ext-${{ matrix.fixture }}-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
-      - name: Provision the pinned Swarm SDK
-        env:
-          SCIENCE_AGENT_JIUWENSWARM_OVERRIDES: "1"
-          JIUWENSWARM_SRC: ${{ env.JIUWENSWARM_SRC || format('{0}/st-jiuwenswarm/src', runner.temp) }}
-          JIUWENSWARM_HOME: ${{ runner.temp }}/st-external-runtime/with-jiuwenswarm/home
-        run: |
-          if [[ "${{ matrix.fixture }}" != standard ]]; then
-            bash scripts/jiuwenswarm.sh setup
-          fi
-          echo "JIUWENSWARM_SRC=$JIUWENSWARM_SRC" >> "$GITHUB_ENV"
-          echo "SCIENCE_AGENT_TEST_SWARM_PYTHON=$JIUWENSWARM_SRC/.venv/bin/python" >> "$GITHUB_ENV"
-          echo "SCIENCE_ST_SWARM_PYTHON=$JIUWENSWARM_SRC/.venv/bin/python" >> "$GITHUB_ENV"
+      - name: Prepare pinned Hyperbot
+        uses: ./.github/actions/provision-tagged-hyperbot
       - name: Prepare the tagged ST workspace
         run: >-
           node test/support/tagged/shared.mjs prepare --category st
@@ -162,19 +144,20 @@ jobs:
           ST_FIXTURE: ${{ matrix.fixture }}
         run: |
           args=(--category st --tier l2 --status external --os linux --arch amd64
-                --npu none --model none --model mock --judge none --output .ci-results/st-external)
+                --npu none --model none --model mock --judge none
+                --backend hyperbot --output .ci-results/st-external)
           if [[ "$ST_FIXTURE" == privileged ]]; then
             # fanotify, ptrace, and the private OpenSSH namespace need real
             # kernel capabilities. Only this shard runs with elevated privileges.
             sudo --non-interactive -- env "PATH=$PATH" \
-              "GIT_CONFIG_COUNT=2" "GIT_CONFIG_KEY_0=safe.directory" "GIT_CONFIG_VALUE_0=$GITHUB_WORKSPACE" \
-              "GIT_CONFIG_KEY_1=safe.directory" "GIT_CONFIG_VALUE_1=$JIUWENSWARM_SRC" \
+              "GIT_CONFIG_COUNT=1" "GIT_CONFIG_KEY_0=safe.directory" "GIT_CONFIG_VALUE_0=$GITHUB_WORKSPACE" \
               "CI_E2E_PREPARED=$CI_E2E_PREPARED" "CI_RUNTIME_DIR=$CI_RUNTIME_DIR" \
-              "JIUWENSWARM_SRC=$JIUWENSWARM_SRC" \
               "SCIENCE_AGENT_TEST_SEA_NODE=$SCIENCE_AGENT_TEST_SEA_NODE" \
               "SCIENCE_AGENT_TEST_MICROMAMBA=$SCIENCE_AGENT_TEST_MICROMAMBA" \
               "SCIENCE_AGENT_TEST_CONDA_CACHE=$SCIENCE_AGENT_TEST_CONDA_CACHE" \
               "SCIENCE_AGENT_PYPI_INDEX=${SCIENCE_AGENT_PYPI_INDEX:-}" \
+              "SCIENCE_E2E_HYPERBOT_HOME=${SCIENCE_E2E_HYPERBOT_HOME:-}" \
+              "SCIENCE_E2E_HYPERBOT_PYTHON=${SCIENCE_E2E_HYPERBOT_PYTHON:-}" \
               node test/support/tagged/shared.mjs run "${args[@]}" --fixture privileged
           elif [[ "$ST_FIXTURE" == sdk ]]; then
             node test/support/tagged/shared.mjs run "${args[@]}" --fixture sdk
@@ -187,19 +170,27 @@ jobs:
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import { readFileSync } from 'node:fs';
+          const plan = JSON.parse(readFileSync('.ci-results/st-external/plan.json', 'utf8'));
           const result = JSON.parse(readFileSync('.ci-results/st-external/summary.json', 'utf8'));
           assert.ok(result.planned > 0, 'external ST selection must collect at least one identity');
           assert.equal(result.passed, result.planned);
+          const agentKeys = new Set(
+            plan.entries
+              .filter(entry => entry.tags?.includes('agent:required'))
+              .map(entry => entry.key),
+          );
+          assert.ok(
+            result.results
+              .filter(entry => agentKeys.has(entry.key))
+              .every(entry => entry.actualBackend === 'hyperbot'),
+            'every selected Agent case must report observed Hyperbot execution',
+          );
           NODE
       - name: Upload Linux external ST evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: st-external-results-${{ matrix.fixture }}
-          path: |
-            .ci-results/st-external
-            ${{ runner.temp }}/st-external-runtime/with-jiuwenswarm/jiuwenswarm-test.log
-            ${{ runner.temp }}/st-external-runtime/swarm/*/with-jiuwenswarm/jiuwenswarm-test.log
-            ${{ runner.temp }}/st-external-runtime/swarm/*/home/jiuwenswarm-*.log
+          path: .ci-results/st-external
           include-hidden-files: true
           if-no-files-found: warn

@@ -70,6 +70,7 @@ async function run() {
   }
   let swarm;
   let executionEnv = process.env;
+  const desktopHyperbot = mode === "round2-system" && process.env.ROUND2_SYSTEM_EXECUTOR === "hyperbot";
   const playwright = (output, extra = []) => spawnSync(process.execPath, [...args, "--output", resolve(resultDir, "test-results"), ...extra], {
     stdio: "inherit",
     env: { ...executionEnv, CI: "1", CI_RESULT_FILE: output, ROUND2_EVIDENCE_DIR: process.env.ROUND2_EVIDENCE_DIR || resultDir, PLAYWRIGHT_GREP: "" },
@@ -116,6 +117,9 @@ async function run() {
       const missing = specs.filter(file => !collected.has(file.split("/").at(-1)));
       if (missing.length) throw new Error(`Desktop selected specs were not collected: ${missing.join(", ")}`);
     }
+    if (desktopHyperbot && !process.env.SCIENCE_E2E_HYPERBOT_HOME?.trim()) {
+      return block("requires SCIENCE_E2E_HYPERBOT_HOME for the Hyperbot Desktop stack", plan);
+    }
     if (mode === "round2-system" && process.env.CI_DESKTOP_SYSTEM_SLICE === "main") {
       const count = Number(process.env.CI_DESKTOP_SYSTEM_CONCURRENCY || '1');
       if (![1, 4].includes(count)) throw new Error('Desktop System concurrency must be 1 or 4');
@@ -124,7 +128,7 @@ async function run() {
         return finish(summary, summary.exitCode);
       }
     }
-    if (mode.startsWith("round2-")) {
+    if (mode.startsWith("round2-") && !desktopHyperbot) {
       try {
         if (!process.env.SCIENCE_AGENT_ADAPTER_URL && process.platform !== "win32") {
           swarm = startSwarm({ root: process.cwd(), env: { ...process.env, CI_RUNTIME_DIR: resultDir,

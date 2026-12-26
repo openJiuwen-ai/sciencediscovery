@@ -17,6 +17,10 @@ const mainSmoke = 'test/api/agent_loop_smoke.ts';
 const sharedRuntime = /^(?:jiuwen_swarm\/|services\/adapter\/|scripts\/(?:jiuwenswarm\.mjs|swarm-patches\.py|with-jiuwenswarm\.sh)$|scripts\/lib\/|packages\/tools\/src\/(?:tool-visibility|deferred-tools)\.ts$)/u;
 const domainRoutes = [
   {
+    source: /^(?:vendor\/hyperbot\/|config\/hyperbot\/|services\/api\/src\/agent-run\/(?:hyperbot-|create-agent-run\.ts$)|test\/helpers\/(?:hyperbot-runtime\.mjs|agent-(?:api|artifact)-fixture\.ts)$)/u,
+    matches: entry => entry.backend === 'hyperbot' && entry.tags.includes('agent:required'),
+  },
+  {
     source: /^services\/launcher\/src\/(?!.*\.(?:test|st\.test)\.[cm]?[jt]sx?$).+\.[cm]?[jt]sx?$/u,
     matches: entry => /^(?:services\/launcher\/src\/|services\/api\/src\/launcher-)/u.test(entry.source),
   },

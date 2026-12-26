@@ -4,16 +4,16 @@
 import assert from "node:assert/strict";
 import type { ArtifactAnnotation, ArtifactVersionDiff, ScientificArtifact, ScientificArtifactVersion, Session, SessionDetail, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 import { apiFixture } from "./http.fixture.js";
 
-const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 type Api = Awaited<ReturnType<typeof apiFixture>>;
 type Owner = { id: string; firstSession: Session };
-type ModelFixture = Awaited<ReturnType<typeof nativeArtifactFixture>>;
+type ModelFixture = Awaited<ReturnType<typeof agentArtifactFixture>>;
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><text x="0" y="20">Owned label</text></svg>';
 
 async function readJson<T>(response: Response, status = 200) {
@@ -82,12 +82,15 @@ test("a boundary point normalizes the note and retains its exact coordinates and
   assert.deepEqual(await annotations(api, id, version.id), [created]);
 });
 
-test("an annotation at the exact right and bottom boundaries of an HTML version reaches the real model as a rectangle", async t => {
-  const f = await nativeArtifactFixture(t);
+test("an annotation at the exact right and bottom boundaries of an HTML version reaches the real model as a rectangle", {
+  tags: ["agent:required"],
+}, async t => {
+  const f = await agentArtifactFixture(t);
   const { version } = await put(f.api, f.sessionId, "chart.html", "<h1>Owned chart</h1><p>Observation</p>", "text/html");
   const pin = await readJson<ArtifactAnnotation>(await mark(f.api, f.sessionId, version.id, { note: "Review this area", x: 0.5, y: 0.75, width: 0.5, height: 0.25 }), 201);
   const run = await submit(f, { content: "Review my pinned region.", annotationIds: [pin.id] });
-  assert.equal((await f.settle(run)).status, "completed");
+  const settled = await f.settle(run);
+  assert.equal(settled.status, "completed", settled.error ?? "The annotated run did not complete");
   const detail = await readJson<SessionDetail>(await f.api.request(session(f.sessionId)));
   const user = detail.messages.find(item => item.role === "user");
   assert.deepEqual(user?.annotations?.map(item => [item.id, item.attachedMessageId, item.status]), [[pin.id, user?.id, "attached"]]);
@@ -136,12 +139,15 @@ test("archive allows reading historical annotations but accepts a new pin only a
   assert.deepEqual(await annotations(api, id, version.id), [first, second]);
 });
 
-test("submitting the same pending pin twice in one request attaches it once to the durable conversation message", async t => {
-  const f = await nativeArtifactFixture(t);
+test("submitting the same pending pin twice in one request attaches it once to the durable conversation message", {
+  tags: ["agent:required"],
+}, async t => {
+  const f = await agentArtifactFixture(t);
   const { version } = await put(f.api, f.sessionId, "deduplicated-plot.svg", svg, "image/svg+xml");
   const pin = await readJson<ArtifactAnnotation>(await mark(f.api, f.sessionId, version.id, { note: "Deduplicate this marked location", x: 0.2, y: 0.3 }), 201);
   const run = await submit(f, { content: "Use the same reference twice.", annotationIds: [pin.id, pin.id] });
-  assert.equal((await f.settle(run)).status, "completed");
+  const settled = await f.settle(run);
+  assert.equal(settled.status, "completed", settled.error ?? "The annotated run did not complete");
   await reopen(f.api);
   const details = await readJson<SessionDetail>(await f.api.request(session(f.sessionId)));
   const user = details.messages.find(message => message.role === "user");
@@ -151,12 +157,21 @@ test("submitting the same pending pin twice in one request attaches it once to t
   assert.equal(stored?.status, "attached");
   const userWire = f.modelRequests.flatMap(request => request.messages as Array<{ role: string; content: unknown }>)
     .filter(message => message.role === "user");
-  assert.equal(userWire.filter(message => JSON.stringify(message.content).includes("Deduplicate this marked location")).length, 1);
-  assert.ok(userWire.some(message => JSON.stringify(message.content).split("Deduplicate this marked location").length === 2));
+  const note = "Deduplicate this marked location";
+  const carryingNote = userWire.filter(message => JSON.stringify(message.content).includes(note));
+  assert.equal(carryingNote.length, 1);
+  const { content } = carryingNote[0]!;
+  // Hyperbot appends a protected copy of the request as a run contract.
+  // The annotation must occur once in each copy of the request.
+  const copies = typeof content === "string" ? content.split("\n\n<run_contract>\n") : [JSON.stringify(content)];
+  assert.ok(copies.length <= 2, "The request included more than one run contract");
+  for (const copy of copies) assert.equal(copy.split(note).length - 1, 1);
 });
 
-test("a missing marker in a mixed annotation batch leaves the valid marker pending for a real later turn", async t => {
-  const f = await nativeArtifactFixture(t);
+test("a missing marker in a mixed annotation batch leaves the valid marker pending for a real later turn", {
+  tags: ["agent:required"],
+}, async t => {
+  const f = await agentArtifactFixture(t);
   const { version } = await put(f.api, f.sessionId, "mixed-annotation-plot.svg", svg, "image/svg+xml");
   const pin = await readJson<ArtifactAnnotation>(await mark(f.api, f.sessionId, version.id, { note: "Keep this valid marker", x: 0.2, y: 0.3 }), 201);
   const bad = await submit(f, { content: "This batch contains a missing marker.", annotationIds: [pin.id, "owned-unknown-pin"] });
@@ -164,8 +179,10 @@ test("a missing marker in a mixed annotation batch leaves the valid marker pendi
   assert.deepEqual(await annotations(f.api, f.sessionId, version.id), [pin]);
   assert.equal(f.modelRequests.length, 0);
   const valid = await submit(f, { content: "Retry using the valid marker.", annotationIds: [pin.id] });
-  assert.equal((await f.settle(valid)).status, "completed");
+  const settled = await f.settle(valid);
+  assert.equal(settled.status, "completed", settled.error ?? "The annotated run did not complete");
   assert.equal((await annotations(f.api, f.sessionId, version.id))[0]?.status, "attached");
+  assert.ok(f.modelRequests.some(request => JSON.stringify(request.messages).includes("Keep this valid marker")));
 });
 
 test("a version comparison accepts a nonadjacent base and still identifies the immediately preceding version by default", async t => {

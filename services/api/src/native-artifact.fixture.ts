@@ -5,7 +5,7 @@ import type { ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificA
 import { apiFixture, discoverOwnedModelTool, ownedHttp } from "./http.fixture.js";
 import type { ApiServerDependencies, ServerConfig } from "./http/index.js";
 import type { SessionStore } from "./store.js";
-
+type ArtifactModel = { url: string; token: string; model: string };
 
 export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => boolean, timeoutMs = 15000): Promise<T> {
   const deadline = performance.now() + timeoutMs; let last: T | undefined;
@@ -30,11 +30,22 @@ function currentPrompt(body: Record<string, unknown>): string {
 
 export async function nativeArtifactFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {},
   respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies,
-  { discoverDeferredTools = false, isolateBackgroundWakes = false,
-    createSessionStore }: {
+  {
+    discoverDeferredTools = false,
+    isolateBackgroundWakes = false,
+    createSessionStore,
+    makeApi = (test, config, deps) => apiFixture(test, config, deps, { createSessionStore }),
+  }: {
     discoverDeferredTools?: boolean;
     isolateBackgroundWakes?: boolean;
     createSessionStore?: (root: string, config: ServerConfig) => SessionStore;
+    makeApi?: (
+      context: Parameters<typeof apiFixture>[0],
+      overrides: Partial<ServerConfig>,
+      dependencies: ApiServerDependencies | undefined,
+      model: ArtifactModel,
+      options?: { createSessionStore?: (root: string, config: ServerConfig) => SessionStore },
+    ) => ReturnType<typeof apiFixture>;
   } = {}) {
   type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string; discover?: boolean; prompt?: string };
   const planned: Array<PlannedTool | PlannedTool[]> = [];
@@ -99,8 +110,9 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
     const finish = () => send(delta, reply?.finishReason ?? (tools.length ? "tool_calls" : "stop"));
     if (control.hold || (control.holdAt > 0 && modelRequests.length >= control.holdAt)) pending.push(finish); else finish();
   }); context.after(model.close);
-  const api = await apiFixture(context, overrides, dependencies, { createSessionStore });
-  const profile = await api.json("/api/models", { name: "owned native artifact", model: "owned-native", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-native-token", baseUrl: `${model.url}/v1` }, "POST");
+  const agentModel = { url: `${model.url}/v1`, token: "owned-native-token", model: "owned-native" };
+  const api = await makeApi(context, overrides, dependencies, agentModel, createSessionStore ? { createSessionStore } : undefined);
+  const profile = await api.json("/api/models", { name: "owned native artifact", model: agentModel.model, apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: agentModel.token, baseUrl: agentModel.url }, "POST");
   assert.equal(profile.status, 201);
   const created = await api.json("/api/projects", { name: "owned native artifact lifecycle" }, "POST");
   assert.equal(created.status, 201);

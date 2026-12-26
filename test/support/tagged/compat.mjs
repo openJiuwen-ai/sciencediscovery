@@ -57,7 +57,23 @@ export function createTest(file, options) {
   if (!declares(tags, 'os', hostOs)) unmet.push('os');
   if (!declares(tags, 'arch', hostCpu)) unmet.push('arch');
   if (!unmet.length && tags.includes('swarm:required') && swarmMissing()) return inapplicable(swarmUnavailable);
-  if (!unmet.length) return native;
+  if (!unmet.length && tags.includes('agent:required')) return inapplicable('requires a tagged plan with an explicit Agent backend');
+  if (!unmet.length && !options?.runtimeCaseTags) return native;
+  if (!unmet.length) {
+    // Runtime-bound cases belong to the frozen plan. Ordinary cases sharing
+    // the file can still run through the package's node --test command.
+    const test = new Proxy(native.test, { apply(target, receiver, args) {
+      const [name, options, body] = args;
+      if (options?.tags?.includes('agent:required')) {
+        return native.test(name, { skip: 'requires a tagged plan with an explicit Agent backend' }, body);
+      }
+      if (options?.tags?.includes('swarm:required') && swarmMissing()) {
+        return native.test(name, { skip: swarmUnavailable }, body);
+      }
+      return Reflect.apply(target, receiver, args);
+    } });
+    return { ...native, test, it: test };
+  }
   const declared = tags.filter(tag => unmet.some(group => tag.startsWith(`${group}:`)));
   return inapplicable(`host ${hostOs}/${hostCpu} is not declared by ${declared.join(', ')}`);
 }

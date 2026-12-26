@@ -10,17 +10,17 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { CustomMcpServerDetails, McpInvocation, McpSourceManifest, SessionRun } from "../../packages/schema/src/index.js";
-import { apiFixture, discoverOwnedModelTool, ownedHttp } from "../../services/api/src/http.fixture.js";
+import { discoverOwnedModelTool, ownedHttp } from "../../services/api/src/http.fixture.js";
 import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { currentTest } from "../support/tagged/context.mjs";
+import { agentApiFixture } from "../helpers/agent-api-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external", "fixture:sdk"],
 });
-before(verifySwarmRuntime);
 
 const path = "/api/mcp/servers";
 const toolName = "read_measurement";
@@ -129,7 +129,9 @@ async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
   });
   t.after(provider.close);
 
-  const api = await apiFixture(t, {}, { mcpTransport: undefined, disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id) });
+  const api = await agentApiFixture(t, { model: "owned-instrument-model", token: "owned-instrument-fixture" }, {}, {
+    mcpTransport: undefined, disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id),
+  });
   const model = await json<{ id: string }>(await api.json("/api/models", { name: "Owned instrument model", model: "owned-instrument-model",
     apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-instrument-fixture", baseUrl: `${provider.url}/v1` }, "POST"), 201);
   const project = await json<{ id: string }>(await api.json("/api/projects", { name: "Owned instrument collaboration" }, "POST"), 201);
@@ -272,8 +274,15 @@ test("Swarm keeps shallow MCP observations when deep structured context crosses 
 test("an MCP result over the total model-view budget retains the invocation while returning a bounded Swarm preview", async t => {
   const segments = Object.fromEntries(Array.from({ length: 15 }, (_, index) => ["part_" + index, String(index).padStart(2, "0").repeat(1950)]));
   const result = await projectResult(t, { content: [{ type: "text", text: "Long spectral observations" }], structuredContent: segments });
-  assert.equal(result.view.truncated, true);
-  assert.equal(typeof result.view.preview, "string");
+  const parsed = JSON.parse(result.content) as { status?: string; text?: string; result_id?: string; next_offset?: number };
+  if (currentTest()?.entry.backend === "hyperbot" && parsed.status === "partial") {
+    assert.ok(parsed.result_id);
+    assert.match(parsed.text ?? "", /Long spectral observations/u);
+    assert.ok((parsed.next_offset ?? 0) > 0);
+  } else {
+    assert.equal(result.view.truncated, true);
+    assert.equal(typeof result.view.preview, "string");
+  }
   assert.ok(result.normalizedBytes > 48 * 1024);
   assert.ok(Buffer.byteLength(result.content, "utf8") <= 48 * 1024);
 });
@@ -397,7 +406,7 @@ test("a non-string sample from the Swarm model is rejected before the MCP reques
   const server = await f.save("/typed-input", "input-schema");
   const session = await f.session([server.id]);
   const invalid = await f.run(session, [{ server: server.id, sample: 17 }]);
-  assert.match(invalid.contents[0]!, /string|invalid (arguments|parameters)/i);
+  assert.match(invalid.contents[0]!, /string|invalid (arguments|parameters)|arguments invalid/i);
   assert.equal(f.calls.length, 0);
   const corrected = await f.run(session, [{ server: server.id, sample: "sample-17" }]);
   assert.match(corrected.contents[0]!, /sample-17/);

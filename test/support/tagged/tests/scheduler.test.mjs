@@ -142,6 +142,18 @@ test('a test declares JiuwenSwarm; neither its directory nor its file does', () 
   assert.equal(groups[1].name, 'services/api/src/server.test.ts');
 });
 
+test('Agent runtime cases split from ordinary cases in the same file', () => {
+  const source = 'services/api/src/artifact-annotation-diff.st.test.ts';
+  const plain = entry(source, 'preview');
+  const agent = entry(source, 'model turn', ['agent:required']);
+  const [ordinary, hyperbot] = planGroups([plain, { ...agent, backend: 'hyperbot' }]);
+  assert.deepEqual(ordinary.entries, [plain]);
+  assert.equal(hyperbot.name, `${source}.hyperbot`);
+  assert.equal(hyperbot.resource, null);
+  const [, swarm] = planGroups([plain, { ...agent, backend: 'jiuwenswarm' }]);
+  assert.equal(swarm.resource, SWARM);
+});
+
 test('undeclared groups overlap up to the worker count; declared ones never overlap, even across files', async () => {
   const files = ['a', 'b', 'c', 'd', 'e', 'f'].map(name => `services/api/src/${name}.test.ts`);
   const entries = files.flatMap((file, index) => [

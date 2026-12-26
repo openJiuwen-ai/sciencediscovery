@@ -22,8 +22,26 @@ test("R2-APP-022 authoritative permission catalog removes a migrated terminal re
   const negative = await product.api(`/api/projects/${workspace.id}/sessions`, { title: "Pending residual history", approvalMode: "ask_for_dangerous" });
   await page.reload();
   for (const [id, title] of [[workspace.sessionId, "Allowed residual history"], [negative.id, "Pending residual history"]]) {
-    await page.locator(".side-session").filter({ hasText: title }).click(); await expect(page.locator(".side-row.is-active .side-session-name")).toHaveText(title);
-    await page.locator(".composer textarea").fill(`Create an actual completed turn for ${title}`); await page.getByRole("button", { name: "Send", exact: true }).click();
+    const activeRow = page.locator(".side-row.is-active .side-session-name");
+    const activeTitle = (await activeRow.count()) > 0 ? await activeRow.first().textContent() : null;
+    if (activeTitle?.trim() !== title) {
+      const loaded = page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === `/api/sessions/${encodeURIComponent(id)}` &&
+          response.ok(),
+      );
+      await page.locator(".side-session").filter({ hasText: title }).click();
+      await loaded;
+    }
+    await expect(page.locator(".side-row.is-active .side-session-name")).toHaveText(title);
+    const prompt = `Create an actual completed turn for ${title}`;
+    const composer = page.locator(".composer textarea");
+    await composer.fill(prompt);
+    await expect(composer).toHaveValue(prompt);
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await expect(send).toBeEnabled();
+    await send.click();
     await expect.poll(async () => (await product.api(`/api/sessions/${id}/runs`)).at(-1)?.status).toBe("completed");
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   }

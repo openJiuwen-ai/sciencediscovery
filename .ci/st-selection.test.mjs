@@ -188,6 +188,7 @@ test('Desktop gate selects system suites only when the suite files are installed
 test('static reverse import graph and domain routes select targeted STs without full-plan fallback', async (context) => {
   const crossPackageSt = entry('services/api/src/agent-tools.st.test.ts');
   const nonSwarmHyperbotSt = entry('services/launcher/src/serve-lifecycle.st.test.ts');
+  const hyperbotAgentSt = { ...entry('services/api/src/artifact-annotation-diff.st.test.ts', 'agent', 'node', ['agent:required']), backend: 'hyperbot' };
   const swarmOnlySt = entry('services/api/src/swarm-tool-batch-lifecycle.st.test.ts', 'swarm-only', 'node', ['swarm:required']);
   const unrelatedSt = entry('services/api/src/paper-review-bounds.st.test.ts');
 
@@ -206,11 +207,12 @@ test('static reverse import graph and domain routes select targeted STs without 
   assert.ok(!result.entries.includes(unrelatedSt));
 
   const hyperbotResult = selectMainSt(
-    [smoke, nonSwarmHyperbotSt, swarmOnlySt, unrelatedSt],
+    [smoke, nonSwarmHyperbotSt, hyperbotAgentSt, swarmOnlySt, unrelatedSt],
     ['vendor/hyperbot/server.py'],
     { entries: [] },
   );
   assert.ok(hyperbotResult.entries.includes(nonSwarmHyperbotSt));
+  assert.ok(hyperbotResult.entries.includes(hyperbotAgentSt));
   assert.ok(!hyperbotResult.entries.includes(swarmOnlySt));
   assert.ok(!hyperbotResult.entries.includes(unrelatedSt));
 

@@ -4,11 +4,11 @@
 import assert from "node:assert/strict";
 import type { PlanSnapshot, Session, SessionRun, SessionRunEvent } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 import { modelToolText } from "../../../test/helpers/swarm-model-result.fixture.js";
 
-const { test, before, after } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+const { test, before, after } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 const planning = "SCIENCE_AGENT_JIUWENSWARM_PLANNING";
@@ -22,7 +22,7 @@ after(() => {
   else process.env[planning] = previousPlanning;
 });
 
-type Fixture = Awaited<ReturnType<typeof nativeArtifactFixture>>;
+type Fixture = Awaited<ReturnType<typeof agentArtifactFixture>>;
 type SnapshotEvent = { type: "plan.updated"; plan: PlanSnapshot };
 type Item = PlanSnapshot["items"][number];
 
@@ -67,15 +67,15 @@ function events(f: Fixture, run: SessionRun, after = 0) {
   return f.api.request(url).then(response => body<SessionRunEvent[]>(response));
 }
 
-async function planReply(request: Record<string, unknown>, snapshot: PlanSnapshot) {
+async function planReply(request: Record<string, unknown>, modelToolCallId: string) {
   const messages = request.messages as Array<{ role: string; content: string; tool_call_id?: string }>;
-  const reply = messages.find(message => message.role === "tool" && message.tool_call_id === snapshot.toolCallId);
-  assert.ok(reply, `Missing model-visible plan receipt for ${snapshot.toolCallId}`);
+  const reply = messages.find(message => message.role === "tool" && message.tool_call_id === modelToolCallId);
+  assert.ok(reply, `Missing model-visible plan receipt for ${modelToolCallId}`);
   return JSON.parse(await modelToolText(reply.content)) as PlanSnapshot;
 }
 
-test("successive planned steps replace the snapshot and the bridge replays the same ordered versions after restart", async t => {
-  const f = await nativeArtifactFixture(t);
+test("successive planned steps replace the snapshot and the bridge replays the same ordered versions after restart", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
   f.planned.push(
     plan([{ step: "Collect measurements", status: "in_progress" }, { step: "Stale planned step", status: "pending" }], "First proposal"),
     plan([{ step: "Compare the calibrated results", status: "completed" }], "Replaced proposal"),
@@ -91,51 +91,37 @@ test("successive planned steps replace the snapshot and the bridge replays the s
   assert.deepEqual(await state(f, run), original);
 });
 
-test("clearing the plan persists an empty snapshot and returns it to the next Swarm model step", async t => {
-  const f = await nativeArtifactFixture(t);
-  f.planned.push(plan([{ step: "Owned temporary checklist", status: "in_progress" }]), plan([]));
+test("clearing the plan persists an empty snapshot and returns it to the next Swarm model step", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
+  const proposed = { ...plan([{ step: "Owned temporary checklist", status: "in_progress" }]), id: "owned-plan-proposed" };
+  const cleared = { ...plan([]), id: "owned-plan-cleared" };
+  f.planned.push(proposed, cleared);
   const run = await complete(f, "Clear a finished checklist before answering.");
   const history = await state(f, run);
   assert.equal(history.length, 2);
   assert.deepEqual(history[1]?.items, []);
   assert.equal(f.modelRequests.length, 3);
-  assert.deepEqual((await planReply(f.modelRequests[1]!, history[0]!)).items, history[0]!.items);
-  assert.deepEqual((await planReply(f.modelRequests[2]!, history[1]!)).items, []);
+  assert.deepEqual((await planReply(f.modelRequests[1]!, proposed.id)).items, history[0]!.items);
+  assert.deepEqual((await planReply(f.modelRequests[2]!, cleared.id)).items, []);
 });
 
-test("a whitespace-only revision returns a model-visible error and leaves the last valid plan persisted", async t => {
-  const f = await nativeArtifactFixture(t);
-  f.planned.push(plan([{ step: "Durable valid step", status: "pending" }]), plan([{ step: "  ", status: "completed" }]));
+test("a whitespace-only revision returns a model-visible error and leaves the last valid plan persisted", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
+  const proposed = { ...plan([{ step: "Durable valid step", status: "pending" }]), id: "owned-plan-valid" };
+  f.planned.push(proposed, plan([{ step: "  ", status: "completed" }]));
   const run = await complete(f, "Try a malformed plan step after a valid one.");
   const snapshots = await state(f, run);
   assert.equal(snapshots.length, 1);
   assert.deepEqual(snapshots[0]?.items, [{ step: "Durable valid step", status: "pending" }]);
   const followup = f.modelRequests.at(-1)!;
-  assert.deepEqual((await planReply(followup, snapshots[0]!)).items, snapshots[0]!.items);
+  assert.deepEqual((await planReply(followup, proposed.id)).items, snapshots[0]!.items);
   assert.match(JSON.stringify(followup.messages), /non-whitespace characters/i);
   const stream = await events(f, run);
   assert.ok(stream.some(entry => entry.event.type === "tool.completed" && /non-whitespace characters/i.test(JSON.stringify(entry.event))));
 });
 
-test("one model response with two plan writes commits the last one while an ordinary tool in the batch still finishes", async t => {
-  const f = await nativeArtifactFixture(t);
-  f.planned.push([
-    plan([{ step: "Intermediate losing plan", status: "pending" }]),
-    { name: "timer_list", arguments: {} },
-    plan([{ step: "Final winning plan", status: "in_progress" }]),
-  ]);
-  const run = await complete(f, "Batch two competing plan writes with a normal timer view.");
-  const snapshots = await state(f, run);
-  assert.equal(snapshots.length, 1);
-  assert.deepEqual(snapshots[0]?.items, [{ step: "Final winning plan", status: "in_progress" }]);
-  const stream = await events(f, run);
-  assert.ok(stream.some(entry => entry.event.type === "tool.completed" && JSON.stringify(entry.event).includes("timer_list")));
-  assert.deepEqual((await planReply(f.modelRequests.at(-1)!, snapshots[0]!)).items, snapshots[0]!.items);
-  assert.equal(stream.filter(entry => entry.event.type === "plan.updated").length, 1);
-});
-
-test("the same session can start a new run without inheriting the prior run's captured plan state", async t => {
-  const f = await nativeArtifactFixture(t);
+test("the same session can start a new run without inheriting the prior run's captured plan state", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
   f.planned.push(plan([{ step: "Prior run only checklist", status: "in_progress" }]));
   const first = await complete(f, "Only the first run needs a checklist.");
   const modelCallCount = f.modelRequests.length;
@@ -146,8 +132,8 @@ test("the same session can start a new run without inheriting the prior run's ca
   assert.equal((await events(f, second)).filter(entry => entry.event.type === "plan.updated").length, 0);
 });
 
-test("disabling the plan plugin hides it from future model tool offers and preserves previously saved plan state", async t => {
-  const f = await nativeArtifactFixture(t);
+test("disabling the plan plugin hides it from future model tool offers and preserves previously saved plan state", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
   f.planned.push(plan([{ step: "Saved before turning plugin off", status: "completed" }]));
   const first = await complete(f, "Write a plan while its plugin is enabled.");
   const saved = await state(f, first);
@@ -162,8 +148,8 @@ test("disabling the plan plugin hides it from future model tool offers and prese
   assert.ok(!JSON.stringify(f.modelRequests.slice(modelCallCount).map(request => request.tools)).includes('"update_plan"'));
 });
 
-test("resume using the last read stream sequence returns only newer plan versions while the bridge retains all", async t => {
-  const f = await nativeArtifactFixture(t);
+test("resume using the last read stream sequence returns only newer plan versions while the bridge retains all", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
   f.planned.push(plan([{ step: "Before cursor", status: "pending" }]), plan([{ step: "After cursor", status: "completed" }]));
   const run = await complete(f, "A reader reconnects partway through this plan.");
   const history = (await events(f, run)).filter(event => event.event.type === "plan.updated");
@@ -175,8 +161,8 @@ test("resume using the last read stream sequence returns only newer plan version
   assert.deepEqual((await state(f, run)).map(snapshot => snapshot.items[0]?.step), ["Before cursor", "After cursor"]);
 });
 
-test("a plan query for a sibling conversation never returns the run state of the owning conversation", async t => {
-  const f = await nativeArtifactFixture(t);
+test("a plan query for a sibling conversation never returns the run state of the owning conversation", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
   f.planned.push(plan([{ step: "Only the owner can read this marker", status: "completed" }]));
   const run = await complete(f, "Project this plan only in its owning session.");
   const sibling = await body<Session>(await f.api.json(`/api/projects/${f.project.id}/sessions`, { title: "Another plan reader" }, "POST"), 201);

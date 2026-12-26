@@ -9,7 +9,7 @@ import { apiFixture, ownedHttp } from "./http.fixture.js";
 import { McpNodeClient } from "./mcp/node-client.js";
 import { loadExtensionsConfig } from "./mcp/extensions-config.js";
 
-export async function reviewSourceHttpFixture(context: { after(fn: () => Promise<unknown>): void }) {
+export async function reviewSourceHttpFixture(context: { after(fn: () => Promise<unknown>): void }, options: { createApi?: typeof apiFixture } = {}) {
   const root = await mkdtemp(resolve(tmpdir(), "round2-review-source-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const tools = ["pubmed", "europe-pmc"].flatMap(source => ["search", "prepare_paper_download"].map(tool => ({ name: `${source}_${tool}`, description: "Owned literature protocol fixture", inputSchema: { type: "object", properties: { query: { type: "string" }, limit: { type: "integer" }, identifier: { type: "string" } } } })));
@@ -77,7 +77,7 @@ export async function reviewSourceHttpFixture(context: { after(fn: () => Promise
     });
     context.after(endpoint.close); modelUrls[identity] = endpoint.url;
   }
-  const api = await apiFixture(context, {}, { mcpTransport: client });
+  const api = await (options.createApi ?? apiFixture)(context, {}, { mcpTransport: client });
   const profiles: Record<string, ModelProfile> = {};
   for (const identity of ["A", "B"]) {
     const response = await api.json("/api/models", { name: `Owned source ${identity}`, model: `owned-source-${identity}`, apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: `owned-model-${identity}-initial`, proxyPolicy: "none", baseUrl: modelUrls[identity] + "/v1" }, "POST");

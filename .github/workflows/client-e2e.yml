@@ -83,13 +83,9 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
-      - uses: astral-sh/setup-uv@v6
-      - name: Use local JiuwenSwarm cache
-        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
-        env:
-          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
-        run: bash .ci/use-local-swarm-cache.sh
+          node-version: 24.22.3
+      - name: Prepare pinned Hyperbot
+        uses: ./.github/actions/provision-tagged-hyperbot
       - name: Install desktop stack system dependencies
         run: |
           if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
@@ -123,9 +119,9 @@ jobs:
           else
             .e2e/node_modules/.bin/playwright install --with-deps chromium
           fi
-      - name: Run isolated JiuwenSwarm Desktop Stack
+      - name: Run isolated Hyperbot Desktop Stack
         env:
-          CI_E2E_BACKEND: jiuwenswarm
+          CI_E2E_BACKEND: hyperbot
           CI_DESKTOP_STACK_SCOPE: client
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
         run: bash .ci/run-desktop-research.sh --mocked node .ci/run-desktop-e2e.mjs stack

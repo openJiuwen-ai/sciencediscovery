@@ -4,14 +4,13 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { ModelProfile, ModelUsageAnalyticsSummary, Session, SessionRun, SessionRunEvent, SessionUsageSummary } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type Reply = { usage?: object; read?: boolean; status?: number; hold?: boolean };
 const answer = "The recorded concentration is stable.";
@@ -31,7 +30,7 @@ async function setup(t: TestContext) {
   const replies: Reply[] = [];
   const calls: Array<{ model: unknown; reply: Reply }> = [];
   let held = false;
-  const f = await nativeArtifactFixture(t, {}, (body, response) => {
+  const f = await agentArtifactFixture(t, {}, (body, response) => {
     if (body.stream === false) return false;
     const reply = replies.shift();
     assert.ok(reply, "An unexpected task request reached the loopback provider");

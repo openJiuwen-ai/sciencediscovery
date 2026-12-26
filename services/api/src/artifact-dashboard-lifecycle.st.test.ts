@@ -6,14 +6,14 @@ import type { CreateProjectResponse, ScientificArtifact, Session } from "@scienc
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { ArtifactDashboard } from "./artifact-dashboard.js";
 import { apiFixture } from "./http.fixture.js";
-import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 
-const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 type Api = Awaited<ReturnType<typeof apiFixture>>;
-type Agent = Awaited<ReturnType<typeof nativeArtifactFixture>>;
+type Agent = Awaited<ReturnType<typeof agentArtifactFixture>>;
 
 async function json<T>(response: Response, status = 200): Promise<T> {
   const body = await response.text();
@@ -88,8 +88,10 @@ test("an explicit user upload of a shared filename extends one project chain and
   assert.equal((await catalog(api, owner.id)).length, 1);
 });
 
-test("an unchanged agent declaration preserves the dashboard version, while a forced declaration records a new revision of the same content", async t => {
-  const agent = await nativeArtifactFixture(t);
+test("an unchanged agent declaration preserves the dashboard version, while a forced declaration records a new revision of the same content", {
+  tags: ["agent:required"],
+}, async t => {
+  const agent = await agentArtifactFixture(t);
   const source = await agent.upload("input-for-publishing.md", "Stable table summary");
   const name = "published-result.md";
   const first = await agent.declare(source, name);
@@ -105,8 +107,10 @@ test("an unchanged agent declaration preserves the dashboard version, while a fo
   assert.equal(forced.versions[1]?.baseVersionId, first.version.id);
 });
 
-test("a deliberate cross-session declaration exposes the exact base version and dependency on both dashboards after restart", async t => {
-  const agent = await nativeArtifactFixture(t);
+test("a deliberate cross-session declaration exposes the exact base version and dependency on both dashboards after restart", {
+  tags: ["agent:required"],
+}, async t => {
+  const agent = await agentArtifactFixture(t);
   const other = await sibling(agent.api, agent.project.id);
   const base = await upload(agent.api, other.id, "peer-report.md", "Original original peer finding");
   const path = await agent.upload("revised-peer-input.md", "Recomputed peer finding");
@@ -122,8 +126,10 @@ test("a deliberate cross-session declaration exposes the exact base version and 
   assert.deepEqual(await entry(agent.api, other.id, "peer-report.md"), latest);
 });
 
-test("a stale base preserves both dashboards and the local draft until the agent retries with the current version", async t => {
-  const agent = await nativeArtifactFixture(t);
+test("a stale base preserves both dashboards and the local draft until the agent retries with the current version", {
+  tags: ["agent:required"],
+}, async t => {
+  const agent = await agentArtifactFixture(t);
   const other = await sibling(agent.api, agent.project.id);
   const old = await upload(agent.api, other.id, "monthly-result.md", "Original monthly result");
   const current = await upload(agent.api, other.id, "monthly-result.md", "Contemporary monthly result");
@@ -141,8 +147,10 @@ test("a stale base preserves both dashboards and the local draft until the agent
   assert.equal(recovered.versions.at(-1)?.baseVersionId, current.latestVersionId);
 });
 
-test("using a base from another artifact in the same project changes neither version chain", async t => {
-  const agent = await nativeArtifactFixture(t);
+test("using a base from another artifact in the same project changes neither version chain", {
+  tags: ["agent:required"],
+}, async t => {
+  const agent = await agentArtifactFixture(t);
   const other = await sibling(agent.api, agent.project.id);
   const first = await upload(agent.api, other.id, "first-series.md", "Series one");
   const second = await upload(agent.api, other.id, "second-series.md", "Series two");
@@ -154,8 +162,10 @@ test("using a base from another artifact in the same project changes neither ver
   assert.deepEqual(await entry(agent.api, other.id, "second-series.md"), second);
 });
 
-test("an agent can publish an independent same-name chain after a session conflict and its next declaration keeps using that chain", async t => {
-  const agent = await nativeArtifactFixture(t);
+test("an agent can publish an independent same-name chain after a session conflict and its next declaration keeps using that chain", {
+  tags: ["agent:required"],
+}, async t => {
+  const agent = await agentArtifactFixture(t);
   const other = await sibling(agent.api, agent.project.id);
   const old = await upload(agent.api, other.id, "analysis.md", "Other session's analysis");
   const input = await agent.upload("inputs.md", "First independent analysis");

@@ -68,15 +68,16 @@ function report(t, { title, tags, status, errors, duration }) {
   const plan = createPlan([{
     ...identity(browserId(title), tags.map(tag => tag.slice(1))), desktopTitle: testCase.titlePath(),
   }], {
-    revision: 'candidate', targets: [target], execution: { backend: 'jiuwenswarm', model: 'generator', judge: null },
+    revision: 'candidate', targets: [target], execution: { backend: 'hyperbot', model: 'generator', judge: null },
   });
   const home = directory(t);
   const planPath = join(home, 'plan.json');
   const reportPath = join(home, 'report.json');
   writeFileSync(planPath, JSON.stringify(plan));
-  const previous = { plan: process.env.SCIENCE_TAG_PLAN, report: process.env.SCIENCE_TAG_PW_REPORT };
+  const previous = { plan: process.env.SCIENCE_TAG_PLAN, report: process.env.SCIENCE_TAG_PW_REPORT, observed: process.env.SCIENCE_TAG_OBSERVED_BACKEND };
   process.env.SCIENCE_TAG_PLAN = planPath;
   process.env.SCIENCE_TAG_PW_REPORT = reportPath;
+  process.env.SCIENCE_TAG_OBSERVED_BACKEND = 'hyperbot';
   try {
     const reporter = new TaggedReporter();
     reporter.onBegin({ workers: 1, fullyParallel: false }, { allTests: () => [testCase] });
@@ -85,6 +86,7 @@ function report(t, { title, tags, status, errors, duration }) {
   } finally {
     if (previous.plan === undefined) delete process.env.SCIENCE_TAG_PLAN; else process.env.SCIENCE_TAG_PLAN = previous.plan;
     if (previous.report === undefined) delete process.env.SCIENCE_TAG_PW_REPORT; else process.env.SCIENCE_TAG_PW_REPORT = previous.report;
+    if (previous.observed === undefined) delete process.env.SCIENCE_TAG_OBSERVED_BACKEND; else process.env.SCIENCE_TAG_OBSERVED_BACKEND = previous.observed;
   }
   return { plan, written: JSON.parse(readFileSync(reportPath, 'utf8')) };
 }
@@ -384,7 +386,7 @@ test('a mocked case is never soft-classified, however its failure reads', t => {
 
 test('a provider fault is reported under its own code and does not pass the gate', () => {
   const plan = createPlan([identity('case-a', realTags)], {
-    revision: 'candidate', targets: [target], execution: { backend: 'jiuwenswarm', model: 'generator', judge: null },
+    revision: 'candidate', targets: [target], execution: { backend: 'hyperbot', model: 'generator', judge: null },
   });
   const entry = plan.entries[0];
   const verdict = verifyResults(plan, [{
@@ -403,7 +405,7 @@ test('a provider fault is reported under its own code and does not pass the gate
 
 test('a job whose cases all faulted stays a provider fault and still fails', () => {
   const plan = createPlan([identity('case-a', realTags), identity('case-b', realTags)], {
-    revision: 'candidate', targets: [target], execution: { backend: 'jiuwenswarm', model: 'generator', judge: null },
+    revision: 'candidate', targets: [target], execution: { backend: 'hyperbot', model: 'generator', judge: null },
   });
   const faulted = entry => ({ key: entry.key, outcome: PROVIDER_FAULT, actualTarget: entry.target, actualBackend: entry.backend });
   const verdict = verifyResults(plan, plan.entries.map(faulted));
@@ -427,7 +429,7 @@ test('a provider-fault-only worker exit stays out of product accounting', () => 
 
 test('a mixed job keeps its passes as passes and still fails on a product failure', () => {
   const plan = createPlan([identity('case-a', realTags), identity('case-b', realTags)], {
-    revision: 'candidate', targets: [target], execution: { backend: 'jiuwenswarm', model: 'generator', judge: null },
+    revision: 'candidate', targets: [target], execution: { backend: 'hyperbot', model: 'generator', judge: null },
   });
   const [first, second] = plan.entries;
   const passed = entry => ({ key: entry.key, outcome: 'PASS', actualTarget: entry.target, actualBackend: entry.backend });
@@ -670,7 +672,7 @@ test('every executed failure is eligible for one complete retry', t => {
 
 test('a retry pass gates green while retaining the first failure record', () => {
   const plan = createPlan([identity('case-a', realTags)], {
-    revision: 'candidate', targets: [target], execution: { backend: 'jiuwenswarm', model: 'generator', judge: null },
+    revision: 'candidate', targets: [target], execution: { backend: 'hyperbot', model: 'generator', judge: null },
   });
   const entry = plan.entries[0];
   const verdict = verifyResults(plan, [{
@@ -692,7 +694,7 @@ test('a retry pass gates green while retaining the first failure record', () => 
 
 test('a failed retry remains a failed gate result', () => {
   const plan = createPlan([identity('case-a', realTags)], {
-    revision: 'candidate', targets: [target], execution: { backend: 'jiuwenswarm', model: 'generator', judge: null },
+    revision: 'candidate', targets: [target], execution: { backend: 'hyperbot', model: 'generator', judge: null },
   });
   const entry = plan.entries[0];
   const verdict = verifyResults(plan, [{
@@ -711,7 +713,7 @@ test('a failed retry remains a failed gate result', () => {
 
 test('retry audit codes remain provider faults', () => {
   const plan = createPlan([identity('case-a', realTags)], {
-    revision: 'candidate', targets: [target], execution: { backend: 'jiuwenswarm', model: 'generator', judge: null },
+    revision: 'candidate', targets: [target], execution: { backend: 'hyperbot', model: 'generator', judge: null },
   });
   const entry = plan.entries[0];
   const passed = { key: entry.key, outcome: 'PASS', actualTarget: entry.target, actualBackend: entry.backend };

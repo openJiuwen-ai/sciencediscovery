@@ -17,7 +17,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { resolve } from "node:path";
 import { createServer } from "node:http";
-import { startSwarm, verifySwarmRuntime } from "../support/tagged/swarm.mjs";
+import { prepareHyperbotRuntime } from "../helpers/hyperbot-runtime.mjs";
 import { filterStIds } from "../../.ci/st-selection.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -36,7 +36,7 @@ const dataDir = resolve(reportDir, "data");
 const logs = [];
 const requests = [];
 let product;
-let swarm;
+let hyperbot;
 let fixtureServer;
 let fixtureOrigin;
 let origin = suppliedBase;
@@ -108,19 +108,10 @@ async function startLoopbackFixture() {
 async function startProduct() {
   if (suppliedBase || requestedNoStart) {
     if (!origin) throw new Error("--base or E2E_BASE_URL is required with --no-start");
-    await verifySwarmRuntime({ ...process.env, SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: origin,
-      SCIENCE_AGENT_ADAPTER_TOKEN: token });
     return;
   }
   owned = true;
   await mkdir(dataDir, { recursive: true });
-  let swarmEnvironment = process.env;
-  if (!process.env.SCIENCE_AGENT_ADAPTER_URL && process.platform !== "win32") {
-    swarm = startSwarm({ root, env: { ...process.env, CI_RUNTIME_DIR: reportDir,
-      JIUWENSWARM_INSTANCE: `st-reviewer-${randomUUID()}` }, log: resolve(reportDir, "swarm.log") });
-    swarmEnvironment = { ...process.env, ...await swarm.ready };
-  }
-  await verifySwarmRuntime(swarmEnvironment);
   await startLoopbackFixture();
   if (!existsSync(resolve(root, "services/api/dist/server.js"))) {
     logs.push("services/api/dist/server.js missing; building API package");
@@ -131,8 +122,11 @@ async function startProduct() {
   }
   const port = await listenEphemeral();
   origin = `http://127.0.0.1:${port}`;
+  const runtime = await prepareHyperbotRuntime(resolve(reportDir, "hyperbot"), { dynamicPort: true, dataDir });
+  hyperbot = await runtime.start(origin, { model: "st-api-reviewer", url: `${fixtureOrigin}/v1`, token: "st-api-reviewer-token" });
   const env = {
-    ...swarmEnvironment,
+    ...process.env,
+    ...runtime.env,
     SCIENCE_AGENT_HOST: "127.0.0.1",
     SCIENCE_AGENT_PORT: String(port),
     SCIENCE_AGENT_AUTH_TOKEN: token,
@@ -374,7 +368,7 @@ try {
     product.kill();
     await Promise.race([new Promise((resolveExit) => product.once("exit", resolveExit)), sleep(5_000)]);
   }
-  await swarm?.stop();
+  await hyperbot?.close();
   await mkdir(reportDir, { recursive: true });
   const counts = Object.fromEntries(["PASS", "BLOCKED", "FAIL", "NOT_IMPLEMENTED"].map((status) => [status.toLowerCase(), results.filter((item) => item.status === status).length]));
   const report = { schemaVersion: 1, branch: "api-reviewer", manifest: manifestPath, origin, ownedServer: owned, planned: results.length, executed: results.filter((item) => item.status === "PASS" || item.status === "FAIL").length, ...counts, results, requests, fatal, logs: logs.map(redact) };

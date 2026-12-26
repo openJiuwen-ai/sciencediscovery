@@ -18,7 +18,6 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { observe, runnerSignatureHeaders } from "../../../test/helpers/runner-process.js";
 import { repositoryPath, repositoryUrl } from "../../../test/helpers/repository.js";
 import { encodePayloadFooter } from "./payload-container.js";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 
 const { before, after, test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock"] });
 const run = promisify(execFile);
@@ -99,7 +98,6 @@ async function unusedPort(): Promise<number> {
   await new Promise<void>(done => server.close(() => done())); return port;
 }
 async function served(t: import("node:test").TestContext, system: Awaited<ReturnType<typeof isolated>>) {
-  await verifySwarmRuntime();
   const apiPort = await unusedPort(), runnerPort = await unusedPort();
   const extensions = resolve(system.root, "empty-extensions.json"); await writeFile(extensions, '{"mcpServers":{}}');
   const exitFile = resolve(system.root, "exit-api");
@@ -121,8 +119,7 @@ async function served(t: import("node:test").TestContext, system: Awaited<Return
   return { ...child, apiPort, runnerPort, exitFile };
 }
 
-test("R2C-LAUNCH-001 cold actual SEA CLI extracts a complete zstd runtime and reuses its cache", { timeout: 90_000, tags: ["swarm:required"] }, async t => {
-  if (!process.env.SCIENCE_AGENT_ADAPTER_URL) return t.skip("requires the tagged JiuwenSwarm runner or scripts/with-jiuwenswarm.sh");
+test("R2C-LAUNCH-001 cold actual SEA CLI extracts a complete zstd runtime and reuses its cache", { timeout: 90_000 }, async t => {
   const system = await isolated(t);
   const first = await system.invoke().done;
   assert.equal(first.code, 0, first.stderr); assert.match(first.stdout, /owned-system-1/);
@@ -201,8 +198,7 @@ test("R2C-LAUNCH-005 actual CLI migrates legacy digest cache and preserves an ex
   assert.equal((await readdir(resolve(current, "app"))).length, fixture.count);
 });
 
-test("R2C-LAUNCH-012 actual packaged API exits7 after ready and supervisor drains its owned Runner", { timeout: 150_000, tags: ["swarm:required"] }, async t => {
-  if (!process.env.SCIENCE_AGENT_ADAPTER_URL) return t.skip("requires the tagged JiuwenSwarm runner or scripts/with-jiuwenswarm.sh");
+test("R2C-LAUNCH-012 actual packaged API exits7 after ready and supervisor drains its owned Runner", { timeout: 150_000 }, async t => {
   const system = await isolated(t);
   const stack = await served(t, system);
   assert.equal((await fetch(`http://127.0.0.1:${stack.apiPort}/api/health`)).status, 200);

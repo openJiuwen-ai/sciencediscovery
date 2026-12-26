@@ -42,7 +42,7 @@ export const SWARM_TAG = 'swarm:required';
  * several instances gives this lane one slot per instance.
  */
 export const SWARM = 'jiuwenswarm';
-export const declaresSwarm = entry => entry.tags.includes(SWARM_TAG);
+export const declaresSwarm = entry => entry.tags.includes(SWARM_TAG) || entry.backend === SWARM;
 const sdkBatchSize = 8;
 
 /**
@@ -59,8 +59,9 @@ export function planGroups(entries) {
     const source = entry.runner === 'python' ? entry.source.split('/').slice(0, 2).join('/') : entry.source;
     const swarm = declaresSwarm(entry);
     const sdk = entry.runner === 'node' && entry.tags.includes('fixture:sdk');
-    const key = `${entry.runner}:${source}:${swarm}${sdk ? ':sdk' : ''}`;
-    const group = groups.get(key) ?? { name: swarm ? `${source}.${SWARM}` : source, source, runner: entry.runner, resource: swarm ? SWARM : null, entries: [] };
+    const backend = swarm ? SWARM : entry.backend;
+    const key = `${entry.runner}:${source}:${backend ?? 'unbound'}${sdk ? ':sdk' : ''}`;
+    const group = groups.get(key) ?? { name: backend ? `${source}.${backend}` : source, source, runner: entry.runner, resource: swarm ? SWARM : null, entries: [] };
     group.entries.push(entry);
     groups.set(key, group);
   }

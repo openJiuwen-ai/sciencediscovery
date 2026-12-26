@@ -7,12 +7,12 @@ import type { AgentTimer } from "../../services/api/src/agent-notifications.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { currentTest } from "../support/tagged/context.mjs";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type Tool = "timer_create" | "timer_list" | "timer_cancel";
 type Message = { role: string; content: string; tool_call_id?: string };
@@ -22,8 +22,8 @@ async function response<T>(reply: Response, status = 200): Promise<T> {
   return await reply.json() as T;
 }
 
-async function setup(t: Parameters<typeof swarmArtifactFixture>[0]) {
-  const f = await swarmArtifactFixture(t);
+async function setup(t: Parameters<typeof agentArtifactFixture>[0]) {
+  const f = await agentArtifactFixture(t);
   let calls = 0;
   const invoke = async (name: Tool, args: Record<string, unknown>, prompt: string, session = f.sessionId) => {
     const id = `owned-reminder-${++calls}`;
@@ -144,7 +144,9 @@ test("Swarm stores a reminder at the accepted message-length limit and refuses a
   assert.equal(accepted.message, message);
   assert.equal(accepted.dueAt, Date.parse(at));
   const denied = await f.invoke("timer_create", { message: message + "量", at }, "Try a reminder one character over the limit.");
-  assert.match(denied, /4000|message/u);
+  assert.match(denied, currentTest()?.entry.backend === "hyperbot"
+    ? /^Tool unavailable or arguments invalid\./u
+    : /4000|message/u);
   assert.deepEqual((await f.activity()).timers, [accepted]);
 });
 

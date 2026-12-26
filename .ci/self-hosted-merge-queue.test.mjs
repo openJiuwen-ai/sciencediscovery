@@ -140,8 +140,7 @@ test('ci.yml wires merge-queue self-hosted routing, cache toggles and idempotent
   assert.match(jobs.ut, /cache: \$\{\{ needs\.policy\.outputs\.self_hosted != 'true' && 'pnpm' \|\| '' \}\}/);
   assert.match(jobs.ut, /enable-cache: \$\{\{ needs\.policy\.outputs\.self_hosted != 'true' \}\}/);
   assert.match(jobs.ut, /if ! bwrap --unshare-user --ro-bind \/ \/ --dev \/dev true 2>\/dev\/null; then/);
-  assert.match(jobs.ut, /name: Cache the JiuwenSwarm install\n\s+if: \$\{\{ needs\.policy\.outputs\.self_hosted != 'true' \}\}/);
-  assert.match(jobs.ut, /name: Use local JiuwenSwarm cache\n\s+if: \$\{\{ needs\.policy\.outputs\.self_hosted == 'true' \}\}[\s\S]*?run: bash \.ci\/use-local-swarm-cache\.sh/);
+  assert.match(jobs.ut, /name: Prepare pinned Hyperbot\n\s+uses: \.\/\.github\/actions\/provision-tagged-hyperbot/);
 
 
   for (const jobName of ['l1', 'coverage', 'merge-gate']) {

@@ -8,7 +8,7 @@ import type { PaperAcquisition, ReviewerAuditTask, ArtifactReviewRun } from "@sc
 import { SessionStore } from "./store.js";
 import { apiFixture, ownedHttp } from "./http.fixture.js";
 
-export async function deepReviewFixture(context: { after(fn: () => Promise<unknown>): void }, options: { graph?: boolean; assessment?: "SUPPORTED" | "INCONCLUSIVE"; forgedLocator?: boolean; completeDeliverables?: boolean; paperIdentifier?: string; mutateLiveText?: string } = {}) {
+export async function deepReviewFixture(context: { after(fn: () => Promise<unknown>): void }, options: { graph?: boolean; assessment?: "SUPPORTED" | "INCONCLUSIVE"; forgedLocator?: boolean; completeDeliverables?: boolean; paperIdentifier?: string; mutateLiveText?: string; createApi?: typeof apiFixture } = {}) {
   const modelControl = { status: 200, holdSemantic: false, holdSemanticVersionId: "", holdLead: false, holdLeadAfterTools: false, abortedSemantic: 0,
     leadTools: [] as Array<{ prompt: string; name: string; arguments: Record<string, unknown> }> };
   const pending: Array<{ semantic: boolean; response: ServerResponse; finish(): void }> = [];
@@ -56,7 +56,7 @@ export async function deepReviewFixture(context: { after(fn: () => Promise<unkno
     }
     response.end(request.url === "/health" ? '{"status":"healthy","backend":"local"}' : '{"nodes":[],"edges":[],"total":0,"truncated":false,"reason":"not_mirrored","chain":[]}');
   }); context.after(graph.close);
-  const api = await apiFixture(context, { memoryGraph: { url: graph.url, internalToken: "owned-graph-token" } });
+  const api = await (options.createApi ?? apiFixture)(context, { memoryGraph: { url: graph.url, internalToken: "owned-graph-token" } });
   await api.stop();
   const store = new SessionStore(api.root); await store.load();
   const profile = await store.createModel({ name: "owned review HTTP protocol", model: "owned-review-model", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-review-token", baseUrl: `${model.url}/v1` });

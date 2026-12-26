@@ -8,7 +8,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { cliSystem } from "../../../test/helpers/cli-system.js";
 import { observe } from "../../../test/helpers/runner-process.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock"] });
 test("R2-SVC-016 concurrent real API refresh after actual Runner sandbox downgrade tightens all projects once", { timeout: 180_000 }, async t => {
   const system = await cliSystem(t, { tools: 1 });
   assert.equal((await system.json("/api/execution-provider", { refresh: true })).capability.sandboxed, true);
