@@ -212,6 +212,9 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
     };
   } finally {
     if (onTimeout) deadline.removeEventListener("abort", onTimeout);
-    lines.close();
+    // Keep reading child stdout after readiness (and after a timeout) so the
+    // child never blocks on a full pipe. The interface closes once the child's
+    // stdout ends, which happens before/with the process close event.
+    void exited.then(() => lines.close());
   }
 }

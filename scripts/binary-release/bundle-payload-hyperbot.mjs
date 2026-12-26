@@ -10,6 +10,7 @@ import { access, chmod, mkdir, copyFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bundleDesktopHyperbot, linuxHyperbotPlatform } from "../../application/scripts/lib/bundle-hyperbot.mjs";
+import { collectWorkerPycStats, formatWorkerPycStats, workerPycVerdict } from "../../application/scripts/lib/hyperbot-pyc.mjs";
 
 function option(name) {
   const index = process.argv.indexOf(name);
@@ -28,7 +29,13 @@ const platform = linuxHyperbotPlatform(architecture);
 
 await access(python);
 await mkdir(dirname(destination), { recursive: true });
-await bundleDesktopHyperbot({ platform, destination, cache, python });
+await bundleDesktopHyperbot({ platform, destination, cache, python, precompileWorker: true });
+const workerPyc = collectWorkerPycStats(join(destination, "worker"));
+const workerPycVerdictResult = workerPycVerdict(workerPyc);
+console.log(`Bundled Worker bytecode: ${formatWorkerPycStats(workerPyc, workerPycVerdictResult)}`);
+if (!workerPycVerdictResult.ok) {
+  throw new Error(`Bundled Hyperbot Worker bytecode gate failed: ${workerPycVerdictResult.reason}`);
+}
 await chmod(join(destination, "bin", "node"), 0o755);
 
 // Identity provisioning runs under the bundled Node against the Hyperbot server tree.

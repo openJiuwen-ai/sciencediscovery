@@ -3,7 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,7 +13,11 @@ import {
   collectWorkerPycStats,
   formatWorkerPycStats,
   parseWorkerPycDetail,
+  precompileWorkerBytecode,
+  workerCompilePlan,
   workerPycVerdict,
+  WORKER_OPTIONAL_BYTECODE_EXCLUDE,
+  WORKER_WINDOWS_BYTECODE_EXCLUDE,
 } from "../scripts/lib/hyperbot-pyc.mjs";
 import {
   formatWorkerStage,
@@ -105,6 +109,130 @@ test("worker pyc verdict refuses an empty tree and a missing openai package", ()
   assert.match(missing.reason, /openai/);
 });
 
+function compileFixtureBytecode(rootDir: string, exclude?: RegExp) {
+  const stack = [rootDir];
+  while (stack.length) {
+    const dir = stack.pop()!;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".py")) continue;
+      if (exclude?.test(full)) continue;
+      const cacheDir = join(dir, "__pycache__");
+      mkdirSync(cacheDir, { recursive: true });
+      writeFileSync(join(cacheDir, `${entry.name.slice(0, -3)}.cpython-312.pyc`), "");
+    }
+  }
+}
+
+test("worker compile plan strips PYTHONPYCACHEPREFIX and only excludes unused optional packages", () => {
+  const warnings: string[] = [];
+  const plan = workerCompilePlan({
+    workerRoot: "/payload/hyperbot/worker",
+    python: "/payload/python/bin/python3",
+    env: { ...process.env, PYTHONPYCACHEPREFIX: "/tmp/redirected-pyc" },
+    warn: (line: string) => warnings.push(line),
+  });
+  assert.equal(plan.command, "/payload/python/bin/python3");
+  assert.deepEqual(plan.args.slice(0, 4), ["-m", "compileall", "-q", "--invalidation-mode"]);
+  assert.ok(plan.args.includes("checked-hash"));
+  const index = plan.args.indexOf("-x");
+  assert.ok(index >= 0);
+  assert.equal(plan.args[index + 1], WORKER_OPTIONAL_BYTECODE_EXCLUDE);
+  assert.equal(WORKER_WINDOWS_BYTECODE_EXCLUDE, WORKER_OPTIONAL_BYTECODE_EXCLUDE);
+  assert.match(WORKER_OPTIONAL_BYTECODE_EXCLUDE, /anthropic\|transformers/);
+  assert.match(WORKER_OPTIONAL_BYTECODE_EXCLUDE, /\(\?:lib\|site-packages\)/);
+  assert.ok(!/openai/.test(WORKER_OPTIONAL_BYTECODE_EXCLUDE), "openai must be compiled");
+  const optionalRe = new RegExp(WORKER_OPTIONAL_BYTECODE_EXCLUDE);
+  assert.match("/payload/worker/site-packages/anthropic/__init__.py", optionalRe);
+  assert.match("/payload/worker/site-packages/transformers/__init__.py", optionalRe);
+  assert.match("C:\\payload\\worker\\lib\\anthropic\\__init__.py", optionalRe);
+  assert.doesNotMatch("/payload/worker/site-packages/openai/__init__.py", optionalRe);
+  assert.equal(plan.env.PYTHONPYCACHEPREFIX, undefined);
+  assert.match(warnings.join("\n"), /PYTHONPYCACHEPREFIX/);
+
+  const windowsPlan = workerCompilePlan({
+    workerRoot: "C:/payload/worker",
+    python: "C:/payload/python.exe",
+    env: { ...process.env },
+  });
+  assert.ok(windowsPlan.args.includes("-x"));
+  assert.equal(windowsPlan.args[windowsPlan.args.indexOf("-x") + 1], WORKER_OPTIONAL_BYTECODE_EXCLUDE);
+});
+
+test("precompileWorkerBytecode compiles with the target interpreter and enforces the gate", () => {
+  const temp = mkdtempSync(join(tmpdir(), "sd-hyperbot-precompile-"));
+  try {
+    writeFixture(temp, "worker/worker.py");
+    writeFixture(temp, "worker/lib/sitecustomize.py");
+    for (let i = 0; i < 10; i += 1) {
+      writeFixture(temp, `worker/lib/openjiuwen/m${i}.py`);
+      writeFixture(temp, `worker/lib/openai/m${i}.py`);
+    }
+    writeFixture(temp, "worker/lib/anthropic/__init__.py");
+    writeFixture(temp, "worker/lib/transformers/__init__.py");
+    const workerRoot = join(temp, "worker");
+    const logs: string[] = [];
+    let seen: { command?: string; args?: string[]; env?: NodeJS.ProcessEnv } = {};
+    const fakeExec = (command: string, args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+      seen = { command, args, env: options.env };
+      const excludeIndex = args.indexOf("-x");
+      const exclude = excludeIndex >= 0 ? new RegExp(args[excludeIndex + 1]!) : undefined;
+      compileFixtureBytecode(workerRoot, exclude);
+    };
+
+    const linux = precompileWorkerBytecode({
+      workerRoot, python: "/target/python3", platform: "linux-x64",
+      env: { ...process.env, PYTHONPYCACHEPREFIX: "/tmp/redirected-pyc" },
+      execFileSyncImpl: fakeExec as typeof import("node:child_process").execFileSync,
+      log: (line: string) => logs.push(line),
+    });
+    assert.equal(seen.command, "/target/python3");
+    assert.equal(seen.env?.PYTHONPYCACHEPREFIX, undefined);
+    assert.equal(linux.verdict.ok, true, linux.verdict.reason);
+    assert.equal(linux.verdict.startup.pyc, linux.verdict.startup.py);
+    assert.deepEqual(linux.stats.packages.anthropic, { py: 1, pyc: 0 });
+    assert.deepEqual(linux.stats.packages.transformers, { py: 1, pyc: 0 });
+    assert.match(logs.join("\n"), /Worker bytecode check:.*openai 10\/10/);
+
+    const windows = precompileWorkerBytecode({
+      workerRoot, python: "C:/python.exe", platform: "win32-x64",
+      execFileSyncImpl: fakeExec as typeof import("node:child_process").execFileSync,
+      log: () => {},
+    });
+    assert.equal(windows.verdict.ok, true, windows.verdict.reason);
+    assert.deepEqual(windows.stats.packages.anthropic, { py: 1, pyc: 0 });
+    assert.deepEqual(windows.stats.packages.transformers, { py: 1, pyc: 0 });
+    assert.deepEqual(windows.stats.packages.openai, { py: 10, pyc: 10 });
+
+    const empty = mkdtempSync(join(tmpdir(), "sd-hyperbot-precompile-empty-"));
+    try {
+      writeFixture(empty, "worker.py");
+      assert.throws(() => precompileWorkerBytecode({
+        workerRoot: empty, python: "/target/python3", platform: "linux-x64",
+        execFileSyncImpl: (() => {}) as typeof import("node:child_process").execFileSync,
+        log: () => {},
+      }), /Worker bytecode gate failed/);
+      assert.throws(() => precompileWorkerBytecode({
+        workerRoot: empty, python: "/target/python3", platform: "linux-x64",
+        execFileSyncImpl: (() => {
+          const error = new Error("exit 1") as Error & { stderr?: Buffer };
+          error.stderr = Buffer.from("SyntaxError: bad file");
+          throw error;
+        }) as typeof import("node:child_process").execFileSync,
+        log: () => {},
+      }), /precompile failed.*SyntaxError: bad file/);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("worker imports stage parses opt-in bytecode hit/miss stats", () => {
   const stage = parseWorkerStageLine(
     "[SD-PERF] stack hyperbot-worker-imports +3144ms deps=3583 pyc_hits=3583 pyc_misses=0 openai_modules=626 openai_hits=626 openai_misses=0",
@@ -156,6 +284,18 @@ test("packaging wiring applies the Worker timing patch and gates Worker bytecode
   assert.match(verify, /HYPERBOT_WORKER_PYC_REPORT = "1"/);
   assert.match(verify, /detail\.openaiMisses, 0/);
   assert.match(verify, /detail\.pycMisses, 0/);
+
+  const bundlePayload = readFileSync(join(root, "scripts/binary-release/bundle-payload-hyperbot.mjs"), "utf8");
+  assert.match(bundlePayload, /precompileWorker: true/);
+  assert.match(bundlePayload, /workerPycVerdict\(workerPyc\)/);
+  const bundleLib = readFileSync(join(root, "application/scripts/lib/bundle-hyperbot.mjs"), "utf8");
+  assert.match(bundleLib, /precompileWorkerBytecode\(/);
+  assert.match(bundleLib, /platform\.startsWith\("linux-"\)/);
+  assert.match(bundleLib, /precompileWorker: compileWorker/);
+  assert.match(readFileSync(join(root, "scripts/binary-release/build-payload.sh"), "utf8"),
+    /bundle-payload-hyperbot\.mjs/);
+  assert.match(readFileSync(join(root, "Dockerfile"), "utf8"),
+    /node scripts\/binary-release\/bundle-payload-hyperbot\.mjs/);
 });
 
 test("desktop launcher tracks Worker stages and includes them in early-exit errors", async () => {

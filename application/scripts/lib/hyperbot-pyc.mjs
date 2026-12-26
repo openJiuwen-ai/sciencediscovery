@@ -14,16 +14,18 @@
 //
 // openai is imported by openjiuwen during the Worker's top-level import chain;
 // anthropic and transformers are also shipped in the Worker dependency tree
-// but are not imported at startup. Windows deliberately leaves those two
-// uncompiled to keep NSIS extraction smaller, so the gate measures the startup
-// dependency surface (everything except those optional packages) and names
-// openai explicitly. The 0.9 ratio is reused from pyc-budget.mjs so the Worker
-// tree and the rest of the payload share one threshold.
+// but are not imported at startup. Windows and Linux/container bundlers leave
+// those two uncompiled to keep package size and extraction smaller, so the
+// gate measures the startup dependency surface (everything except those
+// optional packages) and names openai explicitly. The 0.9 ratio is reused from
+// pyc-budget.mjs so the Worker tree and the rest of the payload share one
+// threshold.
 
+import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
-import { PYC_MIN_RATIO } from "./pyc-budget.mjs";
+import { PYC_MIN_RATIO, payloadCompileEnv } from "./pyc-budget.mjs";
 
 export const WORKER_PYC_MIN_RATIO = PYC_MIN_RATIO;
 export const WORKER_OPTIONAL_PACKAGES = ["anthropic", "transformers"];
@@ -138,6 +140,81 @@ export function workerPycVerdict(stats, { minRatio = WORKER_PYC_MIN_RATIO } = {}
     }
   }
   return { ok: true, reason: "", ratio: startup.ratio, startup, optionalPackages };
+}
+
+/**
+ * Bundlers skip bytecode for packages the Worker does not import at startup
+ * so package size and extraction stay smaller. Matches Windows `worker/lib`
+ * and POSIX `worker/site-packages`; openai is always startup code.
+ */
+export const WORKER_OPTIONAL_BYTECODE_EXCLUDE = String.raw`[/\\]worker[/\\](?:lib|site-packages)[/\\](?:anthropic|transformers)(?:[/\\]|$)`;
+/** Kept as an alias for callers/tests that named the Windows exclusion. */
+export const WORKER_WINDOWS_BYTECODE_EXCLUDE = WORKER_OPTIONAL_BYTECODE_EXCLUDE;
+
+/**
+ * Build the target-interpreter compileall invocation for a Worker tree.
+ * `payloadCompileEnv` removes PYTHONPYCACHEPREFIX so bytecode cannot be
+ * silently redirected outside the payload (W25).
+ */
+export function workerCompilePlan({
+  workerRoot,
+  python,
+  env = process.env,
+  warn = () => {},
+} = {}) {
+  return {
+    command: python,
+    args: [
+      "-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
+      "-x", WORKER_OPTIONAL_BYTECODE_EXCLUDE,
+      workerRoot,
+    ],
+    env: payloadCompileEnv(env, { warn }),
+  };
+}
+
+/**
+ * Precompile the embedded Worker with the target interpreter and gate its
+ * bytecode coverage. Used by the shared Linux binary/container bundler path;
+ * Windows desktop installers keep their own compile step/exclusions in
+ * assemble-backend.mjs.
+ *
+ * `execFileSyncImpl` is injectable for unit tests.
+ */
+export function precompileWorkerBytecode({
+  workerRoot,
+  python,
+  env = process.env,
+  warn = () => {},
+  execFileSyncImpl = execFileSync,
+  log = (line) => console.log(line),
+} = {}) {
+  if (!workerRoot || !python) throw new Error("precompileWorkerBytecode requires workerRoot and python");
+  const plan = workerCompilePlan({ workerRoot, python, env, warn });
+  try {
+    execFileSyncImpl(plan.command, plan.args, {
+      env: plan.env,
+      windowsHide: true,
+      stdio: "pipe",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch (error) {
+    const detail = [error?.stdout, error?.stderr]
+      .filter(Boolean)
+      .map((chunk) => (Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk)))
+      .join("\n")
+      .trim();
+    throw new Error(
+      `Hyperbot Worker bytecode precompile failed for ${workerRoot}: ${detail || error?.message || String(error)}`,
+    );
+  }
+  const stats = collectWorkerPycStats(workerRoot);
+  const verdict = workerPycVerdict(stats);
+  log(`[hyperbot-bundle] Worker bytecode check: ${formatWorkerPycStats(stats, verdict)}`);
+  if (!verdict.ok) {
+    throw new Error(`Hyperbot Worker bytecode gate failed for ${workerRoot}: ${verdict.reason}`);
+  }
+  return { stats, verdict };
 }
 
 /** One-line human summary for build logs and verify-packaged-hyperbot. */
