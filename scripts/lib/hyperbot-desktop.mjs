@@ -62,24 +62,7 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
     child.once("error", (error) => resolve(error.message));
   });
   child.stdout.pipe(process.stdout, { end: false });
-  const lines = createInterface({ input: child.stdout });
-  // Windows Defender can delay the first import of the installed Worker.
-  const startupSeconds = process.platform === "win32" ? 150 : 90;
-  const deadline = AbortSignal.timeout(startupSeconds * 1_000);
-  let timeout;
-  const listening = new Promise((resolve, reject) => {
-    timeout = () => reject(new Error(`Bundled Hyperbot did not become ready in ${startupSeconds} seconds`));
-    deadline.addEventListener("abort", timeout, { once: true });
-    lines.on("line", (line) => {
-      if (!line.startsWith(HYPERBOT_READY_PREFIX)) return;
-      const address = line.slice(HYPERBOT_READY_PREFIX.length).trim();
-      if (/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(address)) resolve(address);
-    });
-  });
-  const ready = Promise.race([
-    listening,
-    exited.then((status) => { throw new Error(`Bundled Hyperbot exited during startup (${status})`); }),
-  ]).then((address) => ({
+  const ready = waitForHyperbotAddress(child.stdout, exited).then((address) => ({
     ...bridge,
     SCIENCE_AGENT_HYPERBOT_URL: address,
     SCIENCE_AGENT_HYPERBOT_TOKEN: token,
@@ -88,9 +71,36 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
     SCIENCE_AGENT_HYPERBOT_MANAGED_SKILLS_ROOT: resolve(directory, "..", "skills"),
     HYPERBOT_HOME: home,
     HYPERBOT_PYTHON: python,
-  })).finally(() => {
+  }));
+  return { child, ready, exited };
+}
+
+export function waitForHyperbotAddress(stdout, exited, platform = process.platform) {
+  const lines = createInterface({ input: stdout });
+  // Windows allows 300s for cold Python imports plus 60s for the API.
+  const startupSeconds = platform === "win32" ? 360 : 90;
+  const deadline = AbortSignal.timeout(startupSeconds * 1_000);
+  let timeout;
+  const listening = new Promise((resolve, reject) => {
+    timeout = () => reject(new DOMException(`Bundled Hyperbot did not become ready in ${startupSeconds} seconds`, "TimeoutError"));
+    deadline.addEventListener("abort", timeout, { once: true });
+    lines.on("line", (line) => {
+      if (!line.startsWith(HYPERBOT_READY_PREFIX)) return;
+      const address = line.slice(HYPERBOT_READY_PREFIX.length).trim();
+      if (/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(address)) resolve(address);
+    });
+  });
+  return Promise.race([
+    listening,
+    exited.then((status) => {
+      // windows-worker.patch reserves 124 for the inner readiness deadline.
+      if (platform === "win32" && status === 124) {
+        throw new DOMException("Bundled Hyperbot worker timed out after 300 seconds", "TimeoutError");
+      }
+      throw new Error(`Bundled Hyperbot exited during startup (${status})`);
+    }),
+  ]).finally(() => {
     deadline.removeEventListener("abort", timeout);
     lines.close();
   });
-  return { child, ready, exited };
 }

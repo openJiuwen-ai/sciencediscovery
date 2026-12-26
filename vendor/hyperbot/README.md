@@ -30,6 +30,12 @@ SHA-512 integrity. Both `0.0.3` packages declare `"license": "Apache-2.0"` in
 their package manifests and bundle `package/LICENSE`, and the SBOM records
 `Apache-2.0` accordingly.
 
+Windows installers also apply [windows-worker.patch](./windows-worker.patch)
+before compiling the server. Cold Python imports get 300 seconds. The server
+reports a readiness timeout with exit code 124 so the desktop can offer a
+retry after cleanup. Remove this patch when the pinned server supports both
+the longer deadline and a distinguishable timeout.
+
 For installers and Linux binaries, the bundler applies
 [`server-skills.patch`](./server-skills.patch) to the pinned source. The patch
 adds the workspace-local `@hyperbot/skills` dependency to the server

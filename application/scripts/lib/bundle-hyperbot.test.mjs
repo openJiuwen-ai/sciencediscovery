@@ -6,6 +6,8 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { waitForHyperbotAddress } from "../../../scripts/lib/hyperbot-desktop.mjs";
 import {
   linuxHyperbotPlatform,
   patchWindowsWorkerShutdown,
@@ -13,6 +15,36 @@ import {
   removeWorkerTestFiles,
   scrubHyperbotBuildMetadata,
 } from "./bundle-hyperbot.mjs";
+
+test("Windows allows a slow Worker to start before the API announces its address", async (t) => {
+  const stdout = new PassThrough();
+  const deadline = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const ready = waitForHyperbotAddress(stdout, new Promise(() => {}), "win32");
+  assert.equal(timeout.mock.calls[0].arguments[0], 360_000);
+  stdout.write("Hyperbot worker listening at http://127.0.0.1:1234\n");
+  stdout.end("Hyperbot API listening at http://127.0.0.1:5678\n");
+  assert.equal(await ready, "http://127.0.0.1:5678");
+});
+
+test("Windows inner and outer deadlines both signal a retryable startup timeout", async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  await assert.rejects(waitForHyperbotAddress(new PassThrough(), Promise.resolve(124), "win32"),
+    { name: "TimeoutError", message: /worker timed out/ });
+  const pending = waitForHyperbotAddress(new PassThrough(), new Promise(() => {}), "win32");
+  deadline.abort();
+  await assert.rejects(pending, { name: "TimeoutError", message: /360 seconds/ });
+});
+
+test("ordinary Windows exits and non-Windows exit 124 retain the original startup error", async (t) => {
+  const timeout = t.mock.method(AbortSignal, "timeout", () => new AbortController().signal);
+  for (const [platform, code] of [["win32", 1], ["linux", 124], ["darwin", 124]]) {
+    await assert.rejects(waitForHyperbotAddress(new PassThrough(), Promise.resolve(code), platform),
+      { name: "Error", message: `Bundled Hyperbot exited during startup (${code})` });
+    assert.equal(timeout.mock.calls.at(-1).arguments[0], platform === "win32" ? 360_000 : 90_000);
+  }
+});
 
 test("Windows Worker waits for parent stdin closure without add_reader", () => {
   const source = "    loop = asyncio.get_running_loop()\n    parent_pipe = sys.stdin.fileno()";
