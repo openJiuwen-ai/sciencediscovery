@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { useSeatbeltStatus, useShellDirectExecution } from "../../app/shell-bridge.js";
-import { useLoaded } from "../../app/use-loaded.js";
+import { useEffect, useState } from "react";
 import { getExecutionProvider, type ExecutionProviderReport } from "../../api/settings.js";
 import type { ApiClient } from "../../api/client.js";
 import { TEXT } from "../../text.js";
@@ -78,20 +78,35 @@ interface Props {
 export function SandboxDirectSettings({ client }: Props = {}) {
   const direct = useShellDirectExecution();
   const { status: sandbox } = useSeatbeltStatus();
+  const windows = sandbox?.platform === "win32";
   // W2/B5: the router's live verdict, one read on mount (the probe caches
   // server-side; a re-read only happens when the page re-mounts). Not
   // `remember`-cached: a stale cached verdict must never decide this row.
-  const router = useLoaded<ExecutionProviderReport>(
-    client ? () => getExecutionProvider(client) : () => Promise.reject(new Error("no client")),
-  );
+  // The pull is gated on the block actually rendering: a hidden block
+  // (plain browser, Linux, a shell that has not answered yet) must not
+  // consume a request — a stubbed page hands out answers in queue order,
+  // and a request from a block that paints nothing would starve the next
+  // row of the answer it queued. `direct.available` and `windows` are
+  // read inside the effect too: they are the render gate's own inputs,
+  // so the request's lifecycle follows exactly what the user sees.
+  const shouldRender = direct.available || windows;
+  const [routerReport, setRouterReport] = useState<ExecutionProviderReport | undefined>(undefined);
+  useEffect(() => {
+    if (!client || !shouldRender) return;
+    let cancelled = false;
+    getExecutionProvider(client).then(
+      (report) => { if (!cancelled) setRouterReport(report); },
+      () => { /* an unreachable router leaves the row on the shell verdict */ },
+    );
+    return () => { cancelled = true; };
+  }, [client, shouldRender]);
   // Only a settled answer counts; a loading/error state must not flip the
   // row off its verdict — the router input augments, it never gates. The
   // optional chain also absorbs a malformed report (no `capability`
   // object): an uninterpretable router answer is no answer, so the row
   // stays on the shell verdict instead of crashing on a field nobody
   // promised (old clients, stubbed tests, a future report shape).
-  const routerSandboxed = router.value?.capability?.sandboxed ?? null;
-  const windows = sandbox?.platform === "win32";
+  const routerSandboxed = routerReport?.capability?.sandboxed ?? null;
   const okSentence = windows
     ? TEXT.settings.network.sandbox.status.okWindows
     : TEXT.settings.network.sandbox.status.ok;
@@ -110,7 +125,7 @@ export function SandboxDirectSettings({ client }: Props = {}) {
     ? TEXT.settings.network.sandbox.status.attachedWindows
     : TEXT.settings.network.sandbox.status.attached;
 
-  return direct.available || windows ? (
+  return shouldRender ? (
     <Group heading={TEXT.settings.network.sandbox.directExecution.heading}>
       {/* [U5c] The status row. [F16] The row's state is derived from BOTH
           inputs — the probe verdict AND the session's effective mode —

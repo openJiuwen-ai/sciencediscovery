@@ -108,10 +108,13 @@ describe("the settings rows that keep their explanation painted", () => {
     const visible = allRowTags().filter((row) => WITH_HINT(row.tag) && VISIBLE(row.tag));
     const byFile = (file: string) => visible.filter((row) => row.file.endsWith(`/${file}`));
 
-    // Four status sentences: the hint is the state, and a tooltip-only state is
+    // Five status sentences: the hint is the state, and a tooltip-only state is
     // a state nobody discovers. They must stay status rows, not gain a mark.
+    // [W2/B5] The router-unsandboxed row is the fifth: the router's live
+    // aggregate contradicting the session probe is a state the row must
+    // paint, same as the failed/attached/optedOut/ok ones.
     const status = visible.filter((row) => row.tag.includes("TEXT.settings.network.sandbox.status."));
-    assert.equal(status.length, 4, "a sandbox status sentence was hidden behind the mark");
+    assert.equal(status.length, 5, "a sandbox status sentence was hidden behind the mark");
     for (const row of status) {
       assert.match(row.tag, /tone="status"/u, `a status row lost its tone: ${row.tag}`);
       assert.equal(/\bhintVisible\b/u.test(row.tag), false, `a status row was turned into an exception flag: ${row.tag}`);
@@ -144,9 +147,10 @@ describe("the settings rows that keep their explanation painted", () => {
     assert.equal(byFile("IdeaTreeSettings.tsx").length, 0, "a plain settings row became an exception");
     assert.equal(byFile("NetworkSettings.tsx").length, 0, "a plain settings row became an exception");
 
-    // The whole allowance, per file: four status rows plus the restart clause in
-    // the sandbox block, and the two web-search visible rows.
-    assert.equal(byFile("SandboxDirectSettings.tsx").length, 5, "the sandbox block's visible rows changed");
+    // The whole allowance, per file: five status rows plus the restart clause
+    // in the sandbox block, and the two web-search visible rows. [W2/B5] the
+    // fifth status row (router-unsandboxed) joins the sandbox block's count.
+    assert.equal(byFile("SandboxDirectSettings.tsx").length, 6, "the sandbox block's visible rows changed");
     assert.equal(byFile("WebSearchSettings.tsx").length, 2, "the web-search block's visible rows changed");
     assert.equal(byFile("IdeaTreeOverrideDialog.tsx").length, 0, "the override dialog no longer uses <Row>");
     // 运行配额 (#2690): all five quota rows deliberately paint their existing
