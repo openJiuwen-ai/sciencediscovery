@@ -79,12 +79,12 @@ const payload = (event, base, head) => event === 'pull_request' ? { pull_request
   : event === 'merge_group' ? { merge_group: { base_sha: base, head_sha: head } } : { before: base, after: head };
 
 test('only allowed documentation paths qualify; skill documentation requires lowercase .md', () => {
-  const allowed = ['README.md', 'README_zh.md', 'CONTRIBUTING.md', 'LICENSE', 'Third_Party_Open_Source_Software_Notice.txt',
+  const allowed = ['AGENTS.md', 'README.md', 'README_zh.md', 'CONTRIBUTING.md', 'LICENSE', 'Third_Party_Open_Source_Software_Notice.txt',
     'docs/guide.md', 'docs/en/reference/nested.md', 'docs/images/example.png',
     '.agents/skills/foo/SKILL.md', '.agents/skills/foo/references/note.md'];
   assert.equal(documentationOnly(allowed), true);
   for (const path of ['skills/example.md', 'test/README.md', '.github/workflows/ci.yml', '.ci/README.md', 'packages/example.md',
-    'services/README.md', 'README.txt', 'docs-other/guide.md', 'Docs/guide.md',
+    'services/README.md', 'apps/desktop/AGENTS.md', 'README.txt', 'docs-other/guide.md', 'Docs/guide.md',
     '.agents/skills.md', '.agents/skills/foo.json', '.agents/skills/script.mjs', '.agents/skills/foo/note.MD',
     '.agents/Skills/foo/note.md', '.Agents/skills/foo/note.md', '.agents/README.md', '.agents/other/note.md']) {
     assert.equal(documentationOnly(['docs/guide.md', path]), false, path);
@@ -221,7 +221,7 @@ test('documentation-only PR, push and queue run docs and merge-gate without heav
   assert.match(docs, /pnpm install --frozen-lockfile/);
   const artifacts = jobs['merge-gate'].split(/\n      - /).filter(step => /download-artifact|desktop-report|upload-artifact/.test(step));
   assert.equal(artifacts.length, 3);
-  for (const paths of [['docs/en/guide.md'], ['.agents/skills/foo/SKILL.md', '.agents/skills/foo/references/note.md']]) {
+  for (const paths of [['AGENTS.md'], ['docs/en/guide.md'], ['.agents/skills/foo/SKILL.md', '.agents/skills/foo/references/note.md']]) {
     for (const event of ['pull_request', 'push', 'merge_group']) {
       const needs = selection(event, paths);
       for (const name of ['policy', 'l1', 'merge-gate']) assert.equal(needs[name].result, 'success', `${event}: ${name}`);
@@ -263,6 +263,23 @@ test('the merge gate does not request Desktop evidence when L1 prevented the pro
   assert.equal(needs['desktop-mocked'].result, 'skipped');
   for (const step of artifactSteps) assert.equal(eligible(condition(step), needs), false);
   assert.ok(gate('daily', needs).includes('l1: failure'));
+});
+
+test('a root AGENTS.md-only diff is documentation while a nested AGENTS.md stays code', () => {
+  const docs = selection('pull_request', ['AGENTS.md']);
+  assert.equal(docs.policy.outputs.docs_only, 'true');
+  for (const name of ['policy', 'l1', 'merge-gate']) assert.equal(docs[name].result, 'success', name);
+  for (const name of unaffected) assert.equal(docs[name].result, 'skipped', name);
+  assert.equal(route('pull_request', 'pr', 'jiuwenswarm', ['AGENTS.md']).docs_only, true);
+
+  // Only the root file is documentation routing: a nested AGENTS.md keeps the
+  // full profile.
+  assert.equal(route('pull_request', 'pr', 'jiuwenswarm', ['apps/desktop/AGENTS.md']).docs_only, false);
+  const nested = selection('pull_request', ['apps/desktop/AGENTS.md']);
+  assert.equal(nested.policy.outputs.docs_only, 'false');
+  for (const name of ['policy', 'l1', 'ut', 'st', 'coverage', 'merge-gate']) {
+    assert.equal(nested[name].result, 'success', name);
+  }
 });
 
 test('documentation-only drafts still check docs and keep the heavy jobs and gate skipped', () => {
