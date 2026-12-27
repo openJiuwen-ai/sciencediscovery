@@ -2231,6 +2231,16 @@ export const EN: Text = {
            *  confined on Windows too (probe passing), so the sentence
            *  says so instead of claiming they run outside. */
           okWindows: "✓ Windows sandbox (AppContainer) running — local code and evolution candidates both execute sandboxed; evolution still asks to confirm each time.",
+          /** [W2/B5] The router disagrees with the session probe: this
+           *  session's own probe passed, but the routing layer's live
+           *  aggregate reports the stack's executions are not sandboxed
+           *  (a Runner that fell back to direct, a capability the router
+           *  never confirmed). The row reports what the router said —
+           *  the executions are what the row is about. */
+          routerUnsandboxed: "The execution router reports this stack's code executions are not sandboxed (this session's probe passed, but the routing layer did not confirm a usable sandbox). Local code execution runs without a sandbox.",
+          /** [W2/B5] The Windows twin: the way back is a repair/restart of
+           *  the stack, same route as the failed branch. */
+          routerUnsandboxedWindows: "The execution router reports this stack's code executions are not sandboxed (this session's probe passed, but the running Runner fell back to direct execution). Repair or reinstall the app to restore the sandbox.",
           /** [F26] The adopted-stack window: this session attached to an
            *  already-running backend, so the mode the ok/optedOut sentences
            *  would assert is an inference from this shell's inputs, not the

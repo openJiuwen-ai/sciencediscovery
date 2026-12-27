@@ -728,6 +728,73 @@ describe("[U5c] the sandbox status row (settings-only surface)", () => {
     assert.ok(!json.includes("is-stack"), "the status row must not use the stack layout");
   });
 
+  it("[W2/B5] says router-unsandboxed when the probe passed but the router reports no sandbox", async () => {
+    // The W2 contradiction: this session's own probe passed, yet the routing
+    // layer's live aggregate says the stack's executions run unsandboxed (a
+    // fallen-back Runner). The row must not paint the green sentence — it
+    // reports what the router said. A stub client answers the route with
+    // sandboxed:false; the bridge answer is the passing probe.
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      sdShell: {
+        directExecution: { get: async () => ({ available: false, enabled: false }) },
+        seatbeltStatus: async () => ({ kind: "ok", platform: "win32", directActive: false, modeKnown: true }),
+      },
+    };
+    let tree: import("react-test-renderer").ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        tree = create(<SandboxDirectSettings client={{
+          request: async () => ({ capability: { provider: "windows-direct", sandboxed: false }, providers: [] }),
+        } as never} />);
+      });
+      const json = JSON.stringify(tree?.toJSON());
+      assert.ok(json.includes('"data-kind":"opted-out"'), "the dot must carry the amber tone for a router-unsandboxed stack");
+      assert.ok(json.includes(TEXT.settings.network.sandbox.status.routerUnsandboxedWindows),
+        "the router-unsandboxed sentence is missing from the hint");
+      assert.ok(!json.includes('"data-kind":"ok"'), "the green dot must not render when the router disproves the sandbox");
+      assert.ok(!json.includes(TEXT.settings.network.sandbox.status.okWindows), "the green sentence must not render when the router disproves the sandbox");
+    } finally {
+      (globalThis as { window?: unknown }).window = previousWindow;
+    }
+  });
+
+  it("[W2/B5] keeps the green line when the router confirms the sandbox", async () => {
+    // The agreeing case: probe passed, router's aggregate says sandboxed —
+    // the row is the green sentence, exactly as before the router input
+    // existed. The router input augments the ok branch; it never gates the
+    // failed/attached/optedOut branches.
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      sdShell: {
+        directExecution: { get: async () => ({ available: false, enabled: false }) },
+        seatbeltStatus: async () => ({ kind: "ok", platform: "win32", directActive: false, modeKnown: true }),
+      },
+    };
+    let tree: import("react-test-renderer").ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        tree = create(<SandboxDirectSettings client={{
+          request: async () => ({ capability: { provider: "windows-direct", sandboxed: true }, providers: [] }),
+        } as never} />);
+      });
+      const json = JSON.stringify(tree?.toJSON());
+      assert.ok(json.includes('"data-kind":"ok"'), "the green dot must render when the router confirms the sandbox");
+      assert.ok(json.includes(TEXT.settings.network.sandbox.status.okWindows), "the ok sentence is missing");
+    } finally {
+      (globalThis as { window?: unknown }).window = previousWindow;
+    }
+  });
+
+  it("[W2/B5] no client keeps the verdict-only behavior (the router input never gates the row)", async () => {
+    // Embedded/test contexts render the block without a client: the router
+    // pull rejects, `value` stays undefined, routerSandboxed is null — the
+    // row renders from the shell verdict alone, same as before W2/B5.
+    const json = await renderedStatus({ kind: "ok", platform: "win32", directActive: false, modeKnown: true });
+    assert.ok(json.includes('"data-kind":"ok"'), "the green dot must render without a client");
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.okWindows), "the ok sentence must render without a client");
+  });
+
   it("[F16] says opted-out — NOT sandboxed — when the stack runs direct with a passing probe", async () => {
     // The ordinary opt-in path: the switch was on at spawn, the probe
     // passed, the session runs direct. A row that claims "sandboxed" here

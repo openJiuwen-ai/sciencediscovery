@@ -13,6 +13,9 @@
 // limitations under the License.
 
 import { useSeatbeltStatus, useShellDirectExecution } from "../../app/shell-bridge.js";
+import { useLoaded } from "../../app/use-loaded.js";
+import { getExecutionProvider, type ExecutionProviderReport } from "../../api/settings.js";
+import type { ApiClient } from "../../api/client.js";
 import { TEXT } from "../../text.js";
 import { Group, Row, Switch } from "./rows.js";
 
@@ -54,10 +57,36 @@ import { Group, Row, Switch } from "./rows.js";
  * status) OR for a win32 shell once the probe answered (status only). A
  * plain browser, Linux and a win32 shell whose probe has not answered yet
  * render nothing — a settings page cannot state a sandbox nobody probed.
+ *
+ * [W2/B5] The row reads the ROUTER's capability as a second input. The
+ * shell verdict is this session's own probe (the fact the user needs),
+ * but the router's aggregate is what the stack's executions actually
+ * route through: a session whose probe passed while the router answers
+ * `sandboxed: false` (a dead launcher the Runner fell back from, a probe
+ * the API-side aggregate never confirmed) must not paint the green
+ * sentence — the row says the router reports no sandbox instead. The
+ * failed verdict and the attached/optedOut modes keep their existing
+ * branch order; only the ok branch consults the router. `client` may be
+ * absent in tests/embedded contexts; the row then stays on the shell
+ * verdict alone (no call, no new failure mode).
  */
-export function SandboxDirectSettings() {
+interface Props {
+  /** The settings API client; when absent the router input is skipped. */
+  client?: ApiClient;
+}
+
+export function SandboxDirectSettings({ client }: Props = {}) {
   const direct = useShellDirectExecution();
   const { status: sandbox } = useSeatbeltStatus();
+  // W2/B5: the router's live verdict, one read on mount (the probe caches
+  // server-side; a re-read only happens when the page re-mounts). Not
+  // `remember`-cached: a stale cached verdict must never decide this row.
+  const router = useLoaded<ExecutionProviderReport>(
+    client ? () => getExecutionProvider(client) : () => Promise.reject(new Error("no client")),
+  );
+  // Only a settled answer counts; a loading/error state must not flip the
+  // row off its verdict — the router input augments, it never gates.
+  const routerSandboxed = router.value === undefined ? null : router.value.capability.sandboxed;
   const windows = sandbox?.platform === "win32";
   const okSentence = windows
     ? TEXT.settings.network.sandbox.status.okWindows
@@ -130,6 +159,23 @@ export function SandboxDirectSettings() {
             hint={direct.enabled
               ? TEXT.settings.network.sandbox.status.optedOut
               : TEXT.settings.network.sandbox.status.optedOutSwitchOff}
+            tone="status"
+            title={TEXT.settings.network.sandbox.status.field}
+          >
+            <span className="sandbox-status-dot" data-kind="opted-out" aria-hidden="true" />
+          </Row>
+        ) : routerSandboxed === false ? (
+          // [W2/B5] The session's own probe passed, but the router's live
+          // aggregate says the stack's executions are NOT sandboxed (a
+          // fallen-back Runner, a probe the API-side router never
+          // confirmed). The green sentence would state what the routing
+          // layer disproves; the row says what the router reported
+          // instead, with the way back named by the same repair route as
+          // the failed branch.
+          <Row
+            hint={windows
+              ? TEXT.settings.network.sandbox.status.routerUnsandboxedWindows
+              : TEXT.settings.network.sandbox.status.routerUnsandboxed}
             tone="status"
             title={TEXT.settings.network.sandbox.status.field}
           >

@@ -2272,6 +2272,16 @@ export const ZH = {
            *  confined on Windows too (probe passing), so the sentence
            *  says so instead of claiming they run outside. */
           okWindows: "✓ Windows 沙箱（AppContainer）运行中，本地代码执行与程序演进的候选程序均经过沙箱；程序演进每次运行前仍会单独确认。",
+          /** [W2/B5] The router disagrees with the session probe: this
+           *  session's own probe passed, but the routing layer's live
+           *  aggregate reports the stack's executions are not sandboxed
+           *  (a Runner that fell back to direct, a capability the router
+           *  never confirmed). The row reports what the router said —
+           *  the executions are what the row is about. */
+          routerUnsandboxed: "执行路由报告当前栈的代码执行未经沙箱（本次会话探测曾通过，但路由层未确认沙箱可用）。本地代码执行以无沙箱模式运行。",
+          /** [W2/B5] The Windows twin: the way back is a repair/restart of
+           *  the stack, same route as the failed branch. */
+          routerUnsandboxedWindows: "执行路由报告当前栈的代码执行未经沙箱（本次会话探测曾通过，但运行中的 Runner 已回落为直跑）。修复或重新安装应用后可恢复沙箱。",
           /** [F26] The adopted-stack window: this session attached to an
            *  already-running backend, so the mode the ok/optedOut sentences
            *  would assert is an inference from this shell's inputs, not the
