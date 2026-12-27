@@ -37,7 +37,14 @@ import { EgressGatewayRegistry } from "./egress-gateway.js";
 import { EnvironmentStore } from "./environment-store.js";
 import { KernelManager } from "./kernel-manager.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
-import { appContainerLiveProbe, appContainerShellUtilitiesProbe, APP_CONTAINER_SHELL_WRAPPER, RunnerReadiness } from "./readiness.js";
+import {
+  APP_CONTAINER_SHELL_UTILITIES,
+  APP_CONTAINER_UTILITY_PROBE,
+  appContainerLiveProbe,
+  appContainerShellUtilitiesProbe,
+  APP_CONTAINER_SHELL_WRAPPER,
+  RunnerReadiness,
+} from "./readiness.js";
 import { loadRunnerConfig, sandboxNetworkBanner, sandboxNetworkCapability } from "./server.js";
 
 function epoch(id = "epoch-appcontainer"): PermissionEpoch {
@@ -865,9 +872,18 @@ test("appContainerShellUtilitiesProbe reports only container-executed utilities 
   // the count.
   const probe = await appContainerShellUtilitiesProbe(launcher, realInterpreter);
   for (const utility of probe.utilities) {
-    assert.ok(["echo", "type", "findstr", "where", "sort", "more"].includes(utility), `${utility} must be a Windows-native utility`);
+    assert.ok(["echo", "type", "findstr", "where", "sort", "more", "dir"].includes(utility), `${utility} must be a Windows-native utility`);
   }
-  assert.match(probe.detail, /in-container utility probe: \d+\/6 executed/u);
+  assert.match(probe.detail, /in-container utility probe: \d+\/7 executed/u);
+  // W24: dir's probe line must be self-neutralising. The container denies the
+  // volume-root query (`dir` exits 1), and dir is the LAST line of the batch,
+  // so its failure would propagate as the wrapper's exit code and fail the
+  // whole probe closed. The `|| ver` tail keeps the chain at 0: dir is
+  // honestly absent from the list while the other utilities still report.
+  assert.equal(APP_CONTAINER_SHELL_UTILITIES[APP_CONTAINER_SHELL_UTILITIES.length - 1], "dir");
+  assert.ok(APP_CONTAINER_UTILITY_PROBE.dir.endsWith("|| ver"), "the dir probe line must not drag the batch exit code down when the volume root is denied");
+  assert.ok(!probe.utilities.includes("dir") || probe.detail.includes("7/7"),
+    "dir reported runnable means the container granted the volume root — then the probe should have executed all seven");
   // The command shape is the dispatch shape (W21's whole point): the wrapper
   // script handed to `-c` is the exact constant executor.ts launches.
   assert.equal(APP_CONTAINER_SHELL_WRAPPER.includes("subprocess.run(code, shell=True)"), true);
@@ -908,7 +924,7 @@ test("shellCapability reports only container-executed utilities when a real laun
   assert.equal(capability.available, true, `probe detail: ${capability.unavailableReason}`);
   assert.ok(capability.utilities.length > 0, "a healthy container reports at least one runnable utility");
   for (const utility of capability.utilities) {
-    assert.ok(["echo", "type", "findstr", "where", "sort", "more"].includes(utility), `${utility} must be a Windows-native utility`);
+    assert.ok(["echo", "type", "findstr", "where", "sort", "more", "dir"].includes(utility), `${utility} must be a Windows-native utility`);
     assert.doesNotMatch(utility, /^m2-|cat$|grep$|head$|sed$|tail$|wc$/, "MSYS2 utilities must never be advertised");
   }
 });

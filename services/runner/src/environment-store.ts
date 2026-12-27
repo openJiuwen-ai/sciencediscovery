@@ -137,8 +137,14 @@ const MANAGED_SHELL_UTILITIES = ["cat", "grep", "head", "sed", "tail", "wc"] as 
  * verified **inside the container** (W21) through the same wrapper a
  * dispatched run_shell launches before it is reported. The canonical list and
  * the probe live in readiness.ts (`appContainerShellUtilitiesProbe`).
+ *
+ * `dir` joins the list (W24): its volume-root query (GetVolumeInformationW)
+ * is denied by the container's directory-scoped ACLs, so on the current
+ * launcher it is honestly reported as unavailable — the model sees the
+ * omission in the capability list and avoids the command, instead of hitting
+ * "access denied" at dispatch time.
  */
-const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where", "sort", "more"] as const;
+const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where", "sort", "more", "dir"] as const;
 /** W19 review: cache the AppContainer utility probe so readiness polls don't respawn every call. */
 const APP_CONTAINER_SHELL_PROBE_TTL_MS = 60_000;
 /** Longest provisioning transcript kept in a capability payload (#1108 criterion 8). */

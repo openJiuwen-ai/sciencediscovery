@@ -78,7 +78,7 @@ export function parseAppContainerShellOutput(
 }
 
 /** Utilities the AppContainer shell capability probes inside the container. */
-export const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where", "sort", "more"] as const;
+export const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where", "sort", "more", "dir"] as const;
 
 /**
  * One probe line per utility: a minimal command whose OUTPUT proves the tool
@@ -88,7 +88,7 @@ export const APP_CONTAINER_SHELL_UTILITIES = ["echo", "type", "findstr", "where"
  * while external ones (findstr/where/more) pass; output evidence is the only
  * signal that works for both kinds.
  */
-const APP_CONTAINER_UTILITY_PROBE: Record<(typeof APP_CONTAINER_SHELL_UTILITIES)[number], string> = {
+export const APP_CONTAINER_UTILITY_PROBE: Record<(typeof APP_CONTAINER_SHELL_UTILITIES)[number], string> = {
   // echo: prints the marker itself.
   echo: "echo __SD_UTIL__echo",
   // type: echo writes the marker to a temp file, type must print it back. The
@@ -108,6 +108,18 @@ const APP_CONTAINER_UTILITY_PROBE: Record<(typeof APP_CONTAINER_SHELL_UTILITIES)
   sort: "echo __SD_UTIL__sort | sort",
   // more: the marker line must come back through the pager.
   more: "echo __SD_UTIL__more | more",
+  // dir: cmd internal command whose exit code is real evidence here — a bare
+  // `dir` on the probe's cwd needs GetVolumeInformationW on the volume root,
+  // which the container's directory ACLs do not grant (W24: volume-root
+  // metadata query → access denied, dir exits 1). The trailing `|| ver`
+  // (always succeeds) keeps the batch's exit code at 0 when dir is refused —
+  // dir is the last line, and the wrapper propagates the last exit code, so
+  // without it every probe would fail closed on an ungranted volume root.
+  // Where the container does grant the volume root the probe lights up
+  // automatically; where it does not, dir is honestly reported as
+  // unavailable, exactly like where/sort. 2>&1 + NUL keeps the error text
+  // out of the transcript.
+  dir: "dir > NUL 2>&1 && echo __SD_UTIL__dir || ver",
 };
 
 /**
