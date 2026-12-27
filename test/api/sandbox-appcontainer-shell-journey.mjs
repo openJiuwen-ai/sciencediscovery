@@ -74,6 +74,23 @@ if (!isWindows) blocked = `AppContainer shell journey runs on Windows only; this
 else if (!await executable(launcher)) blocked = `${launcher} is not built (node scripts/build-sdbox.mjs)`;
 else if (!await executable(interpreter)) blocked = `${interpreter} is not provisioned (the managed starter Python environment is missing)`;
 else if (!await executable(provisioner)) blocked = `${provisioner} is not available (the pinned micromamba provisioner is missing)`;
+// The execution ledger is an OS-owned single-owner lock on the shared
+// developer data directory (D:/tmp). The installed product's Runner uses the
+// same directory when it runs from this machine, so an app left open holds
+// the ledger and this journey's Runner cannot even start. Probing the lock
+// the same way the Runner does (BEGIN IMMEDIATE with busy_timeout=0) turns
+// that contention into a BLOCKED precondition instead of a step-1 failure.
+else {
+  const { DatabaseSync } = await import("node:sqlite");
+  try {
+    const ownership = new DatabaseSync(resolve(dataDir, "runner-executions", "runner-owner.sqlite"));
+    ownership.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+    ownership.exec("COMMIT");
+    ownership.close();
+  } catch (error) {
+    blocked = `Another process owns the shared developer data directory's execution ledger (close the running ScienceDiscovery app and retry): ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
 
 async function startRunner(extra = {}) {
   let originFound;
@@ -150,7 +167,7 @@ try {
       // the Windows-native probe set, and the report never claims MSYS2
       // tools (they cannot start in the container at all, W15).
       for (const utility of shell.utilities ?? []) {
-        assert.ok(["echo", "type", "findstr", "where", "sort", "more"].includes(utility),
+        assert.ok(["echo", "type", "findstr", "where", "sort", "more", "dir"].includes(utility),
           `${utility} must be a Windows-native utility, not an MSYS2 one`);
       }
       // A live container with a real interpreter runs at least the internal
