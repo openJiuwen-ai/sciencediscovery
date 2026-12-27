@@ -43,6 +43,7 @@ import {
   appContainerLiveProbe,
   appContainerShellUtilitiesProbe,
   APP_CONTAINER_SHELL_WRAPPER,
+  interpretAppContainerUtilityProbe,
   RunnerReadiness,
 } from "./readiness.js";
 import { loadRunnerConfig, sandboxNetworkBanner, sandboxNetworkCapability } from "./server.js";
@@ -835,9 +836,16 @@ test("appContainerShellUtilitiesProbe reports missing-container and bad-launcher
   // A nonexistent launcher: the probe resolves not-ok with the container
   // probe's failure detail, exactly like appContainerLiveProbe — it never
   // throws and never invents a list.
+  // A nonexistent launcher: the probe resolves not-ok with the container
+  // probe's failure detail, exactly like appContainerLiveProbe — it never
+  // throws and never invents a list. The spawn error is carried in the
+  // no-sentinel detail (review finding 2's shape: parse markers before
+  // deciding failure; a spawn error IS a total failure but the message
+  // names what failed).
   const missing = await appContainerShellUtilitiesProbe("D:/nonexistent/sdbox.exe", "D:/nonexistent/python.exe");
   assert.equal(missing.utilities.length, 0);
-  assert.match(missing.detail, /in-container utility probe failed/u);
+  assert.match(missing.detail, /in-container utility probe produced no wrapper sentinel/u);
+  assert.match(missing.detail, /ENOENT/u, "a spawn error must be named in the no-sentinel detail");
   // A real launcher but an interpreter that is not one: the container runs,
   // the wrapper cannot start, no sentinel → no utilities, no throw.
   const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
@@ -927,4 +935,45 @@ test("shellCapability reports only container-executed utilities when a real laun
     assert.ok(["echo", "type", "findstr", "where", "sort", "more", "dir"].includes(utility), `${utility} must be a Windows-native utility`);
     assert.doesNotMatch(utility, /^m2-|cat$|grep$|head$|sed$|tail$|wc$/, "MSYS2 utilities must never be advertised");
   }
+});
+
+test("interpretAppContainerUtilityProbe parses markers despite a nonzero wrapper exit (review finding 2)", () => {
+  // The shape a wrapper leaves when its batch ended on a refused line —
+  // markers printed, sentinel printed, then a nonzero process exit. The
+  // probe's contract (review finding 2) is that the printed markers are the
+  // evidence: a nonzero execFile exit must NOT discard the stdout and fail
+  // the whole probe closed.
+  const verdict = interpretAppContainerUtilityProbe(
+    "__SD_UTIL__echo\r\n__SD_UTIL__type\r\n\n__SD_EXIT__:1\r\n",
+    Object.assign(new Error("Command failed: sdbox.exe"), { code: 1 }),
+  );
+  assert.deepEqual(verdict.utilities, ["echo", "type"],
+    "markers printed before a nonzero exit are still the evidence");
+  assert.match(verdict.detail, /2\/7 executed \(wrapper exit 1\)/u);
+});
+
+test("interpretAppContainerUtilityProbe names the spawn error when no sentinel arrives (review finding 2)", () => {
+  // The total-failure path keeps its shape: no stdout, no sentinel — the
+  // detail must carry the spawn error itself, not a generic wrapper-exit
+  // complaint.
+  const verdict = interpretAppContainerUtilityProbe("",
+    Object.assign(new Error("spawn D:/nonexistent/sdbox.exe ENOENT"), { code: "ENOENT" }));
+  assert.deepEqual(verdict.utilities, []);
+  assert.match(verdict.detail, /in-container utility probe produced no wrapper sentinel/u);
+  assert.match(verdict.detail, /ENOENT/u);
+});
+
+test("interpretAppContainerUtilityProbe: an empty stdout without an error is a bare no-sentinel failure", () => {
+  const verdict = interpretAppContainerUtilityProbe("");
+  assert.deepEqual(verdict.utilities, []);
+  assert.match(verdict.detail, /produced no wrapper sentinel \(exit output: none\)/u);
+  assert.doesNotMatch(verdict.detail, /\(\(/u, "no error to parenthesise when the callback had none");
+});
+
+test("the type probe line quotes its %TEMP% path (review finding 2)", () => {
+  // %TEMP% on standard Windows profiles lives under C:\Users\<name>\AppData
+  // — spaces in the username break an unquoted `type` into argument pieces.
+  const line = APP_CONTAINER_UTILITY_PROBE.type;
+  assert.match(line, /type "%TEMP%/u, "the temp path must be quoted when reading it back");
+  assert.match(line, /> "%TEMP%/u, "the temp path must be quoted when writing it");
 });

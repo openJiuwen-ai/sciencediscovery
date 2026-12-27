@@ -94,8 +94,11 @@ export const APP_CONTAINER_UTILITY_PROBE: Record<(typeof APP_CONTAINER_SHELL_UTI
   // type: echo writes the marker to a temp file, type must print it back. The
   // probe's cwd is the interpreter's directory (read-only), so the file goes
   // to %TEMP% — the private writable temp the probe grants, exactly like a
-  // dispatched shell's TEMP.
-  type: "echo __SD_UTIL__type > %TEMP%\\sd-shell-probe.tmp & type %TEMP%\\sd-shell-probe.tmp",
+  // dispatched shell's TEMP. The path is quoted: %TEMP% on standard Windows
+  // profiles contains spaces, and an unquoted `type C:\Documents and
+  // Settings\...\sd-shell-probe.tmp` breaks into arguments the tool reads as
+  // multiple files (review finding 2).
+  type: "echo __SD_UTIL__type > \"%TEMP%\\sd-shell-probe.tmp\" & type \"%TEMP%\\sd-shell-probe.tmp\"",
   // findstr: the marker line must survive the filter. A bare search string,
   // not /c:"..." — the quoted /c form trips findstr's argument parser inside
   // the combined script (exit 2, no output), while the bare substring form
@@ -172,7 +175,15 @@ export async function appContainerShellUtilitiesProbe(
   try {
     // Not the promisified form: this call passes the wrapper's stdin (the
     // probe script), which the promisify overload drops from its option type.
-    const { stdout } = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    // The callback resolves WITH the error (when one occurred) instead of
+    // rejecting: a nonzero execFile exit code carries no verdict about the
+    // container — the wrapper's sentinel line does. A refused final line
+    // (dir) or an appended future line that fails leaves the wrapper's own
+    // exit code nonzero while every earlier marker was still printed, and
+    // rejecting here would discard that stdout and fail the whole probe
+    // closed (review finding 2). Only spawn/timeout errors without a
+    // sentinel are total failures, and the parse below decides that.
+    const { stdout, error: failure } = await new Promise<{ stdout: string; stderr: string; error?: Error }>((resolve) => {
       execFile(sdboxExecutable, [
         "--profile", profile,
         ...readRoots.flatMap((root) => ["--ro", root]),
@@ -187,24 +198,37 @@ export async function appContainerShellUtilitiesProbe(
         interpreterPath, "-I", "-S",
         "-c", APP_CONTAINER_SHELL_WRAPPER,
       ], { timeout: 20_000, maxBuffer: 1024 * 64, windowsHide: true }, (error, stdout, stderr) => {
-        if (error) reject(error);
-        else resolve({ stdout, stderr });
+        resolve({ stdout, stderr, error: error ?? undefined });
       }).stdin?.end(code);
     });
-    const parsed = parseAppContainerShellOutput(stdout);
-    // The probe script itself must have run (wrapper exit sentinel present):
-    // otherwise the container or wrapper failed and no utility is evidence.
-    if (parsed.exitCode === undefined) {
-      return { utilities: [], detail: `in-container utility probe produced no wrapper sentinel (exit output: ${stdout.trim().slice(0, 200) || "none"})` };
-    }
-    const utilities = APP_CONTAINER_SHELL_UTILITIES.filter((utility) => parsed.stdout.includes(`__SD_UTIL__${utility}`));
-    return { utilities, detail: `in-container utility probe: ${utilities.length}/${APP_CONTAINER_SHELL_UTILITIES.length} executed (wrapper exit ${parsed.exitCode})` };
+    return interpretAppContainerUtilityProbe(stdout, failure);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { utilities: [], detail: `in-container utility probe failed: ${message.slice(0, 400)}` };
   } finally {
     await rm(privateTemp, { force: true, recursive: true }).catch(() => undefined);
   }
+}
+
+/**
+ * Decide the utility probe's verdict from the wrapper's raw stdout and the
+ * execFile error (when one occurred). A nonzero execFile exit carries no
+ * verdict about the container — the wrapper's sentinel line does (review
+ * finding 2: parse markers before deciding failure). Markers printed before
+ * a refused last line are still evidence; only a missing sentinel (with the
+ * spawn/timeout error named when there is one) is a total failure.
+ */
+export function interpretAppContainerUtilityProbe(
+  stdout: string,
+  failure?: Error,
+): { utilities: string[]; detail: string } {
+  const parsed = parseAppContainerShellOutput(stdout);
+  if (parsed.exitCode === undefined) {
+    const message = failure ? ` (${failure.message})` : "";
+    return { utilities: [], detail: `in-container utility probe produced no wrapper sentinel (exit output: ${stdout.trim().slice(0, 200) || "none"})${message}` };
+  }
+  const utilities = APP_CONTAINER_SHELL_UTILITIES.filter((utility) => parsed.stdout.includes(`__SD_UTIL__${utility}`));
+  return { utilities, detail: `in-container utility probe: ${utilities.length}/${APP_CONTAINER_SHELL_UTILITIES.length} executed (wrapper exit ${parsed.exitCode})` };
 }
 
 /**

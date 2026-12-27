@@ -24,11 +24,13 @@
  * MCP: none
  * OtherExternal: the built sdbox.exe launcher, the provisioned managed Python environment and its pinned micromamba provisioner only.
  * Credentials: Random local token, no external credentials.
- * CostSideEffects: A temporary data directory, two throwaway AppContainer profiles, and two Runner processes, removed and stopped in finally.
+ * CostSideEffects: A private data directory (under a UUID-namespaced root, removed in finally; the shared read-only environment is bridged in by a junction that is rmdir'd first so the recursive delete cannot cross it), two throwaway AppContainer profiles, and two Runner processes, removed and stopped in finally.
  * Run: node test/api/sandbox-appcontainer-shell-journey.mjs
  */
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFileSync, execFile as execFileCb } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFileCb);
 import { randomUUID } from "node:crypto";
 import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -44,14 +46,11 @@ const dirty = Boolean(execFileSync("git", ["status", "--porcelain", "--untracked
 // UUID overshoots it (the runner then logs a warning instead of starting
 // cleanly). A short root keeps the whole chain inside the budget.
 const root = resolve("D:/tmp", `sdacj-${randomUUID().slice(0, 8)}`);
-// The AppContainer shell needs the managed Python environment (the wrapper
-// runs the environment's python.exe inside the container), and the Runner
-// resolves it under its data directory. This is the developer data directory
-// (`D:/tmp/scientific-envs`, the same one the launcher preflight and the
-// packaged builds use), not the installed product's (D:\ProgramData\SD): the
-// journey shares only the provisioned read-only environment, everything it
-// writes (runner-runtime, runner-executions) is UUID-namespaced alongside.
-const dataDir = "D:/tmp", token = randomUUID(), steps = [];
+// The journey's data directory is private to this run (under root, removed in
+// finally), so nothing it writes (runner-runtime, runner-executions, the
+// ledger) survives it and no other Runner can contend for the same lock —
+// the E2E contract of an isolated, removed data directory holds.
+const dataDir = resolve(root, "data"), token = randomUUID(), steps = [];
 let runner, origin, log = "", outcome = "FAIL", blocked = "";
 const redact = (value) => String(value).replaceAll(token, "[redacted]").replaceAll(process.cwd(), "<worktree>");
 const executable = (path) => access(path).then(() => true, () => false);
@@ -74,23 +73,13 @@ if (!isWindows) blocked = `AppContainer shell journey runs on Windows only; this
 else if (!await executable(launcher)) blocked = `${launcher} is not built (node scripts/build-sdbox.mjs)`;
 else if (!await executable(interpreter)) blocked = `${interpreter} is not provisioned (the managed starter Python environment is missing)`;
 else if (!await executable(provisioner)) blocked = `${provisioner} is not available (the pinned micromamba provisioner is missing)`;
-// The execution ledger is an OS-owned single-owner lock on the shared
-// developer data directory (D:/tmp). The installed product's Runner uses the
-// same directory when it runs from this machine, so an app left open holds
-// the ledger and this journey's Runner cannot even start. Probing the lock
-// the same way the Runner does (BEGIN IMMEDIATE with busy_timeout=0) turns
-// that contention into a BLOCKED precondition instead of a step-1 failure.
-else {
-  const { DatabaseSync } = await import("node:sqlite");
-  try {
-    const ownership = new DatabaseSync(resolve(dataDir, "runner-executions", "runner-owner.sqlite"));
-    ownership.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
-    ownership.exec("COMMIT");
-    ownership.close();
-  } catch (error) {
-    blocked = `Another process owns the shared developer data directory's execution ledger (close the running ScienceDiscovery app and retry): ${error instanceof Error ? error.message : String(error)}`;
-  }
-}
+// The execution ledger is an OS-owned single-owner lock, but on a *private*
+// data directory it cannot be contended: the journey's Runner is the only
+// process that ever opens it, and step 5's kill-and-wait handles the only
+// handoff that matters (this journey's own first Runner to its second). The
+// shared-developer-data-dir variant of this gate was removed: an open error
+// on a directory no Runner ever created is not ownership contention, it is
+// a missing file (review finding 1 on the v0.35 precheck).
 
 async function startRunner(extra = {}) {
   let originFound;
@@ -145,6 +134,17 @@ try {
   if (blocked) outcome = "BLOCKED";
   else {
     await mkdir(root, { recursive: true });
+    // Bridge the shared, provisioned environment into the private data
+    // directory: the Runner resolves the managed Python environment at
+    // <dataDir>/scientific-envs, and a junction keeps that contract without
+    // provisioning a whole second environment (and without letting the
+    // journey's writes land under the shared root). The junction is the
+    // exact one directory the cleanup below removes explicitly first, so
+    // the recursive delete of root never crosses it (rmdir on a junction
+    // removes the link, never the target's contents).
+    await mkdir(dataDir, { recursive: true });
+    await execFileAsync("cmd.exe", ["/c", "mklink", "/j",
+      resolve(dataDir, "scientific-envs"), "D:\\tmp\\scientific-envs"]);
 
     await step("1. The production Runner starts with the AppContainer sandbox", async () => {
       ({ child: runner, origin } = await startRunner());
@@ -244,6 +244,12 @@ try {
       setTimeout(done, 2000);
     });
   }
+  // Remove the junction explicitly BEFORE the recursive delete: rmdir on a
+  // junction removes the link itself, so the shared environment's contents
+  // are never touched and rm -r on root stays inside this run's own files.
+  // (Node's recursive rm is link-aware, but the explicit rmdir makes the
+  // boundary deterministic rather than implementation-dependent.)
+  await execFileAsync("cmd.exe", ["/c", "rmdir", resolve(dataDir, "scientific-envs")]).catch(() => undefined);
   await rm(root, { force: true, recursive: true }).catch(() => undefined);
   console.log(log ? `runner log tail: ${log.slice(-400)}` : "");
 }
