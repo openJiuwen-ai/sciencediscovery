@@ -170,13 +170,18 @@ test("runSeatbeltProbe (F12): a wedged probe times out to a fail-closed SIGKILL 
 });
 
 test("runSeatbeltProbe (F12): the timeout never races a healthy probe", async () => {
-  // close fires before the timeout — the verdict is the child's own.
+  // close fires before the timeout — the verdict is the child's own. The
+  // injected timer pair must be REAL and matched: the production code arms
+  // the timeout then clearTimeout's the handle after the close, and a fake
+  // handle (or a noop clear) leaves a real 60s timer keeping the process
+  // alive long after the test passed (W14). Real setTimeout + real
+  // clearTimeout = the cleanup actually unarms the timer.
   const verdict = await runSeatbeltProbe(
     "darwin",
     fakeSpawn({ close: [0, null] }),
     10_000,
-    (fn: () => void) => { setTimeout(fn, 60_000); return 1 as unknown as ReturnType<typeof setTimeout>; },
-    () => {},
+    (fn: () => void) => setTimeout(fn, 60_000) as ReturnType<typeof setTimeout>,
+    clearTimeout,
   );
   assert.equal(verdict.kind, "ok", "exit 0 wins even with a timeout armed");
 });
