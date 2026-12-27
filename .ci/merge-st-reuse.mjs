@@ -73,6 +73,17 @@ export function extractProofFromZip(buffer) {
   return JSON.parse(content.toString('utf8'));
 }
 
+export function parseCommitParents(commitObject) {
+  if (typeof commitObject !== 'string') return [];
+  const parents = [];
+  for (const line of commitObject.split(/\r?\n/u)) {
+    if (!line) break;
+    const match = /^parent ([a-f\d]{40})$/iu.exec(line);
+    if (match) parents.push(match[1]);
+  }
+  return parents;
+}
+
 export function buildStProof({
   eventName,
   payload,
@@ -86,7 +97,9 @@ export function buildStProof({
   if (!Number.isSafeInteger(prNumber) || prNumber <= 0 || typeof prHeadSha !== 'string' || !SHA_RE.test(prHeadSha)) {
     return null;
   }
-  const [, baseSha, mergedHead, ...extraParents] = git(['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(/\s+/u);
+  // Read parents directly from the commit object header so shallow (depth-1)
+  // checkouts do not hide the two-parent PR merge topology.
+  const [baseSha, mergedHead, ...extraParents] = parseCommitParents(git(['cat-file', '-p', 'HEAD']));
   if (!baseSha || !SHA_RE.test(baseSha) || mergedHead !== prHeadSha || extraParents.length) {
     return null;
   }
@@ -213,50 +226,49 @@ export async function canSkipMergeGroupSt({
       .sort((a, b) => String(b.run_started_at ?? b.created_at ?? '').localeCompare(String(a.run_started_at ?? a.created_at ?? '')) || (b.id ?? 0) - (a.id ?? 0));
     if (!runs.length) return { skip: false, reason: `no completed PR CI run found for PR #${prNumber} (${prHeadSha.slice(0, 12)})` };
 
-    let lastReason = 'no matching PR ST proof found';
-    for (const run of runs.slice(0, 5)) {
-      const jobsResponse = await githubJson(
-        `${apiBase}/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`,
-        token,
-        fetchImpl,
-      );
-      if ((jobsResponse?.total_count ?? 0) > 100) {
-        lastReason = `run ${run.id} has more than 100 jobs`;
-        continue;
-      }
-      const stJobs = (jobsResponse?.jobs ?? []).filter(job => job?.name === 'ST');
-      if (stJobs.length !== 1 || stJobs[0].status !== 'completed' || stJobs[0].conclusion !== 'success') {
-        lastReason = `PR run ${run.id} ST job is ${stJobs.length === 1 ? `${stJobs[0].status}/${stJobs[0].conclusion}` : `ambiguous (${stJobs.length})`}`;
-        continue;
-      }
-      const artifactsResponse = await githubJson(
-        `${apiBase}/repos/${repo}/actions/runs/${run.id}/artifacts?name=${ST_PROOF_ARTIFACT}`,
-        token,
-        fetchImpl,
-      );
-      const artifact = (artifactsResponse?.artifacts ?? []).find(item => item?.name === ST_PROOF_ARTIFACT && item?.expired === false);
-      if (!artifact?.archive_download_url) {
-        lastReason = `PR run ${run.id} has no unexpired ${ST_PROOF_ARTIFACT} artifact`;
-        continue;
-      }
-      const zip = await downloadArtifactZip(artifact.archive_download_url, token, fetchImpl);
-      const proof = extractProofFromZip(zip);
-      const verdict = validateStProof(proof, {
-        prNumber,
-        prHeadSha,
-        runId: run.id,
-        runAttempt: run.run_attempt,
-        candidateTreeSha,
-      });
-      if (verdict.ok) {
-        return {
-          skip: true,
-          reason: `reused full ST from PR #${prNumber} run ${run.id} (tree ${candidateTreeSha.slice(0, 12)})`,
-        };
-      }
-      lastReason = verdict.reason;
+    // Enforce the latest completed PR CI run: do not fall back to an older
+    // green run if the newest run failed, was cancelled, or lacks a proof.
+    const latestRun = runs[0];
+    const jobsResponse = await githubJson(
+      `${apiBase}/repos/${repo}/actions/runs/${latestRun.id}/jobs?per_page=100`,
+      token,
+      fetchImpl,
+    );
+    if ((jobsResponse?.total_count ?? 0) > 100) {
+      return { skip: false, reason: `latest PR run ${latestRun.id} has more than 100 jobs` };
     }
-    return { skip: false, reason: lastReason };
+    const stJobs = (jobsResponse?.jobs ?? []).filter(job => job?.name === 'ST');
+    if (stJobs.length !== 1 || stJobs[0].status !== 'completed' || stJobs[0].conclusion !== 'success') {
+      return {
+        skip: false,
+        reason: `latest PR run ${latestRun.id} ST job is ${stJobs.length === 1 ? `${stJobs[0].status}/${stJobs[0].conclusion}` : `ambiguous (${stJobs.length})`}`,
+      };
+    }
+    const artifactsResponse = await githubJson(
+      `${apiBase}/repos/${repo}/actions/runs/${latestRun.id}/artifacts?name=${ST_PROOF_ARTIFACT}`,
+      token,
+      fetchImpl,
+    );
+    const artifact = (artifactsResponse?.artifacts ?? []).find(item => item?.name === ST_PROOF_ARTIFACT && item?.expired === false);
+    if (!artifact?.archive_download_url) {
+      return { skip: false, reason: `latest PR run ${latestRun.id} has no unexpired ${ST_PROOF_ARTIFACT} artifact` };
+    }
+    const zip = await downloadArtifactZip(artifact.archive_download_url, token, fetchImpl);
+    const proof = extractProofFromZip(zip);
+    const verdict = validateStProof(proof, {
+      prNumber,
+      prHeadSha,
+      runId: latestRun.id,
+      runAttempt: latestRun.run_attempt,
+      candidateTreeSha,
+    });
+    if (verdict.ok) {
+      return {
+        skip: true,
+        reason: `reused full ST from PR #${prNumber} run ${latestRun.id} (tree ${candidateTreeSha.slice(0, 12)})`,
+      };
+    }
+    return { skip: false, reason: verdict.reason };
   } catch (error) {
     return { skip: false, reason: `PR ST proof lookup failed: ${error.message}` };
   }

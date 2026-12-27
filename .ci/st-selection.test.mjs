@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -579,10 +580,11 @@ test('hardened desktop and legacy selection covers core modules, transitive impo
     'system-mcp-oauth.spec.ts',
   ];
 
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
   for (const path of [
     'apps/desktop/src/main.tsx',
-    'apps/desktop/src/state/store.ts',
-    'apps/desktop/src/styles/app.css',
+    'apps/desktop/src/state/storage.ts',
+    'apps/desktop/src/styles/index.css',
     'apps/desktop/src/app/bootstrap.ts',
     'apps/desktop/src/app/use-language.ts',
     'apps/desktop/src/api/stream.ts',
@@ -590,33 +592,44 @@ test('hardened desktop and legacy selection covers core modules, transitive impo
     'apps/desktop/package.json',
     '.github/workflows/ci.yml',
   ]) {
+    assert.ok(existsSync(join(repoRoot, path)), `expected real repo path: ${path}`);
     const selected = selectDesktopSt([path], specs, emptyGraph);
     assert.equal(selected.mocked, 'all', `mocked full for ${path}`);
     assert.equal(selected.system[0].specs, 'all', `system full for ${path}`);
   }
 
   for (const path of [
+    'services/api/src/index.ts',
     'services/api/src/store.ts',
     'services/api/src/http/index.ts',
-    'services/api/src/agent-loop.ts',
+    'services/api/src/agent-run/hyperbot-agent.ts',
+    'services/api/src/runs/index.ts',
     'services/api/package.json',
-    'vendor/hyperbot/server.py',
+    'vendor/hyperbot/server-skills.patch',
     '.ci/desktop-system-lanes.mjs',
   ]) {
+    assert.ok(existsSync(join(repoRoot, path)), `expected real repo path: ${path}`);
     const selected = selectDesktopSt([path], specs, emptyGraph);
     assert.equal(selected.system[0].specs, 'all', `system full for ${path}`);
   }
 
+  const gatewayPath = 'services/gateway/src/sciencediscovery_gateway/http_errors.py';
+  const launcherPath = 'services/launcher/src/serve.ts';
+  const memoryPath = 'services/memory-graph/src/sciencediscovery_memory_graph/backend.py';
+  const evolvePath = 'services/evolve/src/sciencediscovery_evolve/acceptance.py';
+  for (const path of [gatewayPath, launcherPath, memoryPath, evolvePath]) {
+    assert.ok(existsSync(join(repoRoot, path)), `expected real repo path: ${path}`);
+  }
   assert.deepEqual(
-    JSON.parse(selectDesktopSt(['services/gateway/src/main.py'], specs, emptyGraph).system[0].specs),
+    JSON.parse(selectDesktopSt([gatewayPath], specs, emptyGraph).system[0].specs),
     ['apps/desktop/e2e/system-models.spec.ts', 'apps/desktop/e2e/system-readiness.spec.ts'],
   );
   assert.deepEqual(
-    JSON.parse(selectDesktopSt(['services/launcher/src/serve.ts'], specs, emptyGraph).system[0].specs),
+    JSON.parse(selectDesktopSt([launcherPath], specs, emptyGraph).system[0].specs),
     ['apps/desktop/e2e/system-readiness.spec.ts', 'apps/desktop/e2e/system-runs.spec.ts'],
   );
   assert.deepEqual(
-    JSON.parse(selectDesktopSt(['services/memory-graph/src/server.py'], specs, emptyGraph).system[0].specs),
+    JSON.parse(selectDesktopSt([memoryPath], specs, emptyGraph).system[0].specs),
     ['apps/desktop/e2e/system-first-session.spec.ts', 'apps/desktop/e2e/system-readiness.spec.ts'],
   );
 
@@ -650,8 +663,8 @@ test('hardened desktop and legacy selection covers core modules, transitive impo
     const res = selectLegacySt([path], inv, map);
     assert.deepEqual(res.map(r => r.ids), ['all', 'all', 'all', 'all'], path);
   }
-  const gatewayLegacy = selectLegacySt(['services/gateway/src/main.py'], inv, map);
+  const gatewayLegacy = selectLegacySt([gatewayPath], inv, map);
   assert.deepEqual(gatewayLegacy.map(r => [r.suite, r.ids]), [['api-reviewer', 'all'], ['agent-runner', 'all'], ['research-mcp', 'all']]);
-  assert.deepEqual(selectLegacySt(['services/evolve/src/server.py'], inv, map).map(r => [r.suite, r.ids]), [['research-mcp', 'all']]);
-  assert.deepEqual(selectLegacySt(['services/launcher/src/serve.ts'], inv, map).map(r => [r.suite, r.ids]), [['agent-runner', 'all']]);
+  assert.deepEqual(selectLegacySt([evolvePath], inv, map).map(r => [r.suite, r.ids]), [['research-mcp', 'all']]);
+  assert.deepEqual(selectLegacySt([launcherPath], inv, map).map(r => [r.suite, r.ids]), [['agent-runner', 'all']]);
 });

@@ -200,7 +200,7 @@ const desktopDir = 'apps/desktop/e2e/';
 // require the full suite instead of filename/domain heuristics.
 const desktopCore = /^apps\/desktop\/src\/(?:App\.tsx|main\.tsx|Markdown(?:Prose)?\.tsx|run-failure\.ts|local-access-token\.ts|app\/(?:use-workspace|bootstrap|use-language)\.ts|api\/(?:client|sessions|types|stream|settings)\.ts|text\.ts|text\/.+|state\/.+|styles\/.+|auth\/.+|run-stream\/.+)$/u;
 const desktopConfig = /^(?:apps\/desktop\/(?:package\.json|index\.html|vite\.config\.[^/]+|tsconfig(?:\.[^/]+)?\.json)|tsconfig(?:\.[^/]+)?\.json|\.github\/workflows\/ci\.yml|\.ci\/(?:st-selection|tier-policy|desktop-result|dependency-graph)\.mjs)$/u;
-const systemCore = /^(?:services\/api\/src\/(?:server|store|agent-loop|run-manager)\.ts|services\/api\/src\/http\/index\.ts|services\/(?:api|runner)\/package\.json|services\/evolve\/pyproject\.toml|vendor\/hyperbot\/.+|\.ci\/desktop-system-lanes\.mjs)$/u;
+const systemCore = /^(?:services\/api\/src\/(?:index|server|store)\.ts|services\/api\/src\/(?:agent-run|runs)\/(?!.*\.test\.ts$).+|services\/api\/src\/http\/index\.ts|services\/(?:api|runner)\/package\.json|services\/evolve\/pyproject\.toml|vendor\/hyperbot\/.+|\.ci\/desktop-system-lanes\.mjs)$/u;
 const systemServiceRoutes = [
   { source: /^services\/gateway\//u, specs: new Set(['system-models.spec.ts', 'system-swarm-model-form.spec.ts', 'system-readiness.spec.ts']) },
   { source: /^services\/launcher\//u, specs: new Set(['system-readiness.spec.ts', 'system-runs.spec.ts']) },

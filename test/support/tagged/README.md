@@ -46,7 +46,7 @@ pnpm ci:st
 
 Use `--slice l1`, `--slice ut`, or `--slice st` to select one shared layer.
 Use `pnpm test:policy` to inspect the cumulative policies.
-PR and merge ST runs use `CI_ST_PATHS` when CI supplies changed paths.
+CI runs the full main `st` plan on PRs (and on `merge_group` when no verified `st-pr-proof` matches the candidate tree); `CI_ST_PATHS` remains only an optional override for manual/local affected selection.
 The opt-in `pnpm ci:st:npu` command uses the `npu` profile and writes evidence under `st-npu`.
 
 Use `pnpm ci:e2e` or `pnpm ci:e2e:real`.

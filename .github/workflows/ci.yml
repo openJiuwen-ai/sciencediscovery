@@ -562,6 +562,9 @@ jobs:
       CI_TARGET_ARCH: ${{ needs.policy.outputs.target_arch }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Fetch both parents of the PR merge commit so st-pr-proof can verify topology.
+          fetch-depth: 2
 
       - uses: pnpm/action-setup@v4
 
@@ -643,9 +646,12 @@ jobs:
           CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
         run: |
           node --input-type=module <<'NODE'
-          import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+          import { mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
           import { join } from 'node:path';
           import { buildStProof, ST_PROOF_FILE } from './.ci/merge-st-reuse.mjs';
+          const dir = join(process.env.CI_RESULTS_DIR || '.ci-results', 'st-pr-proof');
+          const proofPath = join(dir, ST_PROOF_FILE);
+          rmSync(proofPath, { force: true });
           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const proof = buildStProof({
             eventName: process.env.GITHUB_EVENT_NAME,
@@ -654,12 +660,11 @@ jobs:
             runAttempt: process.env.GITHUB_RUN_ATTEMPT,
           });
           if (!proof) {
-            console.log('Skipping PR full ST proof (checkout is not a matching two-parent PR merge commit).');
-            process.exit(0);
+            console.error('Failed to record PR full ST proof: checkout is not a matching two-parent PR merge commit.');
+            process.exit(1);
           }
-          const dir = join(process.env.CI_RESULTS_DIR || '.ci-results', 'st-pr-proof');
           mkdirSync(dir, { recursive: true });
-          writeFileSync(join(dir, ST_PROOF_FILE), JSON.stringify(proof, null, 2) + '\n');
+          writeFileSync(proofPath, JSON.stringify(proof, null, 2) + '\n');
           console.log(`Recorded PR full ST proof for PR #${proof.pr_number} tree ${proof.tree_sha.slice(0, 12)}`);
           NODE
 
@@ -671,7 +676,7 @@ jobs:
           path: .ci-results/st-pr-proof/st-pr-proof.json
           include-hidden-files: true
           overwrite: true
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
 
       - name: Upload ST results

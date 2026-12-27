@@ -1,6 +1,10 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { createTest } from '../test/support/tagged/compat.mjs';
 import {
@@ -148,14 +152,22 @@ test('parseQueuePrNumber extracts PR numbers only from GitHub merge queue refs',
   assert.equal(parseQueuePrNumber(undefined), null);
 });
 
-test('buildStProof records tree SHA only for matching two-parent PR merge commits', () => {
+test('buildStProof records tree SHA from commit headers, including in shallow depth-1 checkouts', () => {
   const payload = { pull_request: { number: 42, head: { sha: PR_HEAD_SHA } } };
+  const commitObj = [
+    `tree ${TREE_SHA}`,
+    `parent ${BASE_SHA}`,
+    `parent ${PR_HEAD_SHA}`,
+    'author Test <test@example.com> 0 +0000',
+    '',
+    'Merge PR #42',
+  ].join('\n');
   const proof = buildStProof({
     eventName: 'pull_request',
     payload,
     runId: 9001,
     runAttempt: 2,
-    git: args => args[0] === 'rev-list' ? `${HEAD_SHA} ${BASE_SHA} ${PR_HEAD_SHA}\n` : `${TREE_SHA}\n`,
+    git: args => args[0] === 'cat-file' ? commitObj : `${TREE_SHA}\n`,
   });
   assert.deepEqual(proof, validProof({ run_attempt: '2' }));
   assert.equal(buildStProof({
@@ -163,7 +175,7 @@ test('buildStProof records tree SHA only for matching two-parent PR merge commit
     payload,
     runId: 9001,
     runAttempt: 1,
-    git: () => `${HEAD_SHA} ${BASE_SHA}\n`,
+    git: () => `tree ${TREE_SHA}\nparent ${BASE_SHA}\n\nsingle parent\n`,
   }), null);
   assert.equal(buildStProof({
     eventName: 'merge_group',
@@ -172,6 +184,46 @@ test('buildStProof records tree SHA only for matching two-parent PR merge commit
     runAttempt: 1,
     git: () => '',
   }), null);
+
+  // End-to-end check on a real depth-1 shallow clone of a two-parent merge commit.
+  const root = mkdtempSync(join(tmpdir(), 'st-proof-shallow-'));
+  try {
+    const origin = join(root, 'origin');
+    const shallow = join(root, 'shallow');
+    const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    execFileSync('git', ['init', '--initial-branch=main', origin]);
+    const id = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
+    writeFileSync(join(origin, 'a.txt'), 'base\n');
+    git(origin, ['add', '.']);
+    git(origin, [...id, 'commit', '--no-gpg-sign', '-m', 'base']);
+    git(origin, ['checkout', '-b', 'pr']);
+    writeFileSync(join(origin, 'b.txt'), 'pr\n');
+    git(origin, ['add', '.']);
+    git(origin, [...id, 'commit', '--no-gpg-sign', '-m', 'pr']);
+    const realPrHead = git(origin, ['rev-parse', 'HEAD']);
+    git(origin, ['checkout', 'main']);
+    writeFileSync(join(origin, 'c.txt'), 'main\n');
+    git(origin, ['add', '.']);
+    git(origin, [...id, 'commit', '--no-gpg-sign', '-m', 'main-move']);
+    const realBase = git(origin, ['rev-parse', 'HEAD']);
+    git(origin, [...id, 'merge', '--no-ff', '--no-gpg-sign', 'pr', '-m', 'merge pr']);
+    const realTree = git(origin, ['rev-parse', 'HEAD^{tree}']);
+    execFileSync('git', ['clone', '--depth', '1', `file://${origin}`, shallow]);
+    // Confirm rev-list hides parents in depth-1 while buildStProof still succeeds.
+    assert.equal(git(shallow, ['rev-list', '--parents', '-n', '1', 'HEAD']).split(/\s+/u).length, 1);
+    const shallowProof = buildStProof({
+      eventName: 'pull_request',
+      payload: { pull_request: { number: 42, head: { sha: realPrHead } } },
+      runId: 9001,
+      runAttempt: 1,
+      git: args => execFileSync('git', args, { cwd: shallow, encoding: 'utf8' }),
+    });
+    assert.equal(shallowProof?.base_sha, realBase);
+    assert.equal(shallowProof?.pr_head_sha, realPrHead);
+    assert.equal(shallowProof?.tree_sha, realTree);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('extractProofFromZip supports stored and deflated single-file proof archives and rejects invalid zips', () => {
@@ -213,6 +265,38 @@ test('canSkipMergeGroupSt skips only when a single PR passed full ST on the exac
     const verdict = await canSkipMergeGroupSt(baseOptions(overrides));
     assert.equal(verdict.skip, false, label);
   }
+
+  // Must NOT fall back to an older passing run when the latest completed run failed ST.
+  const olderGreenRuns = [
+    {
+      id: 9002,
+      run_attempt: 1,
+      event: 'pull_request',
+      head_sha: PR_HEAD_SHA,
+      path: '.github/workflows/ci.yml',
+      status: 'completed',
+      created_at: '2026-12-26T01:00:00Z',
+    },
+    {
+      id: 9001,
+      run_attempt: 1,
+      event: 'pull_request',
+      head_sha: PR_HEAD_SHA,
+      path: '.github/workflows/ci.yml',
+      status: 'completed',
+      created_at: '2026-12-26T00:00:00Z',
+    },
+  ];
+  const latestFailedVerdict = await canSkipMergeGroupSt(baseOptions({
+    fetchImpl: async (url, init) => {
+      if (url.includes('/runs/9002/jobs')) {
+        return new Response(JSON.stringify({ total_count: 1, jobs: [{ name: 'ST', status: 'completed', conclusion: 'failure' }] }), { status: 200 });
+      }
+      return mockFetch({ runs: olderGreenRuns })(url, init);
+    },
+  }));
+  assert.equal(latestFailedVerdict.skip, false, 'must fail closed when newest run failed even if older run passed');
+  assert.match(latestFailedVerdict.reason, /9002/);
 });
 
 test('route and gate apply PR-ST reuse only to the st job without altering other ST suites', () => {
