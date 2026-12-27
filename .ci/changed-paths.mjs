@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 
 const documentationFiles = new Set([
-  'README.md', 'README_zh.md', 'CONTRIBUTING.md', 'LICENSE',
+  'AGENTS.md', 'README.md', 'README_zh.md', 'CONTRIBUTING.md', 'LICENSE',
   'Third_Party_Open_Source_Software_Notice.txt',
 ]);
 const diffEvents = new Set(['pull_request', 'push', 'merge_group']);
