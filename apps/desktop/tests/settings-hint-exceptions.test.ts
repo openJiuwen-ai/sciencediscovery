@@ -176,7 +176,9 @@ describe("the settings rows that keep their explanation painted", () => {
     // (#2689) flips its single looped `<Row>` (rendering five timeout rows) into
     // the allowance: 14 always-visible source tags in total.
     assert.equal(byFile("Timeouts.tsx").length, 1, "the timeout page's visible row tag changed");
-    assert.equal(visible.length, 14, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
+    // [W2/B5] the router-unsandboxed status row joins the allowance as the
+    // fifth sandbox status sentence: 15 always-visible source tags in total.
+    assert.equal(visible.length, 15, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
   });
 
   it("leaves every other hinted row behind the mark", () => {
@@ -196,7 +198,9 @@ describe("the settings rows that keep their explanation painted", () => {
     // 设置 › 科学记忆 (#2688) keeps its one hinted row and marks it visible:
     // 13 painted, 23 hidden. 设置 › 超时 (#2689) paints its single looped
     // `<Row>` tag (five rows): 14 painted, 22 hidden, still 36 tags.
-    assert.equal(rows.length, 36, "a Row gained or lost a hint");
+    // [W2/B5] the router-unsandboxed status row is a new hinted tag: 37 tags
+    // total, 15 painted, 22 hidden.
+    assert.equal(rows.length, 37, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
     assert.equal(hidden.length, 22, "a hint escaped the mark without joining the allowance");
   });
