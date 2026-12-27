@@ -85,8 +85,12 @@ export function SandboxDirectSettings({ client }: Props = {}) {
     client ? () => getExecutionProvider(client) : () => Promise.reject(new Error("no client")),
   );
   // Only a settled answer counts; a loading/error state must not flip the
-  // row off its verdict — the router input augments, it never gates.
-  const routerSandboxed = router.value === undefined ? null : router.value.capability.sandboxed;
+  // row off its verdict — the router input augments, it never gates. The
+  // optional chain also absorbs a malformed report (no `capability`
+  // object): an uninterpretable router answer is no answer, so the row
+  // stays on the shell verdict instead of crashing on a field nobody
+  // promised (old clients, stubbed tests, a future report shape).
+  const routerSandboxed = router.value?.capability?.sandboxed ?? null;
   const windows = sandbox?.platform === "win32";
   const okSentence = windows
     ? TEXT.settings.network.sandbox.status.okWindows

@@ -795,6 +795,34 @@ describe("[U5c] the sandbox status row (settings-only surface)", () => {
     assert.ok(json.includes(TEXT.settings.network.sandbox.status.okWindows), "the ok sentence must render without a client");
   });
 
+  it("[W2/B5] a malformed report (no capability object) does not crash the row", async () => {
+    // The defensive seam the CI crash exposed: a stubbed or legacy client
+    // may answer the route without a `capability` object. An
+    // uninterpretable router answer is no answer — the row must stay on
+    // the shell verdict (green), not throw "reading 'sandboxed' of
+    // undefined" and take the whole worker down with it.
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      sdShell: {
+        directExecution: { get: async () => ({ available: false, enabled: false }) },
+        seatbeltStatus: async () => ({ kind: "ok", platform: "win32", directActive: false, modeKnown: true }),
+      },
+    };
+    let tree: import("react-test-renderer").ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        tree = create(<SandboxDirectSettings client={{
+          request: async () => ({ providers: [] }),
+        } as never} />);
+      });
+      const json = JSON.stringify(tree?.toJSON());
+      assert.ok(json.includes('"data-kind":"ok"'), "the green dot must render when the router answer is uninterpretable");
+      assert.ok(json.includes(TEXT.settings.network.sandbox.status.okWindows), "the ok sentence must render when the router answer is uninterpretable");
+    } finally {
+      (globalThis as { window?: unknown }).window = previousWindow;
+    }
+  });
+
   it("[F16] says opted-out — NOT sandboxed — when the stack runs direct with a passing probe", async () => {
     // The ordinary opt-in path: the switch was on at spawn, the probe
     // passed, the session runs direct. A row that claims "sandboxed" here
