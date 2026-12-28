@@ -20,6 +20,7 @@
  * loopback model where the scenario needs deterministic boundaries or faults.
  */
 import { randomUUID } from "node:crypto";
+import { createServer, type Server } from "node:http";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -224,6 +225,14 @@ export async function launchM14Client(
     startupTimeoutMs: M14_PACKAGED_STARTUP_TIMEOUT_MS,
   });
   try {
+    // Isolate this fresh dataDir from the Windows host's system proxy: the
+    // shell mirrors that proxy into the stack environment, and a broken local
+    // proxy would otherwise make the first-run model probe fail before the
+    // configured endpoint is even reached. The product keeps its own proxy
+    // features; these journeys talk to the loopback stack and the configured
+    // model endpoint directly.
+    const directProxy = await packagedApi(client, "/api/proxy/settings", { method: "PUT", data: { defaultPolicy: "none" } });
+    expect(directProxy.status, directProxy.text).toBe(200);
     const modelProfileId = await configureM14Client(client, options.creds);
     return { client, workRoot, userDataDir, dataDir, portEpoch, modelProfileId };
   } catch (error) {
@@ -771,6 +780,56 @@ export interface ControlledRouteReply {
   headers?: Record<string, string>;
 }
 
+/**
+ * Playwright's route.fulfill() reaches this packaged Electron renderer with
+ * status 0 and no headers, so the page sees `response.ok === false` even
+ * though the body arrives. A per-route local HTTP responder keeps the status
+ * and headers intact: the page request is continued to the loopback responder
+ * (same request method and body), and the responder replays the controlled
+ * reply so the real renderer fetch path stays exercised.
+ */
+async function createRouteResponder(): Promise<{
+  fulfill: (route: Route, reply: ControlledRouteReply) => Promise<void>;
+  close: () => Promise<void>;
+}> {
+  const pending = new Map<string, { status: number; headers: Record<string, string>; body: string }>();
+  const server: Server = createServer((request, response) => {
+    const key = (request.url ?? "").replace(/^\/+/, "").split("?")[0] ?? "";
+    const reply = pending.get(key);
+    if (reply === undefined) {
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end("{}");
+      return;
+    }
+    pending.delete(key);
+    response.writeHead(reply.status, reply.headers);
+    response.end(reply.body);
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("mock route responder did not bind a TCP port");
+  const base = `http://127.0.0.1:${address.port}`;
+  return {
+    async fulfill(route, reply) {
+      const key = randomUUID();
+      pending.set(key, {
+        status: reply.status ?? 200,
+        headers: {
+          "content-type": "application/json",
+          "access-control-allow-origin": "*",
+          ...(reply.headers ?? {}),
+        },
+        body: JSON.stringify(reply.body ?? {}),
+      });
+      await route.continue({ url: `${base}/${key}` });
+    },
+    close: () => new Promise<void>((resolveClose) => { server.close(() => resolveClose()); }),
+  };
+}
+
 export interface BackgroundRouteRequest {
   method: string;
   pathname: string;
@@ -795,6 +854,7 @@ export async function installBackgroundRoute(
   handler: (request: BackgroundRouteRequest) => ControlledRouteReply | undefined | Promise<ControlledRouteReply | undefined>,
 ): Promise<ControlledBackgroundRoute> {
   const requests: BackgroundRouteRequest[] = [];
+  const responder = await createRouteResponder();
   const pattern = "**/api/sessions/*/background-tasks**";
   const routeHandler = async (route: Route): Promise<void> => {
     const raw = route.request();
@@ -821,16 +881,15 @@ export async function installBackgroundRoute(
       await route.abort(typeof reply.abort === "string" ? reply.abort : "failed");
       return;
     }
-    await route.fulfill({
-      status: reply.status ?? 200,
-      headers: { "content-type": "application/json", ...(reply.headers ?? {}) },
-      body: JSON.stringify(reply.body ?? {}),
-    });
+    await responder.fulfill(route, reply);
   };
   await win.route(pattern, routeHandler);
   return {
     requests,
-    dispose: async () => { await win.unroute(pattern, routeHandler).catch(() => undefined); },
+    dispose: async () => {
+      await win.unroute(pattern, routeHandler).catch(() => undefined);
+      await responder.close();
+    },
   };
 }
 
@@ -856,6 +915,7 @@ export async function installScheduleRoute(
   handler: (request: ScheduleRouteRequest) => ControlledRouteReply | undefined | Promise<ControlledRouteReply | undefined>,
 ): Promise<ControlledScheduleRoute> {
   const requests: ScheduleRouteRequest[] = [];
+  const responder = await createRouteResponder();
   const pattern = "**/api/sessions/*/schedules**";
   const routeHandler = async (route: Route): Promise<void> => {
     const raw = route.request();
@@ -886,16 +946,15 @@ export async function installScheduleRoute(
       await route.abort(typeof reply.abort === "string" ? reply.abort : "failed");
       return;
     }
-    await route.fulfill({
-      status: reply.status ?? 200,
-      headers: { "content-type": "application/json", ...(reply.headers ?? {}) },
-      body: JSON.stringify(reply.body ?? {}),
-    });
+    await responder.fulfill(route, reply);
   };
   await win.route(pattern, routeHandler);
   return {
     requests,
-    dispose: async () => { await win.unroute(pattern, routeHandler).catch(() => undefined); },
+    dispose: async () => {
+      await win.unroute(pattern, routeHandler).catch(() => undefined);
+      await responder.close();
+    },
   };
 }
 
