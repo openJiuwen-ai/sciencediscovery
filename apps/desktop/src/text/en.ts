@@ -1476,6 +1476,7 @@ export const EN: Text = {
       // until the version's bytes arrive.
       loading: "Opening artifact…",
       versionAria: "Artifact version",
+      missingVersion: (version: number) => `The cited version v${version} does not exist.`,
     },
     /** An Artifact's provenance is the previous client's provenance tab: parents,
      *  code, execution log, and the managed environment of the run. */

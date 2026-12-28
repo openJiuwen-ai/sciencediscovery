@@ -1509,6 +1509,7 @@ export const ZH = {
       // until the version's bytes arrive.
       loading: "正在打开产物…",
       versionAria: "产物版本",
+      missingVersion: (version: number) => `引用的版本 v${version} 不存在。`,
     },
     /** Artifact 的溯源沿用旧版 UI 的产物溯源页：上游文件、跑了什么
      *  代码、执行日志，以及当时的受管环境。 */

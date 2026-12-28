@@ -1010,6 +1010,13 @@ const DATA_V2 = output("artifact-data", 2, {
   versionId: "data-version-2",
 });
 
+const DATA_V3 = output("artifact-data", 3, {
+  kind: "table",
+  mediaType: "text/csv",
+  name: "data.csv",
+  versionId: "data-version-3",
+});
+
 /** The uploaded PDF an Evidence was extracted from. Uploads reach the card as
  *  a SourceFile node whose id names the Session and the file, and whose bytes
  *  are read back through the workspace file route because the upload never
@@ -1193,6 +1200,53 @@ test("a report chip pinned to an old artifact version opens that version, not th
   const table = dialog.locator(".data-table tbody");
   await expect(table).toContainText("旧值");
   await expect(table).not.toContainText("新值");
+});
+
+/**
+ * E2E-META
+ * Purpose: A report chip pinned to a version missing from the artifact's catalog shows an explicit missing-version state instead of the newest version.
+ * Steps:
+ *   1. Open a report whose citation fixes artifact-data at version 1, while the catalog only has versions 2 and 3.
+ *   2. Press the chip and read the dialog's cited version and missing-version message.
+ *   3. Assert version 3's content was neither requested nor displayed and the preview loading state ended.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: isolated browser records only
+ */
+test("a report chip pinned to a missing artifact version shows missing state, not the latest", async ({ page }) => {
+  const mock = await installMockApi(page, {
+    artifactContents: {
+      "data-version-2": "样品,值\nA,第二版\n",
+      "data-version-3": "样品,值\nA,最新版\n",
+      "version-1": HISTORY_BODY,
+    },
+    artifactVersions: { [`${SESSION}|artifact-data`]: [DATA_V2.version, DATA_V3.version] },
+    artifactsBySession: { [SESSION]: [HISTORY_REPORT, DATA_V3] },
+    memory: MEMORY,
+    sessions: [makeSessionWithTranscript()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+
+  await panel.locator(".graph-chip").filter({ hasText: "artifact1" }).click();
+  const dialog = page.locator(".artifact-dialog");
+  await expect(dialog.locator("h2")).toHaveText("data.csv");
+  await expect(dialog.locator(".artifact-dialog-version")).toHaveText("v1");
+  await expect(dialog.locator(".memory-state")).toContainText("引用的版本 v1 不存在。");
+  await expect(dialog.locator(".doc-body")).toHaveAttribute("aria-busy", "false");
+  await expect(dialog.locator(".doc-body")).not.toContainText("正在打开产物…");
+  await expect(dialog).not.toContainText("最新版");
+
+  await page.waitForTimeout(250);
+  expect(mock.calls.filter((call) => call.path.endsWith("/artifact-versions/data-version-3/content"))).toHaveLength(0);
+  expect(mock.calls.filter((call) => call.path.endsWith("/artifact-versions/data-version-3/provenance"))).toHaveLength(0);
+  expect(mock.calls.filter((call) => call.path.endsWith("/artifact-versions/data-version-2/content"))).toHaveLength(0);
 });
 
 /**
