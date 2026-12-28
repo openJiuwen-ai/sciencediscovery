@@ -789,10 +789,21 @@ export async function ensureModelSelectedInWindow(win: Page, modelProfileId: str
   const modelPicker = win.getByRole("button", { name: "选择模型", exact: true });
   await modelPicker.waitFor({ state: "visible", timeout: 20_000 });
   const menu = win.locator(".composer-dropdown.is-models");
-  if (!(await menu.isVisible())) await modelPicker.click();
-
   const option = menu.locator(`.model-option[data-model-id=${JSON.stringify(modelProfileId)}]`);
-  await expect(option, "The configured model profile must be available in the composer").toBeVisible({ timeout: 10_000 });
+  await expect.poll(async () => {
+    if (await option.isVisible().catch(() => false)) return true;
+    if (await menu.isVisible().catch(() => false)) {
+      await win.locator("body").click({ position: { x: 4, y: 4 } }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    await modelPicker.click().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return option.isVisible().catch(() => false);
+  }, {
+    message: "The configured model profile must be available in the composer",
+    timeout: 20_000,
+    intervals: [250, 500, 1_000],
+  }).toBe(true);
   if (await option.getAttribute("aria-current") === "true") {
     await win.locator("body").click({ position: { x: 4, y: 4 } });
   } else {
