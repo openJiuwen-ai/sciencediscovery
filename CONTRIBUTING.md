@@ -192,7 +192,7 @@ The shared tagged plan has five cumulative tiers. `pnpm test:shared` runs
 the default L1, UT, and ST selection. Desktop Playwright runs separately.
 
 ```bash
-pnpm ci:l1    # static checks, without stack preparation
+pnpm ci:l1    # static checks including typecheck, without stack preparation
 pnpm ci:ut    # category:ut excluding L1
 pnpm ci:st    # category:st
 pnpm ci:e2e   # Desktop mocked browser suite
@@ -276,7 +276,7 @@ mirror: nothing runs there.
 
 | Tier / profile | Trigger and added coverage |
 | --- | --- |
-| L1 | Every PR, including drafts, on open, update, reopen and ready for review: light static/catalog/document checks |
+| L1 | Every PR, including drafts, on open, update, reopen and ready for review: light static/typecheck/catalog/document checks |
 | L2 / `pr` | Non-draft PR opened, updated, reopened or marked ready for review, after L1: hermetic UT/ST and Linux binary/Docker distribution gates and Desktop checks selected by changed paths |
 | L3 / `merge` | Reviewed PR enters merge queue: rerun L1/UT/ST on group SHA, Desktop browser checks, the basic real shard, and isolated Desktop smoke |
 | L4 / `daily` | **Nightly** dispatched by the project schedule or manually: L3 plus Linux external ST, Linux binary, Windows desktop installer, macOS ARM64 DMG/ZIP, Docker distribution gates, and the full scheduled real plan. The project-scheduled run signs and notarizes macOS artifacts; manual runs opt in with `sign-macos` |
