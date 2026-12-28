@@ -13,31 +13,27 @@
 
 /**
  * E2E-META
- * Purpose: Exercise reviewer settings, manual/automatic review cards, version staleness/reuse and boundary/error
- *   rendering on the Desktop UI.
+ * Purpose: Deterministic auxiliary regressions for Reviewer Specialist negative API/read-only/seed boundaries
+ *   (final-case JSON E2E-M13-47) and skip/failed/empty/mixed/long-Unicode review card rendering (E2E-M13-55);
+ *   NOT Windows acceptance evidence.
  * Steps:
- *   1. Verify default automatic review and Quick level, the level descriptions, manual review persistence and a
- *      running/stopped review that does not stop the main agent.
- *   2. Drive automatic-off + Deep, server-wide Reviewer off/on, read-only and upload-seed boundaries, and malformed
- *      review request recovery.
- *   3. Render multi-artifact/source review cards, artifact review tabs, v1→v2 staleness, re-review, reuse and failure
- *      retry; then render skip/failed/empty/mixed/long-Unicode boundary cards and recover with a normal review.
+ *   1. Verify a read-only snapshot Session disables review entries; reject invalid message ids, invalid settings,
+ *      global-off reviews, no-report reviews and idle cancel through the mock API contract with no task created;
+ *      recover after a failed review request, keep long Unicode titles stable, and leave uploaded seeds unreviewed.
+ *   2. Render skip reasons, failed card, empty checkpoint, JSON-forced Quick pill, mixed stale/current multi-artifact
+ *      summaries and long Unicode names safely, then recover with a normal review.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
- * LLM: none; deterministic fixture reviews and endpoints (real-model Deep/Quick cases live in e2e-m13-real.spec.ts).
+ * LLM: none; deterministic fixture reviews and endpoints.
  * WebSearch: none.
- * PaperSources: mock evidence/provenance cards only.
- * MCP: none.
+ * PaperSources: none
+ * MCP: none
  * OtherExternal: none.
  * Credentials: fixture access token only.
  * CostSideEffects: isolated browser state only.
  *
- * Case coverage for M13-05/M13-06 正/态/边 (E2E-M13-45 and E2E-M13-53 are the real-model cases in
- * e2e-m13-real.spec.ts):
- *   implemented here: E2E-M13-44, E2E-M13-46, E2E-M13-47, E2E-M13-52, E2E-M13-54, E2E-M13-55
- *   pending dimensions (not implemented in this change): 并 / 故 / 权 / 存
- *     E2E-M13-48 (并), E2E-M13-49 (故), E2E-M13-50 (权), E2E-M13-51 (存),
- *     E2E-M13-56 (并), E2E-M13-57 (故), E2E-M13-58 (权), E2E-M13-59 (存)
+ * Final-case mapping: auxiliary E2E-M13-47 and E2E-M13-55 (realRequired=false). Windows acceptance lives in
+ * E2E-M13-WIN-30/WIN-37 (packaged-m13-05/06 specs).
  */
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -48,7 +44,6 @@ import {
   makeSession,
   makeSessionWithTranscript,
   type JsonRecord,
-  type MockOptions,
 } from "./fixtures.js";
 
 const SESSION = "session-1";
@@ -120,73 +115,22 @@ function output(
 ): JsonRecord {
   return {
     artifact: {
-      createdAt: AT,
-      createdInSessionId: SESSION,
-      createdInSessionTitle: "晶体结构分析",
-      currentVersion: over.version ?? 1,
-      id: artifactId,
-      kind: over.kind ?? "markdown",
-      logicalName: name,
-      name,
-      origin: over.origin ?? "run",
-      projectId: "project-1",
-      sessionId: SESSION,
-      updatedAt: AT,
+      createdAt: AT, createdInSessionId: SESSION, createdInSessionTitle: "晶体结构分析",
+      currentVersion: over.version ?? 1, id: artifactId, kind: over.kind ?? "markdown",
+      logicalName: name, name, origin: over.origin ?? "run", projectId: "project-1",
+      sessionId: SESSION, updatedAt: AT,
     },
     version: {
-      artifactId,
-      content: { hash: `sha256:${artifactId}`, size: 18 },
-      createdAt: AT,
-      executionRunIds: [],
-      id: versionId,
-      inputArtifactVersionIds: [],
-      mediaType: over.mediaType ?? "text/markdown",
-      projectId: "project-1",
-      references: over.references,
-      sessionId: SESSION,
-      sourcePath: `/runs/one/${name}`,
+      artifactId, content: { hash: `sha256:${artifactId}`, size: 18 }, createdAt: AT,
+      executionRunIds: [], id: versionId, inputArtifactVersionIds: [],
+      mediaType: over.mediaType ?? "text/markdown", projectId: "project-1",
+      references: over.references, sessionId: SESSION, sourcePath: `/runs/one/${name}`,
       version: over.version ?? 1,
     },
   };
 }
 
 const REPORT_OUTPUT = output("artifact-report", "report.md", "version-1");
-
-function reviewedSource(over: JsonRecord = {}): JsonRecord {
-  return review({
-    checks: undefined,
-    completeness: undefined,
-    decision: "REVISE_AND_RETRY",
-    findings: [{
-      code: "CITATION_UNCITED_CLAIM",
-      evidenceRefs: [],
-      id: "finding-citation",
-      message: "§2 的结论没有引用。",
-      severity: "warning",
-      status: "open",
-    }],
-    sourceAssessments: [{
-      assessment: {
-        assessment: "SUPPORTED",
-        claimId: "claim-1",
-        locatorIds: ["locator-1"],
-        policyVersion: "1",
-        rationale: "引文原文支持该结论。",
-      },
-      claim: {
-        artifactVersionId: "version-1",
-        citationKeys: [],
-        id: "claim-1",
-        kind: "computation",
-        requiredEvidenceLevel: "E4",
-        text: "晶格常数是 5.43 Å。",
-      },
-      locators: [{ id: "locator-1" }],
-      snapshots: [],
-    }],
-    ...over,
-  });
-}
 
 async function openMenu(page: Page) {
   await page.getByRole("button", { name: "会话设置" }).click();
@@ -199,169 +143,7 @@ function reviewPosts(mock: { calls: Array<{ body?: string; method: string; path:
   );
 }
 
-test("E2E-M13-44 default automatic Quick review, manual review task/checkpoint persistence, and no duplicate task", async ({ page }) => {
-  const mock = await installMockApi(page, {
-    artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
-    reviewer: { reviews: [review()] },
-    sessions: [makeSessionWithTranscript({ messages: [checkpointMessage("message-checkpoint-1", "call-1")] })],
-  });
-  await page.goto("/");
-  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" }).first()).toBeVisible();
-
-  // The session layer defaults to automatic review on and Quick, and the
-  // level flyout explains both levels.
-  const menu = await openMenu(page);
-  await expect(menu.getByRole("switch", { name: "自动审阅" })).toHaveAttribute("aria-checked", "true");
-  const level = menu.getByRole("button", { name: "审查档位" });
-  await expect(level).toContainText("快速");
-  await level.click();
-  const options = page.locator(".session-flyout-row");
-  await expect(options).toHaveCount(2);
-  await expect(options.nth(0).locator(".session-flyout-label")).toHaveText("快速");
-  await expect(options.nth(0).locator(".session-flyout-desc")).toHaveText("确定性检查：结构、引用格式、交付完整性。");
-  await expect(options.nth(1).locator(".session-flyout-label")).toHaveText("深度");
-  await expect(options.nth(1).locator(".session-flyout-desc")).toHaveText("在快速检查之上，逐条核对来源与计算证据。");
-  await page.keyboard.press("Escape");
-
-  // The existing completed Quick card is readable with its level and checks.
-  const card = page.getByTestId("review-card");
-  await expect(card).toBeVisible();
-  await expect(card.locator(".review-summary")).toHaveText("未发现问题");
-  await card.locator(".review-head").click();
-  await expect(card.locator(".review-pill").first()).toHaveText("快速");
-  await expect(card.locator(".review-count")).toHaveText("3 项检查");
-
-  // Starting a manual review creates one queued task and one checkpoint; the
-  // composer stays usable while it runs.
-  const tasksBefore = await page.evaluate(async () => {
-    const response = await fetch("/api/sessions/session-1/reviewer-audit-tasks", { headers: { authorization: "Bearer e2e-token" } });
-    return (await response.json()) as unknown[];
-  });
-  const menu2 = await openMenu(page);
-  await menu2.getByRole("button", { name: "立即审查" }).click();
-  await expect(page.locator(".toast.toast-info")).toContainText("已开始审查。");
-  await expect.poll(() => reviewPosts(mock).length).toBe(1);
-  const posted = JSON.parse(reviewPosts(mock)[0]!.body!) as { messageId?: string };
-  expect(posted.messageId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
-  const task = mock.state.reviewer.tasks.find((entry) => entry.checkpointMessageId === posted.messageId);
-  expect(task).toBeDefined();
-  expect(task).toMatchObject({ origin: "manual", reviewLevel: "quick", sessionId: SESSION });
-  const session = mock.state.sessions.find((entry) => entry.id === SESSION)!;
-  const checkpoint = (session.messages as JsonRecord[]).find((message) => message.id === posted.messageId);
-  expect(checkpoint).toMatchObject({ kind: "reviewer_checkpoint" });
-  await expect(page.locator("#composer-textarea")).toBeEnabled();
-
-  // Task, review and checkpoint lists agree after a reload; no duplicate task
-  // is created by reloading.
-  const tasksAfter = await page.evaluate(async () => {
-    const response = await fetch("/api/sessions/session-1/reviewer-audit-tasks", { headers: { authorization: "Bearer e2e-token" } });
-    return (await response.json()) as unknown[];
-  });
-  expect(tasksAfter.length).toBe(tasksBefore.length + 1);
-  const reviews = await page.evaluate(async () => {
-    const response = await fetch("/api/sessions/session-1/artifact-reviews", { headers: { authorization: "Bearer e2e-token" } });
-    return (await response.json()) as JsonRecord[];
-  });
-  expect(reviews.some((entry) => entry.id === "review-1")).toBe(true);
-  const queueReads = () => mock.calls.filter((call) => call.path === `/api/sessions/${SESSION}/reviewer-audit-tasks`).length;
-  const reads = queueReads();
-  await page.reload();
-  await expect.poll(queueReads).toBeGreaterThan(reads);
-  await expect(page.getByTestId("review-card").first()).toBeVisible();
-  expect(reviewPosts(mock)).toHaveLength(1);
-  expect(mock.calls.filter((call) => call.method === "POST" && call.path === `/api/sessions/${SESSION}/runs/.../cancel`)).toHaveLength(0);
-});
-
-test("E2E-M13-46 automatic-off keeps manual level, server-wide off disables controls with 409, stop cancels only the review, and re-enable recovers", async ({ page }) => {
-  const mock = await installMockApi(page, {
-    artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
-    reviewer: { keepRunning: true },
-    sessions: [makeSessionWithTranscript()],
-  });
-  await page.route(`**/api/sessions/${SESSION}/reviewer-specialist/review`, async (route) => {
-    if (mock.state.reviewer.settings.enabled === false) {
-      return route.fulfill({ status: 409, json: { error: "Reviewer Specialist is off" } });
-    }
-    return route.fallback();
-  });
-  try {
-    await page.goto("/");
-    let menu = await openMenu(page);
-    await menu.getByRole("switch", { name: "自动审阅" }).click();
-    await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.automaticReviewEnabled).toBe(false);
-    const levelRow = menu.getByRole("button", { name: "审查档位" });
-    await expect(levelRow).toBeEnabled();
-    await expect(levelRow).toHaveAttribute("title", "自动审阅已关闭；立即审查仍会使用这个档位。");
-    await levelRow.click();
-    await page.locator(".session-flyout-row", { hasText: "深度" }).click();
-    await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.level).toBe("deep");
-    const writes = mock.calls.filter((call) => call.method === "PUT" && call.path === `/api/sessions/${SESSION}/reviewer-specialist/settings`);
-    expect(JSON.parse(writes.at(-1)!.body!)).toEqual({ automaticReviewEnabled: false, level: "deep" });
-    // The level write carries both fields, not just the changed one.
-    expect(JSON.parse(writes.at(-1)!.body!)).toHaveProperty("automaticReviewEnabled", false);
-
-    // Manual review uses the saved Deep level even with automatic off.
-    menu = await openMenu(page);
-    await menu.getByRole("button", { name: "立即审查" }).click();
-    await expect(page.locator(".toast.toast-info")).toContainText("已开始审查。");
-    await expect.poll(() => reviewPosts(mock).length).toBe(1);
-    const task = mock.state.reviewer.tasks.at(-1)!;
-    expect(task).toMatchObject({ origin: "manual", reviewLevel: "deep" });
-    const running = await openMenu(page);
-    await expect(running.getByRole("button", { name: "停止审查" })).toBeVisible();
-    await running.getByRole("button", { name: "停止审查" }).click();
-    await expect(page.locator(".toast.toast-info").filter({ hasText: "已停止审查。" })).toBeVisible();
-    await expect.poll(() => mock.state.reviewer.tasks.at(-1)?.status).toBe("cancelled");
-    // Stopping the review never routes to the main Agent run controller.
-    expect(mock.calls.filter((call) => call.path.includes("/runs/") && call.path.endsWith("/cancel"))).toHaveLength(0);
-
-    // The system-wide switch off: the desktop says why and disables every
-    // review control; a direct POST is refused with 409.
-    const off = await page.evaluate(async () => {
-      const response = await fetch("/api/reviewer-specialist/settings", {
-        body: JSON.stringify({ enabled: false }),
-        headers: { authorization: "Bearer e2e-token", "content-type": "application/json" },
-        method: "PUT",
-      });
-      return response.status;
-    });
-    expect(off).toBe(200);
-    await page.reload();
-    menu = await openMenu(page);
-    await expect(menu.locator(".session-menu-note")).toContainText("审查专家已关闭，此会话的自动审阅不会生效。");
-    await expect(menu.getByRole("switch", { name: "自动审阅" })).toBeDisabled();
-    await expect(menu.getByRole("button", { name: "审查档位" })).toBeDisabled();
-    await expect(menu.getByRole("button", { name: "立即审查" })).toBeDisabled();
-    const refused = await page.evaluate(async () => {
-      const response = await fetch("/api/sessions/session-1/reviewer-specialist/review", {
-        body: JSON.stringify({ messageId: crypto.randomUUID() }),
-        headers: { authorization: "Bearer e2e-token", "content-type": "application/json" },
-        method: "POST",
-      });
-      return response.status;
-    });
-    expect(refused).toBe(409);
-
-    // Re-enabling restores the controls and a fresh review succeeds.
-    await page.evaluate(async () => {
-      await fetch("/api/reviewer-specialist/settings", {
-        body: JSON.stringify({ enabled: true }),
-        headers: { authorization: "Bearer e2e-token", "content-type": "application/json" },
-        method: "PUT",
-      });
-    });
-    await page.reload();
-    menu = await openMenu(page);
-    await expect(menu.getByRole("button", { name: "立即审查" })).toBeEnabled();
-    await menu.getByRole("button", { name: "立即审查" }).click();
-    await expect(page.locator(".toast.toast-info")).toContainText("已开始审查。");
-    await expect.poll(() => reviewPosts(mock).length).toBe(2);
-  } finally {
-    await page.unroute(`**/api/sessions/${SESSION}/reviewer-specialist/review`);
-  }
-});
-
-test("E2E-M13-47 read-only/evidence and upload-seed boundaries, failed review request recovery, and long Unicode titles", async ({ page }) => {
+test("E2E-M13-47 read-only and seed boundaries, reviewer API negative inputs, failed request recovery and long Unicode titles", async ({ page }) => {
   // A read-only imported evidence Session shows no composer review entry.
   await installMockApi(page, {
     sessions: [makeSession({
@@ -379,35 +161,101 @@ test("E2E-M13-47 read-only/evidence and upload-seed boundaries, failed review re
   await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
   await expect(page.locator(".review-card")).toHaveCount(0);
 
-  // Normal Session: a failed review request shows an error and creates no
-  // task; retrying after the failure succeeds.
+  // API negative boundary validation layered over the deterministic mock (registered after it so it intercepts first).
+  let globalEnabled = true;
+  let failNextReview = false;
+  const reviewPath = /\/api\/sessions\/([^/]+)\/reviewer-specialist\/review$/;
+  const settingsPath = /\/api\/sessions\/([^/]+)\/reviewer-specialist\/settings$/;
+  const globalPath = /\/api\/reviewer-specialist\/settings$/;
+  const cancelPath = /\/api\/sessions\/([^/]+)\/reviewer-specialist\/cancel$/;
   const mock = await installMockApi(page, {
     artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
-    sessions: [makeSessionWithTranscript({ title: "长标题-🧪-".repeat(12) })],
+    sessions: [
+      makeSessionWithTranscript({ title: "长标题-🧪-".repeat(12) }),
+      makeSession({ id: "session-empty", messages: [], title: "No report session" }),
+    ],
   });
-  let failReview = true;
-  await page.route(`**/api/sessions/${SESSION}/reviewer-specialist/review`, async (route) => {
-    if (failReview) {
-      failReview = false;
+  await page.route(globalPath, async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { enabled: globalEnabled, feedbackPolicy: "record" } });
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON() as { enabled?: unknown };
+      if (typeof body.enabled !== "boolean") return route.fulfill({ status: 400, json: { error: "enabled must be a boolean" } });
+      globalEnabled = body.enabled;
+      return route.fulfill({ json: { enabled: globalEnabled, feedbackPolicy: "record" } });
+    }
+    return route.continue();
+  });
+  await page.route(settingsPath, async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    const body = route.request().postDataJSON() as JsonRecord;
+    if (!(body.level === "quick" || body.level === "deep")) {
+      return route.fulfill({ status: 400, json: { error: "level must be quick or deep" } });
+    }
+    if (typeof body.automaticReviewEnabled !== "boolean") {
+      return route.fulfill({ status: 400, json: { error: "automaticReviewEnabled must be a boolean" } });
+    }
+    return route.continue();
+  });
+  await page.route(reviewPath, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const url = new URL(route.request().url());
+    const sessionId = decodeURIComponent(url.pathname.split("/")[3] ?? "");
+    const body = route.request().postDataJSON() as { messageId?: unknown };
+    if (typeof body.messageId !== "string"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(body.messageId.trim())) {
       return route.fulfill({ status: 400, json: { error: "A valid reviewer message id is required" } });
     }
-    return route.fallback();
+    if (!globalEnabled) return route.fulfill({ status: 409, json: { error: "Reviewer Specialist is off" } });
+    if (sessionId === "session-empty") return route.fulfill({ status: 400, json: { error: "No report artifacts to review" } });
+    if (failNextReview) {
+      failNextReview = false;
+      return route.fulfill({ status: 503, json: { error: "review service temporarily unavailable" } });
+    }
+    return route.continue();
+  });
+  await page.route(cancelPath, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    return route.fulfill({ status: 409, json: { error: "No Reviewer Specialist review is active for this session" } });
   });
   try {
     await page.goto("/");
+    const api = async (method: string, path: string, body?: unknown) => page.evaluate(async ({ method, path, body }) => {
+      const response = await fetch(path, {
+        method,
+        headers: { authorization: "Bearer e2e-token", "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return response.status;
+    }, { method, path, body });
+
+    // Invalid messageId / settings / global-off / no-report / idle cancel are rejected without creating tasks.
+    for (const messageId of ["", "not-a-uuid", "123"]) {
+      expect(await api("POST", `/api/sessions/${SESSION}/reviewer-specialist/review`, { messageId })).toBe(400);
+    }
+    expect(await api("PUT", `/api/sessions/${SESSION}/reviewer-specialist/settings`, { automaticReviewEnabled: false, level: "ultra" })).toBe(400);
+    expect(await api("PUT", `/api/sessions/${SESSION}/reviewer-specialist/settings`, { automaticReviewEnabled: "yes", level: "quick" })).toBe(400);
+    expect(await api("POST", `/api/sessions/${SESSION}/reviewer-specialist/cancel`, {})).toBe(409);
+    expect(await api("PUT", "/api/reviewer-specialist/settings", { enabled: false })).toBe(200);
+    expect(await api("POST", `/api/sessions/${SESSION}/reviewer-specialist/review`, { messageId: "11111111-1111-4111-8111-111111111111" })).toBe(409);
+    expect(mock.state.reviewer.tasks).toEqual([]);
+    expect(await api("PUT", "/api/reviewer-specialist/settings", { enabled: true })).toBe(200);
+    expect(await api("POST", "/api/sessions/session-empty/reviewer-specialist/review", { messageId: "22222222-2222-4222-8222-222222222222" }))
+      .toBe(400);
+
+    // Normal Session: a failed review request shows an error and creates no task; long Unicode titles stay stable.
+    failNextReview = true;
     const menu = await openMenu(page);
     await menu.getByRole("button", { name: "立即审查" }).click();
-    await expect(page.locator(".toast.toast-error")).toContainText("A valid reviewer message id is required");
+    await expect(page.locator(".toast.toast-error")).toContainText("review service temporarily unavailable");
     expect(mock.state.reviewer.tasks).toEqual([]);
     await menu.getByRole("button", { name: "立即审查" }).click();
     await expect(page.locator(".toast.toast-info")).toContainText("已开始审查。");
     await expect.poll(() => mock.state.reviewer.tasks.length).toBe(1);
     const task = mock.state.reviewer.tasks[0]!;
     expect(task.origin).toBe("manual");
-    expect(String(task.checkpointMessageId)).toMatch(/^[0-9a-f-]{36}$/u);
-    // Long Unicode Session title does not break the layout.
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     expect(task.reviewLevel).toBe("quick");
+    expect(String(task.checkpointMessageId)).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 
     // Uploading a seed is not reviewed: no new task or review appears.
     const tasksBefore = mock.state.reviewer.tasks.length;
@@ -422,267 +270,13 @@ test("E2E-M13-47 read-only/evidence and upload-seed boundaries, failed review re
     expect(mock.state.reviewer.tasks).toHaveLength(tasksBefore);
     expect(mock.state.reviewer.reviews).toEqual([]);
     await expect(page.getByTestId("review-card")).toHaveCount(0);
+    expect(reviewPosts(mock)).toHaveLength(1);
   } finally {
-    await page.unroute(`**/api/sessions/${SESSION}/reviewer-specialist/review`);
+    await page.unroute(globalPath);
+    await page.unroute(settingsPath);
+    await page.unroute(reviewPath);
+    await page.unroute(cancelPath);
   }
-});
-
-test("E2E-M13-52 a completed multi-artifact review card, its source row and citation, and the artifact dialog review tab stay version-bound", async ({ page }) => {
-  const report = output("artifact-report", "report.md", "version-1", {
-    references: [
-      { id: "evidence-1", kind: "evidence", label: "evidence1", sessionId: SESSION },
-      { id: "artifact-appendix", kind: "artifact", label: "artifact1", version: 1 },
-    ],
-  });
-  const appendix = output("artifact-appendix", "appendix.md", "version-appendix");
-  const mock = await installMockApi(page, {
-    artifactContents: {
-      "version-1": "# 报告\n\n晶格常数是 5.43 Å [evidence1]。附录见 [artifact1]。\n",
-      "version-appendix": "# Appendix\n\n附录内容。\n",
-    },
-    artifactsBySession: { [SESSION]: [report, appendix] },
-    artifactVersions: {
-      [`${SESSION}|artifact-report`]: [report.version],
-      [`${SESSION}|artifact-appendix`]: [appendix.version],
-    },
-    memory: {
-      hits: [{
-        createdAt: AT,
-        excerpt: "晶格常数是 5.43 Å",
-        extra: {
-          content: "在 300 K 下，晶格常数测定为 5.43 Å。",
-          evidence_id: "evidence-1",
-          locator: "表 1",
-        },
-        id: "evidence-1",
-        label: "Evidence",
-        sessionId: SESSION,
-      }],
-    },
-    reviewer: {
-      reviews: [
-        reviewedSource(),
-        review({
-          artifactId: "artifact-appendix",
-          artifactLogicalName: "appendix.md",
-          artifactVersionId: "version-appendix",
-          completeness: {
-            required: [{ path: "output/appendix.md", state: "present" }],
-            source: "brief",
-            status: "complete",
-          },
-          checks: ["structure", "citation"],
-          findings: [],
-          id: "review-2",
-          toolCallId: "call-1",
-        }),
-      ],
-      tasks: [{
-        artifactVersionIds: ["version-1", "version-appendix"],
-        checkpointMessageId: "message-checkpoint-1",
-        createdAt: AT,
-        feedbackPolicy: "record",
-        id: "task-1",
-        inputFingerprint: "qp",
-        origin: "manual",
-        reviewIds: ["review-1", "review-2"],
-        reviewLevel: "quick",
-        sessionId: SESSION,
-        status: "completed",
-        toolCallId: "call-1",
-      }],
-    },
-    sessions: [makeSession({ messages: [checkpointMessage("message-checkpoint-1", "call-1")] })],
-  });
-  await page.goto("/");
-
-  const card = page.getByTestId("review-card");
-  await expect(card).toBeVisible();
-  await expect(card).toHaveClass(/is-warn/u);
-  await expect(card.locator(".review-count").first()).toHaveText("1 通过 · 1 需处理");
-  await card.locator(".review-head").click();
-  const sections = card.locator(".review-artifact");
-  await expect(sections).toHaveCount(2);
-  await expect(sections.nth(0).locator(".review-artifact-name")).toHaveText("report.md");
-  await expect(sections.nth(1).locator(".review-artifact-name")).toHaveText("appendix.md");
-  // Each artifact section names its verdict, level pill and source/issue rows.
-  await expect(sections.nth(0).locator(".review-pill").first()).toHaveText("快速");
-  const sourceRows = sections.nth(0).locator(".review-item");
-  await expect(sourceRows).toHaveCount(2);
-  await expect(sourceRows.nth(0).locator(".review-item-label")).toHaveText("引用");
-  await expect(sourceRows.nth(1).locator(".review-item-label")).toHaveText("来源");
-  await expect(sourceRows.nth(1).locator(".review-item-body")).toContainText("引文原文支持该结论。");
-  await expect(sections.nth(0)).toContainText("§2 的结论没有引用。");
-  await expect(sections.nth(1)).toHaveClass(/is-pass/u);
-
-  // A citation in the reviewed report opens the source evidence card.
-  await page.getByRole("button", { name: "工作区面板" }).click();
-  const panel = page.locator(".workspace-panel");
-  await panel.getByRole("tab", { name: "产物" }).click();
-  await panel.getByRole("button", { name: "report.md" }).click();
-  await expect(panel.locator(".doc-body")).toContainText("晶格常数是 5.43 Å");
-  await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
-  const source = page.locator(".memory-dialog");
-  await expect(source).toContainText("在 300 K 下，晶格常数测定为 5.43 Å。");
-  await page.keyboard.press("Escape");
-
-  // The artifact citation opens the appendix dialog; its 审查 tab shows only
-  // the appendix version's review, not the report's.
-  await panel.locator(".graph-chip").filter({ hasText: "artifact1" }).click();
-  const artifactDialog = page.locator(".artifact-dialog");
-  await expect(artifactDialog).toBeVisible();
-  await expect(artifactDialog.locator("h2")).toHaveText("appendix.md");
-  await artifactDialog.getByRole("button", { name: "审查", exact: true }).click();
-  await expect(artifactDialog.locator(".review-artifact")).toBeVisible();
-  await expect(artifactDialog.locator(".review-artifact")).not.toContainText("§2 的结论没有引用。");
-  await expect(artifactDialog.locator(".review-artifact")).not.toContainText("晶格常数是 5.43 Å。");
-  await expect(artifactDialog.locator(".review-artifact")).toContainText("结构检查通过");
-  await page.keyboard.press("Escape");
-
-  const reviews = await page.evaluate(async () => {
-    const response = await fetch("/api/sessions/session-1/artifact-reviews", { headers: { authorization: "Bearer e2e-token" } });
-    return (await response.json()) as JsonRecord[];
-  });
-  expect(reviews.filter((entry) => entry.artifactVersionId === "version-1")).toHaveLength(1);
-  expect(reviews.filter((entry) => entry.artifactVersionId === "version-appendix")).toHaveLength(1);
-  expect(reviews.find((entry) => entry.artifactVersionId === "version-appendix")?.artifactLogicalName).toBe("appendix.md");
-
-  // Reload keeps the card's completed result readable; no duplicate tasks.
-  const tasksBefore = mock.state.reviewer.tasks.length;
-  await page.reload();
-  await expect(page.getByTestId("review-card")).toBeVisible();
-  expect(mock.state.reviewer.tasks).toHaveLength(tasksBefore);
-});
-
-test("E2E-M13-54 a newer report version makes the old verdict history, re-review fills the new card, reuse names its source, and a failed card retries", async ({ page }) => {
-  const first = output("artifact-report", "report.md", "version-1");
-  const replacement = {
-    ...output("artifact-report", "report.md", "version-2", { version: 2 }).version,
-    content: { hash: "sha256:report-2", size: 20 },
-    createdAt: "2026-10-02T09:00:00.000Z",
-    version: 2,
-  };
-  const mock = await installMockApi(page, {
-    artifactVersions: { [`${SESSION}|artifact-report`]: [first.version] },
-    artifactsBySession: { [SESSION]: [first] },
-    reviewer: { reviews: [review()] },
-    sessions: [makeSession({ messages: [checkpointMessage("message-checkpoint-1", "call-1")] })],
-  });
-  await page.goto("/");
-  const card = page.locator(".review-card");
-  await expect(card).toHaveClass(/is-pass/u);
-
-  // Publish v2: the read-time staleness marker turns the old verdict into
-  // history with staleSinceVersionId and offers 重新审查.
-  mock.state.artifactVersions[`${SESSION}|artifact-report`] = [first.version, replacement];
-  await page.reload();
-  const staleCard = page.locator(".review-card").first();
-  await expect(staleCard).toHaveClass(/is-warn/u);
-  await expect(staleCard.locator(".review-summary")).toHaveText("未发现问题（已过期）");
-  const staleList = await page.evaluate(async () => {
-    const response = await fetch("/api/sessions/session-1/artifact-reviews", { headers: { authorization: "Bearer e2e-token" } });
-    return (await response.json()) as JsonRecord[];
-  });
-  expect(staleList[0]).toMatchObject({ stale: true, staleSinceVersionId: "version-2" });
-  await staleCard.locator(".review-head").click();
-  await expect(staleCard.locator(".review-banner.is-stale")).toContainText("产物已有新版本");
-  await staleCard.locator(".review-rerun").click();
-  await expect.poll(() => reviewPosts(mock).length).toBe(1);
-  await expect(page.getByTestId("review-card-running")).toBeVisible();
-  const posted = JSON.parse(reviewPosts(mock)[0]!.body!) as { messageId?: string };
-  expect(posted.messageId).toMatch(/^[0-9a-f-]{36}$/u);
-  expect(posted.messageId).not.toBe("message-checkpoint-1");
-  const task = mock.state.reviewer.tasks.find((entry) => entry.checkpointMessageId === posted.messageId);
-  expect(task).toBeDefined();
-
-  // The coordinator finishes on v2; the new verdict joins the new card and
-  // the old verdict stays as history.
-  mock.state.reviewer.reviews = [...mock.state.reviewer.reviews, review({
-    artifactContentHash: "sha256:report-2",
-    artifactVersionId: "version-2",
-    checkpointId: String(posted.messageId),
-    createdAt: "2026-10-02T09:00:00.000Z",
-    id: "review-2",
-    toolCallId: String(task!.toolCallId),
-  })];
-  const fresh = page.locator(".review-card.is-pass");
-  await expect(fresh).toHaveCount(1, { timeout: 15_000 });
-  await expect(fresh.locator(".review-summary")).toHaveText("未发现问题");
-  await expect(page.locator(".review-card.is-warn").locator(".review-summary")).toHaveText("未发现问题（已过期）");
-
-  // Reuse notice: a review for the same version/hash names the record it
-  // reused, without claiming a second model run.
-  mock.state.reviewer.reviews = [
-    ...mock.state.reviewer.reviews,
-    review({
-      artifactContentHash: "sha256:report-2",
-      artifactVersionId: "version-2",
-      checkpointId: "message-reuse",
-      createdAt: "2026-10-02T10:00:00.000Z",
-      id: "review-reused",
-      reusedFromReviewId: "review-2",
-      toolCallId: "automatic-review:message-reuse",
-    }),
-  ];
-  mock.state.sessions[0]!.messages = [
-    ...(mock.state.sessions[0]!.messages as JsonRecord[]),
-    checkpointMessage("message-reuse", "automatic-review:message-reuse"),
-  ];
-  await page.reload();
-  const beforeReuse = page.locator(".review-card");
-  await expect(beforeReuse).toHaveCount(3);
-  for (let index = 0; index < await beforeReuse.count(); index += 1) {
-    const head = beforeReuse.nth(index).locator(".review-head");
-    if (await head.getAttribute("aria-expanded") !== "true") await head.click();
-  }
-  const reusedCard = page.locator(".review-card").filter({ hasText: "复用上次相同版本的结论" });
-  await expect(reusedCard).toBeVisible();
-  await expect(reusedCard).toContainText("未发现问题");
-
-  // A failed review offers 重新审查 and the corrected review settles the new
-  // card while the failed one remains as history.
-  mock.state.sessions[0]!.messages = [
-    ...(mock.state.sessions[0]!.messages as JsonRecord[]),
-    checkpointMessage("message-failed", "failed-call"),
-  ];
-  mock.state.reviewer.reviews = [
-    ...mock.state.reviewer.reviews,
-    review({
-      artifactContentHash: "sha256:report-2",
-      artifactVersionId: "version-2",
-      checkpointId: "message-failed",
-      decision: "REVISE_AND_RETRY",
-      findings: [{
-        code: "REVIEW_FAILED",
-        evidenceRefs: [],
-        id: "fail-finding",
-        message: "审查模型暂时不可用",
-        severity: "critical",
-        status: "open",
-      }],
-      id: "review-failed",
-      status: "failed",
-      toolCallId: "failed-call",
-    }),
-  ];
-  await page.reload();
-  const failed = page.locator(".review-card").filter({ hasText: "审查失败" });
-  await expect(failed).toBeVisible();
-  await failed.locator(".review-head").click();
-  await expect(failed).toContainText("审查模型暂时不可用");
-  await failed.locator(".review-rerun").click();
-  await expect.poll(() => reviewPosts(mock).length).toBe(2);
-  const retryPosted = JSON.parse(reviewPosts(mock)[1]!.body!) as { messageId?: string };
-  const retryTask = mock.state.reviewer.tasks.find((entry) => entry.checkpointMessageId === retryPosted.messageId);
-  expect(retryTask).toBeDefined();
-  mock.state.reviewer.reviews = [...mock.state.reviewer.reviews, review({
-    artifactContentHash: "sha256:report-2",
-    artifactVersionId: "version-2",
-    checkpointId: String(retryPosted.messageId),
-    id: "review-3",
-    toolCallId: String(retryTask!.toolCallId),
-  })];
-  await expect(page.locator(".review-card.is-pass").last()).toContainText("未发现问题");
 });
 
 test("E2E-M13-55 skip/failed/empty/mixed/long-Unicode review states render safely and a normal review still succeeds", async ({ page }) => {
@@ -752,8 +346,7 @@ test("E2E-M13-55 skip/failed/empty/mixed/long-Unicode review states render safel
 
   const cards = page.locator(".review-card");
   await expect(cards.first()).toBeVisible();
-  // Mixed stale/current multi-artifact summary reports the worse one and the
-  // counts of both.
+  // Mixed stale/current multi-artifact summary reports the worse one and the counts of both.
   const mixed = page.locator(".review-card").filter({ hasText: "1 通过 · 1 需处理" });
   await expect(mixed).toBeVisible();
   await expect(mixed).toHaveClass(/is-warn/u);
@@ -765,8 +358,7 @@ test("E2E-M13-55 skip/failed/empty/mixed/long-Unicode review states render safel
   await expect(sections.nth(1)).toHaveClass(/is-warn/u);
   await expect(sections.nth(1).locator(".review-banner.is-stale")).toContainText("产物已有新版本");
 
-  // Skip reasons are named precisely; an unknown reason still says skipped
-  // rather than implying a pass or a failure.
+  // Skip reasons are named precisely; an unknown reason still says skipped rather than implying pass/failure.
   const allCards = page.locator(".review-card");
   const cardCount = await allCards.count();
   for (let index = 0; index < cardCount; index += 1) {
@@ -778,8 +370,7 @@ test("E2E-M13-55 skip/failed/empty/mixed/long-Unicode review states render safel
   await expect(page.locator(".review-card").filter({ hasText: "审查专家已关闭，本次没有产生审查结论。" })).toHaveCount(1);
   await expect(page.locator(".review-card").filter({ hasText: "此会话已关闭自动审阅，本次没有产生审查结论。" })).toHaveCount(1);
 
-  // Failed checkpoint stays red with its reason; an empty completed checkpoint
-  // says there is no review record; the JSON review is a Quick pill.
+  // Failed checkpoint stays red with its reason; an empty completed checkpoint says no review record; JSON is Quick.
   const failed = page.locator(".review-card.is-fail");
   await expect(failed).toHaveCount(1);
   await expect(failed.locator(".review-empty")).toHaveText("审查模型输出无法解析");
@@ -792,8 +383,7 @@ test("E2E-M13-55 skip/failed/empty/mixed/long-Unicode review states render safel
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   await expect(page.locator(".review-card img")).toHaveCount(0);
 
-  // Recovery: a normal manual review still succeeds after all the abnormal
-  // states and leaves exactly one new task.
+  // Recovery: a normal manual review still succeeds after abnormal states and leaves exactly one new task.
   const tasksBefore = mock.state.reviewer.tasks.length;
   const menu = await openMenu(page);
   await menu.getByRole("button", { name: "立即审查" }).click();

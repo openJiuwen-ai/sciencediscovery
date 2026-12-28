@@ -241,7 +241,7 @@ export interface PermissionMock {
 export async function installPermissionMock(
   page: Page,
   requests: PermissionRequestRecord[],
-  options: { onDecision?: (request: PermissionRequestRecord, decision: string) => { body?: JsonRecord; status: number } } = {},
+  options: { onDecision?: (request: PermissionRequestRecord, decision: string) => { body?: JsonRecord; status: number } | undefined } = {},
 ): Promise<PermissionMock> {
   const store = requests.map((entry) => ({ ...entry }));
   const calls: PermissionMock["calls"] = [];
@@ -324,7 +324,7 @@ export async function installLegacyConfigurationMock(
   sessionId: string,
   requests: LegacyConfigurationRequest[],
   options: {
-    onDecision?: (request: LegacyConfigurationRequest, decision: string, body: JsonRecord) => { body?: JsonRecord; status: number };
+    onDecision?: (request: LegacyConfigurationRequest, decision: string, body: JsonRecord) => { body?: JsonRecord; status: number } | undefined;
   } = {},
 ): Promise<ConfigurationMock> {
   const store = requests.map((entry) => ({ ...entry }));

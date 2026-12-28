@@ -13,35 +13,30 @@
 
 /**
  * E2E-META
- * Purpose: Exercise the HyperBot Bot-memory approval cards (propose/revise), multi-action ordering, expiry/denial
- *   settlement, text boundaries and negative owner-credential validation on the Desktop UI and the real config parser.
+ * Purpose: Deterministic L2-mock/API auxiliary regressions for M13-04 Bot memory: boundary text rendering and
+ *   owner-credential restriction (E2E-M13-35/36), decision/expiry/external-resolve race injection (E2E-M13-39) and
+ *   Hyperbot /v1/actions 500/timeout/malformed/owner-403 fault injection (E2E-M13-40); NOT Windows acceptance evidence.
  * Steps:
- *   1. Render propose and revise approval cards from replayed blocked runs; verify resource, tool name, text detail
- *      and toolCallId, and that no decision is sent until the user clicks.
- *   2. Deny/allow/allow-matching, expire/cancel settlement, and re-open the session to verify settled cards do not
- *      revive; drive two pending actions in one run and assert per-action decisions.
- *   3. Render empty/whitespace/5000-char/Unicode/multiline/HTML/missing-text proposals safely; validate owner token
- *      rules through the product's real HyperBot environment parser.
- * Environment: Isolated Desktop Vite app with deterministic local API mocks; the owner-credential rules run the
- *   product's own `hyperbotConfigFromEnv` against synthetic env objects.
+ *   1. Render missing-text and boundary-text proposal cards without XSS or layout break; deny/allow decisions land on
+ *      the right action, accepted text is preserved verbatim and missing text never becomes "undefined"; a failed
+ *      owner-credential decision shows a user-visible restriction with zero successful resolves.
+ *   2. Inject action expiry, external owner resolution, concurrent decision requests and a corrected retry; verify no
+ *      double resolve, no conflicting state and clear errors.
+ *   3. Inject /v1/actions 500/timeout/malformed responses and an owner 403 resolve failure; verify explicit failure,
+ *      no auto-approval or write, existing memory preserved and recovery after a successful decision.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks; no product parser is imported as the
+ *   sole proof of owner-credential behavior.
  * Type: mocked
- * LLM: none; deterministic fixture transcripts and approval requests.
+ * LLM: none; deterministic fixture transcripts and permission requests.
  * WebSearch: none.
- * PaperSources: none.
- * MCP: none.
+ * PaperSources: none
+ * MCP: none
  * OtherExternal: none.
  * Credentials: synthetic env tokens only; never printed.
  * CostSideEffects: isolated browser state only.
  *
- * Scope note: this mocked layer proves the Desktop approval-card contract (resource/toolCallId/text transfer,
- * button decisions, settlement on reload, safe rendering). Owner resolve calls to a live Hyperbot service, Bot memory
- * persistence and recall across sessions are asserted by the Installer+HyperBot layer in phase 5; they cannot be
- * represented by the page-level mock and are not claimed here.
- *
- * Case coverage for M13-04 正/态/边 (P0):
- *   implemented: E2E-M13-29, E2E-M13-30, E2E-M13-31, E2E-M13-32, E2E-M13-33, E2E-M13-34, E2E-M13-35, E2E-M13-36
- *   pending dimensions (not implemented in this change): 并 / 故 / 权 / 存
- *     E2E-M13-37 (并), E2E-M13-38 (并), E2E-M13-39 (并), E2E-M13-40 (故), E2E-M13-41 (故), E2E-M13-42 (权), E2E-M13-43 (存)
+ * Final-case mapping: auxiliary E2E-M13-35/36/39/40 (realRequired=false). Windows installation acceptance lives in
+ * E2E-M13-WIN-21..27 (packaged-m13-04-bot-memory-test.spec.ts).
  */
 import { randomUUID } from "node:crypto";
 
@@ -123,326 +118,128 @@ function cardFor(page: import("@playwright/test").Page, toolCallId: string): Loc
   return page.locator(".permission-card").filter({ hasText: toolCallId });
 }
 
-test("E2E-M13-29 a propose_bot_memory card names the tool/text/action, waits for one decision, and does not auto-approve", async ({ page }) => {
-  const marker = `M13_PREF_${randomUUID()}`;
-  const request = hyperbotApproval("action-propose-1", "propose_bot_memory", marker);
-  const replay = blockedReplay(SESSION, [request]);
-  await installMockApi(page, {
-    runsBySession: { [SESSION]: [replay] },
-    sessions: [makeSessionWithTranscript({ title: "Bot memory session" })],
-  });
-  const permissions = await installPermissionMock(page, [request]);
-  try {
-    await page.goto("/");
-    await page.locator(".side-session-name", { hasText: "Bot memory session" }).click();
-    const card = page.locator(".permission-card");
-    await expect(card).toHaveCount(1);
-    await expect(card).toContainText("在本会话中运行工具 propose_bot_memory");
-    await expect(card).toContainText(marker);
-    await expect(card).toContainText("hyperbot:propose_bot_memory");
-    await expect(card).toContainText("action-propose-1");
-    await expect(card.getByRole("button", { name: "仅允许一次", exact: true })).toBeEnabled();
-    await expect(card.getByRole("button", { name: "允许同类操作", exact: true })).toBeEnabled();
-    await expect(card.getByRole("button", { name: "拒绝", exact: true })).toBeEnabled();
-    // The details disclosure names the action code, resource and tool call id.
-    await card.locator(".permission-details summary").click();
-    await expect(card.locator(".permission-details")).toContainText("code");
-    await expect(card.locator(".permission-details")).toContainText("hyperbot:propose_bot_memory");
-    await expect(card.locator(".permission-details")).toContainText("action-propose-1");
+function errorToast(page: import("@playwright/test").Page): Locator {
+  return page.locator(".toast.toast-error").first();
+}
 
-    // Waiting state: nothing is approved or resolved before the user clicks.
-    expect(permissions.calls).toHaveLength(0);
-
-    await card.getByRole("button", { name: "仅允许一次", exact: true }).click();
-    await expect(card).toHaveCount(0);
-    await expect.poll(() => permissions.calls.filter((call) => call.method === "POST").length).toBe(1);
-    const decision = permissions.calls.find((call) => call.method === "POST");
-    expect(decision?.id).toBe("action-propose-1");
-    expect(decision?.body).toEqual({ decision: "allow_once" });
-    await expect(card).toHaveCount(0);
-
-    // Once the run settles, reloading never revives the decided card even
-    // though its replay still carries the old permission.required snapshot:
-    // the authoritative catalog answers that it is already allowed.
-    finishReplay(replay);
-    await page.reload();
-    await page.locator(".side-session-name", { hasText: "Bot memory session" }).click();
-    await expect(page.locator(".permission-card")).toHaveCount(0);
-    expect(permissions.calls.filter((call) => call.method === "POST")).toHaveLength(1);
-  } finally {
-    await permissions.unroute();
-  }
-});
-
-test("E2E-M13-30 a revise_bot_memory card identifies its own resource and text, and approval is a single decision", async ({ page }) => {
-  const oldValue = `M13_OLD_${randomUUID()}`;
-  const newValue = `M13_NEW_${randomUUID()}`;
-  const other = `M13_OTHER_${randomUUID()}`;
-  const request = hyperbotApproval("action-revise-1", "revise_bot_memory", `${oldValue} -> ${newValue}`);
+test("E2E-M13-35 a missing text detail renders safely, a failed owner-credential decision is visibly restricted with zero resolves, and a denial lands on its own action", async ({ page }) => {
+  const noText = hyperbotApproval("action-notext-1", "propose_bot_memory", undefined);
+  const ownerRestricted = hyperbotApproval("action-owner-1", "propose_bot_memory", `M13_OWNER_${randomUUID()}`);
+  const requests = [noText, ownerRestricted];
   const mock = await installMockApi(page, {
-    runsBySession: { [SESSION]: [blockedReplay(SESSION, [request])] },
+    runsBySession: { [SESSION]: [blockedReplay(SESSION, requests)] },
     sessions: [
-      makeSessionWithTranscript({ id: SESSION, title: "Revise preference" }),
+      makeSessionWithTranscript({ title: "No text session" }),
       makeSession({
         id: "session-2",
-        title: "Recall other",
+        title: "Existing memory",
         messages: [
-          { content: "我的其他偏好是什么？", createdAt: CREATED_AT, id: "m-u", role: "user" },
-          { content: `保留的无关记忆：${other}`, createdAt: CREATED_AT, id: "m-a", role: "assistant" },
+          { content: "已有记忆是什么？", createdAt: CREATED_AT, id: "m-u", role: "user" },
+          { content: `既有记忆 M13_EXISTING_${randomUUID()}`, createdAt: CREATED_AT, id: "m-a", role: "assistant" },
         ],
       }),
     ],
   });
-  const permissions = await installPermissionMock(page, [request]);
+  let ownerAttempts = 0;
+  const permissions = await installPermissionMock(page, requests, {
+    onDecision: (target) => {
+      if (target.id === ownerRestricted.id) {
+        ownerAttempts += 1;
+        return {
+          body: { code: "OWNER_CREDENTIAL_MISSING", error: "Hyperbot owner credential is not configured; approval is restricted" },
+          status: 403,
+        };
+      }
+      return undefined;
+    },
+  });
   try {
     await page.goto("/");
-    await page.locator(".side-session-name", { hasText: "Revise preference" }).click();
-    const card = page.locator(".permission-card");
-    await expect(card).toContainText("在本会话中运行工具 revise_bot_memory");
-    await expect(card).toContainText(`${oldValue} -> ${newValue}`);
-    await expect(card).toContainText("hyperbot:revise_bot_memory");
-    await expect(card).not.toContainText("hyperbot:propose_bot_memory");
-    await expect(card).toContainText("action-revise-1");
-    await card.getByRole("button", { name: "仅允许一次", exact: true }).click();
-    await expect.poll(() => permissions.calls.filter((call) => call.method === "POST").length).toBe(1);
-    expect(permissions.calls.find((call) => call.method === "POST")?.body).toEqual({ decision: "allow_once" });
-    await expect(card).toHaveCount(0);
+    await page.locator(".side-session-name", { hasText: "No text session" }).click();
+    await expect(page.locator(".permission-card")).toHaveCount(2);
+    const noTextCard = cardFor(page, noText.id);
+    await expect(noTextCard).toContainText("在本会话中运行工具 propose_bot_memory");
+    await expect(noTextCard).toContainText("hyperbot:propose_bot_memory");
+    await expect(noTextCard).not.toContainText("undefined");
 
-    // The unrelated memory shown by another conversation is not touched by
-    // the approval request.
-    await page.locator(".side-session-name", { hasText: "Recall other" }).click();
-    await expect(page.locator("main[data-session-id]")).toContainText(other);
+    // Owner-credential restriction: the failed decision is user-visible, keeps the card pending, and performs zero
+    // successful resolves/writes (no product parser import is used as the only proof).
+    const restrictedCard = cardFor(page, ownerRestricted.id);
+    await expect(restrictedCard).toBeVisible();
+    await restrictedCard.getByRole("button", { name: "仅允许一次", exact: true }).click();
+    await expect(errorToast(page)).toContainText(/owner credential|not configured|restricted/iu, { timeout: 15_000 });
+    expect(ownerAttempts).toBe(1);
+    await expect(restrictedCard).toBeVisible();
+    expect(permissions.requests.find((entry) => entry.id === ownerRestricted.id)?.state).toBe("pending");
+    expect(permissions.calls.filter((call) => call.id === ownerRestricted.id && call.status === 200)).toHaveLength(0);
+
+    // Denying the other card records exactly one decision against its own action id.
+    await noTextCard.getByRole("button", { name: "拒绝", exact: true }).click();
+    await expect(noTextCard).toHaveCount(0);
+    const posts = permissions.calls.filter((call) => call.method === "POST");
+    expect(posts.filter((call) => call.id === noText.id)).toHaveLength(1);
+    expect(posts.find((call) => call.id === noText.id)?.body).toEqual({ decision: "deny" });
+    expect(permissions.requests.find((entry) => entry.id === noText.id)?.state).toBe("denied");
+    expect(permissions.requests.find((entry) => entry.id === ownerRestricted.id)?.state).toBe("pending");
+    for (const request of permissions.requests) {
+      expect(String((request.description as { detail?: unknown } | undefined)?.detail ?? "")).not.toBe("undefined");
+    }
+    // Existing unrelated memory is untouched.
+    await page.locator(".side-session-name", { hasText: "Existing memory" }).click();
+    await expect(page.locator("main[data-session-id]")).toContainText("既有记忆 M13_EXISTING_");
     expect(mock.state.sessions.find((entry) => entry.id === "session-2")?.messages).toBeDefined();
   } finally {
     await permissions.unroute();
   }
 });
 
-test("E2E-M13-31 a memory-recall turn shows no approval card and sends no write decision", async ({ page }) => {
-  const memory = `M13_OWNED_${randomUUID()}`;
-  const mock = await installMockApi(page, {
-    sessions: [
-      makeSessionWithTranscript({
-        id: SESSION,
-        messages: [
-          { content: "你记得我的一张卡片叫什么吗？", createdAt: CREATED_AT, id: "m-u", role: "user" },
-          { content: `根据已保存的偏好：${memory}`, createdAt: CREATED_AT, id: "m-a", role: "assistant" },
-        ],
-        title: "Recall session",
-      }),
-    ],
-  });
-  const permissions = await installPermissionMock(page, []);
-  try {
-    await page.goto("/");
-    await page.locator(".side-session-name", { hasText: "Recall session" }).click();
-    await expect(page.locator("main[data-session-id]")).toContainText(memory);
-    await expect(page.locator(".permission-card")).toHaveCount(0);
-    await expect(page.locator(".conversation-configuration-card")).toHaveCount(0);
-    expect(permissions.calls.filter((call) => call.method === "POST")).toHaveLength(0);
-    expect(mock.calls.filter((call) => call.method === "POST" && call.path.includes("/decision"))).toHaveLength(0);
-  } finally {
-    await permissions.unroute();
-  }
-});
-
-test("E2E-M13-32 deny keeps the record unwritten on the UI, allow-matching settles only its action, and reload does not revive cards", async ({ page }) => {
-  const denyRequest = hyperbotApproval("action-deny-1", "propose_bot_memory", "M13_DENY_value");
-  const reviseRequest = hyperbotApproval("action-deny-2", "revise_bot_memory", "M13_KEEP_value unchanged");
-  const matchingRequest = hyperbotApproval("action-match-1", "propose_bot_memory", "M13_MATCH_value");
-  const laterRequest = hyperbotApproval("action-later-1", "propose_bot_memory", "M13_LATER_value");
-  const replay = blockedReplay(SESSION, [denyRequest, reviseRequest, matchingRequest, laterRequest]);
-  await installMockApi(page, {
-    runsBySession: { [SESSION]: [replay] },
-    sessions: [makeSessionWithTranscript({ title: "Decision session" })],
-  });
-  const permissions = await installPermissionMock(page, [denyRequest, reviseRequest, matchingRequest, laterRequest]);
-  try {
-    await page.goto("/");
-    await page.locator(".side-session-name", { hasText: "Decision session" }).click();
-    await expect(page.locator(".permission-card")).toHaveCount(4);
-
-    const denyCard = cardFor(page, "action-deny-1");
-    await denyCard.getByRole("button", { name: "拒绝", exact: true }).click();
-    await expect(denyCard).toHaveCount(0);
-    expect(permissions.calls.at(-1)).toMatchObject({ body: { decision: "deny" }, id: "action-deny-1", status: 200 });
-
-    const reviseCard = cardFor(page, "action-deny-2");
-    await expect(reviseCard).toContainText("M13_KEEP_value unchanged");
-    await reviseCard.getByRole("button", { name: "拒绝", exact: true }).click();
-    await expect(reviseCard).toHaveCount(0);
-    expect(permissions.calls.at(-1)).toMatchObject({ body: { decision: "deny" }, id: "action-deny-2" });
-    expect(permissions.requests.find((entry) => entry.id === "action-deny-2")?.state).toBe("denied");
-
-    // allow_matching settles this action only; the later action still has its
-    // own card and requires its own decision.
-    const matchCard = cardFor(page, "action-match-1");
-    await matchCard.getByRole("button", { name: "允许同类操作", exact: true }).click();
-    await expect(matchCard).toHaveCount(0);
-    expect(permissions.calls.at(-1)).toMatchObject({ body: { decision: "allow_matching" }, id: "action-match-1" });
-    const laterCard = cardFor(page, "action-later-1");
-    await expect(laterCard).toBeVisible();
-    await expect(laterCard.getByRole("button", { name: "仅允许一次", exact: true })).toBeEnabled();
-    expect(permissions.calls.filter((call) => call.id === "action-later-1")).toHaveLength(0);
-
-    // Each action was decided once; reloading keeps decided cards gone and
-    // still shows only the awaiting one.
-    expect(permissions.calls.filter((call) => call.method === "POST").map((call) => call.id)).toEqual([
-      "action-deny-1", "action-deny-2", "action-match-1",
-    ]);
-    finishReplay(replay);
-    await page.reload();
-    await page.locator(".side-session-name", { hasText: "Decision session" }).click();
-    await expect(page.locator(".permission-card")).toHaveCount(1);
-    await expect(cardFor(page, "action-later-1")).toBeVisible();
-    await page.keyboard.press("Escape");
-  } finally {
-    await permissions.unroute();
-  }
-});
-
-test("E2E-M13-33 an expired or cancelled action shows no usable buttons and sends no resolve; a later proposal still works", async ({ page }) => {
-  const expired = hyperbotApproval("action-expired-1", "propose_bot_memory", "M13_EXPIRED_value", { state: "expired" });
-  const cancelled = hyperbotApproval("action-cancelled-1", "propose_bot_memory", "M13_CANCELLED_value", { state: "cancelled" });
-  const fresh = hyperbotApproval("action-fresh-1", "propose_bot_memory", "M13_FRESH_value");
-  await installMockApi(page, {
-    runsBySession: { [SESSION]: [blockedReplay(SESSION, [expired, cancelled, fresh])] },
-    sessions: [makeSessionWithTranscript({ title: "Expiry session" })],
-  });
-  const permissions = await installPermissionMock(page, [expired, cancelled, fresh]);
-  try {
-    await page.goto("/");
-    await page.locator(".side-session-name", { hasText: "Expiry session" }).click();
-    // The expired question keeps a read-only record; the cancelled one has no
-    // card at all, and the fresh one is still actionable.
-    const expiredCard = cardFor(page, "action-expired-1");
-    await expect(expiredCard).toBeVisible();
-    await expect(expiredCard).toContainText("授权已超时");
-    await expect(expiredCard).toContainText("等待超时，本次授权已失效，运行未执行该操作。这张卡片只作记录，按钮不再可用。");
-    for (const button of await expiredCard.locator(".permission-actions button").all()) {
-      await expect(button).toBeDisabled();
-    }
-    await expect(cardFor(page, "action-cancelled-1")).toHaveCount(0);
-    await expect(cardFor(page, "action-fresh-1")).toBeVisible();
-    expect(permissions.calls.filter((call) => call.method === "POST")).toHaveLength(0);
-
-    // Approving the fresh action succeeds; expired/cancelled never resolve.
-    await cardFor(page, "action-fresh-1").getByRole("button", { name: "仅允许一次", exact: true }).click();
-    await expect(cardFor(page, "action-fresh-1")).toHaveCount(0);
-    expect(permissions.calls.filter((call) => call.method === "POST").map((call) => call.id)).toEqual(["action-fresh-1"]);
-    expect(permissions.requests.find((entry) => entry.id === "action-expired-1")?.state).toBe("expired");
-    expect(permissions.requests.find((entry) => entry.id === "action-cancelled-1")?.state).toBe("cancelled");
-  } finally {
-    await permissions.unroute();
-  }
-});
-
-test("E2E-M13-34 two pending actions in one run map one-to-one to their cards, decisions and final outcomes", async ({ page }) => {
-  const propose = hyperbotApproval("action-seq-1", "propose_bot_memory", "M13_PROPOSE_value");
-  const revise = hyperbotApproval("action-seq-2", "revise_bot_memory", "M13_PROPOSE_value -> M13_REVISED_value");
-  const replay = blockedReplay(SESSION, [propose, revise]);
-  await installMockApi(page, {
-    runsBySession: { [SESSION]: [replay] },
-    sessions: [makeSessionWithTranscript({ title: "Sequence session" })],
-  });
-  const permissions = await installPermissionMock(page, [propose, revise]);
-  try {
-    await page.goto("/");
-    await page.locator(".side-session-name", { hasText: "Sequence session" }).click();
-    const cards = page.locator(".permission-card");
-    await expect(cards).toHaveCount(2);
-    await expect(cards.nth(0)).toContainText("action-seq-1");
-    await expect(cards.nth(0)).toContainText("M13_PROPOSE_value");
-    await expect(cards.nth(1)).toContainText("action-seq-2");
-    await expect(cards.nth(1)).toContainText("M13_PROPOSE_value -> M13_REVISED_value");
-
-    // Approve the first and deny the second: each card resolves its own action
-    // exactly once with the matching decision.
-    await cardFor(page, "action-seq-1").getByRole("button", { name: "仅允许一次", exact: true }).click();
-    await cardFor(page, "action-seq-2").getByRole("button", { name: "拒绝", exact: true }).click();
-    await expect.poll(() => permissions.calls.filter((call) => call.method === "POST").length).toBe(2);
-    const posts = permissions.calls.filter((call) => call.method === "POST");
-    expect(posts.find((call) => call.id === "action-seq-1")?.body).toEqual({ decision: "allow_once" });
-    expect(posts.find((call) => call.id === "action-seq-2")?.body).toEqual({ decision: "deny" });
-    expect(permissions.requests.find((entry) => entry.id === "action-seq-1")?.state).toBe("allowed");
-    expect(permissions.requests.find((entry) => entry.id === "action-seq-2")?.state).toBe("denied");
-    await expect(page.locator(".permission-card")).toHaveCount(0);
-
-    finishReplay(replay);
-    await page.reload();
-    await page.locator(".side-session-name", { hasText: "Sequence session" }).click();
-    await expect(page.locator(".permission-card")).toHaveCount(0);
-    expect(permissions.calls.filter((call) => call.method === "POST")).toHaveLength(2);
-  } finally {
-    await permissions.unroute();
-  }
-});
-
-test("E2E-M13-35 a missing text detail still renders safely and a denial is recorded against the right action", async ({ page }) => {
-  const noText = hyperbotApproval("action-notext-1", "propose_bot_memory", undefined);
-  await installMockApi(page, {
-    runsBySession: { [SESSION]: [blockedReplay(SESSION, [noText])] },
-    sessions: [makeSessionWithTranscript({ title: "No text session" })],
-  });
-  const permissions = await installPermissionMock(page, [noText]);
-  try {
-    await page.goto("/");
-    await page.locator(".side-session-name", { hasText: "No text session" }).click();
-    const card = page.locator(".permission-card");
-    await expect(card).toContainText("在本会话中运行工具 propose_bot_memory");
-    await expect(card).toContainText("hyperbot:propose_bot_memory");
-    await expect(card).toContainText("action-notext-1");
-    await expect(card.getByRole("button", { name: "仅允许一次", exact: true })).toBeEnabled();
-    await card.getByRole("button", { name: "拒绝", exact: true }).click();
-    await expect(card).toHaveCount(0);
-    expect(permissions.calls.at(-1)?.body).toEqual({ decision: "deny" });
-    await expect(page.locator(".permission-card")).toHaveCount(0);
-  } finally {
-    await permissions.unroute();
-  }
-});
-
-test("E2E-M13-36 proposal text boundaries render without XSS or layout break, and decisions land on the right action", async ({ page }) => {
+test("E2E-M13-36 boundary proposal text renders without XSS or layout break, accepted text stays verbatim and denied text never becomes undefined", async ({ page }) => {
+  const longText = `M13_LONG_${"长".repeat(5_000)}`;
+  const multiline = "多行\n第二行 😀 中文\ttab";
+  const html = `<img src=x onerror="window.__m13xss=1"> <script>window.__m13xss=2</script>`;
   const texts: Array<{ id: string; text: string | undefined }> = [
     { id: "action-text-1", text: "" },
     { id: "action-text-2", text: "   " },
-    { id: "action-text-3", text: `M13_LONG_${"长".repeat(5000)}` },
-    { id: "action-text-4", text: "多行\n第二行 😀 中文\ttab" },
-    { id: "action-text-5", text: `<img src=x onerror="window.__m13xss=1"> <script>window.__m13xss=2</script>` },
+    { id: "action-text-3", text: longText },
+    { id: "action-text-4", text: multiline },
+    { id: "action-text-5", text: html },
     { id: "action-text-6", text: undefined },
   ];
   const requests = texts.map(({ id, text }) => hyperbotApproval(id, "propose_bot_memory", text));
-  await installMockApi(page, {
+  const mock = await installMockApi(page, {
     runsBySession: { [SESSION]: [blockedReplay(SESSION, requests)] },
-    sessions: [makeSessionWithTranscript({ title: "Text boundary session" })],
+    sessions: [
+      makeSessionWithTranscript({ title: "Text boundary session" }),
+      makeSession({
+        id: "session-2",
+        title: "Keep memory",
+        messages: [
+          { content: "既有内容", createdAt: CREATED_AT, id: "m-u", role: "user" },
+          { content: `M13_KEEP_${randomUUID()}`, createdAt: CREATED_AT, id: "m-a", role: "assistant" },
+        ],
+      }),
+    ],
   });
   const permissions = await installPermissionMock(page, requests);
   try {
     await page.goto("/");
     await page.locator(".side-session-name", { hasText: "Text boundary session" }).click();
     await expect(page.locator(".permission-card")).toHaveCount(6);
-    // The HTML payload is plain text inside the card: no <img>/<script> child
-    // and no inline handler ran.
     const htmlCard = cardFor(page, "action-text-5");
     await expect(htmlCard).toContainText("<img src=x onerror=");
     await expect(htmlCard.locator("img")).toHaveCount(0);
     await expect(htmlCard.locator("script")).toHaveCount(0);
     expect(await page.evaluate(() => (window as unknown as { __m13xss?: number }).__m13xss)).toBeUndefined();
-    // Multi-line and emoji text round-trips as visible text.
-    const multiline = cardFor(page, "action-text-4");
-    await expect(multiline).toContainText("多行");
-    await expect(multiline).toContainText("第二行 😀 中文");
-    const longCard = cardFor(page, "action-text-3");
-    await expect(longCard).toContainText("M13_LONG_");
-    // Empty/whitespace/missing text still names the tool.
+    const multilineCard = cardFor(page, "action-text-4");
+    await expect(multilineCard).toContainText("多行");
+    await expect(multilineCard).toContainText("第二行 😀 中文");
+    await expect(cardFor(page, "action-text-3")).toContainText("M13_LONG_");
     for (const id of ["action-text-1", "action-text-2", "action-text-6"]) {
       await expect(cardFor(page, id)).toContainText("在本会话中运行工具 propose_bot_memory");
+      await expect(cardFor(page, id)).not.toContainText("undefined");
     }
-    // The page itself does not gain horizontal overflow from the long text.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 
-    // Decide each boundary card; every boundary leaves the app usable and each
-    // decision names its own action exactly once.
     const decisions: Record<string, "allow_once" | "deny"> = {
       "action-text-1": "deny",
       "action-text-2": "allow_once",
@@ -462,8 +259,203 @@ test("E2E-M13-36 proposal text boundaries render without XSS or layout break, an
       expect(posts.filter((call) => call.id === id)).toHaveLength(1);
       expect(posts.find((call) => call.id === id)?.body).toEqual({ decision });
     }
+    // Accepted boundary text remains verbatim in the authoritative request; denied text stays denied and no entry
+    // ever turns into the literal "undefined".
+    for (const { id, text } of texts) {
+      const settled = permissions.requests.find((entry) => entry.id === id)!;
+      if (decisions[id] === "allow_once") {
+        expect(settled.state).toBe("allowed");
+        if (text !== undefined && text.trim().length > 0) {
+          expect((settled.description as { detail?: string } | undefined)?.detail).toBe(text);
+        } else {
+          expect(String((settled.description as { detail?: unknown } | undefined)?.detail ?? "")).not.toBe("undefined");
+        }
+      } else {
+        expect(settled.state).toBe("denied");
+        expect(settled.state).not.toBe("allowed");
+      }
+      expect(String((settled.description as { detail?: unknown } | undefined)?.detail ?? "")).not.toBe("undefined");
+    }
     await expect(page.locator(".permission-card")).toHaveCount(0);
     expect(permissions.calls.every((call) => call.status === 200)).toBe(true);
+    // The denied text never touched the unrelated Session's existing memory.
+    await page.locator(".side-session-name", { hasText: "Keep memory" }).click();
+    await expect(page.locator("main[data-session-id]")).toContainText("M13_KEEP_");
+    expect(mock.state.sessions.find((entry) => entry.id === "session-2")?.messages).toBeDefined();
+  } finally {
+    await permissions.unroute();
+  }
+});
+
+test("E2E-M13-39 bot memory decision races with expiry, external owner resolution and duplicate/concurrent submissions never double-resolve", async ({ page }) => {
+  const requests = [
+    hyperbotApproval("action-expired-race", "propose_bot_memory", `M13_EXPIRED_${randomUUID()}`),
+    hyperbotApproval("action-external-race", "propose_bot_memory", `M13_EXTERNAL_${randomUUID()}`),
+    hyperbotApproval("action-concurrent-race", "propose_bot_memory", `M13_CONCURRENT_${randomUUID()}`),
+    hyperbotApproval("action-recover-race", "propose_bot_memory", `M13_RECOVER_${randomUUID()}`),
+  ];
+  const successfulResolves: string[] = [];
+  const externalResolves: string[] = [];
+  await installMockApi(page, {
+    runsBySession: { [SESSION]: [blockedReplay(SESSION, requests)] },
+    sessions: [makeSessionWithTranscript({ title: "Race session" })],
+  });
+  const permissions = await installPermissionMock(page, requests, {
+    onDecision: (target, decision) => {
+      if (target.id === "action-expired-race") {
+        target.state = "expired";
+        return {
+          body: { code: "action_expired", error: "Hyperbot closed this approval pause (action_expired) before the decision; propose_bot_memory was not resolved." },
+          status: 409,
+        };
+      }
+      if (decision === "allow_once" || decision === "allow_matching") successfulResolves.push(target.id);
+      return undefined;
+    },
+  });
+  try {
+    await page.goto("/");
+    await page.locator(".side-session-name", { hasText: "Race session" }).click();
+    await expect(page.locator(".permission-card")).toHaveCount(4);
+
+    // 1) Action expires between render and click: SD refuses, no second resolve, card remains non-successful.
+    const expiredCard = cardFor(page, "action-expired-race");
+    await expiredCard.getByRole("button", { name: "仅允许一次", exact: true }).click();
+    await expect(errorToast(page)).toContainText(/action_expired|closed this approval/u, { timeout: 15_000 });
+    expect(permissions.requests.find((entry) => entry.id === "action-expired-race")?.state).toBe("expired");
+    expect(successfulResolves).not.toContain("action-expired-race");
+    await expect(expiredCard).toBeVisible();
+
+    // 2) External owner resolves approve before the UI click: the UI's opposite decision conflicts and the external
+    // decision remains authoritative.
+    const external = permissions.requests.find((entry) => entry.id === "action-external-race")!;
+    external.state = "allowed";
+    (external as PermissionRequestRecord & { decision?: string }).decision = "allowed";
+    externalResolves.push(external.id);
+    const externalCard = cardFor(page, "action-external-race");
+    await externalCard.getByRole("button", { name: "拒绝", exact: true }).click();
+    await expect(errorToast(page)).toContainText(/no longer pending|already resolved|conflict/iu, { timeout: 15_000 });
+    expect(permissions.requests.find((entry) => entry.id === "action-external-race")?.state).toBe("allowed");
+    expect(successfulResolves).not.toContain("action-external-race");
+    expect(permissions.calls.filter((call) => call.id === "action-external-race" && call.status === 200)).toHaveLength(0);
+
+    // 3) Two concurrent decision POSTs for the same pending action: one succeeds, the other conflicts; resolve once.
+    const concurrent = await page.evaluate(async (id) => {
+      const send = () => fetch(`/api/permission-requests/${id}/decision`, {
+        body: JSON.stringify({ decision: "allow_once" }),
+        headers: { authorization: "Bearer e2e-token", "content-type": "application/json" },
+        method: "POST",
+      }).then((response) => response.status);
+      return Promise.all([send(), send()]);
+    }, "action-concurrent-race");
+    expect(concurrent.sort((left, right) => left - right)).toEqual([200, 409]);
+    expect(successfulResolves.filter((id) => id === "action-concurrent-race")).toHaveLength(1);
+    expect(permissions.requests.find((entry) => entry.id === "action-concurrent-race")?.state).toBe("allowed");
+
+    // 4) A later decision on the externally settled request is refused and the catalog stays externally decided.
+    const lateExternal = await page.evaluate(async (id) => {
+      const response = await fetch(`/api/permission-requests/${id}/decision`, {
+        body: JSON.stringify({ decision: "deny" }),
+        headers: { authorization: "Bearer e2e-token", "content-type": "application/json" },
+        method: "POST",
+      });
+      return response.status;
+    }, "action-external-race");
+    expect([409, 410]).toContain(lateExternal);
+    expect(permissions.requests.find((entry) => entry.id === "action-external-race")?.state).toBe("allowed");
+
+    // 5) Recovery: a still-pending request approves once and the action settles.
+    const recoverCard = cardFor(page, "action-recover-race");
+    await recoverCard.getByRole("button", { name: "仅允许一次", exact: true }).click();
+    await expect(recoverCard).toHaveCount(0);
+    await expect.poll(() => successfulResolves.filter((id) => id === "action-recover-race").length).toBe(1);
+    expect(permissions.requests.find((entry) => entry.id === "action-recover-race")?.state).toBe("allowed");
+    expect(successfulResolves.length).toBe(2); // concurrent + recovered action only
+  } finally {
+    await permissions.unroute();
+  }
+});
+
+test("E2E-M13-40 Hyperbot actions 500/timeout/malformed and owner 403 fault injections fail explicitly without auto-approval, preserve existing memory and recover", async ({ page }) => {
+  const request = hyperbotApproval("action-fault-1", "propose_bot_memory", `M13_FAULT_${randomUUID()}`);
+  const existingMemory = `M13_BASE_${randomUUID()}`;
+  const mock = await installMockApi(page, {
+    runsBySession: { [SESSION]: [blockedReplay(SESSION, [request])] },
+    sessions: [
+      makeSessionWithTranscript({ title: "Fault session" }),
+      makeSession({
+        id: "session-2",
+        title: "Baseline memory",
+        messages: [
+          { content: "已有记忆是什么？", createdAt: CREATED_AT, id: "m-u", role: "user" },
+          { content: `既有记忆 ${existingMemory}`, createdAt: CREATED_AT, id: "m-a", role: "assistant" },
+        ],
+      }),
+    ],
+  });
+  let mode: "500" | "timeout" | "malformed" | "403" | "ok" = "500";
+  let resolveSuccesses = 0;
+  const permissions = await installPermissionMock(page, [request], {
+    onDecision: () => {
+      if (mode === "500") {
+        return { body: { code: "HYPERBOT_ACTIONS_ERROR", error: "Hyperbot /v1/actions failed with HTTP 500" }, status: 500 };
+      }
+      if (mode === "timeout") {
+        return { body: { code: "HYPERBOT_ACTIONS_TIMEOUT", error: "Hyperbot /v1/actions timed out" }, status: 504 };
+      }
+      if (mode === "malformed") {
+        return { body: { code: "INVALID_HYPERBOT_ACTION_LIST", error: "Invalid Hyperbot action list" }, status: 502 };
+      }
+      if (mode === "403") {
+        return { body: { code: "HYPERBOT_OWNER_FORBIDDEN", error: "Owner resolve was forbidden (403)" }, status: 403 };
+      }
+      resolveSuccesses += 1;
+      return undefined;
+    },
+  });
+  try {
+    await page.goto("/");
+    await page.locator(".side-session-name", { hasText: "Fault session" }).click();
+    const card = cardFor(page, request.id);
+    await expect(card).toBeVisible();
+
+    const faults: Array<{ mode: "500" | "timeout" | "malformed" | "403" | "ok"; pattern: RegExp }> = [
+      { mode: "500", pattern: /HTTP 500|failed/u },
+      { mode: "timeout", pattern: /timed out|timeout/u },
+      { mode: "malformed", pattern: /Invalid Hyperbot action list|malformed/u },
+      { mode: "403", pattern: /403|forbidden|owner/u },
+    ];
+    for (const fault of faults) {
+      mode = fault.mode;
+      const beforePosts = permissions.calls.filter((call) => call.id === request.id).length;
+      await card.getByRole("button", { name: "仅允许一次", exact: true }).click();
+      await expect(errorToast(page)).toContainText(fault.pattern, { timeout: 15_000 });
+      await expect(card).toBeVisible();
+      expect(permissions.requests.find((entry) => entry.id === request.id)?.state).toBe("pending");
+      expect(permissions.calls.filter((call) => call.id === request.id && call.status === 200)).toHaveLength(0);
+      expect(permissions.calls.filter((call) => call.id === request.id).length).toBe(beforePosts + 1);
+      expect(resolveSuccesses, `${fault.mode} must not record a successful resolve`).toBe(0);
+      // Reloading while the action still waits does not revive a ghost success or auto-approve.
+      if (fault.mode === "403") {
+        await page.reload();
+        await page.locator(".side-session-name", { hasText: "Fault session" }).click();
+        await expect(cardFor(page, request.id)).toBeVisible();
+        expect(permissions.requests.find((entry) => entry.id === request.id)?.state).toBe("pending");
+      }
+    }
+
+    // Recovery: the service returns to normal; one decision succeeds and the card disappears.
+    mode = "ok";
+    await card.getByRole("button", { name: "仅允许一次", exact: true }).click();
+    await expect(card).toHaveCount(0);
+    await expect.poll(() => resolveSuccesses).toBe(1);
+    expect(permissions.requests.find((entry) => entry.id === request.id)?.state).toBe("allowed");
+    expect(permissions.calls.filter((call) => call.id === request.id && call.status === 200)).toHaveLength(1);
+
+    // Existing memory in the unrelated Session remains intact throughout and after recovery.
+    await page.locator(".side-session-name", { hasText: "Baseline memory" }).click();
+    await expect(page.locator("main[data-session-id]")).toContainText(existingMemory);
+    expect(mock.state.sessions.find((entry) => entry.id === "session-2")?.messages).toBeDefined();
   } finally {
     await permissions.unroute();
   }
