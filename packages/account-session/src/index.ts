@@ -660,6 +660,17 @@ export async function ensureFreshAccountSession(
       throw reason;
     }
     const next = accountSessionToUserSession(account, latest);
+    // A refresh that was in flight while the user signed out or switched
+    // accounts must not resurrect the old session or overwrite the new one.
+    // `latest` identifies the generation this refresh was issued for: write
+    // the rotation back only while the stored record is still that session.
+    const stored = readSession();
+    if (!stored
+      || stored.userId !== latest.userId
+      || stored.openId !== latest.openId
+      || stored.refreshToken !== latest.refreshToken) {
+      return undefined;
+    }
     saveSession(next);
     return next;
   });
