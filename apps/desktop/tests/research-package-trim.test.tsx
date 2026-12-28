@@ -86,9 +86,10 @@ async function withView(
   context: { mock: { timers: { enable(options: { apis: string[] }): void; reset(): void } } },
   element: React.ReactElement,
   body: (view: ReturnType<typeof create>) => void | Promise<void>,
+  prepareDocument?: () => () => void,
 ): Promise<void> {
   context.mock.timers.enable({ apis: ["setTimeout"] });
-  const restoreDocument = stubDocument();
+  const restoreDocument = prepareDocument ? prepareDocument() : stubDocument();
   let view!: ReturnType<typeof create>;
   act(() => { view = create(element); });
   try {
@@ -1372,4 +1373,249 @@ test("a failed estimate keeps the service sentence in the technical details", as
   } finally {
     setLanguage("zh-CN");
   }
+});
+
+/** Let the component's promise chains settle without involving the fake clock. */
+async function settleMicrotasks() {
+  for (let index = 0; index < 10; index += 1) await Promise.resolve();
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+interface InspectCall {
+  path: string;
+  method?: string;
+  signal?: AbortSignal;
+}
+
+function importDialog(view: ReturnType<typeof create>) {
+  return view.root.findAll((node) => node.type === "section"
+    && String(node.props.className ?? "").includes("research-package-dialog"))[0];
+}
+
+function inspectionBody(packageChecksum?: string) {
+  return {
+    manifest: { omissions: [], source: { title: "pkg" } },
+    objectCount: 1,
+    recordsBytes: 2,
+    ...(packageChecksum === undefined ? {} : { packageChecksum }),
+  };
+}
+
+async function choosePackage(view: ReturnType<typeof create>, name = "pending.sdresearch") {
+  const input = view.root.findAllByProps({ type: "file" })[0]!;
+  const chosen = new File(["archive"], name);
+  await act(async () => {
+    (input.props.onChange as (event: unknown) => void)({ target: { files: [chosen] } });
+    await settleMicrotasks();
+  });
+  return chosen;
+}
+
+/** A document stub that records keydown listeners and exposes the dialog panel,
+ *  so the Escape route can be exercised without a browser. */
+function interactiveDocument() {
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const panel = {
+    focus: () => undefined,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const document = {
+    activeElement: null,
+    addEventListener: (type: string, listener: (event: unknown) => void) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+    },
+    removeEventListener: (type: string, listener: (event: unknown) => void) => {
+      listeners.get(type)?.delete(listener);
+    },
+    querySelector: (selector: string) => selector === ".research-package-dialog" ? panel : null,
+    querySelectorAll: (selector: string) => selector === '[role="dialog"]' ? [panel] : [],
+  };
+  return { document, listeners };
+}
+
+function installDocument(document: unknown): () => void {
+  const globals = globalThis as { document?: unknown };
+  const previous = globals.document;
+  globals.document = document;
+  return () => { globals.document = previous; };
+}
+
+function pressEscape(listeners: Map<string, Set<(event: unknown) => void>>) {
+  const event = {
+    key: "Escape",
+    shiftKey: false,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation: () => undefined,
+  };
+  for (const listener of [...(listeners.get("keydown") ?? [])]) listener(event);
+}
+
+test("closing the import dialog during inspection aborts the request and discards a late receipt", async (context) => {
+  const calls: InspectCall[] = [];
+  const pending = deferred<ReturnType<typeof inspectionBody>>();
+  let inspectSignal: AbortSignal | undefined;
+  const slowInspect = {
+    request: async (path: string, init?: { method?: string; signal?: AbortSignal }) => {
+      calls.push({ path, method: init?.method, signal: init?.signal });
+      if (path.includes("/inspect") && init?.method === "POST") {
+        inspectSignal = init.signal;
+        return pending.promise;
+      }
+      if (path.includes("/inspect") && init?.method === "DELETE") return { discarded: true };
+      return {};
+    },
+  } as never;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props,
+    client: slowInspect,
+    request: { kind: "import", projectId: "p1" },
+  }), async (view) => {
+    await choosePackage(view);
+    assert.ok(inspectSignal, "the inspection request carries an abort signal");
+    assert.equal(inspectSignal!.aborted, false);
+    const close = view.root.findAllByProps({ className: "modal-close" })[0]!;
+    const cancel = view.root.findAllByProps({ className: "secondary-button" })[0]!;
+    assert.equal(close.props.disabled, false, "the close button stays usable while inspecting");
+    assert.equal(cancel.props.disabled, false, "the cancel button stays usable while inspecting");
+    assert.equal(importDialog(view) === undefined ? 0 : 1, 1);
+
+    await act(async () => {
+      (close.props.onClick as () => void)();
+      await settleMicrotasks();
+    });
+    assert.equal(inspectSignal!.aborted, true, "closing aborts the in-flight inspection");
+    assert.equal(importDialog(view) === undefined ? 0 : 1, 0, "the dialog closes immediately");
+
+    await act(async () => {
+      pending.resolve(inspectionBody("late/hash"));
+      await settleMicrotasks();
+    });
+    const discard = calls.find((call) => call.method === "DELETE");
+    assert.ok(discard, "a receipt that arrives after the cancel is handed back");
+    assert.equal(discard!.path, "/api/projects/p1/research-package/inspect?inspectionChecksum=late%2Fhash");
+    assert.equal(view.root.findAllByProps({ className: "research-package-error" }).length, 0, "no abandoned error is left on the page");
+  });
+});
+
+test("Escape cancels an in-flight inspection and closes the import dialog", async (context) => {
+  const document = interactiveDocument();
+  const pending = deferred<ReturnType<typeof inspectionBody>>();
+  let inspectSignal: AbortSignal | undefined;
+  const slowInspect = {
+    request: async (path: string, init?: { method?: string; signal?: AbortSignal }) => {
+      if (path.includes("/inspect") && init?.method === "POST") {
+        inspectSignal = init.signal;
+        return pending.promise;
+      }
+      return {};
+    },
+  } as never;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props,
+    client: slowInspect,
+    request: { kind: "import", projectId: "p1" },
+  }), async (view) => {
+    await choosePackage(view);
+    assert.ok(inspectSignal);
+    await act(async () => {
+      pressEscape(document.listeners);
+      await settleMicrotasks();
+    });
+    assert.equal(inspectSignal!.aborted, true, "Escape aborts the inspection");
+    assert.equal(importDialog(view) === undefined ? 0 : 1, 0, "Escape closes the dialog");
+    await act(async () => {
+      pending.resolve(inspectionBody());
+      await settleMicrotasks();
+    });
+  }, () => installDocument(document.document));
+});
+
+test("closing the import dialog after inspection discards the staged upload", async (context) => {
+  const calls: InspectCall[] = [];
+  const client = {
+    request: async (path: string, init?: { method?: string }) => {
+      calls.push({ path, method: init?.method });
+      if (path.includes("/inspect") && init?.method === "POST") return inspectionBody("checked/hash");
+      if (path.includes("/inspect") && init?.method === "DELETE") return { discarded: true };
+      return {};
+    },
+  } as never;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props,
+    client,
+    request: { kind: "import", projectId: "p1" },
+  }), async (view) => {
+    await choosePackage(view);
+    const markup = rendered(view);
+    assert.ok(markup.includes("pkg"), "the completed inspection is shown");
+    const close = view.root.findAllByProps({ className: "modal-close" })[0]!;
+    const cancel = view.root.findAllByProps({ className: "secondary-button" })[0]!;
+    assert.equal(close.props.disabled, false);
+    assert.equal(cancel.props.disabled, false);
+    const backdrop = view.root.findAllByProps({ className: "modal-backdrop" })[0]!;
+    await act(async () => {
+      (backdrop.props.onClick as () => void)();
+      await settleMicrotasks();
+    });
+    const discard = calls.find((call) => call.method === "DELETE");
+    assert.ok(discard, "closing hands back the finished inspection");
+    assert.equal(discard!.path, "/api/projects/p1/research-package/inspect?inspectionChecksum=checked%2Fhash");
+    assert.equal(importDialog(view) === undefined ? 0 : 1, 0);
+    assert.equal(view.root.findAllByProps({ className: "research-package-error" }).length, 0);
+  });
+});
+
+test("an import in flight keeps the close paths locked and never discards the receipt", async (context) => {
+  const calls: InspectCall[] = [];
+  const pendingImport = deferred<{ importedSessionIds: string[]; alreadyImported: boolean }>();
+  const client = {
+    request: async (path: string, init?: { method?: string }) => {
+      calls.push({ path, method: init?.method });
+      if (path.includes("/inspect") && init?.method === "POST") return inspectionBody("checked/hash");
+      if (path.includes("/import") && init?.method === "POST") return pendingImport.promise;
+      if (path.includes("/inspect") && init?.method === "DELETE") return { discarded: true };
+      return {};
+    },
+  } as never;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props,
+    client,
+    request: { kind: "import", projectId: "p1" },
+  }), async (view) => {
+    await choosePackage(view);
+    const primary = view.root.findAllByProps({ className: "primary-button" })[0]!;
+    assert.equal(primary.props.disabled, false, "an inspection makes import available");
+    await act(async () => {
+      (primary.props.onClick as () => void)();
+      await settleMicrotasks();
+    });
+    const close = view.root.findAllByProps({ className: "modal-close" })[0]!;
+    const cancel = view.root.findAllByProps({ className: "secondary-button" })[0]!;
+    assert.equal(close.props.disabled, true, "import keeps the close button locked");
+    assert.equal(cancel.props.disabled, true, "import keeps the cancel button locked");
+    const backdrop = view.root.findAllByProps({ className: "modal-backdrop" })[0]!;
+    await act(async () => {
+      (backdrop.props.onClick as () => void)();
+      await settleMicrotasks();
+    });
+    assert.equal(importDialog(view) === undefined ? 0 : 1, 1, "the backdrop cannot dismiss an import in flight");
+    assert.equal(calls.some((call) => call.method === "DELETE"), false, "the receipt is kept for the import in flight");
+
+    await act(async () => {
+      pendingImport.resolve({ importedSessionIds: ["s1"], alreadyImported: false });
+      await settleMicrotasks();
+    });
+    assert.equal(importDialog(view) === undefined ? 0 : 1, 0, "the successful import closes the dialog");
+    assert.equal(calls.some((call) => call.method === "DELETE"), false, "a successful import never discards its receipt");
+  });
 });

@@ -3,7 +3,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import assert from "node:assert/strict";
 import { ApiClient } from "../src/api/client.js";
-import { cancelExport, importPackage, openExportStream, packagePreview, startCopy, startExport } from "../src/api/research-package.js";
+import { cancelExport, discardInspection, importPackage, inspectPackage, openExportStream, packagePreview, startCopy, startExport } from "../src/api/research-package.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"],
@@ -95,5 +95,33 @@ test("openExportStream hands the completed archive over as a live body", async (
     const chunk = await reader.read();
     assert.deepEqual([...(chunk.value ?? [])], [1, 2, 3]);
     reader.releaseLock();
+  } finally { globalThis.fetch = previous; }
+});
+
+test("inspectPackage forwards its abort signal and discardInspection DELETEs the checked receipt", async () => {
+  const previous = globalThis.fetch;
+  const controller = new AbortController();
+  const calls: Array<{ url: URL; init?: RequestInit }> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input), "http://localhost");
+    calls.push({ url, init });
+    if (init?.method === "DELETE") return Response.json({ discarded: true });
+    return Response.json({ manifest: { omissions: [], source: { title: "pkg" } }, objectCount: 1, recordsBytes: 2, packageChecksum: "checked/hash" });
+  };
+  try {
+    const client = new ApiClient("token");
+    const bytes = new Blob(["archive"]);
+    const inspection = await inspectPackage(client, "p/1", bytes, controller.signal);
+    assert.equal(inspection.packageChecksum, "checked/hash");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.url.pathname, "/api/projects/p%2F1/research-package/inspect");
+    assert.equal(calls[0]!.init?.method, "POST");
+    assert.equal(calls[0]!.init?.body, bytes);
+    assert.equal(calls[0]!.init?.signal, controller.signal);
+    assert.deepEqual(await discardInspection(client, "p/1", "checked/hash?x"), { discarded: true });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.url.pathname, "/api/projects/p%2F1/research-package/inspect");
+    assert.equal(calls[1]!.init?.method, "DELETE");
+    assert.equal(calls[1]!.url.searchParams.get("inspectionChecksum"), "checked/hash?x");
   } finally { globalThis.fetch = previous; }
 });
