@@ -5,7 +5,7 @@
  * E2E-META
  * Purpose: Use the same Runner catalog, connection, execution and workspace workflow locally and remotely.
  * Steps: Run local/remote foreground and background jobs, then deny and approve a remote sandbox operation, explicitly pull its output, declare an artifact and remove the remote workspace.
- * Environment: Committed and built task worktree, production server CLIs, ephemeral loopback ports, separate API/remote CAS directories.
+ * Environment: Committed and built task worktree, production server CLIs, in-process fake JiuwenSwarm adapter (executor=jiuwenswarm), ephemeral loopback ports, separate API/remote CAS directories.
  * Type: mocked
  * LLM: journey-owned local OpenAI-compatible stub, which reads execution_status on wake.
  * WebSearch: none
@@ -22,6 +22,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
+import { startFakeSwarmAdapter } from "../../services/api/dist/testing/fake-swarm-adapter.fixture.js";
 
 const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 assert.equal(execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim(), "", "Commit candidate before E2E");
@@ -35,6 +36,7 @@ const steps = [];
 const modelCalls = [];
 let logs = "";
 let api;
+let adapter;
 let runnerId;
 let remoteRunnerId;
 const governedPath = "approved-result.txt";
@@ -57,7 +59,8 @@ const stub = createServer(async (request, response) => {
       const previousCalls = messages.slice(0, lastUser).flatMap((message) => message.tool_calls ?? []);
       assert.equal(previousCalls.filter((item) => item.function.name === "run_shell").length, 1, "wake retains the completed submission's tool history");
       const notifications = JSON.parse(prompt.slice(prompt.indexOf('[{"')));
-      if (!results.length) call = { name: "execution_status", arguments: { execution_id: notifications[0].sourceId } };
+      if (!results.length) call = { name: "tool_search", arguments: { query: "select:execution_status" } };
+      else if (results.length === 1) call = { name: "execution_status", arguments: { execution_id: notifications[0].sourceId } };
       else {
         const result = JSON.parse(results.at(-1).content);
         assert.equal(result.state, "completed");
@@ -69,9 +72,12 @@ const stub = createServer(async (request, response) => {
       call = { name: "run_shell", arguments: { runner_id: remoteRunnerId,
         command: `printf '%s\\n' '${governedContent.trim()}' > ${path}`, wait_ms: 20000 } };
     } else if (prompt === "Publish the approved remote output") {
+      // sync_remote_workspace and execution_status sit behind tool_search on every executor.
       if (!results.length) {
-        call = { name: "sync_remote_workspace", arguments: { runner_id: remoteRunnerId, operation: "pull", paths: [governedPath] } };
+        call = { name: "tool_search", arguments: { query: "select:sync_remote_workspace" } };
       } else if (results.length === 1) {
+        call = { name: "sync_remote_workspace", arguments: { runner_id: remoteRunnerId, operation: "pull", paths: [governedPath] } };
+      } else if (results.length === 2) {
         call = { name: "declare_artifact", arguments: { path: governedPath } };
       }
     } else if (prompt.startsWith("Run remote") && !results.length) {
@@ -143,7 +149,10 @@ try {
   await step("1. 启动存储隔离的产品服务", "API 与远程 Runner 使用不同 CAS，健康检查通过。", async () => {
     const local = await start("runner");
     const remote = await start("runner", { SCIENCE_AGENT_DATA_DIR: remoteDataDir });
-    api = await start("api", { SCIENCE_AGENT_RUNNER_URL: local });
+    adapter = await startFakeSwarmAdapter(24, { approvals: true });
+    api = await start("api", { SCIENCE_AGENT_RUNNER_URL: local,
+      SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: adapter.url,
+      SCIENCE_AGENT_JIUWENSWARM_TOOLS: "ours", SCIENCE_AGENT_JIUWENSWARM_SKILLS: "ours", SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: "task" });
     for (const origin of [local, remote, api]) {
       await until(async () => {
         const response = await fetch(`${origin}/health`, { headers: { authorization: `Bearer ${token}` } });
@@ -294,6 +303,7 @@ try {
 } catch (error) { console.error(redact(error.stack)); process.exitCode = 1; }
 finally {
   await writeFile(resolve(root, "report.md"), `# Runner location journey\n\nResult: ${outcome}\n\nTarget: ${sha}\n\nCommand: node test/api/runner-location-journey.mjs${governedOnly ? " --governed-only" : ""}\n\nEnvironment: production API/Runner CLIs, separate remote CAS, loopback model stub; no SSH/NPU hardware or Web checks. Model calls: ${modelCalls.length}.\n\n${steps.map((item) => `## ${item.name}\n\nExpected: ${item.expected}\n\nActual: ${item.actual}\n\n${item.status}\n`).join("\n")}\n## Diagnostic log\n\n\`\`\`text\n${logs.slice(-5000)}\n\`\`\`\n`);
+  if (adapter) await adapter.close();
   for (const child of processes.reverse()) {
     if (child.exitCode !== null || child.signalCode !== null) continue;
     const done = new Promise((resolveDone) => child.once("exit", resolveDone));

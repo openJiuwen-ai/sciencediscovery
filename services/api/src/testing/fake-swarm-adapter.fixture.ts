@@ -25,6 +25,7 @@
  * translated events until the model emits a final assistant answer.
  */
 
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -145,8 +146,14 @@ export interface FakeSwarmAdapter {
  * Set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm`, `SCIENCE_AGENT_ADAPTER_URL=<url>`,
  * `SCIENCE_AGENT_JIUWENSWARM_TOOLS=ours`, `SCIENCE_AGENT_JIUWENSWARM_SKILLS=ours`,
  * `SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS=task` to run API runs against it.
+ *
+ * `approvals: true` makes the loop ask for a tool the run marks
+ * `approval: "ask"` through the same `permission.required` question and
+ * `/agent/approvals/<id>` answer contract JiuwenSwarm uses, instead of
+ * calling the bridge straight away.
  */
-export async function startFakeSwarmAdapter(maxTurns = 24): Promise<FakeSwarmAdapter> {
+export async function startFakeSwarmAdapter(maxTurns = 24, options: { approvals?: boolean } = {}): Promise<FakeSwarmAdapter> {
+  const approvalQuestions = new Map<string, (decision: string) => void>();
   const server: Server = createServer((request, response) => {
     void (async () => {
       if (request.url === "/agent/jiuwenswarm-config" || request.url === "/agent/language") {
@@ -159,6 +166,17 @@ export async function startFakeSwarmAdapter(maxTurns = 24): Promise<FakeSwarmAda
         request.resume();
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ skills: [] }));
+        return;
+      }
+      const approvalMatch = request.url?.match(/^\/agent\/approvals\/([^/]+)$/u);
+      if (approvalMatch && request.method === "POST") {
+        const answer = await readJsonBody(request) as { decision?: unknown };
+        const questionId = decodeURIComponent(approvalMatch[1]!);
+        const resolveDecision = approvalQuestions.get(questionId);
+        approvalQuestions.delete(questionId);
+        resolveDecision?.(typeof answer.decision === "string" ? answer.decision : "deny");
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end("{}");
         return;
       }
       if (request.url !== "/agent/runs" || request.method !== "POST") {
@@ -228,6 +246,28 @@ export async function startFakeSwarmAdapter(maxTurns = 24): Promise<FakeSwarmAda
                 trace: { id: call.id, name: call.name, args: parsedArgs, status: "running" },
               },
             });
+            const toolApproval = (allToolsByName.get(call.name) as { approval?: string } | undefined)?.approval;
+            if (options.approvals === true && toolApproval === "ask") {
+              const questionId = `approval-${randomUUID()}`;
+              const decision = await new Promise<string>((resolveDecision) => {
+                approvalQuestions.set(questionId, resolveDecision);
+                writeLine({
+                  event: {
+                    type: "permission.required",
+                    request: { id: questionId, toolName: call.name, toolCallId: call.id, resource: call.name,
+                      summary: `${call.name} ${call.arguments}` },
+                  },
+                });
+              });
+              if (decision !== "allow_once" && decision !== "allow") {
+                const deniedText = "The user denied this tool call.";
+                writeLine({
+                  event: { type: "tool.completed", trace: { id: call.id, name: call.name, status: "failed", output: deniedText } },
+                });
+                messages.push({ role: "tool", tool_call_id: call.id, name: call.name, content: deniedText });
+                continue;
+              }
+            }
             const bridgeResp = await fetch(body.bridge.url, {
               method: "POST",
               signal: controller.signal,
