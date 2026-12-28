@@ -54,8 +54,15 @@ test("AppContainer keeps host paths, so its wording matches direct execution and
   // diagnostics that mention `/workspace` must use the host path wording.
   // W19: the AppContainer Shell is cmd.exe semantics, so its guidance names
   // the Windows-native replacements and the scriptPath refusal, not the
-  // managed-Bash utility list.
-  const APPCONTAINER = "The Windows AppContainer Shell runs cmd.exe semantics: type, findstr, where, sort, and more replace cat/grep/head, and scriptPath is unavailable — use command with an explicit interpreter; check_runner reports the actual utilities";
+  // managed-Bash utility list. The list must mirror
+  // APP_CONTAINER_SHELL_UTILITIES (echo/type/findstr/where/sort/dir/more):
+  // a diagnostic naming fewer tools than the probe guarantees would steer
+  // the model away from working commands — echo and dir are pinned here
+  // after W24's review caught the wording lagging the probed set.
+  const APPCONTAINER = "The Windows AppContainer Shell runs cmd.exe semantics: echo, type, findstr, where, sort, dir and more replace cat/grep/ls, and scriptPath is unavailable — use command with an explicit interpreter; check_runner reports the actual utilities";
+  for (const utility of ["echo", "dir"]) {
+    assert.ok(APPCONTAINER.includes(utility), `the guidance must name ${utility}`);
+  }
   assert.equal(
     shellFailureDiagnostic(127, "/bin/bash: line 1: md5: command not found\n", "appcontainer")?.instruction,
     `${DIRECT}. ${APPCONTAINER}`,
