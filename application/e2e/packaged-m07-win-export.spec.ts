@@ -375,7 +375,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
           trace: { id: `call-big-${index}`, name: "run_shell", args: { command: `echo ${index}`, pad: bigChecker } },
         });
       });
-      seedTrajectoryStreams(dataDir, idBig, "run-big", { main: bigLines }, { status: "completed" });
+      await seedTrajectoryStreams(dataDir, idBig, "run-big", { main: bigLines }, { status: "completed" });
 
       const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info });
       client = launched.client;
@@ -924,7 +924,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       const evidence = (agentId: string, runId: string, recordedAt: string) => ({
         agentId, agentRunId: `agent-${runId}`, recordedAt, requestExecutionId: runId, turn: 1,
       });
-      seedTrajectoryStreams(dataDir, seeded.session1, "run-sec1", {
+      await seedTrajectoryStreams(dataDir, seeded.session1, "run-sec1", {
         main: [
           trajectoryEventLine(1, TIME_W1(1), {
             type: "tool.started", evidence: evidence(main1, "run-sec1", TIME_W1(1)),
@@ -949,7 +949,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
           }),
         ],
       });
-      seedTrajectoryStreams(dataDir, seeded.session2, "run-sec2", {
+      await seedTrajectoryStreams(dataDir, seeded.session2, "run-sec2", {
         main: [
           trajectoryEventLine(1, TIME_W1(1), {
             type: "tool.started", evidence: evidence(main2, "run-sec2", TIME_W1(1)),
@@ -1331,7 +1331,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       const ev = (agentId: string, agentRunId: string, requestExecutionId: string, recordedAt: string) => ({
         agentId, agentRunId, recordedAt, requestExecutionId, turn: 1,
       });
-      seedTrajectoryStreams(dataDir, seeded.sessionId, "run-1", {
+      await seedTrajectoryStreams(dataDir, seeded.sessionId, "run-1", {
         main: [
           trajectoryEventLine(1, TIME_W1(1), { type: "context.captured", evidence: ev(main, "agent-run-1", "run-1", TIME_W1(1)) }),
           trajectoryEventLine(2, TIME_W1(2), { type: "model.completed", evidence: ev(main, "agent-run-1", "run-1", TIME_W1(2)), assistantMessage: { role: "assistant", content: "REQ12-RUN1-REPLY" } }),
@@ -1347,7 +1347,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
           trajectoryEventLine(4, TIME_W1(9), { type: "model.completed", evidence: ev(child, "agent-run-child", "run-1", TIME_W1(9)), assistantMessage: { role: "assistant", content: "REQ12-CHILD-REPLY" } }),
         ],
       }, { queueOrder: 1, status: "completed" });
-      seedTrajectoryStreams(dataDir, seeded.sessionId, "run-2", {
+      await seedTrajectoryStreams(dataDir, seeded.sessionId, "run-2", {
         main: [
           trajectoryEventLine(1, TIME_W1(10), { type: "context.captured", evidence: ev(main, "agent-run-2", "run-2", TIME_W1(10)) }),
           trajectoryEventLine(2, TIME_W1(11), { type: "model.completed", evidence: ev(main, "agent-run-2", "run-2", TIME_W1(11)), assistantMessage: { role: "assistant", content: "REQ12-RUN2-REPLY" } }),
@@ -1355,7 +1355,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
           trajectoryEventLine(4, TIME_W1(13), { type: "tool.completed", evidence: ev(main, "agent-run-2", "run-2", TIME_W1(13)), trace: { id: "call-r2", name: "run_shell", status: "completed", details: { stdout: "r2-out" } } }),
         ],
       }, { queueOrder: 2, status: "completed" });
-      seedTrajectoryStreams(dataDir, seeded.siblingId, "run-sib", {
+      await seedTrajectoryStreams(dataDir, seeded.siblingId, "run-sib", {
         main: [
           trajectoryEventLine(1, TIME_W1(1), { type: "context.captured", evidence: ev(siblingMain, "agent-run-sib", "run-sib", TIME_W1(1)) }),
           trajectoryEventLine(2, TIME_W1(2), { type: "model.completed", evidence: ev(siblingMain, "agent-run-sib", "run-sib", TIME_W1(2)), assistantMessage: { role: "assistant", content: "REQ12-SIBLING-ONLY" } }),
