@@ -546,7 +546,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
       await expect(firstCard).toContainText("压缩比 ✨");
       await win.waitForTimeout(600);
       expect(messagePosts).toHaveLength(1);
-      expect(JSON.parse(messagePosts[0]!).content).toContain("/evolve-design --algorithm puct 检查点任务");
+      expect(JSON.parse(messagePosts[0]!).content).toContain("/evolve-design --algorithm puct --allow-direct 检查点任务");
 
       // Confirm: one exact reply, buttons disabled while the delayed turn runs.
       await firstCard.getByRole("button", { name: "确认，继续" }).click();
