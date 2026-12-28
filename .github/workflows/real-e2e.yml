@@ -31,6 +31,10 @@ on:
         description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
         default: 8
+      allow-self-hosted:
+        description: "Whether the caller policy confirmed self-hosted merge-queue pools are online"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -43,7 +47,7 @@ jobs:
   real-plan:
     name: Freeze real E2E matrix
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
-    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && inputs['allow-self-hosted'] == true && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 10
     environment: nightly-research
     outputs:
@@ -108,11 +112,11 @@ jobs:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.real-plan.outputs.max-parallel || '2') }}
       matrix: ${{ fromJSON(needs.real-plan.outputs.matrix) }}
-    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && matrix.shard == 'basic' && '["self-hosted","Linux","X64","sciencediscovery"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && inputs['allow-self-hosted'] == true && matrix.shard == 'basic' && '["self-hosted","Linux","X64","sciencediscovery"]' || '"ubuntu-latest"') }}
     timeout-minutes: ${{ matrix.timeout }}
     environment: nightly-research
     env:
-      CI_SELF_HOSTED: ${{ github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && matrix.shard == 'basic' }}
+      CI_SELF_HOSTED: ${{ github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && inputs['allow-self-hosted'] == true && matrix.shard == 'basic' }}
       CI_ALLOW_REAL: "1"
       CI_PROFILE: ${{ inputs.profile }}
       CI_E2E_BACKEND: ${{ inputs.backend }}
@@ -269,11 +273,11 @@ jobs:
     name: L3 Desktop real smoke
     needs: real-plan
     if: ${{ success() && inputs.profile == 'merge' && github.event_name != 'pull_request' }}
-    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && '["self-hosted","Linux","X64","sciencediscovery"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && inputs['allow-self-hosted'] == true && '["self-hosted","Linux","X64","sciencediscovery"]' || '"ubuntu-latest"') }}
     timeout-minutes: 45
     environment: nightly-research
     env:
-      CI_SELF_HOSTED: ${{ github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' }}
+      CI_SELF_HOSTED: ${{ github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' && inputs['allow-self-hosted'] == true }}
       CI_ALLOW_REAL: "1"
       CI_E2E_BACKEND: ${{ inputs.backend }}
       SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime/desktop-hyperbot
@@ -357,7 +361,7 @@ jobs:
     name: Account for real cases
     needs: [real-plan, real-e2e]
     if: ${{ always() && github.event_name != 'pull_request' }}
-    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && inputs['allow-self-hosted'] == true && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

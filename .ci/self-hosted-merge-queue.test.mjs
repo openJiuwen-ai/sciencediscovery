@@ -170,8 +170,9 @@ test('ci.yml wires merge-queue self-hosted routing, cache toggles and idempotent
 
 test('merge-queue L3 workers use the heavy self-hosted pool only with both toggles, and clear their workspace', () => {
   // `queue` is CI_SELF_HOSTED_MERGE_QUEUE, `real` the separate opt-in CI_SELF_HOSTED_REAL_E2E.
-  const evaluate = (expression, { event, queue, real, shard = 'basic' }) => runInNewContext(expression, {
+  const evaluate = (expression, { event, queue, real, shard = 'basic', allowSelfHosted = true }) => runInNewContext(expression, {
     github: { event_name: event },
+    inputs: { 'allow-self-hosted': allowSelfHosted },
     vars: {
       ...(queue === undefined ? {} : { CI_SELF_HOSTED_MERGE_QUEUE: queue }),
       ...(real === undefined ? {} : { CI_SELF_HOSTED_REAL_E2E: real }),
@@ -180,6 +181,7 @@ test('merge-queue L3 workers use the heavy self-hosted pool only with both toggl
     fromJSON: JSON.parse,
   }, { timeout: 100 });
   const hostedCases = [
+    { event: 'merge_group', queue: 'true', real: 'true', allowSelfHosted: false },
     { event: 'merge_group', queue: 'true' }, { event: 'merge_group', queue: 'true', real: 'false' },
     { event: 'merge_group', queue: 'true', real: 'TRUE' }, { event: 'merge_group', real: 'true' },
     { event: 'merge_group', queue: 'false', real: 'true' }, { event: 'merge_group', queue: '', real: '' },

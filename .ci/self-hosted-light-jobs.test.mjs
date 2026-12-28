@@ -34,7 +34,6 @@ const allParsedJobs = workflows.flatMap(([file, jobs]) =>
 );
 
 const expectedLightKeys = new Set([
-  'ci.yml:policy',
   'ci.yml:l1',
   'ci.yml:coverage',
   'ci.yml:merge-gate',
@@ -97,10 +96,18 @@ test('lightweight merge-queue jobs route to dedicated light slots only when merg
       assert.doesNotMatch(block, /vars\.CI_SELF_HOSTED_MERGE_QUEUE/, `${key} does not re-read raw toggle`);
     }
 
-    const routed = evalExpression(expr, { event: 'merge_group', flag: 'true' });
-    assert.deepEqual(routed, key === 'ci.yml:policy' ? LIGHT_RUNNER.filter(label => label !== 'X64') : [...LIGHT_RUNNER], `${key} merge_group + true`);
+    const routed = evalExpression(expr, { event: 'merge_group', flag: 'true', inputs: { 'allow-self-hosted': true } });
+    assert.deepEqual(routed, [...LIGHT_RUNNER], `${key} merge_group + true`);
     assert.ok(routed.includes('sciencediscovery-light'), `${key} targets sciencediscovery-light`);
     assert.ok(!routed.includes('sciencediscovery'), `${key} must not target the heavy sciencediscovery pool`);
+
+    if (key.startsWith('real-e2e.yml:')) {
+      assert.equal(
+        evalExpression(expr, { event: 'merge_group', flag: 'true', inputs: { 'allow-self-hosted': false } }),
+        'ubuntu-latest',
+        `${key} merge_group + true with allow-self-hosted=false`,
+      );
+    }
 
     for (const flag of [undefined, '', 'false', 'TRUE', '1']) {
       assert.equal(
@@ -177,6 +184,12 @@ test('light slots stay credential-free and isolated from every other job across 
   for (const { key, block } of lightJobs) {
     assert.doesNotMatch(block, /\bsecrets\./, `${key} must not inject secrets onto light self-hosted slots`);
   }
+
+  // policy always runs on GitHub-hosted ubuntu-latest so it can probe self-hosted
+  // runner availability without getting stuck when no self-hosted runner exists.
+  const policyJob = jobsByKey.get('ci.yml:policy');
+  assert.match(policyJob.block, /^    runs-on: ubuntu-latest$/m);
+  assert.match(policyJob.block, /CI_PROBE_SELF_HOSTED: 'true'/);
 
   // Derive the full complement dynamically from every parsed job with runs-on
   // so any newly added heavy/desktop/distribution/real job is checked too.

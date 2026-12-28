@@ -235,6 +235,8 @@ jobs:
     name: External ST
     needs: version
     uses: ./.github/workflows/external-st.yml
+    secrets:
+      RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
 
   # The GitCode mirror of this version. It runs on a version tag push, or on a
   # dispatch that ticked push-to-gitcode, and only after both halves of the gate

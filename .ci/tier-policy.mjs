@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { backendName } from '../test/support/tagged/execution.mjs';
 import { changedPaths, documentationOnly } from './changed-paths.mjs';
 import { assessVersionChange, VERSION_FILE, versionOf } from './release-version.mjs';
+import { probeRunnerAvailability } from './runner-availability.mjs';
 
 import { selectDesktopSt, selectLegacySt } from './st-selection.mjs';
 import inventory from '../test/st-case-registry/st-inventory.json' with { type: 'json' };
@@ -32,8 +33,9 @@ export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 
 export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
 // Trusted pull requests use a disjoint pool so PR runs never share
 // `/runner-state` or `/ci-cache` with the merge-queue pools.
-// The shared PR pool label is only used by the lightweight policy job to
-// sample one eligible runner. Execution jobs pin the sampled architecture.
+// Retained for export compatibility. The `policy` job now always runs on
+// GitHub-hosted `ubuntu-latest` so it can probe self-hosted runner
+// availability via the API without getting stranded when pools are offline.
 export const SELF_HOSTED_PR_POLICY_RUNNER = Object.freeze(['self-hosted', 'Linux', 'sciencediscovery-pr']);
 export const SELF_HOSTED_PR_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-pr']);
 export const SELF_HOSTED_PR_ARM64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'ARM64', 'sciencediscovery-pr']);
@@ -71,7 +73,7 @@ export function route(
   backend = 'hyperbot',
   paths = null,
   packagePlatform = 'linux-windows',
-  { selfHostedMergeQueue = false, trustedPr = false, selfHostedManual = false, desktopSpecFiles, signMacos = false } = {},
+  { selfHostedMergeQueue = false, trustedPr = false, selfHostedManual = false, desktopSpecFiles, signMacos = false, runnerAvailability = null } = {},
 ) {
   if (!['pr', 'merge', 'daily', 'release', 'package'].includes(requested)) throw new Error(`Unknown CI profile: ${requested}`);
   // A fork cannot obtain credentials by changing a profile input. Queue
@@ -85,20 +87,62 @@ export function route(
   const manual = event === 'workflow_dispatch' && selfHostedManual === true;
   const scheduledOrRelease = ['schedule', 'push', 'workflow_call', 'workflow_dispatch'].includes(event)
     && (profile === 'daily' || profile === 'release');
-  const self_hosted_merge_queue = (event === 'merge_group' && selfHostedMergeQueue === true)
+  const wantsMergeQueue = (event === 'merge_group' && selfHostedMergeQueue === true)
     || (manual && profile === 'merge')
     || scheduledOrRelease;
-  const self_hosted_pr = (event === 'pull_request' && trustedPr === true) || (manual && profile === 'pr');
+  const wantsPr = (event === 'pull_request' && trustedPr === true) || (manual && profile === 'pr');
+
+  let self_hosted_merge_queue = wantsMergeQueue;
+  let self_hosted_pr = wantsPr;
+  let target_arch = process.env.CI_RUNNER_ARCH === 'ARM64' ? 'arm64' : 'amd64';
+  let ut_runner;
+  let light_runner;
+
+  if (runnerAvailability) {
+    if (wantsPr) {
+      if (runnerAvailability.pr) {
+        target_arch = runnerAvailability.pr === 'ARM64' ? 'arm64' : 'amd64';
+        const pr_runner = target_arch === 'arm64' ? SELF_HOSTED_PR_ARM64_RUNNER : SELF_HOSTED_PR_RUNNER;
+        ut_runner = JSON.stringify(pr_runner);
+        light_runner = JSON.stringify(pr_runner);
+      } else {
+        self_hosted_pr = false;
+        target_arch = 'amd64';
+        ut_runner = JSON.stringify('ubuntu-latest');
+        light_runner = JSON.stringify('ubuntu-latest');
+      }
+    } else if (wantsMergeQueue) {
+      const lightArch = runnerAvailability.light;
+      const heavyArch = runnerAvailability.heavy ?? (lightArch === 'ARM64' ? 'ARM64' : null);
+      if (heavyArch && lightArch) {
+        target_arch = heavyArch === 'ARM64' ? 'arm64' : 'amd64';
+        ut_runner = JSON.stringify(heavyArch === 'ARM64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_HEAVY_RUNNER);
+        light_runner = JSON.stringify(lightArch === 'ARM64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_LIGHT_RUNNER);
+      } else {
+        // Keep self_hosted consistent across both pools so jobs that fall back
+        // to ubuntu-latest do not assume /ci-cache exists.
+        self_hosted_merge_queue = false;
+        target_arch = 'amd64';
+        ut_runner = JSON.stringify('ubuntu-latest');
+        light_runner = JSON.stringify('ubuntu-latest');
+      }
+    } else {
+      target_arch = 'amd64';
+      ut_runner = JSON.stringify('ubuntu-latest');
+      light_runner = JSON.stringify('ubuntu-latest');
+    }
+  } else {
+    target_arch = wantsMergeQueue || wantsPr
+      ? (process.env.CI_RUNNER_ARCH === 'ARM64' ? 'arm64' : 'amd64') : 'amd64';
+    const pr_runner = target_arch === 'arm64' ? SELF_HOSTED_PR_ARM64_RUNNER : SELF_HOSTED_PR_RUNNER;
+    ut_runner = JSON.stringify(wantsMergeQueue
+      ? (target_arch === 'arm64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_HEAVY_RUNNER)
+      : wantsPr ? pr_runner : 'ubuntu-latest');
+    light_runner = JSON.stringify(wantsMergeQueue
+      ? (target_arch === 'arm64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_LIGHT_RUNNER)
+      : wantsPr ? pr_runner : 'ubuntu-latest');
+  }
   const self_hosted = self_hosted_merge_queue || self_hosted_pr;
-  const target_arch = self_hosted_merge_queue || self_hosted_pr
-    ? (process.env.CI_RUNNER_ARCH === 'ARM64' ? 'arm64' : 'amd64') : 'amd64';
-  const pr_runner = target_arch === 'arm64' ? SELF_HOSTED_PR_ARM64_RUNNER : SELF_HOSTED_PR_RUNNER;
-  const ut_runner = JSON.stringify(self_hosted_merge_queue
-    ? (target_arch === 'arm64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_HEAVY_RUNNER)
-    : self_hosted_pr ? pr_runner : 'ubuntu-latest');
-  const light_runner = JSON.stringify(self_hosted_merge_queue
-    ? (target_arch === 'arm64' ? SELF_HOSTED_ARM64_RUNNER : SELF_HOSTED_LIGHT_RUNNER)
-    : self_hosted_pr ? pr_runner : 'ubuntu-latest');
   const packaging = profile === 'package';
   const selected = packaging ? packageJobs.get(packagePlatform) : [];
   if (!selected) throw new Error(`Unknown package platform: ${packagePlatform}`);
@@ -281,6 +325,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(`release version OK: ${VERSION_FILE} at ${versionOf(readFileSync(VERSION_FILE, 'utf8'))}`);
     }
     const routing = routingOptions(process.env, event);
+    if (process.env.CI_PROBE_SELF_HOSTED === 'true') {
+      const availability = await probeRunnerAvailability();
+      routing.runnerAvailability = availability;
+      console.log(
+        `self-hosted runner probe: pr=${availability.pr ?? 'none'} light=${availability.light ?? 'none'} heavy=${availability.heavy ?? 'none'} (${availability.reason})`,
+      );
+    }
     const result = route(
       process.env.GITHUB_EVENT_NAME,
       process.env.CI_REQUESTED_PROFILE || 'pr',
