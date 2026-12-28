@@ -808,7 +808,7 @@ export interface ControlledRouteReply {
  * (same request method and body), and the responder replays the controlled
  * reply so the real renderer fetch path stays exercised.
  */
-async function createRouteResponder(): Promise<{
+export async function createRouteResponder(): Promise<{
   fulfill: (route: Route, reply: ControlledRouteReply) => Promise<void>;
   close: () => Promise<void>;
 }> {

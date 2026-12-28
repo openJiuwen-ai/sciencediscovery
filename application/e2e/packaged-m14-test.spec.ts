@@ -57,6 +57,7 @@ import {
   backgroundTasksPath,
   captureWindowRequests,
   closeAutomationPanel,
+  createRouteResponder,
   closeM14Client,
   createM14ProjectSession,
   createM14SessionInProject,
@@ -4023,12 +4024,15 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       });
       let summary = { active: 3, blocked: 1, paused: 1 };
       const sessionListPattern = "**/api/projects/*/sessions**";
+      const sessionListResponder = await createRouteResponder();
       const sessionListHandler = async (routeArg: any) => {
         if (routeArg.request().method() !== "GET") return routeArg.continue();
-        const response = await routeArg.fetch();
-        const list = await response.json();
+        const target = new URL(routeArg.request().url());
+        const listResponse = await packagedApi(client, `${target.pathname}${target.search}`);
+        if (listResponse.status !== 200) return routeArg.continue();
+        const list = listResponse.body;
         const next = Array.isArray(list) ? list.map((session: any) => session.id === fixture!.sessionId ? { ...session, background: summary } : session) : list;
-        await routeArg.fulfill({ response, body: JSON.stringify(next) });
+        await sessionListResponder.fulfill(routeArg, { status: 200, body: next });
       };
       await win.route(sessionListPattern, sessionListHandler);
       for (const [value, expected] of [
@@ -4050,6 +4054,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(actualPop).toContainText("进行中 · 1");
       annotateBlocked(info, "product confirmation #11: session summary and background list can diverge briefly; menu/entry strictly use the actual task list and the sidebar priority was verified for consistent summaries");
       await win.unroute(sessionListPattern, sessionListHandler).catch(() => undefined);
+      await sessionListResponder.close();
       await summaryRoute.dispose();
       await openM14Session(client, fixture);
       expect(await rendererErrors(win, errors)).toEqual([]);
