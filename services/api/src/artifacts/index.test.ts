@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 
 import type { ExecutionRun, ScientificArtifactVersion } from "@sciencediscovery/schema";
 
+import { isKnownClientInputError } from "../http/error-classification.js";
 import { artifactVersionProvenance } from "./index.js";
 
 const version: ScientificArtifactVersion = {
@@ -153,6 +154,90 @@ test("artifact provenance resolves process environment for store and graph paths
   assert.deepEqual(orphanedFromGraph.executionLog, []);
   assert.equal(orphanedFromGraph.sourceSessionDeleted, true);
 });
+test("damaged stored envSnapshot is a coded server fault on store and graph paths", async () => {
+  const damagedEnvironment = { hash: "env-damaged", size: 32 };
+  const damagedRun = executionRun("run-current", damagedEnvironment);
+  const healthyEnvironment = { hash: "env-healthy", size: 31 };
+  const healthyRun = executionRun("run-healthy", healthyEnvironment);
+  const damagedVersion: ScientificArtifactVersion = {
+    ...version,
+    executionRunIds: [damagedRun.id],
+    id: "version-damaged",
+  };
+  const healthyVersion: ScientificArtifactVersion = {
+    ...version,
+    executionRunIds: [healthyRun.id],
+    id: "version-healthy",
+  };
+  const store = {
+    getArtifactVersion: (_sessionId: string, versionId: string) =>
+      versionId === damagedVersion.id ? damagedVersion
+        : versionId === healthyVersion.id ? healthyVersion
+          : undefined,
+    getSession: (id: string) => id === version.sessionId ? { id } : undefined,
+    listEnvironmentRevisions: () => [],
+    listExecutionRuns: async () => [damagedRun, healthyRun],
+    listPromptManifests: async () => [],
+    listReviews: async () => [],
+    readMessages: async () => [],
+  } as unknown as Parameters<typeof artifactVersionProvenance>[0];
+  const blobs = new Map<string, string>([
+    ["env-healthy", JSON.stringify({ ZETA: "last", ALPHA: "first" })],
+    ["run-current-code", "code"],
+    ["run-current-stderr", ""],
+    ["run-current-stdout", "done"],
+    ["run-healthy-code", "code"],
+    ["run-healthy-stderr", ""],
+    ["run-healthy-stdout", "done"],
+  ]);
+  const recorder = {
+    cas: {
+      read: async (hash: string) => Buffer.from(blobs.get(hash) ?? ""),
+    },
+  } as unknown as Parameters<typeof artifactVersionProvenance>[1];
+  const graph = {
+    getArtifactProvenance: async () => ({
+      artifactId: version.artifactId,
+      version: version.version,
+      contentHash: version.content.hash,
+      codeHash: damagedRun.code.hash,
+      codeId: damagedRun.id,
+      exitCode: damagedRun.exitCode,
+      finishedAt: damagedRun.finishedAt,
+      status: damagedRun.status,
+      stderrHash: damagedRun.stderr.hash,
+      stdoutHash: damagedRun.stdout.hash,
+    }),
+  } as unknown as NonNullable<Parameters<typeof artifactVersionProvenance>[2]>;
+  const damagedSnapshots = [
+    { bytes: JSON.stringify({ COUNT: 4, NESTED: { A: "B" } }), name: "shape-invalid" },
+    { bytes: "{not-json", name: "invalid-json" },
+  ];
+
+  for (const { bytes, name } of damagedSnapshots) {
+    blobs.set(damagedEnvironment.hash, bytes);
+    for (const [pathName, memoryGraphClient] of [["store", null], ["graph", graph]] as const) {
+      await assert.rejects(
+        artifactVersionProvenance(store, recorder, memoryGraphClient, "session-1", damagedVersion.id),
+        (error: unknown) => {
+          assert.ok(error instanceof Error, `${name}/${pathName}: error is an Error`);
+          assert.equal(error instanceof SyntaxError, false, `${name}/${pathName}: parse failure is wrapped`);
+          assert.equal(isKnownClientInputError(error), false,
+            `${name}/${pathName}: catch-all classifies it as a server fault, not client input`);
+          assert.equal(typeof (error as { code?: unknown }).code, "string",
+            `${name}/${pathName}: carries an explicit error code`);
+          return true;
+        },
+      );
+    }
+  }
+
+  const healthyFromStore = await artifactVersionProvenance(store, recorder, null, "session-1", healthyVersion.id);
+  assert.deepEqual(healthyFromStore.executionLog[0]?.processEnvironment, { ALPHA: "first", ZETA: "last" });
+  const healthyFromGraph = await artifactVersionProvenance(store, recorder, graph, "session-1", healthyVersion.id);
+  assert.deepEqual(healthyFromGraph.executionLog[0]?.processEnvironment, { ALPHA: "first", ZETA: "last" });
+});
+
 test("artifact provenance falls back to the legacy store when the graph is disabled or unavailable", async () => {
   const currentRun = executionRun("run-current", null);
   const store = {
