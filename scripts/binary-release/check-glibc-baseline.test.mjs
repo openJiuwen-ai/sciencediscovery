@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  classifyGlibcRequirement,
   compareGlibcVersions,
   parseGlibcVersion,
   scanGlibcBaseline,
@@ -44,20 +45,20 @@ function stringTable(names) {
 }
 
 /** Build a minimal ET_DYN ELF64 LE with .dynstr and .gnu.version_r. */
-function buildElfFixture(glibcVersions) {
-  const strings = stringTable(["", "libc.so.6", ...glibcVersions.map((version) => `GLIBC_${version}`)]);
-  const verneed = Buffer.alloc(16 + 16 * glibcVersions.length);
+function buildElfFixture(glibcRequirements) {
+  const strings = stringTable(["", "libc.so.6", ...glibcRequirements]);
+  const verneed = Buffer.alloc(16 + 16 * glibcRequirements.length);
   verneed.writeUInt16LE(1, 0);
-  verneed.writeUInt16LE(glibcVersions.length, 2);
+  verneed.writeUInt16LE(glibcRequirements.length, 2);
   verneed.writeUInt32LE(strings.offsets.get("libc.so.6"), 4);
   verneed.writeUInt32LE(16, 8);
   verneed.writeUInt32LE(0, 12);
-  glibcVersions.forEach((version, index) => {
+  glibcRequirements.forEach((requirement, index) => {
     const base = 16 + index * 16;
     // Elf_Vernaux: vna_hash, vna_flags, vna_other, vna_name, vna_next.
     verneed.writeUInt16LE(index + 2, base + 6);
-    verneed.writeUInt32LE(strings.offsets.get(`GLIBC_${version}`), base + 8);
-    verneed.writeUInt32LE(index + 1 < glibcVersions.length ? 16 : 0, base + 12);
+    verneed.writeUInt32LE(strings.offsets.get(requirement), base + 8);
+    verneed.writeUInt32LE(index + 1 < glibcRequirements.length ? 16 : 0, base + 12);
   });
 
   const sectionNames = stringTable(["", ".dynstr", ".gnu.version_r", ".shstrtab"]);
@@ -101,7 +102,7 @@ function buildElfFixture(glibcVersions) {
   });
   writeSection(2, {
     name: ".gnu.version_r", type: 0x6ffffffe, flags: 2, offset: verneedOffset,
-    size: verneed.length, link: 1, info: glibcVersions.length, align: 4,
+    size: verneed.length, link: 1, info: glibcRequirements.length, align: 4,
   });
   writeSection(3, {
     name: ".shstrtab", type: 3, offset: shstrOffset, size: sectionNames.buffer.length,
@@ -129,9 +130,25 @@ test("glibc version comparison orders numeric components", () => {
   assert.throws(() => parseGlibcVersion("2.x"), /Invalid glibc version/);
 });
 
+test("glibc requirement classification skips PRIVATE and fails closed on ABI or unknown tags", () => {
+  assert.equal(classifyGlibcRequirement("GLIBC_PRIVATE"), null);
+  assert.deepEqual(classifyGlibcRequirement("GLIBC_2.28"), {
+    requirement: "GLIBC_2.28", version: "2.28", failClosed: false,
+  });
+  assert.deepEqual(classifyGlibcRequirement("GLIBC_ABI_DT_RELR"), {
+    requirement: "GLIBC_ABI_DT_RELR", version: "2.36", failClosed: false,
+  });
+  assert.deepEqual(classifyGlibcRequirement("GLIBC_ABI_FUTURE"), {
+    requirement: "GLIBC_ABI_FUTURE", version: "GLIBC_ABI_FUTURE", failClosed: true,
+  });
+  assert.deepEqual(classifyGlibcRequirement("GLIBC_FUTURE"), {
+    requirement: "GLIBC_FUTURE", version: "GLIBC_FUTURE", failClosed: true,
+  });
+});
+
 test("the glibc baseline gate accepts ELF files requiring at most 2.28", async (context) => {
   const root = await fixtureRoot(context, {
-    "hyperbot/worker/site-packages/demo/safe.so": buildElfFixture(["2.2.5", "2.28"]),
+    "hyperbot/worker/site-packages/demo/safe.so": buildElfFixture(["GLIBC_2.2.5", "GLIBC_2.28"]),
     "README.txt": "not an ELF file\n",
   });
   const result = await scanGlibcBaseline(root);
@@ -146,7 +163,7 @@ test("the glibc baseline gate accepts ELF files requiring at most 2.28", async (
 test("the glibc baseline gate rejects a .so requiring GLIBC_2.33", async (context) => {
   const relativePath = "hyperbot/worker/site-packages/cryptography/hazmat/bindings/_rust.abi3.so";
   const root = await fixtureRoot(context, {
-    [relativePath]: buildElfFixture(["2.28", "2.33", "2.34"]),
+    [relativePath]: buildElfFixture(["GLIBC_2.28", "GLIBC_2.33", "GLIBC_2.34"]),
   });
   const result = await scanGlibcBaseline(root);
   assert.equal(result.scanned, 1);
@@ -159,6 +176,37 @@ test("the glibc baseline gate rejects a .so requiring GLIBC_2.33", async (contex
   assert.notEqual(cli.status, 0, "a GLIBC_2.33 shared library must fail the release gate");
   assert.match(cli.stderr, /GLIBC baseline glibc 2\.28 violated/);
   assert.match(cli.stderr, /_rust\.abi3\.so: requires GLIBC_2\.33/);
+});
+
+test("the glibc baseline gate handles GLIBC_PRIVATE and GLIBC_ABI_* tags on real libc-style files", async (context) => {
+  const privateRoot = await fixtureRoot(context, {
+    "safe.so": buildElfFixture(["GLIBC_2.2.5", "GLIBC_2.28", "GLIBC_PRIVATE"]),
+  });
+  const privateResult = await scanGlibcBaseline(privateRoot);
+  assert.deepEqual(privateResult.violations, []);
+
+  const abiRoot = await fixtureRoot(context, {
+    "libc.so.6": buildElfFixture(["GLIBC_2.2.5", "GLIBC_2.28", "GLIBC_PRIVATE", "GLIBC_ABI_DT_RELR"]),
+  });
+  const abiResult = await scanGlibcBaseline(abiRoot);
+  assert.deepEqual(abiResult.violations, [
+    { file: "libc.so.6", version: "GLIBC_ABI_DT_RELR" },
+  ]);
+  const newer = await scanGlibcBaseline(abiRoot, { maxGlibc: "2.36" });
+  assert.deepEqual(newer.violations, []);
+
+  const unknownRoot = await fixtureRoot(context, {
+    "future.so": buildElfFixture(["GLIBC_2.28", "GLIBC_ABI_FUTURE", "GLIBC_FUTURE"]),
+  });
+  const unknownResult = await scanGlibcBaseline(unknownRoot);
+  assert.deepEqual(unknownResult.violations, [
+    { file: "future.so", version: "GLIBC_ABI_FUTURE" },
+    { file: "future.so", version: "GLIBC_FUTURE" },
+  ]);
+  const cli = spawnSync(process.execPath, [cliPath, "--root", abiRoot], { encoding: "utf8" });
+  assert.notEqual(cli.status, 0);
+  assert.match(cli.stderr, /libc\.so\.6: requires GLIBC_ABI_DT_RELR/);
+  assert.doesNotMatch(cli.stderr, /Invalid glibc version/);
 });
 
 test("the glibc baseline gate fails closed when a payload has no ELF files", async (context) => {
