@@ -930,7 +930,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
     const stub = await startScriptedStub(() => "M10_42_STUB");
     let client: PackagedClientHandle | undefined;
     try {
-      client = await launchPackagedClient({ skipWizard: true, portEpoch: 21, userDataDir, dataDir });
+      client = await launchPackagedClient({ skipWizard: true, portEpoch: 20, userDataDir, dataDir });
       await waitForUrlAndLocale(client);
       const profileId = await ensureShell(client, stub);
       const created = await apiOk(client, "/api/projects", { body: { name: "M10 terminal project" }, method: "POST" }) as {
@@ -1048,7 +1048,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
       const stoppedCandidateFile = join(dataDir, "evolve-candidates", stopped.runId, `${stoppedHashes[1]!.slice("sha256:".length)}.py`);
       const stoppedBefore = await readFile(stoppedCandidateFile, "utf8");
 
-      client = await launchPackagedClient({ skipWizard: true, portEpoch: 21, userDataDir, dataDir });
+      client = await launchPackagedClient({ skipWizard: true, portEpoch: 20, userDataDir, dataDir });
       const win = client.window;
       await win.waitForURL((url) => url.origin === client!.apiOrigin, { timeout: 120_000 });
       await win.locator(".app-shell").waitFor({ state: "visible", timeout: 90_000 });
