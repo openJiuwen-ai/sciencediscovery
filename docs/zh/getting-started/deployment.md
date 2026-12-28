@@ -18,7 +18,7 @@ Linux 使用预编译单文件发行包：下载后在终端执行一条命令�
 ### Linux
 
 - 使用 glibc 的 Linux x86_64 或 aarch64；Alpine Linux 等使用 musl 的发行版不能直接运行此发行包；
-- 内置 Node.js 运行时要求 glibc 2.28+，且需要兼容的 libstdc++；
+- 整个 Linux 发行包（内置 Node.js、CPython、micromamba，以及内嵌 Hyperbot worker 及其原生 Python 扩展）都要求 glibc 2.28+，且需要兼容的 libstdc++；
 - Bubblewrap 0.6+，推荐 0.8+，并允许非特权用户命名空间（Debian 11 自带的 0.4.1 版本过低）；
 - 首次启动可访问互联网，用于准备运行依赖；
 - 至少一个模型服务商的 API Key。
