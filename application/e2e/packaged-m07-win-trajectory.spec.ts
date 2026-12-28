@@ -457,10 +457,12 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
         const project = await store.createProject("M07 WIN-11 trajectory");
         const base = (await store.createSession(project.id, "真实回合轨迹", {}, {}, { allowUnconfiguredModel: true })).id;
         const empty = (await store.createSession(project.id, "空轨迹会话", {}, {}, { allowUnconfiguredModel: true })).id;
-        await store.appendMessage(empty, "user", "空轨迹检查");
-        await store.appendMessage(empty, "assistant", "尚无运行记录。");
         const paging = (await store.createSession(project.id, "分页轨迹", {}, {}, { allowUnconfiguredModel: true })).id;
         const special = (await store.createSession(project.id, "特殊行轨迹", {}, {}, { allowUnconfiguredModel: true })).id;
+        for (const sid of [empty, paging, special]) {
+          await store.appendMessage(sid, "user", "轨迹检查");
+          await store.appendMessage(sid, "assistant", "结果如下。");
+        }
         return { sessions: { base, empty, paging, special } };
       `);
       const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info });
