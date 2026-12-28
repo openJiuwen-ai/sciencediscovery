@@ -396,7 +396,11 @@ test("a partial directory read keeps an already-listed upload through a refresh"
 async function mountDialog(
   api: Backend,
   reference: ComposerReference,
-): Promise<{ markup: () => string; close: () => Promise<void> }> {
+): Promise<{
+  close: () => Promise<void>;
+  markup: () => string;
+  pressButton: (label: string) => Promise<void>;
+}> {
   const previousDocument = globals.document;
   globals.document = { addEventListener() {}, removeEventListener() {} };
   let view: ReactTestRenderer | undefined;
@@ -412,6 +416,13 @@ async function mountDialog(
       else globals.document = previousDocument;
     },
     markup: () => JSON.stringify(view!.toJSON()),
+    pressButton: async (label: string) => {
+      const button = view!.root.findAllByType("button")
+        .find((node) => node.children.includes(label));
+      assert.ok(button, `expected a ${label} button`);
+      await act(async () => { (button.props.onClick as () => void)(); });
+      await flush();
+    },
   };
 }
 
@@ -424,6 +435,56 @@ test("the dialog falls back to artifact-outputs when the version list is empty",
     assert.ok(markup.includes("Report"), "the turn output is named");
     assert.ok(markup.includes("report-v1"), "the version the output names is listed");
     assert.ok(!markup.includes(TEXT.memory.artifactMissing), "the output is not reported as missing");
+  } finally {
+    await dialog.close();
+  }
+});
+
+test("a failed preview offers a retry that re-reads the version content", async () => {
+  const api = backend();
+  const contentReads: Array<{
+    reject: (reason: unknown) => void;
+    resolve: (response: Response) => void;
+  }> = [];
+  const fetchStream = api.client.fetchStream.bind(api.client);
+  api.client.fetchStream = (path, init) => {
+    if (path.endsWith("/artifact-versions/report-v1/content")) {
+      return new Promise<Response>((resolve, reject) => {
+        contentReads.push({ reject, resolve });
+      });
+    }
+    return fetchStream(path, init);
+  };
+  const provenanceReads = () => api.calls
+    .filter((call) => call.path.endsWith("/artifact-versions/report-v1/provenance"))
+    .length;
+  const dialog = await mountDialog(api, { id: "report-1", kind: "artifact", label: "report.md" });
+  try {
+    assert.equal(contentReads.length, 1, "opening the version starts one content read");
+    await act(async () => {
+      contentReads[0]!.reject(new Error("content unavailable"));
+      await tick();
+    });
+    await flush();
+
+    let markup = dialog.markup();
+    assert.ok(markup.includes("content unavailable"), "the failed read is reported in the preview");
+    assert.ok(markup.includes(TEXT.memory.provenance.retry), "the failed preview offers a retry button");
+    assert.equal(contentReads.length, 1, "showing the failure does not issue another request on its own");
+    const provenanceBefore = provenanceReads();
+
+    await dialog.pressButton(TEXT.memory.provenance.retry);
+    assert.equal(contentReads.length, 2, "pressing retry issues a second content request");
+    assert.equal(provenanceReads(), provenanceBefore, "retrying the preview does not re-read provenance");
+
+    await act(async () => {
+      contentReads[1]!.resolve(new Response("# Report\n", { headers: { "content-type": "text/markdown" } }));
+      await tick();
+    });
+    await flush();
+    markup = dialog.markup();
+    assert.ok(markup.includes("artifact-canvas"), "the retried read renders the document");
+    assert.ok(!markup.includes("content unavailable"), "the failure state clears after the retry succeeds");
   } finally {
     await dialog.close();
   }
