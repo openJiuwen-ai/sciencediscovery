@@ -631,6 +631,11 @@ cat >>"$output/manifest.json" <<'EOF'
 }
 EOF
 
+# The documented host baseline covers the whole Linux payload, not only Node:
+# every bundled ELF and native Python extension must stay at glibc <= 2.28.
+echo "Checking the assembled payload for glibc > 2.28 requirements..." >&2
+node "$script_dir/check-glibc-baseline.mjs" --root "$output" --max-glibc 2.28
+
 assert_no_build_paths "$output"
 
 echo "Payload assembled: $(du -sh "$output" | cut -f1) in $output" >&2

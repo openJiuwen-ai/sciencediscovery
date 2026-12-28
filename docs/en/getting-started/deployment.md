@@ -18,7 +18,7 @@ The screenshots below show the Windows first-launch wizard, whose workspace and 
 ### Linux
 
 - glibc-based Linux on x86_64 or aarch64; musl-based distributions such as Alpine Linux cannot run this build;
-- the bundled Node.js runtime requires glibc 2.28+ and a compatible libstdc++;
+- the full Linux payload (bundled Node.js, CPython, micromamba, and the embedded Hyperbot worker with its native Python extensions) requires glibc 2.28+ and a compatible libstdc++;
 - Bubblewrap 0.6+, 0.8+ recommended, with unprivileged user namespaces enabled (Debian 11 ships 0.4.1, which is too old);
 - network access on first launch to prepare the runtime dependencies;
 - at least one model provider API key.

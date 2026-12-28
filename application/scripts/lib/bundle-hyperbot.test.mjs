@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   linuxHyperbotPlatform,
+  hyperbotWorkerWheelPlatform,
+  hyperbotPipInstallArgs,
   patchWindowsWorkerShutdown,
   isAbsoluteFileDependency,
   removeWorkerTestFiles,
@@ -29,6 +31,49 @@ test("linuxHyperbotPlatform maps binary-release arches onto Node distribution ke
   assert.equal(linuxHyperbotPlatform("aarch64"), "linux-arm64");
   assert.equal(linuxHyperbotPlatform("arm64"), "linux-arm64");
   assert.throws(() => linuxHyperbotPlatform("ppc64"), /Unsupported Linux Hyperbot architecture/);
+});
+
+test("Linux Hyperbot worker resolves manylinux_2_28 wheels while Windows and macOS stay native", () => {
+  assert.equal(hyperbotWorkerWheelPlatform("linux-x64"), "x86_64-manylinux_2_28");
+  assert.equal(hyperbotWorkerWheelPlatform("linux-arm64"), "aarch64-manylinux_2_28");
+  assert.equal(hyperbotWorkerWheelPlatform("darwin-arm64"), undefined);
+  assert.equal(hyperbotWorkerWheelPlatform("win-x64"), undefined);
+  assert.throws(() => hyperbotWorkerWheelPlatform("linux-riscv64"), /Unsupported Hyperbot distribution target/);
+
+  assert.deepEqual(hyperbotPipInstallArgs({
+    python: "/payload/python/bin/python3",
+    packages: "/payload/hyperbot/worker/site-packages",
+    target: "linux-x64",
+    specs: ["-r", "/payload/hyperbot/worker/requirements.txt"],
+  }), [
+    "pip", "install", "--python", "/payload/python/bin/python3",
+    "--target", "/payload/hyperbot/worker/site-packages",
+    "--python-platform", "x86_64-manylinux_2_28",
+    "-r", "/payload/hyperbot/worker/requirements.txt",
+  ]);
+  assert.deepEqual(hyperbotPipInstallArgs({
+    python: "/payload/python/bin/python3",
+    packages: "/payload/hyperbot/worker/site-packages",
+    target: "linux-arm64",
+    specs: ["socksio==1.0.0"],
+  }), [
+    "pip", "install", "--python", "/payload/python/bin/python3",
+    "--target", "/payload/hyperbot/worker/site-packages",
+    "--python-platform", "aarch64-manylinux_2_28",
+    "socksio==1.0.0",
+  ]);
+  for (const target of ["darwin-arm64", "win-x64"]) {
+    const args = hyperbotPipInstallArgs({
+      python: "/payload/python",
+      packages: "/payload/site-packages",
+      target,
+      specs: ["socksio==1.0.0"],
+    });
+    assert.equal(args.includes("--python-platform"), false, target);
+  }
+  // Both worker installs must go through the platform-aware helper.
+  const source = readFileSync(new URL("./bundle-hyperbot.mjs", import.meta.url), "utf8");
+  assert.equal((source.match(/run\("uv", hyperbotPipInstallArgs\(/g) ?? []).length, 2);
 });
 
 test("isAbsoluteFileDependency detects pnpm-injected absolute file: specs", () => {

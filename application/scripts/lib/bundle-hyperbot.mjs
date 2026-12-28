@@ -39,6 +39,28 @@ export function linuxHyperbotPlatform(architecture) {
   throw new Error(`Unsupported Linux Hyperbot architecture: ${architecture}`);
 }
 
+/**
+ * Map a Node distribution target onto the wheel platform for the Hyperbot
+ * worker. Linux payloads must resolve wheels against the documented glibc 2.28
+ * baseline rather than the build host's glibc; Windows and macOS keep uv's
+ * native resolution.
+ */
+export function hyperbotWorkerWheelPlatform(target) {
+  if (target === "linux-x64") return "x86_64-manylinux_2_28";
+  if (target === "linux-arm64") return "aarch64-manylinux_2_28";
+  if (target === "darwin-arm64" || target === "win-x64") return undefined;
+  throw new Error(`Unsupported Hyperbot distribution target: ${target}`);
+}
+
+/** Build the uv pip install argv for one Hyperbot worker dependency install. */
+export function hyperbotPipInstallArgs({ python, packages, target, specs }) {
+  const args = ["pip", "install", "--python", python, "--target", packages];
+  const pythonPlatform = hyperbotWorkerWheelPlatform(target);
+  if (pythonPlatform) args.push("--python-platform", pythonPlatform);
+  args.push(...specs);
+  return args;
+}
+
 export function patchWindowsWorkerShutdown(source) {
   const before = /    loop = asyncio\.get_running_loop\(\)\r?\n    parent_pipe = sys\.stdin\.fileno\(\)/;
   if (!before.test(source)) throw new Error("Hyperbot Worker parent-shutdown hook changed");
@@ -220,7 +242,9 @@ async function prepareRuntime(stage, python, distribution) {
   }
   // Leave room for __pycache__ paths under the Windows installer root.
   const packages = join(worker, windows ? "lib" : "site-packages");
-  run("uv", ["pip", "install", "--python", python, "--target", packages, "-r", join(worker, "requirements.txt")]);
+  run("uv", hyperbotPipInstallArgs({
+    python, packages, target: distribution.target, specs: ["-r", join(worker, "requirements.txt")],
+  }));
   // The upstream requirements pin openjiuwen, whose model clients speak through
   // httpx. httpx only grows SOCKS support when `socksio` is installed beside it,
   // and upstream's pin does not ask for the `httpx[socks]` extra — so a reader
@@ -228,7 +252,9 @@ async function prepareRuntime(stage, python, distribution) {
   // the first request instead of an answer. Installing it here rather than
   // patching the upstream requirements keeps the checkout pristine: the file is
   // copied from the pinned revision above and is not ours to edit.
-  run("uv", ["pip", "install", "--python", python, "--target", packages, "socksio==1.0.0"]);
+  run("uv", hyperbotPipInstallArgs({
+    python, packages, target: distribution.target, specs: ["socksio==1.0.0"],
+  }));
   await removeWorkerTestFiles(packages);
   // The headless launcher imports Python modules directly. Console wrappers
   // would retain the build interpreter's absolute path in their shebang.
