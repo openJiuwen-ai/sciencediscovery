@@ -264,6 +264,23 @@ describe("serve topology", () => {
     assert.equal(runner?.env.SCIENCE_AGENT_BWRAP_PATH, "/usr/local/bin/bwrap");
   });
 
+  test("forwards the appcontainer provider and its resolved sdbox path to the runner", () => {
+    // Windows 原生沙箱（issue #1690）：preflight 把 PATH 上的相对名解析成
+    // 绝对路径后，runner 拿到的必须是那个已验证的路径，不再二次搜 PATH。
+    const context = contextFor();
+    context.settings.sandboxProvider = "appcontainer";
+    context.settings.sdboxPath = "/opt/sciencediscovery/sdbox.exe";
+    const [runner] = planServices(context);
+    assert.equal(runner?.env.SCIENCE_AGENT_SANDBOX_PROVIDER, "appcontainer");
+    assert.equal(runner?.env.SCIENCE_AGENT_SDBOX_PATH, "/opt/sciencediscovery/sdbox.exe");
+    // A plan without an sdbox path must not pin the runner to a stale value.
+    const bare = contextFor();
+    bare.settings.sandboxProvider = "appcontainer";
+    const [bareRunner] = planServices(bare);
+    assert.equal(bareRunner?.env.SCIENCE_AGENT_SANDBOX_PROVIDER, "appcontainer");
+    assert.equal(bareRunner?.env.SCIENCE_AGENT_SDBOX_PATH, undefined);
+  });
+
   test("disables scientific environments when the operator asked", () => {
     const context = contextFor();
     context.settings.scientificEnvironments = false;

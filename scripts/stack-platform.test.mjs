@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { createTest } from "../test/support/tagged/compat.mjs";
 
 import {
-  absoluteFromRepository, findHostPython, isWindows, loadDotEnv,
+  absoluteFromRepository, BUNDLED_SDBOX_PATH, bundledSdboxPath, findHostPython, isWindows, loadDotEnv,
   occupantFromTasklist, portAvailability, probeTcp, spawnService,
   venvEntry, venvPython, waitHealthy, listeningPidFromNetstat,
 } from "./lib/stack-platform.mjs";
@@ -251,4 +251,44 @@ test("occupantFromTasklist names the process or falls back to the bare PID", () 
   assert.equal(occupantFromTasklist("INFO: No tasks are running which match the specified criteria.\r\n", "12345"), "PID 12345");
   assert.equal(occupantFromTasklist("", "12345"), "PID 12345");
   assert.equal(occupantFromTasklist(null, "12345"), "PID 12345");
+});
+
+// --- bundled sdbox.exe (issue #1690, design D6) ---------------------------------
+// The decision runs on any host: platform and the file probe are both
+// injected, so the Windows branches are asserted on Linux/macOS CI too.
+test("bundledSdboxPath returns the launcher a packaged Windows install staged", () => {
+  const root = join("fixture", "backend");
+  const bundled = join(root, BUNDLED_SDBOX_PATH);
+  const exists = (path) => path === bundled;
+  assert.equal(
+    bundledSdboxPath({ packaged: true, platform: "win32", repositoryRoot: root, exists }),
+    bundled,
+  );
+  assert.equal(BUNDLED_SDBOX_PATH, join("native", "sdbox", "sdbox.exe"), "lockstep with assemble-backend.mjs's staging path");
+});
+
+test("bundledSdboxPath lets an explicit SCIENCE_AGENT_SDBOX_PATH win", () => {
+  const exists = () => { throw new Error("the bundled path must not be probed when an explicit path is set"); };
+  assert.equal(
+    bundledSdboxPath({ explicit: "  D:\\tools\\sdbox.exe  ", packaged: true, platform: "win32", repositoryRoot: "x", exists }),
+    "D:\\tools\\sdbox.exe",
+    "trimmed, and returned verbatim even when the bundled launcher exists",
+  );
+});
+
+test("bundledSdboxPath stays undefined when there is nothing to resolve", () => {
+  const yes = () => true;
+  const no = () => false;
+  // A source checkout (not packaged) never assumes a bundled launcher.
+  assert.equal(bundledSdboxPath({ packaged: false, platform: "win32", repositoryRoot: "x", exists: yes }), undefined);
+  // AppContainer is Windows-only.
+  assert.equal(bundledSdboxPath({ packaged: true, platform: "linux", repositoryRoot: "x", exists: yes }), undefined);
+  assert.equal(bundledSdboxPath({ packaged: true, platform: "darwin", repositoryRoot: "x", exists: yes }), undefined);
+  // An install assembled without the launcher: leave the Runner to report it.
+  assert.equal(bundledSdboxPath({ packaged: true, platform: "win32", repositoryRoot: "x", exists: no }), undefined);
+  // A blank explicit value is no value at all.
+  assert.equal(
+    bundledSdboxPath({ explicit: "   ", packaged: true, platform: "win32", repositoryRoot: "x", exists: no }),
+    undefined,
+  );
 });

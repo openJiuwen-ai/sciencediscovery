@@ -28,7 +28,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, isMac, isWindows,
+  absoluteFromRepository, apiHeapBudgetMb, bundledSdboxPath, findHostPython, findOnPath, isMac, isWindows,
   loadDotEnv, portAvailability, portOccupant, probeTcp, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
 import { applyHyperbotConnectionEnv } from "./lib/hyperbot-connection.mjs";
@@ -243,8 +243,8 @@ if (sandboxProvider === "auto") {
     say("[platform] Windows host: no native sandbox provider; the runner will report its capability and degrade gracefully (direct execution, approval fallback applies).");
   } else sandboxProvider = "bubblewrap";
 }
-if (!["", "bubblewrap", "seatbelt", "none"].includes(sandboxProvider)) {
-  fail("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, or none.");
+if (!["", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(sandboxProvider)) {
+  fail("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none.");
 }
 
 // Data-directory resolution + one-time migration of a legacy data/ tree
@@ -640,6 +640,21 @@ const runnerEnv = {
   SCIENCE_AGENT_BWRAP_PATH: process.env.SCIENCE_AGENT_BWRAP_PATH ?? "bwrap",
   ...(sandboxProvider ? { SCIENCE_AGENT_SANDBOX_PROVIDER: sandboxProvider } : {}),
   SCIENCE_AGENT_SEATBELT_PATH: process.env.SCIENCE_AGENT_SEATBELT_PATH ?? "/usr/bin/sandbox-exec",
+  ...(() => {
+    const sdbox = bundledSdboxPath({
+      explicit: process.env.SCIENCE_AGENT_SDBOX_PATH,
+      packaged,
+      platform: process.platform,
+      repositoryRoot,
+    });
+    // The api probes the same launcher for program evolution (its Python
+    // sidecar confines candidates through it on Windows), and the api child
+    // inherits `process.env` rather than `runnerEnv`. Publishing the resolved
+    // path here means both services probe the one binary this stack carries,
+    // instead of each looking the name up on its own.
+    if (sdbox) process.env.SCIENCE_AGENT_SDBOX_PATH = sdbox;
+    return sdbox ? { SCIENCE_AGENT_SDBOX_PATH: sdbox } : {};
+  })(),
   SCIENCE_AGENT_PYTHON_PATH: process.env.SCIENCE_AGENT_PYTHON_PATH,
   SCIENCE_AGENT_DATA_DIR: dataDir,
   SCIENCE_AGENT_RUNNER_HOST: process.env.SCIENCE_AGENT_RUNNER_HOST ?? "127.0.0.1",

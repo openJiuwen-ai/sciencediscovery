@@ -91,6 +91,17 @@ Windows 侧已知行为差异：runner 沙箱依赖（bubblewrap/seatbelt）不�
 `ready:false` 优雅降级启动（direct-execution provider 语义）；科学环境
 （micromamba）由后续运行时 PR 交付。
 
+Windows 原生沙箱构件（issue #1690，层 1/5）：Windows 上的沙箱执行经 AppContainer
+启动器 `native/sdbox/sdbox.exe` 承载，dist 阶段经 `node scripts/build-sdbox.mjs`
+从 `native/sdbox/sdbox.c` 现场编译（单文件、数秒，需要 zig 或任意
+x86_64-windows-gnu C 编译器），`assemble-backend.mjs --expect-sdbox` 在 NSIS 之前
+门禁；启动器投递到 `<backend>/native/sdbox/sdbox.exe`（与
+`scripts/lib/stack-platform.mjs` 的 `BUNDLED_SDBOX_PATH` 锁步）。启动器不可用时
+整条启动链不中断：Runner 启动时探测，失败则如实上报、回退直跑，`auto` 在 Windows
+上保持 `none` 语义（显式 `SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer` 或
+`--sandbox-provider appcontainer` 可启用）；启动器属编译产物（已 gitignore），本地
+检出需先编译。`auto` 解析翻转与 evolve 侧的接入由后续层交付。
+
 程序演进（evolve）在 Windows 上同样没有隔离后端，改走显式的「无隔离直跑」：桌面壳只为自己
 的进程设置 `SCIENCE_AGENT_EVOLVE_UNISOLATED=1`（服务部署不会继承）。「新建程序演进实验」
 对话框因此有两处告警：标题下方常驻一条黄色提示，说明候选代码会在没有沙箱的情况下以当前用户
