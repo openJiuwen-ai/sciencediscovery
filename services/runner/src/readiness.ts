@@ -24,22 +24,81 @@ export const APP_CONTAINER_LIVE_MARKER = "SDBOX_LIVE_OK";
  * the container (MSYS2 shared objects and the signal pipe both hit
  * access-denied), but the environment's python.exe runs fine. This script is
  * handed to `python -I -S -c` with the agent's shell code on stdin; it runs
- * the code through cmd.exe (`subprocess.run(..., shell=True)`), streams the
- * child's stdout/stderr straight to the process's own descriptors (so the
- * runner's pipe limits still apply), then prints a sentinel line with the
- * child's exit code that the runner parses below.
+ * the code through cmd.exe (`subprocess.run(..., shell=True)`), writes the
+ * child's stdout/stderr back through the wrapper's own descriptors (the
+ * sdbox pipes to the runner), then prints a sentinel line with the child's
+ * exit code that the runner parses below.
  *
  * Lives here (not only in executor.ts) so the utility probe below can run the
  * exact command shape a real shell execution launches — the capability report
  * then cannot diverge from the dispatch path (W21).
+ *
+ * W20-cmd (user decision 2026-12-28): the child's output is transcoded
+ * GBK->UTF-8 instead of streaming straight through, and the wrapper reads its
+ * stdin as raw bytes. Three layers produce the mojibake the user saw
+ * (`echo 你好` → garbage):
+ *
+ * 1. The wrapper's own stdin: `-I` implies `-E`, so PYTHONIOENCODING/
+ *    PYTHONUTF8 are ignored — sys.stdin decodes the runner's UTF-8 code
+ *    bytes with the host's ANSI code page (cp936), mojibake-ing the command
+ *    before cmd ever sees it. Fixed by reading sys.stdin.buffer and decoding
+ *    UTF-8 explicitly.
+ * 2. cmd's own error wording and commands that read console-encoding data
+ *    (e.g. `dir` dates in a zh-CN locale, a `type` of a GBK file) emit
+ *    OEM-codepage (cp936) bytes.
+ * 3. `subprocess.run` with a str command on Windows goes through the wide
+ *    CreateProcessW channel; cmd internally converts the wide command to
+ *    OEM codepage. UTF-8 characters that map into cp936 survive (and come
+ *    back as valid cp936), ones that don't turn into `?` before running —
+ *    a pre-existing input-side limit, unchanged by this fix.
+ *
+ * The transcode therefore tries UTF-8 FIRST (strict): a stream that is
+ * valid UTF-8 is passed through untouched — this covers python children
+ * under the W20 pins and `type` on UTF-8 files. Only a stream that is NOT
+ * valid UTF-8 gets the GBK->UTF-8 lift (cmd error wording, GBK file
+ * content, cp936 echo echoes). The order matters: most UTF-8 byte sequences
+ * also decode "successfully" as GBK into garbage, so trying GBK first
+ * would corrupt UTF-8 output; UTF-8's structural constraints make the
+ * reverse (a GBK stream that is valid UTF-8) rare, and such a stream
+ * renders identically enough either way. Nothing is ever a hard error:
+ * undecodable-as-both streams pass through unchanged.
+ *
+ * stderr gets the same treatment (cmd's error wording is cp936).
+ *
+ * The whole output is buffered by subprocess.run before it is written
+ * back. No consumer passes `onOutput` through the shell route today (the
+ * stream callback exists in runSandboxed but no caller wires it), so
+ * nothing loses liveness it had. The sentinel line stays pure ASCII and is
+ * written after the transcoded child output, so the F34 exit-code contract
+ * and the lastIndexOf sentinel split are unchanged.
  */
 export const APP_CONTAINER_SHELL_WRAPPER = [
+  // W20-cmd (user decision 2026-12-28): captured and transcoded instead of
+  // streamed. The `-c` argv cannot carry real newlines (the launcher command
+  // line turns them into literal backslash-n), so the transcoder runs inside
+  // exec() with escaped newlines in the string literal. The transcode tries
+  // strict UTF-8 first (python children under the W20 pins, `type` of UTF-8
+  // files pass untouched); a stream that is not valid UTF-8 gets the
+  // GBK->UTF-8 lift (cmd error wording, `type` of a GBK file, cp936 echo
+  // echoes); bytes that are neither stay unchanged. UTF-8 first matters:
+  // most UTF-8 byte sequences also decode "successfully" as GBK into
+  // garbage, so a GBK-first order would corrupt UTF-8 output, while a GBK
+  // stream that is valid UTF-8 is rare and renders acceptably either way.
   "import subprocess, sys",
-  "code = sys.stdin.read()",
-  "completed = subprocess.run(code, shell=True)",
-  // Text mode + no captured output: inherit the wrapper's own stdout/stderr,
-  // which are the sdbox pipes back to the runner. `-I` also isolates the
-  // wrapper from user site packages; `-S` skips site setup for speed.
+  // W20-cmd layer 3 (the input side): `-I` implies `-E`, so PYTHONIOENCODING
+  // and PYTHONUTF8 are IGNORED for the wrapper — sys.stdin then decodes with
+  // the host's ANSI code page (cp936 on zh-CN), silently misreading the
+  // runner's UTF-8 code bytes into mojibake before cmd ever sees them
+  // (diagnosed live: STDIN_ENC=gbk, and a correct UTF-8 decode makes cmd echo
+  // perfect cp936 back). The runner's contract is UTF-8 on stdin, so read the
+  // raw bytes and decode explicitly.
+  "code = sys.stdin.buffer.read().decode('utf-8')",
+  "completed = subprocess.run(code, shell=True, capture_output=True)",
+  "exec(\"def _t(b):\\n try:\\n  b.decode('utf-8')\\n except UnicodeDecodeError:\\n  try:\\n   return b.decode('gbk').encode('utf-8')\\n  except UnicodeDecodeError:\\n   pass\\n return b\")",
+  "sys.stdout.buffer.write(_t(completed.stdout))",
+  "sys.stdout.flush()",
+  "sys.stderr.buffer.write(_t(completed.stderr))",
+  "sys.stderr.flush()",
   "sys.stdout.write('\\n__SD_EXIT__:%d\\n' % completed.returncode)",
   "sys.stdout.flush()",
   // Exit with the child's code, not 0 (review F34): the runner's stdout

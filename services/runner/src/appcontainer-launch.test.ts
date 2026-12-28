@@ -893,8 +893,11 @@ test("appContainerShellUtilitiesProbe reports only container-executed utilities 
   assert.ok(!probe.utilities.includes("dir") || probe.detail.includes("7/7"),
     "dir reported runnable means the container granted the volume root — then the probe should have executed all seven");
   // The command shape is the dispatch shape (W21's whole point): the wrapper
-  // script handed to `-c` is the exact constant executor.ts launches.
-  assert.equal(APP_CONTAINER_SHELL_WRAPPER.includes("subprocess.run(code, shell=True)"), true);
+  // script handed to `-c` is the exact constant executor.ts launches. The
+  // capture_output=True reflects the W20-cmd transcode (user decision
+  // 2026-12-28): the child's output is buffered and transcoded GBK->UTF-8
+  // before it is written back, instead of streaming raw cp936 bytes.
+  assert.equal(APP_CONTAINER_SHELL_WRAPPER.includes("subprocess.run(code, shell=True, capture_output=True)"), true);
 });
 
 test("shellCapability reports only container-executed utilities when a real launcher and interpreter are present (W19+W21)", async (context) => {
