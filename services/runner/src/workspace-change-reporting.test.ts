@@ -97,6 +97,36 @@ test("Runner change reporting filters vendored Python targets while quota accoun
   assert.ok(expectedBytes > Buffer.byteLength("updated") + Buffer.byteLength("deliverable"));
 });
 
+test("Runner change reporting keeps a nested source project whose egg-info is project metadata", async (context) => {
+  const paths = await fixture(context);
+  await mkdir(join(paths.workspaceRoot, "project", "pkg"), { recursive: true });
+  await mkdir(join(paths.workspaceRoot, "project", "pkg.egg-info"), { recursive: true });
+  await mkdir(join(paths.workspaceRoot, "pylib", "pkg.egg-info"), { recursive: true });
+  await writeFile(join(paths.workspaceRoot, "project", "setup.py"), "from setuptools import setup\n");
+  await writeFile(join(paths.workspaceRoot, "project", "pkg", "__init__.py"), "VALUE = 1\n");
+  await writeFile(join(paths.workspaceRoot, "pylib", "pkg.egg-info", "PKG-INFO"), "vendored\n");
+  await writeFile(join(paths.workspaceRoot, "pylib", "vendor.py"), "old\n");
+
+  const result = await runShell(context, paths, [
+    "printf 'VALUE = 2' > project/pkg/__init__.py",
+    "printf 'Metadata-Version: 2.1' > project/pkg.egg-info/PKG-INFO",
+    "mkdir -p project/results",
+    "printf deliverable > project/results/report.md",
+    "printf new > pylib/vendor.py",
+  ].join("\n"));
+
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.deepEqual(result.createdFiles, [
+    "project/pkg.egg-info/PKG-INFO",
+    "project/results/report.md",
+  ], "a pre-existing nested project's setup.py keeps its files reportable");
+  assert.deepEqual(result.modifiedFiles, [
+    "project/pkg/__init__.py",
+  ], "modified project files stay reported while the vendored target stays filtered");
+  assert.ok(!result.createdFiles.some((path) => path.startsWith("pylib/")));
+  assert.ok(!result.modifiedFiles.some((path) => path.startsWith("pylib/")));
+});
+
 test("Runner quota enforcement still counts files inside a vendored Python target", async (context) => {
   const paths = await fixture(context);
   await assert.rejects(runShell(context, paths, [

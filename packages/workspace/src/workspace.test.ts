@@ -3895,6 +3895,36 @@ test("the workspace scan structurally skips Python package-target and virtualenv
   assert.equal(paths.some((path) => path.startsWith("env/")), false, paths.join(","));
 });
 
+test("the workspace scan keeps a nested source project whose egg-info is project metadata", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `workspace-scan-project-${process.pid}-${Date.now()}`);
+  context.after(() => rm(root, { force: true, recursive: true }));
+  for (const directory of ["project/pkg", "project/pkg.egg-info", "project/results", "pylib/pkg.egg-info"]) {
+    await mkdir(resolve(root, directory), { recursive: true });
+  }
+  for (const file of [
+    "project/setup.py",
+    "project/pkg/__init__.py",
+    "project/pkg.egg-info/PKG-INFO",
+    "project/results/report.md",
+    "pylib/pkg.egg-info/PKG-INFO",
+    "pylib/vendor.py",
+  ]) {
+    await writeFile(resolve(root, file), "x", "utf8");
+  }
+
+  const scan = await scanWorkspaceWithStatus(root);
+  const paths = scan.files.map((file) => file.path);
+  for (const expected of [
+    "project/pkg.egg-info/PKG-INFO",
+    "project/pkg/__init__.py",
+    "project/results/report.md",
+    "project/setup.py",
+  ]) {
+    assert.ok(paths.includes(expected), `${expected} must remain visible: ${paths.join(",")}`);
+  }
+  assert.equal(paths.some((path) => path.startsWith("pylib/")), false, paths.join(","));
+});
+
 test("vendored Python target files do not consume the workspace scan file cap", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `workspace-scan-cap-${process.pid}-${Date.now()}`);
   context.after(() => rm(root, { force: true, recursive: true }));

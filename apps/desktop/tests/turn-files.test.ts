@@ -217,6 +217,50 @@ describe("the files a turn wrote (#1797)", () => {
     ]);
   });
 
+  it("keeps files from a nested source project whose egg-info is project metadata", () => {
+    const executions = [
+      execution({
+        createdFiles: [
+          "project/setup.py",
+          "project/pkg/__init__.py",
+          "project/pkg.egg-info/PKG-INFO",
+          "project/results/report.md",
+          "pylib/pkg.egg-info/PKG-INFO",
+          "pylib/vendor.py",
+        ],
+        lineChanges: {
+          "project/pkg/__init__.py": { added: 3, deleted: 0 },
+          "pylib/vendor.py": { added: 50_000, deleted: 0 },
+        },
+      }),
+    ];
+    assert.deepEqual(paths(executions).get("run-1"), [
+      "created:project/pkg.egg-info/PKG-INFO",
+      "created:project/pkg/__init__.py",
+      "created:project/results/report.md",
+      "created:project/setup.py",
+    ]);
+  });
+
+  it("uses the workspace listing's project metadata to protect a nested project's changed files", () => {
+    const files = turnFilesByRun([
+      execution({
+        createdFiles: [
+          "project/pkg/__init__.py",
+          "project/pkg.egg-info/PKG-INFO",
+          "project/results/report.md",
+        ],
+      }),
+    ], [], LINEAGE, [
+      { modifiedAt: "2026-12-04T10:00:00.000Z", path: "project/setup.py", size: 40 },
+    ]).get("run-1") ?? [];
+    assert.deepEqual(files.map((file) => file.path), [
+      "project/pkg.egg-info/PKG-INFO",
+      "project/pkg/__init__.py",
+      "project/results/report.md",
+    ]);
+  });
+
   it("sums the line counts one file's executions reported", () => {
     const files = turnFilesByRun([
       execution({ createdFiles: ["gen_pillars.py"], lineChanges: { "gen_pillars.py": { added: 120, deleted: 0 } } }),

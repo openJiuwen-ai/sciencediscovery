@@ -2489,13 +2489,14 @@ export async function executePython(
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const allPaths = [...after.keys()];
+  const relatedPaths = [...new Set([...before.keys(), ...allPaths])];
   const createdFiles = filterWorkspaceChangePaths(
-    allPaths.filter((path) => !before.has(path)).toSorted(), allPaths);
+    allPaths.filter((path) => !before.has(path)).toSorted(), relatedPaths);
   const modifiedFiles = filterWorkspaceChangePaths(
     [...after.entries()]
       .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
       .map(([path]) => path)
-      .toSorted(), allPaths);
+      .toSorted(), relatedPaths);
 
   return {
     ...processResult,
@@ -2727,12 +2728,13 @@ export async function executeShell(
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const allPaths = [...after.keys()];
+  const relatedPaths = [...new Set([...before.keys(), ...allPaths])];
   const shellCreatedFiles = filterWorkspaceChangePaths(
-    allPaths.filter((path) => !before.has(path)).toSorted(), allPaths);
+    allPaths.filter((path) => !before.has(path)).toSorted(), relatedPaths);
   const shellModifiedFiles = filterWorkspaceChangePaths(
     [...after.entries()]
       .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
-      .map(([path]) => path), allPaths);
+      .map(([path]) => path), relatedPaths);
   return {
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
@@ -2842,6 +2844,7 @@ export async function executeDirectShell(
   const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const allPaths = [...after.keys()];
+  const relatedPaths = [...new Set([...before.keys(), ...allPaths])];
   // The direct host shell reaches the same shims as `runDirectShell`; this
   // exit builds its own result, so it strips on its own too (#2058).
   return { ...result, ...(diagnostic ? { diagnostic } : {}), stderr: stripShimCacheWarnings(result.stderr),
@@ -2849,8 +2852,8 @@ export async function executeDirectShell(
     ...(launch.cpuAffinity !== undefined
       ? { assignedCpuCores: launch.assignedCpuCores, cpuAffinity: launch.cpuAffinity }
       : {}),
-    createdFiles: filterWorkspaceChangePaths(allPaths.filter(path => !before.has(path)).sort(), allPaths),
-    modifiedFiles: filterWorkspaceChangePaths(allPaths.filter(path => before.has(path) && before.get(path) !== after.get(path)).sort(), allPaths),
+    createdFiles: filterWorkspaceChangePaths(allPaths.filter(path => !before.has(path)).sort(), relatedPaths),
+    modifiedFiles: filterWorkspaceChangePaths(allPaths.filter(path => before.has(path) && before.get(path) !== after.get(path)).sort(), relatedPaths),
     environmentRevisionId: "system-shell-direct-v1", environmentVariables: env, executionId: request.executionId,
     finishedAt: new Date().toISOString(), kernelId: `ephemeral:${request.executionId}`, kernelMode: "ephemeral",
     language: "shell", networkPolicy: "host", runnerVersion: RUNNER_VERSION, sandbox: "none",
@@ -3059,13 +3062,14 @@ async function runDirectShell(
 
   const after = await workspaceSnapshot(workspaceRoot);
   const allPaths = [...after.keys()];
+  const relatedPaths = [...new Set([...before.keys(), ...allPaths])];
   const createdFiles = filterWorkspaceChangePaths(
-    allPaths.filter((path) => !before.has(path)).toSorted(), allPaths);
+    allPaths.filter((path) => !before.has(path)).toSorted(), relatedPaths);
   const modifiedFiles = filterWorkspaceChangePaths(
     [...after.entries()]
       .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
       .map(([path]) => path)
-      .toSorted(), allPaths);
+      .toSorted(), relatedPaths);
   return {
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),

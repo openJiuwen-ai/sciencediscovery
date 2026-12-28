@@ -147,6 +147,34 @@ test("snapshot structurally excludes Python package-target and virtualenv direct
   assert.equal(metrics?.excluded, 6);
 });
 
+test("snapshot keeps a nested source project whose egg-info is project metadata", async (t) => {
+  const { workspace, versions } = await fixture(t);
+  await mkdir(join(workspace, "project", "pkg"), { recursive: true });
+  await mkdir(join(workspace, "project", "pkg.egg-info"), { recursive: true });
+  await mkdir(join(workspace, "project", "results"), { recursive: true });
+  await mkdir(join(workspace, "pylib", "pkg.egg-info"), { recursive: true });
+  await writeFile(join(workspace, "project", "setup.py"), "from setuptools import setup");
+  await writeFile(join(workspace, "project", "pkg", "__init__.py"), "VALUE = 1\n");
+  await writeFile(join(workspace, "project", "pkg.egg-info", "PKG-INFO"), "Metadata-Version: 2.1\n");
+  await writeFile(join(workspace, "project", "results", "report.md"), "nested project deliverable\n");
+  await writeFile(join(workspace, "pylib", "pkg.egg-info", "PKG-INFO"), "vendored\n");
+  await writeFile(join(workspace, "pylib", "vendor.py"), "vendored\n");
+
+  const snapshot = await snapshotWorkspace(versions, workspace);
+  const manifest = await workspaceSnapshotManifest(versions, snapshot);
+  assert.deepEqual(manifest.excludedPaths, ["pylib"]);
+  const files = manifest.files.map((file) => file.path);
+  for (const expected of [
+    "project/setup.py",
+    "project/pkg/__init__.py",
+    "project/pkg.egg-info/PKG-INFO",
+    "project/results/report.md",
+  ]) {
+    assert.ok(files.includes(expected), `${expected} must remain in the snapshot: ${files.join(",")}`);
+  }
+  assert.equal(files.some((path) => path.startsWith("pylib/")), false, files.join(","));
+});
+
 test("an explicit snapshot exclude list replaces the default structural policy", async (t) => {
   const { workspace, versions } = await fixture(t);
   await mkdir(join(workspace, "pylib", "pkg.dist-info"), { recursive: true });

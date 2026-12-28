@@ -45,6 +45,37 @@ test("structural markers recognize Python package targets and virtualenv roots",
   assert.equal(isWorkspacePythonToolingMarker("not-pyvenv.cfg"), false);
 });
 
+test("egg-info does not hide a nested source project that also carries build metadata", () => {
+  for (const metadata of ["pyproject.toml", "setup.py", "setup.cfg", "PKG-INFO"]) {
+    assert.equal(hasWorkspacePythonToolingMarker(["pkg.egg-info", metadata, "pkg"]), false, metadata);
+  }
+  assert.equal(hasWorkspacePythonToolingMarker(["pkg.egg-info", "pkg"]), true,
+    "an install target egg-info without project metadata is still tooling");
+  assert.equal(hasWorkspacePythonToolingMarker(["pkg.dist-info", "setup.py"]), true,
+    "dist-info remains structural tooling even beside project metadata");
+  assert.equal(hasWorkspacePythonToolingMarker(["pyvenv.cfg", "setup.py"]), true,
+    "a virtualenv marker remains structural tooling even beside project metadata");
+
+  const related = [
+    "project/setup.py",
+    "project/pkg/__init__.py",
+    "project/pkg.egg-info/PKG-INFO",
+    "project/results/report.md",
+    "pylib/pkg.egg-info/PKG-INFO",
+    "pylib/vendor.py",
+  ];
+  const directories = workspacePythonToolingDirectories(related);
+  assert.equal(directories.has("project"), false,
+    "the nested project's own setup.py protects it from its egg-info marker");
+  assert.equal(directories.has("pylib"), true, "an install target with no metadata is still tooling");
+  assert.deepEqual(filterWorkspaceChangePaths(related, related), [
+    "project/setup.py",
+    "project/pkg/__init__.py",
+    "project/pkg.egg-info/PKG-INFO",
+    "project/results/report.md",
+  ]);
+});
+
 test("a marker names its direct non-root parent as a structural tooling directory", () => {
   const paths = [
     "pylib/python_pptx-0.6.21.dist-info/METADATA",

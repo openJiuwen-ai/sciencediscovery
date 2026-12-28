@@ -196,9 +196,13 @@ export function turnFilesByRun(
   const byRun = new Map<string, Map<string, TurnFile>>();
   const relevantExecutions = settledExecutions(executions).filter((execution) =>
     execution.remoteHostAlias === undefined && lineage.runIds.has(execution.turnId));
-  const structuralDirectories = workspacePythonToolingDirectories(
-    relevantExecutions.flatMap((execution) => [...execution.createdFiles, ...execution.modifiedFiles]),
-  );
+  const structuralDirectories = workspacePythonToolingDirectories([
+    ...relevantExecutions.flatMap((execution) => [...execution.createdFiles, ...execution.modifiedFiles]),
+    ...workspace.flatMap((file) => {
+      const path = normalizeWorkspacePath(file.path);
+      return path === undefined ? [] : [path];
+    }),
+  ]);
   for (const execution of relevantExecutions) {
     // The run itself, never a subagent the lineage would climb to: the files
     // are relative to the workspace the execution ran in (see the doc comment).
