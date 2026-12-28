@@ -29,7 +29,7 @@ import {
 } from "../../../test/helpers/journeys.ts";
 import { ideaResearchStub, type IdeaResearchStub } from "../../../application/e2e/idea-tree-state/model-stub.ts";
 import { api, openProjectSession, requireRealEnv, requireRealStack, sendUserMessage, test } from "./benchmark-support.ts";
-import { DESKTOP_UI_TIMEOUT, desktopSendButton, desktopUi, skipReal } from "./support.js";
+import { DESKTOP_UI_TIMEOUT, desktopSendButton, desktopUi, skipReal } from "../e2e-real/support.js";
 
 const SETTINGS_PATH = "/api/settings/idea-tree";
 const BUDGET = 100_000;
@@ -57,7 +57,7 @@ async function screenshot(info: TestInfo, page: Page, name: string, attachmentNa
   return path;
 }
 
-test.describe("Idea Tree state under a spent token budget", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@tier:l5", "@sandbox:bubblewrap"] }, () => {
+test.describe("Idea Tree state under a spent token budget", () => {
   test.use({ locale: "zh-CN" });
 
   /**
@@ -67,8 +67,8 @@ test.describe("Idea Tree state under a spent token budget", { tag: ["@isolation:
    *   1. Gate the isolated Linux stack (agentExecutor=hyperbot, configured Bot/tool catalog, skills backend, ready Runner), set a low global Idea Tree token budget and start a research from the composer.
    *   2. Wait for the budget-exhausted terminal state, verify the spent usage, stopped design activity and preserved candidate, then verify exactly one automatic notification wake.
    *   3. Verify continue is refused, the UI exposes no continue controls and the same terminal state survives reopen, stack restart and a second reopen with no new research or run.
-   * Environment: Isolated Linux API, Runner and evolve stack with a local deterministic OpenAI-compatible model stub on 127.0.0.1; Desktop Vite entry on 4176.
-   * Type: real
+   * Environment: R layer: Linux real service stack with Hyperbot executor, Bot binding/tool catalog and ready Runner, plus a local deterministic OpenAI-compatible model stub on 127.0.0.1; Desktop Vite entry on 4176.
+   * Type: mocked
    * LLM: Local deterministic OpenAI-compatible HTTP stub; no external model or API key.
    * WebSearch: none requested
    * PaperSources: none requested
@@ -77,7 +77,9 @@ test.describe("Idea Tree state under a spent token budget", { tag: ["@isolation:
    * Credentials: E2E_API_TOKEN for the isolated stack; no external model credentials.
    * CostSideEffects: No billable model calls; temporary Project, Session and model are removed and the global Idea Tree maxTokens is restored in finally; the isolated stack is restarted on the same data directory.
    */
-  test("budget exhaustion is terminal and stays stopped across reopen and restart", { tag: "@real" }, async ({ page, journey }, testInfo) => {
+  test("budget exhaustion is terminal and stays stopped across reopen and restart", {
+    tag: ["@mocked", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap", "@fixture:research"],
+  }, async ({ page, journey }, testInfo) => {
     test.setTimeout(1_200_000);
     journey.scenario({
       goal: "Exhaust a low Idea Tree token budget, verify the terminal state and preserved nodes, and confirm the research never resumes on its own across reopen and stack restart.",
