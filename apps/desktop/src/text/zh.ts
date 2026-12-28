@@ -1209,6 +1209,9 @@ export const ZH = {
     listFilesAction: (path: string) => path && path !== "." ? `列出文件：${path}` : "列出工作区文件",
     toolCompleted: (name: string) => `已调用 ${name}`,
     toolFailed: (name: string) => `调用失败：${name}`,
+    /** 命令运行结束但退出码非零，是命令自身的结果，而不是工具调用失败（#2945）。 */
+    toolExited: (name: string, code: number) => `${name}（退出码 ${code}）`,
+    toolExitCode: "退出码",
     inputTruncated: "输入已被保留策略截断。",
     outputTruncated: "输出已被保留策略截断。",
     authorized: "已授权",

@@ -14,7 +14,7 @@
 
 import type { SubagentStep } from "../api/types.js";
 import { TEXT } from "../text.js";
-import { parseToolResultSections, type ToolResultSection } from "./tool-io.js";
+import { EXECUTION_ENVELOPE_TOOL, parseToolResultSections, splitExecutionEnvelope, type ToolResultSection } from "./tool-io.js";
 
 /**
  * What one tool step of a subagent's record shows a reader (#1431).
@@ -77,105 +77,6 @@ function asRecord(value: unknown): JsonRecord | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as JsonRecord
     : undefined;
-}
-
-/** The object a complete JSON line holds, when the line is one. */
-function jsonObjectLine(line: string): JsonRecord | undefined {
-  const text = line.trim();
-  if (!text.startsWith("{") || !text.endsWith("}")) return undefined;
-  try {
-    return asRecord(JSON.parse(text));
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Whether a parsed object is the shell execution envelope.
- *
- * `run_shell` writes one JSON line describing the run ahead of
- * `stdout:`/`stderr:` (`shellExecutionModelText`). The minimal envelope the
- * issue reproduces, `{"state":"completed","exitCode":0}`, names no execution
- * id and is accepted too: it still describes the run rather than its output.
- */
-function isExecutionEnvelope(record: JsonRecord): boolean {
-  if (typeof record.state !== "string" || !EXECUTION_STATES.has(record.state)) return false;
-  return typeof record.executionId === "string" || typeof record.exitCode === "number";
-}
-
-/**
- * The shell tool, and only the shell tool, writes this envelope as a header
- * above its streams.
- *
- * Other tools return the same identifiers as their own result — `timer_create`
- * a timer carrying `executionId` and `state: "pending"`, `execution_status`
- * the status view — and folding those would hide a legitimate JSON result from
- * the ordinary output. They keep rendering as their result.
- */
-const EXECUTION_ENVELOPE_TOOL = "run_shell";
-
-/**
- * When the output bound cuts the metadata line open, what is left no longer
- * parses: it opens with a `{` and still carries an `executionId` (or, in a
- * minimal envelope, a `state`). The cut is decided by the failed parse, never
- * by the last character: the head size is a **byte** slice, so it can land
- * exactly on a nested `}` (`..."recovery":{...}}` losing only the outer
- * brace), leaving text that ends in a brace yet is not a JSON object.
- */
-const ENVELOPE_FRAGMENT = /"(?:executionId|state)"\s*:/u;
-
-function looksLikeEnvelopeFragment(line: string): boolean {
-  const text = line.trim();
-  return text.startsWith("{") && ENVELOPE_FRAGMENT.test(text);
-}
-
-/** The states an execution envelope reports; a JSON result using another
- *  `state` is some tool's own payload, not this header. */
-const EXECUTION_STATES: ReadonlySet<string> = new Set([
-  "queued", "running", "completed", "failed", "cancelled", "unknown",
-]);
-
-interface EnvelopeSplit {
-  envelope?: JsonRecord;
-  sections: ToolResultSection[];
-  /** The metadata line the output bound cut before it could be read. */
-  truncated?: string;
-}
-
-function withoutEnvelopeLine(first: ToolResultSection, lines: string[], sections: ToolResultSection[]): ToolResultSection[] {
-  const residual = lines.join("\n").trim();
-  return residual === "" ? sections.slice(1) : [{ ...first, content: residual }, ...sections.slice(1)];
-}
-
-/**
- * Move the envelope out of the residual text, keeping every other line.
- *
- * Only the **first** line that opens an object is examined. A run_shell result
- * always puts the envelope there, and stopping at that position is what keeps
- * a JSON line the command printed later - `{"state":"completed","exitCode":7}`
- * on stdout, say - from being mistaken for the header and silently removed.
- * The output guard can cut that metadata line open at its byte budget, so an
- * unparseable line that looks like the envelope's own beginning is moved into
- * the audit block as a truncated record instead of being left in the output.
- */
-function splitExecutionEnvelope(toolName: string | undefined, sections: ToolResultSection[]): EnvelopeSplit {
-  const first = sections[0];
-  if (toolName !== EXECUTION_ENVELOPE_TOOL || first === undefined || first.id !== "result") return { sections };
-  const lines = first.content.split("\n");
-  const index = lines.findIndex((line) => line.trim().startsWith("{"));
-  if (index < 0) return { sections };
-  const line = lines[index]!;
-  const record = jsonObjectLine(line);
-  if (record !== undefined) {
-    // A complete JSON object that is not the header is the tool's own result.
-    if (!isExecutionEnvelope(record)) return { sections };
-    lines.splice(index, 1);
-    return { envelope: record, sections: withoutEnvelopeLine(first, lines, sections) };
-  }
-  if (!looksLikeEnvelopeFragment(line)) return { sections };
-  const truncated = line.trim();
-  lines.splice(index, 1);
-  return { truncated, sections: withoutEnvelopeLine(first, lines, sections) };
 }
 
 /** Text the runtime writes when a tool result carried no text of its own. */

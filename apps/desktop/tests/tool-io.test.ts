@@ -100,6 +100,104 @@ test("whitespace-only output yields no sections at all", () => {
   assert.deepEqual(parseToolResultSections("   \n\n", "completed"), []);
 });
 
+test("a run_shell envelope and its host paths are hidden while exit code and streams remain", () => {
+  const output = [
+    JSON.stringify({
+      executionId: "shell:1",
+      state: "completed",
+      outcome: "command-failed",
+      exitCode: 1,
+      networkPolicy: "open",
+      createdFiles: [],
+      modifiedFiles: [],
+      writable_roots: ["/Users/alice/project/workspace"],
+      recovery: { schemaVersion: 1, capability: "unknown", reason: "NOT_REPORTED" },
+      instruction: "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure.",
+    }),
+    "stdout:",
+    "hello",
+    "stderr:",
+    "ModuleNotFoundError: No module named 'pptx'",
+  ].join("\n");
+  const sections = parseToolResultSections(output, "failed", "run_shell");
+  const rendered = JSON.stringify(sections);
+  assert.equal(rendered.includes("writable_roots"), false);
+  assert.equal(rendered.includes("executionId"), false);
+  assert.equal(rendered.includes("NOT_REPORTED"), false);
+  assert.equal(rendered.includes("not an execution failure"), false);
+  assert.equal(rendered.includes("/Users/alice"), false);
+  assert.deepEqual(sections.find((section) => section.id === "exit-code"), {
+    content: "1",
+    id: "exit-code",
+    label: TEXT.conversation.toolExitCode,
+  });
+  assert.deepEqual(sections.find((section) => section.id === "stderr"), {
+    content: "ModuleNotFoundError: No module named 'pptx'",
+    id: "stderr",
+    label: "stderr",
+  });
+  assert.equal(sections.some((section) => section.id === "result"), false);
+});
+
+test("a run_shell envelope with no streams still reports its exit code instead of raw metadata", () => {
+  const sections = parseToolResultSections('{"executionId":"shell:1","state":"completed","exitCode":0}', "completed", "run_shell");
+  assert.deepEqual(sections, [{
+    content: "0",
+    id: "exit-code",
+    label: TEXT.conversation.toolExitCode,
+  }]);
+});
+
+test("run_shell keeps a policy diagnostic but not the top-level model instruction", () => {
+  const instruction = "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem.";
+  const output = [
+    JSON.stringify({
+      executionId: "probe",
+      state: "completed",
+      outcome: "command-failed",
+      exitCode: 6,
+      diagnostic: { code: "SANDBOX_NETWORK_DISABLED", instruction },
+      writable_roots: ["/Users/alice/workspace"],
+      instruction: "The command ran to completion and exited non-zero.",
+    }),
+    "stderr:",
+    "curl: (6) Could not resolve host: arxiv.org",
+  ].join("\n");
+  const sections = parseToolResultSections(output, "completed", "run_shell");
+  const rendered = JSON.stringify(sections);
+  assert.equal(rendered.includes(instruction), true);
+  assert.equal(rendered.includes("The command ran to completion"), false);
+  assert.equal(rendered.includes("writable_roots"), false);
+  assert.equal(rendered.includes("/Users/alice"), false);
+});
+
+test("other tools' JSON results stay unchanged even when they carry execution fields", () => {
+  const timer = JSON.stringify({
+    agentId: "subagent:example",
+    dueAt: 1_764_000_000_000,
+    executionId: "shell:1431",
+    id: "timer-1",
+    state: "pending",
+  });
+  const statusView = JSON.stringify({
+    executionId: "shell:1431",
+    exitCode: 0,
+    state: "completed",
+  });
+  const python = '{"executionId":"py:1","state":"completed","exitCode":0}';
+  for (const [text, toolName] of [
+    [timer, "timer_create"],
+    [statusView, "execution_status"],
+    [python, "run_python"],
+  ] as const) {
+    assert.deepEqual(parseToolResultSections(text, "completed", toolName), [{
+      content: text,
+      id: "result",
+      label: TEXT.conversation.toolOutput,
+    }]);
+  }
+});
+
 test("a pending snapshot cannot resurrect a decided request", () => {
   const decided: PermissionRequest = {
     action: "sandbox", createdAt: "2026-01-01T00:00:00Z", decidedAt: "2026-01-01T00:00:05Z",
