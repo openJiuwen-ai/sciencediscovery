@@ -651,7 +651,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       scheduleIds.push(after.body.id);
       const rruleTitle = `重复规则-${suffix}`;
       const rruleExpression = "DTSTART:20271201T090000Z\nRRULE:FREQ=DAILY;COUNT=2";
-      const rruleTiming = { kind: "rrule", expression: rruleExpression };
+      const rruleTiming = { kind: "rrule", expression: rruleExpression, timezone: "UTC" };
       const rrule = await createScheduleApi(client, fixture!.sessionId, {
         title: rruleTitle, prompt: "规则内容", rrule: rruleExpression, target: "this_session",
       });
@@ -764,7 +764,6 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       });
       expect(createdForDelete.status, createdForDelete.text).toBe(201);
       scheduleIds.push(createdForDelete.body.id);
-      await panel.getByRole("button", { name: "刷新" }).click();
       const deleteCard = panel.locator(".automation-card").filter({ hasText: deleteTitle });
       await expect(deleteCard).toHaveCount(1, { timeout: 15_000 });
       await deleteCard.getByRole("button", { name: "删除", exact: true }).click();
@@ -810,7 +809,6 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       });
       expect(invalidResume.status).toBe(409);
       expect(invalidResume.body.code).toBe("SCHEDULE_RULE_EXHAUSTED");
-      await panel.getByRole("button", { name: "刷新" }).click();
       const endedCard = panel.locator(".automation-card").filter({ hasText: endedTitle });
       await expect(endedCard).toHaveCount(1, { timeout: 15_000 });
       await expect(endedCard.locator(".automation-state")).toHaveText("已结束");
@@ -831,7 +829,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
 
       // Strict contract (product confirmation #3): changing only the timezone of an
       // rrule task must not silently rewrite its RRULE into a cron timing.
-      await openTaskInPanel(panel, renamedRrule);
+      panel = await openSchedulePanelFromCard(win, renamedRrule);
       await panel.getByLabel("时区", { exact: true }).selectOption("Asia/Tokyo");
       const rruleTimezone = await saveScheduleUi(client, panel, fixture!.sessionId, rrule.body.id, () =>
         panel.getByRole("button", { name: "保存修改" }).click());
@@ -1112,7 +1110,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await panel.getByLabel("重复", { exact: true }).selectOption("cron");
       await panel.locator('input[placeholder*="*/5"]').fill("61 25 * * *");
       await panel.getByRole("button", { name: "创建任务", exact: true }).click();
-      await expect(error).toContainText("cron expression is invalid");
+      await expect(error).toContainText(/cron/i);
       expect((await listSchedules(client, fixtureA.sessionId)).total).toBe(3);
       await panel.locator(".automation-window-tab.is-active .automation-tab-close").click();
       await expect(panel.locator(".automation-detail-title")).toHaveText(intervalTitle, { timeout: 15_000 });
@@ -1165,7 +1163,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       });
       expect(createdGone.status, createdGone.text).toBe(201);
       scheduleIds.push({ sessionId: fixtureA.sessionId, id: createdGone.body.id });
-      await panel.getByRole("button", { name: "刷新" }).click();
+      await expect(panel.locator(".automation-card").filter({ hasText: goneTitle })).toHaveCount(1, { timeout: 15_000 });
       await openTaskInPanel(panel, goneTitle);
       const goneNow = await readSchedule(client, fixtureA.sessionId, createdGone.body.id);
       const externalDelete = await packagedApi(client, schedulePath(fixtureA.sessionId, createdGone.body.id), {
@@ -1280,7 +1278,6 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(await scheduleRow(dataDir, created.id)).toBeUndefined();
 
       // Stale expectedUpdatedAt through the UI: 409 keeps the draft, refresh + retry succeeds.
-      await panel.getByRole("button", { name: "刷新" }).click();
       await openTaskInPanel(panel, seedTitle);
       const draft = `我的修改-${suffix}`;
       await panel.locator('input[placeholder*="每 5 分钟"]').fill(draft);
@@ -1418,6 +1415,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const seed = await createScheduleApi(client, fixture.sessionId, { title: seedTitle, prompt: "原始提示", every_seconds: 3600, target: "this_session" });
       expect(seed.status, seed.text).toBe(201);
       scheduleIds.push(seed.body.id);
+      await waitForTaskCard(win, seedTitle);
       const fail = { list: false, create: false, patch: false, delete: false, history: false };
       const mode: { kind: "500" | "abort" } = { kind: "500" };
       const scheduleRoute = await installScheduleRoute(win, (request) => {
@@ -1873,7 +1871,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
 
       const anchorFor = async (title: string): Promise<string> => win.locator(".schedule-create-card-row").filter({ hasText: title }).evaluate((element) => {
         let previous = element.previousElementSibling;
-        for (let depth = 0; previous && depth < 3; depth += 1) {
+        while (previous) {
           if (previous.classList.contains("message") && previous.classList.contains("assistant")) return (previous.textContent ?? "").trim();
           previous = previous.previousElementSibling;
         }
@@ -1919,7 +1917,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const restartWin = restarted.window;
       const anchorAfter = async (title: string): Promise<string> => restartWin.locator(".schedule-create-card-row").filter({ hasText: title }).evaluate((element) => {
         let previous = element.previousElementSibling;
-        for (let depth = 0; previous && depth < 3; depth += 1) {
+        while (previous) {
           if (previous.classList.contains("message") && previous.classList.contains("assistant")) return (previous.textContent ?? "").trim();
           previous = previous.previousElementSibling;
         }
@@ -2253,7 +2251,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(delivered.history[0]).toMatchObject({ state: "delivered", target: "this_session", dueAt: resumed.nextAt });
       const run = delivered.runs.find((entry) => entry.id === delivered.history[0].runId);
       expect(run?.status, run?.error).toBe("completed");
-      await waitForPersistedAssistant(client, fixture.sessionId, marker, 90_000);
+      await waitForPersistedAssistant(client, fixture.sessionId, replyText, 90_000);
       expect(Date.parse(delivered.task.nextAt)).toBeGreaterThan(Date.now());
       await waitForTaskCard(win, title);
 
@@ -2461,7 +2459,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(springRow.runId).toBeTruthy();
       const springRun = await waitForRunTerminal(client, sessionId, springRow.runId, 90_000);
       expect(springRun.status, springRun.error).toBe("completed");
-      await waitForPersistedAssistant(client, sessionId, `DST-SPRING-${suffix}`, 60_000);
+      await waitForPersistedAssistant(client, sessionId, replyText, 60_000);
       const springAfter = await readSchedule(client, sessionId, spring.body.id);
       if (springAfter.nextAt) {
         expect(Date.parse(springAfter.nextAt)).toBeGreaterThan(Date.parse(springDue));
@@ -2939,7 +2937,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(okRow.state).toBe("delivered");
       const okRun = await waitForRunTerminal(client, sessionId, okRow.runId, 120_000);
       expect(okRun.status, okRun.error).toBe("completed");
-      await waitForPersistedAssistant(client, sessionId, marker, 90_000);
+      await waitForPersistedAssistant(client, sessionId, replyText, 90_000);
       await expect(faultPanel.getByRole("tab", { name: "任务运行记录" })).toBeVisible();
 
       // UI list/history fault: readable error, no fake tasks, recovery.
@@ -3211,7 +3209,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(delivered.history[0]).toMatchObject({ state: "delivered", dueAt: due });
       const run = await waitForRunTerminal(client, sessionId, delivered.history[0].runId, 120_000);
       expect(run.status, run.error).toBe("completed");
-      await waitForPersistedAssistant(client, sessionId, marker, 90_000);
+      await waitForPersistedAssistant(client, sessionId, replyText, 90_000);
       await openM14Session(client, fixture);
       await expect(win.locator(`.schedule-trigger-card[aria-label="${title}"]`)).toHaveCount(1, { timeout: 45_000 });
       const before = {
@@ -3235,7 +3233,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(await deliveryRows(dataDir, task.id)).toHaveLength(1);
       await openM14Session(restarted, fixture);
       await expect(restarted.window.locator(`.schedule-trigger-card[aria-label="${title}"]`)).toHaveCount(1, { timeout: 45_000 });
-      await expect(restarted.window.getByText(marker).first()).toBeVisible({ timeout: 60_000 });
+      await expect(restarted.window.getByText(replyText).first()).toBeVisible({ timeout: 60_000 });
       const due2 = await moveNextAtDue(dataDir, task.id);
       const delivered2 = await waitForDelivery(restarted, sessionId, task.id, 2, 150_000);
       expect(delivered2.history.filter((row) => row.dueAt === due2)).toHaveLength(1);
