@@ -1765,8 +1765,9 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       const settings = win.getByRole("dialog", { name: "设置" });
       await settings.getByRole("button", { name: "会话管理" }).click();
       const management = settings.locator(".session-management, .settings-panel").first();
-      await expect(settings.getByText("归档轨迹会话").first()).toBeVisible({ timeout: 30_000 });
-      await settings.getByText("归档轨迹会话").first().click();
+      const archivedManagementRow = settings.locator(".session-management-row").filter({ hasText: "归档轨迹会话" }).first();
+      await expect(archivedManagementRow).toBeVisible({ timeout: 30_000 });
+      await archivedManagementRow.getByRole("button", { name: "打开", exact: true }).click();
       await expect(win.locator(".task-head-title")).toHaveText("归档轨迹会话", { timeout: 30_000 });
       const composer = win.locator("#composer-textarea");
       const composerUsable = await composer.isVisible().catch(() => false) && await composer.isEnabled().catch(() => false);
