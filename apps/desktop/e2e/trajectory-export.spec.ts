@@ -14,6 +14,7 @@ import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, revealAndClick }
  *   2. Check the suggested NDJSON filename, and the file's first and last lines.
  *   3. Check the success notice names the file and is actually visible.
  *   4. Keyboard: Escape closes the panel without reopening it, then the menu.
+ *   5. With the browser save picker, an empty 200 response aborts the picked file without writing or downloading.
  * Environment: Desktop app with a journey-owned in-memory control plane.
  * Type: mocked
  * LLM: none. WebSearch: none. PaperSources: none. MCP: none.
@@ -99,5 +100,47 @@ test("session menu refuses an empty trajectory export without downloading", { ta
   await expect(toast).toBeVisible();
   await expect(toast).toHaveCSS("opacity", "1");
   await expect(page.locator(".toast").filter({ hasText: "已导出轨迹" })).toHaveCount(0);
+  expect(downloads).toBe(0);
+});
+
+test("E2E-M07-42 the browser picker path refuses an empty 200 export without writing", { tag: "@ui-st" }, async ({ page }) => {
+  test.setTimeout(60_000);
+  await installMockApi(page, { sessions: [makeSession()] });
+  let hits = 0;
+  await page.route(/\/api\/sessions\/[^/]+\/trajectory\/export$/u, async (route) => {
+    hits += 1;
+    await route.fulfill({ body: "", contentType: "application/x-ndjson", status: 200 });
+  });
+  await page.addInitScript(() => {
+    const state = { aborts: 0, closes: 0, writes: 0 };
+    Object.defineProperty(window, "__trajectoryPicker", { configurable: true, value: state });
+    Object.defineProperty(window, "showSaveFilePicker", {
+      configurable: true,
+      value: async () => ({
+        createWritable: async () => ({
+          abort: async () => { state.aborts += 1; },
+          close: async () => { state.closes += 1; },
+          write: async () => { state.writes += 1; },
+        }),
+      }),
+    });
+  });
+  await page.goto("/");
+  let downloads = 0;
+  page.on("download", () => { downloads += 1; });
+
+  await revealAndClick(page, page.getByRole("button", { name: "会话菜单" }));
+  await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
+  await page.getByRole("menuitem", { name: "导出轨迹" }).click();
+
+  const errorToast = page.locator(".toast").filter({ hasText: "导出轨迹失败" });
+  await expect(errorToast).toBeVisible();
+  await expect(errorToast).toHaveCSS("opacity", "1");
+  await expect(page.locator(".toast").filter({ hasText: "已导出轨迹" })).toHaveCount(0);
+  const picker = await page.evaluate(() => (window as unknown as {
+    __trajectoryPicker?: { aborts: number; closes: number; writes: number };
+  }).__trajectoryPicker);
+  expect(picker).toEqual({ aborts: 1, closes: 0, writes: 0 });
+  expect(hits).toBeGreaterThanOrEqual(1);
   expect(downloads).toBe(0);
 });
