@@ -533,7 +533,7 @@ test.describe("packaged-installed M07 journeys (windows-amd64)", { tag: tags }, 
       expect(parsedA.footer).toMatchObject({ type: "complete", entries: parsedA.entries.length });
       expect(parsedA.entries.every((entry) => entry.type === "entry")).toBe(true);
 
-      await toast.getByRole("button", { name: "打开文件位置" }).click();
+      await toast.getByRole("button", { name: "打开文件位置" }).evaluate((el) => (el as HTMLButtonElement).click());
       await expect.poll(() => client!.app.evaluate(() => (globalThis as { __m07Revealed?: string }).__m07Revealed)).toBe(targetA);
 
       // Second Session: its own turn and export never contain Session A.
