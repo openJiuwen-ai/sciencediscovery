@@ -215,6 +215,16 @@ test("read-only Operation not permitted is a neutral path denial, not a sandbox 
     assert.equal(diagnostic?.code, "SANDBOX_PATH_DENIED", command);
     assert.equal(diagnostic?.path, "/Applications/probe.sh", command);
   }
+  // An unresolved log target does not turn a denied tilde/relative script
+  // operand into a write denial either.
+  const unresolvedLog = shellFailureDiagnostic(
+    1,
+    "bash: /Users/me/scripts/probe.sh: Operation not permitted\n",
+    "seatbelt",
+    { command: 'bash ~/scripts/probe.sh > "$LOG"', cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(unresolvedLog?.code, "SANDBOX_PATH_DENIED");
+  assert.equal(unresolvedLog?.path, "/Users/me/scripts/probe.sh");
 });
 
 test("positive write-intent evidence keeps SANDBOX_WRITE_DENIED", () => {
