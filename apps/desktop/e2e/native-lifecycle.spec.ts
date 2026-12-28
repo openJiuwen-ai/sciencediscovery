@@ -42,8 +42,7 @@ test.describe("Round2 native Windows lifecycle", { tag: ["@category:st", "@statu
   test("R2-APPC-006 native logs rotate at startup, capture real renderer diagnostics and tolerate a blocked log directory", { annotation: { type: "case", description: "R2-APPC-006" } }, async ({ native, product }) => {
     const directory = resolve(native.userData, "logs"), file = resolve(directory, "shell.log");
     const old = "owned old log\n" + "x".repeat(5 * 1024 * 1024);
-    await writeFile(file, old);
-    await native.restart();
+    await native.restart(async () => { await writeFile(file, old); });
     expect((await readFile(resolve(directory, "shell.log.1"), "utf8")).startsWith(old)).toBe(true);
     await native.renderer(() => { console.warn("round2 owned warning"); console.error("round2 owned error"); });
     await native.app.evaluate(async ({ BrowserWindow }, desktop) => {
@@ -59,12 +58,26 @@ test.describe("Round2 native Windows lifecycle", { tag: ["@category:st", "@statu
     // A regular file at the log-directory path causes a real mkdir/append OS
     // failure. The remainder of userData stays writable for Chromium.
     const saved = resolve(native.userData, "owned-saved-logs");
-    await rename(directory, saved); await writeFile(directory, "blocks directory creation");
+    // Swap logs/ only while Electron is stopped so no live write handle can
+    // race the directory rename on Windows.
+    let moved = false;
+    let blocked = false;
     try {
-      await native.restart();
+      await native.restart(async () => {
+        await rename(directory, saved);
+        moved = true;
+        await writeFile(directory, "blocks directory creation");
+        blocked = true;
+      });
       expect(await native.renderer(() => Boolean(document.querySelector(".app-shell")))).toBe(true);
       await native.renderer(() => console.error("cannot persist this owned diagnostic"));
       expect(await readFile(directory, "utf8")).toBe("blocks directory creation");
-    } finally { await unlink(directory); await rename(saved, directory); }
+    } finally {
+      if (moved || blocked) {
+        await native.stop();
+        if (blocked) await unlink(directory);
+        if (moved) await rename(saved, directory);
+      }
+    }
   });
 });

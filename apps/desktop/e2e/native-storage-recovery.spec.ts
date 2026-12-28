@@ -30,6 +30,28 @@ type Storage = {
 type WindowWithStorage = Window & { sdShell: { accountSessionStorage: Storage } };
 const tags = ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@arch:amd64", "@model:mock", "@mocked"];
 
+async function readOsCryptKey(userData: string): Promise<string | null> {
+  try {
+    const parsed = JSON.parse(await readFile(resolve(userData, "Local State"), "utf8")) as { os_crypt?: { encrypted_key?: unknown } };
+    return typeof parsed.os_crypt?.encrypted_key === "string" && parsed.os_crypt.encrypted_key.length > 0
+      ? parsed.os_crypt.encrypted_key
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function restartAfterKeyFlush(native: { userData: string; restart: () => Promise<void> }): Promise<{ beforeKey: string | null; afterKey: string | null }> {
+  // Chromium persists safeStorage's DPAPI-wrapped AES key asynchronously in
+  // <userData>/Local State. Wait for it to land before restarting so the next
+  // process does not mint a new key and fail to decrypt account-session.bin.
+  await expect.poll(() => readOsCryptKey(native.userData), { timeout: 15_000 }).not.toBeNull();
+  const beforeKey = await readOsCryptKey(native.userData);
+  await native.restart();
+  const afterKey = await readOsCryptKey(native.userData);
+  return { beforeKey, afterKey };
+}
+
 test.describe("Native Windows account storage boundaries", { tag: tags }, () => {
   test("removing one encrypted account value leaves the other key and ciphertext unchanged across restart", async ({ native }) => {
     await native.renderer(() => {
@@ -43,10 +65,20 @@ test.describe("Native Windows account storage boundaries", { tag: tags }, () => 
     const retained = JSON.parse(await readFile(disk, "utf8"));
     expect(retained["owned-first"]).toBeUndefined();
     expect(retained["owned-remaining"]).toBe(original["owned-remaining"]);
-    await native.restart();
-    expect(await native.renderer(() => {
+    const { beforeKey, afterKey } = await restartAfterKeyFlush(native);
+    const values = await native.renderer(() => {
       const storage = (window as WindowWithStorage).sdShell.accountSessionStorage;
       return [storage.getItem("owned-first"), storage.getItem("owned-remaining")];
+    });
+    const encryptionAvailable = await native.app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable());
+    const afterDisk = JSON.parse(await readFile(disk, "utf8"));
+    expect(values, JSON.stringify({
+      encryptionAvailable,
+      keyPreserved: beforeKey === afterKey,
+      beforeHasKey: Boolean(beforeKey),
+      afterHasKey: Boolean(afterKey),
+      afterDiskKeys: Object.keys(afterDisk).sort(),
+      ciphertextPreserved: afterDisk["owned-remaining"] === original["owned-remaining"],
     })).toEqual([null, "other account"]);
   });
 
@@ -59,7 +91,7 @@ test.describe("Native Windows account storage boundaries", { tag: tags }, () => 
     const raw = await readFile(disk, "utf8");
     expect(raw).not.toContain("😀");
     expect(JSON.parse(raw)["测".repeat(128)]).toBeTruthy();
-    await native.restart();
+    await restartAfterKeyFlush(native);
     expect(await native.renderer(() => {
       const storage = (window as WindowWithStorage).sdShell.accountSessionStorage;
       return storage.getItem("测".repeat(128)) === "😀".repeat(32768);
@@ -76,7 +108,7 @@ test.describe("Native Windows account storage boundaries", { tag: tags }, () => 
       return [storage.getItem("owned-readable"), storage.getItem("invalid-number"), storage.getItem("invalid-object")];
     })).toEqual(["still valid", null, null]);
     await native.renderer(() => (window as WindowWithStorage).sdShell.accountSessionStorage.setItem("owned-new", "saved alongside"));
-    await native.restart();
+    await restartAfterKeyFlush(native);
     expect(await native.renderer(() => {
       const storage = (window as WindowWithStorage).sdShell.accountSessionStorage;
       return [storage.getItem("owned-readable"), storage.getItem("owned-new")];
@@ -89,7 +121,7 @@ test.describe("Native Windows account storage boundaries", { tag: tags }, () => 
   test("an empty encrypted value remains present after restart until explicitly removed", async ({ native }) => {
     const disk = resolve(native.userData, "account-session.bin");
     await native.renderer(() => (window as WindowWithStorage).sdShell.accountSessionStorage.setItem("owned-empty", ""));
-    await native.restart();
+    await restartAfterKeyFlush(native);
     expect(await native.renderer(() => (window as WindowWithStorage).sdShell.accountSessionStorage.getItem("owned-empty"))).toBe("");
     expect(JSON.parse(await readFile(disk, "utf8"))["owned-empty"]).toBeTruthy();
     await native.renderer(() => (window as WindowWithStorage).sdShell.accountSessionStorage.removeItem("owned-empty"));

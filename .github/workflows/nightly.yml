@@ -236,6 +236,16 @@ jobs:
     if: needs.guard.outputs.run == 'true'
     uses: ./.github/workflows/external-st.yml
 
+  # The native Windows and macOS Desktop journeys, on the hosted runners that
+  # can run them. Report-only: the summary below states its result, and the
+  # night's packages do not yet depend on it. desktop-native-e2e.yml says what
+  # each platform covers and which cases still need a self-hosted host.
+  desktop-native:
+    name: Native Desktop E2E
+    needs: [guard, stamp]
+    if: needs.guard.outputs.run == 'true'
+    uses: ./.github/workflows/desktop-native-e2e.yml
+
   # Every scheduled night mirrors its build; a dispatch does when it asked to.
   # It writes the release's own names, so a hand-run Package dispatch of the same
   # date replaces this build, which is how a night's bad package gets corrected.
@@ -312,7 +322,7 @@ jobs:
   # outcome of every gate job in the run summary.
   report:
     name: Report the outcome
-    needs: [guard, stamp, gate, st-external, publish-gitcode, publish-obs]
+    needs: [guard, stamp, gate, st-external, desktop-native, publish-gitcode, publish-obs]
     if: always() && needs.guard.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -327,6 +337,7 @@ jobs:
         env:
           RESULT: ${{ needs.gate.result }}
           EXTERNAL_ST_RESULT: ${{ needs.st-external.result }}
+          NATIVE_DESKTOP_RESULT: ${{ needs.desktop-native.result }}
           GITCODE_RESULT: ${{ needs.publish-gitcode.result }}
           OBS_RESULT: ${{ needs.publish-obs.result }}
           VERSION: ${{ needs.stamp.outputs.version }}
@@ -338,6 +349,7 @@ jobs:
             echo
             echo "Gate: **${RESULT}** for \`${GITHUB_SHA}\`"
             echo "Linux external ST: **${EXTERNAL_ST_RESULT}**"
+            echo "Native Desktop E2E (Windows and macOS): **${NATIVE_DESKTOP_RESULT}** (reported; does not gate the upload)"
             echo "GitCode daily upload: **${GITCODE_RESULT}**"
             echo "OBS upload: **${OBS_RESULT}**"
             echo
