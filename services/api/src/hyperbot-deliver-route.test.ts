@@ -205,6 +205,24 @@ function hyperbotEnvSnapshot(): Record<string, string | undefined> {
   ].map((key) => [key, process.env[key]]));
 }
 
+/** The steer-only (Hyperbot gateway) executor shape: deliverySupported=false,
+ *  steerSupported=true. No server is needed for route tests that never submit
+ *  an execution. */
+function steerOnlyHyperbotEnv(url: string): Record<string, string | undefined> {
+  return {
+    SCIENCE_AGENT_EXECUTOR: "hyperbot",
+    SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: "science-hyperbot-gateway-fixture-token",
+    SCIENCE_AGENT_HYPERBOT_MODEL: undefined,
+    SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-gateway",
+    SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN: undefined,
+    SCIENCE_AGENT_HYPERBOT_TOKEN: "science-hyperbot-fixture-token",
+    SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG: undefined,
+    SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION: undefined,
+    SCIENCE_AGENT_HYPERBOT_URL: url,
+    SCIENCE_AGENT_HYPERBOT_BOT_ID: undefined,
+  };
+}
+
 test("sending a queued message now steers a Hyperbot gateway turn instead of waiting for the next run", async (context) => {
   const token = "science-hyperbot-fixture-token";
   const gatewayToken = "science-hyperbot-gateway-fixture-token";
@@ -686,4 +704,149 @@ test("a backend that cannot steer or deliver refuses the press instead of answer
   const after = (await listRuns(origin, sessionId)).find((run) => run.id === queued.id)!;
   assert.equal(after.status, "queued", "the refused press leaves the row in the queue");
   assert.equal(after.sendNowRequestedAt, undefined, "it is not marked as accepted");
+  assert.equal(after.consumedByRunId, undefined);
+  assert.equal(after.userMessageId, undefined);
+  assert.equal(after.finishedAt, undefined);
+  assert.equal((await getSession(origin, sessionId)).messages.length, 0, "no steer message was written");
+});
+
+
+test("a steer-only backend refuses deliver with waiting on a blocked configuration-wait turn and leaves the row queued", async (context) => {
+  const restoreEnv = setHyperbotEnv(hyperbotEnvSnapshot(), steerOnlyHyperbotEnv("http://127.0.0.1:1"));
+  context.after(restoreEnv);
+
+  const { origin, dataDir } = await startApi(context, "hyperbot-waiting-deliver");
+  const { sessionId } = await createModelAndSession(origin, "http://127.0.0.1:1");
+
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const settingsSnapshot = store.resolveRuntimeSettings(sessionId).effective;
+  const blocked = await store.createSessionRun({ prompt: "Blocked configuration turn", sessionId, settingsSnapshot });
+  await store.updateSessionRun(sessionId, blocked.id, {
+    configurationCheckpoint: {
+      committedAt: new Date().toISOString(),
+      requestId: "req-blocked-deliver",
+      stopGeneration: store.notifications.generation(sessionId),
+    },
+    configurationWait: true,
+    status: "blocked",
+  });
+  const queued = await store.createSessionRun({ prompt: "Stay queued while blocked", sessionId, settingsSnapshot });
+  const messagesBefore = await store.readMessages(sessionId);
+  store.close();
+
+  const response = await fetch(`${origin}/api/sessions/${sessionId}/runs/${queued.id}/deliver`, {
+    headers: authorization,
+    method: "POST",
+  });
+  const body = await response.json() as { code?: string; details?: { reason?: string } };
+  assert.equal(response.status, 409);
+  assert.equal(body.code, "DELIVER_NOT_ACCEPTED");
+  assert.equal(body.details?.reason, "waiting", "the blocked turn reports waiting, not not_deliverable");
+
+  const runs = await listRuns(origin, sessionId);
+  const afterBlocked = runs.find((run) => run.id === blocked.id)!;
+  assert.equal(afterBlocked.status, "blocked");
+  assert.equal(afterBlocked.configurationWait, true);
+  const afterQueued = runs.find((run) => run.id === queued.id)!;
+  assert.equal(afterQueued.status, "queued");
+  assert.equal(afterQueued.consumedByRunId, undefined);
+  assert.equal(afterQueued.userMessageId, undefined);
+  assert.equal(afterQueued.finishedAt, undefined);
+  assert.equal(afterQueued.sendNowRequestedAt, undefined);
+  assert.equal(afterQueued.directSend, undefined);
+  const detail = await getSession(origin, sessionId);
+  assert.equal(detail.messages.length, messagesBefore.length, "waiting refusal writes no steer message");
+  const events = await listRunEvents(origin, sessionId, queued.id);
+  assert.equal(events.some((record) =>
+    record.event.type === "run.status" && record.event.status === "cancelled"), false,
+  "the row was not claimed and released");
+});
+
+test("idle send-now on a steer-only backend still starts the queued row", async (context) => {
+  const hyperbotServer = createHttpServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/host-executions" && request.method === "POST") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const submission = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { externalId: string };
+        response.writeHead(202, { "content-type": "application/json" }).end(JSON.stringify({
+          externalId: submission.externalId,
+          run: { id: "host-run", attempt: 0, state: "succeeded", output: "done" },
+        }));
+        return;
+      }
+      const match = /^\/v1\/host-executions\/([^/]+)(?:\/(events))?$/u.exec(url.pathname);
+      if (match) {
+        const externalId = decodeURIComponent(match[1]!);
+        if (match[2] === "events") {
+          const cursor = Number(request.headers["last-event-id"] ?? "0");
+          response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+          if (cursor < 1) {
+            response.end(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: "host-run", attempt: 0, type: "run.state_changed", state: "succeeded" })}\n\n`);
+          } else {
+            response.end();
+          }
+          return;
+        }
+        if (request.method === "GET") {
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+            externalId,
+            run: { id: "host-run", attempt: 0, state: "succeeded", output: "done" },
+          }));
+          return;
+        }
+      }
+      response.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "not_found" }));
+    })().catch((failure: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(failure));
+    });
+  });
+  await new Promise<void>((listening) => hyperbotServer.listen(0, "127.0.0.1", listening));
+  context.after(() => new Promise<void>((done) => {
+    hyperbotServer.close(() => done());
+    hyperbotServer.closeAllConnections();
+  }));
+  const restoreEnv = setHyperbotEnv(hyperbotEnvSnapshot(),
+    steerOnlyHyperbotEnv(`http://127.0.0.1:${(hyperbotServer.address() as AddressInfo).port}`));
+  context.after(restoreEnv);
+
+  const { origin, dataDir } = await startApi(context, "hyperbot-idle-send-now");
+  const { sessionId } = await createModelAndSession(origin, "http://127.0.0.1:1");
+
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const settingsSnapshot = store.resolveRuntimeSettings(sessionId).effective;
+  const queued = await store.createSessionRun({ prompt: "Send me now while idle", sessionId, settingsSnapshot });
+  store.close();
+
+  const response = await fetch(`${origin}/api/sessions/${sessionId}/runs/${queued.id}/send-now`, {
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(response.status, 200);
+  const marked = await response.json() as SessionRun;
+  assert.equal(marked.id, queued.id);
+  assert.equal(marked.directSend, true, "send-now marks the waiting row direct-send");
+
+  const starting = await waitUntil(
+    () => listRunEvents(origin, sessionId, queued.id),
+    (records) => records.some((record) => record.event.type === "run.status" && record.event.status === "running"),
+    { description: "idle send-now row starting" },
+  );
+  assert.ok(starting.some((record) => record.event.type === "run.status" && record.event.status === "running"),
+    "the scheduler started the idle queued row");
+  const settled = await waitUntil(
+    () => listRuns(origin, sessionId),
+    (runs) => {
+      const run = runs.find((entry) => entry.id === queued.id);
+      return run !== undefined && !["queued", "running", "blocked"].includes(run.status);
+    },
+    { description: "idle send-now row leaving the queue" },
+  );
+  const after = settled.find((run) => run.id === queued.id)!;
+  assert.notEqual(after.status, "queued", "the row left the idle queue and ran");
+  assert.equal(after.directSend, true);
 });

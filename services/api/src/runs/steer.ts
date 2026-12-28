@@ -54,17 +54,21 @@ export class SteerInbox implements SteerControl {
 
   constructor(private readonly onApplied: (messages: readonly ChatMessage[]) => void) {}
 
-  /** Why this text cannot join the run, or `undefined` when it can. */
-  acceptance(content: string): SteerRefusal | undefined {
+  /** Why this text cannot join the run, or `undefined` when it can. The budget
+   *  counts the model-facing text (`promptContent` when composer references
+   *  expand it), because that is what every later model request re-attaches. */
+  acceptance(content: string, promptContent?: string): SteerRefusal | undefined {
     if (this.entries.size >= MAX_STEERS_PER_RUN) return "too_many";
-    const attached = [...this.entries.values()].reduce((total, entry) => total + entry.message.content.length, 0);
-    return attached + content.length > MAX_STEER_CHARS_PER_RUN ? "too_large" : undefined;
+    const attached = [...this.entries.values()].reduce((total, entry) =>
+      total + (entry.promptContent ?? entry.message.content).length, 0);
+    const modelText = promptContent ?? content;
+    return attached + modelText.length > MAX_STEER_CHARS_PER_RUN ? "too_large" : undefined;
   }
 
   /** `false` means the run ended or its budget filled before the write landed:
    *  the caller must not claim delivery. */
   push(message: ChatMessage, promptContent?: string): boolean {
-    if (this.closed || this.acceptance(message.content) !== undefined) return false;
+    if (this.closed || this.acceptance(message.content, promptContent) !== undefined) return false;
     this.entries.set(message.id, { message, ...(promptContent !== undefined ? { promptContent } : {}) });
     return true;
   }

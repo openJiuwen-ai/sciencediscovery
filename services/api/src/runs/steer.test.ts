@@ -23,7 +23,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
 import { isRunnableQueuedRun, SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
 import { deliverSessionRunBySteer, isSteerReplayable, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
-import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
+import { getSteerInbox, MAX_STEER_CHARS_PER_RUN, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 
@@ -99,11 +99,13 @@ function fakeStore(run: Partial<SessionRun>, options: {
         await options.appendGate.release;
       }
       if (options.closeInboxOnAppend) releaseSteerInbox("run-1");
+      const references = Array.isArray(args[4]) ? args[4] as ChatMessage["references"] : undefined;
       return {
         content: String(args[2]),
         createdAt: new Date().toISOString(),
         id: `steer-message-${appended.length}`,
         kind: args[6] as ChatMessage["kind"],
+        ...(references?.length ? { references: structuredClone(references) } : {}),
         role: "user",
         runId: args[9] as string | undefined,
       } satisfies ChatMessage;
@@ -222,6 +224,66 @@ test("the run refuses a steer that would overflow its character budget", async (
     assert.equal((failure.details as { reason?: string } | undefined)?.reason, "too_large");
     assert.equal(appended.length, 1);
   } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+test("the steer budget counts model-facing promptContent and sums it across entries", () => {
+  const inbox = new SteerInbox(() => {});
+  const expanded = "x".repeat(MAX_STEER_CHARS_PER_RUN - 10);
+  const first = { ...message("s1"), content: "short" };
+  assert.equal(inbox.acceptance("short", expanded), undefined, "the expanded text fits when it is the only steer");
+  assert.equal(inbox.push(first, expanded), true);
+  assert.equal(inbox.acceptance("short", "y".repeat(11)), "too_large",
+    "the budget sums the stored model-facing text, not the short body");
+  assert.equal(inbox.push({ ...message("s2"), content: "short" }, "y".repeat(11)), false);
+  assert.equal(inbox.pending().length, 1, "the over-budget steer is not accepted");
+});
+
+test("a steer with expanded references is refused before writing when its model-facing text exceeds the budget", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const { appended, store } = fakeStore({});
+  const references = [{ id: "long-file", kind: "workspace_file" as const, label: "long.txt", path: "x".repeat(20_000) }];
+  try {
+    const failure = await refusal(steerSessionRun(store, "session-1", "run-1", "short", { references }));
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "too_large");
+    assert.equal(appended.length, 0, "an over-budget steer is refused before the message is persisted");
+    assert.equal(inbox.all().length, 0);
+  } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+test("a budget filled while a steer with expanded references is being written reports too_large, not run-ended", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const existing = { ...message("existing"), content: "short" };
+  assert.equal(inbox.push(existing, "e".repeat(10_000)), true);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { appended, published, rejected, store } = fakeStore({}, {
+    appendGate: { at: 1, entered: entered.resolve, release: release.promise },
+  });
+  const references = [{ id: "long-file", kind: "workspace_file" as const, label: "long.txt", path: "x".repeat(3_000) }];
+  try {
+    const pending = steerSessionRun(store, "session-1", "run-1", "short", { references });
+    await entered.promise;
+    // Another steer fills the model-facing budget while this one is being
+    // persisted. The incoming body is still short, so only the expanded text
+    // crosses the limit when push re-checks it.
+    const raced = { ...message("raced"), content: "short" };
+    assert.equal(inbox.push(raced, "r".repeat(4_000)), true);
+    release.resolve();
+    const failure = await refusal(pending);
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "too_large");
+    assert.equal(appended.length, 1, "the attempt was persisted before the race was discovered");
+    assert.deepEqual(rejected, ["steer-message-1"], "the refused attempt is marked rejected, not delivered");
+    assert.deepEqual(published, [], "a refused steer is not announced on the run stream");
+  } finally {
+    release.resolve();
     releaseSteerInbox("run-1");
   }
 });
@@ -770,5 +832,36 @@ test("restart recovery requeues an unapplied steer claim whose consuming run sta
       "the blocked consuming run was not interrupted");
   } finally {
     recovered.close();
+  }
+});
+
+
+test("deliverSessionRunBySteer refuses a queued reference-heavy steer with too_large without consuming the row", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "expanded-too-large");
+  const references = Array.from({ length: 16 }, (_, index) => ({
+    id: `workspace-${index}`,
+    kind: "workspace_file" as const,
+    label: `file-${index}.txt`,
+    path: `${"x".repeat(1_100)}-${index}`,
+  }));
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, { references });
+  registerSteerInbox(fixture.active.id, new SteerInbox(() => {}));
+  try {
+    const failure = await refusal(deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id));
+    assert.equal(failure.code, "DELIVER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "too_large");
+    const target = await fixture.store.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(target?.status, "queued", "the refused queued row stays in the queue");
+    assert.equal(target?.consumedByRunId, undefined);
+    assert.equal(target?.userMessageId, undefined);
+    assert.equal(target?.finishedAt, undefined);
+    assert.equal(target?.directSend, undefined);
+    assert.equal((await fixture.store.readMessages(fixture.session.id)).length, 0,
+      "no over-budget steer message was persisted");
+    assert.equal((await fixture.store.getSessionRun(fixture.session.id, fixture.active.id))?.status, "running",
+      "the active turn is untouched");
+  } finally {
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
   }
 });
