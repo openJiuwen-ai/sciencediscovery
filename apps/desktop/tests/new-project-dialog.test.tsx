@@ -25,7 +25,7 @@ import assert from "node:assert/strict";
 
 import React from "react";
 
-import { TEXT } from "../src/text.js";
+import { getLanguage, setLanguage, TEXT } from "../src/text.js";
 import { NewProjectDialog } from "../src/views/NewProjectDialog.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -35,6 +35,38 @@ function buttons(renderer: ReactTestRenderer) {
 
 function buttonWithLabel(renderer: ReactTestRenderer, label: string) {
   return buttons(renderer).find((node) => JSON.stringify(node.props.children).includes(label));
+}
+
+async function withWindow<T>(value: unknown, body: () => Promise<T> | T): Promise<T> {
+  const host = globalThis as { window?: unknown };
+  const previous = host.window;
+  host.window = value;
+  try {
+    return await body();
+  } finally {
+    if (previous === undefined) delete host.window;
+    else host.window = previous;
+  }
+}
+
+async function renderDialog(painted: (view: ReactTestRenderer) => void): Promise<void> {
+  let view!: ReactTestRenderer;
+  await act(async () => {
+    view = create(
+      <NewProjectDialog
+        accept={TEXT.menu.confirm}
+        onCancel={() => undefined}
+        onSubmit={() => undefined}
+        projects={[]}
+        title={TEXT.sidebar.newProject}
+      />,
+    );
+  });
+  try {
+    painted(view);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
 }
 
 describe("the new-Project dialog", () => {
@@ -104,5 +136,46 @@ describe("the new-Project dialog", () => {
     const accept = buttonWithLabel(view, TEXT.menu.confirm);
     await act(async () => { accept!.props.onClick(); });
     assert.deepEqual(submitted, [{ name: "Managed", root: undefined }]);
+  });
+
+  it("shows the Windows-only unsandboxed warning only on win32 in both locales", async () => {
+    const previousLanguage = getLanguage();
+    const shellBridge = { open: async () => ({ ok: true }), pick: async () => ({ path: "/home/me/repo" }) };
+    try {
+      for (const language of ["zh-CN", "en"] as const) {
+        setLanguage(language);
+        const hint = TEXT.projectFolders.hint;
+        const warning = TEXT.projectFolders.windowsUnsandboxed;
+        assert.ok(warning.length > 0, "the Windows warning has copy in both locales");
+        assert.ok(!hint.includes(warning), "the shared hint stays platform-neutral");
+        if (language === "zh-CN") {
+          assert.doesNotMatch(hint, /Windows|沙箱/u);
+          assert.match(warning, /Windows 上运行的命令没有操作系统级沙箱隔离/u);
+        } else {
+          assert.doesNotMatch(hint, /Windows|sandbox/iu);
+          assert.match(warning, /Commands run on Windows have no operating-system sandbox isolation/u);
+        }
+
+        const cases: Array<{ label: string; window: unknown; warning: boolean }> = [
+          { label: "win32", window: { sdShell: { platform: "win32", projectFolders: shellBridge } }, warning: true },
+          { label: "darwin", window: { sdShell: { platform: "darwin", projectFolders: shellBridge } }, warning: false },
+          { label: "no shell", window: {}, warning: false },
+          { label: "no window", window: undefined, warning: false },
+        ];
+        for (const testCase of cases) {
+          await withWindow(testCase.window, () => renderDialog((view) => {
+            const painted = JSON.stringify(view.toJSON());
+            assert.ok(painted.includes(hint), `${language} ${testCase.label} keeps the general folder hint`);
+            assert.equal(
+              painted.includes(warning),
+              testCase.warning,
+              `${language} ${testCase.label} ${testCase.warning ? "shows" : "hides"} the Windows warning`,
+            );
+          }));
+        }
+      }
+    } finally {
+      setLanguage(previousLanguage);
+    }
   });
 });

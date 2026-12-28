@@ -17,6 +17,7 @@ import { createPortal } from "react-dom";
 
 import type { Project } from "../api/types.js";
 import { commitsOnEnter } from "../app/ime-enter.js";
+import { localContextPlatform } from "../app/local-context.js";
 import { projectWithName } from "../app/project-name.js";
 import { projectFolderBridge } from "../app/shell-bridge.js";
 import { TEXT } from "../text.js";
@@ -52,6 +53,7 @@ export function NewProjectDialog({ accept, onCancel, onSubmit, projects, restore
   const [externalRoot, setExternalRoot] = useState<string>();
   const [problem, setProblem] = useState<string>();
   const bridge = projectFolderBridge();
+  const platform = localContextPlatform();
 
   useTopmostEscape(onCancel);
   // The same two rules every modal follows: Escape closes it, the focus waits
@@ -139,6 +141,9 @@ export function NewProjectDialog({ accept, onCancel, onSubmit, projects, restore
               </button>
             )}
             <small className="form-field-hint">{TEXT.projectFolders.hint}</small>
+            {platform === "win32" ? (
+              <small className="form-field-hint">{TEXT.projectFolders.windowsUnsandboxed}</small>
+            ) : null}
           </div>
         </div>
         <footer className="modal-footer">
