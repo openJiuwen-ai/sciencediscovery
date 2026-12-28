@@ -226,15 +226,23 @@ const SHELL_REDIRECT_FAILURE = /^(?:[^\s:]*[\\/])?(?:ba|da|z|k)?sh(?:\.exe)?: (?
 /** BSD `cp`/`mv` print a bare destination path: `cp: /dst: Operation not permitted`. */
 const BSD_COPY_MOVE_DESTINATION = /^\s*(?:[^\s:]*[\\/])?(cp|mv):\s+(?:'[^']+'|"[^"]+"|\/\S+):\s*Operation not permitted\s*$/u;
 
-/** Find the target words of shell output redirections in a command line. */
+/**
+ * Find the target words of shell output redirections in a command line,
+ * including attached forms (`printf x>/path`, `printf x 2>/path`). An fd
+ * duplication (`2>&1`, `>&-`) has no file target, so the `&` cannot start one.
+ */
 function redirectTargets(command: string): string[] {
   const targets: string[] = [];
-  const pattern = /(?:^|[\s;&|()])(?:\d+)?(?:>>?|>\||<>)\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|()<>]+))/gu;
+  const pattern = /(?:\d+)?(?:>>?|>\||<>)\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|()<>'"]+))/gu;
   for (const match of command.matchAll(pattern)) {
     const target = match[1] ?? match[2] ?? match[3];
     if (target !== undefined && target.length > 0) targets.push(target);
   }
   return targets;
+}
+
+function hasUnresolvedRedirect(command: string): boolean {
+  return redirectTargets(command).some((target) => /[$`~]/u.test(target));
 }
 
 function commandWritesToPath(command: string, path: string, cwd: string | undefined): boolean {
@@ -319,7 +327,14 @@ function hasWriteIntent(stderr: string, path: string, context?: ShellFailureCont
     if (bsdCopyMove !== null) {
       if (!hasCommand || commandCopyOrMoveWritesToPath(context!.command!, path, context!.cwd, bsdCopyMove[1])) return true;
     }
-    if (!hasCommand && SHELL_REDIRECT_FAILURE.test(line) && line.includes(path)) return true;
+    if (SHELL_REDIRECT_FAILURE.test(line) && line.includes(path)) {
+      if (!hasCommand) return true;
+      // A redirection whose target could not be resolved ($VAR, ~, backticks)
+      // may be the denied path bash just reported; a resolved non-matching
+      // target (for example `bash /Applications/probe.sh > /tmp/log`) keeps
+      // the read/exec failure neutral.
+      if (hasUnresolvedRedirect(context!.command!)) return true;
+    }
   }
   // Some failures name only the errno (for example a script's own message), so
   // an explicit redirection to the denied path in the executed command is the
