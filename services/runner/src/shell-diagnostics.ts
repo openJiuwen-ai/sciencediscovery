@@ -153,12 +153,17 @@ function stripShellQuotes(token: string): string {
   return trimmed;
 }
 
-/** The destination path of BSD `mv: rename <src> to <dst>: Operation not permitted`. */
-function bsdMoveRenameDestination(line: string): string | undefined {
-  const match = /^\s*(?:[^\s:]*[\\/])?mv:\s+rename\s+.+?\s+to\s+(.+?):\s*Operation not permitted\s*$/u.exec(line);
+/** The source and destination of BSD `mv: rename <src> to <dst>: Operation not permitted`. */
+function bsdMoveRenamePaths(line: string): { source: string; destination: string } | undefined {
+  const match = /^\s*(?:[^\s:]*[\\/])?mv:\s+rename\s+(.+?)\s+to\s+(.+?):\s*Operation not permitted\s*$/u.exec(line);
   if (match === null) return undefined;
-  const destination = stripShellQuotes(match[1]!);
-  return destination.startsWith("/") ? destination : undefined;
+  return { source: stripShellQuotes(match[1]!), destination: stripShellQuotes(match[2]!) };
+}
+
+/** The absolute destination path of a BSD move rename line. */
+function bsdMoveRenameDestination(line: string): string | undefined {
+  const destination = bsdMoveRenamePaths(line)?.destination;
+  return destination?.startsWith("/") ? destination : undefined;
 }
 
 /**
@@ -345,15 +350,26 @@ function commandCopyOrMoveWritesToPath(
   return false;
 }
 
+function isInsideContextWritableRoot(target: string, context?: ShellFailureContext): boolean {
+  if (context?.writableRoots === undefined || context.cwd === undefined) return false;
+  return isInsideWritableRoot(target, context.cwd, context.writableRoots) === true;
+}
+
 function hasWriteIntent(stderr: string, path: string, context?: ShellFailureContext): boolean {
   const hasCommand = context?.command !== undefined;
   for (const line of stderr.split(/\r?\n/u)) {
     if (!/Operation not permitted/u.test(line)) continue;
     if (WRITE_FAILURE_WORDING.test(line)) return true;
     if (WRITE_ONLY_UTILITY_LINE.test(line)) return true;
-    if (bsdMoveRenameDestination(line) !== undefined) return true;
+    const bsdRename = bsdMoveRenamePaths(line);
+    if (bsdRename !== undefined) {
+      // A rename into the writable workspace can fail on its read-only source;
+      // only a destination outside the writable roots is write evidence.
+      if (!isInsideContextWritableRoot(bsdRename.destination, context)) return true;
+    }
     const bsdCopyMove = BSD_COPY_MOVE_DESTINATION.exec(line);
     if (bsdCopyMove !== null) {
+      if (isInsideContextWritableRoot(path, context)) continue;
       if (!hasCommand || commandCopyOrMoveWritesToPath(context!.command!, path, context!.cwd, bsdCopyMove[1])) return true;
     }
     if (SHELL_REDIRECT_FAILURE.test(line) && line.includes(path)) {
@@ -406,18 +422,28 @@ function sandboxWriteDenied(
   // cannot write its own output file has a script problem, not a sandbox one.
   // A successful command that logged a denial is likewise not explained by it.
   if (!path || exitCode === 0 || (sandbox !== "seatbelt" && sandbox !== "bubblewrap")) return undefined;
-  if (!hasWriteIntent(stderr, path, context)) {
+  let diagnosticPath = path;
+  for (const line of stderr.split(/\r?\n/u)) {
+    const rename = bsdMoveRenamePaths(line);
+    if (rename === undefined || !isInsideContextWritableRoot(rename.destination, context)) continue;
+    // The workspace destination is writable, so the refusal may come from the
+    // read-only source; report that source neutrally instead of claiming the
+    // workspace path was refused.
+    diagnosticPath = resolvedOperand(rename.source, context?.cwd) ?? rename.source;
+    break;
+  }
+  if (!hasWriteIntent(stderr, diagnosticPath, context)) {
     return {
       code: "SANDBOX_PATH_DENIED",
-      path,
-      instruction: `The sandbox refused access to "${path}" (Operation not permitted), and the failure alone does not confirm a modification to that path. Treat this as a read/access denial: the path is outside the sandbox's readable scope. If the command needs to read this host location, call request_directory_access with the exact absolute path the user named, then pass the returned directory_authorization_id in a new run_shell call; do not retry the same command unchanged.`,
+      path: diagnosticPath,
+      instruction: `The sandbox refused access to "${diagnosticPath}" (Operation not permitted), and the failure alone does not confirm a modification to that path. Treat this as a read/access denial: the path is outside the sandbox's readable scope. If the command needs to read this host location, call request_directory_access with the exact absolute path the user named, then pass the returned directory_authorization_id in a new run_shell call; do not retry the same command unchanged.`,
     };
   }
-  const example = `./${path.split("/").pop() || "output"}`;
+  const example = `./${diagnosticPath.split("/").pop() || "output"}`;
   return {
     code: "SANDBOX_WRITE_DENIED",
-    path,
-    instruction: `The sandbox allows writes only inside the workspace and its private temp directory, and "${path}" is outside both. Write the result under the workspace (${sandbox === "seatbelt" ? "the directory the shell already starts in" : "the agent sees it as /workspace"}) instead of a system location, for example ${example} (a relative path resolves inside the workspace), and do not retry the same command unchanged.`,
+    path: diagnosticPath,
+    instruction: `The sandbox allows writes only inside the workspace and its private temp directory, and "${diagnosticPath}" is outside both. Write the result under the workspace (${sandbox === "seatbelt" ? "the directory the shell already starts in" : "the agent sees it as /workspace"}) instead of a system location, for example ${example} (a relative path resolves inside the workspace), and do not retry the same command unchanged.`,
   };
 }
 
