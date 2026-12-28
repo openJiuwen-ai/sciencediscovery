@@ -476,7 +476,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
    * Purpose: Verify the installed client renders a checkpoint card from a scripted loopback model, confirms and adjusts it with exact replies and persists the fence.
    * Steps:
    *   1. Send a design command through the create dialog; assert the confirm card and no automatic POST.
-   *   2. Confirm the card while the next reply is delayed; assert busy-disabled buttons, one exact reply, and folding.
+   *   2. Confirm the card while the next reply is delayed; assert the answered card folds and one exact reply is sent.
    *   3. Adjust the next card inside the card, assert one exact reply and persisted user/assistant messages.
    * Environment: Installed Windows x64 client with HyperBot stack, isolated userData/dataDir and scripted loopback model.
    * Type: mocked
@@ -548,11 +548,15 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
       expect(messagePosts).toHaveLength(1);
       expect(JSON.parse(messagePosts[0]!).content).toContain("/evolve-design --algorithm puct --allow-direct 检查点任务");
 
-      // Confirm: one exact reply, buttons disabled while the delayed turn runs.
+      // Confirm: one exact reply while the delayed turn holds the next card.
       await firstCard.getByRole("button", { name: "确认，继续" }).click();
       await expect.poll(() => messagePosts.length, { timeout: 15_000 }).toBe(2);
       expect(JSON.parse(messagePosts[1]!).content).toBe("确认检查点 1/3，继续。");
-      await expect(firstCard.getByRole("button", { name: "确认，继续" })).toBeDisabled();
+      // The answered card folds as soon as its user reply is written; the next
+      // card is held by the delayed model reply, so no second POST is made.
+      await expect(firstCard).toHaveClass(/is-folded/);
+      await expect(firstCard).toContainText("检查点已回答");
+      expect(messagePosts).toHaveLength(2);
       const secondCard = win.locator(".evolve-checkpoint").nth(1);
       await expect(secondCard).toBeVisible({ timeout: 60_000 });
       await expect(secondCard).toHaveAttribute("data-step", "2");
