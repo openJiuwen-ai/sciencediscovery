@@ -254,7 +254,7 @@ import type { EvolveRunProposal } from "@sciencediscovery/schema";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
 import type { EvolutionStore } from "../evolution/store.js";
 import { createRequestExecutionContext } from "../agent-run/request-execution.js";
-import { createWorkspaceExecutionBindings } from "../agent-run/workspace-bindings.js";
+import { createWorkspaceExecutionBindings, type WorkspaceExecutionBindingOptions } from "../agent-run/workspace-bindings.js";
 import { prepareSkillSandbox, skillPackageSetHash } from "../skill-sandbox.js";
 import { remoteWorkspaceKey, syncRemoteWorkspace } from "../remote-runner.js";
 import {
@@ -309,6 +309,21 @@ export function canUseJiuwenSwarmApproval(action: PermissionAction, resource: st
   if (action === "connector" && resource.startsWith("ptc:")) return false;
   return action !== "direct_code" && action !== "sandbox_network"
     && description?.kind !== "web" && !neverAutoApproves(action);
+}
+
+/**
+ * Subagent workspaces are managed directories under the data root, so an
+ * external Project's folder must not become their Runner workspace root. The
+ * subagent still inherits the Project's prompt/tool exposure and runtime
+ * restriction through these separate option sets.
+ */
+export function subagentExternalWorkspaceOptions(workspaceExternalRoot: string | undefined): {
+  workspace: Pick<WorkspaceAgentOptions, "workspaceExternalRoot">;
+  bindings: Pick<WorkspaceExecutionBindingOptions, "externalWorkspaceProject">;
+} {
+  return workspaceExternalRoot
+    ? { workspace: { workspaceExternalRoot }, bindings: { externalWorkspaceProject: true } }
+    : { workspace: {}, bindings: {} };
 }
 
 const PRIMARY_TOOL_INPUT_FIELDS = ["code", "command", "query", "path", "url", "prompt", "content", "text", "input"];
@@ -3055,7 +3070,9 @@ async function executeAgentRun(
             responseSink: requestExecution.responseSink,
           });
           let subagentRunHandle: ReturnType<typeof runSubagentTask> | undefined;
+          const subagentExternal = subagentExternalWorkspaceOptions(workspaceExternalRoot);
           const subagentWorkspace: CreditBackedWorkspaceOptions = {
+            ...subagentExternal.workspace,
             pluginSettings: settingsSnapshot.plugins,
             ...(unsandboxedExecution !== undefined ? { unsandboxedExecution } : {}),
             ...(uiLocale ? { outputLanguage: uiLocale } : {}),
@@ -3104,6 +3121,7 @@ async function executeAgentRun(
               })) } : {}),
               ...(subagentSkillPackagesRoot ? { skillPackagesRoot: subagentSkillPackagesRoot } : {}),
               ...(scientificEnvironments ? { scientificEnvironments } : {}),
+              ...subagentExternal.bindings,
               sessionId,
               store,
               workspaceRoot: subagentWorkspaceRoot,
