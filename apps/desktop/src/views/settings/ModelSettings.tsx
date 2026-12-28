@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { ApiClient } from "../../api/client.js";
-import { CREDITS_PROVIDER_NAME, isCreditsModel } from "../../auth/credits-model.js";
+import { isCreditsModel, isCreditsProvider } from "../../auth/credits-model.js";
 import {
   clearModelTestResult,
   deleteModel,
@@ -485,7 +485,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     // The credits model is owned by the signed-in account: signed out,
     // it stays on the list so the user knows it exists, but none of its
     // actions work until the next sign-in.
-    const unavailable = !signedIn && provider?.name === CREDITS_PROVIDER_NAME;
+    const unavailable = !signedIn && isCreditsModel(profile, provider);
     // A credits model the gateway no longer lists: it cannot run, so this row
     // offers nothing but removing it. `staleModelIds` is absent until the
     // gateway's list has answered, and then nothing is retired. Signed out
@@ -910,7 +910,7 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
    * can be done to it.
    */
   const renderProviderCard = (provider: ModelProvider, profiles: readonly ModelProfile[]) => {
-    const unavailable = !signedIn && provider.name === CREDITS_PROVIDER_NAME;
+    const unavailable = !signedIn && isCreditsProvider(provider);
     const newest = newestConnectivityTest(profiles);
     const credential = credentialState(provider);
     return (
@@ -961,8 +961,15 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     // No provider record means no current provider name to take the place of
     // the one stored on the profile; the card keeps the whole stored name.
     const name = providerName(profile.name);
+    // A standalone credits profile has no provider half, so the profile's own
+    // gateway URL is what marks it unavailable while signed out.
+    const unavailable = !signedIn && isCreditsModel(profile, undefined);
     return (
-      <section aria-label={name} className="model-provider-card is-standalone" key={`standalone:${profile.id}`}>
+      <section
+        aria-label={name}
+        className={`model-provider-card is-standalone${unavailable ? " is-unavailable" : ""}`}
+        key={`standalone:${profile.id}`}
+      >
         <header className="model-provider-head">
           <span
             aria-hidden="true"
@@ -973,9 +980,10 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
             <div className="model-provider-title">
               <h3>{name}</h3>
               <Tag tone="off">{TEXT.settings.model.standalone}</Tag>
+              {unavailable ? <Tag tone="off">{TEXT.settings.model.requiresSignIn}</Tag> : null}
             </div>
             <div className="model-provider-meta">
-              <span>{TEXT.settings.model.standaloneHint}</span>
+              {unavailable ? null : <span>{TEXT.settings.model.standaloneHint}</span>}
             </div>
           </div>
         </header>
