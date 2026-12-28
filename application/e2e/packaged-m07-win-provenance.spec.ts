@@ -821,7 +821,14 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           gate.held.resolve();
           await gate.release.promise;
           try {
-            await route.continue();
+            // The dialog may have been closed while the response was held,
+            // aborting the fetch. Never let a cancelled route stall teardown.
+            await Promise.race([
+              route.continue(),
+              new Promise((resolve) => setTimeout(resolve, 1_500)),
+            ]);
+          } catch {
+            // The request was already cancelled by the renderer.
           } finally {
             gate.active -= 1;
             if (gate.active === 0) gate.done.resolve();
@@ -831,7 +838,10 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       const releaseHeld = async (versionId: string) => {
         const gate = holdGate;
         gate?.release.resolve();
-        await gate?.done.promise;
+        await Promise.race([
+          gate?.done.promise,
+          new Promise((resolve) => setTimeout(resolve, 3_000)),
+        ]);
         await win.unroute(new RegExp(`/api/sessions/[^/]+/artifact-versions/${versionId}/provenance$`, "u"));
         await new Promise((done) => setTimeout(done, 200));
         holdGate = undefined;
