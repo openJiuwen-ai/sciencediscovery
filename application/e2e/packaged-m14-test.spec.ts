@@ -287,7 +287,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const win = client.window;
       const readyMarker = real ? `READY-${suffix}` : replyText;
       const readyPrompt = real ? `Reply with exactly ${readyMarker} and nothing else.` : "Reply with READY.";
-      fixture = await createM14ProjectSession(client, modelProfileId, `M14-WIN-01 会话 ${suffix}`, { approvalMode: "ask_for_dangerous" });
+      fixture = await createM14ProjectSession(client, modelProfileId, `M14-WIN-01 会话 ${suffix}`, { approvalMode: "always_allow" });
       await seedAssistantTurn(client, fixture, modelProfileId, readyPrompt, readyMarker);
       const captured = captureWindowRequests(win);
 
@@ -488,6 +488,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       let toolTitle = "";
       let toolTaskId: string | undefined;
       if (real) {
+        const setAsk = await packagedApi(client, sessionPath(fixture!.sessionId), { method: "PATCH", data: { approvalMode: "ask_for_dangerous" } });
+        expect(setAsk.status, setAsk.text).toBe(200);
         toolTitle = `工具创建-${suffix}`;
         const toolPrompt = `Reply with exactly TOOL-${suffix} and nothing else.`;
         await seedAssistantTurn(client, fixture, modelProfileId, `Reply with exactly TOOL-${suffix} and nothing else.`, `TOOL-${suffix}`);
@@ -3135,7 +3137,22 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         // The session was restored and the task is active; trigger the first delivery.
         await moveNextAtDue(dataDir, permTask.body.id);
         let card = win.locator(".permission-card").last();
-        await expect(card).toBeVisible({ timeout: 150_000 });
+        try {
+          await expect(card).toBeVisible({ timeout: 150_000 });
+        } catch (error) {
+          const state = {
+            schedule: await readSchedule(client, sessionA, permTask.body.id),
+            history: await readHistory(client, sessionA, permTask.body.id),
+            runs: (await readRuns(client, sessionA)).map((run) => ({
+              id: run.id, status: run.status, error: run.error, blockedReason: run.blockedReason,
+              configurationWait: run.configurationWait, prompt: run.prompt,
+              scheduleDelivery: run.scheduleDelivery,
+            })),
+            permissions: await readPermissionRequests(client, sessionA),
+          };
+          console.log(`[WIN-10 debug] ${JSON.stringify(state)}`);
+          throw error;
+        }
         const requestsBefore = (await readPermissionRequests(client, sessionA)).length;
         await card.getByRole("button", { name: "拒绝" }).click();
         await expect.poll(async () => (await readHistory(client, sessionA, permTask.body.id)).length, { timeout: 120_000 }).toBe(1);
@@ -3964,7 +3981,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(cappedList.counts.completed).toBe(20);
       const dbRowCount = await withCatalogDb(dataDir, (db) => Number((db.prepare("SELECT COUNT(*) AS count FROM shell_executions WHERE session = ?").get(capSession!.sessionId) as any).count));
       expect(dbRowCount).toBe(21);
-      await openM14Session(client, capSession);
+      await seedAssistantTurn(client, { ...capSession, projectName: fixture.projectName }, modelProfileId, "Reply with READY.", replyText);
+      await openM14Session(client, { ...capSession, projectName: fixture.projectName });
       await expect(win.locator(".background-tasks-entry")).toContainText("20 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
       await expect(pop).toContainText("已结束 · 20");
@@ -5664,6 +5682,10 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const stop = row.locator(".background-task-stop");
       await stop.click();
       await stop.click();
+      await expect.poll(async () => pop.locator(".background-tasks-group-toggle").count(), { timeout: 15_000 }).toBeGreaterThan(0);
+      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+        await pop.locator(".background-tasks-group-toggle").click();
+      }
       await expect(row).toHaveClass(/is-stopped/, { timeout: 15_000 });
       await expect(row.locator(".background-task-error")).toHaveCount(0);
       expect(stopCalls).toHaveLength(3);
@@ -6099,6 +6121,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const errors = trackRendererErrors(restartWin);
       await restartWin.evaluate((sid) => { localStorage.setItem(`background-tasks:${sid}`, "{broken json"); }, sessionA);
       await restartWin.reload({ waitUntil: "domcontentloaded" });
+      await expect(restartWin.locator("main[data-session-id]")).toBeVisible({ timeout: 20_000 });
+      await openM14Session(restarted, fixtureA, { reload: false });
       await expect(restartWin.locator("main[data-session-id]")).toHaveAttribute("data-session-id", sessionA, { timeout: 20_000 });
       // All 10 services rows are visible again (7 original + 3 ended, a1 is one of the 7).
       await expect(restartWin.locator(".background-tasks-entry")).toContainText("10 个后台任务", { timeout: 30_000 });

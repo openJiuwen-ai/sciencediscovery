@@ -655,14 +655,22 @@ export async function configureModelThroughFirstRunUi(
       && /^\/api\/projects\/[^/]+\/sessions$/.test(new URL(response.url()).pathname),
   { timeout: 90_000 }).catch(() => undefined);
 
-  const probe = win.waitForResponse(response => {
-    const path = new URL(response.url()).pathname;
-    return response.request().method() === "POST"
-      && (path === "/api/providers/test-connection" || /^\/api\/models\/[^/]+\/test$/u.test(path));
-  }, { timeout: 90_000 });
-  const [connection] = await Promise.all([probe, win.getByRole("button", { name: "测试并继续" }).click()]);
-  expect(connection.ok(), `First-run model probe returned HTTP ${connection.status()}`).toBe(true);
-  const verdict = await connection.json() as { ok?: boolean; category?: string; providerStatus?: number };
+  let verdict: { ok?: boolean; category?: string; providerStatus?: number } = {};
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const probe = win.waitForResponse(response => {
+      const path = new URL(response.url()).pathname;
+      return response.request().method() === "POST"
+        && (path === "/api/providers/test-connection" || /^\/api\/models\/[^/]+\/test$/u.test(path));
+    }, { timeout: 90_000 });
+    const [connection] = await Promise.all([probe, win.getByRole("button", { name: "测试并继续" }).click()]);
+    expect(connection.ok(), `First-run model probe returned HTTP ${connection.status()}`).toBe(true);
+    verdict = await connection.json() as { ok?: boolean; category?: string; providerStatus?: number };
+    if (verdict.ok) break;
+    const transient = (verdict.category === "provider_error" && [429, 502, 503, 504].includes(Number(verdict.providerStatus)))
+      || verdict.category === "network" || verdict.category === "timeout";
+    if (!transient || attempt === 2) break;
+    await win.waitForTimeout(3_000);
+  }
   expect(verdict.ok, `First-run model probe: ${verdict.category ?? "unknown"} (provider HTTP ${verdict.providerStatus ?? "n/a"})`)
     .toBe(true);
 
