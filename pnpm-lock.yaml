@@ -68,6 +68,9 @@ importers:
         specifier: ^4.0.1
         version: 4.0.1
     devDependencies:
+      '@sciencediscovery/research-package':
+        specifier: workspace:*
+        version: link:../../packages/research-package
       '@sciencediscovery/tools':
         specifier: workspace:*
         version: link:../../packages/tools

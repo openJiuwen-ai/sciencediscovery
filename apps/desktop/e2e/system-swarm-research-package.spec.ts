@@ -23,7 +23,7 @@ import { readFile } from "node:fs/promises";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { Page, Response } from "@playwright/test";
 import type { ResearchContinuationOperation, SessionDetail, SessionRun } from "@sciencediscovery/schema";
-import { RESEARCH_PACKAGE_MAX_ENTRIES } from "../../../packages/research-package/src/index.ts";
+import { RESEARCH_PACKAGE_MAX_ENTRIES } from "@sciencediscovery/research-package";
 import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test, type Product } from "./system-fixture.js";
 
