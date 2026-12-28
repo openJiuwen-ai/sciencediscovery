@@ -136,6 +136,20 @@ export async function waitUntil<T>(
   return last!;
 }
 
+/**
+ * Wait until the packaged Runner's managed Shell route is ready. On Windows
+ * the Runner answers /api/health before its starter Shell environment has
+ * settled; a fast real model can call run_shell during that window and the
+ * tool is refused with "managed shell unavailable". Tests that drive real
+ * run_shell tool calls wait on the API's Runner readiness before prompting.
+ */
+export async function waitForRunnerShellReady(client: PackagedClientHandle, timeout = 180_000): Promise<void> {
+  await waitUntil(async () => {
+    const health = await packagedApi(client, "/api/health", { timeout: 20_000 }).catch(() => undefined);
+    return health?.status === 200 && health.body?.runner?.execution?.readyFor?.shell === true ? health.body : undefined;
+  }, Boolean, timeout, 2_000);
+}
+
 export async function ensureHyperbot(client: PackagedClientHandle): Promise<any> {
   const health = await packagedApi(client, "/api/health");
   expect(health.status).toBe(200);
