@@ -60,6 +60,15 @@ CPython-compatible script channels (issue #2472):
   SCIENCE_AGENT_EXTERNAL_URLS_PATH and runs from a scratch cwd (PR #2735 F1);
   a script spawn must never pay or depend on that import surface.
 
+Python `-m` channel (issue #2874):
+  `-m <module> [args...]` is dispatched at module level ABOVE the static
+  import surface too (like evaluator-support and the script channels): the
+  handwriting worker
+  `python -m sciencediscovery_gateway.ink_read --profiles` must answer from
+  its own module alone and must not load uniprot_mcp or require
+  config/external-urls.json before it can run. main() keeps the same
+  dispatch as its fallback.
+
 Design notes:
 - The dispatcher itself imports NOTHING beyond stdlib at module top;
   every entry module imports lazily inside main() so a bad entry cannot
@@ -344,12 +353,49 @@ def _script_channel(args: list[str]) -> bool:
     return False
 
 
+def _module_channel(args: list[str]) -> bool:
+    """Dispatch CPython's `-m <module> [args...]` shape (issue #2874).
+
+    Returns True when `args` was a `-m <module> [args...]` invocation (the
+    module has run or usage-died by the time this returns). Returns False for
+    every other argv so the caller falls through to the entry tables.
+
+    Lives ABOVE the services static import surface, and is called at module
+    level before it: the handwriting worker `python -m
+    sciencediscovery_gateway.ink_read --profiles` must answer from the gateway
+    package alone. The static surface imports sciencediscovery_evolve.server
+    and uniprot_mcp, whose import-time external_url() lookup dies when no
+    config/external-urls.json is reachable (a packaged child's cwd is not the
+    repo root), so the worker would never reach its own main(). runpy keeps
+    CPython's exit-code discipline: a nonzero sys.exit propagates and an
+    uncaught exception exits 1.
+    """
+    if not args or args[0] != "-m":
+        return False
+    if len(args) < 2:
+        _die(2, "usage: -m requires a module name")
+    module = args[1].replace("-", "_")
+    # console-script style: `python -m jiuwenswarm.app` runs the
+    # module's __main__ guard equivalent -- use runpy.run_module.
+    sys.argv = [args[1], *args[2:]]
+    runpy.run_module(module, run_name="__main__", alter_sys=True)
+    return True
+
+
 # Same placement rule as evaluator-support above: script channels run before
 # the tree tables and the static import surface, so a frozen services exe can
 # start an evaluator/helper before any gateway/evolve import happens. When this
 # returns False (every other argv) the module keeps executing and main()
 # dispatches the named entries exactly as before.
 if __name__ == "__main__" and _script_channel(sys.argv[1:]):
+    raise SystemExit(0)
+
+
+# Same placement rule: `-m <module>` runs before the tree tables and static
+# import surface, so the ink worker (and any other -m spawn) never executes
+# unrelated evolve/gateway import-time code. When this returns False (every
+# other argv) the module keeps executing and main() dispatches the entries.
+if __name__ == "__main__" and _module_channel(sys.argv[1:]):
     raise SystemExit(0)
 
 
@@ -471,13 +517,10 @@ def main() -> None:
         return
 
     if args and args[0] == "-m":
-        if len(args) < 2:
-            _die(2, "usage: -m requires a module name")
-        module = args[1].replace("-", "_")
-        # console-script style: `python -m jiuwenswarm.app` runs the
-        # module's __main__ guard equivalent -- use runpy.run_module.
-        sys.argv = [args[1], *args[2:]]
-        runpy.run_module(module, run_name="__main__", alter_sys=True)
+        # Normally consumed by the module-level block above, before the static
+        # import surface runs; handled here too so a caller that imports this
+        # module and calls main() gets the same -m dispatch and exit codes.
+        _module_channel(args)
         return
 
     # Script argv shapes (issue #2472): same handler as the module-level

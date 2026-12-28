@@ -366,6 +366,91 @@ def test_the_script_channels_dispatch_above_the_services_static_import_surface()
     assert "_script_channel(args)" in source
 
 
+def test_dash_m_ink_read_profiles_runs_before_the_services_static_import_surface(tmp_path):
+    """Issue #2874: the handwriting worker is a `-m` spawn. In a frozen
+    services exe the static import surface imports uniprot_mcp, whose
+    import-time external_url() dies without config/external-urls.json, so the
+    `-m` channel must dispatch above that surface and still emit the real
+    availability JSON."""
+    # Stand-in sd tree: the real ink_read/ink_profiles plus a library stub,
+    # with uniprot_mcp (and evolve) poisoned exactly like the packaged layout.
+    poison = tmp_path / "poison"
+    gateway = poison / "sciencediscovery_gateway"
+    gateway.mkdir(parents=True)
+    real_gateway = REPO / "services" / "gateway" / "src" / "sciencediscovery_gateway"
+    for name in ("__init__.py", "ink_profiles.py", "ink_read.py"):
+        (gateway / name).write_text(
+            (real_gateway / name).read_text(encoding="utf-8"), encoding="utf-8",
+        )
+    external_url_error = (
+        "raise RuntimeError('External URL configuration not found; "
+        "set SCIENCE_AGENT_EXTERNAL_URLS_PATH')\n"
+    )
+    for name in ("uniprot_mcp.py", "public_biomed_mcp.py", "llm_wiki_mcp.py"):
+        (gateway / name).write_text(external_url_error, encoding="utf-8")
+    evolve = poison / "sciencediscovery_evolve"
+    evolve.mkdir()
+    (evolve / "__init__.py").write_text(external_url_error, encoding="utf-8")
+    ink = poison / "stevin_ink"
+    ink.mkdir()
+    (ink / "__init__.py").write_text("", encoding="utf-8")
+
+    root = tmp_path / "frozen"
+    launcher = str(root / "backend" / "services" / "sd-services")
+    payload = root / "payload"
+    payload.mkdir(parents=True)
+    wrapper = root / "run_plain.py"
+    wrapper.write_text(
+        PLAIN_WRAPPER_SOURCE
+        .replace("__PAYLOAD__", repr(str(payload)))
+        .replace("__LAUNCHER__", repr(launcher))
+        .replace("__ENTRY__", repr(str(ENTRY))),
+        encoding="utf-8",
+    )
+    env = {
+        key: value for key, value in os.environ.items()
+        if key not in ("SD_EXEC_TREE", "SCIENCE_AGENT_EXTERNAL_URLS_PATH", "PYTHONPATH")
+    }
+    env["PYTHONPATH"] = str(poison)
+
+    profiles = subprocess.run(
+        [sys.executable, str(wrapper), "-m", "sciencediscovery_gateway.ink_read", "--profiles"],
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert profiles.returncode == 0, profiles.stderr
+    answer = json.loads(profiles.stdout)
+    assert answer["available"] is True
+    assert answer["why"] is None
+    assert [profile["id"] for profile in answer["profiles"]] == ["mathematics"]
+
+    # The same poisoned tree really dies in the static surface for an entry.
+    entry = subprocess.run(
+        [sys.executable, str(wrapper), "evolve"],
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert entry.returncode != 0
+    assert "External URL configuration not found" in entry.stderr
+
+
+def test_the_dash_m_channel_dispatches_above_the_services_static_import_surface():
+    """Source-level guard for the same rule: the module-level `-m` dispatch
+    must sit above the services static import surface, and main() keeps the
+    helper as its fallback."""
+    source = ENTRY.read_text(encoding="utf-8")
+    dispatch_idx = source.index('if __name__ == "__main__" and _module_channel(sys.argv[1:]):')
+    assert source.index("def _module_channel(args: list[str]) -> bool:") < dispatch_idx
+    assert dispatch_idx < source.index(
+        "from sciencediscovery_evolve.server import main as _e_evolve"
+    ), "-m dispatch must precede the evolve static import"
+    assert dispatch_idx < source.index(
+        "from sciencediscovery_gateway import uniprot_mcp as _g_uniprot"
+    ), "-m dispatch must precede the gateway static import (import-time external_url())"
+    assert "_module_channel(args)" in source
+    # The static surface stays for PyInstaller's analysis.
+    assert "from sciencediscovery_evolve.server import main as _e_evolve" in source
+    assert "from sciencediscovery_gateway import uniprot_mcp as _g_uniprot" in source
+
+
 # --- exit-code discipline ----------------------------------------------------
 
 
