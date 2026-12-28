@@ -28,7 +28,6 @@ import {
   downgradeUnsupportedNetworkPolicy,
   executePython,
   executeShell,
-  parseAppContainerShellOutput,
   prepareSandboxEgress,
   prepareSandboxLaunch,
   type PreparedSandboxOptions,
@@ -36,7 +35,7 @@ import {
 import { EgressGatewayRegistry } from "./egress-gateway.js";
 import { EnvironmentStore } from "./environment-store.js";
 import { KernelManager } from "./kernel-manager.js";
-import { appContainerLiveProbe, RunnerReadiness } from "./readiness.js";
+import { APP_CONTAINER_SHELL_UTILITIES, APP_CONTAINER_SHELL_WRAPPER, APP_CONTAINER_UTILITY_PROBE, appContainerLiveProbe, appContainerShellUtilitiesProbe, interpretAppContainerUtilityProbe, parseAppContainerShellOutput, RunnerReadiness } from "./readiness.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
 import { loadRunnerConfig, sandboxNetworkBanner, sandboxNetworkCapability } from "./server.js";
 
@@ -826,4 +825,153 @@ test("executeShell rejects a queued request whose environment revision moved (W1
     }, undefined, undefined, gateways, undefined, undefined, store),
     (error: Error) => !/Environment revision changed/.test(error.message),
   );
+});
+
+test("appContainerShellUtilitiesProbe reports missing-container and bad-launcher paths without throwing (W21)", async () => {
+  // A nonexistent launcher: the probe resolves not-ok with the container
+  // probe's failure detail, exactly like appContainerLiveProbe — it never
+  // throws and never invents a list.
+  // A nonexistent launcher: the probe resolves not-ok with the container
+  // probe's failure detail, exactly like appContainerLiveProbe — it never
+  // throws and never invents a list. The spawn error is carried in the
+  // no-sentinel detail (review finding 2's shape: parse markers before
+  // deciding failure; a spawn error IS a total failure but the message
+  // names what failed).
+  const missing = await appContainerShellUtilitiesProbe("D:/nonexistent/sdbox.exe", "D:/nonexistent/python.exe");
+  assert.equal(missing.utilities.length, 0);
+  assert.match(missing.detail, /in-container utility probe produced no wrapper sentinel/u);
+  assert.match(missing.detail, /ENOENT/u, "a spawn error must be named in the no-sentinel detail");
+  // A real launcher but an interpreter that is not one: the container runs,
+  // the wrapper cannot start, no sentinel → no utilities, no throw.
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  if (haveLauncher) {
+    const plainFile = await mkdtemp(join(tmpdir(), "sd-shell-probe-"));
+    try {
+      const stub = join(plainFile, "python.exe");
+      await writeFile(stub, "");
+      const stubResult = await appContainerShellUtilitiesProbe(launcher, stub);
+      assert.equal(stubResult.utilities.length, 0);
+    } finally {
+      await rm(plainFile, { force: true, recursive: true });
+    }
+  }
+});
+
+test("appContainerShellUtilitiesProbe reports only container-executed utilities when a real launcher and interpreter are present (W21)", async (context) => {
+  const realInterpreter = "D:/tmp/scientific-envs/revisions/starter-python/rev-58c9c81db2a0/python.exe";
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  const haveInterpreter = await access(realInterpreter).then(() => true, () => false);
+  if (!haveLauncher || !haveInterpreter) {
+    context.skip("developer machine without the built launcher or starter environment");
+    return;
+  }
+  // One real container launch through the wrapper: every reported utility
+  // must have executed its `/?` inside the container (marker parsed from the
+  // wrapper stdout). On a healthy host with the granted System32 the core
+  // utilities all execute, but the assertion stays on the contract —
+  // whatever is listed is container evidence, and the probe detail carries
+  // the count.
+  const probe = await appContainerShellUtilitiesProbe(launcher, realInterpreter);
+  for (const utility of probe.utilities) {
+    assert.ok(["echo", "type", "findstr", "where", "sort", "more", "dir"].includes(utility), `${utility} must be a Windows-native utility`);
+  }
+  assert.match(probe.detail, /in-container utility probe: \d+\/7 executed/u);
+  // W24: dir's probe line must be self-neutralising. The container denies the
+  // volume-root query (`dir` exits 1), and dir is the LAST line of the batch,
+  // so its failure would propagate as the wrapper's exit code and fail the
+  // whole probe closed. The `|| ver` tail keeps the chain at 0: dir is
+  // honestly absent from the list while the other utilities still report.
+  assert.equal(APP_CONTAINER_SHELL_UTILITIES[APP_CONTAINER_SHELL_UTILITIES.length - 1], "dir");
+  assert.ok(APP_CONTAINER_UTILITY_PROBE.dir.endsWith("|| ver"), "the dir probe line must not drag the batch exit code down when the volume root is denied");
+  assert.ok(!probe.utilities.includes("dir") || probe.detail.includes("7/7"),
+    "dir reported runnable means the container granted the volume root — then the probe should have executed all seven");
+  // The command shape is the dispatch shape (W21's whole point): the wrapper
+  // script handed to `-c` is the exact constant executor.ts launches. The
+  // capture_output=True reflects the W20-cmd transcode (user decision
+  // 2026-12-28): the child's output is buffered and transcoded GBK->UTF-8
+  // before it is written back, instead of streaming raw cp936 bytes.
+  assert.equal(APP_CONTAINER_SHELL_WRAPPER.includes("subprocess.run(code, shell=True, capture_output=True)"), true);
+});
+
+test("shellCapability reports only container-executed utilities when a real launcher and interpreter are present (W19+W21)", async (context) => {
+  const realInterpreter = "D:/tmp/scientific-envs/revisions/starter-python/rev-58c9c81db2a0/python.exe";
+  const launcher = "D:/CodeFile/sd-issue1690/sciencediscovery/native/sdbox/sdbox.exe";
+  const haveLauncher = await access(launcher).then(() => true, () => false);
+  const haveInterpreter = await access(realInterpreter).then(() => true, () => false);
+  if (!haveLauncher || !haveInterpreter) {
+    context.skip("developer machine without the built launcher or starter environment");
+    return;
+  }
+  const { dataDir } = await workspace(context);
+  const store = new EnvironmentStore({
+    allowedChannels: [],
+    bwrapPath: "unused",
+    enabled: true,
+    root: resolve(dataDir, "env-store-w21"),
+    runnerVersion: "test",
+    sandboxProvider: "appcontainer",
+    sdboxPath: launcher,
+  });
+  context.after(() => rm(resolve(dataDir, "env-store-w21"), { force: true, recursive: true }));
+  const probeStore = store as unknown as {
+    capability: { available: boolean };
+    resolveRuntime: (revisionId: undefined, language: "python") => unknown;
+  };
+  Object.defineProperty(probeStore, "capability", { get: () => ({ available: true }) });
+  probeStore.resolveRuntime = () => ({
+    interpreterPath: realInterpreter,
+    prefixPath: dirname(realInterpreter),
+    revision: { id: "rev-python", provisioner: "managed" },
+  });
+  const capability = await store.shellCapability();
+  assert.equal(capability.name, "cmd");
+  assert.equal(capability.available, true, `probe detail: ${capability.unavailableReason}`);
+  assert.ok(capability.utilities.length > 0, "a healthy container reports at least one runnable utility");
+  for (const utility of capability.utilities) {
+    assert.ok(["echo", "type", "findstr", "where", "sort", "more", "dir"].includes(utility), `${utility} must be a Windows-native utility`);
+    assert.doesNotMatch(utility, /^m2-|cat$|grep$|head$|sed$|tail$|wc$/, "MSYS2 utilities must never be advertised");
+  }
+});
+
+test("interpretAppContainerUtilityProbe parses markers despite a nonzero wrapper exit (review finding 2)", () => {
+  // The shape a wrapper leaves when its batch ended on a refused line —
+  // markers printed, sentinel printed, then a nonzero process exit. The
+  // probe's contract (review finding 2) is that the printed markers are the
+  // evidence: a nonzero execFile exit must NOT discard the stdout and fail
+  // the whole probe closed.
+  const verdict = interpretAppContainerUtilityProbe(
+    "__SD_UTIL__echo\r\n__SD_UTIL__type\r\n\n__SD_EXIT__:1\r\n",
+    Object.assign(new Error("Command failed: sdbox.exe"), { code: 1 }),
+  );
+  assert.deepEqual(verdict.utilities, ["echo", "type"],
+    "markers printed before a nonzero exit are still the evidence");
+  assert.match(verdict.detail, /2\/7 executed \(wrapper exit 1\)/u);
+});
+
+test("interpretAppContainerUtilityProbe names the spawn error when no sentinel arrives (review finding 2)", () => {
+  // The total-failure path keeps its shape: no stdout, no sentinel — the
+  // detail must carry the spawn error itself, not a generic wrapper-exit
+  // complaint.
+  const verdict = interpretAppContainerUtilityProbe("",
+    Object.assign(new Error("spawn D:/nonexistent/sdbox.exe ENOENT"), { code: "ENOENT" }));
+  assert.deepEqual(verdict.utilities, []);
+  assert.match(verdict.detail, /in-container utility probe produced no wrapper sentinel/u);
+  assert.match(verdict.detail, /ENOENT/u);
+});
+
+test("interpretAppContainerUtilityProbe: an empty stdout without an error is a bare no-sentinel failure", () => {
+  const verdict = interpretAppContainerUtilityProbe("");
+  assert.deepEqual(verdict.utilities, []);
+  assert.match(verdict.detail, /produced no wrapper sentinel \(exit output: none\)/u);
+  assert.doesNotMatch(verdict.detail, /\(\(/u, "no error to parenthesise when the callback had none");
+});
+
+test("the type probe line quotes its %TEMP% path (review finding 2)", () => {
+  // %TEMP% on standard Windows profiles lives under C:\Users\<name>\AppData
+  // — spaces in the username break an unquoted `type` into argument pieces.
+  const line = APP_CONTAINER_UTILITY_PROBE.type;
+  assert.match(line, /type "%TEMP%/u, "the temp path must be quoted when reading it back");
+  assert.match(line, /> "%TEMP%/u, "the temp path must be quoted when writing it");
 });
