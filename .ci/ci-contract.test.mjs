@@ -588,9 +588,9 @@ test("Windows distribution gate builds the native Electron installer", async () 
   // the long NSIS step, instead of shipping an installer without it. Pinned
   // so the compile step cannot be dropped back out of the entry point.
   const assembleBackend = await readFile(join(defaultRepositoryRoot, "application", "scripts", "assemble-backend.mjs"), "utf8");
-  assert.match(packagingScript, /node "$REPO\/scripts\/build-sdbox\.mjs"/,
+  assert.match(packagingScript, /node "\$REPO\/scripts\/build-sdbox\.mjs"/,
     "the Windows dist stage must compile sdbox.exe through scripts/build-sdbox.mjs");
-  assert.match(packagingScript, /SD_EXPECT_SDBOX="$SD_EXPECT_SDBOX" pnpm -C "$WIN_DESKTOP" dist --publish never/,
+  assert.match(packagingScript, /SD_EXPECT_SDBOX="\$SD_EXPECT_SDBOX" pnpm -C "\$WIN_DESKTOP" dist --publish never/,
     "the assemble step must be told the launcher is required for this installer");
   assert.match(assembleBackend, /process\.argv\.includes\("--expect-sdbox"\)\s*\|\| process\.env\.SD_EXPECT_SDBOX === "1"/,
     "assemble-backend must honour SD_EXPECT_SDBOX so the packaging script can require the launcher");
