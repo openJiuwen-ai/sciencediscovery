@@ -9,11 +9,6 @@ import { dirname, resolve, toNamespacedPath } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 
-import {
-  hasWorkspacePythonToolingMarker,
-  WORKSPACE_TOOLING_DIRECTORIES,
-} from "@sciencediscovery/schema";
-
 import { fileContentStream, hashOpenFile } from "./file-hasher.js";
 // [windows-desktop] Windows cannot fsync a directory handle (EPERM), so
 // directory durability goes through the platform facade (posix: fsync, win32: no-op).
@@ -570,12 +565,20 @@ export type TreeEntry =
   | { name: string; type: "excluded" };
 export interface WorkspaceTree { entries: TreeEntry[] }
 
-/** Generated/tooling directories that would otherwise make every snapshot re-hash
- *  hundreds of MB (e.g. a 470 MB `deps/`). The default derives from the shared
- *  workspace policy plus structural Python package-target/virtualenv detection;
- *  excluded directories are recorded in the tree as `excluded`, never silently
- *  dropped. */
-export const DEFAULT_WORKSPACE_SNAPSHOT_EXCLUDE: readonly string[] = WORKSPACE_TOOLING_DIRECTORIES;
+interface WorkspaceIgnorePolicy {
+  hasWorkspacePythonToolingMarker(entryNames: Iterable<string>): boolean;
+  WORKSPACE_TOOLING_DIRECTORIES: readonly string[];
+}
+
+let workspaceIgnorePolicyPromise: Promise<WorkspaceIgnorePolicy> | undefined;
+
+/** Generated/tooling defaults come from the shared workspace policy, loaded on
+ *  first snapshot rather than at module import so no-build callers of CasStore
+ *  do not need the schema package's built output. */
+function loadWorkspaceIgnorePolicy(): Promise<WorkspaceIgnorePolicy> {
+  workspaceIgnorePolicyPromise ??= import("@sciencediscovery/schema");
+  return workspaceIgnorePolicyPromise;
+}
 
 export interface SnapshotWorkspaceMetrics {
   files: number;
@@ -622,7 +625,8 @@ export async function snapshotWorkspace(store: VersionStore, root: string, optio
     totalMs: 0, hashMs: 0, treePutMs: 0,
   };
   const useDefaultPolicy = options.exclude === undefined;
-  const exclude = new Set(options.exclude ?? DEFAULT_WORKSPACE_SNAPSHOT_EXCLUDE);
+  const policy = useDefaultPolicy ? await loadWorkspaceIgnorePolicy() : undefined;
+  const exclude = new Set(options.exclude ?? policy!.WORKSPACE_TOOLING_DIRECTORIES);
   const concurrency = 4;
   // Bound descriptors and read buffers across nested directories, not per
   // directory. Every file still goes through full content verification.
@@ -644,8 +648,8 @@ export async function snapshotWorkspace(store: VersionStore, root: string, optio
     const before = await lstat(path, { bigint: true });
     if (!before.isDirectory()) throw new Error("Workspace root must be a directory, not a symlink");
     const names = (await readdir(path, { encoding: "buffer" })).sort(Buffer.compare);
-    if (!rootDirectory && useDefaultPolicy
-      && hasWorkspacePythonToolingMarker(names.map((name) => name.toString("utf8")))) {
+    if (!rootDirectory && useDefaultPolicy && policy !== undefined
+      && policy.hasWorkspacePythonToolingMarker(names.map((name) => name.toString("utf8")))) {
       return "excluded";
     }
     metrics.directories++;
