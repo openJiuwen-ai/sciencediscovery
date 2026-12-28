@@ -655,7 +655,13 @@ export async function sendUiPrompt(
 ): Promise<{ sessionId: string; response: any; runId?: string }> {
   const win = client.window;
   const sessionId = await currentSessionId(win);
-  if (options.modelProfileId) await ensureModelSelectedInWindow(win, options.modelProfileId);
+  if (options.modelProfileId) {
+    // The model picker is locked while a run is active (including an automatic
+    // wake or an evolve-design turn that outlives the helper that started it).
+    await waitUntil(async () => readRuns(client, sessionId), (runs) => !runs.some((run) =>
+      ["queued", "running", "blocked"].includes(String(run.status))), 180_000, 1_000);
+    await ensureModelSelectedInWindow(win, options.modelProfileId);
+  }
   const before = new Set((await readRuns(client, sessionId)).map((run) => run.id));
   const composer = win.locator("#composer-textarea");
   await expect(composer).toBeVisible({ timeout: 20_000 });
