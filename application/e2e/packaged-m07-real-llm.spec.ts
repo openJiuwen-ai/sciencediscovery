@@ -61,6 +61,7 @@ import {
   type M07TrajectoryEntry,
   type M07TrajectoryIndex,
 } from "./packaged-m07-real.ts";
+import { collectUiDownload } from "./packaged-m07-win.ts";
 import { openNewDraftAndSubmit, openWorkspaceArtifacts, prepareElectronRealSession } from "./packaged-windows-real.ts";
 import {
   openNewSessionThroughUi,
@@ -210,12 +211,7 @@ async function openCitedArtifactDialog(win: Page, marker: string) {
 }
 
 async function collectDownload(page: Page, action: () => Promise<void>): Promise<{ bytes: Buffer; name: string }> {
-  const pending = page.waitForEvent("download");
-  await action();
-  const download = await pending;
-  const path = await download.path();
-  expect(path, "the artifact download must produce a local file").toBeTruthy();
-  return { bytes: readFileSync(path!), name: download.suggestedFilename() };
+  return collectUiDownload(page, action);
 }
 
 async function assertProvenancePanel(dialog: Locator, marker: string): Promise<void> {
