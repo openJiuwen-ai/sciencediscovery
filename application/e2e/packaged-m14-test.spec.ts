@@ -110,6 +110,7 @@ import {
   waitForDelivery,
   waitForPersistedAssistant,
   waitForPortsFree,
+  waitForRunnerShellReady,
   waitForRunTerminal,
   waitForTaskCard,
   waitUntil,
@@ -445,7 +446,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         const entry = delivered.history.find((row) => row.dueAt === movedDueAt)!;
         expect(entry).toMatchObject({ state: "delivered", target: "new", dueAt: movedDueAt });
         expect(entry.runId).toBeTruthy();
-        const run = delivered.runs.find((candidate) => candidate.id === entry.runId);
+        const runSessionId = String(entry.targetSessionId ?? fixture!.sessionId);
+        const run = await waitForRunTerminal(client, runSessionId, entry.runId, 90_000);
         expect(run?.prompt).toBe(intervalTask.title.startsWith("每2小时") ? `每2小时内容-${suffix}` : `每3天内容-${suffix}`);
         expect(run?.status, run?.error).toBe("completed");
         const now = Date.now();
@@ -453,8 +455,10 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         const expectedStep = anchor + Math.max(1, Math.floor((now - anchor) / intervalTask.intervalMs) + 1) * intervalTask.intervalMs;
         expect(Date.parse(delivered.task.nextAt)).toBe(expectedStep);
         expect(Date.parse(delivered.task.nextAt)).toBeGreaterThan(Date.parse(movedDueAt));
-        if (!real) await waitForPersistedAssistant(client, fixture!.sessionId, replyText, 60_000);
-        else expect((await readSessionDetail(client, fixture!.sessionId)).messages?.some((message: any) => message.role === "assistant")).toBe(true);
+        if (!real) await waitForPersistedAssistant(client, runSessionId, replyText, 60_000);
+        else {
+          await expect.poll(async () => (await readSessionDetail(client, runSessionId)).messages?.some((message: any) => message.role === "assistant" && String(message.content ?? "").trim() !== ""), { timeout: 60_000 }).toBe(true);
+        }
       }
 
       // Pause keeps zero deliveries even if a stale next_at is forced due.
@@ -1687,7 +1691,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(await scheduleSessionRows(dataDir, crossSession)).toHaveLength(0);
 
       // UI session switch does not leak A's task cards into B.
-      await seedAssistantTurn(client, fixtureB, modelProfileId, "Reply with READY-B.", replyText);
+      const markerB = real ? `READY-B-${suffix}` : replyText;
+      await seedAssistantTurn(client, fixtureB, modelProfileId, real ? `Reply with exactly ${markerB} and nothing else.` : "Reply with READY-B.", markerB);
       await openM14Session(client, fixtureB);
       await expect(win.locator(".schedule-task-card").filter({ hasText: title })).toHaveCount(0);
       expect((await listSchedules(client, crossSession)).total).toBe(0);
@@ -3105,7 +3110,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect((await packagedApi(client, schedulePath(fixtureB.sessionId, task.body.id), { method: "PATCH", data: { action: "pause" } })).status).toBe(404);
       expect((await packagedApi(client, schedulePath(fixtureB.sessionId, task.body.id), { method: "DELETE" })).status).toBe(404);
       expect((await readSchedule(client, sessionA, task.body.id)).state).toBe("paused");
-      await seedAssistantTurn(client, fixtureB, modelProfileId, "Reply with READY-B.", replyText);
+      const markerB = real ? `READY-B-${suffix}` : replyText;
+      await seedAssistantTurn(client, fixtureB, modelProfileId, real ? `Reply with exactly ${markerB} and nothing else.` : "Reply with READY-B.", markerB);
       await openM14Session(client, fixtureA);
       await expect(win.locator(".schedule-task-card").filter({ hasText: title })).toHaveCount(1, { timeout: 45_000 });
       await openM14Session(client, fixtureB);
@@ -3114,6 +3120,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
 
       // Low-permission delivery: a scheduled run still needs the tool permission card.
       if (real) {
+        await waitForRunnerShellReady(client);
         await openM14Session(client, fixtureA);
         const fileMarker = `PERM-${suffix}`;
         const permTitle = `权限投递-${suffix}`;
@@ -3355,6 +3362,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
     let evolveRunId: string | undefined;
     try {
       await ensureHyperbot(client);
+      await waitForRunnerShellReady(client);
       const win = client.window;
       fixture = await createM14ProjectSession(client, modelProfileId, `M14-WIN-45 会话 ${suffix}`, { approvalMode: "always_allow" });
       const readyMarker = `READY-${suffix}`;
@@ -3554,6 +3562,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
     let evolveRunId: string | undefined;
     try {
       await ensureHyperbot(client);
+      await waitForRunnerShellReady(client);
       const win = client.window;
       fixtureA = await createM14ProjectSession(client, modelProfileId, `M14-WIN-11 会话A ${suffix}`, { approvalMode: "always_allow" });
       await seedAssistantTurn(client, fixtureA, modelProfileId, `Reply with exactly READY-A-${suffix} and nothing else.`, `READY-A-${suffix}`);
@@ -3748,6 +3757,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await seedAssistantTurn(client, fixture, modelProfileId, real ? `Reply with exactly ${readyMarker} and nothing else.` : "Reply with READY.", readyMarker);
 
       if (real) {
+        await waitForRunnerShellReady(client);
         const tailMarker = `TAIL-${suffix}`;
         const headMarker = `HEAD-${suffix}`;
         const longCommand = `echo ${headMarker}; printf 'Z%.0s' {1..5000}; echo; echo ${tailMarker}; exit 3`;
@@ -4578,6 +4588,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
     let subagentSource: string | undefined;
     try {
       await ensureHyperbot(client);
+      await waitForRunnerShellReady(client);
       const win = client.window;
       fixtureA = await createM14ProjectSession(client, modelProfileId, `M14-WIN-15 会话A ${suffix}`, { approvalMode: "always_allow" });
       fixtureB = await createM14ProjectSession(client, modelProfileId, `M14-WIN-15 会话B ${suffix}`, { approvalMode: "always_allow" });
@@ -4718,6 +4729,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
     let evolveRunId: string | undefined;
     try {
       await ensureHyperbot(client);
+      await waitForRunnerShellReady(client);
       const win = client.window;
       fixtureA = await createM14ProjectSession(client, modelProfileId, `M14-WIN-60 会话A ${suffix}`, { approvalMode: "always_allow" });
       await seedAssistantTurn(client, fixtureA, modelProfileId, `Reply with exactly READY-A-${suffix} and nothing else.`, `READY-A-${suffix}`);
@@ -4868,7 +4880,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       fixtureA = await createM14ProjectSession(client, modelProfileId, `M14-WIN-16 会话A ${suffix}`, { approvalMode: "always_allow" });
       await seedAssistantTurn(client, fixtureA, modelProfileId, real ? `Reply with exactly ${readyMarker} and nothing else.` : "Reply with READY.", readyMarker);
       fixtureB = await createM14SessionInProject(client, fixtureA, modelProfileId, `M14-WIN-16 会话B ${suffix}`);
-      await seedAssistantTurn(client, { ...fixtureB, projectName: fixtureA.projectName }, modelProfileId, "Reply with READY-B.", replyText);
+      const markerB = real ? `READY-B-${suffix}` : replyText;
+      await seedAssistantTurn(client, { ...fixtureB, projectName: fixtureA.projectName }, modelProfileId, real ? `Reply with exactly ${markerB} and nothing else.` : "Reply with READY-B.", markerB);
       const errors = trackRendererErrors(win);
       const sessionA = fixtureA.sessionId;
       const sessionB = fixtureB.sessionId;
@@ -4989,6 +5002,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
 
       // Real active execution/Idea clear-does-not-stop subitem.
       if (real) {
+        await waitForRunnerShellReady(client);
         await route.dispose();
         await openM14Session(client, fixtureA);
         const longToken = `M14-16-long-${suffix}`;
