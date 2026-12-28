@@ -70,7 +70,7 @@ curl -fsS -H "authorization: Bearer $TOKEN" http://127.0.0.1:4310/health
 | `GET /api/projects/:projectId/sessions?state=active|archived|all` | 无 | `200`，`Session[]`；`state` 默认 `active` |
 | `POST /api/projects/:projectId/sessions` | `CreateSessionRequest` | `201`，创建后的 `Session` |
 | `GET /api/sessions/:sessionId/thinking-controls` | 无 | `200`，`SessionThinkingControls`：Session 生效模型接受的 `modes` 与 `efforts`，与输入框提供的选项一致 |
-| `GET /api/sessions/:sessionId/files` | 无 | `200`，工作区文件数组 |
+| `GET /api/sessions/:sessionId/files` | 无 | `200`，工作区文件数组（根目录和浅层文件优先）；超过 500 个文件被扫描上限截断时响应带 `X-Workspace-Files-Truncated: true` 头 |
 | `POST /api/sessions/:sessionId/workspace/upload?conflict=reject|overwrite|rename` | multipart `file` 字段 | `201`，`WorkspaceUploadResult` |
 | `POST /api/sessions/:sessionId/workspace/artifacts` | `{"path":"stats.csv","runId":"<提示所属的 run>"}` | `201`，`ScientificArtifact` 与新的 `ScientificArtifactVersion`；`turnId` 取该文件最新修订记录里的 run；仅当该修订没有记录 Session run（写入被中断，或产生者是论文分析任务 id、`system` 传输等）时回退到 `runId`，已知真实产生者时版本以其名义出现在 `artifact-outputs`。导入文件（上传、MCP 下载、远端计算）返回 `409 WORKSPACE_FILE_NOT_RUN_OUTPUT` |
 

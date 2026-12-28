@@ -3990,6 +3990,44 @@ test("vendored Python target files do not consume the workspace scan file cap", 
   assert.equal(scan.truncated, false);
 });
 
+test("the workspace scan lists root deliverables before a dense earlier-sorting subdirectory (#2943)", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `workspace-scan-root-first-${process.pid}-${Date.now()}`);
+  context.after(() => rm(root, { force: true, recursive: true }));
+  await mkdir(resolve(root, ".deps"), { recursive: true });
+  for (let index = 0; index < 505; index += 1) {
+    await writeFile(resolve(root, ".deps", `f${String(index).padStart(3, "0")}.txt`), "x", "utf8");
+  }
+  await writeFile(resolve(root, "deck.pptx"), "deck", "utf8");
+  await writeFile(resolve(root, "report.png"), "png", "utf8");
+
+  const scan = await scanWorkspaceWithStatus(root);
+  const paths = scan.files.map((file) => file.path);
+  assert.equal(scan.truncated, true);
+  assert.equal(scan.files.length, 500);
+  assert.ok(paths.includes("deck.pptx"), "the root deck is listed despite the dense .deps directory");
+  assert.ok(paths.includes("report.png"), "the root report image is listed despite the dense .deps directory");
+  const firstSubdirectoryFile = paths.findIndex((path) => path.startsWith(".deps/"));
+  assert.ok(firstSubdirectoryFile > paths.indexOf("deck.pptx"));
+  assert.ok(firstSubdirectoryFile > paths.indexOf("report.png"));
+});
+
+test("the workspace scan keeps exact-limit and truncated boundaries", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `workspace-scan-limit-${process.pid}-${Date.now()}`);
+  context.after(() => rm(root, { force: true, recursive: true }));
+  await mkdir(root, { recursive: true });
+  await writeFile(resolve(root, "a.txt"), "a", "utf8");
+  await writeFile(resolve(root, "b.txt"), "b", "utf8");
+
+  const exact = await scanWorkspaceWithStatus(root, 2);
+  assert.deepEqual(exact.files.map((file) => file.path), ["a.txt", "b.txt"]);
+  assert.equal(exact.truncated, false);
+
+  await writeFile(resolve(root, "c.txt"), "c", "utf8");
+  const capped = await scanWorkspaceWithStatus(root, 2);
+  assert.deepEqual(capped.files.map((file) => file.path), ["a.txt", "b.txt"]);
+  assert.equal(capped.truncated, true);
+});
+
 test("isWindowsReservedDeviceName names the devices and nothing else", () => {
   // Windows resolves these in every directory with any extension, so a file with
   // that name is never created there, whatever the platform that asks.

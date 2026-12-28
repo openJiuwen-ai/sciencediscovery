@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { ApiRequestError } from "../src/api/client.js";
 import type { PreviewSlot } from "../src/app/preview-tabs.js";
 import type { WorkspaceMedia } from "../src/app/workspace-media.js";
 import { TEXT } from "../src/text.js";
@@ -36,14 +37,15 @@ function slot(over: Partial<PreviewSlot> & { content: string }): PreviewSlot {
   return { home: false, id: "tab-1", label: "report.md", loading: false, path: "", ...over };
 }
 
-/** A media whose listing holds `paths` and which records every read. */
+/** A media that holds `paths`, records every read and answers 404 otherwise. */
 function media(paths: readonly string[], reads: string[] = []): WorkspaceMedia {
   return {
-    has: (path) => paths.includes(path),
     open: () => undefined,
     read: (path) => {
       reads.push(path);
-      return Promise.resolve({ bytes: SVG, mediaType: "image/svg+xml" });
+      return paths.includes(path)
+        ? Promise.resolve({ bytes: SVG, mediaType: "image/svg+xml" })
+        : Promise.reject(new ApiRequestError("not found", 404));
     },
   };
 }
@@ -92,21 +94,22 @@ describe("a markdown document's own images (#2414)", () => {
     );
     assert.equal(images(tree).length, 1);
     // The document's own directory is tried first, then the workspace root.
-    assert.deepEqual(reads, ["figures/a.png"]);
+    assert.deepEqual(reads, ["reports/figures/a.png", "figures/a.png"]);
     tree.unmount();
   });
 
-  it("says the picture was not found instead of falling back to bare alt text", () => {
-    const html = renderToStaticMarkup(
-      <DocumentPreview
-        expanded={false}
-        onExpand={() => {}}
-        slot={slot({ content: "![图 3](fig.png)", path: "reports/x.md" })}
-        workspaceMediaFor={() => media([])}
-      />,
+  it("says the picture was not found only after the real reads answer 404", async () => {
+    const reads: string[] = [];
+    const tree = await mount(
+      slot({ content: "![图 3](fig.png)", path: "reports/x.md" }),
+      () => media([], reads),
     );
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const html = JSON.stringify(tree.toJSON());
     assert.ok(html.includes(TEXT.markdown.imageMissing("reports/fig.png")));
-    assert.equal(html.includes("<img"), false);
+    assert.equal(images(tree).length, 0);
+    assert.deepEqual(reads, ["reports/fig.png", "fig.png"]);
+    tree.unmount();
   });
 
   it("distinguishes a workspace with no media channel from a missing picture", () => {

@@ -109,6 +109,8 @@ interface Backend {
   /** Bytes requests, so a test can count a figure's reads. */
   fileReads: string[];
   files: Record<string, WorkspaceFile[]>;
+  /** Sessions whose listing response carries the truncation header. */
+  truncated: Record<string, boolean>;
   /** Every request path, for the cross-Session assertions. */
   calls: string[];
 }
@@ -118,11 +120,37 @@ function backend(): Backend {
     a: [figure()],
     b: [figure()],
   };
+  const truncated: Record<string, boolean> = { a: false, b: false };
   const fileReads: string[] = [];
   const calls: string[] = [];
   const outputs: Record<string, SessionArtifactOutput[]> = {
     a: [],
     b: [reportOutput("b")],
+  };
+  const request = async (path: string, init?: RequestInit) => {
+    calls.push(path);
+    const url = new URL(path, "http://test.invalid");
+    const sessionId = url.pathname.split("/")[3] ?? "";
+    if (url.pathname.endsWith("/artifact-outputs")) return outputs[sessionId] ?? [];
+    if (url.pathname.endsWith("/artifacts")) return [];
+    if (url.pathname.endsWith("/artifact-reviews")) return [];
+    if (url.pathname.endsWith("/reviewer-audit-tasks")) return [];
+    if (url.pathname.endsWith("/reviewer-specialist/settings")) return { enabled: false };
+    // A real listing read returns a new array and new objects every time.
+    if (url.pathname.endsWith("/files")) return (files[sessionId] ?? []).map((file) => ({ ...file }));
+    if (url.pathname.endsWith("/workspace/artifacts")) return reportOutput(sessionId);
+    if (url.pathname.endsWith("/runs") || url.pathname.endsWith("/executions")) return [];
+    if (/^\/api\/sessions\/[^/]+$/.test(url.pathname)) return session(sessionId);
+    if (url.pathname === "/api/models") return [];
+    if (url.pathname === "/api/providers") return { presets: [], providers: [] };
+    if (url.pathname.endsWith("/settings")) return { effective: {}, overrides: {} };
+    if (url.pathname === "/api/inbox") return { id: "inbox", name: "Inbox" };
+    if (url.pathname === "/api/projects/p/sessions") return [session("a"), session("b")];
+    if (url.pathname.startsWith("/api/projects/") && url.pathname.endsWith("/sessions")) return [];
+    if (url.pathname === "/api/projects") return [{ id: "p", name: "P" }];
+    if (url.pathname === "/api/health") return { uploadMaxFileBytes: 24 * 1024 * 1024 };
+    void init;
+    return [];
   };
   const client = {
     token: "",
@@ -137,33 +165,19 @@ function backend(): Backend {
       }
       return new Response(new Uint8Array(), { headers: { "content-type": "application/octet-stream" } });
     },
-    request: async (path: string, init?: RequestInit) => {
-      calls.push(path);
+    request,
+    requestWithHeaders: async (path: string, init?: RequestInit) => {
+      const body = await request(path, init);
       const url = new URL(path, "http://test.invalid");
       const sessionId = url.pathname.split("/")[3] ?? "";
-      if (url.pathname.endsWith("/artifact-outputs")) return outputs[sessionId] ?? [];
-      if (url.pathname.endsWith("/artifacts")) return [];
-      if (url.pathname.endsWith("/artifact-reviews")) return [];
-      if (url.pathname.endsWith("/reviewer-audit-tasks")) return [];
-      if (url.pathname.endsWith("/reviewer-specialist/settings")) return { enabled: false };
-      // A real listing read returns a new array and new objects every time.
-      if (url.pathname.endsWith("/files")) return (files[sessionId] ?? []).map((file) => ({ ...file }));
-      if (url.pathname.endsWith("/workspace/artifacts")) return reportOutput(sessionId);
-      if (url.pathname.endsWith("/runs") || url.pathname.endsWith("/executions")) return [];
-      if (/^\/api\/sessions\/[^/]+$/.test(url.pathname)) return session(sessionId);
-      if (url.pathname === "/api/models") return [];
-      if (url.pathname === "/api/providers") return { presets: [], providers: [] };
-      if (url.pathname.endsWith("/settings")) return { effective: {}, overrides: {} };
-      if (url.pathname === "/api/inbox") return { id: "inbox", name: "Inbox" };
-      if (url.pathname === "/api/projects/p/sessions") return [session("a"), session("b")];
-      if (url.pathname.startsWith("/api/projects/") && url.pathname.endsWith("/sessions")) return [];
-      if (url.pathname === "/api/projects") return [{ id: "p", name: "P" }];
-      if (url.pathname === "/api/health") return { uploadMaxFileBytes: 24 * 1024 * 1024 };
-      void init;
-      return [];
+      const headers = new Headers();
+      if (url.pathname.endsWith("/files") && truncated[sessionId]) {
+        headers.set("x-workspace-files-truncated", "true");
+      }
+      return { body, headers };
     },
   } as unknown as ApiClient;
-  return { calls, client, fileReads, files };
+  return { calls, client, fileReads, files, truncated };
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -209,16 +223,19 @@ async function mountSwitchableWorkspace(client: ApiClient) {
 async function mountPanel(client: ApiClient) {
   let handle!: ReturnType<typeof useWorkspace>;
   let group: PanelGroup = "artifacts";
+  let setGroupState!: React.Dispatch<React.SetStateAction<PanelGroup>>;
   let renderer!: ReactTestRenderer;
   function Harness() {
     handle = useWorkspace(client, () => {});
     const [activeGroup, setActiveGroup] = React.useState<PanelGroup>("artifacts");
     group = activeGroup;
+    setGroupState = setActiveGroup;
     return (
       <WorkspacePanel
         actions={handle.actions}
         activeGroup={activeGroup}
         files={handle.state.panelFiles}
+        filesTruncated={handle.state.panelFilesTruncated}
         onCloseDetail={() => {}}
         onCollapse={() => {}}
         onSelectGroup={setActiveGroup}
@@ -235,6 +252,7 @@ async function mountPanel(client: ApiClient) {
     get group() { return group; },
     get handle() { return handle; },
     get renderer() { return renderer; },
+    setGroup: (next: PanelGroup) => act(async () => { setGroupState(next); }),
     close: () => act(async () => renderer.unmount()),
   };
 }
@@ -299,7 +317,6 @@ test("a panel refresh that leaves the figure alone reuses the media and its read
 
     const first = view.handle.actions.workspaceMediaFor("a");
     assert.ok(first, "the open Session's listing produced media");
-    assert.equal(first.has("reports/fig.png"), true);
     await first.read("reports/fig.png");
     const reads = api.fileReads.length;
 
@@ -360,6 +377,21 @@ test("a new ApiClient makes new media and reads with its own token", async () =>
     await after.read("reports/fig.png");
     assert.equal(second.fileReads.length, 1, "the new client reads the figure");
     assert.equal(first.fileReads.length, 1, "the old client is not used after the token change");
+  } finally {
+    await view.close();
+  }
+});
+
+test("a truncated /files header reaches the panel and shows the truncation notice", async () => {
+  const api = backend();
+  api.truncated.a = true;
+  const view = await mountPanel(api.client);
+  try {
+    await act(async () => { await view.handle.actions.openSession("a"); });
+    await flush();
+    assert.equal(view.handle.state.panelFilesTruncated, true);
+    await view.setGroup("files");
+    assert.ok(JSON.stringify(view.renderer.toJSON()).includes(TEXT.workspace.filesTruncated));
   } finally {
     await view.close();
   }

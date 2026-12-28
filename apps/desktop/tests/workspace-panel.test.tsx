@@ -25,6 +25,7 @@ import { PANEL_COMPACT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "../src/ap
 import type { PanelResize } from "../src/app/use-panel-width.js";
 import type { PreviewSlot, TabState, WorkspaceActions } from "../src/app/use-workspace.js";
 import { HOME_TAB_ID, initialTabState, placeDocument } from "../src/app/preview-tabs.js";
+import { TEXT } from "../src/text.js";
 import { PanelExpand, VersionMenu, WorkspacePanel } from "../src/views/WorkspacePanel.js";
 
 /** The panel only reads these; the rest of the interface is not reached by a
@@ -187,6 +188,18 @@ test("a nested file appears once, under its own folders", () => {
 test("an empty workspace says so instead of rendering an empty tree", () => {
   const markup = render(initialTabState(), { activeGroup: "files" });
   assert.match(markup, /工作区里还没有文件/);
+  assert.equal(markup.includes(TEXT.workspace.filesTruncated), false);
+});
+
+test("a capped workspace listing shows a non-intrusive truncation notice", () => {
+  const markup = render(initialTabState(), {
+    activeGroup: "files",
+    files: [{ modifiedAt: "2026-01-01T00:00:00.000Z", path: "report.png", size: 12 }],
+    filesTruncated: true,
+  });
+  assert.match(markup, />report\.png</);
+  assert.ok(markup.includes(TEXT.workspace.filesTruncated));
+  assert.match(markup, /class="panel-truncation-note" role="status"/);
 });
 
 test("an empty artifact list says the project has none, not this session", () => {

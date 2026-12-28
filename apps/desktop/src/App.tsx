@@ -2562,6 +2562,7 @@ export function App({ initialToken }: Props) {
           activeGroup={panelGroup}
           artifactsLoading={state.artifactsLoading}
           files={state.panelFiles}
+          filesTruncated={state.panelFilesTruncated}
           onCloseDetail={closePanelDetail}
           onCollapse={collapsePanel}
           escapeStandDown={settingsOpen}

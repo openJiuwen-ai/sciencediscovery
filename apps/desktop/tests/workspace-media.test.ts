@@ -29,9 +29,6 @@ import {
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
-const has = (path: string): boolean =>
-  path === "gen_pillars.py" || path === "figures/pillars.svg" || path === "plot one.png";
-
 describe("an image destination in an answer (#1797)", () => {
   it("reads a relative image path as a workspace image", () => {
     assert.deepEqual(resolveWorkspaceImageSource("figures/pillars.svg"), {
@@ -100,20 +97,23 @@ describe("a relative image in a document (#2414)", () => {
   });
 });
 
-describe("a link destination in an answer (#1797)", () => {
-  it("resolves a relative path to a file the workspace holds", () => {
-    assert.equal(resolveWorkspaceFileLink("gen_pillars.py", has), "gen_pillars.py");
-    assert.equal(resolveWorkspaceFileLink("./gen_pillars.py", has), "gen_pillars.py");
-    // The encoded destination resolves against the listing's real name.
-    assert.equal(resolveWorkspaceFileLink("plot%20one.png", has), "plot one.png");
+describe("a link destination in an answer (#1797, #2943)", () => {
+  it("resolves a relative path without needing the capped listing", () => {
+    assert.equal(resolveWorkspaceFileLink("gen_pillars.py"), "gen_pillars.py");
+    assert.equal(resolveWorkspaceFileLink("./gen_pillars.py"), "gen_pillars.py");
+    // The encoded destination resolves against the file's real name.
+    assert.equal(resolveWorkspaceFileLink("plot%20one.png"), "plot one.png");
+    // A file hidden past the scan cap is still a workspace path; opening it
+    // lets the server's own read report whether it exists.
+    assert.equal(resolveWorkspaceFileLink("deck.pptx"), "deck.pptx");
   });
 
-  it("leaves a path the workspace does not hold, a page, an anchor and a scheme alone", () => {
-    assert.equal(resolveWorkspaceFileLink("missing.py", has), undefined);
-    assert.equal(resolveWorkspaceFileLink("https://example.com/paper", has), undefined);
-    assert.equal(resolveWorkspaceFileLink("#section", has), undefined);
-    assert.equal(resolveWorkspaceFileLink("/abs/path", has), undefined);
-    assert.equal(resolveWorkspaceFileLink("../gen_pillars.py", has), undefined);
+  it("leaves a page, an anchor, a scheme, an absolute path and an escape alone", () => {
+    assert.equal(resolveWorkspaceFileLink("https://example.com/paper"), undefined);
+    assert.equal(resolveWorkspaceFileLink("#section"), undefined);
+    assert.equal(resolveWorkspaceFileLink("/abs/path"), undefined);
+    assert.equal(resolveWorkspaceFileLink("../gen_pillars.py"), undefined);
+    assert.equal(resolveWorkspaceFileLink("%2e%2e/gen_pillars.py"), undefined);
   });
 });
 describe("the fingerprint that decides whether a file's bytes are re-read", () => {

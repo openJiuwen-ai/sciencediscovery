@@ -1040,7 +1040,6 @@ export function Conversation({
       cache.bytes = 0;
     }
     return {
-      has: (path) => workspaceFingerprints.has(path),
       open: (path) => onOpenWorkspaceFile(path),
       read: (path) => {
         const key = `${path}\u0000${workspaceFingerprints.get(path) ?? ""}`;

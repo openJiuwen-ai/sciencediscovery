@@ -10592,6 +10592,58 @@ test("Workspace HTTP writes wait for the active writer and publish refs before r
   }
 });
 
+test("GET /api/sessions/:id/files keeps the array body and carries the truncation header (#2943)", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `wsp-truncated-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin);
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Truncated workspace" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Dense workspace" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(session.response.status, 201);
+  const workspace = resolve(tempRoot, "projects", project.body.id, "sessions", session.body.id, "workspace");
+  await mkdir(resolve(workspace, ".deps"), { recursive: true });
+  await Promise.all(Array.from({ length: 502 }, (_, index) =>
+    writeFile(resolve(workspace, ".deps", `f${String(index).padStart(3, "0")}.txt`), "x", "utf8")));
+  await writeFile(resolve(workspace, "report.png"), "png");
+  await writeFile(resolve(workspace, "deck.pptx"), "deck");
+
+  const listed = await fetch(`${origin}/api/sessions/${session.body.id}/files`, { headers: authorization });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.headers.get("x-workspace-files-truncated"), "true");
+  const files = await listed.json() as WorkspaceFile[];
+  assert.equal(Array.isArray(files), true, "the body stays the /files array contract");
+  assert.equal(files.length, 500);
+  const paths = files.map((file) => file.path);
+  assert.ok(paths.includes("report.png"));
+  assert.ok(paths.includes("deck.pptx"));
+
+  const runnerFiles = await fetch(`${origin}/api/runners/local/workspaces/${session.body.id}/files`, { headers: authorization });
+  assert.equal(runnerFiles.status, 200);
+  assert.equal(runnerFiles.headers.get("x-workspace-files-truncated"), "true");
+
+  const small = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Small workspace" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const smallWorkspace = resolve(tempRoot, "projects", project.body.id, "sessions", small.body.id, "workspace");
+  await mkdir(smallWorkspace, { recursive: true });
+  await writeFile(resolve(smallWorkspace, "only.txt"), "only", "utf8");
+  const complete = await fetch(`${origin}/api/sessions/${small.body.id}/files`, { headers: authorization });
+  assert.equal(complete.status, 200);
+  assert.equal(complete.headers.get("x-workspace-files-truncated"), null);
+  assert.deepEqual((await complete.json() as WorkspaceFile[]).map((file) => file.path), ["only.txt"]);
+});
+
 test("WSP-001 multipart upload preserves hashes and exposes specific workspace preview kinds", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `wsp-upload-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

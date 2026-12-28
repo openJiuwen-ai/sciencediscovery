@@ -76,7 +76,7 @@ import {
   listSessionArtifactDirectory,
   listRuns,
   listSessions,
-  listWorkspaceFiles,
+  listWorkspaceFilesWithStatus,
   moveSession as moveSessionRequest,
   publishWorkspaceArtifact as publishWorkspaceArtifactRequest,
   reorderSessionRunQueue,
@@ -282,6 +282,8 @@ export interface WorkspaceState {
    *  when the model declared no artifact for it. */
   executionRuns: ExecutionRun[];
   panelFiles: WorkspaceFile[];
+  /** Whether the server capped the open Session's workspace listing. */
+  panelFilesTruncated: boolean;
   pendingMessage?: PendingMessage;
   /** Every row pressed ↑ whose message has not reached the model yet, in the
    *  order the presses were made. A list because several can wait at once. */
@@ -733,6 +735,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [outputs, setOutputs] = useState<SessionArtifactOutput[]>([]);
   const [artifactsLoading, setArtifactsLoading] = useState(false);
   const [panelFiles, setPanelFiles] = useState<WorkspaceFile[]>([]);
+  const [panelFilesTruncated, setPanelFilesTruncated] = useState(false);
   /** The workspace listing each Session's previews read images from. The open
    *  Session is refreshed with the panel; another Session's is read when a
    *  document from its artifacts is opened. */
@@ -866,6 +869,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   /** The workspace listing each Session last showed, so the panel is populated
    *  from the moment the Session opens rather than when `/files` answers. */
   const panelFilesBySession = useRef(new Map<string, WorkspaceFile[]>());
+  const panelFilesTruncatedBySession = useRef(new Map<string, boolean>());
   /** Sessions whose workspace listing is being read for a preview, so a tab
    *  that is open while its Session is not does not ask again on every render. */
   const mediaListingReads = useRef(new Set<string>());
@@ -875,10 +879,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (tab.home || target === undefined || target === sessionId) continue;
       if (mediaListings[target] !== undefined || mediaListingReads.current.has(target)) continue;
       mediaListingReads.current.add(target);
-      void listWorkspaceFiles(client, target).then(
-        (files) => {
+      void listWorkspaceFilesWithStatus(client, target).then(
+        ({ files, truncated }) => {
           mediaListingReads.current.delete(target);
           rememberBounded(panelFilesBySession.current, target, files);
+          rememberBounded(panelFilesTruncatedBySession.current, target, truncated);
           setMediaListings((current) => (current[target] === undefined ? { ...current, [target]: files } : current));
         },
         () => {
@@ -1724,13 +1729,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       beginArtifactRead();
       let listed: PromiseSettledResult<SessionArtifactOutput[]>;
       let directory: PromiseSettledResult<Awaited<ReturnType<typeof listSessionArtifactDirectory>>>;
-      let files: PromiseSettledResult<WorkspaceFile[]>;
+      let files: PromiseSettledResult<Awaited<ReturnType<typeof listWorkspaceFilesWithStatus>>>;
       let executions: PromiseSettledResult<Awaited<ReturnType<typeof listExecutionRuns>>>;
       try {
         [listed, directory, files, executions] = await Promise.allSettled([
           listArtifactOutputs(client, target),
           listSessionArtifactDirectory(client, target),
-          listWorkspaceFiles(client, target),
+          listWorkspaceFilesWithStatus(client, target),
           listExecutionRuns(client, target),
         ]);
       } finally {
@@ -1764,11 +1769,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (executions.status === "fulfilled") setExecutionRuns(executions.value);
       if (files.status === "rejected") return;
       const previous = panelListing.current?.sessionId === target ? panelListing.current.files : [];
-      panelListing.current = { files: files.value, sessionId: target };
-      rememberBounded(panelFilesBySession.current, target, files.value);
-      setPanelFiles(files.value);
-      setMediaListings((current) => (current[target] === files.value ? current : { ...current, [target]: files.value }));
-      reloadOpenFiles(target, changedFiles(previous, files.value));
+      panelListing.current = { files: files.value.files, sessionId: target };
+      rememberBounded(panelFilesBySession.current, target, files.value.files);
+      rememberBounded(panelFilesTruncatedBySession.current, target, files.value.truncated);
+      setPanelFiles(files.value.files);
+      setPanelFilesTruncated(files.value.truncated);
+      setMediaListings((current) => (current[target] === files.value.files ? current : { ...current, [target]: files.value.files }));
+      reloadOpenFiles(target, changedFiles(previous, files.value.files));
     },
     [beginArtifactRead, client, endArtifactRead, publishArtifacts, reloadOpenFiles],
   );
@@ -2936,6 +2943,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // that Session's group — the others keep their rows without a re-read.
     publishArtifacts();
     setPanelFiles([]);
+    setPanelFilesTruncated(false);
     // The executions belong to the session being left as well.
     setExecutionRuns([]);
     // Reviews and the queue belong to the Session being left; its checkpoints
@@ -3104,6 +3112,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // reloads documents whose file actually moved.
         panelListing.current = { files: cachedFiles, sessionId: id };
         setPanelFiles(cachedFiles);
+        setPanelFilesTruncated(panelFilesTruncatedBySession.current.get(id) ?? false);
         setMediaListings((current) => (current[id] === cachedFiles ? current : { ...current, [id]: cachedFiles }));
       }
       setLoadingSession(true);
@@ -3825,7 +3834,6 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       }
       const cache = reads;
       const media: WorkspaceMedia = {
-        has: (path) => fingerprints.has(path),
         open: (path) => { void openFileRef.current(session, { path }); },
         read: (path) => {
           const key = `${path}\u0000${fingerprints.get(path) ?? ""}`;
@@ -4490,6 +4498,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     outputs,
     executionRuns,
     panelFiles,
+    panelFilesTruncated,
     pendingDeliveries,
     pendingMessage,
     presets,

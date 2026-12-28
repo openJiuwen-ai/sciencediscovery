@@ -20,7 +20,7 @@ import { TEXT } from "../text.js";
 
 type ImageState =
   | { kind: "loading" }
-  | { kind: "loaded"; src: string }
+  | { kind: "loaded"; path: string; src: string }
   | { kind: "missing" }
   | { kind: "failed" }
   | { kind: "unreadable" };
@@ -35,8 +35,11 @@ type ImageState =
  * instead of leaving a broken image. Pressing the picture opens it in the right
  * panel, where the image viewer has the width and the actual-size switch.
  */
-export function WorkspaceImage({ alt, media, path }: {
+export function WorkspaceImage({ alt, fallbackPath, media, path }: {
   alt?: string;
+  /** The workspace-root candidate to try when the document-relative `path`
+   *  answers 404. Only a genuine missing file advances to it. */
+  fallbackPath?: string;
   media: WorkspaceMedia;
   path: string;
 }) {
@@ -44,23 +47,33 @@ export function WorkspaceImage({ alt, media, path }: {
   useEffect(() => {
     let active = true;
     setState({ kind: "loading" });
-    media.read(path).then(
-      (document) => {
-        if (!active) return;
-        const payload = documentPayload(document.bytes, path, document.mediaType);
-        setState(payload.dataUrl === undefined ? { kind: "failed" } : { kind: "loaded", src: payload.dataUrl });
-      },
-      (reason) => {
-        if (!active) return;
-        // A file that exists but is too large to hold is not a missing one, and
-        // a failed read is not the absence of the file.
-        setState({ kind: workspaceImageFailure(reason) });
-      },
-    );
+    const candidates = fallbackPath === undefined || fallbackPath === path ? [path] : [path, fallbackPath];
+    void (async () => {
+      for (const candidate of candidates) {
+        try {
+          const document = await media.read(candidate);
+          if (!active) return;
+          const payload = documentPayload(document.bytes, candidate, document.mediaType);
+          setState(payload.dataUrl === undefined
+            ? { kind: "failed" }
+            : { kind: "loaded", path: candidate, src: payload.dataUrl });
+          return;
+        } catch (reason) {
+          if (!active) return;
+          const failure = workspaceImageFailure(reason);
+          // Only a real 404 means this candidate is absent; a file that exists
+          // but is too large or unreadable is not the same as a missing one.
+          if (failure === "missing") continue;
+          setState({ kind: failure });
+          return;
+        }
+      }
+      if (active) setState({ kind: "missing" });
+    })();
     return () => {
       active = false;
     };
-  }, [media, path]);
+  }, [fallbackPath, media, path]);
   if (state.kind === "loading") return <span className="md-image-state">{TEXT.markdown.imageLoading(path)}</span>;
   if (state.kind === "missing") return <span className="md-image-state is-error">{TEXT.markdown.imageMissing(path)}</span>;
   if (state.kind === "failed") return <span className="md-image-state is-error">{TEXT.markdown.imageFailed(path)}</span>;
@@ -68,12 +81,12 @@ export function WorkspaceImage({ alt, media, path }: {
   return (
     <button
       className="md-image-button"
-      onClick={() => media.open(path)}
+      onClick={() => media.open(state.path)}
       title={TEXT.markdown.imageOpen}
       type="button"
     >
       <img
-        alt={alt ?? path}
+        alt={alt ?? state.path}
         className="md-image"
         decoding="async"
         loading="lazy"
