@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { ApiClient, SessionArtifactOutput } from "../src/api/types.js";
 import { formatBytes } from "../src/app/format-bytes.js";
-import { turnArtifactsByRun, turnLineage } from "../src/app/turn-artifacts.js";
+import { turnArtifactsByRun, turnLineage, type TurnArtifacts } from "../src/app/turn-artifacts.js";
 import type { TurnFile } from "../src/app/turn-files.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
 import { TEXT } from "../src/text.js";
@@ -24,19 +24,57 @@ const client = new Proxy({} as ApiClient, {
 
 const LINEAGE = turnLineage(["run-1"], []);
 
+let artifactSeq = 0;
+function declared(over: { description?: string; name?: string; sourcePath?: string; title?: string } = {}): SessionArtifactOutput {
+  artifactSeq += 1;
+  const id = `artifact-${artifactSeq}`;
+  return {
+    artifact: {
+      createdAt: "2026-12-04T10:00:00.000Z",
+      createdInSessionId: "s1",
+      createdInSessionTitle: "Session",
+      currentVersion: 1,
+      id,
+      kind: "report",
+      logicalName: id,
+      name: over.name ?? "report.md",
+      origin: "llm_declared",
+      projectId: "p1",
+      sessionId: "s1",
+      updatedAt: "2026-12-04T10:00:00.000Z",
+      ...(over.description === undefined ? {} : { description: over.description }),
+      ...(over.title === undefined ? {} : { title: over.title }),
+    },
+    version: {
+      artifactId: id,
+      content: { hash: "b".repeat(64), size: 2048 },
+      createdAt: "2026-12-04T10:00:00.000Z",
+      executionRunIds: ["e1"],
+      id: `${id}-v1`,
+      inputArtifactVersionIds: [],
+      mediaType: "text/markdown",
+      projectId: "p1",
+      ...(over.sourcePath === undefined ? {} : { sourcePath: over.sourcePath }),
+      sessionId: "s1",
+      turnId: "run-1",
+      version: 1,
+    },
+  };
+}
+
 function file(path: string, change: "created" | "modified" = "created", size?: number): TurnFile {
   return { change, path, runId: "run-1", ...(size === undefined ? {} : { size }) };
 }
 
-/** One finished turn, with the files it wrote and the artifacts it declared. */
-function turn(
+/** One finished turn, with explicit artifact selection (or none at all). */
+function turnWithArtifacts(
   run: Partial<RunStreamState>,
   files: readonly TurnFile[],
-  artifacts: readonly SessionArtifactOutput[] = [],
+  artifacts?: TurnArtifacts,
 ): string {
   return renderToStaticMarkup(
     <AssistantTurns
-      artifacts={turnArtifactsByRun(artifacts, LINEAGE).get("run-1")}
+      artifacts={artifacts}
       client={client}
       files={files}
       onDecide={() => Promise.resolve()}
@@ -46,6 +84,15 @@ function turn(
       sessionId="s1"
     />,
   );
+}
+
+/** One finished turn, with the files it wrote and the artifacts it declared. */
+function turn(
+  run: Partial<RunStreamState>,
+  files: readonly TurnFile[],
+  artifacts: readonly SessionArtifactOutput[] = [],
+): string {
+  return turnWithArtifacts(run, files, turnArtifactsByRun(artifacts, LINEAGE).get("run-1"));
 }
 
 const rowCount = (html: string): number => (html.match(/class="turn-file-row"/gu) ?? []).length;
@@ -70,6 +117,41 @@ describe("the file list under a turn (#1797)", () => {
     assert.match(turn(DONE, files), /turn-files/u);
     // A turn that wrote nothing has no list at all, not an empty one.
     assert.doesNotMatch(turn(DONE, []), /turn-files/u);
+  });
+
+  it("hides the fallback list on a cleanly completed turn that declared artifacts", () => {
+    const files = [file("gen_pillars.py")];
+    const html = turn(DONE, files, [declared({ sourcePath: "report.md", name: "Report" })]);
+    assert.doesNotMatch(html, /class="turn-files"/u);
+    assert.match(html, /class="turn-artifacts"/u);
+    assert.match(html, /report\.md/u);
+  });
+
+  it("keeps the fallback list on a completed turn that declared no artifacts", () => {
+    const html = turn(DONE, [file("gen_pillars.py")]);
+    assert.match(html, /class="turn-files"/u);
+    assert.ok(html.includes("gen_pillars.py"));
+    assert.doesNotMatch(html, /class="turn-artifacts"/u);
+  });
+
+  it("keeps the fallback list on every non-clean terminal state, with partial or hidden-only artifacts", () => {
+    const files = [file("gen_pillars.py")];
+    const nonClean: Partial<RunStreamState>[] = [
+      { error: { message: "boom" }, status: "failed", terminal: true },
+      { status: "cancelled", terminal: true },
+      { status: "interrupted", terminal: true },
+      { terminal: true },
+      { error: { message: "error on completion" }, status: "completed", terminal: true },
+    ];
+    for (const run of nonClean) {
+      const partial = turn(run, files, [declared({ sourcePath: "report.md" })]);
+      assert.match(partial, /class="turn-files"/u, `partial artifacts: ${JSON.stringify(run)}`);
+      assert.match(partial, /class="turn-artifacts"/u, `partial artifacts: ${JSON.stringify(run)}`);
+      const hiddenOnly = turnWithArtifacts(run, files, { visible: [], hidden: 1 });
+      assert.match(hiddenOnly, /class="turn-files"/u, `hidden-only artifacts: ${JSON.stringify(run)}`);
+    }
+    // A hidden-only artifact set still counts as declared on a clean completion.
+    assert.doesNotMatch(turnWithArtifacts(DONE, files, { visible: [], hidden: 1 }), /class="turn-files"/u);
   });
 
   it("names a single file in one row, with what it is and how big", () => {
@@ -153,20 +235,13 @@ describe("the file list under a turn (#1797)", () => {
     assert.ok(readonly.includes("a.py") && readonly.includes("b.py"));
   });
 
-  it("comes before the turn's artifact cards", () => {
-    const html = turn(DONE, [file("gen_pillars.py")], [{
-      artifact: {
-        createdAt: "2026-12-04T10:00:00.000Z", createdInSessionId: "s1", createdInSessionTitle: "Session",
-        currentVersion: 1, id: "a1", kind: "figure", logicalName: "a1", name: "pillars.png",
-        origin: "llm_declared", projectId: "p1", sessionId: "s1", updatedAt: "2026-12-04T10:00:00.000Z",
-      },
-      version: {
-        artifactId: "a1", content: { hash: "b".repeat(64), size: 434_176 }, createdAt: "2026-12-04T10:00:00.000Z",
-        executionRunIds: ["e1"], id: "a1-v1", inputArtifactVersionIds: [], mediaType: "image/png",
-        projectId: "p1", sessionId: "s1", turnId: "run-1", version: 1,
-      },
-    }]);
-    assert.ok(html.indexOf("turn-files") < html.indexOf("turn-artifacts"), "what the turn wrote comes before what it declared");
+  it("comes before the turn's artifact cards on a non-clean terminal run", () => {
+    const html = turn(
+      { error: { message: "boom" }, status: "failed", terminal: true },
+      [file("gen_pillars.py")],
+      [declared({ sourcePath: "report.md" })],
+    );
+    assert.ok(html.indexOf("turn-files") < html.indexOf("turn-artifacts"), "fallback files still precede declared artifacts on a stopped run");
   });
 
   it("comes between the word that says a run stopped and the listing of the workspace", () => {
@@ -185,44 +260,6 @@ describe("the file list under a turn (#1797)", () => {
 });
 
 describe("the artifact cards under a turn", () => {
-  let seq = 0;
-  function declared(over: { description?: string; name?: string; sourcePath?: string; title?: string } = {}): SessionArtifactOutput {
-    seq += 1;
-    const id = `artifact-${seq}`;
-    return {
-      artifact: {
-        createdAt: "2026-12-04T10:00:00.000Z",
-        createdInSessionId: "s1",
-        createdInSessionTitle: "Session",
-        currentVersion: 1,
-        id,
-        kind: "report",
-        logicalName: id,
-        name: over.name ?? "report.md",
-        origin: "llm_declared",
-        projectId: "p1",
-        sessionId: "s1",
-        updatedAt: "2026-12-04T10:00:00.000Z",
-        ...(over.description === undefined ? {} : { description: over.description }),
-        ...(over.title === undefined ? {} : { title: over.title }),
-      },
-      version: {
-        artifactId: id,
-        content: { hash: "b".repeat(64), size: 2048 },
-        createdAt: "2026-12-04T10:00:00.000Z",
-        executionRunIds: ["e1"],
-        id: `${id}-v1`,
-        inputArtifactVersionIds: [],
-        mediaType: "text/markdown",
-        projectId: "p1",
-        ...(over.sourcePath === undefined ? {} : { sourcePath: over.sourcePath }),
-        sessionId: "s1",
-        turnId: "run-1",
-        version: 1,
-      },
-    };
-  }
-
   function strip(output: SessionArtifactOutput): string {
     return renderToStaticMarkup(
       <TurnArtifactStrip artifacts={turnArtifactsByRun([output], LINEAGE).get("run-1")} onPreviewArtifact={() => undefined} />,
