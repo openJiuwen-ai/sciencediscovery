@@ -323,6 +323,26 @@ export async function patchSession(
   });
 }
 
+/**
+ * Disable automatic Reviewer Specialist audits for one session and verify the
+ * persisted settings, so deterministic transcript assertions cannot race the
+ * quiet-window checkpoint publication.
+ */
+export async function disableAutomaticReview(
+  client: PackagedClientHandle,
+  sessionId: string,
+): Promise<Record<string, unknown>> {
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}/reviewer-specialist/settings`;
+  await apiJson<Record<string, unknown>>(client, path, {
+    method: "PUT",
+    body: { level: "quick", automaticReviewEnabled: false },
+  });
+  const settings = await apiJson<Record<string, unknown>>(client, path);
+  expect(settings.automaticReviewEnabled, "automatic reviewer audits must be disabled").toBe(false);
+  expect(settings.level, "reviewer audit level must remain quick").toBe("quick");
+  return settings;
+}
+
 export async function readSession(client: PackagedClientHandle, sessionId: string): Promise<SessionRecord> {
   return apiJson<SessionRecord>(client, `/api/sessions/${encodeURIComponent(sessionId)}`);
 }

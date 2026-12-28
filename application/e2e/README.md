@@ -42,6 +42,13 @@ node application/e2e/run-packaged-smoke.mjs --exe application/release/win-unpack
 # Slow-motion visual demo on your desktop (e.g. 800ms pause between clicks/keystrokes):
 SD_E2E_SLOW_MO=800 node application/e2e/run-packaged-smoke.mjs --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"
 
+# M08 PATH packaged journeys (W-l, live model: PKG-POS-01 and PKG-POS-02):
+CI_ALLOW_REAL=1 E2E_LLM_BASE_URL=... E2E_LLM_MODEL=... E2E_LLM_TOKEN=... \
+  node application/e2e/run-packaged-smoke.mjs --m08-path --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"
+
+# M08 PATH packaged journey (W-d, local deterministic model: PKG-POS-02 only, no live-model credentials):
+node application/e2e/run-packaged-smoke.mjs --m08-path-local --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"
+
 # L5 real-model Windows Electron journeys (PR 4/8: J5, Idea Tree, SRBench & Biomni da-13-3):
 CI_ALLOW_REAL=1 E2E_LLM_BASE_URL=... E2E_LLM_MODEL=... E2E_LLM_TOKEN=... \
   node application/e2e/run-packaged-smoke.mjs --l5 --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"

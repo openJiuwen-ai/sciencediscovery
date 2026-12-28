@@ -20,6 +20,12 @@
  *   node application/e2e/run-packaged-smoke.mjs [--installer <setup.exe|app.dmg>] [--exe <binary>]
  *   node application/e2e/run-packaged-smoke.mjs --drb59 --installer <setup.exe>
  *   node application/e2e/run-packaged-smoke.mjs --gaia --installer <setup.exe>
+ *   node application/e2e/run-packaged-smoke.mjs --m08-path --exe <binary>
+ *   node application/e2e/run-packaged-smoke.mjs --m08-path-local --exe <binary>
+ *
+ * --m08-path runs the M08 PATH packaged suite (live model required);
+ * --m08-path-local runs only PKG-POS-02 with the local deterministic model
+ * through the real HyperBot tool loop and needs no live-model credentials.
  *
  * - On Windows with --installer <setup.exe>: runs NSIS silent install (/S /D=<tmp>),
  *   executes the Electron Playwright smoke suite, then runs NSIS silent uninstall (/S)
@@ -112,7 +118,10 @@ function summarizeReportTests(report) {
 }
 
 function parseArgs(argv) {
-  const opts = { installer: "", exe: "", tier: "l4", biomni: false, drb59: false, gaia: false, m14: false };
+  const opts = {
+    installer: "", exe: "", tier: "l4", biomni: false, drb59: false, gaia: false,
+    m14: false, m08Path: false, m08PathLocal: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--installer" && argv[i + 1]) opts.installer = resolve(argv[++i]);
     else if (argv[i] === "--exe" && argv[i + 1]) opts.exe = resolve(argv[++i]);
@@ -121,6 +130,8 @@ function parseArgs(argv) {
     else if (argv[i] === "--drb59") { opts.drb59 = true; opts.tier = "l5"; }
     else if (argv[i] === "--gaia") { opts.gaia = true; opts.tier = "l5"; }
     else if (argv[i] === "--m14") opts.m14 = true;
+    else if (argv[i] === "--m08-path") { opts.m08Path = true; opts.tier = "l5"; }
+    else if (argv[i] === "--m08-path-local") { opts.m08PathLocal = true; opts.tier = "l5"; }
   }
   return opts;
 }
@@ -189,8 +200,8 @@ function writeSummary(resultDir, payload) {
 async function run() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.tier === "l5") loadRealLlmEnvFromDotEnv();
-  if ([opts.biomni, opts.drb59, opts.gaia].filter(Boolean).length > 1) {
-    console.error("Choose at most one of --biomni, --drb59 and --gaia.");
+  if ([opts.biomni, opts.drb59, opts.gaia, opts.m08Path, opts.m08PathLocal].filter(Boolean).length > 1) {
+    console.error("Choose at most one of --biomni, --drb59, --gaia, --m08-path and --m08-path-local.");
     return 2;
   }
   const resultsRoot = resolve(process.env.CI_RESULTS_DIR || ".ci-results");
@@ -211,7 +222,14 @@ async function run() {
     return 2;
   }
 
-  if (opts.tier === "l5") {
+  if ((opts.m08Path || opts.m08PathLocal) && process.platform !== "win32") {
+    const reason = `M08 PATH packaged suite requires Windows (current: ${process.platform})`;
+    console.error(`BLOCKED: ${reason}`);
+    writeSummary(resultsRoot, { mode: "packaged", status: "blocked", result: "BLOCKED", reason, exitCode: 2 });
+    return 2;
+  }
+
+  if (opts.tier === "l5" && !opts.m08PathLocal) {
     const missing = ["E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN"].filter((k) => !process.env[k]?.trim());
     if (opts.drb59 || opts.gaia) {
       if (process.platform !== "win32") missing.push("Windows host");
@@ -330,15 +348,20 @@ async function run() {
       && Boolean(process.env.GAIA_INPUT_DIR?.trim());
     const gaiaFilter = runGaia ? "" : "(?!.*@benchmark:gaia)";
     const grepPattern = `^${gaiaFilter}(?=.*${osTag})(?=.*${tierTag})${selection}`;
-    const config = resolve("application/e2e/playwright.config.ts");
+    const suiteConfig = opts.m08Path || opts.m08PathLocal
+      ? "application/e2e/research-package-path/playwright.config.ts"
+      : "";
+    const config = resolve(suiteConfig || "application/e2e/playwright.config.ts");
+    const grepArgs = opts.m08Path ? [] : opts.m08PathLocal ? ["--grep", "PKG-POS-02"] : ["--grep", grepPattern];
+    const suiteLabel = opts.m08Path ? "M08 PATH" : opts.m08PathLocal ? "M08 PATH local" : `${osTag} ${tierTag}`;
 
-    console.log(`[packaged-smoke] Running Playwright Electron suite (${osTag} ${tierTag}) against ${exePath}`);
+    console.log(`[packaged-smoke] Running Playwright Electron suite (${suiteLabel}) against ${exePath}`);
     const pw = spawnSync(
       process.execPath,
       [
-        cli, "test", "--config", config, "--grep", grepPattern,
+        cli, "test", "--config", config, ...grepArgs,
         "--output", resolve(runDir, "test-results"),
-        ...(opts.tier === "l5" ? ["--workers=2"] : []),
+        ...(opts.tier === "l5" && !suiteConfig ? ["--workers=2"] : []),
       ],
       {
         stdio: "inherit",
@@ -375,9 +398,11 @@ async function run() {
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
     const m14Expected = 18;
     const m14Summary = opts.m14 && report ? summarizeReportTests(report) : undefined;
-    const expected = opts.m14 ? m14Expected : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
-      : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
-        : process.platform === "win32" ? 19 : 2;
+    const expected = opts.m14 ? m14Expected
+      : opts.m08Path ? 2 : opts.m08PathLocal ? 1
+        : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
+          : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
+            : process.platform === "win32" ? 19 : 2;
     const passed = opts.m14
       ? pw.status === 0 && uninstallOk && installedProcessesStopped && m14Summary !== undefined
         && m14Summary.total === m14Expected && m14Summary.failed === 0 && m14Summary.flaky === 0

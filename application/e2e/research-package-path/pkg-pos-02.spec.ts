@@ -26,6 +26,7 @@ import {
   cleanupProjectAndModel,
   createProject,
   createProjectAndSession,
+  disableAutomaticReview,
   exportPackageThroughUi,
   extractPackage,
   importPackageThroughUi,
@@ -52,7 +53,7 @@ import {
   type SessionRecord,
 } from "./support.ts";
 
-const tags = ["@local", "@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:local", "@sandbox:none"];
+const tags = ["@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:mock", "@sandbox:none"];
 
 function messageList(session: SessionRecord): Array<Record<string, any>> {
   return Array.isArray(session.messages) ? session.messages as Array<Record<string, any>> : [];
@@ -106,6 +107,24 @@ function expectPreviewMatchesPackage(
   }
 }
 
+/**
+ * E2E-META
+ * Purpose: Verify packaged Windows necessary/complete export, read-only import, conversation branching and reload with a local deterministic scripted model through the real HyperBot tool loop.
+ * Steps:
+ *   1. Launch the packaged Windows client with isolated userData/data directories, register a local deterministic scripted model and create a project/session with automatic review disabled.
+ *   2. Run two scripted turns that declare report.md twice plus source-notes.md through a subagent, and verify the source transcript stays at exactly four messages.
+ *   3. Inspect necessary and complete previews, export both packages through the UI, import the complete package into a new project and verify the read-only snapshot, messages, artifact versions and workspace files.
+ *   4. Branch from the source's first assistant reply, return to the source, reload and verify the source, branch and imported snapshot state without hidden copies.
+ * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot stack and a local deterministic scripted model; isolated temporary userData/data directories.
+ * Type: real
+ * LLM: Local deterministic scripted model behind the real HyperBot tool loop; no external model or API key.
+ * WebSearch: none requested
+ * PaperSources: none requested
+ * MCP: Built-in HyperBot workspace/tool execution (task, write_file, declare_artifact).
+ * OtherExternal: Local loopback model stub only.
+ * Credentials: none
+ * CostSideEffects: No billable model calls; temporary projects, model registration, userData and data directories are removed in finally.
+ */
 test("PKG-POS-02 packaged export, inspect, import, branch and reload journey", { tag: tags }, async ({}, info) => {
   const environment = requirePackagedEnvironment(info);
   const stamp = Date.now();
@@ -167,6 +186,8 @@ test("PKG-POS-02 packaged export, inspect, import, branch and reload journey", {
     const created = await createProjectAndSession(client, { projectName: sourceProjectName, sessionTitle: sourceTitle, modelId });
     sourceProject = created.project;
     const sourceId = created.session.id;
+    const reviewerSettings = await disableAutomaticReview(client, sourceId);
+    writeEvidence(info, "reviewer-settings.json", reviewerSettings);
     await reloadAndOpenSession(win, sourceProjectName, sourceTitle, sourceId);
     await ensureModelSelectedInWindow(win, modelId);
     await ensureFullAccessPermission(win);

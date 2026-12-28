@@ -181,6 +181,24 @@ function expectNecessaryPackageMatchesPreview(
   }
 }
 
+/**
+ * E2E-META
+ * Purpose: Verify packaged Windows necessary export, read-only import, writable continuation and reload with a live model through the embedded HyperBot tool loop.
+ * Steps:
+ *   1. Launch the packaged Windows client with isolated userData/data directories, register a live OpenAI-compatible model and create a project/session.
+ *   2. Upload attachment-notes.md and run two live prompts that produce report.md versions plus subagent-declared source-notes.md, then wait for reviewer audit tasks to settle.
+ *   3. Inspect the necessary preview, export the package through the UI, import it into a new project and verify the read-only snapshot, messages, artifacts and attachment.
+ *   4. Continue from the imported snapshot into a writable entry, send a live follow-up, reload and reopen the entry and imported snapshot, verifying the source transcript and artifacts are unchanged without hidden copies.
+ * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot stack and live OpenAI-compatible model; isolated temporary userData/data directories.
+ * Type: real
+ * LLM: Live OpenAI-compatible model configured by E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
+ * WebSearch: none requested
+ * PaperSources: none requested
+ * MCP: Built-in HyperBot workspace/tool execution (task, write_file, declare_artifact).
+ * OtherExternal: Configured live LLM endpoint.
+ * Credentials: CI_ALLOW_REAL=1, E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
+ * CostSideEffects: Billable live LLM calls; temporary projects, model registration, userData and data directories are removed in finally.
+ */
 test("PKG-POS-01 real-model necessary export, import, continuation and reload", { tag: tags }, async ({}, info) => {
   test.setTimeout(2_400_000);
   const environment = requirePackagedEnvironment(info);
