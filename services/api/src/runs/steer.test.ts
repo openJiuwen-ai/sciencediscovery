@@ -662,3 +662,113 @@ test("restart recovery leaves a consumed steer row alone when the interrupted ru
     recovered.close();
   }
 });
+
+
+test("restart recovery requeues a missing-message steer claim when the consuming run already completed", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "completed-consumer-missing-message");
+  const messageId = "steer-missing-after-completion";
+  await fixture.store.claimSessionRunForSteerDelivery(
+    fixture.session.id, fixture.target.id, fixture.active.id, messageId);
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.active.id, {
+    finishedAt: new Date().toISOString(),
+    status: "completed",
+  });
+  fixture.store.close();
+
+  const recovered = await recoverAfterRestart(fixture.root);
+  try {
+    const active = await recovered.getSessionRun(fixture.session.id, fixture.active.id);
+    assert.equal(active?.status, "completed", "recovery leaves the already-completed consuming run alone");
+    const target = await recovered.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(target?.status, "queued", "a claim with no message is orphaned even after the consumer completes");
+    assert.equal(target?.consumedByRunId, undefined);
+    assert.equal(target?.userMessageId, undefined);
+    assert.equal(target?.directSend, true);
+    assert.equal(target && isRunnableQueuedRun(target, false), true);
+    const events = await recovered.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(events.some((record) => record.event.type === "run.status"
+      && record.event.status === "queued" && record.event.run?.directSend === true));
+  } finally {
+    recovered.close();
+  }
+});
+
+test("restart recovery requeues an already-rejected steer claim when the consuming run was cancelled", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "cancelled-consumer-rejected-steer");
+  const messageId = "steer-rejected-before-cancel";
+  await fixture.store.claimSessionRunForSteerDelivery(
+    fixture.session.id, fixture.target.id, fixture.active.id, messageId);
+  await fixture.store.appendMessage(fixture.session.id, "user", "Queued steer question", undefined,
+    undefined, undefined, "steer", undefined, undefined, fixture.active.id, messageId);
+  await fixture.store.markSteerRejected(fixture.session.id, messageId);
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.active.id, {
+    finishedAt: new Date().toISOString(),
+    status: "cancelled",
+  });
+  fixture.store.close();
+
+  const recovered = await recoverAfterRestart(fixture.root);
+  try {
+    const active = await recovered.getSessionRun(fixture.session.id, fixture.active.id);
+    assert.equal(active?.status, "cancelled", "the already-cancelled consuming run keeps its state");
+    const target = await recovered.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(target?.status, "queued", "an already-rejected steer cannot keep the row consumed");
+    assert.equal(target?.consumedByRunId, undefined);
+    assert.equal(target?.userMessageId, undefined);
+    assert.equal(target?.directSend, true);
+    assert.equal(target && isRunnableQueuedRun(target, false), true);
+    const messages = await recovered.readMessages(fixture.session.id);
+    assert.equal(messages.find((message) => message.id === messageId)?.steerStatus, "rejected");
+    assert.deepEqual(replayableMessages(messages).map((message) => message.id), []);
+  } finally {
+    recovered.close();
+  }
+});
+
+test("restart recovery requeues an unapplied steer claim whose consuming run stays blocked on configuration", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "blocked-consumer-unapplied");
+  const request = fixture.store.proposeConnectorConfiguration({
+    connectorId: "pubmed",
+    connectorName: "PubMed",
+    reason: "CONNECTOR_REQUIRED_FOR_TASK",
+    runId: fixture.active.id,
+    sessionId: fixture.session.id,
+  });
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.active.id, {
+    configurationCheckpoint: {
+      committedAt: new Date().toISOString(),
+      requestId: request.id,
+      stopGeneration: fixture.store.notifications.generation(fixture.session.id),
+    },
+    configurationWait: true,
+    status: "blocked",
+  });
+  const messageId = "steer-blocked-consumer";
+  await fixture.store.claimSessionRunForSteerDelivery(
+    fixture.session.id, fixture.target.id, fixture.active.id, messageId);
+  await fixture.store.appendMessage(fixture.session.id, "user", "Queued steer question", undefined,
+    undefined, undefined, "steer", undefined, undefined, fixture.active.id, messageId);
+  fixture.store.close();
+
+  const recovered = await recoverAfterRestart(fixture.root);
+  try {
+    const active = await recovered.getSessionRun(fixture.session.id, fixture.active.id);
+    assert.equal(active?.status, "blocked", "recovery keeps the configuration-wait run blocked");
+    assert.equal(active?.configurationWait, true);
+    const target = await recovered.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(target?.status, "queued", "the unapplied steer row is requeued even while its consumer is blocked");
+    assert.equal(target?.consumedByRunId, undefined);
+    assert.equal(target?.userMessageId, undefined);
+    assert.equal(target?.directSend, true);
+    assert.equal(target && isRunnableQueuedRun(target, false), true);
+    const messages = await recovered.readMessages(fixture.session.id);
+    assert.equal(messages.find((message) => message.id === messageId)?.steerStatus, "rejected",
+      "the persisted but unapplied steer is kept only as a rejected notice");
+    const activeEvents = await recovered.listSessionRunEvents(fixture.session.id, fixture.active.id);
+    assert.ok(activeEvents.some((record) => record.event.type === "run.steer.rejected" && record.event.messageId === messageId));
+    assert.equal(activeEvents.some((record) => record.event.type === "run.status" && record.event.status === "interrupted"), false,
+      "the blocked consuming run was not interrupted");
+  } finally {
+    recovered.close();
+  }
+});
