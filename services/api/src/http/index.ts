@@ -2348,12 +2348,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           return sendJson(response, 200, { discarded });
         }
         if (request.method === "POST" && researchPackageMatch[2] === "inspect") {
-          // Selecting another package replaces the one this project could still import.
-          // Drop it before parsing the new one, otherwise cancelling the new inspection
-          // would leave the older upload cached until its TTL.
-          for (const [key, entry] of [...researchPackageInspectionCache]) {
-            if (entry.projectId === projectId) await releaseInspectedResearchPackage(key);
-          }
           // The archive lands on disk as it arrives and is parsed from there, so an
           // upload never becomes one resident buffer (#1152 stage 2).
           const upload = await createResearchPackageUpload(store.dataDir, "research-package-inspect");
@@ -2394,6 +2388,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             if (stop.signal.aborted || response.destroyed) {
               await rm(upload.directory, { recursive: true, force: true }).catch(() => undefined);
               return;
+            }
+            // Only a replacement that actually parsed may release the project's previous
+            // staged upload: a corrupt, truncated or cancelled replacement has to leave
+            // the earlier receipt redeemable. Await the old directory's removal so the
+            // old upload is gone before the response is sent.
+            for (const key of [...researchPackageInspectionCache]
+              .filter(([, entry]) => entry.projectId === projectId)
+              .map(([key]) => key)) {
+              await releaseInspectedResearchPackage(key);
             }
             const cached = cacheInspectedResearchPackage(projectId, inspection.packageChecksum, { ...upload, sizeBytes: size }, imported);
             if (!cached || stop.signal.aborted || response.destroyed) {

@@ -215,7 +215,7 @@ test("R2-CAPI-008 discarding an inspection removes only its owning project's sta
   assert.equal(repeated.status, 200); assert.deepEqual(await repeated.json(), { discarded: false });
   const stale = await api.request(`${base(a.id)}/import?sessionId=${a.firstSession.id}&inspectionChecksum=${encodeURIComponent(receiptA.packageChecksum)}`, { method: "POST", body: Buffer.alloc(0) });
   assert.equal(stale.status, 409);
-  // A replacement inspection of B consumes B's previous staged upload.
+  // A successful replacement inspection of B consumes B's previous staged upload.
   const replacement = await inspect(b.id, pkgA.bytes);
   assert.notEqual(replacement.packageChecksum, receiptB.packageChecksum);
   assert.equal((await uploadDirectories(api)).length, 1);
@@ -224,6 +224,28 @@ test("R2-CAPI-008 discarding an inspection removes only its owning project's sta
   await waitFor(async () => await uploadDirectories(api), names => names.length === 0);
   const replaced = await api.request(`${base(b.id)}/import?sessionId=${b.firstSession.id}&inspectionChecksum=${encodeURIComponent(receiptB.packageChecksum)}`, { method: "POST", body: Buffer.alloc(0) });
   assert.equal(replaced.status, 409);
+});
+
+test("R2-CAPI-011 a corrupt replacement leaves the project's valid inspection redeemable", async context => {
+  const api = await apiFixture(context);
+  const p = await project(api, "owned corrupt replacement");
+  const base = `/api/projects/${p.id}/research-package`;
+  const pkg = researchHistoryFixture();
+  const inspected = await api.request(`${base}/inspect`, { method: "POST", body: Buffer.from(pkg.bytes) });
+  assert.equal(inspected.status, 200, await inspected.clone().text());
+  const receipt = await inspected.json() as { packageChecksum: string };
+  const staged = await uploadDirectories(api);
+  assert.equal(staged.length, 1);
+  const damaged = Buffer.from(pkg.bytes);
+  const crc = damaged.length - 8;
+  damaged.writeUInt32LE((damaged.readUInt32LE(crc) ^ 1) >>> 0, crc);
+  const refused = await api.request(`${base}/inspect`, { method: "POST", body: damaged });
+  assert.equal(refused.status, 400, await refused.clone().text());
+  assert.equal((await refused.json() as { code: string }).code, "RESEARCH_PACKAGE_INVALID");
+  assert.deepEqual(await uploadDirectories(api), staged, "the rejected replacement left the valid staged upload in place");
+  const imported = await api.request(`${base}/import?sessionId=${p.firstSession.id}&inspectionChecksum=${encodeURIComponent(receipt.packageChecksum)}`, { method: "POST", body: Buffer.alloc(0) });
+  assert.equal(imported.status, 201, await imported.clone().text());
+  await waitFor(async () => await uploadDirectories(api), names => names.length === 0);
 });
 
 test("R2-CAPI-009 startup sweeps leftover research-package uploads and leaves unrelated directories alone", async context => {
