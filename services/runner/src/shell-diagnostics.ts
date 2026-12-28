@@ -245,6 +245,35 @@ function hasUnresolvedRedirect(command: string): boolean {
   return redirectTargets(command).some((target) => /[$`~]/u.test(target));
 }
 
+/** Remove redirection operators and targets before inspecting command operands. */
+function stripRedirects(command: string): string {
+  return command.replace(/(?:\d+)?(?:>>?|>\||<>)\s*(?:'[^']*'|"[^"]*"|[^\s;&|()<>'"]+)/gu, " ");
+}
+
+function wordMatchesDeniedPath(word: string, denied: string, cwd: string | undefined): boolean {
+  if (word.length === 0 || word.startsWith("-") || /[$`]/u.test(word)) return false;
+  if (word.startsWith("~")) {
+    const slash = word.indexOf("/");
+    if (slash < 0) return false;
+    const suffix = word.slice(slash);
+    return denied === suffix || denied.endsWith(suffix);
+  }
+  if (isAbsolute(word)) return resolve(word) === denied;
+  if (cwd !== undefined) return resolve(cwd, word) === denied;
+  return denied.endsWith(`/${word}`);
+}
+
+/**
+ * Whether a non-redirect command/script operand names the denied path. Bash
+ * reports the script/binary operand in the same `bash: <path>: Operation not
+ * permitted` shape as a failed redirection, so an unresolved output redirection
+ * elsewhere in the command must not override that read/exec operand.
+ */
+function commandOperandMatchesPath(command: string, path: string, cwd: string | undefined): boolean {
+  const denied = resolve(path);
+  return shellWords(stripRedirects(command)).some((word) => wordMatchesDeniedPath(word, denied, cwd));
+}
+
 function commandWritesToPath(command: string, path: string, cwd: string | undefined): boolean {
   for (const target of redirectTargets(command)) {
     if (/[$`~]/u.test(target)) continue;
@@ -332,8 +361,10 @@ function hasWriteIntent(stderr: string, path: string, context?: ShellFailureCont
       // A redirection whose target could not be resolved ($VAR, ~, backticks)
       // may be the denied path bash just reported; a resolved non-matching
       // target (for example `bash /Applications/probe.sh > /tmp/log`) keeps
-      // the read/exec failure neutral.
-      if (hasUnresolvedRedirect(context!.command!)) return true;
+      // the read/exec failure neutral. A denied script/binary operand is also
+      // read/exec even when the command redirects elsewhere to `$LOG`.
+      if (hasUnresolvedRedirect(context!.command!)
+        && !commandOperandMatchesPath(context!.command!, path, context!.cwd)) return true;
     }
   }
   // Some failures name only the errno (for example a script's own message), so
