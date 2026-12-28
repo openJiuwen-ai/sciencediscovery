@@ -582,7 +582,7 @@ test("cancelling an unconfirmed execution settles it instead of blocking the wor
   assert.equal(submissions, 1, "a cancelled unknown no longer blocks new work");
 });
 
-test("a failed result commit keeps its underlying reason and settles through status guidance plus cancel", async (context) => {
+test("a failed result commit keeps its code/cause and safe reason and settles through status guidance plus cancel", async (context) => {
   const f = await fixture(context);
   let id = "";
   let submissions = 0;
@@ -598,15 +598,17 @@ test("a failed result commit keeps its underlying reason and settles through sta
   } as unknown as RunnerClient;
   const job = await f.service.start(owner, identity, () => runner, async (executionId, dispatch) => {
     await dispatch(request(executionId));
-    throw Object.assign(new Error("disk full while committing result"), { code: "EIO" });
+    throw Object.assign(new Error("disk full while committing result SENTINEL_SECRET_XYZ"), { code: "EIO" });
   }, recoveryContext);
   const failed = await f.service.wait(job.id, owner, 1000);
   assert.equal(failed.state, "unknown");
   assert.equal(failed.observation?.lastError?.code, "PROVENANCE_COMMIT_FAILED");
   assert.equal(failed.observation?.lastError?.cause, "EIO");
   assert.match(failed.observation?.lastError?.message ?? "", /Existing execution result could not be committed/);
-  assert.match(failed.observation?.lastError?.message ?? "", /disk full while committing result/);
-  assert.match(failed.error ?? "", /disk full while committing result/);
+  assert.match(failed.observation?.lastError?.message ?? "", /EIO/);
+  assert.match(failed.error ?? "", /Existing execution result could not be committed/);
+  assert.doesNotMatch(JSON.stringify(failed), /disk full|SENTINEL_SECRET_XYZ/,
+    "arbitrary finalizer messages never reach the record");
 
   // A new command in the same workspace is blocked, and the refusal names the
   // underlying code/reason and the explicit cancel next step.
@@ -618,14 +620,15 @@ test("a failed result commit keeps its underlying reason and settles through sta
   );
   assert.equal((blocked as Error & { code?: string }).code, "ORIGINAL_EXECUTION_UNCONFIRMED");
   assert.match(blocked.message, /PROVENANCE_COMMIT_FAILED\/EIO/);
-  assert.match(blocked.message, /disk full while committing result/);
+  assert.match(blocked.message, /Existing execution result could not be committed/);
+  assert.doesNotMatch(blocked.message, /disk full|SENTINEL_SECRET_XYZ/);
   assert.match(blocked.message, /execution_cancel\(execution_id=/);
   assert.equal(submissions, 1);
 
   // Deterministic commit failure cannot be confirmed by re-synchronization:
-  // reconcile stays unknown, keeps the reason, and stops retrying.
+  // reconcile stays unknown, keeps the safe reason, and stops retrying.
   const handlers = { runner: () => runner, finalize: async () => {
-    throw Object.assign(new Error("storage offline"), { code: "ESTORAGE" });
+    throw Object.assign(new Error("storage offline SENTINEL_SECRET_XYZ"), { code: "ESTORAGE" });
   } };
   let record = failed;
   for (let attempt = 0; attempt < 6; attempt++) record = await f.service.reconcile(job.id, owner, handlers);
@@ -633,8 +636,10 @@ test("a failed result commit keeps its underlying reason and settles through sta
   assert.equal(record.provenance, "unconfirmed");
   assert.equal(record.observation?.lastError?.retryable, false);
   assert.equal(record.observation?.lastError?.cause, "ESTORAGE");
-  assert.match(record.observation?.lastError?.message ?? "", /storage offline/);
+  assert.match(record.observation?.lastError?.message ?? "", /Existing execution result could not be committed/);
+  assert.match(record.observation?.lastError?.message ?? "", /ESTORAGE/);
   assert.match(record.error ?? "", /Retrying the commit stopped after 5 attempts/);
+  assert.doesNotMatch(JSON.stringify(record), /storage offline|SENTINEL_SECRET_XYZ/);
 
   // The model-visible status carries the code/reason and the explicit next step.
   const tools = createWorkspaceTools(f.versions.dataDir, {
@@ -653,18 +658,21 @@ test("a failed result commit keeps its underlying reason and settles through sta
   assert.equal(statusView.state, "unknown");
   assert.equal(statusView.errorCode, "PROVENANCE_COMMIT_FAILED");
   assert.equal(statusView.errorCause, "ESTORAGE");
-  assert.match(String(statusView.error), /storage offline/);
+  assert.match(String(statusView.error), /Existing execution result could not be committed/);
+  assert.match(String(statusView.error), /ESTORAGE/);
+  assert.doesNotMatch(String(statusView.error), /storage offline|SENTINEL_SECRET_XYZ/);
   assert.match(String(statusView.instruction), new RegExp(`execution_cancel\\(execution_id="${job.id}"\\)`));
 
   // Explicit cancel converges the unknown record to a terminal state, retaining
-  // the underlying failure code and reason; new work is then accepted.
+  // the underlying failure code and safe reason; new work is then accepted.
   const cancelled = await tools.find((tool) => tool.name === "execution_cancel")!.execute("cancel", { execution_id: job.id });
   const cancelledView = JSON.parse(cancelled.content[0]!.text) as Record<string, unknown>;
   assert.equal(cancelledView.state, "cancelled");
   assert.equal(cancelledView.errorCode, "PROVENANCE_COMMIT_FAILED");
   assert.equal(cancelledView.errorCause, "ESTORAGE");
   assert.match(String(cancelledView.error), /Cancelled before the Runner confirmed/);
-  assert.match(String(cancelledView.error), /storage offline/);
+  assert.match(String(cancelledView.error), /ESTORAGE/);
+  assert.doesNotMatch(String(cancelledView.error), /storage offline|SENTINEL_SECRET_XYZ/);
 
   let nextId = "";
   const nextRunner = {
@@ -679,6 +687,66 @@ test("a failed result commit keeps its underlying reason and settles through sta
     (executionId, dispatch) => dispatch(request(executionId)), recoveryContext);
   assert.notEqual(next.state, "unknown", next.error ?? "missing error");
   assert.equal((await f.service.wait(next.id, owner, 1000)).state, "completed");
+});
+
+test("external workspace executions without snapshots commit live and reconcile without locking the workspace", async (context) => {
+  const externalRoot = "/Users/example/project";
+  const requestFor = (id: string) => ({ ...request(id), workspaceRoot: externalRoot, workspaceExternalRoot: externalRoot } as ShellExecutionRequest);
+  const contextFor = (executionId: string) => ({ ...recoveryContext(executionId), workspaceRoot: externalRoot, workspaceExternalRoot: externalRoot });
+  for (const mode of ["live", "reconcile"] as const) {
+    for (const files of [
+      { createdFiles: [] as string[], modifiedFiles: [] as string[] },
+      { createdFiles: ["analysis.txt"], modifiedFiles: ["data.csv"] },
+    ]) {
+      const f = await fixture(context);
+      let id = "";
+      let submissions = 0;
+      const result = { ...f.result, ...files, workspaceSnapshot: undefined } as ShellExecutionResult;
+      const runner = {
+        health: async () => ({ runnerInstanceId: "original-ledger", runnerBootId: "boot-one", capabilities: { executionRecoveryVersion: 1 } }),
+        startShellExecution: async (request: ShellExecutionRequest) => {
+          submissions++;
+          id = request.executionId;
+          if (mode === "reconcile") throw new TypeError("fetch failed");
+          return { ...owner, id, state: "running", queuedAt: "now", receipt: receipt(1) };
+        },
+        getShellExecution: async () => recoveredTerminal(id, f, "completed", result),
+        cancelShellExecution: async () => undefined,
+      } as unknown as RunnerClient;
+      const started = await f.service.start(owner, identity, () => runner,
+        async (executionId, dispatch) => dispatch(requestFor(executionId)), contextFor);
+      let settled = started;
+      if (mode === "reconcile") {
+        assert.equal(started.state, "unknown", "the lost submission response is unconfirmed first");
+        settled = await f.service.reconcile(started.id, owner, {
+          runner: () => runner,
+          finalize: async (_context, candidate) => candidate,
+        });
+      } else {
+        settled = await f.service.wait(started.id, owner, 1000);
+      }
+      assert.equal(settled.state, "completed", `${mode}: ${settled.error ?? "missing error"}`);
+      assert.equal(settled.provenance, "committed");
+      assert.deepEqual(settled.result?.createdFiles, files.createdFiles);
+      assert.deepEqual(settled.result?.modifiedFiles, files.modifiedFiles);
+      assert.equal(settled.result?.workspaceSnapshot, undefined, "external results have no snapshot");
+      assert.equal(submissions, 1);
+
+      let nextId = "";
+      const nextRunner = {
+        health: async () => ({ runnerInstanceId: "original-ledger", runnerBootId: "boot-one" }),
+        startShellExecution: async (request: ShellExecutionRequest) => {
+          nextId = request.executionId;
+          return { ...owner, id: request.executionId, state: "running", queuedAt: "now", receipt: receipt(1) };
+        },
+        getShellExecution: async () => recoveredTerminal(nextId, f, "completed", result),
+      } as unknown as RunnerClient;
+      const next = await f.service.start(owner, identity, () => nextRunner,
+        async (executionId, dispatch) => dispatch(requestFor(executionId)), contextFor);
+      assert.notEqual(next.state, "unknown", `${mode}: subsequent external start must not be blocked`);
+      assert.equal((await f.service.wait(next.id, owner, 1000)).state, "completed");
+    }
+  }
 });
 
 test("a suppressed cancel settles an unconfirmed execution without leaving a wake notice", async (context) => {
@@ -922,8 +990,9 @@ const recoveryContext = (executionId: string) => ({
 } as import("@sciencediscovery/provenance").ShellExecutionContext);
 const receipt = (revision = 1) => ({ runnerInstanceId: "original-ledger", runnerBootId: "boot-one",
   revision, requestDigest: "sha256:request", acceptedAt: "2026-01-01T00:00:00.000Z" });
-function recoveredTerminal(id: string, f: Awaited<ReturnType<typeof fixture>>, state: "completed" | "failed" = "completed"): ManagedExecution {
-  return { ...owner, id, state, queuedAt: "now", receipt: receipt(3), result: f.result, version: f.ref,
+function recoveredTerminal(id: string, f: Awaited<ReturnType<typeof fixture>>, state: "completed" | "failed" = "completed",
+  result: ShellExecutionResult = f.result): ManagedExecution {
+  return { ...owner, id, state, queuedAt: "now", receipt: receipt(3), result, version: f.ref,
     evidence: { runnerInstanceId: "original-ledger", runnerBootId: "boot-one", revision: 3,
       processTerminated: true, terminationReason: "exited", resultDigest: "sha256:result", workspaceVersionDigest: f.ref.digest } };
 }

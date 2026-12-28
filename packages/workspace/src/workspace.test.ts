@@ -103,13 +103,13 @@ test("external workspace Projects omit direct host execution tools while keeping
   assert.equal(directCalls, 0);
 });
 
-test("unknown execution model view keeps the underlying error code and short reason", async () => {
+test("unknown execution model view keeps the underlying error code/cause and safe reason", async () => {
   const execution = {
     id: "execution-unknown", state: "unknown", provenance: "unconfirmed", finalization: "failed",
-    error: "Existing execution result could not be committed; retry uses the same result: disk full",
+    error: "Existing execution result could not be committed; retry uses the same result (EIO)",
     observation: { status: "blocked", failureCount: 5,
       lastError: { code: "PROVENANCE_COMMIT_FAILED", cause: "EIO",
-        message: "Existing execution result could not be committed; retry uses the same result: disk full", retryable: false } },
+        message: "Existing execution result could not be committed; retry uses the same result (EIO)", retryable: false } },
   } as import("@sciencediscovery/schema").AgentShellExecution;
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => ({}) as PythonExecutionResult,
@@ -123,7 +123,8 @@ test("unknown execution model view keeps the underlying error code and short rea
   assert.equal(view.state, "unknown");
   assert.equal(view.errorCode, "PROVENANCE_COMMIT_FAILED");
   assert.equal(view.errorCause, "EIO");
-  assert.match(String(view.error), /disk full/);
+  assert.match(String(view.error), /Existing execution result could not be committed/);
+  assert.match(String(view.error), /EIO/);
   assert.match(String(view.instruction), /execution_cancel\(execution_id="execution-unknown"\)/);
 });
 

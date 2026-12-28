@@ -1261,7 +1261,10 @@ export class ProvenanceRecorder {
 
     const paths = [...new Set([...result.createdFiles, ...result.modifiedFiles])];
     // 远端 runner 的产出留在远端 workspace，只有模型显式 pull 回来才登记。
-    if (!options.runnerWorkspaceKey && !options.explicitHandoff) {
+    // External workspace folders are never snapshotted, so their mutable files
+    // cannot be content-derived; the execution record still keeps the reported
+    // createdFiles/modifiedFiles.
+    if (!options.runnerWorkspaceKey && !options.explicitHandoff && !options.workspaceExternalRoot) {
       await this.recordGeneratedFiles({
         artifactPathPrefix: options.artifactPathPrefix,
         code: options.code,
@@ -1541,7 +1544,10 @@ export class ProvenanceRecorder {
     });
 
     const paths = [...new Set([...result.createdFiles, ...result.modifiedFiles])];
-    if (!options.runnerWorkspaceKey && !options.explicitHandoff) {
+    // External workspace folders are never snapshotted, so their mutable files
+    // cannot be content-derived; the execution record still keeps the reported
+    // createdFiles/modifiedFiles.
+    if (!options.runnerWorkspaceKey && !options.explicitHandoff && !options.workspaceExternalRoot) {
       await this.recordGeneratedFiles({
         artifactPathPrefix: options.artifactPathPrefix,
         code: options.code,
