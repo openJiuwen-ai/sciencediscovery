@@ -191,6 +191,9 @@ const systemSlices = ['main', 'git', 'skills'];
 
 export function desktopSystemSlice(name) {
   if (!/^system-[\w-]+\.spec\.ts$/u.test(name)) return null;
+  // Installed-client suites (system-p[0-9]*.spec.ts) run under installed.config.ts
+  // and are ignored by system.config.ts, so keep them out of system slices.
+  if (/^system-p\d+[\w-]*\.spec\.ts$/u.test(name)) return null;
   if (name === 'system-git-swarm.spec.ts') return 'git';
   if (name === 'system-swarm-skill-editor.spec.ts') return 'skills';
   return 'main';
@@ -214,7 +217,7 @@ export function selectDesktopSt(
   availableSpecs = readdirSync(new URL(`../${desktopDir}`, import.meta.url)),
   { repositoryRoot = fileURLToPath(new URL('..', import.meta.url)), dependencyGraph } = {},
 ) {
-  const specFiles = availableSpecs.filter(name => /^(?!(?:native-|macos-|client-electron-manifest\.spec\.ts$))[\w-]+\.spec\.ts$/u.test(name)).sort();
+  const specFiles = availableSpecs.filter(name => /^(?!(?:native-|macos-|client-electron-manifest\.spec\.ts$|system-p\d+[\w-]*\.spec\.ts$))[\w-]+\.spec\.ts$/u.test(name)).sort();
   const allSystem = systemSlices.filter(slice => specFiles.some(name => desktopSystemSlice(name) === slice))
     .map(slice => ({ slice, specs: 'all' }));
   if (paths === null) return { mocked: 'all', system: allSystem };

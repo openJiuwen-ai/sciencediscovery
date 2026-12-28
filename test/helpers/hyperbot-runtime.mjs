@@ -17,6 +17,13 @@ export function hyperbotChildEnvironment(processEnv = process.env) {
     : {};
 }
 
+export function hyperbotEnabledTools(webSearch = false) {
+  return [
+    "propose_bot_memory", "revise_bot_memory",
+    ...(webSearch ? ["web_search", "fetch_webpage"] : []),
+  ];
+}
+
 export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false, dynamicPort = false, dataDir } = {}) {
   const installed = process.env.SCIENCE_E2E_HYPERBOT_HOME?.trim();
   if (!installed) throw new Error("Set SCIENCE_E2E_HYPERBOT_HOME to the unpacked Hyperbot deployment");
@@ -39,10 +46,7 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
   try {
     const app = store.access.createApplication("ScienceDiscovery journey", ["bots", "host-executions"]);
     const user = store.access.createServicePrincipal("ScienceDiscovery journey", store.access.admin().userId);
-    const enabledTools = [
-      "propose_bot_memory", "revise_bot_memory",
-      ...(process.env.SCIENCE_E2E_HYPERBOT_WEB_SEARCH === "1" ? ["web_search", "fetch_webpage"] : []),
-    ];
+    const enabledTools = hyperbotEnabledTools(webSearch);
     const bot = store.createBot("ScienceDiscovery executor", "Answer using the supplied conversation and request.", user.id,
       null, enabledTools);
     botId = bot.id;

@@ -13,7 +13,7 @@ export default defineConfig({
   // These cases exercise the SDK's own skill_tool registry. Use separate
   // instances in CI so they do not inherit other Desktop scenarios' state.
   testMatch: !slice || slice === "main" ? "system-*.spec.ts" : isolatedSpecs[slice],
-  ...(slice === "main" ? { testIgnore: Object.values(isolatedSpecs) } : {}),
+  ...(!slice || slice === "main" ? { testIgnore: [...Object.values(isolatedSpecs), "system-p[0-9]*.spec.ts"] } : {}),
   // Match the declared host capability; portable Chromium cases list each OS.
   grep: new RegExp(`@os:${process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : process.platform}(?:\\s|$)`),
   // CI main uses four file-sharded processes with one isolated Swarm each.
