@@ -6012,18 +6012,21 @@ export function scheduleSessionRuns(
 }
 
 /**
- * Release queued rows whose pre-write steer delivery was interrupted by a
- * process exit before the running turn carried the steer.
+ * Release queued rows whose pre-write steer delivery was orphaned by a process
+ * exit before the running turn carried the steer.
  *
  * A steer-delivery claim is written before the steer message exists, so a
- * crash can leave the row cancelled/consumed with either no message at all or
- * a persisted steer that no model request applied. Once its consuming run is
- * marked interrupted by recovery, the row is put back as a fresh direct-send
- * queue row (the reader already pressed send-now), and an unapplied steer is
- * marked rejected so the next run writes its own ordinary user message instead
- * of replaying the attempt twice. A steer whose `run.steer.applied` event is
- * persisted was actually carried into the interrupted turn and is left
- * consumed so recovery cannot duplicate delivery.
+ * crash can leave the row cancelled/consumed with no message at all, an
+ * already-rejected steer, or a persisted steer that no model request applied.
+ * Those orphaned claims are put back as fresh direct-send queue rows (the
+ * reader already pressed send-now) regardless of the consuming run's status:
+ * the consuming turn may itself have completed, failed, been cancelled, or
+ * stayed blocked on a configuration wait by restart recovery. A persisted
+ * un-rejected steer is only left consumed when its `run.steer.applied` event
+ * proves a model request actually carried it; otherwise it is marked rejected
+ * so the next run writes its own ordinary message instead of replaying the
+ * attempt twice. Normal boundary-consumed deliveries (ordinary messages) are
+ * never touched.
  */
 async function recoverUnappliedSteerDeliveries(store: SessionStore, sessionId: string): Promise<void> {
   const runs = await store.listSessionRuns(sessionId);
@@ -6035,37 +6038,39 @@ async function recoverUnappliedSteerDeliveries(store: SessionStore, sessionId: s
   const appliedByRun = new Map<string, Set<string>>();
   for (const target of candidates) {
     const consumer = runs.find((run) => run.id === target.consumedByRunId);
-    if (consumer === undefined || consumer.status !== "interrupted") continue;
     const message = messageById.get(target.userMessageId!);
     // A normal boundary-consumed delivery writes an ordinary message. Only
     // steer deliveries (or a claim that crashed before its message existed)
     // are recovered here.
     if (message !== undefined && message.kind !== "steer") continue;
     if (message?.kind === "steer" && message.steerStatus === undefined) {
-      let applied = appliedByRun.get(consumer.id);
+      const consumerId = target.consumedByRunId!;
+      let applied = appliedByRun.get(consumerId);
       if (applied === undefined) {
         try {
-          const events = await store.listSessionRunEvents(sessionId, consumer.id);
+          const events = await store.listSessionRunEvents(sessionId, consumerId);
           applied = new Set(events.flatMap((record) =>
             record.event.type === "run.steer.applied" ? [record.event.messageId] : []));
         } catch (error) {
           runLog.warn("run_steer_recovery_events_unreadable", {
             errorMessage: shortErrorMessage(runFailureMessage(error)),
-            runId: consumer.id,
+            runId: consumerId,
             sessionId,
           });
           applied = new Set();
         }
-        appliedByRun.set(consumer.id, applied);
+        appliedByRun.set(consumerId, applied);
       }
       if (applied.has(message.id)) continue;
       await store.markSteerRejected(sessionId, message.id);
-      await publishRunEvent(store, sessionId, consumer.id, {
-        content: message.content,
-        messageId: message.id,
-        reason: "run_ended",
-        type: "run.steer.rejected",
-      });
+      if (consumer !== undefined) {
+        await publishRunEvent(store, sessionId, consumerId, {
+          content: message.content,
+          messageId: message.id,
+          reason: "run_ended",
+          type: "run.steer.rejected",
+        });
+      }
     }
     const requeued = await store.updateSessionRun(sessionId, target.id, {
       consumedByRunId: undefined,
