@@ -444,12 +444,28 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         const delivered = await waitForDelivery(client, fixture!.sessionId, intervalTask.id, before.length + 1, 90_000);
         expect(delivered.history).toHaveLength(before.length + 1);
         const entry = delivered.history.find((row) => row.dueAt === movedDueAt)!;
-        expect(entry).toMatchObject({ state: "delivered", target: "new", dueAt: movedDueAt });
+        const expectedTarget = intervalTask.title.startsWith("每2小时") ? "new" : "new_once";
+        expect(entry).toMatchObject({ state: "delivered", target: expectedTarget, dueAt: movedDueAt });
         expect(entry.runId).toBeTruthy();
         const runSessionId = String(entry.targetSessionId ?? fixture!.sessionId);
         const run = await waitForRunTerminal(client, runSessionId, entry.runId, 90_000);
         expect(run?.prompt).toBe(intervalTask.title.startsWith("每2小时") ? `每2小时内容-${suffix}` : `每3天内容-${suffix}`);
-        expect(run?.status, run?.error).toBe("completed");
+        const configInteractions = await withCatalogDb(dataDir, (db) => {
+          const table = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='configuration_requests_v2'").get();
+          if (!table) return [];
+          return (db.prepare("SELECT record_json FROM configuration_requests_v2 WHERE session_id = ?").all(runSessionId) as any[])
+            .map((row) => {
+              const record = JSON.parse(String(row.record_json));
+              return { capabilityId: record.view?.capabilityId, state: record.view?.state, runId: record.view?.runId, input: record.input };
+            });
+        });
+        expect(run?.status, JSON.stringify({
+          id: run?.id, status: run?.status, error: run?.error, blockedReason: run?.blockedReason,
+          configurationWait: run?.configurationWait, configurationCheckpoint: run?.configurationCheckpoint,
+          scheduleDelivery: run?.scheduleDelivery, sessionId: runSessionId,
+          modelId: (await readSessionDetail(client, runSessionId)).modelId,
+          configInteractions,
+        })).toBe("completed");
         const now = Date.now();
         const anchor = Date.parse(intervalTask.createdAt);
         const expectedStep = anchor + Math.max(1, Math.floor((now - anchor) / intervalTask.intervalMs) + 1) * intervalTask.intervalMs;
@@ -3127,7 +3143,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         const fileMarker = `PERM-${suffix}`;
         const permTitle = `权限投递-${suffix}`;
         const permPrompt = `Use the run_shell tool exactly once with {"command":"printf '${fileMarker}' > m14-perm-${suffix}.txt"} and nothing else. After the tool returns, reply with one short sentence.`;
-        const permTask = await createScheduleApi(client, sessionA, { title: permTitle, prompt: permPrompt, every_seconds: 60, target: "this_session" });
+        const permTask = await createScheduleApi(client, sessionA, { title: permTitle, prompt: permPrompt, every_seconds: 3600, target: "this_session" });
         expect(permTask.status, permTask.text).toBe(201);
         scheduleIds.push(permTask.body.id);
         const permFile = (await import("node:path")).join(dataDir, "projects", fixtureA!.projectId, "sessions", sessionA, "workspace", `m14-perm-${suffix}.txt`);
@@ -3981,7 +3997,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(cappedList.counts.completed).toBe(20);
       const dbRowCount = await withCatalogDb(dataDir, (db) => Number((db.prepare("SELECT COUNT(*) AS count FROM shell_executions WHERE session = ?").get(capSession!.sessionId) as any).count));
       expect(dbRowCount).toBe(21);
-      await seedAssistantTurn(client, { ...capSession, projectName: fixture.projectName }, modelProfileId, "Reply with READY.", replyText);
+      const capMarker = real ? readyMarker : replyText;
+      await seedAssistantTurn(client, { ...capSession, projectName: fixture.projectName }, modelProfileId, real ? `Reply with exactly ${capMarker} and nothing else.` : "Reply with READY.", capMarker);
       await openM14Session(client, { ...capSession, projectName: fixture.projectName });
       await expect(win.locator(".background-tasks-entry")).toContainText("20 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
@@ -5681,14 +5698,15 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       const stop = row.locator(".background-task-stop");
       await stop.click();
+      await expect(stop).toHaveText("确认停止");
       await stop.click();
+      expect(stopCalls).toHaveLength(3);
       await expect.poll(async () => pop.locator(".background-tasks-group-toggle").count(), { timeout: 15_000 }).toBeGreaterThan(0);
       if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(row).toHaveClass(/is-stopped/, { timeout: 15_000 });
       await expect(row.locator(".background-task-error")).toHaveCount(0);
-      expect(stopCalls).toHaveLength(3);
 
       // 4. Partial source missing (Idea absent): local items still expand, copy and clear.
       tasks = [
