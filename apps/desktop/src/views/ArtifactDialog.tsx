@@ -239,7 +239,9 @@ export function ArtifactDialog({
 
   // The artifact and every version it has. A citation may pin a version
   // number (the one the report cited); that pin wins over the newest version
-  // below, so an `[artifact1]`@v1 chip opens v1 rather than the drifted latest.
+  // below when the catalog lists it, so an `[artifact1]`@v1 chip opens v1
+  // rather than the drifted latest. A pinned version the catalog does not list
+  // stays missing rather than silently showing another version.
   //
   // The id is resolved from the Session's artifact directory, not from
   // `artifact-outputs`: an uploaded file is an Artifact with no turn, so the
@@ -267,6 +269,12 @@ export function ArtifactDialog({
         const pinned = current.version === undefined
           ? undefined
           : next.versions.find((version) => version.version === current.version);
+        if (current.version !== undefined && pinned === undefined) {
+          setVersionId(undefined);
+          setPreview({ status: "loading" });
+          setProvenance({ status: "loading" });
+          return;
+        }
         const chosen = pinned ?? next.versions.at(-1);
         setVersionId(chosen?.id);
         // The version's bytes are their own request, and the effect that reads
@@ -389,6 +397,11 @@ export function ArtifactDialog({
   const artifact = output?.artifact;
   const versions = state.status === "ready" ? state.versions : [];
   const version = versions.find((candidate) => candidate.id === versionId);
+  const missingVersion = state.status === "ready"
+    && current.version !== undefined
+    && version === undefined
+    ? current.version
+    : undefined;
 
   // Reviews belong to the Session that produced the version, which is where
   // the artifact came from even when a citation opens a dependency.
@@ -503,8 +516,10 @@ export function ArtifactDialog({
   // dialog does not open as a strip and grow into a page (which is why the
   // old UI waited for the content instead).
   const bodyLoading = state.status === "loading"
-    || (state.status === "ready" && mode === "preview" && preview.status === "loading")
-    || (state.status === "ready" && mode === "review" && reviews.status === "loading");
+    || (missingVersion === undefined && (
+      (state.status === "ready" && mode === "preview" && preview.status === "loading")
+      || (state.status === "ready" && mode === "review" && reviews.status === "loading")
+    ));
 
   const split = panelOffset > 0;
   const dialog = (
@@ -528,7 +543,9 @@ export function ArtifactDialog({
           <div className="artifact-dialog-title">
             <div className="artifact-dialog-eyebrow">
               <span className="memory-kind-chip is-artifact">{artifact?.kind ?? "artifact"}</span>
-              {version !== undefined && version.version > 1 ? (
+              {missingVersion !== undefined ? (
+                <span className="artifact-dialog-version">{TEXT.memory.version(missingVersion)}</span>
+              ) : version !== undefined && version.version > 1 ? (
                 <span className="artifact-dialog-version">
                   {TEXT.memory.artifactDialog.versionOf(version.version, versions.length)}
                 </span>
@@ -548,6 +565,9 @@ export function ArtifactDialog({
                   onChange={(event) => setVersionId(event.target.value)}
                   value={versionId ?? ""}
                 >
+                  {missingVersion === undefined ? null : (
+                    <option disabled value="">{TEXT.memory.version(missingVersion)}</option>
+                  )}
                   {versions.toReversed().map((candidate) => (
                     <option key={candidate.id} value={candidate.id}>{versionOption(candidate)}</option>
                   ))}
@@ -558,7 +578,7 @@ export function ArtifactDialog({
               prose only, and the full-screen control exists only where the
               preview has a document to stretch. */}
             {fullscreen && textual ? <ReaderFontControls onChange={setReaderFont} size={readerFont} /> : null}
-            {mode === "preview" && preview.status === "ready" ? (
+            {mode === "preview" && missingVersion === undefined && preview.status === "ready" ? (
               <button
                 aria-label={fullscreen ? TEXT.workspace.exitFullscreen : TEXT.workspace.fullscreen}
                 aria-pressed={fullscreen}
@@ -621,7 +641,12 @@ export function ArtifactDialog({
           {state.status === "error" ? (
             <Failure message={state.message} onRetry={() => setAttempt((value) => value + 1)} />
           ) : null}
-          {state.status === "ready" && mode === "preview" ? (
+          {state.status === "ready" && missingVersion !== undefined ? (
+            <div className="memory-state artifact-dialog-missing">
+              <strong>{TEXT.memory.artifactDialog.missingVersion(missingVersion)}</strong>
+            </div>
+          ) : null}
+          {state.status === "ready" && missingVersion === undefined && mode === "preview" ? (
             preview.status === "error" ? (
               <Failure
                 message={preview.message}
@@ -639,7 +664,7 @@ export function ArtifactDialog({
                 </div>
               ) : null
           ) : null}
-          {state.status === "ready" && mode === "provenance" ? (
+          {state.status === "ready" && missingVersion === undefined && mode === "provenance" ? (
             // The old UI's loader for this tab was a plain sentence, not a
             // spinner, and provenance is the slower of the two reads.
             provenance.status === "loading"
@@ -665,7 +690,7 @@ export function ArtifactDialog({
                 />
               )
           ) : null}
-          {state.status === "ready" && mode === "review" ? (
+          {state.status === "ready" && missingVersion === undefined && mode === "review" ? (
             reviews.status === "error" ? (
               <Failure
                 message={reviews.message}

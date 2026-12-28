@@ -14,7 +14,7 @@ import type {
   WorkbenchSearchResult,
 } from "../src/api/types.js";
 import { useWorkspace } from "../src/app/use-workspace.js";
-import { TEXT } from "../src/text.js";
+import { getLanguage, setLanguage, TEXT } from "../src/text.js";
 import { ArtifactDialog } from "../src/views/ArtifactDialog.js";
 
 const { test } = createTest(import.meta.url, {
@@ -154,6 +154,7 @@ function backend(
     directoryEndpoint?: boolean;
     failUploadVersions?: boolean;
     secondSession?: boolean;
+    uploadVersions?: ScientificArtifactVersion[];
   } = {},
 ): Backend {
   const calls: Backend["calls"] = [];
@@ -161,7 +162,7 @@ function backend(
     a: [uploadArtifact(), runArtifact()],
   };
   const versions = new Map<string, ScientificArtifactVersion[]>([
-    ["upload-1", [uploadVersion(1), uploadVersion(2)]],
+    ["upload-1", options.uploadVersions ?? [uploadVersion(1), uploadVersion(2)]],
     ["report-1", [runVersion()]],
   ]);
   const outputsBySession: Record<string, SessionArtifactOutput[]> = {
@@ -196,6 +197,7 @@ function backend(
       calls.push({ path });
       const body = path.includes("/report-v1/")
         ? "# Report\n"
+        : path.includes("/upload-v3/") ? "signal,value\n0.42,newest-v3\n"
         : path.includes("/upload-v2/") ? `${CSV}# latest upload\n` : CSV;
       return new Response(body, {
         headers: { "content-type": path.includes("/report-v1/") ? "text/markdown" : "text/csv" },
@@ -504,6 +506,58 @@ test("the dialog still opens a turn output when the directory read fails", async
     assert.ok(!markup.includes(TEXT.memory.openArtifactFailed), "the directory failure is tolerated, not shown");
   } finally {
     await dialog.close();
+  }
+});
+
+test("a pinned version missing from the catalog shows a missing-version state without loading another version", async () => {
+  const api = backend({ uploadVersions: [uploadVersion(2), uploadVersion(3)] });
+  const pinned = await mountDialog(api, {
+    id: "upload-1",
+    kind: "artifact",
+    label: "measurements.csv",
+    version: 1,
+  });
+  try {
+    const markup = pinned.markup();
+    assert.ok(markup.includes("引用的版本 v1 不存在。"), "the missing state names the cited version");
+    assert.ok(markup.includes('"artifact-dialog-version"'), "the header keeps the cited version identity");
+    assert.ok(!markup.includes(TEXT.memory.artifactDialog.loading), "the preview loading state ends");
+    assert.ok(markup.includes('"aria-busy":false'), "the body is no longer busy");
+    assert.equal(
+      api.calls.some((call) => /\/artifact-versions\/upload-v[23]\/content$/.test(call.path)),
+      false,
+      "no other version's bytes are requested",
+    );
+    assert.equal(
+      api.calls.some((call) => /\/artifact-versions\/upload-v[23]\/provenance$/.test(call.path)),
+      false,
+      "no other version's provenance is requested",
+    );
+    assert.ok(!markup.includes("newest-v3"), "the newest version's bytes are not displayed");
+  } finally {
+    await pinned.close();
+  }
+
+  // An unpinned citation is not a missing one: it still opens the newest version.
+  const unpinned = await mountDialog(api, { id: "upload-1", kind: "artifact", label: "measurements.csv" });
+  try {
+    const markup = unpinned.markup();
+    assert.ok(!markup.includes("引用的版本"), "an unpinned citation is not reported as missing");
+    assert.ok(markup.includes("newest-v3"), "the newest version's bytes are displayed");
+  } finally {
+    await unpinned.close();
+  }
+});
+
+test("artifact dialog missing-version copy names the cited version in both languages", () => {
+  const previous = getLanguage();
+  try {
+    setLanguage("zh-CN");
+    assert.equal(TEXT.memory.artifactDialog.missingVersion(1), "引用的版本 v1 不存在。");
+    setLanguage("en");
+    assert.equal(TEXT.memory.artifactDialog.missingVersion(1), "The cited version v1 does not exist.");
+  } finally {
+    setLanguage(previous);
   }
 });
 
