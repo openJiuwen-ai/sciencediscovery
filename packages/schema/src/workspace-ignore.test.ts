@@ -13,8 +13,8 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
-import test from "node:test";
 
+import { createTest } from "../../../test/support/tagged/compat.mjs";
 import {
   filterWorkspaceChangePaths,
   hasWorkspacePythonToolingMarker,
@@ -24,6 +24,8 @@ import {
   WORKSPACE_TOOLING_DIRECTORIES,
   workspacePythonToolingDirectories,
 } from "./workspace-ignore.js";
+
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
 test("the shared policy covers every tooling directory the three lists used", () => {
   for (const name of [".cache", ".git", ".hg", ".mypy_cache", ".pytest_cache", ".svn", ".venv",
