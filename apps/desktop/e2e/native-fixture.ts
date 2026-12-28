@@ -44,7 +44,11 @@ export const test = productTest.extend<{ native: Native; nativeEnvironment: Reco
       await expect.poll(() => { try { process.kill(electronPid, 0); return true; } catch { return false; } }, { timeout: 10_000 }).toBe(false);
     };
     const launch = async () => {
-      const app = await _electron.launch({ executablePath, args: ["-r", resolve(root, ".e2e/node_modules/playwright-core/lib/server/electron/loader.js"), wrapper], timeout: 45_000,
+      // Automation hosts can run without a hardware GPU or interactive desktop
+      // sandbox. Keep normal native runs unchanged; allow a software host to
+      // opt into Chromium software rendering only for its own process.
+      const hostArgs = process.platform === "win32" && process.env.SD_NATIVE_SOFTWARE_RENDERING === "1" ? ["--no-sandbox", "--disable-gpu"] : [];
+      const app = await _electron.launch({ executablePath, args: [...hostArgs, "-r", resolve(root, ".e2e/node_modules/playwright-core/lib/server/electron/loader.js"), wrapper], timeout: 45_000,
         env: nativeEnv });
       launches.push(app); app.process().stderr?.on("data", data => messages.push(String(data).replaceAll(product.token, "[owned-token]")));
       app.process().stdout?.on("data", data => messages.push(String(data).replaceAll(product.token, "[owned-token]")));
@@ -52,7 +56,7 @@ export const test = productTest.extend<{ native: Native; nativeEnvironment: Reco
         const window = BrowserWindow.getAllWindows()[0];
         if (!window || window.webContents.isLoading()) return false;
         return window.webContents.executeJavaScript('Boolean(document.querySelector(".app-shell, .wizard-page"))');
-      }), { timeout: 30_000 }).toBe(true);
+      }).catch(() => false), { timeout: 45_000 }).toBe(true);
       const renderer: Native["renderer"] = callback => app.evaluate(async ({ BrowserWindow }, source) => BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(`(${source})()`), callback.toString());
       return { app, renderer };
     };
