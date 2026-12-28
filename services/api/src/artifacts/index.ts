@@ -266,15 +266,32 @@ export async function workspaceFileProvenance(
   return provenance;
 }
 
+/** Stored CAS bytes, not caller input: the explicit code keeps the HTTP
+ *  catch-all from reading the validation sentence as a client-input error. */
+class CorruptEnvSnapshotError extends Error {
+  readonly code = "CORRUPT_ENV_SNAPSHOT";
+
+  constructor(options?: ErrorOptions) {
+    super("Execution environment snapshot must be a JSON object with string values", options);
+    this.name = "CorruptEnvSnapshotError";
+  }
+}
+
 async function readProcessEnvironment(
   recorder: ProvenanceRecorder,
   envSnapshot: CasObjectRef | null | undefined,
 ): Promise<Record<string, string> | null> {
   if (!envSnapshot) return null;
-  const parsed: unknown = JSON.parse((await recorder.cas.read(envSnapshot.hash)).toString("utf8"));
+  const snapshot = (await recorder.cas.read(envSnapshot.hash)).toString("utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(snapshot);
+  } catch (error) {
+    throw new CorruptEnvSnapshotError({ cause: error });
+  }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
     || Object.values(parsed).some((value) => typeof value !== "string")) {
-    throw new Error("Execution environment snapshot must be a JSON object with string values");
+    throw new CorruptEnvSnapshotError();
   }
   return Object.fromEntries(
     Object.entries(parsed as Record<string, string>)
