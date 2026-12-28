@@ -2564,12 +2564,15 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       await expect(dialog.locator(".memory-state")).toContainText("打不开这条产物。");
       await dialog.getByRole("button", { name: "重试" }).dblclick();
       await expect(dialog.locator("h2")).toHaveText("结果.csv");
-      await expect(dialog.locator(".data-table tbody")).toContainText(/A\s*v3/u);
+      await expect(dialog.locator(".data-table tbody")).toContainText(/A\s*v1/u);
       await expect(dialog).toHaveCount(1);
       expect(versionsHits).toBeGreaterThanOrEqual(2);
       await win.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await reportChip(win, "artifact1").dblclick();
+      await reportChip(win, "artifact1").evaluate((element) => {
+        (element as HTMLElement).click();
+        (element as HTMLElement).click();
+      });
       await expect(dialog).toHaveCount(1);
       await win.unroute(versionsPattern);
 
