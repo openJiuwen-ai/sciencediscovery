@@ -1493,6 +1493,9 @@ test("a streaming press accepted as a steer shows the server's message and retir
   });
   assert.deepEqual(harness.workspace.state.queuedRuns, [], "the consumed row leaves the card");
   assert.equal(harness.workspace.state.pendingDeliveries[0]?.messageId, "steer-1", "the echo stands in until the persisted steer row lands");
+  const consumed = harness.workspace.state.runRecords.find((run) => run.id === "q1");
+  assert.equal(consumed?.consumedByRunId, "live", "the accepted response's consumed run is merged into the transcript placement records");
+  assert.equal(consumed?.userMessageId, "steer-1");
 
   await act(async () => {
     liveWire?.push({ message: steered, type: "run.steered" });

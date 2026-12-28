@@ -397,6 +397,259 @@ test("sending a queued message now steers a Hyperbot gateway turn instead of wai
   assert.equal(steered[0]?.runId, active.id);
 });
 
+test("a rejected steer is requeued as a fresh run that writes an ordinary message and keeps the question in prompt history", async (context) => {
+  const token = "science-hyperbot-fixture-token";
+  const gatewayToken = "science-hyperbot-gateway-fixture-token";
+  const modelRequests: Array<Array<{ content?: unknown; role?: string }>> = [];
+  const firstModelSeen = Promise.withResolvers<void>();
+  const modelServer = createHttpServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { messages?: Array<{ content?: unknown; role?: string }> };
+    const messages = body.messages ?? [];
+    modelRequests.push(messages);
+    firstModelSeen.resolve();
+    const text = messages
+      .filter((message) => message.role === "user")
+      .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content))
+      .join("\n");
+    const answer = text.includes("Follow-up after requeue")
+      ? "Follow-up answer."
+      : text.includes("Requeue after rejected steer")
+        ? "Answered after requeue."
+        : "Holding the turn.";
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: answer } }] })}\n\n`);
+    response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 } })}\n\n`);
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((listening) => modelServer.listen(0, "127.0.0.1", listening));
+  context.after(() => new Promise<void>((done) => {
+    modelServer.close(() => done());
+    modelServer.closeAllConnections();
+  }));
+  const modelBaseUrl = `http://127.0.0.1:${(modelServer.address() as AddressInfo).port}`;
+
+  let apiOrigin = "";
+  const submissions: string[] = [];
+  const executions = new Map<string, {
+    error?: string;
+    externalId: string;
+    input: string;
+    output: string | null;
+    state: string;
+  }>();
+  const executionView = (record: { error?: string; externalId: string; output: string | null; state: string }) => ({
+    externalId: record.externalId,
+    run: { id: "host-run", attempt: 0, state: record.state, output: record.output, ...(record.error ? { error: record.error } : {}) },
+  });
+  const callModelGateway = async (
+    externalId: string,
+    input: string,
+    history: Array<{ content?: unknown; role?: string; input?: unknown; output?: unknown }> = [],
+  ): Promise<void> => {
+    // Hyperbot carries its `context.history` as input/output turns; the real
+    // host expands them into the model messages it forwards through the gateway.
+    const messages = history.flatMap((entry) => {
+      if (typeof entry.input === "string") {
+        return [
+          { role: "user", content: entry.input },
+          { role: "assistant", content: typeof entry.output === "string" ? entry.output : "" },
+        ];
+      }
+      return [{ role: entry.role, content: entry.content }];
+    });
+    const response = await fetch(`${apiOrigin}/internal/hyperbot-model/${externalId}/v1/chat/completions`, {
+      body: JSON.stringify({
+        stream: true,
+        model: "test-model",
+        messages: [...messages, { role: "user", content: input }],
+      }),
+      headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+      method: "POST",
+    });
+    const text = await response.text();
+    assert.equal(response.status, 200, `model gateway answered ${response.status}: ${text}`);
+  };
+  const hyperbotServer = createHttpServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v1/host-executions" && request.method === "POST") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const submission = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          context?: { history?: Array<{ content?: unknown; role?: string; input?: unknown; output?: unknown }> };
+          externalId: string;
+          input: string;
+        };
+        submissions.push(submission.input);
+        const record: {
+          error?: string;
+          externalId: string;
+          input: string;
+          output: string | null;
+          state: string;
+        } = {
+          externalId: submission.externalId,
+          input: submission.input,
+          output: null,
+          state: "running",
+        };
+        executions.set(submission.externalId, record);
+        response.writeHead(202, { "content-type": "application/json" }).end(JSON.stringify(executionView(record)));
+        void (async () => {
+          try {
+            await callModelGateway(submission.externalId, submission.input, submission.context?.history);
+            if (submission.input.includes("First turn keeps running.")) return;
+            record.output = submission.input.includes("Follow-up after requeue")
+              ? "Follow-up answer."
+              : "Answered after requeue.";
+            record.state = "succeeded";
+          } catch (failure) {
+            record.error = "execution_failed";
+            record.state = "failed";
+            console.error("fake hyperbot requeue failed", failure);
+          }
+        })();
+        return;
+      }
+      const match = /^\/v1\/host-executions\/([^/]+)(?:\/(events|cancel))?$/u.exec(url.pathname);
+      if (match) {
+        const externalId = decodeURIComponent(match[1]!);
+        const action = match[2];
+        const record = executions.get(externalId);
+        if (!record) {
+          response.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "not_found" }));
+          return;
+        }
+        if (action === "events") {
+          const cursor = Number(request.headers["last-event-id"] ?? "0");
+          response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+          if (["succeeded", "failed", "cancelled"].includes(record.state) && cursor < 1) {
+            response.end(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: "host-run", attempt: 0, type: "run.state_changed", state: record.state })}\n\n`);
+          } else {
+            response.end();
+          }
+          return;
+        }
+        if (action === "cancel" && request.method === "POST") {
+          record.state = "cancelled";
+          response.writeHead(202, { "content-type": "application/json" }).end(JSON.stringify(executionView(record)));
+          return;
+        }
+        if (action === undefined && request.method === "GET") {
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(executionView(record)));
+          return;
+        }
+      }
+      response.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "not_found" }));
+    })().catch((failure: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(failure));
+    });
+  });
+  await new Promise<void>((listening) => hyperbotServer.listen(0, "127.0.0.1", listening));
+  context.after(() => new Promise<void>((done) => {
+    hyperbotServer.close(() => done());
+    hyperbotServer.closeAllConnections();
+  }));
+
+  const previous = hyperbotEnvSnapshot();
+  const restoreEnv = setHyperbotEnv(previous, {
+    SCIENCE_AGENT_EXECUTOR: "hyperbot",
+    SCIENCE_AGENT_HYPERBOT_URL: `http://127.0.0.1:${(hyperbotServer.address() as AddressInfo).port}`,
+    SCIENCE_AGENT_HYPERBOT_TOKEN: token,
+    SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: gatewayToken,
+    SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-gateway",
+    SCIENCE_AGENT_HYPERBOT_MODEL: undefined,
+    SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN: undefined,
+    SCIENCE_AGENT_HYPERBOT_BOT_ID: undefined,
+    SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG: undefined,
+    SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION: undefined,
+  });
+  context.after(restoreEnv);
+
+  const { origin } = await startApi(context, "hyperbot-steer-requeue");
+  apiOrigin = origin;
+  const { sessionId } = await createModelAndSession(origin, modelBaseUrl);
+
+  const activeResponse = await fetch(`${origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content: "First turn keeps running." }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(activeResponse.status, 201);
+  const active = await activeResponse.json() as SessionRun;
+  await waitForRunStatus(origin, sessionId, active.id, "running");
+  await firstModelSeen.promise;
+
+  const queuedResponse = await fetch(`${origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content: "Requeue after rejected steer" }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(queuedResponse.status, 201);
+  const queued = await queuedResponse.json() as SessionRun;
+  assert.equal(queued.status, "queued");
+
+  const deliveredResponse = await fetch(`${origin}/api/sessions/${sessionId}/runs/${queued.id}/deliver`, {
+    headers: authorization,
+    method: "POST",
+  });
+  const delivered = await deliveredResponse.json() as SessionRun;
+  assert.equal(deliveredResponse.status, 200, JSON.stringify(delivered));
+  assert.equal(delivered.consumedByRunId, active.id);
+  const rejectedSteerId = delivered.userMessageId;
+  assert.ok(rejectedSteerId, "the accepted steer is named before it can be rejected");
+
+  // Stop the running turn before its next model request can carry the steer.
+  const cancelResponse = await fetch(`${origin}/api/sessions/${sessionId}/runs/${active.id}/cancel`, {
+    headers: authorization,
+    method: "POST",
+  });
+  assert.ok([200, 202].includes(cancelResponse.status));
+  await cancelResponse.text();
+  await waitForRunStatus(origin, sessionId, active.id, "cancelled");
+  const completedQueued = await waitForRunStatus(origin, sessionId, queued.id, "completed");
+
+  assert.equal(completedQueued.directSend, true, "the requeued row runs even though Stop closed the wake gate");
+  assert.equal(completedQueued.consumedByRunId, undefined, "it ran as its own turn, not as a consumed row");
+  assert.notEqual(completedQueued.userMessageId, rejectedSteerId, "it wrote a fresh ordinary user message");
+  assert.equal(submissions.length, 2, "the rejected steer produced no second host turn; the queued row started one");
+  assert.ok(submissions[1]!.includes("Requeue after rejected steer"), "the requeued turn carries the reader's question");
+
+  const detail = await getSession(origin, sessionId);
+  const rejected = detail.messages.find((message) => message.id === rejectedSteerId)!;
+  assert.equal(rejected.kind, "steer");
+  assert.equal(rejected.steerStatus, "rejected", "the failed steer stays as a rejected notice");
+  const fresh = detail.messages.find((message) => message.id === completedQueued.userMessageId)!;
+  assert.equal(fresh.role, "user");
+  assert.equal(fresh.kind, "message", "the requeued run writes an ordinary user message");
+  assert.equal(fresh.content, "Requeue after rejected steer");
+
+  const requeuedRequest = modelRequests[1]!;
+  assert.equal(requeuedRequest.filter((message) =>
+    message.role === "user" && typeof message.content === "string"
+    && message.content.includes("Requeue after rejected steer")).length, 1,
+  "the requeued turn's prompt carries the question exactly once");
+
+  // A later turn reads the requeued question from prompt history; before the
+  // fix the rejected steer was filtered out and no ordinary message replaced it.
+  const followUpResponse = await fetch(`${origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content: "Follow-up after requeue" }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(followUpResponse.status, 201);
+  const followUp = await followUpResponse.json() as SessionRun;
+  await waitForRunStatus(origin, sessionId, followUp.id, "completed");
+  const followUpRequest = modelRequests.at(-1)!;
+  assert.ok(followUpRequest.some((message) =>
+    message.role === "user" && typeof message.content === "string"
+    && message.content.includes("Requeue after rejected steer")),
+  "the next turn's prompt history retains the requeued question");
+});
+
 test("a backend that cannot steer or deliver refuses the press instead of answering queued", async (context) => {
   const previous = hyperbotEnvSnapshot();
   const restoreEnv = setHyperbotEnv(previous, {

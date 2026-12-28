@@ -22,7 +22,7 @@ import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
 import { SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
-import { isSteerReplayable, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
+import { deliverSessionRunBySteer, isSteerReplayable, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
 import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -338,8 +338,11 @@ test("a consumed queued row is requeued when its steer never reached a model req
       && record.status === "queued"
       && record.run?.id === "queued-run"
       && record.run.consumedByRunId === undefined
-      && record.run.userMessageId === "steer-queued-1";
-  }), "the row is put back in the queue with its message still named");
+      && record.run.userMessageId === undefined
+      && record.run.deliveryMessageId === undefined
+      && record.run.sendNowRequestedAt === undefined
+      && record.run.directSend === true;
+  }), "the row is put back in the queue as a fresh message that runs even after Stop");
   assert.ok(published.some((event) => (event as { type?: string }).type === "run.steer.rejected"));
 });
 
@@ -366,5 +369,184 @@ test("a budget taken during appendMessage reports too_many, not run-ended", asyn
   } finally {
     release.resolve();
     releaseSteerInbox("run-1");
+  }
+});
+
+
+/** A minimal stateful store for the steer-delivery race cases: the run rows
+ *  and messages are real records the test can inspect between awaits, and the
+ *  hooks let a case make the running turn end or the scheduler start the row
+ *  at the worst moment. */
+function steerDeliveryRaceStore(hooks: {
+  onAppend?: (runs: Map<string, SessionRun>, messages: ChatMessage[]) => Promise<void> | void;
+  onEvent?: (event: { type?: string }, runs: Map<string, SessionRun>, messages: ChatMessage[], store: SteerStore) => Promise<void> | void;
+} = {}) {
+  const now = new Date().toISOString();
+  const active = {
+    annotationIds: [],
+    createdAt: now,
+    id: "active-run",
+    prompt: "Active turn",
+    queueOrder: 1,
+    references: [],
+    sessionId: "session-1",
+    settingsSnapshot: {},
+    status: "running",
+  } as unknown as SessionRun;
+  const target = {
+    annotationIds: [],
+    createdAt: now,
+    id: "queued-run",
+    prompt: "Requeue after rejected steer",
+    queueOrder: 2,
+    references: [],
+    sessionId: "session-1",
+    settingsSnapshot: {},
+    status: "queued",
+  } as unknown as SessionRun;
+  const runs = new Map<string, SessionRun>([[active.id, active], [target.id, target]]);
+  const messages: ChatMessage[] = [];
+  const events: unknown[] = [];
+  const session = { id: "session-1" };
+  const store = {
+    dataDir: "/tmp/steer-delivery-race",
+    getSession: (sessionId: string) => sessionId === "session-1" ? session : undefined,
+    assertSessionWritable: () => session,
+    getSessionRun: async (_sessionId: string, runId: string) => {
+      const run = runs.get(runId);
+      return run === undefined ? undefined : structuredClone(run);
+    },
+    listSessionRuns: async () => [...runs.values()].map((run) => structuredClone(run)),
+    listPermissionRequests: () => [],
+    appendMessage: async (...args: unknown[]) => {
+      if (hooks.onAppend) await hooks.onAppend(runs, messages);
+      const message: ChatMessage = {
+        content: String(args[2]),
+        createdAt: new Date().toISOString(),
+        id: typeof args[10] === "string" ? args[10] : `message-${messages.length + 1}`,
+        kind: args[6] as ChatMessage["kind"],
+        role: args[1] as ChatMessage["role"],
+        ...(typeof args[9] === "string" ? { runId: args[9] } : {}),
+      };
+      messages.push(message);
+      return structuredClone(message);
+    },
+    appendSessionRunEvent: async (sessionId: string, runId: string, event: { type?: string }) => {
+      events.push({ event, runId, sessionId });
+      if (hooks.onEvent) await hooks.onEvent(event, runs, messages, store as unknown as SteerStore);
+      return { createdAt: new Date().toISOString(), event, runId, sequence: events.length, sessionId };
+    },
+    markSteerRejected: async (_sessionId: string, messageId: string) => {
+      const message = messages.find((entry) => entry.id === messageId);
+      if (message) message.steerStatus = "rejected";
+    },
+    claimSessionRunForSteerDelivery: async (
+      _sessionId: string, runId: string, consumedByRunId: string, messageId: string,
+    ) => {
+      const run = runs.get(runId);
+      if (!run || run.status !== "queued" || run.userMessageId !== undefined
+        || run.deliveryMessageId !== undefined || run.consumedByRunId !== undefined) return undefined;
+      delete run.sendNowRequestedAt;
+      delete run.deliveryMessageId;
+      run.consumedByRunId = consumedByRunId;
+      run.finishedAt = new Date().toISOString();
+      run.status = "cancelled";
+      run.userMessageId = messageId;
+      return structuredClone(run);
+    },
+    releaseSessionRunSteerDeliveryClaim: async (
+      _sessionId: string, runId: string, consumedByRunId: string, messageId: string,
+    ) => {
+      const run = runs.get(runId);
+      if (!run || run.status !== "cancelled" || run.consumedByRunId !== consumedByRunId
+        || run.userMessageId !== messageId) return undefined;
+      delete run.consumedByRunId;
+      delete run.deliveryMessageId;
+      delete run.finishedAt;
+      delete run.sendNowRequestedAt;
+      delete run.userMessageId;
+      run.status = "queued";
+      return structuredClone(run);
+    },
+    updateSessionRun: async (_sessionId: string, runId: string, changes: Partial<SessionRun>) => {
+      const run = runs.get(runId);
+      if (!run) throw new Error("Run not found");
+      const next = { ...run, ...structuredClone(changes) } as Record<string, unknown>;
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === undefined) delete next[key];
+      }
+      runs.set(runId, next as unknown as SessionRun);
+      return structuredClone(next) as unknown as SessionRun;
+    },
+  };
+  return { store: store as unknown as SteerStore, runs, messages, events };
+}
+
+test("a steer-delivery claim holds the row out of the scheduler and is released when the turn ends before accepting it", async () => {
+  registerSteerInbox("active-run", new SteerInbox(() => {}));
+  let duringAppend: SessionRun | undefined;
+  const { store, runs, messages, events } = steerDeliveryRaceStore({
+    onAppend: (stateRuns) => {
+      duringAppend = structuredClone(stateRuns.get("queued-run")!);
+      releaseSteerInbox("active-run");
+    },
+  });
+  try {
+    const failure = await refusal(deliverSessionRunBySteer(store, "session-1", "queued-run"));
+    assert.equal(failure.code, "DELIVER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "not_deliverable");
+    assert.equal(duringAppend?.status, "cancelled", "the row is claimed before the steer write starts");
+    assert.equal(duringAppend?.consumedByRunId, "active-run", "the scheduler cannot start it while the steer is in flight");
+    const after = runs.get("queued-run")!;
+    assert.equal(after.status, "queued", "a refused steer returns the row to the queue");
+    assert.equal(after.consumedByRunId, undefined);
+    assert.equal(after.userMessageId, undefined, "no rejected message is attached to the queued row");
+    assert.equal(after.directSend, undefined, "a refused press leaves the original queue semantics");
+    assert.equal(messages.find((message) => message.id === messages[0]?.id)?.steerStatus, "rejected");
+    assert.equal(events.some((record) => {
+      const event = (record as { event?: { run?: SessionRun; type?: string } }).event;
+      return event?.type === "run.status" && event.run?.status === "cancelled"
+        && event.run.consumedByRunId === "active-run";
+    }), false, "no consumed event is published for a refused steer");
+  } finally {
+    releaseSteerInbox("active-run");
+  }
+});
+
+test("a late turn end requeues the steer row but never overwrites a row the scheduler already started", async () => {
+  registerSteerInbox("active-run", new SteerInbox(() => {}));
+  const { store, runs, messages, events } = steerDeliveryRaceStore({
+    onEvent: async (event, stateRuns, _messages, stateStore) => {
+      if (event.type !== "run.steered") return;
+      await rejectUndeliveredSteers(stateStore, "session-1", "active-run", releaseSteerInbox("active-run"));
+      // The requeued direct-send row is picked up by the scheduler before the
+      // deliver route resumes after its publish await.
+      const target = stateRuns.get("queued-run")!;
+      target.status = "running";
+      target.startedAt = new Date().toISOString();
+    },
+  });
+  try {
+    const result = await deliverSessionRunBySteer(store, "session-1", "queued-run");
+    assert.equal(result.status, "running", "the route answers the row as the scheduler now owns it");
+    assert.equal(result.consumedByRunId, undefined);
+    assert.equal(result.userMessageId, undefined);
+    const target = runs.get("queued-run")!;
+    assert.equal(target.status, "running", "the now-running row is never overwritten to cancelled");
+    assert.equal(target.consumedByRunId, undefined);
+    assert.equal(target.userMessageId, undefined, "the rejected steer message id is not attached to the running row");
+    assert.equal(target.directSend, true, "the requeued row runs even after Stop closed the wake gate");
+    assert.equal(messages.find((message) => message.kind === "steer")?.steerStatus, "rejected");
+    assert.ok(events.some((record) => {
+      const entry = (record as { event?: { run?: SessionRun; type?: string } }).event;
+      return entry?.type === "run.status" && entry.run?.status === "queued" && entry.run.directSend === true;
+    }), "teardown republishes the row as a fresh queued run");
+    assert.equal(events.some((record) => {
+      const entry = (record as { event?: { run?: SessionRun; type?: string } }).event;
+      return entry?.type === "run.status" && entry.run?.status === "cancelled"
+        && entry.run.consumedByRunId === "active-run";
+    }), false, "no stale consumed event lands after teardown");
+  } finally {
+    releaseSteerInbox("active-run");
   }
 });

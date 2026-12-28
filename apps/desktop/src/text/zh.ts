@@ -1053,6 +1053,8 @@ export const ZH = {
          它照旧进模型上下文，但读的人必须看得出话不是自己说的。 */
       auto_continue_notice: "客户端自动续跑",
     } as Record<string, string>,
+    /** A steer the running turn ended before carrying; it stays as a notice, not a sent bubble. */
+    steerRejectedLabel: "未送达（当前轮已结束）",
     /** Fills in a cancellation whose reason the stream did not carry. */
     cancelledReason: "运行已取消",
     /** A stopped run shows what is in the workspace and lets the reader
