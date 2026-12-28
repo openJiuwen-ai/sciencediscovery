@@ -235,7 +235,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
    * CostSideEffects: Billable live LLM calls for Idea Tree exploration; temporary dirs removed in finally.
    */
   test("idea-tree-water-treatment-catalyst-research", async ({}, info) => {
-    test.setTimeout(1_800_000);
+    test.setTimeout(7_200_000);
     const { client, headers, workRoot, modelProfileId } = await prepareElectronRealSession(info);
 
     try {
@@ -300,16 +300,27 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
       const observedPhases = new Set<string>();
       let finished: IdeaResearchView | undefined;
       let finishedStatus = "";
-      const researchDeadline = Date.now() + 600_000;
+      let lastObservedPhase = "";
+      // Same wait budget the Linux L5 journey uses for a standard research
+      // (apps/desktop/e2e-real/journey-idea-tree-l5.real.spec.ts): a real model
+      // can take well over ten minutes on the first round.
+      const researchDeadline = Date.now() + 4_200_000;
       while (Date.now() < researchDeadline) {
         const view = await readIdeaResearchView(client.apiOrigin, headers, terminal.sessionId, researchId);
         observedPhases.add(view.research.phase);
         finishedStatus = view.research.status;
+        lastObservedPhase = view.research.phase;
         finished = view;
         if (IDEA_RESEARCH_TERMINAL.includes(finishedStatus)) break;
         await new Promise((resolveWait) => setTimeout(resolveWait, 5_000));
       }
-      expect(finishedStatus, "expected the Idea Tree research to reach a terminal state within budget").toBe("completed");
+      if (finishedStatus !== "completed") {
+        await info.attach("idea-tree-research-last-observation", {
+          body: JSON.stringify({ status: finishedStatus, phase: lastObservedPhase, observedPhases: [...observedPhases] }, null, 2),
+          contentType: "application/json",
+        });
+      }
+      expect(finishedStatus, `expected the Idea Tree research to reach a terminal state within budget (last status=${finishedStatus}, phase=${lastObservedPhase})`).toBe("completed");
       expect(finished, "expected the Idea Tree research to answer a get view").toBeTruthy();
       const researchView = finished!;
       const { research, graph } = researchView;
