@@ -278,12 +278,19 @@ export class InkService {
     }
   }
 
-  /** The worker talks to loopback only; no proxy of the person's applies to it. */
+  /**
+   * The worker talks to loopback only; no proxy of the person's applies to it.
+   * The external URL config path is forwarded when set, matching the bundled
+   * MCP stdio servers so the worker reads config/external-urls.json from the
+   * packaged layout instead of relying on its cwd.
+   */
   private workerEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const name of ["PATH", "HOME", "LANG", "LC_ALL", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "PYTHONPATH"]) {
       if (process.env[name] !== undefined) env[name] = process.env[name];
     }
+    const externalUrlsPath = process.env.SCIENCE_AGENT_EXTERNAL_URLS_PATH?.trim();
+    if (externalUrlsPath) env.SCIENCE_AGENT_EXTERNAL_URLS_PATH = externalUrlsPath;
     env.PYTHONIOENCODING = "utf-8";
     env.PYTHONDONTWRITEBYTECODE = "1";
     return env;

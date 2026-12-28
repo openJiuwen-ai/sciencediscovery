@@ -18,8 +18,9 @@
 sd-<tree>.exe <entry> [args...]
   ├─ entry ∈ {evolve, paper, gateway, mcp:<name>, evaluator-support, …}
   ├─ argv[1:] 原样转发给对应 python 入口函数
+  ├─ 或 `-m <module> [args...]` → `runpy.run_module`（含 `sciencediscovery_gateway.ink_read`）
   ├─ 或 `-I <script> [args...]` / 绝对 `<path>.py [args...]` → `runpy.run_path`
-  │    （在静态导入面之前分派：脚本子进程不加载 evolve/gateway 包，也不依赖
+  │    （以上通道均在静态导入面之前分派：子进程不加载 evolve/gateway 包，也不依赖
   │      external-urls 配置；`evaluator-support` 同处理想）
   └─ 退出码/信号语义与 venv python -m 完全一致（Node 侧零感知改动）
 ```

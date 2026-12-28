@@ -208,6 +208,48 @@ test("one reading at a time per conversation", async () => {
   assert.deepEqual([reading.ok, reading.why], [false, "Nothing legible."]);
 });
 
+test("the external URL config path reaches status and read workers, without secrets or proxies", async () => {
+  const external = join(tmpdir(), "external-urls.json");
+  const previous = new Map<string, string | undefined>();
+  const values: Record<string, string> = {
+    SCIENCE_AGENT_EXTERNAL_URLS_PATH: `  ${external}  `,
+    SCIENCE_AGENT_INK_MODEL_TOKEN: "leaked-ink-token",
+    OPENAI_API_KEY: "sk-provider-secret",
+    SCIENCE_AGENT_GATEWAY_TOKEN: "gateway-secret",
+    HTTP_PROXY: "http://proxy.invalid:8080",
+    HTTPS_PROXY: "http://proxy.invalid:8080",
+    ALL_PROXY: "http://proxy.invalid:8080",
+  };
+  const { calls, run } = worker(() => ({ code: 0, stdout: { kind: "expression", ok: true, text: "$x$" } }));
+  const { service } = await fixture(run);
+  try {
+    for (const [name, value] of Object.entries(values)) {
+      previous.set(name, process.env[name]);
+      process.env[name] = value;
+    }
+    assert.equal((await service.status()).available, true);
+    await service.read("s1", { modelId: "vision-1", source: { kind: "strokes", strokes: [STROKE] } });
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  assert.equal(calls.length, 2, "status and read each spawn the worker");
+  const profilesCall = calls.find((entry) => entry.args.includes("--profiles"))!;
+  const readCall = calls.find((entry) => !entry.args.includes("--profiles"))!;
+  for (const call of [profilesCall, readCall]) {
+    assert.equal(call.env.SCIENCE_AGENT_EXTERNAL_URLS_PATH, external);
+    for (const name of ["OPENAI_API_KEY", "SCIENCE_AGENT_GATEWAY_TOKEN", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
+      assert.equal(call.env[name], undefined, `${name} must not reach the worker`);
+    }
+    assert.ok(!JSON.stringify(call.env).includes("sk-provider-secret"));
+    assert.ok(!JSON.stringify(call.env).includes("leaked-ink-token"));
+  }
+  assert.equal(profilesCall.env.SCIENCE_AGENT_INK_MODEL_TOKEN, undefined, "the status check gets no token");
+  assert.ok(readCall.env.SCIENCE_AGENT_INK_MODEL_TOKEN, "the read uses only its own grant");
+});
+
 test("the worker is spawned without a console window of its own", () => {
   const signal = new AbortController().signal;
   assert.deepEqual(workerSpawnOptions({ env: { A: "1" }, signal, timeoutMs: 5 }), {
