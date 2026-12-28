@@ -404,6 +404,10 @@ describe("AppContainer capability detection", () => {
     assert.match(message, /sdbox\.exe is not available/);
     assert.match(message, /node scripts\/build-sdbox\.mjs/);
     assert.match(message, /SCIENCE_AGENT_SDBOX_PATH/);
-    assert.match(message, /docs\/en\/design\/windows-native-sandbox\.md/);
+    // The remediation link must point at a file this repository carries
+    // (scripts/build-windows.md documents the launcher build), not a design
+    // doc that does not exist yet.
+    assert.match(message, /Details: scripts\/build-windows\.md/);
+    assert.ok(!message.includes("docs/en/design/windows-native-sandbox.md"));
   });
 });

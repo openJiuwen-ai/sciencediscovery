@@ -25,8 +25,8 @@ export function absoluteFromRepository(repositoryRoot, value) {
 /** Relative location of the Windows AppContainer launcher inside a packaged
  *  backend tree. assemble-backend.mjs stages sdbox.exe at exactly this path
  *  (it is the build-side twin of this constant) and start-stack.mjs resolves
- *  it for the packaged Runner, so an install can opt into
- *  SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer without configuring a path. */
+ *  it for the packaged Runner, so an install carries the launcher without the
+ *  operator having to configure a path. */
 export const BUNDLED_SDBOX_PATH = join("native", "sdbox", "sdbox.exe");
 
 /** Which sdbox.exe the packaged Runner should use.
@@ -36,8 +36,10 @@ export const BUNDLED_SDBOX_PATH = join("native", "sdbox", "sdbox.exe");
  *  bundled launcher when assemble staged one; a source checkout, another
  *  platform, or an install built without the launcher returns undefined, and
  *  the Runner then asks for `sdbox.exe` on PATH and reports honestly when it
- *  is missing (design decision D6: `auto` stays on direct execution either
- *  way, so this only affects an explicit appcontainer opt-in).
+ *  is missing. The path is resolved and delivered even though layer 1 keeps
+ *  the launch chain inert (design decision D6: `auto` stays on direct
+ *  execution and the `appcontainer` provider value itself is rejected in the
+ *  launcher layer; runner-side consumption arrives with issue #2885).
  *
  *  `exists` is injectable so the decision is testable off-Windows. */
 export function bundledSdboxPath({

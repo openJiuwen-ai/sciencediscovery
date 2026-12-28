@@ -65,9 +65,14 @@ export function apiHeapBudgetMb(env: NodeJS.ProcessEnv): number {
 
 export interface ServeSettings {
   bwrapPath: string;
-  sandboxProvider?: "auto" | "bubblewrap" | "seatbelt" | "appcontainer" | "none";
+  sandboxProvider?: "auto" | "bubblewrap" | "seatbelt" | "none";
   seatbeltPath?: string;
-  /** Windows AppContainer launcher (`sdbox.exe`); defaults to `sdbox.exe` on PATH. */
+  /**
+   * Windows AppContainer launcher (`sdbox.exe`); defaults to `sdbox.exe` on
+   * PATH. Layer 1 (issue #2884) stages and forwards the path only — the
+   * provider value itself stays rejected in cli-options until layer 2
+   * (issue #2885) teaches the Runner and schema to execute through it.
+   */
   sdboxPath?: string;
   dataDir: string;
   host: string;

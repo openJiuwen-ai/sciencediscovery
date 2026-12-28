@@ -243,8 +243,15 @@ if (sandboxProvider === "auto") {
     say("[platform] Windows host: no native sandbox provider; the runner will report its capability and degrade gracefully (direct execution, approval fallback applies).");
   } else sandboxProvider = "bubblewrap";
 }
-if (!["", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(sandboxProvider)) {
-  fail("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none.");
+if (sandboxProvider === "appcontainer") {
+  fail(
+    "SCIENCE_AGENT_SANDBOX_PROVIDER=appcontainer is not enabled in this build: the Windows AppContainer" +
+    " launcher is staged but the Runner does not execute through it yet (see scripts/build-windows.md;" +
+    " runner support is tracked separately).",
+  );
+}
+if (!["", "bubblewrap", "seatbelt", "none"].includes(sandboxProvider)) {
+  fail("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, or none.");
 }
 
 // Data-directory resolution + one-time migration of a legacy data/ tree

@@ -382,7 +382,7 @@ export function missingSandboxExecutableMessage(
     return [
       `Windows AppContainer launcher sdbox.exe is not available: "${executable}" could not be started (${cause}).`,
       "Build it with `node scripts/build-sdbox.mjs` or point SCIENCE_AGENT_SDBOX_PATH at the built sdbox.exe, then recheck the Runner.",
-      "Details: docs/en/design/windows-native-sandbox.md",
+      "Details: scripts/build-windows.md",
     ].join("\n");
   }
   if (sandbox === "bubblewrap") {
