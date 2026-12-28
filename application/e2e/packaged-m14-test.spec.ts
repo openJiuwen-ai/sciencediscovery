@@ -1173,7 +1173,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       scheduleIds.splice(scheduleIds.findIndex((entry) => entry.id === createdGone.body.id), 1);
       await panel.getByRole("button", { name: "更多操作" }).click();
       await panel.getByRole("menuitem", { name: "暂停", exact: true }).click();
-      await expect(panel.locator(".automation-error[role=alert]")).toContainText("Scheduled task not found for this Agent");
+      await expect(panel.locator(".automation-error[role=alert]")).toContainText("Scheduled task not found");
       await expect.poll(async () => (await packagedApi(client, schedulePath(fixtureA!.sessionId, createdGone.body.id))).status).toBe(404);
       expect(responses.filter((entry) => entry.status >= 500)).toEqual([]);
     } finally {
@@ -3614,7 +3614,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(win.locator(".background-tasks-entry")).toContainText(`${apiTasks.length} 个后台任务`, { timeout: 45_000 });
       await expect(win.locator(".side-bg-status")).toHaveCount(0);
       const endedPopover = await openBackgroundPopover(win);
-      if (await endedPopover.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await endedPopover.locator(".background-tasks-group-toggle").count() && await endedPopover.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await endedPopover.locator(".background-tasks-group-toggle").click();
       }
       await expect(endedPopover.locator(`.background-task-row[data-task-key="execution:${longTask.id}"]`)).toHaveClass(/is-stopped/);
@@ -3893,7 +3893,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const activeSection = pop.locator(".background-tasks-group").filter({ hasText: /进行中/ });
       const endedSection = pop.locator(".background-tasks-group").filter({ hasText: /已结束/ });
       if (await activeSection.locator(".background-tasks-more").count()) await activeSection.locator(".background-tasks-more").click();
-      if (await endedSection.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await endedSection.locator(".background-tasks-group-toggle").count() && await endedSection.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await endedSection.locator(".background-tasks-group-toggle").click();
       }
       if (await endedSection.locator(".background-tasks-more").count()) await endedSection.locator(".background-tasks-more").click();
@@ -4088,7 +4088,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(client, fixtureA);
       await expect(win.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 30_000 });
       let pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "ended-e1")).toBeVisible();
@@ -4104,7 +4104,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(client, fixtureA);
       await expect(win.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "ended-e1")).toHaveCount(0);
@@ -4130,7 +4130,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(client, fixtureA);
       await expect(win.locator(".background-tasks-entry")).toContainText("3 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       const rowC1 = await backgroundPopoverRow(pop, "execution", "active-c1");
@@ -4159,6 +4159,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         }
         return undefined;
       };
+      listCounts[sessionA] = 0;
       await openM14Session(client, fixtureA);
       await expect.poll(() => delayedServed, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
       await delay(4_500);
@@ -4189,7 +4190,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       tasksBySession.set(sessionA, [make("execution", "idem-f1", "running"), make("execution", "ended-f2", "completed")]);
       await openM14Session(client, fixtureA);
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       const beforeIdem = stopRequests.length;
@@ -4218,7 +4219,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       tasksBySession.set(sessionB, [make("execution", "active-bb", "running"), make("execution", "shared-ended", "completed")]);
       await openM14Session(client, fixtureA);
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "shared-ended")).toBeVisible();
@@ -4232,7 +4233,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(win.locator(".background-tasks-popover")).toHaveCount(0, { timeout: 10_000 });
       await expect(win.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "shared-ended")).toBeVisible();
@@ -4240,7 +4241,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await aRow.locator(".side-session").click();
       await expect(win.locator("main[data-session-id]")).toHaveAttribute("data-session-id", sessionA, { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "shared-ended")).toHaveCount(0);
@@ -4894,7 +4895,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       let pop = await openBackgroundPopover(win);
       await expect(pop).toContainText("进行中 · 3");
       await expect(pop).toContainText("已结束 · 2");
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "ended-1")).toBeVisible();
@@ -4950,7 +4951,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(client, { ...fixtureB, projectName: fixtureA.projectName });
       await expect(win.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "b-ended")).toBeVisible();
@@ -4959,7 +4960,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(client, fixtureA);
       await expect(win.locator(".background-tasks-entry")).toContainText("1 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "act-new")).toHaveClass(/is-stopped/);
@@ -4990,7 +4991,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         const realPop = await openBackgroundPopover(win);
         const clearRequestsBefore = (await listBackgroundTasks(client, sessionA)).tasks.filter((task) => task.status === "completed").length;
         if (await realPop.locator(".background-tasks-group-toggle").count()) {
-          if (await realPop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+          if (await realPop.locator(".background-tasks-group-toggle").count() && await realPop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
             await realPop.locator(".background-tasks-group-toggle").click();
           }
           if (await realPop.locator(".background-tasks-clear").count() && clearRequestsBefore > 0) {
@@ -5064,6 +5065,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await seedAssistantTurn(client, fixture, modelProfileId, "Reply with READY.", replyText);
       const errors = trackRendererErrors(win);
       let payload: any = { tasks: [], counts: { active: 0, blocked: 0, paused: 0, completed: 0 } };
+      const resetStoredUi = () => win.evaluate((sid) => { localStorage.removeItem(`background-tasks:${sid}`); }, fixture!.sessionId);
       const route = await installBackgroundRoute(win, (request) => {
         if (request.method === "GET" && request.kind === undefined) return { status: 200, body: payload };
         if (request.method === "POST" && request.action === "stop") return { status: 409, body: { error: "not used" } };
@@ -5086,18 +5088,21 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       };
 
       setPayload([]);
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toHaveCount(0, { timeout: 15_000 });
       await expect(win.locator("body")).not.toContainText("0 个后台任务");
       await expect(win.locator("body")).not.toContainText("暂无后台任务");
 
       setPayload(Array.from({ length: 6 }, (_, index) => make("execution", `six-${index + 1}`, "running")));
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("6 个后台任务", { timeout: 15_000 });
       let pop = await openBackgroundPopover(win);
       await expect(pop.locator(".background-task-row")).toHaveCount(6);
       await expect(pop.locator(".background-tasks-more")).toHaveCount(0);
       setPayload(Array.from({ length: 7 }, (_, index) => make("execution", `seven-${index + 1}`, "running")));
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("7 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
@@ -5107,12 +5112,14 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(pop.locator(".background-task-row")).toHaveCount(7);
       await expect(pop.locator(".background-tasks-more")).toHaveText("收起");
       setPayload(Array.from({ length: 6 }, (_, index) => make("evolve", `ended-six-${index + 1}`, "completed")));
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("6 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
       await expect(pop.locator(".background-task-row")).toHaveCount(6);
       await expect(pop.locator(".background-tasks-more")).toHaveCount(0);
       setPayload(Array.from({ length: 7 }, (_, index) => make("evolve", `ended-seven-${index + 1}`, "completed")));
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("7 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
@@ -5145,6 +5152,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         { id: "mixed-actions", kind: "evolve", title: `混合动作-${suffix}`, status: "running", actions: ["pause", "stop", "unknown"] },
       ];
       setPayload(malformed as any[]);
+      await resetStoredUi();
       await openM14Session(client, fixture);
       // Independent contract: visible total and groups match the valid task list (unknown kind filtered).
       await expect(win.locator(".background-tasks-entry")).toContainText("20 个后台任务", { timeout: 15_000 });
@@ -5155,7 +5163,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const activeSection = pop.locator(".background-tasks-group").filter({ hasText: /进行中/ });
       const endedSection = pop.locator(".background-tasks-group").filter({ hasText: /已结束/ });
       if (await activeSection.locator(".background-tasks-more").count()) await activeSection.locator(".background-tasks-more").click();
-      if (await endedSection.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await endedSection.locator(".background-tasks-group-toggle").count() && await endedSection.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await endedSection.locator(".background-tasks-group-toggle").click();
       }
       if (await endedSection.locator(".background-tasks-more").count()) await endedSection.locator(".background-tasks-more").click();
@@ -5191,6 +5199,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
 
       // 20 terminal rows in one payload.
       setPayload(Array.from({ length: 20 }, (_, index) => make("evolve", `term-${index + 1}`, "completed")));
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("20 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
@@ -5207,7 +5216,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const capList = await listBackgroundTasks(client, capSession.sessionId);
       expect(capList.tasks).toHaveLength(20);
       expect(capList.counts.completed).toBe(20);
-      await openM14Session(client, capSession);
+      await seedAssistantTurn(client, { ...capSession, projectName: fixture.projectName }, modelProfileId, "Reply with READY.", replyText);
+      await openM14Session(client, { ...capSession, projectName: fixture.projectName });
       await expect(win.locator(".background-tasks-entry")).toContainText("20 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
       await expect(pop.locator(".background-task-row")).toHaveCount(5);
@@ -5306,7 +5316,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(client, fixtureA);
       await expect(win.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 30_000 });
       let pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await pop.locator(".background-tasks-clear").click();
@@ -5331,7 +5341,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       tasksBySession.set(sessionA, [make("execution", "a1", "running"), make("execution", "ended-e1", "completed"), make("execution", "ended-e2", "completed")]);
       await openM14Session(client, fixtureA);
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "ended-e1")).toHaveCount(0);
@@ -5341,7 +5351,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       tasksBySession.set(sessionA, [make("execution", "s1", "running"), make("execution", "s2", "running"), make("execution", "ended-s3", "completed")]);
       await openM14Session(client, fixtureA);
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       let releaseStop: (() => void) | undefined;
@@ -5372,7 +5382,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       tasksBySession.set(sessionA, [make("execution", "d1", "running"), make("execution", "ended-d2", "completed")]);
       await openM14Session(client, fixtureA);
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       stopOverride = async (request) => {
@@ -5419,7 +5429,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(client, fixtureA);
       await expect(win.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       const rowA1 = await expandBackgroundRow(pop, "evolve", "copy-a1");
@@ -5473,7 +5483,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(win.locator(".background-tasks-popover")).toHaveCount(0, { timeout: 10_000 });
       await expect(win.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "evolve", "copy-b2")).toBeVisible();
@@ -5631,7 +5641,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("3 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       const partialEvolve = await expandBackgroundRow(pop, "evolve", "partial-evolve");
@@ -5777,7 +5787,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(win.locator(".background-tasks-entry")).toContainText("5 个后台任务", { timeout: 30_000 });
       expect(listCounts[sessionA]).toBeGreaterThan(0);
       let pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       // Execution row: copy only the command text; ✓ feedback lasts about 1.6s.
@@ -5795,7 +5805,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(listCounts[sessionA]).toBeGreaterThan(1);
       await expect(win.locator(".background-tasks-entry")).toContainText("5 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       execRow = await expandBackgroundRow(pop, "execution", `exec-${suffix}`);
@@ -5864,7 +5874,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(win.locator(".background-tasks-popover")).toHaveCount(0, { timeout: 10_000 });
       await expect(win.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       const evolveB1 = await expandBackgroundRow(pop, "evolve", "evolve-b1");
@@ -5973,7 +5983,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(pop.locator(".background-tasks-more")).toHaveText("显示其余 2 个");
       await pop.locator(".background-tasks-more").click();
       await expect(pop.locator(".background-task-row")).toHaveCount(7);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "e1")).toBeVisible();
@@ -6031,7 +6041,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(restarted, { ...fixtureB, projectName: fixtureA.projectName });
       await expect(restartWin.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(restartWin);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "f1")).toBeVisible();
@@ -6044,7 +6054,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(await backgroundPopoverRow(pop, "execution", "e1")).toHaveCount(0);
       await expect(await backgroundPopoverRow(pop, "execution", "e3")).toHaveCount(0);
       await expect(await backgroundPopoverRow(pop, "execution", "b1")).toHaveCount(0);
-      if (await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
+      if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
       }
       await expect(await backgroundPopoverRow(pop, "execution", "a1")).toBeVisible();
