@@ -27,6 +27,8 @@ import { Type } from "typebox";
 
 import {
   appendReviewFeedbackToLastUser,
+  buildTools,
+  composeSystemPrompt,
   configuredMaxParallelToolCalls,
   createNativeAgent,
   setModelTurnStreamerForTest,
@@ -78,6 +80,26 @@ for (const shouldWait of [false, true]) {
     } finally { restore(); }
   });
 }
+
+test("native external workspace hides direct tools and states the limit in the prompt", () => {
+  const base = workspace();
+  const options = {
+    ...base,
+    workspaceExternalRoot: "/Users/example/project",
+    directExecution: {
+      request: async () => { throw new Error("must not request direct execution"); },
+      start: async () => { throw new Error("must not run direct execution"); },
+    },
+  } as NativeAgentOptions;
+  const toolNames = new Set(buildTools(options).map((tool) => tool.name));
+  assert.equal(toolNames.has("request_direct_execution"), false);
+  assert.equal(toolNames.has("run_direct_shell"), false);
+  assert.equal(toolNames.has("run_shell"), true);
+  const { systemPrompt } = composeSystemPrompt(options, toolNames, []);
+  assert.match(systemPrompt, /external host workspace folder/);
+  assert.match(systemPrompt, /Direct host execution \(request_direct_execution \/ run_direct_shell\) is not available for an external workspace Project/);
+  assert.doesNotMatch(systemPrompt, /Sandbox and direct tools are peers/);
+});
 
 test("a native run follows a model token rotated between its turns", async () => {
   // The credits model authenticates with a short-lived account token the

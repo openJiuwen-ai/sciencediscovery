@@ -39,9 +39,10 @@ export interface ExecutionObservation {
   failureCount: number;
   nextRetryAt?: string;
   lastError?: { code: string; message: string; retryable: boolean; httpStatus?: number;
-    /** An allowlisted identifier for the underlying failure — a transport code or a
-     *  `RecoveryError` code — never free text, so the record stays diagnosable without
-     *  carrying an HTTP body, command arguments or a credential. */
+    /** An allowlisted identifier for the underlying failure — a transport code, a
+     *  `RecoveryError` code, or a safe local error code — never free text, so the
+     *  record stays diagnosable without carrying an HTTP body, command arguments or
+     *  a credential. */
     cause?: string };
 }
 

@@ -213,6 +213,39 @@ const submissionRejected = (error: unknown): boolean => {
   const status = observationHttpStatus(observationFailureChain(error));
   return status !== undefined && status >= 400 && status < 500;
 };
+const SAFE_ERROR_CODE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+const SAFE_REASON_MAX_LENGTH = 200;
+const FIXED_CONFLICT_CODES = new Set(["RESULT_DIGEST_MISMATCH", "EXECUTION_RESULT_CONFLICT"]);
+/** An allowlisted identifier for the underlying failure, never arbitrary remote text. */
+const underlyingErrorCode = (error: unknown): string | undefined => {
+  if (error instanceof RecoveryError) return error.code;
+  for (const failure of observationFailureChain(error)) {
+    if (typeof failure.code === "string" && SAFE_ERROR_CODE.test(failure.code)) return failure.code;
+  }
+  return undefined;
+};
+/** A short, redacted reason for persistence/model display. Conflict codes keep their
+ *  fixed safe text, and HTTP failures keep only their status (never a response body). */
+const safeFailureReason = (error: unknown): string | undefined => {
+  if (error instanceof RecoveryError) return undefined;
+  const code = (error as { code?: unknown } | undefined)?.code;
+  if (typeof code === "string" && FIXED_CONFLICT_CODES.has(code)) return undefined;
+  if (observationHttpStatus(observationFailureChain(error)) !== undefined) return undefined;
+  const messages = observationFailureChain(error)
+    .map((failure) => typeof failure.message === "string" ? failure.message.trim() : "")
+    .filter((message, index, all) => message.length > 0 && all.indexOf(message) === index);
+  if (!messages.length) return undefined;
+  const reason = shortErrorMessage(new Error(messages.join(": ")), SAFE_REASON_MAX_LENGTH).trim();
+  return reason && reason !== "Unknown error" ? reason : undefined;
+};
+const unconfirmedOutcomeSummary = (execution: Record): string => {
+  const lastError = execution.observation?.lastError;
+  const codes = [lastError?.code, lastError?.cause && lastError.cause !== lastError.code ? lastError.cause : undefined]
+    .filter((value): value is string => Boolean(value));
+  const reason = lastError?.message ?? execution.error;
+  if (codes.length && reason) return `${codes.join("/")}: ${reason}`;
+  return codes.join("/") || reason || "underlying cause unavailable";
+};
 const errorDetail = (error: unknown): string => {
   if (!(error instanceof Error)) return String(error);
   const chain = observationFailureChain(error);
@@ -615,17 +648,21 @@ export class ShellExecutions {
     const transportCode = observationFailureChain(error).map(failure => failure.code)
       .find((value): value is string => typeof value === "string" && /^(?:E[A-Z0-9_]{1,30}|UND_ERR_[A-Z0-9_]+)$/.test(value));
     const exhausted = error instanceof Error ? /Runner status remained unavailable after (\d+) consecutive attempts/.exec(error.message) : null;
-    const detail = error instanceof RecoveryError ? error.message
+    const baseDetail = error instanceof RecoveryError ? error.message
       : explicitCode === "RESULT_DIGEST_MISMATCH" || explicitCode === "EXECUTION_RESULT_CONFLICT"
         ? RUNNER_CONFLICT_MESSAGES[explicitCode]
       : httpStatus ? `Runner observation returned HTTP ${httpStatus}`
       : `${exhausted ? exhausted[0] : fallback === "PROVENANCE_COMMIT_FAILED"
         ? "Existing execution result could not be committed; retry uses the same result"
         : "Runner observation is unavailable; the original execution was not replayed"}${transportCode ? ` (${transportCode})` : ""}`;
+    // Keep the underlying short reason where it is safe to persist it, without
+    // copying remote HTTP bodies, command arguments or credentials.
+    const reason = safeFailureReason(error);
+    const detail = reason && !baseDetail.includes(reason) ? `${baseDetail}: ${reason}` : baseDetail;
     // Diagnosability without opening the redaction boundary this function
-    // documents above: only allowlisted identifiers are retained, never the
-    // message chain (which can wrap a Runner response body or a token).
-    const safeCause = transportCode ?? (error instanceof RecoveryError ? error.code : undefined);
+    // documents above: the underlying code is an allowlisted identifier and the
+    // short reason is redacted; raw remote response bodies are never retained.
+    const safeCause = transportCode ?? underlyingErrorCode(error);
     // The stopped explanation has to land in `execution.error`: that is the field the
     // panel renders (`AgentActivityPanel.tsx:99`), while `observation.lastError` is not
     // read by any client. Churn-safe: the export projection takes `lastError.code`, and
@@ -958,9 +995,10 @@ export class ShellExecutions {
       if (uncertain) {
         const row = this.db.prepare("SELECT record FROM shell_executions WHERE id = ? AND session = ?").get(uncertain.id, owner.sessionId);
         const full = row ? readRecord(String(row.record)) : undefined;
+        const summary = unconfirmedOutcomeSummary(full ?? uncertain);
         const message = full?.originalExecutionContext
-          ? `Execution ${uncertain.id} has an unconfirmed outcome. Inspect execution_status before starting more work in this workspace; no replacement was submitted.`
-          : `Execution ${uncertain.id} has an unconfirmed outcome and no recovery context; it cannot be auto-recovered and keeps this workspace blocked. Inspect execution_status/execution_logs before continuing; no replacement was submitted. New work in a separate workspace is only safe when it shares no mutable resources or external side effects (such as the same external target or remote resource) with this unknown task — switching workspaces is not a generally safe way to re-run it.`;
+          ? `Execution ${uncertain.id} has an unconfirmed outcome (${summary}). Inspect execution_status to re-synchronize it before starting more work in this workspace; if the outcome cannot be confirmed, call execution_cancel(execution_id="${uncertain.id}") to explicitly settle it as cancelled (it may have run; inspect workspace side effects) before starting new work. No replacement was submitted.`
+          : `Execution ${uncertain.id} has an unconfirmed outcome (${summary}) and no recovery context; it cannot be auto-recovered and keeps this workspace blocked until explicitly settled. Inspect execution_status/execution_logs before continuing; if the outcome cannot be confirmed, call execution_cancel(execution_id="${uncertain.id}") to explicitly settle it as cancelled (it may have run; inspect workspace side effects). No replacement was submitted. New work in a separate workspace is only safe when it shares no mutable resources or external side effects (such as the same external target or remote resource) with this unknown task — switching workspaces is not a generally safe way to re-run it.`;
         throw new RecoveryError("ORIGINAL_EXECUTION_UNCONFIRMED", message);
       }
     }
@@ -1320,10 +1358,14 @@ export class ShellExecutions {
   private settleCancelled(id: string, owner: ExecutionOwner, start: Record): void {
     let execution = start;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const reason = execution.error ?? "the outcome was never confirmed";
+      const lastError = execution.observation?.lastError;
+      const codeLabel = [lastError?.code, lastError?.cause && lastError.cause !== lastError.code ? lastError.cause : undefined]
+        .filter(Boolean).join("/");
+      const reason = execution.error ?? lastError?.message ?? "the outcome was never confirmed";
+      const summary = codeLabel ? `${codeLabel}: ${reason}` : reason;
       try {
         this.finish(execution, {
-          error: `Cancelled before the Runner confirmed the outcome; it may have run. (${reason})`,
+          error: `Cancelled before the Runner confirmed the outcome; it may have run. (${summary})`,
           provenance: "unconfirmed",
           state: "cancelled",
           outcome: "cancelled",
