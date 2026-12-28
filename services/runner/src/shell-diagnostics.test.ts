@@ -191,6 +191,19 @@ test("read-only Operation not permitted is a neutral path denial, not a sandbox 
     { command: "python3 -c \"open('/Applications/out.txt', 'w').write('x')\"", cwd: "/workspace", writableRoots: ["/workspace"] },
   );
   assert.equal(ambiguous?.code, "SANDBOX_PATH_DENIED");
+  // Bash prints the same prefix when it cannot read or execute a script or
+  // binary. With command context there is no redirection to the denied path,
+  // so this must stay a read/exec denial rather than suggesting ./probe.sh.
+  for (const path of ["/Applications/probe.sh", "/Applications/Tool.app/Contents/MacOS/tool"]) {
+    const diagnostic = shellFailureDiagnostic(1, `bash: ${path}: Operation not permitted\n`, "seatbelt", {
+      command: path.endsWith(".sh") ? `bash ${path}` : path,
+      cwd: "/workspace",
+      writableRoots: ["/workspace"],
+    });
+    assert.equal(diagnostic?.code, "SANDBOX_PATH_DENIED", path);
+    assert.equal(diagnostic?.path, path, path);
+    assert.doesNotMatch(diagnostic?.instruction ?? "", /\.\/(?:probe\.sh|tool)/u, path);
+  }
 });
 
 test("positive write-intent evidence keeps SANDBOX_WRITE_DENIED", () => {
@@ -219,6 +232,56 @@ test("positive write-intent evidence keeps SANDBOX_WRITE_DENIED", () => {
     { command: "printf x > ./out.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
   );
   assert.equal(unrelatedRedirect?.code, "SANDBOX_PATH_DENIED");
+  // macOS BSD cp/mv write-denial wording names the destination (or its rename
+  // destination), and keeps the destination path even when the source is
+  // quoted/absolute.
+  const bsdMv = shellFailureDiagnostic(
+    1,
+    "mv: rename /workspace/a.txt to /Applications/a.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: "mv /workspace/a.txt /Applications/a.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(bsdMv?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(bsdMv?.path, "/Applications/a.txt");
+  const bsdMvQuotedSource = shellFailureDiagnostic(
+    1,
+    "mv: rename '/workspace/a.txt' to /Applications/a.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: "mv '/workspace/a.txt' /Applications/a.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(bsdMvQuotedSource?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(bsdMvQuotedSource?.path, "/Applications/a.txt");
+  const bsdMvDirectory = shellFailureDiagnostic(
+    1,
+    "mv: rename /workspace/a.txt to /Applications/a.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: "mv /workspace/a.txt /Applications", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(bsdMvDirectory?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(bsdMvDirectory?.path, "/Applications/a.txt");
+  const bsdCp = shellFailureDiagnostic(
+    1,
+    "cp: /Applications/a.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: "cp /workspace/a.txt /Applications/a.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(bsdCp?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(bsdCp?.path, "/Applications/a.txt");
+  // Without command context the bare BSD cp destination shape keeps the
+  // historical write-denial classification.
+  assert.equal(
+    shellFailureDiagnostic(1, "cp: /Applications/a.txt: Operation not permitted\n", "seatbelt")?.code,
+    "SANDBOX_WRITE_DENIED",
+  );
+  // The same BSD cp wording for a denied source is a read failure when the
+  // command shows that path is the source operand.
+  const bsdCpRead = shellFailureDiagnostic(
+    1,
+    "cp: /Applications/a.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: "cp /Applications/a.txt ./a.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(bsdCpRead?.code, "SANDBOX_PATH_DENIED");
 });
 
 test("a curl output write refused by the sandbox is labelled as a sandbox write denial, not a network failure", () => {

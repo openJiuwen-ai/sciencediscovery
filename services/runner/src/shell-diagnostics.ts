@@ -123,6 +123,13 @@ function deniedPath(stderr: string): string | undefined {
   // exists to stop. The shim's own two lines each carry one quoted path, and
   // both name the same cache prefix, so taking the last quoted path on the
   // *line* keeps that case intact.
+  // BSD mv reports rename failures as `mv: rename <src> to <dst>: Operation not
+  // permitted`; the destination is the write target even when the source is
+  // quoted or absolute, so parse it before the generic quoted-path rule.
+  for (const candidate of stderr.split(/\r?\n/u)) {
+    const destination = bsdMoveRenameDestination(candidate);
+    if (destination !== undefined) return destination;
+  }
   const quotedLine = stderr.split(/\r?\n/u).find((candidate) => /'[^']+'[^\r\n]*Operation not permitted/u.test(candidate));
   const quoted = quotedLine === undefined ? undefined : [...quotedLine.matchAll(/'([^']+)'/gu)].at(-1)?.[1];
   if (quoted?.startsWith("/")) return quoted;
@@ -135,6 +142,23 @@ function deniedPath(stderr: string): string | undefined {
     if (last !== undefined && last.startsWith("/")) return last;
   }
   return undefined;
+}
+
+/** Strip matching shell quotes from a path token printed by a tool. */
+function stripShellQuotes(token: string): string {
+  const trimmed = token.trim();
+  if ((trimmed.startsWith("'") && trimmed.endsWith("'")) || (trimmed.startsWith('"') && trimmed.endsWith('"'))) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+/** The destination path of BSD `mv: rename <src> to <dst>: Operation not permitted`. */
+function bsdMoveRenameDestination(line: string): string | undefined {
+  const match = /^\s*(?:[^\s:]*[\\/])?mv:\s+rename\s+.+?\s+to\s+(.+?):\s*Operation not permitted\s*$/u.exec(line);
+  if (match === null) return undefined;
+  const destination = stripShellQuotes(match[1]!);
+  return destination.startsWith("/") ? destination : undefined;
 }
 
 /**
@@ -193,8 +217,14 @@ const WRITE_ONLY_UTILITY_LINE = /^(?:[^\s:]*[\\/])?(?:mkdir|rmdir|rm|touch|tee|c
  * `/bin/bash: line 3: /path: Operation not permitted`. Other programs prefix
  * their own name (`ls: /path: Operation not permitted`), so requiring an
  * absolute path (or quoted path) after the shell's prefix keeps read tools out.
+ * Bash emits the same shape when it cannot read or execute a script/binary, so
+ * this prefix alone is only accepted when the caller supplied no command line;
+ * with `context.command`, `commandWritesToPath` must confirm a redirection.
  */
 const SHELL_REDIRECT_FAILURE = /^(?:[^\s:]*[\\/])?(?:ba|da|z|k)?sh(?:\.exe)?: (?:line \d+: )?(?:\/|')/u;
+
+/** BSD `cp`/`mv` print a bare destination path: `cp: /dst: Operation not permitted`. */
+const BSD_COPY_MOVE_DESTINATION = /^\s*(?:[^\s:]*[\\/])?(cp|mv):\s+(?:'[^']+'|"[^"]+"|\/\S+):\s*Operation not permitted\s*$/u;
 
 /** Find the target words of shell output redirections in a command line. */
 function redirectTargets(command: string): string[] {
@@ -220,17 +250,81 @@ function commandWritesToPath(command: string, path: string, cwd: string | undefi
   return false;
 }
 
+function resolvedOperand(word: string, cwd: string | undefined): string | undefined {
+  if (word.length === 0 || /[$`~]/u.test(word)) return undefined;
+  if (isAbsolute(word)) return resolve(word);
+  return cwd === undefined ? undefined : resolve(cwd, word);
+}
+
+/**
+ * Whether a `cp`/`mv` invocation writes to the denied path: the destination is
+ * the last operand (or `-t`/`--target-directory`), and a directory target also
+ * covers the copied file inside it. A denied source stays a read failure.
+ */
+function commandCopyOrMoveWritesToPath(
+  command: string,
+  path: string,
+  cwd: string | undefined,
+  utility?: string,
+): boolean {
+  const denied = resolve(path);
+  for (const segment of commandSegments(shellWords(command))) {
+    const first = segment[0];
+    if (first === undefined) continue;
+    const name = first.split("/").pop() ?? first;
+    if (name !== "cp" && name !== "mv") continue;
+    if (utility !== undefined && name !== utility) continue;
+    const operands: string[] = [];
+    let targetDirectory: string | undefined;
+    let optionsEnded = false;
+    for (let index = 1; index < segment.length; index += 1) {
+      const word = segment[index]!;
+      if (!optionsEnded && word === "--") {
+        optionsEnded = true;
+        continue;
+      }
+      if (!optionsEnded && word.startsWith("-") && word !== "-") {
+        if (word === "-t" || word === "--target-directory") {
+          targetDirectory = segment[index + 1];
+          index += 1;
+        } else if (word.startsWith("--target-directory=")) {
+          targetDirectory = word.slice("--target-directory=".length);
+        }
+        continue;
+      }
+      operands.push(word);
+    }
+    const destinationWord = targetDirectory ?? (operands.length >= 2 ? operands.at(-1) : undefined);
+    if (destinationWord === undefined) continue;
+    const destination = resolvedOperand(destinationWord, cwd);
+    if (destination === undefined) continue;
+    const sources = targetDirectory === undefined ? operands.slice(0, -1) : operands;
+    const sourcePaths = sources
+      .map((source) => resolvedOperand(source, cwd))
+      .filter((source): source is string => source !== undefined);
+    if (sourcePaths.includes(denied)) continue;
+    if (denied === destination || denied.startsWith(`${destination}/`)) return true;
+  }
+  return false;
+}
+
 function hasWriteIntent(stderr: string, path: string, context?: ShellFailureContext): boolean {
+  const hasCommand = context?.command !== undefined;
   for (const line of stderr.split(/\r?\n/u)) {
     if (!/Operation not permitted/u.test(line)) continue;
     if (WRITE_FAILURE_WORDING.test(line)) return true;
     if (WRITE_ONLY_UTILITY_LINE.test(line)) return true;
-    if (SHELL_REDIRECT_FAILURE.test(line) && line.includes(path)) return true;
+    if (bsdMoveRenameDestination(line) !== undefined) return true;
+    const bsdCopyMove = BSD_COPY_MOVE_DESTINATION.exec(line);
+    if (bsdCopyMove !== null) {
+      if (!hasCommand || commandCopyOrMoveWritesToPath(context!.command!, path, context!.cwd, bsdCopyMove[1])) return true;
+    }
+    if (!hasCommand && SHELL_REDIRECT_FAILURE.test(line) && line.includes(path)) return true;
   }
   // Some failures name only the errno (for example a script's own message), so
   // an explicit redirection to the denied path in the executed command is the
   // remaining positive evidence. Ambiguous shapes fall back to the neutral code.
-  return context?.command !== undefined && commandWritesToPath(context.command, path, context.cwd);
+  return hasCommand && commandWritesToPath(context!.command!, path, context!.cwd);
 }
 
 /**
