@@ -4,7 +4,7 @@
 /**
  * E2E-META
  * Purpose: Use the same Runner catalog, connection, execution and workspace workflow locally and remotely.
- * Steps: Run local/remote foreground and background jobs, then deny and approve a remote sandbox operation, explicitly pull its output, declare an artifact and remove the remote workspace.
+ * Steps: Default (governed mode): deny and approve a remote sandbox operation, explicitly pull its output, declare an artifact and remove the remote workspace. `--full` also runs the local/remote foreground and background job steps, whose automatic-wake assertions need the removed native executor.
  * Environment: Committed and built task worktree, production server CLIs, in-process fake JiuwenSwarm adapter (executor=jiuwenswarm), ephemeral loopback ports, separate API/remote CAS directories.
  * Type: mocked
  * LLM: journey-owned local OpenAI-compatible stub, which reads execution_status on wake.
@@ -14,7 +14,7 @@
  * OtherExternal: local bubblewrap commands; no SSH or NPU dependency.
  * Credentials: random journey-owned tokens; no external credentials.
  * CostSideEffects: local processes/data only, removed in finally; no external service charges.
- * Run: pnpm --filter @sciencediscovery/api... --filter @sciencediscovery/runner build && node test/api/runner-location-journey.mjs
+ * Run: pnpm --filter @sciencediscovery/api... --filter @sciencediscovery/runner build && node test/api/runner-location-journey.mjs [--full]
  */
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
@@ -142,7 +142,13 @@ async function step(name, expected, operation) {
   try { steps.push({ name, expected, actual: await operation(), status: "PASS" }); }
   catch (error) { steps.push({ name, expected, actual: redact(error.stack), status: "FAIL" }); throw error; }
 }
-const governedOnly = process.argv.includes("--governed-only");
+// The full journey's local/remote job steps wait for an automaticWake run,
+// which the removed native executor produced; with the fake JiuwenSwarm
+// executor the initial run completes without that separate wake run within the
+// journey's wait. Default to the governed step CI runs; `--full` keeps the
+// other steps reachable for a backend that still wakes that way.
+const governedOnly = !process.argv.includes("--full");
+const invokedArguments = process.argv.slice(2).join(" ");
 let outcome = "FAIL";
 try {
   await new Promise((done) => stub.listen(0, "127.0.0.1", done));
@@ -302,7 +308,7 @@ try {
   outcome = "PASS";
 } catch (error) { console.error(redact(error.stack)); process.exitCode = 1; }
 finally {
-  await writeFile(resolve(root, "report.md"), `# Runner location journey\n\nResult: ${outcome}\n\nTarget: ${sha}\n\nCommand: node test/api/runner-location-journey.mjs${governedOnly ? " --governed-only" : ""}\n\nEnvironment: production API/Runner CLIs, separate remote CAS, loopback model stub; no SSH/NPU hardware or Web checks. Model calls: ${modelCalls.length}.\n\n${steps.map((item) => `## ${item.name}\n\nExpected: ${item.expected}\n\nActual: ${item.actual}\n\n${item.status}\n`).join("\n")}\n## Diagnostic log\n\n\`\`\`text\n${logs.slice(-5000)}\n\`\`\`\n`);
+  await writeFile(resolve(root, "report.md"), `# Runner location journey\n\nResult: ${outcome}\n\nTarget: ${sha}\n\nCommand: node test/api/runner-location-journey.mjs${invokedArguments ? ` ${invokedArguments}` : ""}\n\nEnvironment: production API/Runner CLIs, separate remote CAS, loopback model stub; no SSH/NPU hardware or Web checks. Model calls: ${modelCalls.length}.\n\n${steps.map((item) => `## ${item.name}\n\nExpected: ${item.expected}\n\nActual: ${item.actual}\n\n${item.status}\n`).join("\n")}\n## Diagnostic log\n\n\`\`\`text\n${logs.slice(-5000)}\n\`\`\`\n`);
   if (adapter) await adapter.close();
   for (const child of processes.reverse()) {
     if (child.exitCode !== null || child.signalCode !== null) continue;
