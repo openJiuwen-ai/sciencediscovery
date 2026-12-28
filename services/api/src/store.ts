@@ -10132,11 +10132,13 @@ export class SessionStore {
       const run = runs.find((entry) => entry.id === runId);
       if (!run) throw new SessionStoreHttpError("Run not found", 404);
       if (run.consumedByRunId !== undefined) return structuredClone(run);
+      // Only a row still waiting for its turn can be consumed by the running
+      // answer. A row the scheduler already started must never be overwritten
+      // to `cancelled` by a late boundary write.
+      if (run.status !== "queued") return structuredClone(run);
       run.consumedByRunId = consumedByRunId;
-      if (!["cancelled", "completed", "failed", "interrupted"].includes(run.status)) {
-        run.status = "cancelled";
-        run.finishedAt = new Date().toISOString();
-      }
+      run.status = "cancelled";
+      run.finishedAt = new Date().toISOString();
       return structuredClone(run);
     });
     // This writes the run array directly, so it has to feed the index itself:
@@ -10145,6 +10147,67 @@ export class SessionStore {
     // not busy.
     this.indexActiveRun(sessionId, consumed);
     return consumed;
+  }
+
+  /** Atomically claim a still-queued row for steering into a specific running
+   *  turn. The claim happens before the steer is written, and sets the message
+   *  id the steer will carry in the same mutation: the scheduler then sees a
+   *  consumed row (not work it may start), while teardown can still identify
+   *  the row by its message id if the steer is rejected before a model request
+   *  carries it. Returns `undefined` when the row is no longer an untouched
+   *  queue row; the caller must then leave whatever now owns it alone. */
+  async claimSessionRunForSteerDelivery(
+    sessionId: string,
+    runId: string,
+    consumedByRunId: string,
+    messageId: string,
+  ): Promise<SessionRun | undefined> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    const claimed = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (run.status !== "queued" || run.userMessageId !== undefined
+        || run.deliveryMessageId !== undefined || run.consumedByRunId !== undefined) return undefined;
+      delete run.sendNowRequestedAt;
+      delete run.deliveryMessageId;
+      run.consumedByRunId = consumedByRunId;
+      run.finishedAt = new Date().toISOString();
+      run.status = "cancelled";
+      run.userMessageId = messageId;
+      return structuredClone(run);
+    });
+    if (claimed !== undefined) this.indexActiveRun(sessionId, claimed);
+    return claimed;
+  }
+
+  /** Release a steer-delivery claim when the steer itself was refused before
+   *  it reached the running turn. The row goes back to a fresh queue row: the
+   *  rejected steer message stays in the transcript as the record of the
+   *  attempt, so the next execution must write its own ordinary user message.
+   *  Only the exact claim this call wrote is released; a row a teardown has
+   *  already requeued or a scheduler has started is left untouched. */
+  async releaseSessionRunSteerDeliveryClaim(
+    sessionId: string,
+    runId: string,
+    consumedByRunId: string,
+    messageId: string,
+  ): Promise<SessionRun | undefined> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    const released = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (run.status !== "cancelled" || run.consumedByRunId !== consumedByRunId
+        || run.userMessageId !== messageId) return undefined;
+      delete run.consumedByRunId;
+      delete run.deliveryMessageId;
+      delete run.finishedAt;
+      delete run.sendNowRequestedAt;
+      delete run.userMessageId;
+      run.status = "queued";
+      return structuredClone(run);
+    });
+    if (released !== undefined) this.indexActiveRun(sessionId, released);
+    return released;
   }
 
   async updateSessionRun(
@@ -10958,12 +11021,13 @@ export class SessionStore {
     modelContext?: ChatMessage["modelContext"],
     runtimeNotice?: ChatMessage["runtimeNotice"],
     runId?: string,
+    messageId?: string,
   ): Promise<ChatMessage> {
     const session = this.assertSessionWritable(sessionId);
     const message: ChatMessage = {
       content,
       createdAt: new Date().toISOString(),
-      id: randomUUID(),
+      id: messageId ?? randomUUID(),
       kind,
       ...(model ? { modelId: model.id, modelName: model.name } : {}),
       ...(modelContext?.length ? { modelContext: structuredClone(modelContext) } : {}),

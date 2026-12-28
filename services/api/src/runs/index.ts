@@ -5063,6 +5063,7 @@ export async function steerSessionRun(
   sessionId: string,
   runId: string,
   message: unknown,
+  options: { references?: ComposerReference[]; messageId?: string } = {},
 ): Promise<ChatMessage> {
   const content = typeof message === "string" ? message.trim() : "";
   if (content === "") throw new ApiStatusError(400, "Steer message is required", "STEER_INVALID");
@@ -5094,17 +5095,30 @@ export async function steerSessionRun(
   if (inbox.isClosed()) {
     throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
   }
-  const refusal = inbox.acceptance(content);
+  // The budget is checked against the same model-facing text that is actually
+  // attached to every later model request: the expanded prompt content when
+  // the steer carries composer references, otherwise the stored body. The
+  // expansion is computed from a preview shape before persisting, so an
+  // over-budget steer is refused before anything is written.
+  const promptPreview = options.references?.length
+    ? messagePromptContent({
+      content,
+      references: options.references,
+    } as Pick<ChatMessage, "annotations" | "content" | "interrupted" | "references" | "runtimeNotice">)
+    : undefined;
+  const refusal = inbox.acceptance(content, promptPreview);
   if (refusal !== undefined) throw steerBudgetError(refusal);
-  const persisted = await store.appendMessage(sessionId, "user", content, undefined, undefined, undefined, "steer", undefined, undefined, runId);
-  if (!inbox.push(persisted)) {
+  const persisted = await store.appendMessage(sessionId, "user", content, undefined,
+    options.references, undefined, "steer", undefined, undefined, runId, options.messageId);
+  const promptContent = promptPreview !== undefined ? messagePromptContent(persisted) : undefined;
+  if (!inbox.push(persisted, promptContent)) {
     // The run ended, or another steer took the last budget slot while this one
     // was being written. Keep it as the record of the attempt, but do not claim
     // a model request carried it. Re-read the refusal so a live run reports the
     // budget reason, not "ended".
     await store.markSteerRejected(sessionId, persisted.id);
     if (!inbox.isClosed()) {
-      const raced = inbox.acceptance(persisted.content);
+      const raced = inbox.acceptance(persisted.content, promptContent);
       if (raced !== undefined) throw steerBudgetError(raced);
     }
     throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
@@ -5125,6 +5139,126 @@ export async function steerSessionRun(
     }
   }
   return persisted;
+}
+
+/**
+ * Deliver a queued message into the currently running turn by steering it.
+ *
+ * Some backends (Hyperbot's gateway route) support in-run steering but do not
+ * run the queued-delivery poll that hands a `sendNowRequestedAt` row over at a
+ * turn boundary. Leaving the press as a queued mark there made it wait for the
+ * active run to end and start as the next turn — the "send now" press looked
+ * effective while doing nothing to the turn on screen.
+ *
+ * The queued row becomes a steer message on the active run, and is recorded as
+ * consumed by that run so the scheduler cannot replay it after the active turn
+ * ends. The row's references travel with the persisted message and expand into
+ * the model-facing steer content the same way a normal queued delivery does.
+ */
+const queuedSteerDeliveries = new Map<string, Promise<SessionRun>>();
+
+export async function deliverSessionRunBySteer(
+  store: SessionStore,
+  sessionId: string,
+  runId: string,
+): Promise<SessionRun> {
+  const key = `${sessionId}\n${runId}`;
+  const inFlight = queuedSteerDeliveries.get(key);
+  if (inFlight !== undefined) return await inFlight;
+  const work = (async (): Promise<SessionRun> => {
+    if (!store.getSession(sessionId)) throw new ApiStatusError(404, "Session not found");
+    const target = await store.getSessionRun(sessionId, runId);
+    if (!target) throw new ApiStatusError(404, "Run not found");
+    if (target.status !== "queued" || target.userMessageId !== undefined || target.consumedByRunId !== undefined) {
+      return target;
+    }
+    const runs = await store.listSessionRuns(sessionId);
+    // Only a running turn is steered. A `blocked` turn is parked on a
+    // configuration wait or an approval prompt; `steerSessionRun` refuses it
+    // with `waiting`, so selecting it here would claim and immediately release
+    // the row and report a misleading `not_deliverable`. Report the real state
+    // (still alive, waiting for a decision) without touching the queue row.
+    const active = runs.find((run) => run.status === "running");
+    if (!active) {
+      if (runs.some((run) => run.status === "blocked")) {
+        throw new ApiStatusError(409, "This run is waiting for a decision",
+          "DELIVER_NOT_ACCEPTED", { reason: "waiting" });
+      }
+      throw new ApiStatusError(409, "No running turn can take this message",
+        "DELIVER_NOT_ACCEPTED", { reason: "not_running" });
+    }
+    if (getSteerInbox(active.id) === undefined) {
+      throw new ApiStatusError(409, "This backend cannot deliver or steer queued messages",
+        "DELIVER_NOT_ACCEPTED", { reason: "unsupported_backend" });
+    }
+    const references = target.references?.length ? target.references : undefined;
+    if (references) {
+      try {
+        const contextMounts = await localContextMountsFromReferences(references);
+        if (contextMounts.length) {
+          await store.extendSessionPermissionEpoch(sessionId, contextMounts, "Local context added to the Session");
+        }
+      } catch (error) {
+        if (error instanceof ApiStatusError) throw error;
+        throw new ApiStatusError(400, error instanceof Error ? error.message : "Local context could not be mounted",
+          "DELIVER_NOT_ACCEPTED", { reason: "local_context_invalid" });
+      }
+    }
+    // Decide the steer's message id before claiming so the queued row and the
+    // message it becomes carry the same identity. The claim is one mutation on
+    // the still-queued row: while the steer is being written the scheduler sees
+    // a consumed row and cannot start a duplicate run, and teardown can still
+    // find the row by `userMessageId` if the steer is rejected before a model
+    // request carries it. A row that has already left the queue (started or
+    // consumed) is returned as it stands, with no steer written.
+    const messageId = randomUUID();
+    const claimed = await store.claimSessionRunForSteerDelivery(sessionId, runId, active.id, messageId);
+    if (claimed === undefined) {
+      const current = await store.getSessionRun(sessionId, runId);
+      if (!current) throw new ApiStatusError(404, "Run not found");
+      return current;
+    }
+    try {
+      await steerSessionRun(store, sessionId, active.id, target.prompt,
+        references ? { references, messageId } : { messageId });
+    } catch (error) {
+      // The steer was refused before the running turn accepted it. Put the
+      // queued row back to a fresh queue row so the next execution writes its
+      // own ordinary user message; the rejected attempt remains in the
+      // transcript only as a notice.
+      await store.releaseSessionRunSteerDeliveryClaim(sessionId, runId, active.id, messageId);
+      if (error instanceof ApiStatusError && error.code === "STEER_NOT_ACCEPTED") {
+        throw new ApiStatusError(error.statusCode, error.message, "DELIVER_NOT_ACCEPTED", error.details);
+      }
+      throw error;
+    }
+    // Teardown can reject the steer between the inbox push and this read. It
+    // already requeued the row (clearing our claim and message name), so only
+    // report the consumed row while this exact claim still stands. A row that
+    // started meanwhile is answered by its own run; a row put back in the
+    // queue is refused truthfully instead of being marked consumed again.
+    const current = await store.getSessionRun(sessionId, runId);
+    if (!current) throw new ApiStatusError(404, "Run not found");
+    if (current.status === "cancelled" && current.consumedByRunId === active.id
+      && current.userMessageId === messageId) {
+      await publishRunEvent(store, sessionId, runId, {
+        reason: "Steered into the currently running turn",
+        run: current,
+        status: current.status,
+        type: "run.status",
+      });
+      return current;
+    }
+    if (current.status === "queued") {
+      throw new ApiStatusError(409, "The running turn ended before it could take the message",
+        "DELIVER_NOT_ACCEPTED", { reason: "not_deliverable" });
+    }
+    return current;
+  })().finally(() => {
+    queuedSteerDeliveries.delete(key);
+  });
+  queuedSteerDeliveries.set(key, work);
+  return await work;
 }
 
 export async function createQueuedRun(
@@ -5429,9 +5563,48 @@ export async function rejectUndeliveredSteers(
   runId: string,
   entries: readonly SteerEntry[],
 ): Promise<void> {
+  if (entries.length === 0) return;
+  // A queued row delivered as a steer was consumed by this turn when the press
+  // was accepted. If the turn ends before any model request carried the steer,
+  // put that row back in the queue: its sentence is still waiting to be
+  // answered, and Stop must not silently drop a message the reader sent (#2622).
+  let consumedBefore: SessionRun[] = [];
+  try {
+    consumedBefore = await store.listSessionRuns(sessionId);
+  } catch (readError) {
+    runLog.warn("run_steer_rejection_runs_unreadable", {
+      errorMessage: shortErrorMessage(runFailureMessage(readError)),
+      runId,
+      sessionId,
+    });
+  }
   for (const entry of entries) {
     try {
       await store.markSteerRejected(sessionId, entry.message.id);
+      const queued = consumedBefore.find((run) => run.consumedByRunId === runId
+        && run.userMessageId === entry.message.id);
+      if (queued !== undefined) {
+        const requeued = await store.updateSessionRun(sessionId, queued.id, {
+          consumedByRunId: undefined,
+          deliveryMessageId: undefined,
+          // A message the reader sent before Stop is answered once even though
+          // the stop closed the wake gate (#2622).
+          directSend: true,
+          finishedAt: undefined,
+          sendNowRequestedAt: undefined,
+          status: "queued",
+          // The rejected steer stays in the transcript as its own notice; the
+          // next execution must write a fresh ordinary user message or the
+          // prompt/manifest history would lose the question.
+          userMessageId: undefined,
+        });
+        await publishRunEvent(store, sessionId, queued.id, {
+          reason: "The steer was not consumed before the turn ended; the queued message runs next",
+          run: requeued,
+          status: requeued.status,
+          type: "run.status",
+        });
+      }
       await publishRunEvent(store, sessionId, runId, {
         content: entry.message.content,
         messageId: entry.message.id,
@@ -5879,6 +6052,85 @@ export function scheduleSessionRuns(
   return owner.task;
 }
 
+/**
+ * Release queued rows whose pre-write steer delivery was orphaned by a process
+ * exit before the running turn carried the steer.
+ *
+ * A steer-delivery claim is written before the steer message exists, so a
+ * crash can leave the row cancelled/consumed with no message at all, an
+ * already-rejected steer, or a persisted steer that no model request applied.
+ * Those orphaned claims are put back as fresh direct-send queue rows (the
+ * reader already pressed send-now) regardless of the consuming run's status:
+ * the consuming turn may itself have completed, failed, been cancelled, or
+ * stayed blocked on a configuration wait by restart recovery. A persisted
+ * un-rejected steer is only left consumed when its `run.steer.applied` event
+ * proves a model request actually carried it; otherwise it is marked rejected
+ * so the next run writes its own ordinary message instead of replaying the
+ * attempt twice. Normal boundary-consumed deliveries (ordinary messages) are
+ * never touched.
+ */
+async function recoverUnappliedSteerDeliveries(store: SessionStore, sessionId: string): Promise<void> {
+  const runs = await store.listSessionRuns(sessionId);
+  const candidates = runs.filter((run) => run.status === "cancelled"
+    && run.consumedByRunId !== undefined && run.userMessageId !== undefined);
+  if (candidates.length === 0) return;
+  const messages = await store.readMessages(sessionId);
+  const messageById = new Map(messages.map((message) => [message.id, message]));
+  const appliedByRun = new Map<string, Set<string>>();
+  for (const target of candidates) {
+    const consumer = runs.find((run) => run.id === target.consumedByRunId);
+    const message = messageById.get(target.userMessageId!);
+    // A normal boundary-consumed delivery writes an ordinary message. Only
+    // steer deliveries (or a claim that crashed before its message existed)
+    // are recovered here.
+    if (message !== undefined && message.kind !== "steer") continue;
+    if (message?.kind === "steer" && message.steerStatus === undefined) {
+      const consumerId = target.consumedByRunId!;
+      let applied = appliedByRun.get(consumerId);
+      if (applied === undefined) {
+        try {
+          const events = await store.listSessionRunEvents(sessionId, consumerId);
+          applied = new Set(events.flatMap((record) =>
+            record.event.type === "run.steer.applied" ? [record.event.messageId] : []));
+        } catch (error) {
+          runLog.warn("run_steer_recovery_events_unreadable", {
+            errorMessage: shortErrorMessage(runFailureMessage(error)),
+            runId: consumerId,
+            sessionId,
+          });
+          applied = new Set();
+        }
+        appliedByRun.set(consumerId, applied);
+      }
+      if (applied.has(message.id)) continue;
+      await store.markSteerRejected(sessionId, message.id);
+      if (consumer !== undefined) {
+        await publishRunEvent(store, sessionId, consumerId, {
+          content: message.content,
+          messageId: message.id,
+          reason: "run_ended",
+          type: "run.steer.rejected",
+        });
+      }
+    }
+    const requeued = await store.updateSessionRun(sessionId, target.id, {
+      consumedByRunId: undefined,
+      deliveryMessageId: undefined,
+      directSend: true,
+      finishedAt: undefined,
+      sendNowRequestedAt: undefined,
+      status: "queued",
+      userMessageId: undefined,
+    });
+    await publishRunEvent(store, sessionId, target.id, {
+      reason: "The steer was not carried before the process exited; the queued message runs next",
+      run: requeued,
+      status: requeued.status,
+      type: "run.status",
+    });
+  }
+}
+
 export async function recoverSessionRuns(store: SessionStore, memoryGraphClient: MemoryGraphClient | null = null): Promise<void> {
   for (const project of store.listProjects()) {
     for (const session of store.listSessions(project.id, "all")) {
@@ -5906,7 +6158,8 @@ export async function recoverSessionRuns(store: SessionStore, memoryGraphClient:
             interruptedByRestart: true, error: SUBAGENT_RESTART_PLACEHOLDER_ERROR });
         } finally { refs.close(); }
       }
-      for (const run of await store.listSessionRuns(session.id)) {
+      const sessionRuns = await store.listSessionRuns(session.id);
+      for (const run of sessionRuns) {
         if (run.status !== "running" && run.status !== "blocked") continue;
         const pendingConfiguration = run.configurationWait && run.configurationCheckpoint
           ? getConfigurationInteraction(store, session.id, run.configurationCheckpoint.requestId)
@@ -5959,6 +6212,7 @@ export async function recoverSessionRuns(store: SessionStore, memoryGraphClient:
           type: "run.status",
         });
       }
+      await recoverUnappliedSteerDeliveries(store, session.id);
     }
   }
 }

@@ -62,6 +62,12 @@ const DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
   "tool.schema_disclosed",
   "remote_job.proposed",
   "reviewer_checkpoint.updated",
+  // Steer lifecycle frames are handled by the workspace transcript (the steer
+  // message itself arrives on `run.steered`); the run reducer has no surface
+  // for them and must not count them as unknown events.
+  "run.steered",
+  "run.steer.applied",
+  "run.steer.rejected",
   "session.approval_mode.changed",
   "session.updated", // the sidebar owns the title, not the transcript
   "workspace.changed",

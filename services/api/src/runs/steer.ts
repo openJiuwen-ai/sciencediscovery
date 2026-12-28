@@ -18,6 +18,9 @@ import type { ChatMessage } from "@sciencediscovery/schema";
 export interface SteerEntry {
   deliveredAt?: string;
   message: ChatMessage;
+  /** Model-facing content when it differs from the stored message body, such
+   *  as a queued message whose composer references expand into context notes. */
+  promptContent?: string;
 }
 
 /**
@@ -51,18 +54,30 @@ export class SteerInbox implements SteerControl {
 
   constructor(private readonly onApplied: (messages: readonly ChatMessage[]) => void) {}
 
-  /** Why this text cannot join the run, or `undefined` when it can. */
-  acceptance(content: string): SteerRefusal | undefined {
+  /** The model-facing text of one steer: the expanded prompt content when a
+   *  queued message carried composer references, otherwise the stored body. */
+  private static modelText(content: string, promptContent?: string): string {
+    return promptContent ?? content;
+  }
+
+  /** Why this text cannot join the run, or `undefined` when it can.
+   *
+   *  The budget counts what every later model request actually re-attaches —
+   *  `promptContent` when the steer expands references or runtime notices —
+   *  not just the stored body, or a reference-heavy message could exceed the
+   *  limit once and be paid for on every request. */
+  acceptance(content: string, promptContent?: string): SteerRefusal | undefined {
     if (this.entries.size >= MAX_STEERS_PER_RUN) return "too_many";
-    const attached = [...this.entries.values()].reduce((total, entry) => total + entry.message.content.length, 0);
-    return attached + content.length > MAX_STEER_CHARS_PER_RUN ? "too_large" : undefined;
+    const attached = [...this.entries.values()].reduce((total, entry) =>
+      total + SteerInbox.modelText(entry.message.content, entry.promptContent).length, 0);
+    return attached + SteerInbox.modelText(content, promptContent).length > MAX_STEER_CHARS_PER_RUN ? "too_large" : undefined;
   }
 
   /** `false` means the run ended or its budget filled before the write landed:
    *  the caller must not claim delivery. */
-  push(message: ChatMessage): boolean {
-    if (this.closed || this.acceptance(message.content) !== undefined) return false;
-    this.entries.set(message.id, { message });
+  push(message: ChatMessage, promptContent?: string): boolean {
+    if (this.closed || this.acceptance(message.content, promptContent) !== undefined) return false;
+    this.entries.set(message.id, { message, ...(promptContent !== undefined ? { promptContent } : {}) });
     return true;
   }
 

@@ -1281,6 +1281,84 @@ test("a sentence whose bubble is still on screen is left to the bubble", () => {
   assert.equal(markup.match(/DELIVERED-SENTENCE/gu)?.length, 1, "drawn once, by the bubble");
 });
 
+test("a live steer persisted for the streaming run waits under that answer without the live run record", () => {
+  // The stored order places a mid-turn steer before the answer it guided. While
+  // that answer is still streaming, the row belongs at the foot, where the
+  // accepted press bubble stood; the ordinary live-send path may not have the
+  // consuming run in `runs` yet, only the consumed queued row. Otherwise the
+  // steer jumps above the answer and then back again when the turn settles.
+  const steered: ChatMessage = {
+    ...message("steer-1", "user", "LIVE-STEER"),
+    kind: "steer",
+    runId: "run-live",
+  };
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      steered,
+    ]),
+    runs: [
+      runRecord({
+        consumedByRunId: "run-live",
+        id: "run-queued",
+        prompt: "LIVE-STEER",
+        status: "cancelled",
+        userMessageId: "steer-1",
+      }),
+    ],
+    run: streaming(),
+  });
+  const positions = order(markup, ["QUESTION-A", "THINKING-NOW", "LIVE-STEER"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions,
+    "the live steer sits at the foot under the streaming answer");
+  assert.equal(markup.match(/LIVE-STEER/gu)?.length, 1, "drawn exactly once");
+});
+
+test("an explicit live steer also waits at the foot under the streaming answer", () => {
+  const steered: ChatMessage = {
+    ...message("steer-explicit", "user", "EXPLICIT-STEER"),
+    kind: "steer",
+    runId: "run-live",
+  };
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      steered,
+    ]),
+    run: streaming(),
+  });
+  const positions = order(markup, ["QUESTION-A", "THINKING-NOW", "EXPLICIT-STEER"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions,
+    "no delivery row is needed to place a steer under the live run");
+  assert.equal(markup.match(/EXPLICIT-STEER/gu)?.length, 1);
+});
+
+test("a rejected steer is drawn as an undelivered notice, not as the reader's bubble", () => {
+  // Once the requeued row runs it writes a fresh ordinary user message with the
+  // same words. The rejected attempt must stay a notice so the transcript does
+  // not show two delivered bubbles for one accepted message.
+  const rejected: ChatMessage = {
+    ...message("steer-rejected", "user", "NOT-DELIVERED"),
+    kind: "steer",
+    runId: "run-old",
+    steerStatus: "rejected",
+  };
+  const markup = render({
+    detail: detail([
+      message("question-a", "user", "QUESTION-A"),
+      rejected,
+      message("question-fresh", "user", "NOT-DELIVERED"),
+    ]),
+  });
+  // QUESTION-A and the fresh requeued message are the only two ordinary user
+  // bubbles; the rejected attempt is a notice instead of a third bubble.
+  assert.equal(markup.match(/class="message user"/gu)?.length, 2);
+  assert.match(markup, /data-steer-status="rejected"/);
+  assert.ok(markup.includes(TEXT.conversation.steerRejectedLabel), "the rejected attempt is labelled as not delivered");
+  assert.equal(markup.match(/NOT-DELIVERED/gu)?.length, 2,
+    "the notice keeps the rejected attempt and the ordinary bubble carries the requeued message");
+});
+
 test("a sentence the answer took in stays in the turn that read it", () => {
   // The next turn's own question must not pull it further down: it belongs
   // under the answer that read it, not at the end of the conversation.

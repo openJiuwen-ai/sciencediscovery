@@ -1046,6 +1046,8 @@ export const EN: Text = {
          whose words these are. */
       auto_continue_notice: "Client auto-continue",
     },
+    /** A steer the running turn ended before carrying; it stays as a notice, not a sent bubble. */
+    steerRejectedLabel: "Not delivered (the turn ended)",
     cancelledReason: "The run was cancelled",
     /** A stopped run shows what is in the workspace and lets the reader
      *  publish one file. The heading is deliberately neutral: the listing is
