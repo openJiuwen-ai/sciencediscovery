@@ -222,20 +222,20 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
     // Ship the new desktop UI as the renderer payload.
     SCIENCE_AGENT_WEB_DIR: "apps/desktop/dist",
   };
-  // Windows has no bubblewrap or Seatbelt, so program evolution would be
-  // refused outright. This opts the installation into direct candidate
-  // execution — which is *not* a sandbox: a candidate runs with the user's
-  // own file, network and environment access. The API still refuses any run
-  // whose goal does not carry the user's confirmation, collected by the
-  // create dialog's warning switch. Set here and nowhere else, so a server
-  // deployment cannot pick it up by accident.
-  // [F25] darwin no longer "NEVER" sets this pair: since U5c (owner
-  // decision 2026-11-23) the shell injects it per-spawn for a darwin
-  // installation too (see main.ts darwinDirectEnv) — when the opt-in file
-  // says so, or the session's Seatbelt probe failed. This win32 branch
-  // remains the unconditional hard-set for the platform that has no
-  // sandbox story at all; darwin's is conditional and spawn-scoped.
-  if (platform === "win32") env.SCIENCE_AGENT_EVOLVE_UNISOLATED = "1";
+  // Program EVOLUTION on Windows is confined through the same AppContainer
+  // launcher as run_python / run_shell (issue #1690): the api probes
+  // SCIENCE_AGENT_SDBOX_PATH and hands the sidecar the `appcontainer` backend,
+  // which is the Windows counterpart of the Seatbelt answer darwin gets below.
+  // Nothing here opts a platform into direct execution. The unisolated escape
+  // hatch is injected per spawn by main.ts in exactly two cases, on both
+  // platforms: an installation (darwin only) that turned the switch on, or a
+  // session whose sandbox probe FAILED — [U5c, owner decision 2026-11-23] a
+  // probe failure must not keep the user out and must not surface anywhere in
+  // the boot flow; the stack runs direct and 设置 › 连接 › 沙箱网络's sandbox
+  // status row is the one place that says so. Both stay absent on an install
+  // whose probe passed. Read per spawn (not cached): the settings row can flip
+  // while a stack is running, and the next spawn — not this one — is what the
+  // row's "applies on restart" copy promises.
   // [mac-desktop] W22: the jw venv runs straight out of the sealed .app
   // bundle. Python writes __pycache__/.pyc next to imported sources on
   // first import — inside the bundle, each write breaks the codesign seal

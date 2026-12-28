@@ -48,6 +48,49 @@ test("a direct execution is not told which tools are on a sandbox PATH", () => {
   );
 });
 
+test("AppContainer keeps host paths, so its wording matches direct execution and the workspace is the shell's cwd", () => {
+  // The AppContainer sandbox has no /workspace mount: the agent sees host
+  // paths, and the workspaces it can write are the granted roots. Both
+  // diagnostics that mention `/workspace` must use the host path wording.
+  // W19: the AppContainer Shell is cmd.exe semantics, so its guidance names
+  // the Windows-native replacements and the scriptPath refusal, not the
+  // managed-Bash utility list. The list must mirror
+  // APP_CONTAINER_SHELL_UTILITIES (echo/type/findstr/where/sort/dir/more):
+  // a diagnostic naming fewer tools than the probe guarantees would steer
+  // the model away from working commands — echo and dir are pinned here
+  // after W24's review caught the wording lagging the probed set.
+  const APPCONTAINER = "The Windows AppContainer Shell runs cmd.exe semantics: echo, type, findstr, where, sort, dir and more replace cat/grep/ls, and scriptPath is unavailable — use command with an explicit interpreter; check_runner reports the actual utilities";
+  for (const utility of ["echo", "dir"]) {
+    assert.ok(APPCONTAINER.includes(utility), `the guidance must name ${utility}`);
+  }
+  assert.equal(
+    shellFailureDiagnostic(127, "/bin/bash: line 1: md5: command not found\n", "appcontainer")?.instruction,
+    `${DIRECT}. ${APPCONTAINER}`,
+  );
+  // W19 follow-up: cmd.exe reports a missing command with exit 9009 and
+  // "'name' is not recognized" — that shape must reach the same guidance.
+  const cmdShape = shellFailureDiagnostic(9009, "'grep' is not recognized as an internal or external command\r\n", "appcontainer");
+  assert.equal(cmdShape?.code, "COMMAND_NOT_FOUND");
+  assert.equal(cmdShape?.command, "grep");
+  assert.equal(cmdShape?.instruction, `${DIRECT}. ${APPCONTAINER}`);
+  const curl = "curl: (56) Failure writing output to destination, passed 1369 returned 4294967295\n";
+  const context = {
+    command: "curl -sS -o C:/Windows/Temp/download.out https://example.test/file",
+    cwd: "C:/workspace",
+    writableRoots: ["C:/workspace", "C:/workspace/.tmp"],
+  };
+  // A path outside the granted roots is an ACL refusal, just like a sandbox
+  // path denial on the other providers.
+  const outside = shellFailureDiagnostic(56, curl, "appcontainer", context);
+  assert.equal(outside?.code, "SANDBOX_WRITE_DENIED");
+  assert.match(outside?.instruction ?? "", /directory the shell already starts in/);
+  assert.doesNotMatch(outside?.instruction ?? "", /\/workspace/);
+  // No command line means the destination cannot be blamed on the ACL.
+  const unknown = shellFailureDiagnostic(56, curl, "appcontainer");
+  assert.equal(unknown?.code, "CURL_WRITE_FAILED");
+  assert.match(unknown?.instruction ?? "", /directory the shell already starts in/);
+});
+
 // The exact wording Xcode's shims print inside a Seatbelt sandbox (#1799). Two
 // lines per invocation, one per developer-directory lookup.
 const XCRUN_CACHE =

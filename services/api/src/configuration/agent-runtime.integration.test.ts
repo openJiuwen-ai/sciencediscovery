@@ -77,7 +77,8 @@ async function fixture(context: TestContext, decision: "apply" | "dismiss", auto
   });
   const providerOrigin = await listen(provider);
   const runner = createServer((request, response) => { request.resume(); response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(request.url === "/health" ? { npuBroker: { enabled: false }, scientificEnvs: { available: false, enabled: false }, sandbox: { available: false } } : {})); });
+    response.end(JSON.stringify(request.url === "/health" ? { npuBroker: { enabled: false }, scientificEnvs: { available: false, enabled: false }, sandbox: { available: false } }
+      : request.url === "/execution-capability" ? { checkedAt: new Date().toISOString(), dependencyAvailable: true, instanceId: "test-runner", ready: true, reason: "ready", sandbox: "bubblewrap", sandboxUsable: true } : {})); });
   const runnerOrigin = await listen(runner);
   const manifest = createPublicBiomedSources(["pubmed"])[0]!.manifest;
   const catalog = { loadedAt: "2026-10-19T00:00:00.000Z", revision: "configuration-agent-offline-pubmed",

@@ -151,7 +151,8 @@ test("M08: a large MCP result is projected, and the retained copy reads back thr
   });
   const providerOrigin = await listen(provider);
   const runner = createServer((request, response) => { request.resume(); response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(request.url === "/health" ? { sandbox: { available: false } } : {})); });
+    response.end(JSON.stringify(request.url === "/health" ? { sandbox: { available: false } }
+      : request.url === "/execution-capability" ? { checkedAt: new Date().toISOString(), dependencyAvailable: true, instanceId: "test-runner", ready: true, reason: "ready", sandbox: "bubblewrap", sandboxUsable: true } : {})); });
   const runnerOrigin = await listen(runner);
 
   const config: ServerConfig = { authToken: "m08-token", dataDir: root, host: "127.0.0.1", port: 0,

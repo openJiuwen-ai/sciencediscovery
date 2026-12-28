@@ -5031,6 +5031,11 @@
           "source": "packages/workspace/src/workspace.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "packages/workspace/src/workspace.win32.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -6991,6 +6996,11 @@
           "source": "services/runner/src/local-context-mounts.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/runner/src/appcontainer-launch.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -7026,6 +7036,11 @@
         {
           "source": "services/runner/src/scientific-execution.test.ts",
           "layer": "st",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/runner/src/appcontainer-launch.test.ts",
+          "layer": "ut",
           "complexity": "C3"
         }
       ]
@@ -7164,6 +7179,11 @@
           "source": "services/runner/src/server.test.ts",
           "layer": "st",
           "complexity": "C3"
+        },
+        {
+          "source": "services/runner/src/appcontainer-launch.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -7225,6 +7245,11 @@
           "source": "services/runner/src/github-token-redaction.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "services/runner/src/appcontainer-launch.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -7331,6 +7356,35 @@
           "source": "apps/desktop/tests/sketchpad.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/launcher/src/preflight.ts",
+      "risk": "P1",
+      "owner": "launcher",
+      "tests": [
+        {
+          "source": "services/launcher/src/preflight-appcontainer.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/launcher/src/preflight.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/platform/os/win32.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/execution-provider-api.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     }

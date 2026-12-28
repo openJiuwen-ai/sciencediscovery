@@ -103,12 +103,34 @@ export class ExecutionProbe {
     const wsl = await this.safe("wsl state", this.options.wslState ?? detectWslState);
 
     const scientificEnvs = health?.scientificEnvs;
+    // W2/B5: the aggregate IS the runner-level sandbox truth, so the
+    // registry's `windows-direct` descriptor must say what the runner
+    // actually proves, not a frozen `sandboxed: false`. A descriptor that
+    // disagrees with the capability it sits beside is the bug the settings
+    // row used to inherit: `provider: "windows-direct"` + `sandboxed: true`
+    // (AppContainer running) while the badge still read "direct". The
+    // registry keeps the frozen default until the first probe lands, so
+    // `providers()` before any probe answers the old contract; after a
+    // probe the descriptor matches the aggregate (fail-closed: no answer
+    // from the runner keeps the direct/direct shape).
+    const sandboxed = capability ? capability.sandbox !== "none" && capability.sandboxUsable : false;
+    if (selection.provider === "windows-direct") {
+      this.registry.update({
+        id: "windows-direct",
+        available: true,
+        sandboxed,
+        badge: sandboxed ? "sandboxed" : "direct",
+      });
+    }
     return {
       provider: selection.provider,
       // 沙箱谓词：本地 runner 报告的 sandbox 不是 none 且可用。探测失败
       // 按无沙箱处理（fail-closed，见 safe()）。
-      sandboxed: capability ? capability.sandbox !== "none" && capability.sandboxUsable : false,
+      sandboxed,
       ...(wsl ? { wsl } : {}),
+      // #1690 review item 8：Runner 回落信息原样透传，角标/API 不能把回落
+      // 误读成「有意选择 none」。
+      ...(capability?.fallbackFrom ? { fallbackFrom: capability.fallbackFrom } : {}),
       scientificEnvs: {
         available: scientificEnvs?.available ?? false,
         languages: scientificEnvs?.languages ?? [],

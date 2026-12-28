@@ -28,7 +28,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, isMac, isWindows,
+  absoluteFromRepository, apiHeapBudgetMb, bundledSdboxPath, findHostPython, findOnPath, isMac, isWindows,
   loadDotEnv, portAvailability, portOccupant, probeTcp, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
 import { applyHyperbotConnectionEnv } from "./lib/hyperbot-connection.mjs";
@@ -229,22 +229,24 @@ else if (isWindows) {
   process.env.SCIENCE_AGENT_SHELL_PATH ??= "/usr/bin/bash";
 }
 
-// Sandbox provider resolution: Windows runs without one — the runner probes
-// its own capability in-process and degrades gracefully (direct execution,
-// approval fallback applies), so the startup chain never exits here. `none` is
-// the macOS direct-execution opt-in ([mac-direct]): the shell passes it only
-// for an installation that turned the switch on, and the evolve side still
-// enforces the per-run confirmation on top.
+// Sandbox provider resolution: `auto` follows the runner's default per host.
+// Every desktop platform resolves to its own sandbox — Seatbelt on macOS,
+// bubblewrap on Linux, AppContainer on Windows — so an install is sandboxed by
+// default everywhere (user requirement 2026-12-24). The packaged install
+// carries sdbox.exe and `runnerEnv` below points SCIENCE_AGENT_SDBOX_PATH at
+// it. The runner probes its own capability at startup and falls back to direct
+// execution when the launcher is missing or cannot start a container, so the
+// startup chain never exits here. `none` chooses direct execution explicitly;
+// on macOS the shell passes it for an installation that turned the switch on
+// ([mac-direct]), and the evolve side still enforces the per-run confirmation.
 let sandboxProvider = process.env.SCIENCE_AGENT_SANDBOX_PROVIDER ?? "auto";
 if (sandboxProvider === "auto") {
   if (isMac) sandboxProvider = "seatbelt";
-  else if (isWindows) {
-    sandboxProvider = "";
-    say("[platform] Windows host: no native sandbox provider; the runner will report its capability and degrade gracefully (direct execution, approval fallback applies).");
-  } else sandboxProvider = "bubblewrap";
+  else if (isWindows) sandboxProvider = "appcontainer";
+  else sandboxProvider = "bubblewrap";
 }
-if (!["", "bubblewrap", "seatbelt", "none"].includes(sandboxProvider)) {
-  fail("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, or none.");
+if (!["", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(sandboxProvider)) {
+  fail("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none.");
 }
 
 // Data-directory resolution + one-time migration of a legacy data/ tree
@@ -640,6 +642,21 @@ const runnerEnv = {
   SCIENCE_AGENT_BWRAP_PATH: process.env.SCIENCE_AGENT_BWRAP_PATH ?? "bwrap",
   ...(sandboxProvider ? { SCIENCE_AGENT_SANDBOX_PROVIDER: sandboxProvider } : {}),
   SCIENCE_AGENT_SEATBELT_PATH: process.env.SCIENCE_AGENT_SEATBELT_PATH ?? "/usr/bin/sandbox-exec",
+  ...(() => {
+    const sdbox = bundledSdboxPath({
+      explicit: process.env.SCIENCE_AGENT_SDBOX_PATH,
+      packaged,
+      platform: process.platform,
+      repositoryRoot,
+    });
+    // The api probes the same launcher for program evolution (its Python
+    // sidecar confines candidates through it on Windows), and the api child
+    // inherits `process.env` rather than `runnerEnv`. Publishing the resolved
+    // path here means both services probe the one binary this stack carries,
+    // instead of each looking the name up on its own.
+    if (sdbox) process.env.SCIENCE_AGENT_SDBOX_PATH = sdbox;
+    return sdbox ? { SCIENCE_AGENT_SDBOX_PATH: sdbox } : {};
+  })(),
   SCIENCE_AGENT_PYTHON_PATH: process.env.SCIENCE_AGENT_PYTHON_PATH,
   SCIENCE_AGENT_DATA_DIR: dataDir,
   SCIENCE_AGENT_RUNNER_HOST: process.env.SCIENCE_AGENT_RUNNER_HOST ?? "127.0.0.1",

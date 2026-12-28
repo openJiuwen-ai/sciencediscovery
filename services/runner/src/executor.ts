@@ -71,7 +71,7 @@ import type { EgressGatewayRegistry } from "./egress-gateway.js";
 import { resolveExecutionNpu, type SandboxNpu } from "./npu-devices.js";
 import { ensureSeccompFilter, type SeccompVariant } from "./seccomp.js";
 import { resolveRunnerCpuAffinity, resolveTasksetExecutable } from "./cpu-affinity.js";
-import { profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
+import { APP_CONTAINER_PROFILE_RESERVED_KEYS, profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
 import type { EnvironmentStore } from "./environment-store.js";
 import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, shimsCacheFromHost } from "./seatbelt.js";
 // [windows-desktop] Windows has no SIGKILL/process-group semantics; child
@@ -144,6 +144,8 @@ export interface SandboxRuntimeConfig {
   sandboxProvider?: SandboxKind;
   /** macOS Seatbelt launcher. */
   seatbeltPath?: string;
+  /** Windows AppContainer launcher (sdbox.exe). */
+  sdboxPath?: string;
   dataDir: string;
 }
 
@@ -784,7 +786,7 @@ export async function resolveSandboxSkillRoots(
 
 export { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
 import { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
-import { externalRuntimeRoots } from "./external-environment.js";
+import { externalRuntimeRoots, hostInterpreterRoot, interpreterTreeFromPath } from "./external-environment.js";
 
 /**
  * Optional host resources the sandbox may use. Every one of them is absent on
@@ -1137,9 +1139,10 @@ async function localPythonPackagePath(config: ExecutorConfig): Promise<string | 
  */
 async function nativePythonPath(config: ExecutorConfig, sandbox: SandboxKind): Promise<string> {
   if (config.pythonPath) return config.pythonPath;
-  if (sandbox === "none") {
-    // [windows-desktop] no fixed system interpreter path on Windows;
-    // resolve `python` through PATH at spawn time.
+  if (sandbox === "none" || sandbox === "appcontainer") {
+    // [windows-desktop] no fixed system interpreter path on Windows; resolve
+    // `python` through the launch PATH at spawn time (the AppContainer launcher
+    // builds its own environment block, so the name resolves inside it).
     return "python";
   }
   if (sandbox === "seatbelt") {
@@ -1493,6 +1496,33 @@ export interface SandboxEgress {
 }
 
 /**
+ * Downgrade a non-none network policy to `none` for sandboxes that cannot
+ * enforce it today. The AppContainer has no in-container egress broker (B4),
+ * so `domain-allowlist`/`open` used to fail closed 47ms into dispatch —
+ * before any code ran — on machines whose global snapshot carried them. The
+ * container's zero-capability token already denies every outbound socket, so
+ * running offline is at least as strict as the snapshotted policy; the
+ * execution result reports the downgrade through `networkPolicyDowngraded`
+ * while `networkAccessRevision` still names the original snapshot.
+ *
+ * Other sandbox kinds return the access unchanged: bubblewrap and the
+ * Windows direct-execution `none` path enforce non-none policies through the
+ * egress gateway, and downgrading those would silently loosen them.
+ */
+export function downgradeUnsupportedNetworkPolicy(
+  access: SandboxNetworkAccess,
+  sandbox: SandboxKind,
+): { access: SandboxNetworkAccess; downgraded: boolean } {
+  if (sandbox !== "appcontainer" || access.mode === "none") {
+    return { access, downgraded: false };
+  }
+  return {
+    access: { ...access, mode: "none" as const },
+    downgraded: true,
+  };
+}
+
+/**
  * Resolve the egress plumbing for one execution. `none` needs nothing;
  * `domain-allowlist` fails closed when the host has no bridge interpreter or
  * the runner has no gateway registry, rather than running unfiltered.
@@ -1509,7 +1539,16 @@ export async function prepareSandboxEgress(
    */
   proxy?: ResolvedProxy,
 ): Promise<SandboxEgress | undefined> {
-  if (access.mode === "none" && sandbox === "bubblewrap") return undefined;
+  if (access.mode === "none" && (sandbox === "bubblewrap" || sandbox === "appcontainer")) return undefined;
+  if (sandbox === "appcontainer") {
+    // Zero capabilities already deny outbound sockets inside the container.
+    // `domain-allowlist`/`open` need the in-container egress broker planned for
+    // B4, so they fail closed instead of falling through to a proxy the
+    // container cannot reach.
+    throw new EgressBridgeUnavailableError(
+      "the AppContainer sandbox enforces only the no-network mode; domain-allowlist and open are not supported on it yet",
+    );
+  }
   if (!gateways) {
     throw new EgressBridgeUnavailableError("this runner was started without an egress gateway registry");
   }
@@ -1891,11 +1930,26 @@ export interface PreparedSandboxOptions {
   chdir: string;
   /** Validated host directories bound read-only at their approved paths (D1). */
   directoryBinds?: ValidatedDirectoryMount[];
+  /**
+   * AppContainer only: the managed shell prefix borrowed as the executable
+   * when an external environment has no m2-bash. The interpreter roots in
+   * `environmentPaths` do not cover it, so the prefix needs its own `--ro`
+   * grant or the container cannot open the shell binary (review F4).
+   */
+  appContainerShellRoot?: string;
   egress?: SandboxEgress;
   environmentBinds: string[];
   /** Host paths corresponding to environmentBinds for native Seatbelt. */
   environmentPaths: string[];
   envProfile?: SessionEnvProfile;
+  /**
+   * AppContainer only: set when the dispatch carries a recovery metadata path
+   * (environment recovery). The bash sandboxes export
+   * SCIENCEDISCOVERY_EXECUTION_ID as a stdin prefix; cmd.exe has no export,
+   * so the ID rides the wrapper's env block instead. Workloads read it to
+   * decide "initial" vs "resume" (recovery-fixture.py).
+   */
+  executionRecoveryId?: string;
   /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
   githubReadToken?: string;
   hostInterpreterMasks: string[];
@@ -1981,6 +2035,144 @@ export function buildDirectLaunch(options: {
   };
 }
 
+/**
+ * Prefix of the per-execution AppContainer profile name. Each launch passes a
+ * fresh name, so every execution gets its own AppContainer SID: sdbox.exe
+ * revokes the ACEs it added and deletes the profile it created when the launch
+ * exits, and no concurrent or later execution can inherit an earlier grant
+ * (review item 1). The fixed probe profile inside sdbox.exe is untouched.
+ */
+export const APP_CONTAINER_PROFILE_PREFIX = "sciencediscovery-agent";
+
+/** A unique AppContainer profile name for one sandboxed launch. */
+export function appContainerProfileName(): string {
+  return `${APP_CONTAINER_PROFILE_PREFIX}-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+}
+
+/**
+ * Build the launch for the Windows AppContainer sandbox (`sdbox.exe`).
+ *
+ * AppContainer is ACL-based, not mount-based: the command sees host paths,
+ * and every path it may open has to be granted to the container SID. So the
+ * launch carries explicit `--ro`/`--rw` roots instead of bind mounts, the
+ * host cwd, and an explicit environment block — `sdbox.exe` never inherits
+ * the runner's environment (`PATH`, `TEMP`, `HOME` and every skill/egress/
+ * profile variable must be passed as `--env`). `--no-network` is always
+ * passed in v1: zero capabilities leave the container without outbound
+ * sockets, and B4 adds the allowlist broker on top of that. Every launch
+ * carries its own `--profile` name: sdbox.exe deletes the profile and revokes
+ * its ACEs at exit, so grants never outlive or leak between executions.
+ */
+async function buildAppContainerLaunch(
+  config: SandboxRuntimeConfig,
+  options: PreparedSandboxOptions,
+): Promise<SandboxLaunch> {
+  const tempRoot = resolve(config.dataDir, "runner-runtime", "tmp");
+  await mkdir(tempRoot, { recursive: true });
+  const privateTemp = await mkdtemp(resolve(tempRoot, "appcontainer-"));
+  // Shell commands get a persistent user site like Seatbelt (#1799 follow-up).
+  const pythonUserBase = options.language === "shell"
+    ? persistentPythonUserBase(config.dataDir, options.workspaceRoot)
+    : undefined;
+  if (pythonUserBase) await mkdir(pythonUserBase, { recursive: true });
+  const env: Record<string, string> = {};
+  // Only the Windows system/profile variables the loader itself needs; the
+  // runner's credentials never enter the block. TEMP/TMP/HOME are then pointed
+  // at the granted private temp directory so tools inside can write there.
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    const system = /^(?:SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|PATHEXT|OS|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|TZ)$/i.test(name);
+    const windowsProfile = /^(?:USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432|USERNAME)$/i.test(name);
+    if (system || windowsProfile) env[name] = value;
+  }
+  env.HOME = privateTemp;
+  env.TEMP = privateTemp;
+  env.TMP = privateTemp;
+  env.TMPDIR = privateTemp;
+  env.PATH = options.pathEnv;
+  env.PYTHONUNBUFFERED = "1";
+  if (pythonUserBase) env.PYTHONUSERBASE = pythonUserBase;
+  if (options.pythonPathEnv) env.PYTHONPATH = options.pythonPathEnv;
+  const userSiteDisabled = options.language === "python"
+    || (options.pythonPathEnv !== undefined && pythonUserBase === undefined);
+  if (userSiteDisabled) env.PYTHONNOUSERSITE = "1";
+  if (options.skillRoots) {
+    env[SKILL_PACKAGES_ENVIRONMENT_VARIABLE] = options.skillRoots.packagesRoot;
+    env[SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE] = options.skillRoots.extensionsRoot;
+  }
+  Object.assign(env, options.egress?.env ?? {});
+  for (const [name, value] of Object.entries(options.envProfile?.variables ?? {})) {
+    // AppContainer-only reserved domain (F39): the W20 encoding/cache pins
+    // below are runner-owned on this launch, so the profile cannot carry
+    // them in — while bubblewrap/Seatbelt/direct launches keep accepting
+    // them (a session exporting PYTHONUTF8 there is legitimate).
+    if (profileKeyAllowed(name, APP_CONTAINER_PROFILE_RESERVED_KEYS)) env[name] = value;
+  }
+  // Runner-owned after the profile, same contract as the direct launch: a
+  // session profile cannot overwrite or clear the GitHub read token, and
+  // `GH_TOKEN` is a reserved profile key. Without it the sandboxed `gh` has
+  // no credentials at all (review F10).
+  if (options.githubReadToken) env.GH_TOKEN = options.githubReadToken;
+  // W20, review follow-up: the encoding/cache pins are runner-owned too, and
+  // are set AFTER the profile loop so a session profile carrying
+  // PYTHONIOENCODING=gbk or an MPLCONFIGDIR outside the granted temp cannot
+  // silently undo the fix. Also reserved for the AppContainer profile domain
+  // (APP_CONTAINER_PROFILE_RESERVED_KEYS, session-env-profile.ts).
+  env.PYTHONUTF8 = "1";
+  env.PYTHONIOENCODING = "utf-8";
+  // W20: HOME inside the container is the private temp (the real user profile
+  // is never granted), so matplotlib cannot create ~/.matplotlib and prints
+  // cache warnings on every run. Point its config dir at the granted temp;
+  // tools that honor XDG-style cache locations follow MPLCONFIGDIR.
+  env.MPLCONFIGDIR = resolve(privateTemp, "matplotlib");
+  // Review follow-up: recovery workloads read this ID to pick initial vs
+  // resume. Bash sandboxes export it as a stdin prefix; the AppContainer
+  // wrapper (cmd.exe semantics, no export) carries it in the env block.
+  if (options.executionRecoveryId) env.SCIENCEDISCOVERY_EXECUTION_ID = options.executionRecoveryId;
+  const hostCwd = seatbeltHostCwd(options.workspaceRoot, options.readOnlyWorkspaceRoot, options.chdir);
+  // D1 read-only host directories join the ACL read grants, keeping the
+  // cross-platform contract bubblewrap and Seatbelt already honor: the
+  // approved directory is readable inside the sandbox, never writable. The
+  // AppContainer sees host paths and has no bind remapping, so an approved
+  // path that is a symlink or junction (`mountPath`) still needs its resolved
+  // target (`source`) granted: SetNamedSecurityInfoW on the link path does not
+  // reach the target tree's DACL (review F9, F18).
+  const readPaths = [...new Set([
+    ...(options.readOnlyWorkspaceRoot ? [options.readOnlyWorkspaceRoot] : []),
+    ...(options.skillRoots ? [options.skillRoots.packagesRoot] : []),
+    ...options.environmentPaths,
+    ...(options.directoryBinds?.flatMap(({ mountPath, source }) => [mountPath, source]) ?? []),
+    ...(options.appContainerShellRoot ? [options.appContainerShellRoot] : []),
+  ].filter((path): path is string => Boolean(path)))];
+  const writePaths = [...new Set([
+    options.workspaceRoot,
+    privateTemp,
+    ...(pythonUserBase ? [pythonUserBase] : []),
+    ...(options.writableEnvironmentPaths ?? []),
+  ].filter((path): path is string => Boolean(path)))];
+  const args = [
+    "--profile", appContainerProfileName(),
+    "--cwd", hostCwd,
+    ...readPaths.flatMap((path) => ["--ro", path]),
+    ...writePaths.flatMap((path) => ["--rw", path]),
+    ...Object.entries(env).flatMap(([name, value]) => ["--env", `${name}=${value}`]),
+    "--no-network",
+    "--",
+  ];
+  return {
+    args,
+    chdir: hostCwd,
+    cleanup: async () => { await rm(privateTemp, { force: true, recursive: true }); },
+    commandPrefix: [],
+    env,
+    executable: config.sdboxPath ?? "sdbox.exe",
+    // The container sees host paths (ACL-based, no mount namespace).
+    hostCwd,
+    sandbox: "appcontainer",
+    writableRoots: [options.workspaceRoot],
+  };
+}
+
 /** Build one platform-neutral launch used by ephemeral and persistent tools. */
 export async function prepareSandboxLaunch(
   config: SandboxRuntimeConfig,
@@ -2016,6 +2208,9 @@ export async function prepareSandboxLaunch(
     launch.cpuAffinity = options.cpuAffinity;
     launch.assignedCpuCores = options.assignedCpuCores;
     return launch;
+  }
+  if (executorSandboxKind(config) === "appcontainer") {
+    return await buildAppContainerLaunch(config, options);
   }
   const launch = buildSandboxLaunch({
     ...options,
@@ -2059,12 +2254,16 @@ export async function assertSandboxWorkspaceLinks(
       else if (entry.isDirectory()) await visit(path, visible);
     }
   }
-  await visit(Buffer.from(workspaceRoot), Buffer.from(launch.sandbox === "seatbelt" ? workspaceRoot : writablePath));
+  await visit(Buffer.from(workspaceRoot), Buffer.from(launch.sandbox === "seatbelt" || launch.sandbox === "appcontainer" ? workspaceRoot : writablePath));
   if (readOnlyWorkspaceRoot) {
-    await visit(Buffer.from(readOnlyWorkspaceRoot), Buffer.from(launch.sandbox === "seatbelt" ? readOnlyWorkspaceRoot
+    await visit(Buffer.from(readOnlyWorkspaceRoot), Buffer.from(launch.sandbox === "seatbelt" || launch.sandbox === "appcontainer" ? readOnlyWorkspaceRoot
       : writablePath === "/workspace" ? "/parent_workspace" : "/workspace"));
   }
   if (!links.length) return;
+  // AppContainer enforces link targets with ACLs at open time (a link pointing
+  // outside the granted roots is simply denied), and Windows has no /bin/bash
+  // to probe readability with; the check's verdict is already held by the host.
+  if (launch.sandbox === "appcontainer") return;
   signal?.throwIfAborted();
   // NUL-separated stdin keeps arbitrary filenames out of shell source and argv.
   const script = `while IFS= read -r -d '' path; do
@@ -2129,6 +2328,13 @@ export function runtimeSandboxInterpreterPath(
 
 const SHELL_ALIAS_MOUNT = "/opt/science-python-aliases";
 
+// The AppContainer shell wrapper, its exit sentinel and the output parser
+// live in readiness.ts: the capability probe runs the exact command shape a
+// dispatch launches, so the two must be one definition (W21). executor.ts
+// re-exports the parser for its callers and imports the wrapper it launches.
+import { APP_CONTAINER_SHELL_WRAPPER, parseAppContainerShellOutput } from "./readiness.js";
+export { parseAppContainerShellOutput } from "./readiness.js";
+
 /**
  * `python`/`python3` aliases for an environment whose `bin/` ships only a
  * versioned interpreter (a standalone install such as `bin/python3.12`). The
@@ -2143,6 +2349,10 @@ export async function shellPythonAliasShim(
 ): Promise<{ bindArgs: string[]; hostDir: string; pathEntry: string; cleanup: () => Promise<void> } | undefined> {
   // Only Python environments get python/python3 aliases; an R prefix has no
   // Python interpreter and must not map them to its R binary.
+  // An AppContainer launch resolves `python` against the PATH the runner puts
+  // in its environment block (conda activation dirs first, then the host PATH),
+  // exactly like direct execution. It needs no alias shim and no bind args.
+  if (sandbox === "appcontainer") return undefined;
   if (language !== "python") return undefined;
   const bin = resolve(runtime.prefixPath, "bin");
   const missing = (await Promise.all(["python", "python3"].map(async (name) =>
@@ -2302,7 +2512,8 @@ export async function spawnSandboxProcess(
     const child = spawn(executable, args, {
       detached: processGroup,
       ...(launch.hostCwd ? { cwd: launch.hostCwd } : {}),
-      env: launch.sandbox === "seatbelt" ? launch.env : undefined,
+      env: launch.sandbox === "seatbelt" || launch.sandbox === "appcontainer" ? launch.env : undefined,
+      ...(kind === "appcontainer" ? { windowsHide: true } : {}),
       stdio: filter ? ["pipe", "pipe", "pipe", filter.fd] : ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
     if (processGroup) ownProcessGroup(child);
@@ -2335,9 +2546,13 @@ export async function executePython(
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   if (kernelMode !== "ephemeral") throw new Error("Persistent execution requires the kernel manager");
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
+  // Same AppContainer downgrade as executeShell: run offline rather than
+  // fail closed on a non-none policy the container cannot enforce (W16, D3 F-A).
+  const { access: effectiveNetworkAccess, downgraded: networkPolicyDowngraded } =
+    downgradeUnsupportedNetworkPolicy(baseNetworkAccess, executorSandboxKind(config));
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
-    ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
+  const networkAccess = effectiveNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? effectiveNetworkAccess : {
+    ...effectiveNetworkAccess, revision: `${effectiveNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
   assertSingleWorkspaceMount(request.permissionEpoch, "Python execution");
@@ -2378,10 +2593,16 @@ export async function executePython(
   const environmentRevisionId = runtime?.revision.id
     ?? request.environmentRevisionId
     ?? request.permissionEpoch.environmentRevisionId;
-  if (sandbox === "none" && language !== "python") {
+  if ((sandbox === "none" || sandbox === "appcontainer") && language !== "python") {
     // [windows-desktop] only the Python path is verified for direct
-    // execution; fail clearly instead of half-launching R.
-    throw new Error("R execution requires a sandboxed runner; the direct-execution provider (Windows) supports Python only");
+    // execution; fail clearly instead of half-launching R. AppContainer has
+    // no R route in v1 either: its PATH/environment block is Windows-shaped.
+    throw new Error(sandbox === "appcontainer"
+      ? "R execution requires a sandboxed runner; the AppContainer provider supports Python only"
+      : "R execution requires a sandboxed runner; the direct-execution provider (Windows) supports Python only");
+  }
+  if (sandbox === "appcontainer" && request.npuDevices?.length) {
+    throw new Error("NPU devices are not available inside the AppContainer sandbox");
   }
   // Host interpreter masks are bwrap bind arguments; Seatbelt and direct
   // execution never consume them, and /usr/bin does not exist on Windows.
@@ -2394,7 +2615,14 @@ export async function executePython(
     : undefined;
   const workspaceBinds = workspaceBindArguments(workspaceRoot, readOnlyWorkspaceRoot);
   const hostPython = !runtime && language === "python" ? await nativePythonPath(config, sandbox) : undefined;
-  const npu = await resolveExecutionNpu(config, request.npuDevices,
+  // A bare `python` (no configured SCIENCE_AGENT_PYTHON_PATH) is resolved
+  // through the launch PATH like direct execution; on Windows AppContainer the
+  // tree it resolves to still needs a read grant or CreateProcessW cannot open
+  // it (review F2).
+  const hostPythonTree = hostPython ? (isAbsolute(hostPython)
+    ? hostInterpreterRoot(hostPython)
+    : sandbox === "appcontainer" ? interpreterTreeFromPath(hostPython, process.env.PATH) : undefined) : undefined;
+  const npu = sandbox === "appcontainer" ? undefined : await resolveExecutionNpu(config, request.npuDevices,
     async () => await sandboxLaunchProfile(config.bwrapPath));
   const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy);
   const externalRoots = runtime?.revision.provisioner === "external"
@@ -2430,20 +2658,28 @@ export async function executePython(
       ...(runtime ? [runtime.prefixPath] : []),
       ...externalRoots,
       ...(localPythonPackages ? [localPythonPackages] : []),
-      ...(hostPython ? [dirname(dirname(hostPython))] : []),
+      // The interpreter's own tree, not the parent of it: on Windows a
+      // `C:\Python311\python.exe` parent would grant the whole drive, and a
+      // conda `...\envs\foo\python.exe` parent would grant sibling envs too
+      // (review F2). hostInterpreterRoot picks the layout-aware tree.
+      ...(hostPythonTree ? [hostPythonTree] : []),
     ],
     writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
     envProfile,
     hostInterpreterMasks,
     hostRuntimeSupport,
     language,
-    pathEnv: runtime
-      ? (sandbox === "seatbelt"
-        ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
-        : "/opt/science-env/bin:/usr/bin")
-      : sandboxPathEntries(sandbox).join(":"),
+    pathEnv: sandbox === "appcontainer"
+      // AppContainer sees host paths and a Windows PATH: the conda activation
+      // dirs first (DLLs, interpreter), then the runner's own host PATH.
+      ? [...(runtime ? condaActivationPaths(runtime.prefixPath) : []), process.env.PATH ?? ""].filter(Boolean).join(delimiter)
+      : runtime
+        ? (sandbox === "seatbelt"
+          ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+          : "/opt/science-env/bin:/usr/bin")
+        : sandboxPathEntries(sandbox).join(":"),
     pythonPathEnv: localPythonPackages
-      ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
+      ? (sandbox === "seatbelt" || sandbox === "appcontainer" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
       : undefined,
     readOnlyWorkspaceRoot,
     skillRoots,
@@ -2515,6 +2751,7 @@ export async function executePython(
     networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision),
     networkAccessRevision: baseNetworkAccess.revision,
     networkPolicy: networkAccess.mode,
+    ...(networkPolicyDowngraded ? { networkPolicyDowngraded: true } : {}),
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
@@ -2540,9 +2777,15 @@ export async function executeShell(
   if (!request.code.trim()) throw new Error("Shell code is required");
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
+  // AppContainer has no in-container egress broker yet (B4): a non-none
+  // snapshotted policy used to fail closed before any code ran. Run offline
+  // instead — the container's zero-capability token already denies every
+  // outbound socket — and report it on the result (W16, D3 F-A).
+  const { access: effectiveNetworkAccess, downgraded: networkPolicyDowngraded } =
+    downgradeUnsupportedNetworkPolicy(baseNetworkAccess, executorSandboxKind(config));
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
-    ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
+  const networkAccess = effectiveNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? effectiveNetworkAccess : {
+    ...effectiveNetworkAccess, revision: `${effectiveNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
   assertSingleWorkspaceMount(request.permissionEpoch, "Shell execution");
@@ -2581,6 +2824,25 @@ export async function executeShell(
   const hostRuntimeSupport = await resolveHostRuntimeSupport(config.dataDir);
   const localPythonPackages = await localPythonPackagePath(config);
   const workspaceBinds = workspaceBindArguments(workspaceRoot, readOnlyWorkspaceRoot);
+  let appContainerShellPrefix: string | undefined;
+  if (sandbox === "appcontainer") {
+    // AppContainer shell runs the command through the managed environment's
+    // python.exe instead of m2-bash: the MSYS2 runtime (msys-2.0.dll) cannot
+    // start inside an AppContainer — its shared-object directory and signal
+    // pipe both hit access-denied in the global object/pipe namespaces, and
+    // no ACL grant fixes the pipe half (W15, proven experimentally). The
+    // environment's python.exe is verified to run fine in the container, so
+    // the wrapper below routes the agent's shell code through cmd.exe via
+    // subprocess (E5 / runcmd experiments, 2026-12-24).
+    if (request.npuDevices?.length) throw new Error("NPU devices are not available inside the AppContainer sandbox");
+    if (!runtime) {
+      if (!environmentStore?.capability.available) {
+        throw new Error("Shell execution in the AppContainer sandbox requires the scientific environment capability (python in the managed environment)");
+      }
+      runtime = environmentStore.resolveRuntime(undefined, "python");
+    }
+    appContainerShellPrefix = runtime.prefixPath;
+  }
   const actualEnvironmentRevisionId = runtime?.revision.id ?? (sandbox === "seatbelt"
     ? SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID : SYSTEM_SHELL_ENVIRONMENT_REVISION_ID);
   if (expectedEnvironmentRevisionId !== undefined && actualEnvironmentRevisionId !== expectedEnvironmentRevisionId) {
@@ -2588,6 +2850,15 @@ export async function executeShell(
   }
   if (request.environmentId && runtime?.environment.id !== request.environmentId) {
     throw new Error("Selected environment requires an active Runner environment lease");
+  }
+  // W18, D3 F-D: the coordinator pinned the environment's current revision at
+  // dispatch. The lease re-resolved it above; a mismatch means the environment
+  // moved while this request waited in queue (install/uninstall finished in
+  // between). Fail visibly instead of silently running a prefix the dispatch
+  // never intended — the model retries and the API resolves the new revision.
+  // Absent on legacy dispatches, so lease-only resolution keeps working.
+  if (request.environmentRevisionId && runtime?.revision.id !== request.environmentRevisionId) {
+    throw new Error("Environment revision changed while the shell request was queued; retry the command to run it on the current revision");
   }
   let chdir = await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot);
   if (request.cwd !== undefined) {
@@ -2598,9 +2869,9 @@ export async function executeShell(
       throw new Error("cwd must remain inside the writable workspace");
     }
     if (!(await stat(directory)).isDirectory()) throw new Error("cwd must be a directory");
-    chdir = sandbox === "seatbelt" ? directory : `${workspaceBinds.chdir}/${relativePath}`;
+    chdir = sandbox === "seatbelt" || sandbox === "appcontainer" ? directory : `${workspaceBinds.chdir}/${relativePath}`;
   }
-  const npu = await resolveExecutionNpu(config, request.npuDevices,
+  const npu = sandbox === "appcontainer" ? undefined : await resolveExecutionNpu(config, request.npuDevices,
     async () => await sandboxLaunchProfile(config.bwrapPath));
   // Resolved once so the value can be filtered and reused: as a template
   // literal, `${undefined}` is the truthy string "undefined", which would put a
@@ -2628,6 +2899,7 @@ export async function executeShell(
       npu,
       cpuAffinity: cpuAffinity?.cpuAffinity,
       assignedCpuCores: cpuAffinity?.assignedCpuCores,
+      appContainerShellRoot: sandbox === "appcontainer" ? appContainerShellPrefix : undefined,
       chdir,
       directoryBinds: directoryMounts,
       egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
@@ -2645,10 +2917,24 @@ export async function executeShell(
       writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
       envProfile,
       githubReadToken: request.githubReadToken,
+      // AppContainer recovery workloads read the ID from the env block
+      // (bash sandboxes keep the stdin export prefix; see
+      // buildAppContainerLaunch). Review follow-up on 88ef80d65.
+      executionRecoveryId: sandbox === "appcontainer" && request.recoveryMetadataPath
+        ? request.executionId
+        : undefined,
       hostInterpreterMasks: [],
       hostRuntimeSupport,
       language: "shell",
-      pathEnv: runtime
+      pathEnv: sandbox === "appcontainer"
+        // AppContainer sees host paths and a Windows PATH: the managed m2-bash
+        // prefix (shell + python on PATH), then the host PATH.
+        ? [
+            ...condaActivationPaths(runtime!.prefixPath),
+            ...(appContainerShellPrefix && appContainerShellPrefix !== runtime!.prefixPath ? condaActivationPaths(appContainerShellPrefix) : []),
+            process.env.PATH ?? "",
+          ].filter(Boolean).join(delimiter)
+        : runtime
         ? (sandbox === "seatbelt"
           ? [resolve(runtime.prefixPath, "bin"), ...(shellAliases ? [shellAliases.pathEntry] : []), ...sandboxPathEntries(sandbox)].join(":")
           : `/opt/science-env/bin${shellAliases ? `:${shellAliases.pathEntry}` : ""}:/usr/bin:/bin`)
@@ -2660,7 +2946,7 @@ export async function executeShell(
         // which is truthy and would survive the filter as a relative entry.
         : shellPathEnv(shellPythonDirectoryPath, sandbox),
       pythonPathEnv: !runtime && localPythonPackages
-        ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
+        ? (sandbox === "seatbelt" || sandbox === "appcontainer" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
         : undefined,
       readOnlyWorkspaceRoot,
       skillRoots,
@@ -2680,24 +2966,46 @@ export async function executeShell(
     };
   }
   await assertSandboxWorkspaceLinks(config, launch, workspaceRoot, readOnlyWorkspaceRoot, signal);
-  const commandArguments = [
-    sandboxCommandPath(launch, "/usr/bin/bash", "/bin/bash"),
-    "--noprofile",
-    "--norc",
-    "-euo",
-    "pipefail",
-    "-s",
-  ];
+  // AppContainer runs the agent's shell code through the environment's
+  // python.exe wrapper (m2-bash cannot survive the container; W15): the code
+  // rides on stdin — no quoting pitfalls — and the wrapper's sentinel line
+  // carries the child's exit code back. Every other sandbox keeps bash.
+  const appContainerShell = sandbox === "appcontainer" && runtime;
+  const commandArguments = appContainerShell
+    ? [
+        sandboxCommandPath(launch, "/opt/science-env/bin/python", runtime!.interpreterPath),
+        "-I",
+        "-S",
+        "-c",
+        APP_CONTAINER_SHELL_WRAPPER,
+      ]
+    : [
+        sandboxCommandPath(
+          launch,
+          "/usr/bin/bash",
+          appContainerShellPrefix ? environmentShellPath(appContainerShellPrefix) : "/bin/bash",
+        ),
+        "--noprofile",
+        "--norc",
+        "-euo",
+        "pipefail",
+        "-s",
+      ];
 
   const shellSecrets = [
     ...(request.githubReadToken ? [request.githubReadToken] : []),
     ...(request.ptcBridge?.token ? [request.ptcBridge.token] : []),
   ];
+  // The AppContainer wrapper reads the raw code from stdin; every other
+  // sandbox keeps bash semantics, including the recovery-ID export prefix.
+  const stdinCode = appContainerShell
+    ? request.code
+    : `${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`;
   const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
     commandArguments,
-    `${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`,
+    stdinCode,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs),
     workspaceRoot,
     signal,
@@ -2709,17 +3017,29 @@ export async function executeShell(
     undefined,
     shellSecrets,
   ));
+  // The wrapper exits with the child's code (F34), so a truncated sentinel
+  // (starved stdout budget) falls back to the process-level code — same value,
+  // never a false 0. A missing sentinel with no wrapper exit (interpreter
+  // crash / hard kill) still surfaces through the runner's own exit code.
+  const appContainerResult = appContainerShell
+    ? parseAppContainerShellOutput(processResult.stdout)
+    : undefined;
   // Every shim invocation prints the same Xcode cache warnings (#1799). They
   // never change the exit code, so they are removed before the model reads
   // stderr and reported once through the diagnostic instead.
   const strippedStderr = stripShimCacheWarnings(processResult.stderr);
-  const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, sandbox, {
-    command: request.code,
-    cwd: launch.hostCwd ?? launch.chdir,
-    platform: process.platform,
-    networkPolicy: networkAccess.mode,
-    ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
-  });
+  const diagnostic = shellFailureDiagnostic(
+    appContainerResult?.exitCode ?? processResult.exitCode,
+    processResult.stderr,
+    sandbox,
+    {
+      command: request.code,
+      cwd: launch.hostCwd ?? launch.chdir,
+      platform: process.platform,
+      networkPolicy: networkAccess.mode,
+      ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
+    },
+  );
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const shellCreatedFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
@@ -2728,6 +3048,8 @@ export async function executeShell(
     .map(([path]) => path);
   return {
     ...processResult,
+    ...(appContainerResult ? { stdout: appContainerResult.stdout } : {}),
+    ...(appContainerResult?.exitCode !== undefined ? { exitCode: appContainerResult.exitCode } : {}),
     ...(diagnostic ? { diagnostic } : {}),
     cgroupMode: RESOURCE_LIMIT_MODE,
     ...(launch.cpuAffinity !== undefined
@@ -2747,6 +3069,7 @@ export async function executeShell(
     networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision),
     networkAccessRevision: baseNetworkAccess.revision,
     networkPolicy: networkAccess.mode,
+    ...(networkPolicyDowngraded ? { networkPolicyDowngraded: true } : {}),
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
@@ -2891,6 +3214,12 @@ async function executeEnvironmentShell(
     }
     resolved = environmentStore.resolveRuntime(undefined, "python");
   }
+  // W18, D3 F-D: same queue-drift check as the sandboxed branch. The runtime
+  // is resolved under the lease here, so a revision the dispatch did not name
+  // means the environment moved while this request waited.
+  if (request.environmentRevisionId && resolved.revision.id !== request.environmentRevisionId) {
+    throw new Error("Environment revision changed while the shell request was queued; retry the command to run it on the current revision");
+  }
   // An external environment is the user's own venv or conda prefix and usually
   // has no m2-bash. The shell still has to start somewhere: borrow the managed
   // environment's m2-bash and put the external environment's paths first, so
@@ -2949,6 +3278,11 @@ async function executeHostShell(
   runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
 ): Promise<ShellExecutionResult> {
+  // W18, D3 F-D: same queue-drift check as the sandboxed branch (see
+  // executeShell). POSIX direct runs see the runtime resolved under the lease.
+  if (request.environmentRevisionId && runtime && runtime.revision.id !== request.environmentRevisionId) {
+    throw new Error("Environment revision changed while the shell request was queued; retry the command to run it on the current revision");
+  }
   const executable = "/bin/bash";
   try {
     await access(executable, constants.X_OK);

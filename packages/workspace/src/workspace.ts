@@ -200,8 +200,13 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
       exitCode: result.exitCode,
       // The effective policy is a fact the model needs to explain a blocked
       // command (#1593): without it a `none`-mode resolver error reads as a
-      // DNS outage. `host` marks unrestricted direct execution.
+      // DNS outage. `host` marks unrestricted direct execution. The downgrade
+      // flag (F31) tells the model the `none` came from the runner adapting an
+      // unenforceable policy snapshot (AppContainer has no egress broker), not
+      // from the permission the user granted — the run's output is trustworthy,
+      // its network assumptions are not.
       ...(result.networkPolicy !== undefined ? { networkPolicy: result.networkPolicy } : {}),
+      ...(result.networkPolicyDowngraded ? { networkPolicyDowngraded: true } : {}),
       ...(result.stdout !== undefined ? { stdout: result.stdout } : {}),
       ...(result.stderr !== undefined ? { stderr: result.stderr } : {}),
       ...(result.diagnostic ? { diagnostic: {
@@ -989,12 +994,13 @@ export function sandboxWorkspacePaths(workspaceRoot: string, command: string, sa
 
 /**
  * Whether this backend mounts the workspace at `/workspace` and spells a host
- * path that way. Bubblewrap does. Seatbelt and direct execution (`none`) mount
- * nothing and keep the host path (#2071, #2283). An unknown answer keeps the
- * mounted-path assumption, because that is the common backend shape.
+ * path that way. Bubblewrap does. Seatbelt, AppContainer and direct execution
+ * (`none`) mount nothing and keep the host path (#2071, #2283). An unknown
+ * answer keeps the mounted-path assumption, because that is the common backend
+ * shape.
  */
 function sandboxMountsWorkspace(sandbox: SandboxKind | undefined): boolean {
-  return sandbox !== "seatbelt" && sandbox !== "none";
+  return sandbox !== "seatbelt" && sandbox !== "none" && sandbox !== "appcontainer";
 }
 
 function descendantPath(parent: string, child: string): string | undefined {
@@ -2409,12 +2415,13 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       scriptPath: Type.Optional(Type.String({
         maxLength: 1_000,
         minLength: 1,
-        description: "Path to an existing Bash script, executed with /usr/bin/bash. Non-Bash scripts are rejected; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\".",
+        description: "Path to an existing Bash script, executed with /usr/bin/bash. Non-Bash scripts are rejected; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". On a Windows AppContainer Runner (check_runner reports shell name \"cmd\") scriptPath is unavailable — commands run with cmd.exe semantics; write the script as .py and run it through command.",
       })),
       ...machineParameter,
     });
     const runShell: AgentTool<typeof shellParameters> = {
-      description: "Run code, tests or batched MCP lookups in a fresh Runner Shell. For multiple read-only lookups on a local Runner, set ptc_sources and use sd_tools.batch_call in Python. Supply exactly one of command or scriptPath. scriptPath only accepts Bash scripts and is executed with /usr/bin/bash; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". Use list_files / read_file for inspection and write_file / edit_file for longer scripts. When passing runner_id or environment_id, copy an exact id from its catalog (omit environment_id unless a specific environment is needed); environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
+      description: "Run code, tests or batched MCP lookups in a fresh Runner Shell. For multiple read-only lookups on a local Runner, set ptc_sources and use sd_tools.batch_call in Python. Supply exactly one of command or scriptPath. scriptPath only accepts Bash scripts and is executed with /usr/bin/bash; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". Use list_files / read_file for inspection and write_file / edit_file for longer scripts. When passing runner_id or environment_id, copy an exact id from its catalog (omit environment_id unless a specific environment is needed); environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. On a Windows AppContainer Runner (check_runner reports shell name \"cmd\"), commands run with cmd.exe semantics: %VAR% expands and $VAR does not, use type/findstr/where/sort instead of cat/grep/head, and scriptPath is not available — write the script as a .py file and run it through command with an explicit python interpreter. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
+
         + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command; stopping the run cancels this Agent's non-terminal executions, including background ones. Retain executionId and use execution_status(execution_id=...) / execution_logs / execution_cancel; do not resubmit a running or unknown command.` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         // #2468 A8: the wait bound is enforced here, not by the schema. The
@@ -2460,6 +2467,20 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           : undefined;
         let code = sandboxWorkspacePaths(workspaceRoot, command, sandboxKind);
         if (params.scriptPath) {
+          // W19 follow-up: the AppContainer shell is the python wrapper with
+          // cmd.exe semantics (W15/F-B); there is no bash to hand a script to,
+          // and the historical `/usr/bin/bash <script>` line would reach
+          // cmd.exe as "'/usr/bin/bash' is not recognized". Refuse before
+          // dispatch with the workaround, so the model can switch to command
+          // with an explicit interpreter instead of burning an execution.
+          if (sandboxKind === "appcontainer") {
+            return invalidToolArguments(
+              `Invalid run_shell arguments: scriptPath is not available on a Windows AppContainer Runner, whose Shell runs cmd.exe semantics (no bash). `
+              + "No command was dispatched and no file was written. "
+              + "Write the script as a .py file and run it through command with an explicit interpreter instead, for example command=\"python analysis.py\".",
+              { constraint: "scriptPath requires a bash-capable Shell", field: "scriptPath", received: params.scriptPath },
+            );
+          }
           const script = await resolveSandboxScriptPath(
             workspaceRoot,
             options.readOnlyWorkspaceRoot,

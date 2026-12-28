@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import type { ModelProfile, PermissionEpoch, RuntimeSettingsDetails, Session } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { apiFixture } from "./http.fixture.js";
+import { apiFixture, sandboxedRunnerFixture } from "./http.fixture.js";
 import { nativeArtifactFixture } from "./native-artifact.fixture.js";
 
 const { test } = createTest(import.meta.url, {
@@ -72,7 +72,10 @@ test("session creation refuses conflicting model identities and persists an expl
 });
 
 test("mixed approval and title changes leave both the session and its execution epoch untouched", { timeout: 60_000 }, async t => {
-  const api = await apiFixture(t);
+  // F16: switching a Session to `always_allow` requires a sandboxed provider;
+  // point the API at a Runner that proves a usable bubblewrap sandbox.
+  const runner = await sandboxedRunnerFixture(t);
+  const api = await apiFixture(t, { runnerUrl: runner.url });
   const created = await project(api, "owned atomic approval settings");
   const route = `/api/sessions/${created.firstSession.id}`;
   const before = await body<Session>(await api.request(route));

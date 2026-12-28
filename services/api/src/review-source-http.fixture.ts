@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { ServerResponse } from "node:http";
 import type { McpToolResult, ModelProfile } from "@sciencediscovery/schema";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { apiFixture, ownedHttp, sandboxedRunnerFixture } from "./http.fixture.js";
 import { McpNodeClient } from "./mcp/node-client.js";
 import { loadExtensionsConfig } from "./mcp/extensions-config.js";
 
@@ -77,7 +77,8 @@ export async function reviewSourceHttpFixture(context: { after(fn: () => Promise
     });
     context.after(endpoint.close); modelUrls[identity] = endpoint.url;
   }
-  const api = await apiFixture(context, {}, { mcpTransport: client });
+  const runner = await sandboxedRunnerFixture(context);
+  const api = await apiFixture(context, { runnerUrl: runner.url }, { mcpTransport: client });
   const profiles: Record<string, ModelProfile> = {};
   for (const identity of ["A", "B"]) {
     const response = await api.json("/api/models", { name: `Owned source ${identity}`, model: `owned-source-${identity}`, apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: `owned-model-${identity}-initial`, proxyPolicy: "none", baseUrl: modelUrls[identity] + "/v1" }, "POST");

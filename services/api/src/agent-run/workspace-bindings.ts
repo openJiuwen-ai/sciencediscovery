@@ -661,6 +661,17 @@ export function createWorkspaceExecutionBindings(
           turnId: options.executionId,
         };
       }
+      // W18, D3 F-D: the dispatch pins the environment's current revision so
+      // the Runner can detect a revision that moved while this request waited
+      // in its queue, instead of silently running whichever prefix the lease
+      // found. The local catalog is the coordinator's view (it mirrors the
+      // Runner after each execution, and sessionEnvironment already validated
+      // readiness through it); an unsynced catalog leaves the field absent so
+      // legacy lease-only behavior applies. This mirrors how executeScientific
+      // resolves currentRevisionId before dispatching.
+      const environmentRevisionId = environmentId
+        ? options.store.listEnvironments().find((entry) => entry.id === environmentId)?.currentRevisionId
+        : undefined;
       // D1: consume the directory ticket after the shell approval so a
       // blocked/denied shell card never burns a one-use mount authorization.
       // The mounts ride the epoch, not the request: the derived epoch is the
@@ -680,6 +691,7 @@ export function createWorkspaceExecutionBindings(
         ...(environment?.recoveryMetadataPath ? { recoveryMetadataPath: environment.recoveryMetadataPath } : {}),
         ...(environment?.recoveryContext ? { recoveryContext: environment.recoveryContext } : {}),
         ...(environmentId ? { environmentId } : {}),
+        ...(environmentRevisionId ? { environmentRevisionId } : {}),
         ...(environment?.cwd !== undefined ? { cwd: environment.cwd } : {}),
         artifactPathPrefix: options.artifactPathPrefix,
         executionTimeoutMs: options.executionTimeoutMs,

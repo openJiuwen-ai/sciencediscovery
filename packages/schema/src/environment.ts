@@ -239,7 +239,12 @@ export interface ProducedArtifactInfo {
 // conda activation paths on PATH . Additive: existing providers keep
 // their semantics, and F6 compensates the weaker isolation with stricter
 // permission enforcement.
-export type SandboxKind = "bubblewrap" | "seatbelt" | "none";
+//
+// "appcontainer" is the Windows native sandbox (issue #1690): the process runs
+// inside a per-user AppContainer profile with zero network capabilities by
+// default, explicit ACL grants on the workspace/environment roots and a
+// kill-on-close Job Object. Additive; Linux and macOS keep their semantics.
+export type SandboxKind = "bubblewrap" | "seatbelt" | "appcontainer" | "none";
 
 export const SYSTEM_PYTHON_ENVIRONMENT_REVISION_ID = "system-python3-bwrap-v1";
 export const SYSTEM_PYTHON_SEATBELT_ENVIRONMENT_REVISION_ID = "system-python3-seatbelt-v1";
@@ -298,6 +303,14 @@ export interface ScientificExecutionResult {
   modifiedFiles: string[];
   /** Effective network mode; host means unrestricted direct execution. */
   networkPolicy: SandboxNetworkMode | "host";
+  /**
+   * The runner downgraded this execution's sandbox network policy to `none`
+   * before launch: the epoch snapshotted a non-none policy that the sandbox
+   * kind cannot enforce (the AppContainer has no egress broker yet), so the
+   * run stayed offline instead of failing closed. `networkAccessRevision`
+   * still names the original policy snapshot that was downgraded.
+   */
+  networkPolicyDowngraded?: boolean;
   /** Revision of the sandbox network policy snapshot this execution ran under. */
   networkAccessRevision?: string;
   /**
@@ -358,6 +371,17 @@ export interface ShellExecutionRequest extends ShellRecoveryOptions {
   code: string;
   /** Managed environment on this Runner; resolved to the latest revision under a read lease. */
   environmentId?: string;
+  /**
+   * The environment revision the API resolved when it dispatched this shell
+   * request (W18, D3 F-D). The Runner re-resolves the environment under the
+   * read lease and rejects the execution when the revision moved — a queued
+   * request must not silently run on an older or newer prefix than the one
+   * the dispatch intended. Absent (legacy dispatch, or the API catalog has
+   * not synced the environment yet) keeps the existing lease-only behavior.
+   * This is a dispatch-time intent, unlike the permission epoch, which
+   * freezes the audit revision; recovery compares against the epoch instead.
+   */
+  environmentRevisionId?: string;
   /** Relative directory inside the writable workspace. */
   cwd?: string;
   /** Per-run product timeout snapshot; 0 disables the timeout. */
@@ -743,7 +767,7 @@ export interface ScientificEnvsCapability {
  * runner reports why here and fails such executions instead of running them
  * unfiltered.
  */
-export type SandboxNetworkEnforcement = "namespace" | "seatbelt" | "proxy";
+export type SandboxNetworkEnforcement = "namespace" | "seatbelt" | "appcontainer" | "proxy";
 
 export interface SandboxNetworkCapability {
   available: boolean;
@@ -786,11 +810,37 @@ export interface RunnerExecutionCapability {
    * `ready`: `ready` is the execution channel, not evidence of isolation.
    */
   networkIsolation?: "enforced" | "proxy-only";
+  /**
+   * Set when this Runner wanted a sandboxed provider but its probe failed at
+   * startup, so the server fell back to direct execution: which provider was
+   * attempted and why it was refused (issue #1690 review item 8). The active
+   * `sandbox` field stays the provider actually in effect; absent means no
+   * fallback happened.
+   */
+  fallbackFrom?: {
+    provider: SandboxKind;
+    reason: string;
+  };
   detail?: string;
   platform?: "linux" | "macos" | "windows";
   shell?: {
     available: boolean;
-    name: "bash";
+    /**
+     * The shell the Runner actually launches for run_shell. "bash" on
+     * POSIX/darwin sandboxes and on Windows direct execution (managed
+     * m2-bash); "cmd" on the Windows AppContainer sandbox, whose F-B wrapper
+     * runs the code through cmd.exe semantics (W19: the report must match
+     * what a command actually executes, or the model writes bash syntax and
+     * every call fails).
+     */
+    name: "bash" | "cmd";
+    /**
+     * Utilities the Runner verified runnable in this shell. Posix probes the
+     * managed prefix executables; AppContainer lists the Windows-native
+     * equivalents it actually runs (W19: a file-exists check on m2-*.exe
+     * claimed cat/grep/head/sed/tail/wc while each crashes inside the
+     * container — never list a utility the sandbox cannot execute).
+     */
     utilities: string[];
     unavailableReason?: string;
   };

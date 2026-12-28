@@ -178,7 +178,9 @@ export function NetworkSettings({ client, onConfirm, toast }: Props) {
   }
 
   return <>
-    <SandboxDirectSettings />
+    {/* [W2/B5] The sandbox status row reads the router's live capability
+        alongside the session verdict — the client is what lets it ask. */}
+    <SandboxDirectSettings client={client} />
     <LoadGate loaded={loaded}>{() => current ? <section className="sandbox-network-settings">
       <h3>{t.heading}</h3>
       <div className="sandbox-network-modes" role="group" aria-label={t.mode}>

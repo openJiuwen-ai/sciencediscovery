@@ -87,13 +87,20 @@ echo registry=https://registry.npmmirror.com >> .npmrc
 | `pnpm runner:binary` | SEA 单文件打包，Linux-only（`.mjs` 在非 Linux 平台自动跳过该步） |
 | `start-stack.sh --mode docker` | 暂无 Windows 等价物；请用 WSL 运行原 bash 脚本 |
 
-Windows 侧已知行为差异：runner 沙箱依赖（bubblewrap/seatbelt）不存在，runner 以
-`ready:false` 优雅降级启动（direct-execution provider 语义）；科学环境
-（micromamba）由后续运行时 PR 交付。
+Windows 侧沙箱行为：安装包默认启用 Windows 原生沙箱（AppContainer，`auto` 在 Windows 上
+解析为 `appcontainer`，与 macOS/Linux 的默认沙箱一致），由随包附带的 `native/sdbox/sdbox.exe`
+启动器承载（dist 阶段编译，`assemble-backend.mjs --expect-sdbox` 门禁）。启动器不可用时的降级
+沿用 macOS 的既定做法：桌面壳启动时探测 `sdbox.exe --probe`（10 秒上限），失败不拦截、不弹窗，
+本次会话以 `SCIENCE_AGENT_SANDBOX_PROVIDER=none` 直跑，唯一展示处是「设置 › 连接 › 沙箱网络」
+的沙箱状态行；Runner 启动时还会再探测一次，失败则回退 `none` 并记入 `/health.sandbox.attempted`。
+科学环境（micromamba）由后续运行时 PR 交付。
 
-程序演进（evolve）在 Windows 上同样没有隔离后端，改走显式的「无隔离直跑」：桌面壳只为自己
-的进程设置 `SCIENCE_AGENT_EVOLVE_UNISOLATED=1`（服务部署不会继承）。「新建程序演进实验」
-对话框因此有两处告警：标题下方常驻一条黄色提示，说明候选代码会在没有沙箱的情况下以当前用户
+程序演进（evolve）在 Windows 上同样经 `sdbox.exe` 隔离：Python 边车的 `appcontainer` 后端与
+Agent 运行共用同一个启动器（dist 阶段编译），授权范围更窄——只读解释器目录、可写本次运行的临时
+目录、默认断网，不涉及用户的工作目录。桌面壳不再固定设置 `SCIENCE_AGENT_EVOLVE_UNISOLATED=1`：
+探测通过时候选程序在沙箱内运行，没有任何告警或确认；只有在上面那段所述的启动器探测失败、本
+次会话退回直跑时，桌面壳才为该次启动设置这个变量（服务部署不会继承），此时「新建程序演进实验」
+对话框才有两处告警：标题下方常驻一条黄色提示，说明候选代码会在没有沙箱的情况下以当前用户
 身份直接运行（可读写用户文件、访问网络，且没有 CPU / 内存限制）；点击「填入输入框」时再弹出
 一次确认，只有选择「仍然继续」才随命令写入 `--allow-direct`。不确认的发送不会发出，服务端
 也仍会拒绝任何需要执行候选程序、却没有该标记的实验。这是逐次确认，不是会被遗忘的设置。

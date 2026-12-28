@@ -9,7 +9,7 @@ import type {
   CommitSkillLibraryVersionRequest, CommitSkillLibraryVersionResult, PromptSkillLibraryRef, SessionRun,
   SkillLibrary, SkillLibraryUpdateProposal, SkillLibraryVersion,
 } from "../../packages/schema/src/index.js";
-import { discoverOwnedModelTool } from "../../services/api/src/http.fixture.js";
+import { discoverOwnedModelTool, sandboxedRunnerFixture } from "../../services/api/src/http.fixture.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
@@ -62,7 +62,10 @@ async function setup(t: TestContext) {
   const planned = new Map<string, ModelInvocation>();
   const receipts = new Map<string, ModelMessage>();
   const discovered = new WeakSet<object>();
-  const f = await swarmArtifactFixture(t, {}, (request, response) => {
+  // F16 (issue #1690): switching a Session to `always_allow` requires a provider
+  // with a proven sandbox, so point the API at a Runner that reports one.
+  const runner = await sandboxedRunnerFixture(t);
+  const f = await swarmArtifactFixture(t, { runnerUrl: runner.url }, (request, response) => {
     if (!request.stream || !Array.isArray(request.messages)) return false;
     const messages = request.messages as ModelMessage[];
     const userMessage = messages.findLast(message => message.role === "user")?.content;

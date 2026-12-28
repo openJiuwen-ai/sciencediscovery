@@ -71,6 +71,7 @@ function run(root) {
 
 const OLD = new Date("2026-12-05T05:00:00Z");
 const NEW = new Date("2026-12-08T09:00:00Z");
+const OLDER = new Date("2026-11-01T00:00:00Z");
 
 test("a dist built after its source passes", async (t) => {
   const root = await fixture(t);
@@ -290,4 +291,210 @@ test("a dist/ with no compiler output is reported as such, and fails", async (t)
   assert.equal(result.status, 1, "a package with nothing compiled must not pass");
   assert.match(result.stderr, /no compiler output/, "and says what is wrong with it");
   assert.doesNotMatch(result.stderr, /dist\/ is empty/, "not as being empty, which it is not");
+});
+
+// --- orphaned output ------------------------------------------------------------
+// `tsc` never deletes: when a rebase picks up an upstream refactor that removed
+// a source file, the old dist/<name>.js keeps its original mtime. Measured on
+// 2026-12-24 — services/api/src/agent-watches.ts was removed upstream and the
+// two stale files blocked packaging with a "predates its source" that no
+// rebuild could clear, while the code stage tolerated the same tree.
+
+test("output whose source was removed is reported by name, apart from the general verdict", async (t) => {
+  const root = await fixture(t);
+  const built = await pkg(root, "services", "api", { sourceAt: NEW, artifactAt: NEW });
+  // A second module's output left behind after its source was deleted.
+  const orphanJs = join(built.dir, "dist", "agent-watches.js");
+  const orphanDts = join(built.dir, "dist", "agent-watches.d.ts");
+  for (const file of [orphanJs, orphanDts]) {
+    await writeFile(file, "export {};\n");
+    await utimes(file, OLD, OLD);
+  }
+  const result = run(root);
+  assert.equal(result.status, 1, "an orphan must fail the gate");
+  assert.match(result.stderr, /output whose source no longer exists/);
+  // Both files are named, so the fix does not require hunting for them.
+  assert.match(result.stderr, /services\/api\/dist\/agent-watches\.js/);
+  assert.match(result.stderr, /services\/api\/dist\/agent-watches\.d\.ts/);
+  // The surviving output is current, so the package is not "behind its
+  // source": that reading would send the reader to rebuild for nothing.
+  assert.doesNotMatch(result.stderr, /predates its source/);
+  assert.match(result.stderr, /Remove the named file/, "and the reader is told rebuilding alone does not clear it");
+});
+
+test("an orphan newer than the source is not evidence of staleness", async (t) => {
+  const root = await fixture(t);
+  const built = await pkg(root, "services", "api", { sourceAt: OLD, artifactAt: NEW });
+  const orphan = join(built.dir, "dist", "removed-later.js");
+  await writeFile(orphan, "export {};\n");
+  await utimes(orphan, NEW, NEW);
+  const result = run(root);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("a folder-form source is not mistaken for an orphan", async (t) => {
+  const root = await fixture(t);
+  const built = await pkg(root, "services", "api", { sourceAt: OLD, artifactAt: NEW });
+  const folder = join(built.dir, "src", "routes");
+  await mkdir(folder);
+  await writeFile(join(folder, "index.ts"), "export {};\n");
+  await utimes(join(folder, "index.ts"), NEW, NEW);
+  const output = join(built.dir, "dist", "routes.js");
+  await writeFile(output, "export {};\n");
+  await utimes(output, NEW, NEW);
+  const result = run(root);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("a bundler package's output is never judged by the orphan rule", async (t) => {
+  // Vite sets noEmit and hashes bundles into assets/; it has no same-named
+  // source by design, and treating that as an orphan misreported every
+  // freshly built desktop bundle.
+  const root = await fixture(t);
+  const built = await pkg(root, "apps", "desktop", { sourceAt: OLD, artifactAt: NEW });
+  await writeFile(join(built.dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { noEmit: true } }));
+  await utimes(join(built.dir, "tsconfig.json"), OLD, OLD);
+  await rm(built.artifact);
+  const bundle = join(built.dir, "dist", "assets", "index-abc123.js");
+  await mkdir(join(built.dir, "dist", "assets"));
+  await writeFile(bundle, "export {};\n");
+  await utimes(bundle, NEW, NEW);
+  const result = run(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /source no longer exists/);
+});
+
+test("--signature changes when an orphan appears, so a cached build does not hide it", async (t) => {
+  const root = await fixture(t);
+  const built = await pkg(root, "services", "api", { sourceAt: NEW, artifactAt: NEW });
+  const signature = () => spawnSync(process.execPath, [join(root, "scripts", "check-artifact-freshness.mjs"), "--root", root, "--signature"], { encoding: "utf8" }).stdout;
+  const before = signature();
+  const orphan = join(built.dir, "dist", "agent-watches.js");
+  await writeFile(orphan, "export {};\n");
+  await utimes(orphan, OLD, OLD);
+  assert.notEqual(signature(), before, "a new orphan is a new decision for the code stage");
+});
+
+// --- pruning orphaned output ------------------------------------------------------
+// A rebuild cannot clear an orphan (tsc never deletes), so the packaging
+// script prunes them before building. This deletes files, so every case is
+// about the boundary: what must go, and — more important — what must not.
+
+function prune(root) {
+  return spawnSync(
+    process.execPath,
+    [join(root, "scripts", "check-artifact-freshness.mjs"), "--root", root, "--prune-orphans"],
+    { encoding: "utf8" },
+  );
+}
+
+test("--prune-orphans removes the reported orphans and the gate then passes", async (t) => {
+  const root = await fixture(t);
+  const built = await pkg(root, "services", "api", { sourceAt: NEW, artifactAt: NEW });
+  const orphanJs = join(built.dir, "dist", "agent-watches.js");
+  const orphanDts = join(built.dir, "dist", "agent-watches.d.ts");
+  const orphanMap = `${orphanJs}.map`;
+  for (const file of [orphanJs, orphanDts, orphanMap]) {
+    await writeFile(file, "export {};\n");
+    await utimes(file, OLD, OLD);
+  }
+  const result = prune(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /removed services\/api\/dist\/agent-watches\.js/, "names what it removed");
+  assert.match(result.stdout, /removed services\/api\/dist\/agent-watches\.d\.ts/);
+  for (const file of [orphanJs, orphanDts, orphanMap]) {
+    await assert.rejects(() => readFile(file), "orphaned output and its source map are gone");
+  }
+  // Output that still has its source is the build, not an orphan.
+  assert.equal(await readFile(built.artifact, "utf8"), "export const a = 1;\n");
+  // The verdict after pruning is the ordinary one: the tree is now clean.
+  assert.match(result.stdout, /artifact freshness: OK/);
+});
+
+test("--prune-orphans maps output to its source by path, not by base name", async (t) => {
+  // The dangerous case for a base-name rule, in both directions at once.
+  // `dist/agent/watch.js` lost its source (`src/agent/watch.ts` is gone) and
+  // must go — but an unrelated `src/watch.ts` exists at the top level, so a
+  // base-name rule would call it current output and leave it behind. And
+  // `dist/watch.js` is current output with its own source, and must stay — a
+  // rule that swept "everything named watch.js" would take it with the orphan.
+  const root = await fixture(t);
+  const built = await pkg(root, "services", "api", { sourceAt: OLD, artifactAt: NEW });
+  // The nested output whose source has been removed.
+  await mkdir(join(built.dir, "dist", "agent"));
+  const orphan = join(built.dir, "dist", "agent", "watch.js");
+  await writeFile(orphan, "export {};\n");
+  await utimes(orphan, OLDER, OLDER);
+  // An unrelated top-level source and its current output, same base name.
+  await writeFile(join(built.dir, "src", "watch.ts"), "export {};\n");
+  await utimes(join(built.dir, "src", "watch.ts"), OLD, OLD);
+  const current = join(built.dir, "dist", "watch.js");
+  await writeFile(current, "export {};\n");
+  await utimes(current, NEW, NEW);
+
+  const result = prune(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /removed services\/api\/dist\/agent\/watch\.js/, "the nested orphan is named and removed");
+  await assert.rejects(() => readFile(orphan), "the output with no source is removed");
+  assert.equal(await readFile(current, "utf8"), "export {};\n", "the top-level current output is untouched");
+});
+
+test("--prune-orphans keeps an orphan that is newer than the source", async (t) => {
+  // Not evidence of staleness (see the matching report case), so not removed:
+  // right after a source is deleted, nothing of the package is behind.
+  const root = await fixture(t);
+  const built = await pkg(root, "services", "api", { sourceAt: OLD, artifactAt: NEW });
+  const orphan = join(built.dir, "dist", "removed-later.js");
+  await writeFile(orphan, "export {};\n");
+  await utimes(orphan, NEW, NEW);
+  const result = prune(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await readFile(orphan, "utf8"), "export {};\n");
+  assert.doesNotMatch(result.stdout, /removed/);
+});
+
+test("--prune-orphans never touches a bundler package", async (t) => {
+  // Vite output has no same-named source by design; a prune that judged it
+  // would delete the freshly built bundle.
+  const root = await fixture(t);
+  const built = await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: NEW });
+  await writeFile(join(built.dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { noEmit: true } }));
+  await utimes(join(built.dir, "tsconfig.json"), OLD, OLD);
+  await rm(built.artifact);
+  const bundle = join(built.dir, "dist", "assets", "index-abc123.js");
+  await mkdir(join(built.dir, "dist", "assets"), { recursive: true });
+  await writeFile(bundle, "export {};\n");
+  // Current by the general rule (newer than src), so the tree is clean and the
+  // only thing left to ask is whether the prune laid a hand on it.
+  await utimes(bundle, NEW, NEW);
+  const result = prune(root);
+  assert.equal(result.status, 0, `a bundler package is not the orphan rule's business: ${result.stderr}`);
+  assert.doesNotMatch(result.stdout, /removed/);
+  assert.equal(await readFile(bundle, "utf8"), "export {};\n");
+});
+
+test("a failed removal is a usage problem, not a stale artifact", async (t) => {
+  // Exit 2 means "could not be run": reported as stale, the packaging script
+  // would rebuild for a file it cannot delete, every run. And it must not be
+  // silent — a swallowed error here would hand back a "clean" verdict over a
+  // dist/ that still holds the file.
+  //
+  // The failure is injected by making the child's `rmSync` refuse, because a
+  // permission trick (a read-only dist/) is ignored on the Windows-mounted
+  // filesystem these tests also run against, and bypassed by root in CI.
+  const root = await fixture(t);
+  const built = await pkg(root, "services", "api", { sourceAt: NEW, artifactAt: NEW });
+  const orphan = join(built.dir, "dist", "agent-watches.js");
+  await writeFile(orphan, "export {};\n");
+  await utimes(orphan, OLD, OLD);
+  const shim = join(root, "refuse-rm.cjs");
+  await writeFile(shim, "const fs = require('node:fs');\nconst real = fs.rmSync;\nfs.rmSync = (path, options) => {\n  if (/agent-watches\\.js$/.test(String(path))) throw Object.assign(new Error('EACCES: injected'), { code: 'EACCES' });\n  return real(path, options);\n};\n");
+  const result = spawnSync(
+    process.execPath,
+    ["--require", shim, join(root, "scripts", "check-artifact-freshness.mjs"), "--root", root, "--prune-orphans"],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 2, `exit code, stderr was: ${result.stderr}`);
+  assert.match(result.stderr, /cannot prune services[\\/]api/);
+  assert.match(result.stderr, /EACCES: injected/, "the cause is passed along, not swallowed");
 });

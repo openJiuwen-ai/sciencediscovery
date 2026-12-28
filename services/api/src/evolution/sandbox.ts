@@ -27,10 +27,12 @@
  * **at creation**, with a message naming the fix — not at the first expansion,
  * after the user has watched a progress bar for a minute.
  *
- * Windows is the one exception, and a narrow one: it has neither backend, and
- * the desktop ships its own node runtime rather than a container, so an
- * installation can opt into `direct` execution (the same semantics the Windows
- * Runner already gives shell commands). That is not a sandbox — the candidate
+ * Windows is confined through AppContainer, the platform's own application
+ * isolation, driven by the `sdbox.exe` launcher the desktop ships. The
+ * launcher is probed here for the same reason bwrap is: the answer names the
+ * binary that was tested. When the probe fails there is no backend, and a
+ * deployment may then opt into `direct` execution (the same semantics the
+ * Windows Runner gives shell commands). That is not a sandbox — the candidate
  * runs with the user's own file, network and environment access — so the
  * backend is handed down *only* when the deployment opted in, and pre-flight
  * still requires the user's per-run confirmation before it accepts a goal.
@@ -45,7 +47,7 @@
 import { access, constants } from "node:fs/promises";
 import { platform } from "node:process";
 
-import { detectSandboxCapability } from "@sciencediscovery/sandbox-capability";
+import { detectAppContainerCapability, detectSandboxCapability } from "@sciencediscovery/sandbox-capability";
 
 import { apiLog } from "../logging.js";
 
@@ -55,10 +57,13 @@ export interface EvolveSandboxCapability {
   /** `direct` means the candidate runs unconfined, with the user's own access.
    *  It only ever comes from an installation that opted in (Windows or macOS),
    *  and a run still needs the user's confirmation in its goal. */
-  backend: "bwrap" | "seatbelt" | "direct" | null;
+  backend: "bwrap" | "seatbelt" | "appcontainer" | "direct" | null;
   bwrapPath: string;
   disableUserns: boolean;
   procMode: "bind" | "proc";
+  /** The Windows AppContainer launcher, when `backend` is `appcontainer`.
+   *  Absolute: the one that was probed, not a name to look up again. */
+  sdboxPath?: string;
   /** Why there is no backend, for the message the user sees. */
   reason?: string;
 }
@@ -67,24 +72,30 @@ export const SANDBOX_MISSING_HINT = [
   "A candidate program is model-written, unreviewed code and will not be executed without isolation.",
   "Linux: install bubblewrap (bwrap).",
   "macOS: sandbox-exec ships with the system; nothing to install (an installation that opted into direct execution confirms per run instead).",
-  "Windows: the desktop can run candidates without isolation, but only after you confirm it in the run dialog.",
+  "Windows: the desktop confines candidates with AppContainer; if its launcher (sdbox.exe) cannot be verified, an installation may run candidates without isolation, but only after you confirm it in the run dialog.",
 ].join(" ");
 
-const WINDOWS_NO_SANDBOX = "Windows has no bubblewrap or Seatbelt, and this installation has not "
-  + "enabled direct execution";
+const WINDOWS_NO_SANDBOX = "Windows could not verify its AppContainer sandbox launcher (sdbox.exe), and this "
+  + "installation has not enabled direct execution";
 
 /**
- * The platforms whose answer needs no probing.
+ * The platforms whose answer needs no probing, and Windows' decision once its
+ * launcher has been probed.
  *
- * Split out from the probe so the Windows decision — opt in, or refuse — can be
- * exercised on a machine that is not Windows. Linux answers `undefined` and is
- * probed for a bwrap that can actually start a namespace. macOS answers Seatbelt
- * without probing; an installation that opted into direct execution answers
- * `direct` on the same per-run-confirmation contract as Windows.
+ * Split out from the probe so the decisions — opt in, AppContainer, or refuse —
+ * can be exercised on a machine that is not Windows. Linux answers `undefined`
+ * and is probed for a bwrap that can actually start a namespace. macOS answers
+ * Seatbelt without probing; an installation that opted into direct execution
+ * answers `direct` on the same per-run-confirmation contract as Windows.
+ *
+ * On Windows the opt-in wins over a working launcher, so an installation that
+ * turned direct execution on gets it. Otherwise a launcher that was verified
+ * confines the candidate. Otherwise there is no backend, and the reason says
+ * that neither door is open.
  */
 export function sandboxForPlatform(
   platformName: NodeJS.Platform,
-  options: { bwrapPath?: string; unisolated?: boolean } = {},
+  options: { bwrapPath?: string; unisolated?: boolean; sdboxPath?: string; appContainerUsable?: boolean } = {},
 ): EvolveSandboxCapability | undefined {
   const bwrapPath = options.bwrapPath ?? "bwrap";
   if (platformName === "darwin") {
@@ -103,6 +114,11 @@ export function sandboxForPlatform(
   if (options.unisolated === true) {
     return { backend: "direct", bwrapPath, disableUserns: false, procMode: "proc" };
   }
+  if (options.appContainerUsable === true && options.sdboxPath) {
+    // The launcher that was probed, by absolute path: a name would be resolved
+    // again on the other side, against a different PATH.
+    return { backend: "appcontainer", bwrapPath, disableUserns: false, procMode: "proc", sdboxPath: options.sdboxPath };
+  }
   return {
     backend: null,
     bwrapPath,
@@ -112,6 +128,9 @@ export function sandboxForPlatform(
   };
 }
 
+/** The name of the Windows AppContainer launcher when no path is configured. */
+const DEFAULT_SDBOX_PATH = "sdbox.exe";
+
 /**
  * Probe once and describe what the sidecar should use.
  *
@@ -120,14 +139,30 @@ export function sandboxForPlatform(
  * installation opted into direct execution, which answers `direct` on the
  * same contract as Windows.
  *
- * On Windows there is nothing to probe either way. `unisolated` is the
- * installation's own opt-in (the desktop sets it); without it the backend stays
- * null and every run that executes a candidate is refused at creation.
+ * On Windows the bundled launcher is probed: `sdbox.exe --probe` creates a
+ * container, starts a process in it and has that process confirm it is
+ * confined. A launcher that cannot show that is not handed down, and the run
+ * falls back to the opt-in or is refused.
+ *
+ * On Linux bwrap is probed for a namespace it can actually start.
  */
 export async function probeEvolveSandbox(
   configured: string,
-  options: { unisolated?: boolean } = {},
+  options: { unisolated?: boolean; sdboxPath?: string } = {},
 ): Promise<EvolveSandboxCapability> {
+  if (platform === "win32") {
+    const sdboxPath = options.sdboxPath?.trim() || DEFAULT_SDBOX_PATH;
+    const capability = await detectAppContainerCapability(sdboxPath);
+    if (!capability.sandboxUsable) {
+      apiLog.warn("evolve_sandbox_unusable", { backend: "appcontainer", detail: capability.detail ?? "", reason: capability.reason });
+    }
+    const decided = sandboxForPlatform(platform, {
+      unisolated: options.unisolated,
+      sdboxPath,
+      appContainerUsable: capability.sandboxUsable,
+    });
+    if (decided) return decided;
+  }
   const fixed = sandboxForPlatform(platform, { bwrapPath: configured, unisolated: options.unisolated });
   if (fixed) return fixed;
   // Absolute, so what is handed down names the binary that was actually
@@ -188,5 +223,8 @@ export function toSidecarCapability(capability: EvolveSandboxCapability): Record
     bwrap_path: capability.bwrapPath,
     disable_userns: capability.disableUserns,
     proc_mode: capability.procMode,
+    // Only the `appcontainer` backend reads this; left out otherwise so the
+    // wire shape of every other backend is unchanged.
+    ...(capability.sdboxPath ? { sdbox_path: capability.sdboxPath } : {}),
   };
 }

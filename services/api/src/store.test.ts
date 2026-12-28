@@ -7769,3 +7769,33 @@ test("marking an unknown run or session direct-send is a 404", async (context) =
     (error: unknown) => error instanceof SessionStoreHttpError && error.statusCode === 404,
   );
 });
+
+test("the store boundary refuses an unsandboxed always_allow switch even without the HTTP route (review F20)", async (context) => {
+  const root = resolve(process.cwd(), ".tmp/r", `approval-mode-gate-${randomUUID()}`);
+  const store = new SessionStore(root); await store.load();
+  context.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  const model = await store.createModel({
+    apiToken: "approval-gate-test-token",
+    baseUrl: "https://models.example.test/v1",
+    model: "science-model",
+    name: "Approval gate model",
+  });
+  const project = await store.createProject("Approval gate", { modelId: model.id, reviewModelId: model.id });
+  const session = await store.createSession(project.id, "Approval gate session");
+  let sandboxed = false;
+  store.setApprovalModeGovernance(async () => sandboxed);
+  await assert.rejects(
+    () => store.setApprovalMode(session.id, "always_allow"),
+    (error: unknown) => error instanceof SessionStoreHttpError
+      && error.statusCode === 409
+      && error.code === "APPROVAL_MODE_REQUIRES_SANDBOX",
+  );
+  assert.notEqual(store.getSession(session.id)?.approvalMode, "always_allow", "the refused switch must not persist");
+  await assert.rejects(
+    () => store.setApprovalMode(session.id, "always_allow"),
+    (error: unknown) => error instanceof SessionStoreHttpError && error.statusCode === 409,
+  );
+  sandboxed = true;
+  const changed = await store.setApprovalMode(session.id, "always_allow");
+  assert.equal(changed.session.approvalMode, "always_allow");
+});

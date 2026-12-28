@@ -93,7 +93,8 @@ async function fixture(context: TestContext, mode: "settings" | "review" | "capa
   });
   const providerOrigin = await listen(provider);
   const runner = createServer((request, response) => { request.resume(); response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify(request.url === "/health" ? { npuBroker: { enabled: false }, scientificEnvs: { available: false, enabled: false }, sandbox: { available: false } } : {})); });
+    response.end(JSON.stringify(request.url === "/health" ? { npuBroker: { enabled: false }, scientificEnvs: { available: false, enabled: false }, sandbox: { available: false } }
+      : request.url === "/execution-capability" ? { checkedAt: new Date().toISOString(), dependencyAvailable: true, instanceId: "test-runner", ready: true, reason: "ready", sandbox: "bubblewrap", sandboxUsable: true } : {})); });
   const runnerOrigin = await listen(runner);
   const config: ServerConfig = { authToken: "configuration-p1-runtime-token", dataDir: root, host: "127.0.0.1", port: 0,
     modelCatalogPath: resolve(root, "absent-models.json"), paperPythonPath: resolve(root, "no-python"), paperWorkerPath: resolve(root, "no-worker"),
