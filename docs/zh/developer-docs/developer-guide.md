@@ -55,7 +55,7 @@
 
 `services/api/src/agent-run/create-agent-run.ts` 是公共 seam。
 
-本地源码（`--mode local`）、Docker 与默认发行包使用 Hyperbot。Docker 和发行包启动内置服务，本地源码连接已配置的服务。启动脚本支持 `--jiuwenswarm`，Docker Compose 可在 `.env` 中设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm`。进程内 native executor 已移除：`SCIENCE_AGENT_EXECUTOR=native` 和 `--no-jiuwenswarm` 都会报错，未设置 executor 时在创建 run 处报配置错误。
+本地源码（`--mode local`）、Docker 与默认发行包使用 Hyperbot。Docker 和发行包启动内置服务，本地源码连接已配置的服务。启动脚本支持 `--jiuwenswarm`，Docker Compose 可在 `.env` 中设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm`。进程内 native executor 已移除：`SCIENCE_AGENT_EXECUTOR=native` 和 `--no-jiuwenswarm` 都会报错；未设置 executor 时默认 Hyperbot，未配置 Hyperbot 连接时在创建 run 处报配置错误。
 
 ### 2.3 Runner 只负责执行
 

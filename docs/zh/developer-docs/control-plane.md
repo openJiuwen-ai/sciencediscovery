@@ -38,7 +38,7 @@ createJiuwenSwarmAgentFactory   createHyperbotAgentFactory
 
 `create-agent-run.ts` 通过 `configuredAgentExecutor()` 选择 executor：`SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 走 JiuwenSwarm adapter 路径，`SCIENCE_AGENT_EXECUTOR=hyperbot` 走 Hyperbot 路径。
 
-- 官方桌面安装包、Linux 二进制、Docker 与 `scripts/start-stack.sh` 默认使用 Hyperbot；直接启动 API 且未设置 `SCIENCE_AGENT_EXECUTOR` 时，创建 run 会报错，不会回落。
+- 官方桌面安装包、Linux 二进制、Docker 与 `scripts/start-stack.sh` 默认使用 Hyperbot；直接启动 API 且未设置 `SCIENCE_AGENT_EXECUTOR` 时选择 `hyperbot`；没有 Hyperbot 连接设置时创建 run 会报错，不会回落。
 - `--jiuwenswarm` / `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 使用 JiuwenSwarm；`--hyperbot` / `SCIENCE_AGENT_EXECUTOR=hyperbot` 使用 Hyperbot。
 - `SCIENCE_AGENT_EXECUTOR=native` 与 `--no-jiuwenswarm` 已移除，会报错。
 - 测试也可以通过 `bindings.createAgent` 注入替身。

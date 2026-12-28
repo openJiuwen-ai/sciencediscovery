@@ -368,7 +368,7 @@ test("managed skill packages are listed and switched alongside Hyperbot's bundle
   assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), { version: 1, disabled: [] });
 });
 
-test("unconfigured backend reports no backend skill list", async (context) => {
+test("an unset executor reports the Hyperbot skill list", async (context) => {
   const previous = {
     executor: process.env.SCIENCE_AGENT_EXECUTOR,
     adapter: process.env.SCIENCE_AGENT_ADAPTER_URL,
@@ -385,5 +385,12 @@ test("unconfigured backend reports no backend skill list", async (context) => {
   const { origin } = await startApi(context, repository);
   const listed = await fetch(`${origin}/api/jiuwenswarm/skills`, { headers: authorization });
   assert.equal(listed.status, 200);
-  assert.deepEqual(await listed.json(), { backend: "unconfigured", skills: [] });
+  assert.deepEqual(await listed.json(), {
+    backend: "hyperbot",
+    skills: [
+      { name: "extra-helper", description: "A skill only Hyperbot knows.", enabled: true, source: "builtin" },
+      { name: "literature-searcher", description: "Search the literature for evidence.", enabled: true, source: "sciencediscovery", skillId: "literature-searcher" },
+      { name: "report-writer", description: "Write a report from verified results.", enabled: true, source: "sciencediscovery", skillId: "report-writer" },
+    ],
+  });
 });

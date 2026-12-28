@@ -101,33 +101,30 @@ function hyperbotUnconfiguredError(reason?: string, env: NodeJS.ProcessEnv = {})
   return error;
 }
 
-function unconfiguredAgentExecutorError(): Error {
-  const error = new Error(
-    "No agent executor is configured: set SCIENCE_AGENT_EXECUTOR to jiuwenswarm or hyperbot.",
-  ) as Error & { code: string };
-  error.code = "agent-executor-unconfigured";
-  return error;
-}
-
 export function configuredAgentExecutor(
   env: NodeJS.ProcessEnv = process.env,
   options: { dataDir?: string; repositoryRoot?: string } = {},
 ) {
-  const selected = env.SCIENCE_AGENT_EXECUTOR?.trim();
-  if (selected === "native") {
+  const requested = env.SCIENCE_AGENT_EXECUTOR?.trim();
+  if (requested === "native") {
     throw new Error("SCIENCE_AGENT_EXECUTOR=native has been removed; SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot");
   }
-  if (selected && !["jiuwenswarm", "hyperbot"].includes(selected)) {
+  if (requested && !["jiuwenswarm", "hyperbot"].includes(requested)) {
     throw new Error("SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot");
   }
+  // An unset executor means Hyperbot, the product's default. Missing connection
+  // settings still do not stop the API from starting: creating a run then fails
+  // with `hyperbot-unconfigured`, the operator-facing hint to configure them.
+  const selected = requested ?? "hyperbot";
+  const selectedEnv = requested === "jiuwenswarm" ? env : { ...env, SCIENCE_AGENT_EXECUTOR: "hyperbot" };
   // The connection may come from the product's settings file instead of the
   // environment. Reading it here (per call, not once at startup) is what makes
   // a save from the settings page apply to the next message.
   const dataDir = options.dataDir ?? env.SCIENCE_DISCOVERY_DATA_DIR?.trim() ?? env.SCIENCE_AGENT_DATA_DIR?.trim();
-  let hyperbotEnv = env;
+  let hyperbotEnv = selectedEnv;
   let connectionError: string | undefined;
   if (selected === "hyperbot" && dataDir) {
-    const resolved = resolveHyperbotConnection({ dataDir, env, ...(options.repositoryRoot ? { repositoryRoot: options.repositoryRoot } : {}) });
+    const resolved = resolveHyperbotConnection({ dataDir, env: selectedEnv, ...(options.repositoryRoot ? { repositoryRoot: options.repositoryRoot } : {}) });
     hyperbotEnv = resolved.env;
     connectionError = resolved.error;
   }
@@ -172,15 +169,9 @@ export function configuredAgentExecutor(
       deliverySupported: true,
     };
   }
-  // No supported backend configured: do not silently fall back; fail when a run is created.
-  return {
-    name: "unconfigured" as const,
-    factory: (_options: AgentRuntimeOptions): AgentRuntimeHandle => {
-      throw unconfiguredAgentExecutorError();
-    },
-    steerSupported: false,
-    deliverySupported: false,
-  };
+  // `jiuwenSwarmConfigFromEnv` throws when the adapter URL is missing, so every
+  // selected executor above either returns a backend or throws before here.
+  throw new Error("SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot");
 }
 
 export function createAgentRun(

@@ -1,6 +1,6 @@
 # Agent backends
 
-Hyperbot is the default Agent backend for local source and new desktop and binary packages. Local source mode connects to a configured Hyperbot Headless deployment. The Docker image starts its bundled Hyperbot runtime by default. For local JiuwenSwarm, run `scripts/jiuwenswarm.sh setup` once and pass `--jiuwenswarm`. The in-process native executor was removed: `--no-jiuwenswarm` and `SCIENCE_AGENT_EXECUTOR=native` are rejected with an error, and a direct API process with no `SCIENCE_AGENT_EXECUTOR` fails when a run is created instead of falling back to a backend. The supported values are `jiuwenswarm` and `hyperbot`.
+Hyperbot is the default Agent backend for local source and new desktop and binary packages. Local source mode connects to a configured Hyperbot Headless deployment. The Docker image starts its bundled Hyperbot runtime by default. For local JiuwenSwarm, run `scripts/jiuwenswarm.sh setup` once and pass `--jiuwenswarm`. The in-process native executor was removed: `--no-jiuwenswarm` and `SCIENCE_AGENT_EXECUTOR=native` are rejected with an error, an unset `SCIENCE_AGENT_EXECUTOR` selects `hyperbot`, and a direct API process without Hyperbot connection settings fails when a run is created instead of falling back to another backend. The supported values are `jiuwenswarm` and `hyperbot`.
 
 | Startup | Agent executor | Public `:4310` | API |
 | --- | --- | --- | --- |

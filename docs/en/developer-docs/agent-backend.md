@@ -10,8 +10,9 @@ The Agent backend runs the model loop for a Session Run. Only two backends exist
 The in-process **native executor** (`services/api/src/native-agent/`) was removed.
 `SCIENCE_AGENT_EXECUTOR=native` fails with
 `SCIENCE_AGENT_EXECUTOR=native has been removed; SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot`.
-An unset `SCIENCE_AGENT_EXECUTOR` selects nothing: creating a run fails with
-"No agent executor is configured: set SCIENCE_AGENT_EXECUTOR to jiuwenswarm or hyperbot."
+An unset `SCIENCE_AGENT_EXECUTOR` selects Hyperbot, the product's default. Without its
+connection settings the API still starts and creating a run fails with
+`hyperbot-unconfigured` ("Hyperbot needs its connection settings: ...").
 No backend silently falls back to another, and the `--no-jiuwenswarm` launcher flag is rejected.
 
 See [Agent backends](../reference/agent-backends.md) for setup and behaviour of the two
@@ -88,8 +89,7 @@ Key tests: `agent-run/create-agent-run.test.ts`, `agent-run/jiuwenswarm-agent.te
 Do not reintroduce:
 
 - the in-process native executor or a `createNativeAgent` factory;
-- silent fallback to another executor when `SCIENCE_AGENT_EXECUTOR` is unset or a backend is
-  unavailable;
+- silent fallback to another executor when a backend is unavailable;
 - `--no-jiuwenswarm` or `SCIENCE_AGENT_EXECUTOR=native`;
 - the Python gateway as the main Agent loop, or deer-flow as the current Agent runtime;
 - the old `POST /run` and `/internal/tool-exec` boundaries.

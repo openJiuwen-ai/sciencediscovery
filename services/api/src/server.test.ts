@@ -12996,7 +12996,7 @@ test("Git Skill HTTP routes preserve inspect, review, import and publish contrac
   assert.deepEqual(confirmed.body, published);
 });
 
-test("route contracts reject invalid language and report unconfigured backend semantics", async (context) => {
+test("route contracts reject invalid language and report the unset-executor Hyperbot backend", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `route-language-${randomUUID()}`);
   await mkdir(root, { recursive: true });
   context.after(() => removeTestRoot(root));
@@ -13005,7 +13005,7 @@ test("route contracts reject invalid language and report unconfigured backend se
   assert.equal((await fetch(`${origin}/api/jiuwenswarm/language`, { method: "PUT", headers, body: JSON.stringify({ language: "fr" }) })).status, 400);
   assert.equal((await fetch(`${origin}/api/jiuwenswarm/language`, { method: "PUT", headers, body: JSON.stringify({ language: "zh-CN" }) })).status, 200);
   const native = await jsonRequest<{ applied: boolean; backend: string; language: string }>(`${origin}/api/jiuwenswarm/language`, { method: "PUT", headers, body: JSON.stringify({ language: "en" }) });
-  assert.deepEqual(native.body, { applied: false, backend: "unconfigured", language: "en" });
+  assert.deepEqual(native.body, { applied: false, backend: "hyperbot", language: "en" });
   assert.equal((await fetch(`${origin}/api/jiuwenswarm/language`, { method: "PUT", body: JSON.stringify({ language: "en" }) })).status, 401);
 });
 

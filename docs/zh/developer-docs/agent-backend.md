@@ -10,8 +10,8 @@ Agent 后端负责一次 Session Run 的模型循环。当前只有两个后端�
 进程内的 **native executor**（`services/api/src/native-agent/`）已移除。
 `SCIENCE_AGENT_EXECUTOR=native` 会明确报错
 `SCIENCE_AGENT_EXECUTOR=native has been removed; SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot`。
-未设置 `SCIENCE_AGENT_EXECUTOR` 时不会选择任何后端：创建 run 会报
-"No agent executor is configured: set SCIENCE_AGENT_EXECUTOR to jiuwenswarm or hyperbot."。
+未设置 `SCIENCE_AGENT_EXECUTOR` 时选择 Hyperbot（产品默认）。没有配置它的连接设置时 API 仍能启动，
+创建 run 会报 `hyperbot-unconfigured`（"Hyperbot needs its connection settings: ..."）。
 不会有后端静默回落到另一个后端；启动器的 `--no-jiuwenswarm` 同样会被拒绝。
 
 两个后端的配置与行为见 [Agent 后端](../reference/agent-backends.md)；
@@ -80,7 +80,7 @@ pnpm --filter @sciencediscovery/api test
 不要再引入：
 
 - 进程内 native executor 或 `createNativeAgent` 工厂；
-- `SCIENCE_AGENT_EXECUTOR` 未设置或后端不可用时的静默回落；
+- 后端不可用时的静默回落；
 - `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native`；
 - 以 Python gateway 作为主 Agent loop，或以 deer-flow 作为当前 Agent runtime；
 - 旧的 `POST /run` 与 `/internal/tool-exec` 边界。

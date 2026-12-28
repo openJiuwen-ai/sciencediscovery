@@ -38,7 +38,7 @@ createJiuwenSwarmAgentFactory   createHyperbotAgentFactory
 
 `configuredAgentExecutor()` in `create-agent-run.ts` reads `SCIENCE_AGENT_EXECUTOR` (`hyperbot` or `jiuwenswarm`) and resolves the matching configuration; Hyperbot connection settings may also come from the data directory.
 
-- official desktop installers, Linux binaries, Docker, and `scripts/start-stack.sh` default to Hyperbot; a directly started API without `SCIENCE_AGENT_EXECUTOR` fails when a run is created instead of falling back;
+- official desktop installers, Linux binaries, Docker, and `scripts/start-stack.sh` default to Hyperbot; a directly started API without `SCIENCE_AGENT_EXECUTOR` selects `hyperbot` and, without its connection settings, fails when a run is created instead of falling back;
 - `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` / `--jiuwenswarm` selects the JiuwenSwarm adapter path; `SCIENCE_AGENT_EXECUTOR=hyperbot` / `--hyperbot` selects the Hyperbot path;
 - `SCIENCE_AGENT_EXECUTOR=native` and `--no-jiuwenswarm` were removed and are errors;
 - tests may inject a double with `bindings.createAgent`.

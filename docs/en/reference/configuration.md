@@ -20,7 +20,7 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_LOG_DIR` | `<data-dir>/logs` | Optional log directory override |
 | `SCIENCE_AGENT_LOG_MAX_BYTES` | `10485760` | Maximum bytes in one category log before rotation |
 | `SCIENCE_AGENT_LOG_BACKUP_COUNT` | `5` | Rotated files retained per category |
-| `SCIENCE_AGENT_EXECUTOR` | Determined by the launch path when unset: `hyperbot` for `start-stack.sh`, Docker, and official installers | Selects `jiuwenswarm` or `hyperbot`. The removed `native` value is an error, and a directly started API with it unset selects nothing rather than falling back. See [Agent backends](agent-backends.md). |
+| `SCIENCE_AGENT_EXECUTOR` | Determined by the launch path when unset: `hyperbot` for `start-stack.sh`, Docker, and official installers | Selects `jiuwenswarm` or `hyperbot`. The removed `native` value is an error. A directly started API with it unset selects `hyperbot`, and fails when a run is created if its connection settings are missing (`hyperbot-unconfigured`), never falling back to JiuwenSwarm. See [Agent backends](agent-backends.md). |
 | `SCIENCE_AGENT_JIUWENSWARM_PROMPT` | `replace` | JiuwenSwarm prompt handling; `replace` selects the product prompt instead. |
 | `SCIENCE_AGENT_JIUWENSWARM_TOOLS` | `jiuwenswarm` | JiuwenSwarm tools plus product tools; `ours` selects the product tool list. |
 | `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` | `ours` | Whose Web tools the model gets under Swarm; `ours` keeps the product `web_search`/`web_fetch` and hides Swarm's, `jiuwenswarm` restores Swarm's own. |

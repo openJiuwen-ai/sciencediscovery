@@ -20,7 +20,7 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_LOG_DIR` | `<数据目录>/logs` | 可选日志目录覆盖；通常保持默认以随数据目录持久化 |
 | `SCIENCE_AGENT_LOG_MAX_BYTES` | `10485760` | 单个类别日志滚动前的最大字节数 |
 | `SCIENCE_AGENT_LOG_BACKUP_COUNT` | `5` | 每个类别保留的滚动历史文件数 |
-| `SCIENCE_AGENT_EXECUTOR` | 未设置时由启动方式决定：`start-stack.sh`、Docker 与官方安装包默认 `hyperbot` | 可选 `jiuwenswarm` 或 `hyperbot`。已移除的 `native` 会报错；直接启动 API 且未设置时不会选择任何后端，也不会回落。详见 [Agent 后端](agent-backends.md)。 |
+| `SCIENCE_AGENT_EXECUTOR` | 未设置时由启动方式决定：`start-stack.sh`、Docker 与官方安装包默认 `hyperbot` | 可选 `jiuwenswarm` 或 `hyperbot`。已移除的 `native` 会报错。直接启动 API 且未设置时选择 `hyperbot`；没有 Hyperbot 连接设置时创建 run 会报错（`hyperbot-unconfigured`），不会回落到 JiuwenSwarm。详见 [Agent 后端](agent-backends.md)。 |
 | `SCIENCE_AGENT_JIUWENSWARM_PROMPT` | `replace` | JiuwenSwarm 提示词模式；默认用产品提示词替换，`prepend` 将产品提示词放在 Swarm 提示词之前。 |
 | `SCIENCE_AGENT_JIUWENSWARM_TOOLS` | `jiuwenswarm` | JiuwenSwarm 工具与产品工具；`ours` 改用产品工具集。 |
 | `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` | `ours` | Swarm 下模型使用哪套网页工具；`ours` 保留产品 `web_search`/`web_fetch` 并隐藏 Swarm 的，`jiuwenswarm` 改回 Swarm 自己的。 |

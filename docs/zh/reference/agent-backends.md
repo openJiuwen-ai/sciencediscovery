@@ -1,6 +1,6 @@
 # Agent 后端
 
-本地源码和新版桌面安装包、Linux 二进制包默认使用 Hyperbot。源码模式连接已配置的 Hyperbot Headless 服务。Docker 镜像默认自动启动内置的 Hyperbot。源码模式如需切到 JiuwenSwarm，先运行一次 `scripts/jiuwenswarm.sh setup`，启动时加 `--jiuwenswarm`。进程内 native executor 已移除：`--no-jiuwenswarm` 和 `SCIENCE_AGENT_EXECUTOR=native` 会被明确拒绝；绕过启动器直接启动 API 且未设置 `SCIENCE_AGENT_EXECUTOR` 时，创建 run 会报错而不是回落到某个后端。受支持的取值为 `jiuwenswarm` 和 `hyperbot`。
+本地源码和新版桌面安装包、Linux 二进制包默认使用 Hyperbot。源码模式连接已配置的 Hyperbot Headless 服务。Docker 镜像默认自动启动内置的 Hyperbot。源码模式如需切到 JiuwenSwarm，先运行一次 `scripts/jiuwenswarm.sh setup`，启动时加 `--jiuwenswarm`。进程内 native executor 已移除：`--no-jiuwenswarm` 和 `SCIENCE_AGENT_EXECUTOR=native` 会被明确拒绝；未设置 `SCIENCE_AGENT_EXECUTOR` 时选择 `hyperbot`；绕过启动器直接启动 API 且没有 Hyperbot 连接设置时，创建 run 会报错而不是回落到另一个后端。受支持的取值为 `jiuwenswarm` 和 `hyperbot`。
 
 | 启动方式 | Agent executor | 对外 `:4310` | API |
 | --- | --- | --- | --- |

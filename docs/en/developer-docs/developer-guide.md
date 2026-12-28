@@ -53,7 +53,7 @@ Current executors:
 
 The shared seam is `services/api/src/agent-run/create-agent-run.ts`.
 
-Local source (`--mode local`), Docker, and default release packages use Hyperbot. Docker and the release packages start the bundled runtime. Local source connects to a configured service. Use `--jiuwenswarm` with the stack launcher or set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` in the Compose `.env` to select JiuwenSwarm. The in-process native executor was removed: `SCIENCE_AGENT_EXECUTOR=native` and `--no-jiuwenswarm` are errors, and an unset executor is a configuration error at run creation.
+Local source (`--mode local`), Docker, and default release packages use Hyperbot. Docker and the release packages start the bundled runtime. Local source connects to a configured service. Use `--jiuwenswarm` with the stack launcher or set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` in the Compose `.env` to select JiuwenSwarm. The in-process native executor was removed: `SCIENCE_AGENT_EXECUTOR=native` and `--no-jiuwenswarm` are errors; an unset executor selects Hyperbot, and a missing Hyperbot connection is a configuration error at run creation.
 
 ### 2.3 Runner only owns execution
 
