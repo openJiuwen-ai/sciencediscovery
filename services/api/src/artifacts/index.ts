@@ -245,7 +245,14 @@ export async function workspaceFileProvenance(
   pathInput: string,
 ): Promise<WorkspaceFileProvenance> {
   const workspaceRoot = store.workspacePath(sessionId);
-  const path = normalizeWorkspaceRelativePath(workspaceRoot, pathInput);
+  let path: string;
+  try {
+    path = normalizeWorkspaceRelativePath(workspaceRoot, pathInput);
+  } catch {
+    // `assertWorkspacePath` refuses escapes and empty paths; both are the
+    // caller's own input, not a fault here, so the route answers 400.
+    throw new SessionStoreHttpError("The path must name a file inside the Session workspace", 400);
+  }
   const baseline = store.snapshotWorkspaceFileRevisions(sessionId);
   const metadata = await workspaceFileMetadata(workspaceRoot, path);
   if (!metadata) throw new SessionStoreHttpError("Workspace file not found", 404);
