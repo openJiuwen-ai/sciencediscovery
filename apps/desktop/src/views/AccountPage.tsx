@@ -175,8 +175,10 @@ export function AccountPage({
   const [jump, setJump] = useState("");
   const [sessions, setSessions] = useState<AccountSessionRow[]>([]);
   const [records, setRecords] = useState<AccountUsageRecord[]>([]);
-  /** Milli-credit figures the summary derives from, so the three numbers it
-   *  prints stay additive (see `creditTotals`). */
+  /** Milli-credit figures from the latest successful server read, so the
+   *  summary derives additive totals (see `creditTotals`). Undefined until a
+   *  read succeeds, so the cached session balance never stands in for the
+   *  server's earned/spent figures or a token estimate (#2894). */
   const [credit, setCredit] = useState<{ balance: number; earned: number }>();
   const [ledgerCapped, setLedgerCapped] = useState(false);
   /** The service's own count of daily check-ins. Counting the loaded ledger page
@@ -210,6 +212,9 @@ export function AccountPage({
 
   const load = useCallback(async () => {
     setError("");
+    // A reload (including a new access token) starts without a current server
+    // snapshot; only a successful response below makes the figures available.
+    setCredit(undefined);
     try {
       const [me, ledgerPage, sessionPage, usage] = await Promise.all([
         fetchAccountMe(accessToken),
@@ -254,12 +259,13 @@ export function AccountPage({
     void load();
   }, [load]);
 
-  const totals = creditTotals(
-    credit?.balance ?? Math.round(account.balanceCredits * 1000),
-    credit?.earned ?? Math.round(account.balanceCredits * 1000),
-  );
-  const balance = totals.available;
-  const tokenEstimate = balance * 40_000;
+  // The page shows one spend figure, and it is the one the user can check:
+  // everything granted minus what is still available. Summing the loaded
+  // ledger rows would stop at the page size and disagree with itself. Both
+  // operands come from `creditTotals`, so available + spent = earned holds to
+  // the milli-credit, and display rounding cannot move it past 0.001.
+  const totals = credit ? creditTotals(credit.balance, credit.earned) : undefined;
+  const tokenEstimate = totals ? totals.available * 40_000 : undefined;
   const today = chinaDay();
   const yesterday = chinaDay(-1);
   const checkedInToday = checkinSummary
@@ -301,13 +307,6 @@ export function AccountPage({
     if (Number.isFinite(target) && target >= 1) goToPage(target);
     setJump("");
   };
-
-  // The page shows one spend figure, and it is the one the user can check:
-  // everything granted minus what is still available. Summing the loaded
-  // ledger rows would stop at the page size and disagree with itself. Both
-  // operands come from `creditTotals`, so available + spent = earned holds to
-  // the milli-credit, and display rounding cannot move it past 0.001.
-  const totalSpent = totals.spent;
 
   async function saveName(): Promise<void> {
     const next = name.trim();
@@ -428,21 +427,21 @@ export function AccountPage({
         <section className="account-metrics">
           <div className="account-metric is-primary">
             <span>{TEXT.account.available}</span>
-            <strong>{formatAccountCredits(balance, TEXT)}</strong>
+            <strong>{totals ? formatAccountCredits(totals.available, TEXT) : TEXT.account.unavailable}</strong>
             <small>{TEXT.account.creditsUnit}</small>
           </div>
           <div className="account-metric">
             <span>{TEXT.account.tokenEstimate}</span>
-            <strong>{formatAccountTokens(tokenEstimate, TEXT)}</strong>
+            <strong>{tokenEstimate === undefined ? TEXT.account.unavailable : formatAccountTokens(tokenEstimate, TEXT)}</strong>
             <small>{TEXT.account.tokensUnit}</small>
           </div>
           <div className="account-metric">
             <span>{TEXT.account.earned}</span>
-            <strong>{formatAccountCredits(totals.earned, TEXT)}</strong>
+            <strong>{totals ? formatAccountCredits(totals.earned, TEXT) : TEXT.account.unavailable}</strong>
           </div>
           <div className="account-metric">
             <span>{TEXT.account.spent}</span>
-            <strong>{formatAccountCredits(totalSpent, TEXT)}</strong>
+            <strong>{totals ? formatAccountCredits(totals.spent, TEXT) : TEXT.account.unavailable}</strong>
           </div>
         </section>
 

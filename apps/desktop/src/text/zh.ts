@@ -287,6 +287,7 @@ export const ZH = {
     emailReadonly: (email: string) => `邮箱 ${email}`,
     available: "可用积分",
     creditsUnit: "积分",
+    unavailable: "暂不可用",
     tokenEstimate: "约合 Token",
     tokensUnit: "tokens",
     /** 大额 Token 数以万为单位：1.5万、2400万。英文表用 K/M/B，单位随语言变。 */
