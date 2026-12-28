@@ -561,9 +561,11 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       await expect(dialog.locator(".memory-code-body")).toContainText("frame_80 = pd.read_csv('raw_80.csv')");
       await expect(dialog.locator(".memory-log-body")).toContainText("stderr-tail");
       await expect(dialog.locator(".memory-log-body")).toContainText("stdout-line-");
-      const bodyBox = dialog.locator(".artifact-dialog-body");
-      expect(await bodyBox.evaluate((element) => element.scrollHeight > element.clientHeight + 100)).toBe(true);
-      expect(["auto", "scroll"]).toContain(await bodyBox.evaluate((element) => getComputedStyle(element).overflowY));
+      const logBox = dialog.locator(".memory-log-body").first();
+      expect(await logBox.evaluate((element) => element.scrollHeight > element.clientHeight + 100)).toBe(true);
+      expect(["auto", "scroll"]).toContain(await logBox.evaluate((element) => getComputedStyle(element).overflowY));
+      const codeBox = dialog.locator(".memory-code-body").first();
+      expect(await codeBox.evaluate((element) => element.scrollHeight > element.clientHeight + 100)).toBe(true);
       await expect(dialog.locator(".memory-trace-empty")).toHaveText("进程环境不可用（本次运行未记录）。");
       await closeDialog();
 
@@ -1529,6 +1531,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         runB.envSnapshot = await cas.put(JSON.stringify({ B: "1" }));
         await store.appendExecutionRun(runB);
         const ownV1 = await store.createArtifactVersion({
+          forceNewArtifact: true,
           content: await cas.put("结果,值\\nA,b-own\\n"), executionRunIds: [runB.id],
           inputArtifactVersionIds: [rawB.version.id], kind: "dataset", logicalName: "结果.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidB, turnId: "turn-b0",
@@ -2426,6 +2429,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         });
         const rb = await mkRun(sidB, "run-req03-b1", "turn-b1", "print('b-only')", "b-v1-log");
         const bV1 = await store.createArtifactVersion({
+          forceNewArtifact: true,
           content: await cas.put("样品,值\\nB,v1\\n"), executionRunIds: [rb],
           kind: "dataset", logicalName: "结果.csv", mediaType: "text/csv",
           origin: "llm_declared", sessionId: sidB, turnId: "turn-b1",

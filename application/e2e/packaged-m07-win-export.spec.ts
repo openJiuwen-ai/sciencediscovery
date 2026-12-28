@@ -391,12 +391,14 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
         await expect(win.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
         const fallback = title.trim() === "" ? "未命名会话" : title;
         const row = win.locator(".side-session-name", { hasText: fallback }).first();
-        if (await row.count() > 0 && await row.isVisible().catch(() => false)) {
-          await row.click();
-          await expect(win.locator(".task-head-title")).toHaveText(fallback);
-          return true;
+        try {
+          await expect(row).toBeVisible({ timeout: 10_000 });
+        } catch {
+          return false;
         }
-        return false;
+        await row.click();
+        await expect(win.locator(".task-head-title")).toHaveText(fallback);
+        return true;
       };
       const exportPendingAndResolve = async (titleForMenu: string, index: number) => {
         await setSaveDialogPlan(client!.app, [{ kind: "pending" }]);

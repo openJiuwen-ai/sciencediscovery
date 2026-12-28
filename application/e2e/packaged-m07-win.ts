@@ -451,7 +451,7 @@ export async function openReport(win: Page, reportName: string, expectedText?: s
   await openWorkspacePanel(win);
   const panel = win.locator(".workspace-panel");
   await panel.getByRole("tab", { name: "产物" }).click();
-  await panel.getByRole("button", { name: reportName }).click();
+  await panel.getByRole("button", { name: reportName, exact: true }).click();
   await expect(panel.locator(".doc-body")).toBeVisible({ timeout: 30_000 });
   if (expectedText !== undefined) {
     await expect(panel.locator(".doc-body")).toContainText(expectedText, { timeout: 30_000 });
