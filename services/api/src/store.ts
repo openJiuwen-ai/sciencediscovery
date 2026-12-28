@@ -7596,12 +7596,12 @@ export class SessionStore {
 
   listArtifactVersions(sessionId: string, artifactId: string): ScientificArtifactVersion[] {
     const session = this.getSession(sessionId);
-    if (!session) throw new Error("Session not found");
+    if (!session) throw new SessionStoreHttpError("Session not found", 404);
     return this.listProjectArtifactVersions(session.projectId, artifactId);
   }
 
   listProjectArtifactVersions(projectId: string, artifactId: string): ScientificArtifactVersion[] {
-    if (!this.getProjectArtifact(projectId, artifactId)) throw new Error("Artifact not found");
+    if (!this.getProjectArtifact(projectId, artifactId)) throw new SessionStoreHttpError("Artifact not found", 404);
     return structuredClone(this.catalog.artifactVersions.filter((version) => version.artifactId === artifactId))
       .toSorted((left, right) => left.version - right.version);
   }
