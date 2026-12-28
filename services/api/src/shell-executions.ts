@@ -214,8 +214,6 @@ const submissionRejected = (error: unknown): boolean => {
   return status !== undefined && status >= 400 && status < 500;
 };
 const SAFE_ERROR_CODE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
-const SAFE_REASON_MAX_LENGTH = 200;
-const FIXED_CONFLICT_CODES = new Set(["RESULT_DIGEST_MISMATCH", "EXECUTION_RESULT_CONFLICT"]);
 /** An allowlisted identifier for the underlying failure, never arbitrary remote text. */
 const underlyingErrorCode = (error: unknown): string | undefined => {
   if (error instanceof RecoveryError) return error.code;
@@ -223,20 +221,6 @@ const underlyingErrorCode = (error: unknown): string | undefined => {
     if (typeof failure.code === "string" && SAFE_ERROR_CODE.test(failure.code)) return failure.code;
   }
   return undefined;
-};
-/** A short, redacted reason for persistence/model display. Conflict codes keep their
- *  fixed safe text, and HTTP failures keep only their status (never a response body). */
-const safeFailureReason = (error: unknown): string | undefined => {
-  if (error instanceof RecoveryError) return undefined;
-  const code = (error as { code?: unknown } | undefined)?.code;
-  if (typeof code === "string" && FIXED_CONFLICT_CODES.has(code)) return undefined;
-  if (observationHttpStatus(observationFailureChain(error)) !== undefined) return undefined;
-  const messages = observationFailureChain(error)
-    .map((failure) => typeof failure.message === "string" ? failure.message.trim() : "")
-    .filter((message, index, all) => message.length > 0 && all.indexOf(message) === index);
-  if (!messages.length) return undefined;
-  const reason = shortErrorMessage(new Error(messages.join(": ")), SAFE_REASON_MAX_LENGTH).trim();
-  return reason && reason !== "Unknown error" ? reason : undefined;
 };
 const unconfirmedOutcomeSummary = (execution: Record): string => {
   const lastError = execution.observation?.lastError;
@@ -655,14 +639,13 @@ export class ShellExecutions {
       : `${exhausted ? exhausted[0] : fallback === "PROVENANCE_COMMIT_FAILED"
         ? "Existing execution result could not be committed; retry uses the same result"
         : "Runner observation is unavailable; the original execution was not replayed"}${transportCode ? ` (${transportCode})` : ""}`;
-    // Keep the underlying short reason where it is safe to persist it, without
-    // copying remote HTTP bodies, command arguments or credentials.
-    const reason = safeFailureReason(error);
-    const detail = reason && !baseDetail.includes(reason) ? `${baseDetail}: ${reason}` : baseDetail;
-    // Diagnosability without opening the redaction boundary this function
-    // documents above: the underlying code is an allowlisted identifier and the
-    // short reason is redacted; raw remote response bodies are never retained.
+    // Persist only a fixed safe detail, an allowlisted code and an allowlisted
+    // cause. Arbitrary error.message text (local or remote) is never copied into
+    // execution.error / observation.lastError.message; structured RecoveryError
+    // messages are code-authored and safe.
     const safeCause = transportCode ?? underlyingErrorCode(error);
+    const detail = safeCause && safeCause !== code && !baseDetail.includes(safeCause)
+      ? `${baseDetail} (${safeCause})` : baseDetail;
     // The stopped explanation has to land in `execution.error`: that is the field the
     // panel renders (`AgentActivityPanel.tsx:99`), while `observation.lastError` is not
     // read by any client. Churn-safe: the export projection takes `lastError.code`, and
@@ -796,7 +779,10 @@ export class ShellExecutions {
           await this.commitFailure(execution, observed, handlers.finalizeFailure);
           return;
         }
-        if (!observed.result || !observed.version || (!execution.originalExecutionContext.explicitHandoff && !observed.result.workspaceSnapshot))
+        // An external workspace folder is never snapshotted by the Runner; its
+        // committed version receipt and result are enough to finalize.
+        if (!observed.result || !observed.version || (!execution.originalExecutionContext.explicitHandoff
+          && !execution.originalExecutionContext.workspaceExternalRoot && !observed.result.workspaceSnapshot))
           throw new RecoveryError("RESULT_NOT_COMMITTED", "Runner terminated without a committed result; recovery will not rerun it");
         const candidate = await this.existingResult(execution, observed);
         const guardedClient = new Proxy(client, { get(target, key) {
@@ -1085,8 +1071,11 @@ export class ShellExecutions {
             && settledObservation(observed)) {
             throw new RecordedRunnerFailure(observed.error ?? `Execution ${observed.state} before producing a result`);
           }
-          if (!observed.result || !observed.version || (!request.explicitHandoff && !observed.result.workspaceSnapshot)) {
-            throw new Error(observed.error ?? "Runner ended without a committed result; inspect its state before retrying");
+          // An external workspace folder is never snapshotted by the Runner; its
+          // committed version receipt and result are enough to finalize.
+          if (!observed.result || !observed.version || (!request.explicitHandoff
+            && !request.workspaceExternalRoot && !observed.result.workspaceSnapshot)) {
+            throw new RecoveryError("RESULT_NOT_COMMITTED", "Runner ended without a committed result; inspect its state before retrying");
           }
           // The envelope receipt is authoritative, including older Runners
           // that do not duplicate it inside the result payload.
