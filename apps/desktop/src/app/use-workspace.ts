@@ -3836,7 +3836,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       const media: WorkspaceMedia = {
         open: (path) => { void openFileRef.current(session, { path }); },
         read: (path) => {
-          const key = `${path}\u0000${fingerprints.get(path) ?? ""}`;
+          const fingerprint = fingerprints.get(path);
+          // A capped-out file has no listing fingerprint to key a cache entry
+          // on. Caching it under an empty key would pin the first bytes even
+          // after a run rewrites the image, so read it fresh instead.
+          if (fingerprint === undefined) {
+            return readWorkspaceFile(client, session, path, MAX_WORKSPACE_IMAGE_BYTES);
+          }
+          const key = `${path}\u0000${fingerprint}`;
           const hit = cache.reads.get(key);
           if (hit !== undefined) {
             // Touch: a read still in use is the last to be dropped.

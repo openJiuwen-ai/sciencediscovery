@@ -1042,7 +1042,13 @@ export function Conversation({
     return {
       open: (path) => onOpenWorkspaceFile(path),
       read: (path) => {
-        const key = `${path}\u0000${workspaceFingerprints.get(path) ?? ""}`;
+        const fingerprint = workspaceFingerprints.get(path);
+        // A capped-out file has no listing fingerprint to key a cache entry on.
+        // Caching it under an empty key would pin stale bytes after a rewrite.
+        if (fingerprint === undefined) {
+          return readWorkspaceFile(client, sessionId, path, MAX_WORKSPACE_IMAGE_BYTES);
+        }
+        const key = `${path}\u0000${fingerprint}`;
         const hit = cache.reads.get(key);
         if (hit !== undefined) {
           // Touch: a read still in use is the last to be dropped.

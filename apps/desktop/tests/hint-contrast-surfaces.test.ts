@@ -132,6 +132,7 @@ const HINTS: { selector: string; surfaces: SurfaceName[]; sheet?: string }[] = [
   { selector: ".session-flyout-note", surfaces: ["flyout"] },
   { selector: ".expert-note", surfaces: ["flyout"] },
   { selector: ".doc-tab-hint", surfaces: ["panel", "sunk"] },
+  { selector: ".panel-truncation-note", surfaces: ["panel", "sunk"] },
 ];
 
 /** The one hint colour, resolved through tokens.css. */

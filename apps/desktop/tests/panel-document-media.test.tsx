@@ -109,6 +109,8 @@ interface Backend {
   /** Bytes requests, so a test can count a figure's reads. */
   fileReads: string[];
   files: Record<string, WorkspaceFile[]>;
+  /** Bytes each workspace path serves; unset paths serve the default PNG. */
+  fileBytes: Record<string, Uint8Array>;
   /** Sessions whose listing response carries the truncation header. */
   truncated: Record<string, boolean>;
   /** Every request path, for the cross-Session assertions. */
@@ -121,6 +123,7 @@ function backend(): Backend {
     b: [figure()],
   };
   const truncated: Record<string, boolean> = { a: false, b: false };
+  const fileBytes: Record<string, Uint8Array> = {};
   const fileReads: string[] = [];
   const calls: string[] = [];
   const outputs: Record<string, SessionArtifactOutput[]> = {
@@ -158,7 +161,8 @@ function backend(): Backend {
       calls.push(path);
       if (path.includes("/file?path=")) {
         fileReads.push(path);
-        return new Response(PNG, { headers: { "content-type": "image/png" } });
+        const requested = new URL(path, "http://test.invalid").searchParams.get("path") ?? "";
+        return new Response(fileBytes[requested] ?? PNG, { headers: { "content-type": "image/png" } });
       }
       if (path.includes("/report-b-v1/content")) {
         return new Response(REPORT, { headers: { "content-type": "text/markdown" } });
@@ -177,7 +181,7 @@ function backend(): Backend {
       return { body, headers };
     },
   } as unknown as ApiClient;
-  return { calls, client, fileReads, files, truncated };
+  return { calls, client, fileReads, fileBytes, files, truncated };
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -392,6 +396,41 @@ test("a truncated /files header reaches the panel and shows the truncation notic
     assert.equal(view.handle.state.panelFilesTruncated, true);
     await view.setGroup("files");
     assert.ok(JSON.stringify(view.renderer.toJSON()).includes(TEXT.workspace.filesTruncated));
+  } finally {
+    await view.close();
+  }
+});
+
+test("an unlisted image bypasses the fingerprint read cache so a rewrite is read again", async () => {
+  const api = backend();
+  const view = await mountWorkspace(api.client);
+  try {
+    await act(async () => { await view.handle.actions.openSession("a"); });
+    await flush();
+    const media = view.handle.actions.workspaceMediaFor("a");
+    assert.ok(media);
+
+    // report.png is not in the capped listing, so it has no fingerprint.
+    api.fileBytes["report.png"] = Uint8Array.from([1, 2, 3, 4]);
+    const first = await media.read("report.png");
+    assert.deepEqual([...first.bytes], [1, 2, 3, 4]);
+    assert.equal(api.fileReads.filter((path) => path.includes("report.png")).length, 1);
+
+    api.fileBytes["report.png"] = Uint8Array.from([9, 8, 7, 6]);
+    await act(async () => { await view.handle.actions.publishWorkspaceArtifact("reports/fig.png", "run-1"); });
+    await flush();
+    const afterRefresh = view.handle.actions.workspaceMediaFor("a");
+    assert.ok(afterRefresh);
+    const second = await afterRefresh.read("report.png");
+    assert.deepEqual([...second.bytes], [9, 8, 7, 6],
+      "the rewritten unlisted image is read again instead of reusing an empty-fingerprint entry");
+    assert.equal(api.fileReads.filter((path) => path.includes("report.png")).length, 2);
+
+    // A listed file still uses the fingerprint cache for repeated reads.
+    const listedReads = api.fileReads.length;
+    await afterRefresh.read("reports/fig.png");
+    await afterRefresh.read("reports/fig.png");
+    assert.equal(api.fileReads.length, listedReads + 1, "a listed file is still served from its fingerprint cache");
   } finally {
     await view.close();
   }

@@ -128,6 +128,39 @@ describe("a workspace image in an answer (#1797)", () => {
     tree.unmount();
   });
 
+  it("names the fallback candidate that failed after a document-relative 404", async () => {
+    const cases = [
+      { reason: () => new ApiRequestError("too large", 413, "FILE_TOO_LARGE"), text: TEXT.markdown.imageFailed },
+      { reason: () => new ApiRequestError("unauthorized", 401), text: TEXT.markdown.imageUnreadable },
+    ];
+    for (const item of cases) {
+      const reads: string[] = [];
+      let tree!: ReactTestRenderer;
+      await act(async () => {
+        tree = create(
+          <MarkdownProse
+            documentPath="reports/x.md"
+            workspaceMedia={media({
+              read: (path) => {
+                reads.push(path);
+                return path === "reports/fig.png"
+                  ? Promise.reject(new ApiRequestError("not found", 404))
+                  : Promise.reject(item.reason());
+              },
+            })}
+          >
+            {"![图 3](fig.png)"}
+          </MarkdownProse>,
+        );
+      });
+      assert.deepEqual(reads, ["reports/fig.png", "fig.png"]);
+      const html = JSON.stringify(tree.toJSON());
+      assert.ok(html.includes(item.text("fig.png")), "the message names the candidate that actually failed");
+      assert.equal(html.includes(item.text("reports/fig.png")), false);
+      await act(async () => { tree.unmount(); });
+    }
+  });
+
   it("says a 404 was not found, instead of leaving a broken image", async () => {
     const tree = await mount("![架构图](figures/pillars.svg)", {
       read: () => Promise.reject(new ApiRequestError("not found", 404)),
