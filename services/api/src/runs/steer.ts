@@ -18,6 +18,9 @@ import type { ChatMessage } from "@sciencediscovery/schema";
 export interface SteerEntry {
   deliveredAt?: string;
   message: ChatMessage;
+  /** Model-facing content when it differs from the stored message body, such
+   *  as a queued message whose composer references expand into context notes. */
+  promptContent?: string;
 }
 
 /**
@@ -60,9 +63,9 @@ export class SteerInbox implements SteerControl {
 
   /** `false` means the run ended or its budget filled before the write landed:
    *  the caller must not claim delivery. */
-  push(message: ChatMessage): boolean {
+  push(message: ChatMessage, promptContent?: string): boolean {
     if (this.closed || this.acceptance(message.content) !== undefined) return false;
-    this.entries.set(message.id, { message });
+    this.entries.set(message.id, { message, ...(promptContent !== undefined ? { promptContent } : {}) });
     return true;
   }
 

@@ -249,11 +249,14 @@ export function reorderSessionRunQueue(
  * Put a queued run into the conversation now, instead of waiting for it to
  * reach the head of the queue.
  *
- * The press is the whole instruction: the server marks the run as sent and the
- * running answer picks it up at its next turn boundary. Nothing is aborted —
- * the answer that is streaming keeps streaming, and the message joins it.
- * The run stays queued server-side until it is actually delivered, so undoing
- * is just a delete on the same path.
+ * The press is the whole instruction: the server either marks the run for the
+ * running answer's next turn boundary or, on a backend that can steer but not
+ * poll deliveries (Hyperbot gateway), steers the active turn immediately and
+ * consumes the queued row. Nothing is aborted — the answer that is streaming
+ * keeps streaming, and the message joins it. On a turn-boundary backend the
+ * run stays queued server-side until it is actually delivered, so undoing is
+ * just a delete on the same path; a backend that can do neither refuses with
+ * an explicit error instead of answering `queued`.
  */
 export function deliverQueuedRun(client: ApiClient, sessionId: string, runId: string): Promise<SessionRun> {
   return client.request<SessionRun>(

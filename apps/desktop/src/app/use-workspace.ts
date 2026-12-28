@@ -234,6 +234,10 @@ export interface PendingDelivery {
   /** Context references carried by the queued run's snapshot, so the pressed
    *  row keeps its local_path chips while it waits. */
   references?: ComposerReference[];
+  /** The persisted steer message this accepted press became, when the server
+   *  took it into the running turn. The echo retires as soon as that message
+   *  reaches the transcript, even before the turn settles. */
+  messageId?: string;
 }
 
 export type { PreviewSlot, TabState } from "./preview-tabs.js";
@@ -658,6 +662,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const draftEpochRef = useRef(0);
   const draftKey = (): string => `draft-${draftEpochRef.current}`;
   const [detail, setDetail] = useState<SessionDetail>();
+  /** The transcript the latest render holds, for callbacks that need to know
+   *  whether a server-written steer row has already reached the screen. */
+  const detailRef = useRef<SessionDetail | undefined>(undefined);
+  detailRef.current = detail;
   const [loadingSession, setLoadingSession] = useState(false);
   const [models, setModels] = useState<ModelProfile[]>([]);
   /** The catalog as the latest render sees it. The 5 s catalog refresh installs a
@@ -696,12 +704,25 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  a list where that is one message. */
   const [pendingDeliveries, setPendingDeliveries] = useState<PendingDelivery[]>([]);
   const pendingDeliveriesRef = useRef<PendingDelivery[]>([]);
+  /** Rows whose send-now request is still in flight: a second click must not
+   *  send the same queued prompt twice while the row is still on screen. */
+  const sendingRunIds = useRef(new Set<string>());
   /** One funnel for the presses, like `commitQueuedRuns`: several async paths
    *  arrive from outside a render, and the ref is what a callback reads. */
   const commitPendingDeliveries = useCallback((next: (current: PendingDelivery[]) => PendingDelivery[]) => {
     pendingDeliveriesRef.current = next(pendingDeliveriesRef.current);
     setPendingDeliveries(pendingDeliveriesRef.current);
   }, []);
+  /** Retire an accepted steer's echo as soon as its persisted row arrives. */
+  useEffect(() => {
+    const messages = detail?.messages;
+    if (messages === undefined || messages.length === 0) return;
+    const ids = new Set(messages.map((message) => message.id));
+    commitPendingDeliveries((current) => current.some((entry) =>
+      entry.messageId !== undefined && ids.has(entry.messageId))
+      ? current.filter((entry) => entry.messageId === undefined || !ids.has(entry.messageId))
+      : current);
+  }, [commitPendingDeliveries, detail]);
   /**
    * Retire the press bubbles the server's own rows have replaced.
    *
@@ -2061,6 +2082,22 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           timing.once("first_event");
           timeRunEvent(timing, event);
         }
+        // A steer is persisted by the server and announced on the running
+        // run's own stream. Appending it to the transcript here is what shows
+        // the sentence in the live conversation before the turn settles (the
+        // detail read on settle would otherwise be its first appearance). The
+        // stored log is the source: an id already in the transcript is left
+        // alone, so a replay or duplicate frame cannot draw it twice.
+        if (event?.type === "run.steered") {
+          const incoming = event.message;
+          setDetail((current) => {
+            if (current === undefined || current.id !== target) return current;
+            if (current.messages.some((message) => message.id === incoming.id)) return current;
+            const next = { ...current, messages: [...current.messages, incoming] };
+            rememberBounded(detailsBySession.current, target, next);
+            return next;
+          });
+        }
         // Stamp the live clock here, never inside the reducer: a replay folds
         // the same events much later, and "no progress for N seconds" must
         // describe the real age of the last progress event. The server writes
@@ -2320,23 +2357,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   /**
    * The queue row's ↑ key: put this message into the conversation right now.
    *
-   * The press is the whole instruction. The reader's words go up as an ordinary
-   * bubble in the same frame — waiting for the server would leave the click
-   * unanswered for as long as the round trip takes, and the one thing the press
-   * promises is that the message exists in the conversation now. The row leaves
-   * the queue at the same time, because a message that is both in the queue and
-   * in the conversation reads as two.
+   * The server's answer is the confirmation. The row stays in the queue while
+   * the press is in flight, so a backend that cannot take the message (one
+   * with neither delivery nor steering) refuses truthfully instead of leaving
+   * a bubble for a message it never accepted. Once the answer says the message
+   * moved — a queued delivery request accepted, a directly started row, or a
+   * steer consumed by the running turn — the row leaves the queue and the
+   * bubble stands in only until the server's own row reaches the transcript.
    *
-   * The bubble stands alone. There is nothing under it: no line saying the
-   * moment has not come yet, and no key to take the press back. The design is
-   * that the press is a decision and the bubble appearing is the confirmation,
-   * so a surface that explained the wait would be telling the reader their own
-   * decision was provisional. When the server reports the run delivered the
-   * bubble does not change — it was always the promise.
-   *
-   * A refused press (the scheduler started the run between the read and the
-   * click) puts the row back and says so: the alternative is a bubble that
-   * stands for nothing.
+   * A refused press leaves the row where it was and reports the server's
+   * message: the alternative is a bubble that stands for nothing.
    */
   const sendQueuedRunNow = useCallback(
     async (runId: string) => {
@@ -2344,20 +2374,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (!target) return;
       const run = queuedRunsRef.current.find((entry) => entry.id === runId);
       if (!run || run.status !== "queued") return;
-      // The bubble is drawn from this, and the row leaves the queue with it:
-      // the two writes are one fact — this message moved from the queue into
-      // the conversation — and splitting them would show it in both places.
-      // Appended, not set: an ordinary send already on screen is still a
-      // message waiting to exist, and a press on a different row must not
-      // delete the question its answer is still working on.
-      commitPendingDeliveries((current) => current.some((entry) => entry.runId === runId)
-        ? current
-        : [...current, {
-          content: run.prompt,
-          ...(run.references?.length ? { references: run.references } : {}),
-          runId,
-        }]);
-      commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
+      if (sendingRunIds.current.has(runId)) return;
+      sendingRunIds.current.add(runId);
       // #2622: choose the request from whether a turn is actually streaming,
       // not from cached detail — after a Stop `runningRef` clears when the
       // terminal frame lands, while `detailsBySession` is refreshed only later
@@ -2373,12 +2391,47 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           ? await deliverQueuedRun(client, target, runId)
           : await sendQueuedRunNowRequest(client, target, runId);
         if (sessionRef.current !== target) return;
-        // Anything but `queued` means the scheduler owns it now: the message is
-        // in the conversation for real, drawn by the run's own stream, so the
-        // bubble that stood in for it goes rather than lingering beside it as a
-        // duplicate.
-        if (sent.status !== "queued") {
-          commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
+        // The server's answer is the moment the move is real. Drawing the
+        // bubble (and clearing the row) only now means a backend that refuses
+        // the press never shows a message the server did not take: the row
+        // stayed in the queue all along and the refusal is reported below.
+        if (sent.status === "queued") {
+          // The bubble is drawn from this, and the row leaves the queue with
+          // it: the two writes are one fact — this message moved from the
+          // queue into the conversation — and splitting them would show it in
+          // both places. Appended, not set: an ordinary send already on screen
+          // is still a message waiting to exist, and a press on a different
+          // row must not delete the question its answer is still working on.
+          commitPendingDeliveries((current) => current.some((entry) => entry.runId === runId)
+            ? current
+            : [...current, {
+              content: run.prompt,
+              ...(run.references?.length ? { references: run.references } : {}),
+              runId,
+            }]);
+          commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
+        } else {
+          // Anything but `queued` means the scheduler or the running turn owns
+          // it now: the row has left the queue. A steer consumed by the active
+          // turn also names the message it wrote; until that row is in the
+          // transcript, hold the bubble rather than blinking the sentence out.
+          commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
+          const persisted = sent.userMessageId;
+          const visible = persisted !== undefined
+            && detailRef.current?.id === target
+            && detailRef.current.messages.some((message) => message.id === persisted);
+          if (persisted !== undefined && !visible) {
+            commitPendingDeliveries((current) => current.some((entry) => entry.runId === runId)
+              ? current
+              : [...current, {
+                content: run.prompt,
+                ...(run.references?.length ? { references: run.references } : {}),
+                messageId: persisted,
+                runId,
+              }]);
+          } else {
+            commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
+          }
         }
         if (!streaming) {
           // The directly sent row is this view's turn now: follow it so its
@@ -2404,8 +2457,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       } catch (reason) {
         report(reason);
         if (sessionRef.current !== target) return;
-        // The press did not land: the bubble was standing for a message the
-        // server never took, so it goes, and the row comes back where it was.
+        // The press did not land: no bubble was drawn, and the row stays in
+        // the queue. Re-read the server's list so the card shows the queue as
+        // it really is, then let the server's message stand as the report.
         commitPendingDeliveries((current) => current.filter((entry) => entry.runId !== runId));
         try {
           const runs = await listRuns(client, target);
@@ -2415,6 +2469,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         } catch (refreshReason) {
           report(refreshReason);
         }
+      } finally {
+        sendingRunIds.current.delete(runId);
       }
     },
     [awaitingQueueRuns, client, commitPendingDeliveries, commitQueuedRuns, followAndSettle, report, resetRun],

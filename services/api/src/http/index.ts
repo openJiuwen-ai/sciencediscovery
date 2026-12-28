@@ -415,6 +415,7 @@ import {
   createSkillEvolutionRun,
   createQueuedRun,
   createNotificationRun,
+  deliverSessionRunBySteer,
   emptyMatch,
   emptyTrace,
   ensureConfigurationContinuation,
@@ -5610,6 +5611,23 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const sessionId = decodePathParam(sessionRunDeliverMatch[1]!, "sessionId");
         const runId = decodePathParam(sessionRunDeliverMatch[2]!, "runId");
         store.assertSessionWritable(sessionId);
+        if (request.method === "POST") {
+          const executor = configuredAgentExecutor(process.env, { dataDir: config.dataDir, repositoryRoot });
+          if (!executor.deliverySupported) {
+            if (!executor.steerSupported) {
+              const run = await store.getSessionRun(sessionId, runId);
+              if (!run) throw new ApiStatusError(404, "Run not found");
+              if (run.status !== "queued" || run.userMessageId !== undefined || run.consumedByRunId !== undefined) {
+                sendJson(response, 200, run);
+                return;
+              }
+              throw new ApiStatusError(409, "This backend cannot deliver or steer queued messages",
+                "DELIVER_NOT_ACCEPTED", { reason: "unsupported_backend" });
+            }
+            sendJson(response, 200, await deliverSessionRunBySteer(store, sessionId, runId));
+            return;
+          }
+        }
         sendJson(
           response,
           200,

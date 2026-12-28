@@ -506,7 +506,11 @@ function MessageRow({
   // checkpoint never reaches here — the transcript draws `ReviewCard` for it
   // above — so the second kind in the set is a guard for any other entry point.
   if (message.kind !== undefined && HIDDEN_NOTICE_KINDS.has(message.kind)) return null;
-  if (message.kind && message.kind !== "message") return <NoticeRow message={message} onOpenSettings={onOpenSettings} />;
+  // A steer is the reader's own words written into a running turn, not a
+  // system notice: draw it as their message bubble, in the turn it guided.
+  if (message.kind && message.kind !== "message" && message.kind !== "steer") {
+    return <NoticeRow message={message} onOpenSettings={onOpenSettings} />;
+  }
   if (message.role === "user") {
     if (scheduleDelivery !== undefined) {
       return <ScheduleTriggerCard content={message.content} delivery={scheduleDelivery} />;

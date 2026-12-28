@@ -73,6 +73,7 @@ function fakeStore(run: Partial<SessionRun>, options: {
   failEventPublish?: boolean;
   markRejects?: boolean;
   pendingPermission?: boolean;
+  runs?: SessionRun[];
 } = {}) {
   const appended: unknown[][] = [];
   const published: unknown[] = [];
@@ -115,6 +116,11 @@ function fakeStore(run: Partial<SessionRun>, options: {
     markSteerRejected: async (_sessionId: string, messageId: string) => {
       if (options.markRejects) throw new Error("message store unavailable");
       rejected.push(messageId);
+    },
+    listSessionRuns: async () => options.runs ?? [],
+    updateSessionRun: async (_sessionId: string, runId: string, changes: Partial<SessionRun>) => {
+      const current = (options.runs ?? []).find((entry) => entry.id === runId);
+      return { ...(current ?? { id: runId, sessionId: "session-1" }), ...changes } as SessionRun;
     },
   };
   return { appended, published, rejected, store: store as unknown as SteerStore };
@@ -310,6 +316,31 @@ test("a delivered rejection marks the message and publishes the notice", async (
     reason: "run_ended",
     type: "run.steer.rejected",
   }]);
+});
+
+test("a consumed queued row is requeued when its steer never reached a model request", async () => {
+  const entry: SteerEntry = { message: message("steer-queued-1") };
+  const queued = {
+    id: "queued-run",
+    queueOrder: 1,
+    sessionId: "session-1",
+    status: "cancelled",
+    consumedByRunId: "run-1",
+    finishedAt: "2026-12-27T00:00:00.000Z",
+    userMessageId: "steer-queued-1",
+  } as unknown as SessionRun;
+  const { published, rejected, store } = fakeStore({}, { runs: [queued] });
+  await rejectUndeliveredSteers(store, "session-1", "run-1", [entry]);
+  assert.deepEqual(rejected, ["steer-queued-1"]);
+  assert.ok(published.some((event) => {
+    const record = event as { run?: SessionRun; status?: string; type?: string };
+    return record.type === "run.status"
+      && record.status === "queued"
+      && record.run?.id === "queued-run"
+      && record.run.consumedByRunId === undefined
+      && record.run.userMessageId === "steer-queued-1";
+  }), "the row is put back in the queue with its message still named");
+  assert.ok(published.some((event) => (event as { type?: string }).type === "run.steer.rejected"));
 });
 
 test("a budget taken during appendMessage reports too_many, not run-ended", async () => {

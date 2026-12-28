@@ -1412,6 +1412,102 @@ test("a refused delivery takes the bubble back and restores the row", async () =
   close();
 });
 
+test("a refused streaming press draws no bubble before the server answers and keeps the row queued", async () => {
+  const queued = queuedRun("q1", "cannot steer here", 1);
+  const backend = queueBackend({
+    runs: [queued],
+    streams: [() => liveSse([{ run: queuedRun("live", "answering", 1), type: "run.queued" }]).response],
+  });
+  let rejectDeliver: (reason: unknown) => void = () => undefined;
+  let startedDeliver: () => void = () => undefined;
+  const deliverStarted = new Promise<void>((resolve) => { startedDeliver = resolve; });
+  steerRequest(backend, (path) => path.endsWith("/runs/q1/deliver")
+    ? new Promise((_, reject) => {
+      rejectDeliver = reject;
+      startedDeliver();
+    })
+    : undefined);
+  const harness = mount(backend.client);
+  const close = await harness.open();
+  await sendAndSettle(harness.workspace.actions, "answering");
+  assert.equal(harness.workspace.state.running, true, "the answer is streaming");
+
+  let pressing: Promise<void> | undefined;
+  await act(async () => {
+    pressing = harness.workspace.actions.sendQueuedRunNow("q1");
+    await deliverStarted;
+  });
+  assert.deepEqual(harness.workspace.state.pendingDeliveries, [], "no optimistic bubble is drawn before the server takes the press");
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1"], "the row stays in the queue while the server decides");
+
+  await act(async () => {
+    rejectDeliver(new Error("This backend cannot deliver or steer queued messages"));
+    await pressing;
+    await tick();
+  });
+  assert.deepEqual(harness.workspace.state.pendingDeliveries, [], "a refused press leaves no bubble behind");
+  assert.deepEqual(harness.workspace.state.queuedRuns.map((run) => run.id), ["q1"], "and the row stays queued as the server reports it");
+  assert.equal(
+    harness.workspace.state.toasts.at(-1)?.message,
+    "This backend cannot deliver or steer queued messages",
+    "the refusal is reported to the reader",
+  );
+  closeWires();
+  close();
+});
+
+test("a streaming press accepted as a steer shows the server's message and retires the echo", async () => {
+  let liveWire: { push: (lateEvent: unknown) => void; close: () => void } | undefined;
+  const backend = queueBackend({
+    runs: [queuedRun("q1", "steer this now", 1)],
+    streams: [() => {
+      const opened = liveSse([{ run: queuedRun("live", "answering", 1), type: "run.queued" }]);
+      liveWire = opened.wire;
+      return opened.response;
+    }],
+  });
+  const steered = {
+    content: "steer this now",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    id: "steer-1",
+    kind: "steer" as const,
+    role: "user" as const,
+    runId: "live",
+  };
+  steerRequest(backend, (path) => path.endsWith("/runs/q1/deliver")
+    ? Promise.resolve({
+      ...(queuedRun("q1", "steer this now", 1) as object),
+      consumedByRunId: "live",
+      status: "cancelled",
+      userMessageId: "steer-1",
+    })
+    : undefined);
+  const harness = mount(backend.client);
+  const close = await harness.open({ wait: false });
+  await sendAndSettle(harness.workspace.actions, "answering");
+  assert.equal(harness.workspace.state.running, true, "the answer is streaming");
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+    await tick();
+  });
+  assert.deepEqual(harness.workspace.state.queuedRuns, [], "the consumed row leaves the card");
+  assert.equal(harness.workspace.state.pendingDeliveries[0]?.messageId, "steer-1", "the echo stands in until the persisted steer row lands");
+
+  await act(async () => {
+    liveWire?.push({ message: steered, type: "run.steered" });
+    for (let round = 0; round < 10; round += 1) await tick();
+  });
+  assert.equal(
+    harness.workspace.state.detail?.messages.filter((message) => message.id === "steer-1").length,
+    1,
+    "the server's steer message reaches the live transcript once",
+  );
+  assert.deepEqual(harness.workspace.state.pendingDeliveries, [], "the persisted row retires the echo");
+  closeWires();
+  close();
+});
+
 test("a second press of the same row does nothing while the first is waiting", async () => {
   // The row leaves the queue on the first press, so a second press has no row to
   // act on. This is the guard that keeps a double click from writing the same
