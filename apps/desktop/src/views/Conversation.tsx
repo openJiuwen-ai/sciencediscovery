@@ -183,6 +183,25 @@ const EMPTY_CONFIGURATION: ReturnType<typeof useConfigurationRequests> = {
  */
 const HIDDEN_NOTICE_KINDS: ReadonlySet<string> = new Set(["review_notice", "reviewer_checkpoint"]);
 
+/** A rejected steer is a record of an attempt the running turn never carried.
+ *  It must not read as an accepted sent bubble, especially once the queued row
+ *  is put back and the next run writes the real message. */
+function RejectedSteerNotice({ content }: { content: string }) {
+  return (
+    <div className="message assistant is-notice" data-steer-status="rejected" role="note">
+      <div aria-hidden="true" className="avatar-mini">
+        ⌁
+      </div>
+      <div className="body">
+        <div className="role">
+          <span>{TEXT.conversation.steerRejectedLabel}</span>
+        </div>
+        <div className="status-strip">{content}</div>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Runtime notices that ride along in the persisted transcript. They are not
  * something either side typed, so they render as a status line rather than as
@@ -506,8 +525,14 @@ function MessageRow({
   // checkpoint never reaches here — the transcript draws `ReviewCard` for it
   // above — so the second kind in the set is a guard for any other entry point.
   if (message.kind !== undefined && HIDDEN_NOTICE_KINDS.has(message.kind)) return null;
-  // A steer is the reader's own words written into a running turn, not a
-  // system notice: draw it as their message bubble, in the turn it guided.
+  // A steer the running turn never carried is kept as a notice of the failed
+  // attempt. Drawing it as the reader's ordinary bubble would make it look
+  // accepted and, once the requeued row writes the real message, duplicate it.
+  if (message.kind === "steer" && message.steerStatus === "rejected") {
+    return <RejectedSteerNotice content={message.content} />;
+  }
+  // A delivered steer is the reader's own words written into a running turn,
+  // not a system notice: draw it as their message bubble, in the turn it guided.
   if (message.kind && message.kind !== "message" && message.kind !== "steer") {
     return <NoticeRow message={message} onOpenSettings={onOpenSettings} />;
   }
@@ -698,7 +723,9 @@ function placeDeliveries(
     if (run.consumedByRunId === undefined || run.userMessageId === undefined) continue;
     if (!consumedBy.has(run.userMessageId)) consumedBy.set(run.userMessageId, run);
   }
-  if (consumedBy.size === 0) return { deferred: [], moved: new Set(), placed };
+  const hasSteer = messages.some((message) =>
+    message.role === "user" && message.kind === "steer" && message.steerStatus !== "rejected");
+  if (consumedBy.size === 0 && !hasSteer) return { deferred: [], moved: new Set(), placed };
 
   /** The sentences to draw after each answer, in the order they were written.
    *  Keyed by the answer's position rather than its id: an id is not unique
@@ -712,8 +739,34 @@ function placeDeliveries(
   const held = new Set<number>();
   for (const [position, entry] of placed.entries()) {
     if (entry.message.role !== "user") continue;
+    // A rejected steer is a notice of an attempt that was not carried; it is
+    // not a sentence the answer below took in, so leave it in stored order.
+    if (entry.message.kind === "steer" && entry.message.steerStatus === "rejected") continue;
     const delivered = consumedBy.get(entry.message.id);
-    if (delivered === undefined) continue;
+    if (delivered === undefined) {
+      // A persisted steer names the run it was sent to even when no queued
+      // delivery row stands for it (an explicit steer, or a queued steer whose
+      // response has not reached the client yet). Keep it at the foot while
+      // that run streams, and after its answer once the answer exists.
+      if (entry.message.kind === "steer" && entry.message.steerStatus !== "rejected"
+        && entry.message.runId !== undefined) {
+        if (entry.message.runId === liveRunId) {
+          held.add(entry.index);
+          deferred.push({ entry, runId: entry.message.runId });
+          continue;
+        }
+        const consumer = byId.get(entry.message.runId);
+        const anchor = consumer?.assistantMessageId === undefined
+          ? -1
+          : placed.findIndex((candidate) => candidate.message.id === consumer.assistantMessageId);
+        if (anchor === -1 || anchor <= position || placed[anchor]!.message.role !== "assistant") continue;
+        held.add(entry.index);
+        const bucket = after.get(anchor);
+        if (bucket === undefined) after.set(anchor, [entry]);
+        else bucket.push(entry);
+      }
+      continue;
+    }
     const consumer = byId.get(delivered.consumedByRunId!);
     // A record that is not in this listing cannot say where its sentence goes,
     // and a sentence that is the consuming run's own start is already in the

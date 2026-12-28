@@ -707,6 +707,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   /** Rows whose send-now request is still in flight: a second click must not
    *  send the same queued prompt twice while the row is still on screen. */
   const sendingRunIds = useRef(new Set<string>());
+  /** Steer messages already announced on the live wire, so a response that
+   *  resolves just after its `run.steered` frame does not add an echo the
+   *  transcript already draws. */
+  const seenSteerMessageIds = useRef(new Set<string>());
   /** One funnel for the presses, like `commitQueuedRuns`: several async paths
    *  arrive from outside a render, and the ref is what a callback reads. */
   const commitPendingDeliveries = useCallback((next: (current: PendingDelivery[]) => PendingDelivery[]) => {
@@ -718,6 +722,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     const messages = detail?.messages;
     if (messages === undefined || messages.length === 0) return;
     const ids = new Set(messages.map((message) => message.id));
+    for (const id of ids) seenSteerMessageIds.current.delete(id);
     commitPendingDeliveries((current) => current.some((entry) =>
       entry.messageId !== undefined && ids.has(entry.messageId))
       ? current.filter((entry) => entry.messageId === undefined || !ids.has(entry.messageId))
@@ -870,6 +875,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  inside one of them cannot be mistaken for a read of this. */
   const [runRecords, setRunRecords] = useState<SessionRun[]>([]);
   const commitRunRecords = useCallback((next: SessionRun[]) => { setRunRecords(next); }, []);
+  /** Merge one run snapshot into the listing without dropping the rest: an
+   *  accepted send-now steer answers with the row it consumed, and the
+   *  transcript's placement needs that record before the live `run.steered`
+   *  frame can land at the foot instead of above the streaming answer. */
+  const upsertRunRecord = useCallback((run: SessionRun) => {
+    setRunRecords((current) => current.some((entry) => entry.id === run.id)
+      ? current.map((entry) => entry.id === run.id ? run : entry)
+      : [...current, run]);
+  }, []);
   /** Checkpoint messages this window drew for a manual review, until the
    *  coordinator's own copy of one has been read back. */
   const optimisticCheckpoints = useRef(new Set<string>());
@@ -2090,10 +2104,43 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // alone, so a replay or duplicate frame cannot draw it twice.
         if (event?.type === "run.steered") {
           const incoming = event.message;
+          seenSteerMessageIds.current.add(incoming.id);
+          // Retire a press echo in the same frame the server's own steer row
+          // lands; waiting for a later effect would draw the sentence twice
+          // for one paint. The persisted row takes over from here.
+          commitPendingDeliveries((current) => {
+            const next = current.filter((entry) => entry.messageId !== incoming.id);
+            return next.length === current.length ? current : next;
+          });
           setDetail((current) => {
             if (current === undefined || current.id !== target) return current;
             if (current.messages.some((message) => message.id === incoming.id)) return current;
             const next = { ...current, messages: [...current.messages, incoming] };
+            rememberBounded(detailsBySession.current, target, next);
+            return next;
+          });
+        }
+        // The running turn ended before it carried a steer. Mark the stored
+        // attempt rejected in place so it stops reading as an accepted bubble
+        // even before the settle re-read lands, and drop any echo still
+        // standing in for it.
+        if (event?.type === "run.steer.rejected") {
+          const rejectedId = event.messageId;
+          seenSteerMessageIds.current.add(rejectedId);
+          commitPendingDeliveries((current) => {
+            const next = current.filter((entry) => entry.messageId !== rejectedId);
+            return next.length === current.length ? current : next;
+          });
+          setDetail((current) => {
+            if (current === undefined || current.id !== target) return current;
+            let changed = false;
+            const messages = current.messages.map((message) => {
+              if (message.id !== rejectedId || message.steerStatus === "rejected") return message;
+              changed = true;
+              return { ...message, steerStatus: "rejected" as const };
+            });
+            if (!changed) return current;
+            const next = { ...current, messages };
             rememberBounded(detailsBySession.current, target, next);
             return next;
           });
@@ -2183,7 +2230,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           void refreshReviewer(target);
         }
       },
-    [awaitingQueueRuns, commitQueuedRuns, noteSessionRun, refreshReviewer, refreshSessionLists, updateRun],
+    [awaitingQueueRuns, commitPendingDeliveries, commitQueuedRuns, noteSessionRun, refreshReviewer, refreshSessionLists, updateRun],
   );
 
   /** Follow an already-existing run. `live` marks it as unfinished, which is
@@ -2413,13 +2460,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         } else {
           // Anything but `queued` means the scheduler or the running turn owns
           // it now: the row has left the queue. A steer consumed by the active
-          // turn also names the message it wrote; until that row is in the
-          // transcript, hold the bubble rather than blinking the sentence out.
+          // turn also names the message it wrote; merge that run record into
+          // the listing first, so the transcript places its row under the live
+          // answer rather than above it. Until that row is in the transcript,
+          // hold the bubble rather than blinking the sentence out.
           commitQueuedRuns((current) => current.filter((entry) => entry.id !== runId));
+          upsertRunRecord(sent);
           const persisted = sent.userMessageId;
           const visible = persisted !== undefined
-            && detailRef.current?.id === target
-            && detailRef.current.messages.some((message) => message.id === persisted);
+            && (seenSteerMessageIds.current.has(persisted)
+              || (detailRef.current?.id === target
+                && detailRef.current.messages.some((message) => message.id === persisted)));
           if (persisted !== undefined && !visible) {
             commitPendingDeliveries((current) => current.some((entry) => entry.runId === runId)
               ? current
@@ -2473,7 +2524,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         sendingRunIds.current.delete(runId);
       }
     },
-    [awaitingQueueRuns, client, commitPendingDeliveries, commitQueuedRuns, followAndSettle, report, resetRun],
+    [awaitingQueueRuns, client, commitPendingDeliveries, commitQueuedRuns, followAndSettle, report, resetRun, upsertRunRecord],
   );
 
   /** The queue card's drag handoff: write the new order, take the server's

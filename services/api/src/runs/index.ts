@@ -5042,7 +5042,7 @@ export async function steerSessionRun(
   sessionId: string,
   runId: string,
   message: unknown,
-  options: { references?: ComposerReference[] } = {},
+  options: { references?: ComposerReference[]; messageId?: string } = {},
 ): Promise<ChatMessage> {
   const content = typeof message === "string" ? message.trim() : "";
   if (content === "") throw new ApiStatusError(400, "Steer message is required", "STEER_INVALID");
@@ -5077,7 +5077,7 @@ export async function steerSessionRun(
   const refusal = inbox.acceptance(content);
   if (refusal !== undefined) throw steerBudgetError(refusal);
   const persisted = await store.appendMessage(sessionId, "user", content, undefined,
-    options.references, undefined, "steer", undefined, undefined, runId);
+    options.references, undefined, "steer", undefined, undefined, runId, options.messageId);
   if (!inbox.push(persisted, options.references?.length ? messagePromptContent(persisted) : undefined)) {
     // The run ended, or another steer took the last budget slot while this one
     // was being written. Keep it as the record of the attempt, but do not claim
@@ -5163,25 +5163,56 @@ export async function deliverSessionRunBySteer(
           "DELIVER_NOT_ACCEPTED", { reason: "local_context_invalid" });
       }
     }
-    let persisted: ChatMessage;
+    // Decide the steer's message id before claiming so the queued row and the
+    // message it becomes carry the same identity. The claim is one mutation on
+    // the still-queued row: while the steer is being written the scheduler sees
+    // a consumed row and cannot start a duplicate run, and teardown can still
+    // find the row by `userMessageId` if the steer is rejected before a model
+    // request carries it. A row that has already left the queue (started or
+    // consumed) is returned as it stands, with no steer written.
+    const messageId = randomUUID();
+    const claimed = await store.claimSessionRunForSteerDelivery(sessionId, runId, active.id, messageId);
+    if (claimed === undefined) {
+      const current = await store.getSessionRun(sessionId, runId);
+      if (!current) throw new ApiStatusError(404, "Run not found");
+      return current;
+    }
     try {
-      persisted = await steerSessionRun(store, sessionId, active.id, target.prompt,
-        references ? { references } : {});
+      await steerSessionRun(store, sessionId, active.id, target.prompt,
+        references ? { references, messageId } : { messageId });
     } catch (error) {
+      // The steer was refused before the running turn accepted it. Put the
+      // queued row back to a fresh queue row so the next execution writes its
+      // own ordinary user message; the rejected attempt remains in the
+      // transcript only as a notice.
+      await store.releaseSessionRunSteerDeliveryClaim(sessionId, runId, active.id, messageId);
       if (error instanceof ApiStatusError && error.code === "STEER_NOT_ACCEPTED") {
         throw new ApiStatusError(error.statusCode, error.message, "DELIVER_NOT_ACCEPTED", error.details);
       }
       throw error;
     }
-    await store.markSessionRunDelivered(sessionId, runId, persisted.id);
-    const consumed = await store.markSessionRunConsumed(sessionId, runId, active.id);
-    await publishRunEvent(store, sessionId, runId, {
-      reason: "Steered into the currently running turn",
-      run: consumed,
-      status: consumed.status,
-      type: "run.status",
-    });
-    return consumed;
+    // Teardown can reject the steer between the inbox push and this read. It
+    // already requeued the row (clearing our claim and message name), so only
+    // report the consumed row while this exact claim still stands. A row that
+    // started meanwhile is answered by its own run; a row put back in the
+    // queue is refused truthfully instead of being marked consumed again.
+    const current = await store.getSessionRun(sessionId, runId);
+    if (!current) throw new ApiStatusError(404, "Run not found");
+    if (current.status === "cancelled" && current.consumedByRunId === active.id
+      && current.userMessageId === messageId) {
+      await publishRunEvent(store, sessionId, runId, {
+        reason: "Steered into the currently running turn",
+        run: current,
+        status: current.status,
+        type: "run.status",
+      });
+      return current;
+    }
+    if (current.status === "queued") {
+      throw new ApiStatusError(409, "The running turn ended before it could take the message",
+        "DELIVER_NOT_ACCEPTED", { reason: "not_deliverable" });
+    }
+    return current;
   })().finally(() => {
     queuedSteerDeliveries.delete(key);
   });
@@ -5514,8 +5545,17 @@ export async function rejectUndeliveredSteers(
       if (queued !== undefined) {
         const requeued = await store.updateSessionRun(sessionId, queued.id, {
           consumedByRunId: undefined,
+          deliveryMessageId: undefined,
+          // A message the reader sent before Stop is answered once even though
+          // the stop closed the wake gate (#2622).
+          directSend: true,
           finishedAt: undefined,
+          sendNowRequestedAt: undefined,
           status: "queued",
+          // The rejected steer stays in the transcript as its own notice; the
+          // next execution must write a fresh ordinary user message or the
+          // prompt/manifest history would lose the question.
+          userMessageId: undefined,
         });
         await publishRunEvent(store, sessionId, queued.id, {
           reason: "The steer was not consumed before the turn ended; the queued message runs next",

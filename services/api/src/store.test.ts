@@ -7653,6 +7653,33 @@ test("consuming a run that was never delivered ends it rather than stranding its
   assert.equal(marked.status, "cancelled", "which is only honest if the record says the run is over");
 });
 
+test("consuming a boundary write cannot overwrite a row the scheduler already started", async (context) => {
+  const { run, session, store } = await queuedDeliveryFixture(context, "consume-started");
+  await store.updateSessionRun(session.id, run.id, { startedAt: new Date().toISOString(), status: "running" });
+
+  const kept = await store.markSessionRunConsumed(session.id, run.id, "running-run");
+  assert.equal(kept.status, "running", "the running row keeps its status");
+  assert.equal(kept.consumedByRunId, undefined, "a late boundary write does not claim it");
+  assert.equal(kept.finishedAt, undefined, "nor end it");
+});
+
+test("a steer-delivery claim hides the row from the scheduler and releases it as a fresh queue row", async (context) => {
+  const { run, session, store } = await queuedDeliveryFixture(context, "steer-claim");
+  const claimed = await store.claimSessionRunForSteerDelivery(session.id, run.id, "active-run", "steer-message-1");
+  assert.equal(claimed?.status, "cancelled", "the claimed row is not a queued candidate any more");
+  assert.equal(claimed?.consumedByRunId, "active-run");
+  assert.equal(claimed?.userMessageId, "steer-message-1", "the steer message id is decided before the write");
+  assert.equal(claimed && isSchedulableRun(claimed), false, "the scheduler cannot start a duplicate run while the steer is written");
+  assert.equal(await store.claimSessionRunForSteerDelivery(session.id, run.id, "another-run", "steer-message-2"),
+    undefined, "a second claim on the same row is refused");
+
+  const released = await store.releaseSessionRunSteerDeliveryClaim(session.id, run.id, "active-run", "steer-message-1");
+  assert.equal(released?.status, "queued", "a refused steer returns the row to the queue");
+  assert.equal(released?.consumedByRunId, undefined);
+  assert.equal(released?.userMessageId, undefined, "the next execution writes its own ordinary user message");
+  assert.equal(released?.finishedAt, undefined);
+});
+
 test("a delivered run is not a row the queue card can reorder", async (context) => {
   // The drag names every row it sees. A delivered run is not drawn, so a list
   // that named it would be naming something the reader cannot see — and one
