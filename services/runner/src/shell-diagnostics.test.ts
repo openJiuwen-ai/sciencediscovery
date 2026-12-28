@@ -357,7 +357,8 @@ test("positive write-intent evidence keeps SANDBOX_WRITE_DENIED", () => {
   );
   assert.equal(mvIntoWorkspaceRelative?.code, "SANDBOX_PATH_DENIED");
   assert.equal(mvIntoWorkspaceRelative?.path, "/Applications/a.txt");
-  // The same writable-root sanity check applies to BSD cp/mv destination evidence.
+  // The same writable-root sanity check applies to BSD cp/mv destination
+  // evidence, deriving the source operand for the neutral diagnostic.
   const bsdCpIntoWorkspace = shellFailureDiagnostic(
     1,
     "cp: /workspace/a.txt: Operation not permitted\n",
@@ -365,6 +366,17 @@ test("positive write-intent evidence keeps SANDBOX_WRITE_DENIED", () => {
     { command: "cp /Applications/a.txt /workspace/a.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
   );
   assert.equal(bsdCpIntoWorkspace?.code, "SANDBOX_PATH_DENIED");
+  assert.equal(bsdCpIntoWorkspace?.path, "/Applications/a.txt");
+  const bsdCpUnresolvedSource = shellFailureDiagnostic(
+    1,
+    "cp: /workspace/a.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: 'cp "$SRC" /workspace/a.txt', cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(bsdCpUnresolvedSource?.code, "SANDBOX_PATH_DENIED");
+  assert.equal(bsdCpUnresolvedSource?.path, "/workspace/a.txt");
+  assert.doesNotMatch(bsdCpUnresolvedSource?.instruction ?? "", /outside the sandbox's readable scope/u);
+  assert.match(bsdCpUnresolvedSource?.instruction ?? "", /inside the sandbox's writable roots/u);
 });
 
 test("a curl output write refused by the sandbox is labelled as a sandbox write denial, not a network failure", () => {

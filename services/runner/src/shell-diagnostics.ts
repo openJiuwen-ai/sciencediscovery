@@ -298,18 +298,19 @@ function resolvedOperand(word: string, cwd: string | undefined): string | undefi
   return cwd === undefined ? undefined : resolve(cwd, word);
 }
 
-/**
- * Whether a `cp`/`mv` invocation writes to the denied path: the destination is
- * the last operand (or `-t`/`--target-directory`), and a directory target also
- * covers the copied file inside it. A denied source stays a read failure.
- */
-function commandCopyOrMoveWritesToPath(
+interface CopyOrMoveInvocation {
+  utility: "cp" | "mv";
+  destination: string;
+  sources: string[];
+}
+
+/** Parse resolved source/destination operands of each `cp`/`mv` invocation. */
+function copyOrMoveInvocations(
   command: string,
-  path: string,
   cwd: string | undefined,
   utility?: string,
-): boolean {
-  const denied = resolve(path);
+): CopyOrMoveInvocation[] {
+  const invocations: CopyOrMoveInvocation[] = [];
   for (const segment of commandSegments(shellWords(command))) {
     const first = segment[0];
     if (first === undefined) continue;
@@ -341,13 +342,54 @@ function commandCopyOrMoveWritesToPath(
     const destination = resolvedOperand(destinationWord, cwd);
     if (destination === undefined) continue;
     const sources = targetDirectory === undefined ? operands.slice(0, -1) : operands;
-    const sourcePaths = sources
-      .map((source) => resolvedOperand(source, cwd))
-      .filter((source): source is string => source !== undefined);
-    if (sourcePaths.includes(denied)) continue;
-    if (denied === destination || denied.startsWith(`${destination}/`)) return true;
+    invocations.push({
+      utility: name,
+      destination,
+      sources: sources
+        .map((source) => resolvedOperand(source, cwd))
+        .filter((source): source is string => source !== undefined),
+    });
+  }
+  return invocations;
+}
+
+/**
+ * Whether a `cp`/`mv` invocation writes to the denied path: the destination is
+ * the last operand (or `-t`/`--target-directory`), and a directory target also
+ * covers the copied file inside it. A denied source stays a read failure.
+ */
+function commandCopyOrMoveWritesToPath(
+  command: string,
+  path: string,
+  cwd: string | undefined,
+  utility?: string,
+): boolean {
+  const denied = resolve(path);
+  for (const invocation of copyOrMoveInvocations(command, cwd, utility)) {
+    if (invocation.sources.includes(denied)) continue;
+    if (denied === invocation.destination || denied.startsWith(`${invocation.destination}/`)) return true;
   }
   return false;
+}
+
+/** The source operand of the `cp`/`mv` invocation that targets this path. */
+function commandCopyOrMoveSourceForPath(
+  command: string,
+  path: string,
+  cwd: string | undefined,
+  utility?: string,
+): string | undefined {
+  const denied = resolve(path);
+  for (const invocation of copyOrMoveInvocations(command, cwd, utility)) {
+    if (!(denied === invocation.destination || denied.startsWith(`${invocation.destination}/`))) continue;
+    if (invocation.sources.length === 1) return invocation.sources[0];
+    if (invocation.sources.length > 1) {
+      const basename = denied.split("/").pop() ?? "";
+      const matching = invocation.sources.find((source) => (source.split("/").pop() ?? "") === basename);
+      if (matching !== undefined) return matching;
+    }
+  }
+  return undefined;
 }
 
 function isInsideContextWritableRoot(target: string, context?: ShellFailureContext): boolean {
@@ -424,19 +466,32 @@ function sandboxWriteDenied(
   if (!path || exitCode === 0 || (sandbox !== "seatbelt" && sandbox !== "bubblewrap")) return undefined;
   let diagnosticPath = path;
   for (const line of stderr.split(/\r?\n/u)) {
+    if (!/Operation not permitted/u.test(line)) continue;
     const rename = bsdMoveRenamePaths(line);
-    if (rename === undefined || !isInsideContextWritableRoot(rename.destination, context)) continue;
-    // The workspace destination is writable, so the refusal may come from the
-    // read-only source; report that source neutrally instead of claiming the
-    // workspace path was refused.
-    diagnosticPath = resolvedOperand(rename.source, context?.cwd) ?? rename.source;
-    break;
+    if (rename !== undefined && isInsideContextWritableRoot(rename.destination, context)) {
+      // The workspace destination is writable, so the refusal may come from the
+      // read-only source; report that source neutrally instead of claiming the
+      // workspace path was refused.
+      diagnosticPath = resolvedOperand(rename.source, context?.cwd) ?? rename.source;
+      break;
+    }
+    const bsdCopyMove = BSD_COPY_MOVE_DESTINATION.exec(line);
+    if (bsdCopyMove !== null && line.includes(path) && isInsideContextWritableRoot(path, context)) {
+      const source = context?.command === undefined
+        ? undefined
+        : commandCopyOrMoveSourceForPath(context.command, path, context.cwd, bsdCopyMove[1]);
+      if (source !== undefined) diagnosticPath = source;
+      break;
+    }
   }
   if (!hasWriteIntent(stderr, diagnosticPath, context)) {
+    const instruction = isInsideContextWritableRoot(diagnosticPath, context)
+      ? `The sandbox refused access to "${diagnosticPath}" (Operation not permitted), and the failure alone does not confirm a modification to that path. Treat this as a read/access denial: this location is inside the sandbox's writable roots, so the refusal may come from the source or another path rather than this destination. If the command needs to read a host location outside the sandbox, call request_directory_access with the exact absolute path the user named, then pass the returned directory_authorization_id in a new run_shell call; do not retry the same command unchanged.`
+      : `The sandbox refused access to "${diagnosticPath}" (Operation not permitted), and the failure alone does not confirm a modification to that path. Treat this as a read/access denial: the path is outside the sandbox's readable scope. If the command needs to read this host location, call request_directory_access with the exact absolute path the user named, then pass the returned directory_authorization_id in a new run_shell call; do not retry the same command unchanged.`;
     return {
       code: "SANDBOX_PATH_DENIED",
       path: diagnosticPath,
-      instruction: `The sandbox refused access to "${diagnosticPath}" (Operation not permitted), and the failure alone does not confirm a modification to that path. Treat this as a read/access denial: the path is outside the sandbox's readable scope. If the command needs to read this host location, call request_directory_access with the exact absolute path the user named, then pass the returned directory_authorization_id in a new run_shell call; do not retry the same command unchanged.`,
+      instruction,
     };
   }
   const example = `./${diagnosticPath.split("/").pop() || "output"}`;
