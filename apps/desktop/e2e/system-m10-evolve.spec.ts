@@ -156,6 +156,7 @@ function sendJsonReply(response: ServerResponse, content: string) {
  *  agent's create_evolve_run tool call. */
 async function startLoopbackProvider() {
   let pendingToolId: string | undefined;
+  let lastToolResult = "";
   const calls: string[] = [];
   const proposal = {
     algorithm: "puct",
@@ -202,10 +203,19 @@ async function startLoopbackProvider() {
     if (mode === "agent") {
       const messages = body.messages ?? [];
       const last = messages.at(-1);
-      if (last?.role === "user") pendingToolId = undefined;
-      const hasCreateResult = pendingToolId !== undefined
-        && messages.some((message) => message.role === "tool" && message.tool_call_id === pendingToolId);
-      if (hasCreateResult) {
+      if (last?.role === "user") {
+        pendingToolId = undefined;
+        lastToolResult = "";
+      }
+      const createResult = pendingToolId === undefined
+        ? undefined
+        : messages.find((message) => message.role === "tool" && message.tool_call_id === pendingToolId);
+      if (createResult) {
+        lastToolResult = typeof createResult.content === "string"
+          ? createResult.content
+          : JSON.stringify(createResult.content ?? "");
+      }
+      if (createResult) {
         if (body.stream) {
           response.writeHead(200, { "content-type": "text/event-stream" });
           response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "工具调用已结束。" }, finish_reason: null, index: 0 }] })}\n\n`);
@@ -244,6 +254,7 @@ async function startLoopbackProvider() {
   return {
     baseUrl: (mode: string) => `http://127.0.0.1:${port}/${mode}/v1`,
     calls,
+    lastToolResult: () => lastToolResult,
     async close() {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -303,16 +314,6 @@ async function sendAgentTurn(product: Product, sessionId: string, content: strin
   return run;
 }
 
-async function toolResults(product: Product, sessionId: string): Promise<string[]> {
-  const detail = await product.api(`/api/sessions/${sessionId}`) as {
-    messages?: Array<{ modelContext?: Array<{ role?: string; content?: unknown }> }>;
-  };
-  return (detail.messages ?? []).flatMap((message) =>
-    (message.modelContext ?? [])
-      .filter((entry) => entry.role === "tool")
-      .map((entry) => typeof entry.content === "string" ? entry.content : JSON.stringify(entry.content)));
-}
-
 /** E2E-M10-14 (边): the real draft endpoint validates task and model, turns
  *  unusable provider replies into 502, and the assistant's create tool refuses
  *  an invalid direction block without writing a run. */
@@ -340,10 +341,15 @@ test.describe("system-m10-evolve.spec", { tag: tags }, () => {
         model: "tokenless-model",
         name: "Tokenless draft model",
       }, "POST", 201) as { id: string };
+      // A new Session requires a saved API token on its model, so create the
+      // Session first and bind the tokenless model as its Session override.
       const noTokenSession = await product.api(`/api/projects/${workspace.id}/sessions`, {
-        modelId: tokenless.id,
         title: "Draft without token",
       }, "POST", 201) as { id: string };
+      const noTokenSettings = await product.api(`/api/sessions/${noTokenSession.id}/settings`, {
+        modelId: tokenless.id,
+      }, "PUT", 200) as { effective: { modelId: string } };
+      expect(noTokenSettings.effective.modelId).toBe(tokenless.id);
       const noToken = await rawFetch(product, `/api/sessions/${noTokenSession.id}/evolve/draft`, { body: { task: "Tune policy" } });
       expect(noToken.status).toBe(409);
       expect(noToken.text).toContain("Configure a model for this session to generate a draft.");
@@ -391,12 +397,16 @@ test.describe("system-m10-evolve.spec", { tag: tags }, () => {
       // before anything is stored, and the original message keeps the block.
       expect(await product.api("/api/evolve/status")).toMatchObject({ state: "ready" });
       const agentModel = await createModel(product, "agent-model", provider.baseUrl("agent"), "agent-key");
-      await product.api(`/api/sessions/${sessionId}`, { approvalMode: "always_allow", modelId: agentModel.id }, "PATCH", 200);
+      await product.api(`/api/sessions/${sessionId}`, { modelId: agentModel.id }, "PATCH", 200);
+      await product.api(`/api/sessions/${sessionId}`, { approvalMode: "always_allow" }, "PATCH", 200);
       const invalidBlock = '```evolve-input\n{"baseline":"{\\"weight\\":1}","editable":["weight","weight"]}\n```';
       const invalidContent = `/evolve-design 优化任务\n\n${invalidBlock}`;
       await sendAgentTurn(product, sessionId, invalidContent);
-      const invalidResults = await toolResults(product, sessionId);
-      expect(invalidResults.join("\n")).toContain(
+      // The real JiuwenSwarm path can dispatch a bridged tool before the
+      // adapter reports its model call, so the product's stored modelContext
+      // may drop that unclosed tool segment. Read the tool receipt the model
+      // actually received on the following request instead.
+      expect(provider.lastToolResult()).toContain(
         "The user-selected JSON or field list is invalid. Reopen the Evolve direction card to confirm it again.",
       );
       expect((await product.api(`/api/evolve/runs?sessionId=${sessionId}`)) as unknown[]).toHaveLength(0);
@@ -420,8 +430,7 @@ test.describe("system-m10-evolve.spec", { tag: tags }, () => {
       const baselineHash = createHash("sha256").update('{"weight":1}').digest("hex");
       expect(created.goal.baselineProgramCas).toContain(baselineHash);
       await expect.poll(async () => (await runs())[0]!.status, { message: "run settles", timeout: 30_000 }).toBe("succeeded");
-      const validResults = await toolResults(product, sessionId);
-      expect(validResults.join("\n")).not.toContain("The user-selected JSON or field list is invalid.");
+      expect(provider.lastToolResult()).not.toContain("The user-selected JSON or field list is invalid.");
     } finally {
       await provider.close();
       await product.api(`/api/projects/${owned.projectId}`, { confirmationId: owned.projectId }, "DELETE").catch(() => undefined);
