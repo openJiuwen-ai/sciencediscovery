@@ -233,6 +233,22 @@ function checkpointAnswer(fields: Record<string, string | number>, body: string)
   ].join("\n");
 }
 
+/** Expected +delta suffix for the overview best score: the last gain of the
+ *  best-so-far staircase, as a percentage of the score it beat. */
+function expectedGainDelta(baseline: number, scores: Array<number | null | undefined>): string {
+  let best = baseline;
+  let previous = -Infinity;
+  for (const score of scores) {
+    if (typeof score !== "number" || !Number.isFinite(score) || score <= best) continue;
+    previous = best;
+    best = score;
+  }
+  if (!Number.isFinite(previous) || previous === 0) return "";
+  const gain = ((best - previous) / Math.abs(previous)) * 100;
+  if (Math.abs(gain) < 0.0005) return "";
+  return `${gain > 0 ? "+" : ""}${gain.toFixed(3)}%`;
+}
+
 /** Wait until the app shell lists a Session with the given title and open it. */
 async function openSeededSession(win: Page, title: string): Promise<void> {
   await expect(win.locator(".side-session-name").filter({ hasText: title })).toBeVisible({ timeout: 30_000 });
@@ -417,15 +433,22 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
       expect(direction.editable).toEqual(["window"]);
 
       // The transcript row hides --allow-direct and the direction block.
-      const userRow = win.locator(".message.user").last();
+      const userRow = win.locator(".message.user")
+        .filter({ hasText: "/evolve-design --algorithm openevolve" }).last();
       await expect(userRow).toContainText("/evolve-design --algorithm openevolve --no-confirm");
       await expect(userRow).toContainText(task);
       await expect(userRow).not.toContainText("--allow-direct");
       await expect(userRow).not.toContainText("evolve-input");
       await expect(userRow).not.toContainText('"window":8');
       await expect(win.getByText("设计已记录。").first()).toBeVisible({ timeout: 60_000 });
-      await win.waitForTimeout(500);
-      expect(messagePosts).toHaveLength(1);
+      // An auto-pace design whose completed turn names no checkpoint and no
+      // search sends the documented single auto_resume and then stops.
+      await expect.poll(() => messagePosts.length, { timeout: 30_000 }).toBe(2);
+      const autoResume = JSON.parse(messagePosts[1]!) as { clientOrigin?: string; content?: string };
+      expect(autoResume.clientOrigin).toBe("auto_resume");
+      expect(autoResume.content).toBe("继续完成余下的检查点，并直接调用 create_evolve_run 启动搜索；在搜索启动前不要停下。");
+      await win.waitForTimeout(800);
+      expect(messagePosts).toHaveLength(2);
       expect(await apiOk(client, `/api/evolve/runs?sessionId=${sessionId}`)).toHaveLength(0);
       expect(await win.locator("body").innerText()).not.toContain(client.apiToken);
     } finally {
@@ -492,6 +515,9 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
       const dialog = await openEvolveDialog(win);
       await dialog.getByLabel("任务描述").fill("检查点任务");
       await dialog.getByRole("button", { name: "填入输入框" }).click();
+      const alert = win.getByRole("alertdialog", { name: "允许无隔离运行候选代码？" });
+      await expect(alert).toBeVisible();
+      await alert.getByRole("button", { name: "仍然继续" }).click();
       await expect(dialog).toBeHidden();
       await win.getByRole("button", { name: "发送", exact: true }).click();
 
@@ -696,7 +722,10 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
         .reduce((max, value) => Math.max(max, value), -Infinity);
       const validCount = list.filter((candidate) => candidate.valid).length;
       const maxDepth = Math.max(...list.map((candidate) => candidate.depth));
-      const expectedValues = [best.toFixed(4), `${validCount}/${list.length}`, String(maxDepth), algorithm, String(tokens)];
+      const delta = expectedGainDelta(0.4, events
+        .filter((event) => event.type === "evaluated")
+        .map((event) => (event as { gateScore?: number }).gateScore));
+      const expectedValues = [`${best.toFixed(4)}${delta}`, `${validCount}/${list.length}`, String(maxDepth), algorithm, String(tokens)];
       await expect(win.locator(".evolve-overview-value")).toHaveText(expectedValues);
 
       await expect(win.locator(".evolve-chart-line")).toBeVisible();
@@ -865,7 +894,10 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
       await card.locator(".evolve-run-open").click();
       await expect(win.locator("#evolve-panel-title")).toHaveText("安装版 OpenEvolve 端到端搜索");
 
-      await expect(win.locator(".evolve-overview-value")).toHaveText(["0.6600", "3/3", "1", "openevolve", "2100"]);
+      const delta = expectedGainDelta(0.4, events
+        .filter((event) => event.type === "evaluated")
+        .map((event) => (event as { gateScore?: number }).gateScore));
+      await expect(win.locator(".evolve-overview-value")).toHaveText([`0.6600${delta}`, "3/3", "1", "openevolve", "2100"]);
       await expect(win.locator(".evolve-chart-line")).toBeVisible();
       await expect(win.locator(".evolve-node-row")).toHaveCount(3);
       await expect(win.locator(".evolve-tree-node")).toHaveCount(3);
@@ -997,6 +1029,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
         events: [
           { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
           { baselineScore: 0.3, codeHash: stoppedHashes[0], nodeIndex: 0, type: "seeded" },
+          { cents: 15, tokens: 1_000, type: "cost" },
           { bestNodeIndex: 0, candidates: 1, status: "budget_exhausted", stopReason: "budget", type: "search_finished" },
         ],
         finish: { status: "budget_exhausted" },
