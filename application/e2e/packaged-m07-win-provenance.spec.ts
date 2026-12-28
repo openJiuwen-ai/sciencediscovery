@@ -151,7 +151,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         await store.appendMessage(sidB, "user", "读取报告");
         await store.appendMessage(sidB, "assistant", "报告如下。");
         const raw = await store.createArtifactVersion({
-          content: await cas.put("raw,value\\nA,1\\n"), kind: "table", logicalName: "raw-a.csv",
+          content: await cas.put("raw,value\\nA,1\\n"), kind: "dataset", logicalName: "raw-a.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-a0",
         });
         const run1 = ${JSON.stringify(EXECUTION_RUN_SHAPE("__SID__", "run-a1b2c3d4e5f6", "turn-a1", {
@@ -165,7 +165,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         await store.appendExecutionRun(run1);
         const v1 = await store.createArtifactVersion({
           content: await cas.put("样品,值\\nA,旧值\\n"), executionRunIds: ["run-a1b2c3d4e5f6"],
-          inputArtifactVersionIds: [raw.version.id], kind: "table", logicalName: "结果.csv",
+          inputArtifactVersionIds: [raw.version.id], kind: "dataset", logicalName: "结果.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-a1",
         });
         const run2 = { ...run1 };
@@ -180,7 +180,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         const v2 = await store.createArtifactVersion({
           artifactId: v1.artifact.id, baseVersionId: v1.version.id,
           content: await cas.put("样品,值\\nA,新值\\n"), executionRunIds: [run2.id],
-          kind: "table", logicalName: "结果.csv", mediaType: "text/csv",
+          kind: "dataset", logicalName: "结果.csv", mediaType: "text/csv",
           origin: "llm_declared", sessionId: sidA, turnId: "turn-a2",
         });
         const report = await store.createArtifactVersion({
@@ -356,23 +356,23 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           { id: "artifact-absent", kind: "artifact", label: "artifact1", version: 1 },
         ]);
         const raw = await store.createArtifactVersion({
-          content: await cas.put("x,y\\n1,2\\n"), kind: "table", logicalName: "ok.csv",
+          content: await cas.put("x,y\\n1,2\\n"), kind: "dataset", logicalName: "ok.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-ok",
         });
         const pinnedV2 = await store.createArtifactVersion({
-          content: await cas.put("p,值\\n1,二\\n"), kind: "table", logicalName: "pinned.csv",
+          content: await cas.put("p,值\\n1,二\\n"), kind: "dataset", logicalName: "pinned.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-p",
         });
         await store.createArtifactVersion({
           artifactId: pinnedV2.artifact.id, baseVersionId: pinnedV2.version.id,
-          content: await cas.put("p,值\\n1,三\\n"), kind: "table", logicalName: "pinned.csv",
+          content: await cas.put("p,值\\n1,三\\n"), kind: "dataset", logicalName: "pinned.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-p2",
         });
         const pinnedReport = await makeReport("pinned-report.md", [
           { id: pinnedV2.artifact.id, kind: "artifact", label: "artifact1", version: 1 },
         ]);
         const empty = await store.createArtifactVersion({
-          content: await cas.put("e,值\\n1,2\\n"), kind: "table", logicalName: "empty.csv",
+          content: await cas.put("e,值\\n1,2\\n"), kind: "dataset", logicalName: "empty.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-empty",
         });
         const emptyProvReport = await makeReport("empty-prov.md", [
@@ -387,7 +387,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         longRun.stderr = await cas.put("stderr-tail");
         await store.appendExecutionRun(longRun);
         const long = await store.createArtifactVersion({
-          content: await cas.put("l,值\\n1,长\\n"), executionRunIds: [longRun.id], kind: "table",
+          content: await cas.put("l,值\\n1,长\\n"), executionRunIds: [longRun.id], kind: "dataset",
           logicalName: "long.csv", mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-long",
         });
         const longReport = await makeReport("long-report.md", [
@@ -410,14 +410,14 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         };
         const envRun0 = await mkRun("run-env000000001", "turn-env0", "print('env0')", "env0", null);
         const envV1 = await store.createArtifactVersion({
-          content: await cas.put("env,值\\n1,旧\\n"), executionRunIds: [envRun0], kind: "table",
+          content: await cas.put("env,值\\n1,旧\\n"), executionRunIds: [envRun0], kind: "dataset",
           logicalName: "env.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: sid, turnId: "turn-env0",
         });
         const envRun1 = await mkRun("run-env000000002", "turn-env1", "print('env1')", "env1", "{}");
         const envV2 = await store.createArtifactVersion({
           artifactId: envV1.artifact.id, baseVersionId: envV1.version.id,
-          content: await cas.put("env,值\\n1,空\\n"), executionRunIds: [envRun1], kind: "table",
+          content: await cas.put("env,值\\n1,空\\n"), executionRunIds: [envRun1], kind: "dataset",
           logicalName: "env.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: sid, turnId: "turn-env1",
         });
@@ -425,7 +425,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           JSON.stringify({ LONG: ${JSON.stringify(LONG_ENV)}, SHORT: "1" }));
         await store.createArtifactVersion({
           artifactId: envV1.artifact.id, baseVersionId: envV2.version.id,
-          content: await cas.put("env,值\\n1,长\\n"), executionRunIds: [envRun2], kind: "table",
+          content: await cas.put("env,值\\n1,长\\n"), executionRunIds: [envRun2], kind: "dataset",
           logicalName: "env.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: sid, turnId: "turn-env2",
         });
@@ -435,21 +435,21 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         // Corrupted env snapshots: invalid JSON, non-object and non-string value.
         const corruptRun0 = await mkRun("run-corrupt000001", "turn-corrupt0", "print('c0')", "c0", "{not-json");
         const corruptV1 = await store.createArtifactVersion({
-          content: await cas.put("corrupt,值\\n1,0\\n"), executionRunIds: [corruptRun0], kind: "table",
+          content: await cas.put("corrupt,值\\n1,0\\n"), executionRunIds: [corruptRun0], kind: "dataset",
           logicalName: "corrupt.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: sid, turnId: "turn-corrupt0",
         });
         const corruptRun1 = await mkRun("run-corrupt000002", "turn-corrupt1", "print('c1')", "c1", "[]");
         const corruptV2 = await store.createArtifactVersion({
           artifactId: corruptV1.artifact.id, baseVersionId: corruptV1.version.id,
-          content: await cas.put("corrupt,值\\n1,1\\n"), executionRunIds: [corruptRun1], kind: "table",
+          content: await cas.put("corrupt,值\\n1,1\\n"), executionRunIds: [corruptRun1], kind: "dataset",
           logicalName: "corrupt.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: sid, turnId: "turn-corrupt1",
         });
         const corruptRun2 = await mkRun("run-corrupt000003", "turn-corrupt2", "print('c2')", "c2", "{\\"A\\":1}");
         await store.createArtifactVersion({
           artifactId: corruptV1.artifact.id, baseVersionId: corruptV2.version.id,
-          content: await cas.put("corrupt,值\\n1,2\\n"), executionRunIds: [corruptRun2], kind: "table",
+          content: await cas.put("corrupt,值\\n1,2\\n"), executionRunIds: [corruptRun2], kind: "dataset",
           logicalName: "corrupt.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: sid, turnId: "turn-corrupt2",
         });
@@ -496,7 +496,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         ]);
         // CAS-missing artifact: a valid blob is deleted and restored by the test.
         const casVersion = await store.createArtifactVersion({
-          content: await cas.put("cas,value\\n1,2\\n"), kind: "table", logicalName: "cas-missing.csv",
+          content: await cas.put("cas,value\\n1,2\\n"), kind: "dataset", logicalName: "cas-missing.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-cas",
         });
         const casReport = await makeReport("cas-report.md", [
@@ -751,14 +751,14 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           run.envSnapshot = await cas.put(JSON.stringify({ REV: String(version) }));
           await store.appendExecutionRun(run);
           return await store.createArtifactVersion({
-            content: await cas.put(text), executionRunIds: [run.id], kind: "table",
+            content: await cas.put(text), executionRunIds: [run.id], kind: "dataset",
             logicalName: label, mediaType: "text/csv", origin: "llm_declared", sessionId: s1,
             turnId: "turn-r" + version,
             ...(version === 1 ? {} : { artifactId: "__AID__", baseVersionId: "__PREV__" }),
           });
         };
         const first = await store.createArtifactVersion({
-          content: await cas.put("样品,值\\nA,v1\\n"), kind: "table", logicalName: "结果.csv",
+          content: await cas.put("样品,值\\nA,v1\\n"), kind: "dataset", logicalName: "结果.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: s1, turnId: "turn-r0",
         });
         const mkRun = async (version, code, log) => {
@@ -777,21 +777,21 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         const r1 = await mkRun(1, "print('v1')", "wrote v1\\n");
         const v1 = await store.createArtifactVersion({
           artifactId: first.artifact.id, baseVersionId: first.version.id, forceNewVersion: true,
-          content: await cas.put("样品,值\\nA,v1\\n"), executionRunIds: [r1], kind: "table",
+          content: await cas.put("样品,值\\nA,v1\\n"), executionRunIds: [r1], kind: "dataset",
           logicalName: "结果.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: s1, turnId: "turn-r1",
         });
         const r2 = await mkRun(2, "print('v2')", "wrote v2\\n");
         const v2 = await store.createArtifactVersion({
           artifactId: first.artifact.id, baseVersionId: v1.version.id,
-          content: await cas.put("样品,值\\nA,v2\\n"), executionRunIds: [r2], kind: "table",
+          content: await cas.put("样品,值\\nA,v2\\n"), executionRunIds: [r2], kind: "dataset",
           logicalName: "结果.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: s1, turnId: "turn-r2",
         });
         const r3 = await mkRun(3, "print('v3')", "wrote v3\\n");
         const v3 = await store.createArtifactVersion({
           artifactId: first.artifact.id, baseVersionId: v2.version.id,
-          content: await cas.put("样品,值\\nA,v3\\n"), executionRunIds: [r3], kind: "table",
+          content: await cas.put("样品,值\\nA,v3\\n"), executionRunIds: [r3], kind: "dataset",
           logicalName: "结果.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: s1, turnId: "turn-r3",
         });
@@ -1032,7 +1032,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         await store.appendMessage(sid, "user", "读取溯源");
         await store.appendMessage(sid, "assistant", "溯源如下。");
         const raw = await store.createArtifactVersion({
-          content: await cas.put("raw,value\\nA,1\\n"), kind: "table", logicalName: "raw-a.csv",
+          content: await cas.put("raw,value\\nA,1\\n"), kind: "dataset", logicalName: "raw-a.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-0",
         });
         const run = ${JSON.stringify(EXECUTION_RUN_SHAPE("__SID__", "run-fallback001", "turn-1", {
@@ -1046,7 +1046,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         await store.appendExecutionRun(run);
         const v1 = await store.createArtifactVersion({
           content: await cas.put("a,值\\n1,旧\\n"), executionRunIds: [run.id],
-          inputArtifactVersionIds: [raw.version.id], kind: "table", logicalName: "result.csv",
+          inputArtifactVersionIds: [raw.version.id], kind: "dataset", logicalName: "result.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-1",
         });
         const report = await store.createArtifactVersion({
@@ -1056,7 +1056,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           turnId: "turn-b",
         });
         const casVersion = await store.createArtifactVersion({
-          content: await cas.put("cas,value\\n1,2\\n"), kind: "table", logicalName: "cas.csv",
+          content: await cas.put("cas,value\\n1,2\\n"), kind: "dataset", logicalName: "cas.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-cas",
         });
         const casReport = await store.createArtifactVersion({
@@ -1289,7 +1289,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         await store.appendExecutionRun(run);
         const v1 = await store.createArtifactVersion({
           content: await cas.put("payload,值\\n1,2\\n"), executionRunIds: [run.id],
-          kind: "table", logicalName: "..\\\\..\\\\secret.txt", mediaType: "text/csv",
+          kind: "dataset", logicalName: "..\\\\..\\\\secret.txt", mediaType: "text/csv",
           origin: "llm_declared", sessionId: s1, turnId: "turn-1",
         });
         const report = await store.createArtifactVersion({
@@ -1300,7 +1300,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           turnId: "turn-b",
         });
         const ok = await store.createArtifactVersion({
-          content: await cas.put("ok,值\\n1,3\\n"), kind: "table", logicalName: "ok.csv",
+          content: await cas.put("ok,值\\n1,3\\n"), kind: "dataset", logicalName: "ok.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: s1, turnId: "turn-ok",
         });
         const okReport = await store.createArtifactVersion({
@@ -1478,11 +1478,11 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         await store.appendMessage(sidB, "user", "读取报告");
         await store.appendMessage(sidB, "assistant", "报告如下。");
         const raw1 = await store.createArtifactVersion({
-          content: await cas.put("raw,1\\n"), kind: "table", logicalName: "raw-1.csv",
+          content: await cas.put("raw,1\\n"), kind: "dataset", logicalName: "raw-1.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-a1",
         });
         const raw2 = await store.createArtifactVersion({
-          content: await cas.put("raw,2\\n"), kind: "table", logicalName: "raw-2.csv",
+          content: await cas.put("raw,2\\n"), kind: "dataset", logicalName: "raw-2.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-a2",
         });
         const mkRun = async (id, turnId, code, stdout, stderr, env) => {
@@ -1503,20 +1503,20 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         const run1 = await mkRun("run-v1", "turn-a1", "print('v1')", "v1-log", "", { A: "1" });
         const v1 = await store.createArtifactVersion({
           content: await cas.put("结果,值\\nA,v1\\n"), executionRunIds: [run1],
-          inputArtifactVersionIds: [raw1.version.id], kind: "table", logicalName: "结果.csv",
+          inputArtifactVersionIds: [raw1.version.id], kind: "dataset", logicalName: "结果.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-a1",
         });
         const run2 = await mkRun("run-v2", "turn-a2", "print('v2')", "v2-log", "warn-v2", { A: "2" });
         const v2 = await store.createArtifactVersion({
           artifactId: v1.artifact.id, baseVersionId: v1.version.id,
           content: await cas.put("结果,值\\nA,v2\\n"), executionRunIds: [run2],
-          inputArtifactVersionIds: [raw2.version.id], kind: "table", logicalName: "结果.csv",
+          inputArtifactVersionIds: [raw2.version.id], kind: "dataset", logicalName: "结果.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-a2",
         });
         // Session B has its own same-named 结果.csv with different bytes and
         // provenance; the report cites both A's and B's artifacts.
         const rawB = await store.createArtifactVersion({
-          content: await cas.put("raw,own\\n"), kind: "table", logicalName: "raw-b.csv",
+          content: await cas.put("raw,own\\n"), kind: "dataset", logicalName: "raw-b.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidB, turnId: "turn-b0",
         });
         const runB = ${JSON.stringify(EXECUTION_RUN_SHAPE("__SID__", "run-b-own", "turn-b0", {
@@ -1530,7 +1530,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         await store.appendExecutionRun(runB);
         const ownV1 = await store.createArtifactVersion({
           content: await cas.put("结果,值\\nA,b-own\\n"), executionRunIds: [runB.id],
-          inputArtifactVersionIds: [rawB.version.id], kind: "table", logicalName: "结果.csv",
+          inputArtifactVersionIds: [rawB.version.id], kind: "dataset", logicalName: "结果.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidB, turnId: "turn-b0",
         });
         const report = await store.createArtifactVersion({
@@ -1657,7 +1657,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         await store.appendExecutionRun(run3);
         const created = await store.createArtifactVersion({
           artifactId: ${JSON.stringify(seeded.artifactId)}, baseVersionId: ${JSON.stringify(seeded.v2Id)},
-          content: await cas.put("结果,值\\nA,v3\\n"), executionRunIds: [run3.id], kind: "table",
+          content: await cas.put("结果,值\\nA,v3\\n"), executionRunIds: [run3.id], kind: "dataset",
           logicalName: "结果.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: sidA, turnId: "turn-a3",
         });
@@ -1778,11 +1778,11 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           await store.appendMessage(sid, "assistant", "产物如下。");
         }
         const raw1 = await store.createArtifactVersion({
-          content: await cas.put("raw,one\\n"), kind: "table", logicalName: "raw.csv",
+          content: await cas.put("raw,one\\n"), kind: "dataset", logicalName: "raw.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-0",
         });
         const raw2 = await store.createArtifactVersion({
-          content: await cas.put("raw,two\\n"), kind: "table", logicalName: "raw-2.csv",
+          content: await cas.put("raw,two\\n"), kind: "dataset", logicalName: "raw-2.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-0",
         });
         const pySpec = JSON.stringify({ language: "python", packages: ["pandas==2.2.0", "numpy==1.26.4"], platform: "win32-amd64", provisioner: "micromamba" });
@@ -1831,21 +1831,21 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         const runR1 = await makeRun("run-req01-r1", "turn-req01-a", "r", "run_r", codeR1, "r-out-v1\\n", { R_ENV: "1" }, "env-req01-r");
         const v1 = await store.createArtifactVersion({
           content: await cas.put("result,value\\n1,v1\\n"), executionRunIds: [runPy1.id, runR1.id],
-          inputArtifactVersionIds: [raw1.version.id], kind: "table", logicalName: "result.csv",
+          inputArtifactVersionIds: [raw1.version.id], kind: "dataset", logicalName: "result.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-req01-a",
         });
         const runPy2 = await makeRun("run-req01-py2", "turn-req01-b", "python", "run_python", codePy2, "py-out-v2\\n", { PY_ENV: "2" }, "env-req01-py");
         const v2 = await store.createArtifactVersion({
           artifactId: v1.artifact.id, baseVersionId: v1.version.id,
           content: await cas.put("result,value\\n1,v2\\n"), executionRunIds: [runPy2.id],
-          inputArtifactVersionIds: [raw2.version.id], kind: "table", logicalName: "result.csv",
+          inputArtifactVersionIds: [raw2.version.id], kind: "dataset", logicalName: "result.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sidA, turnId: "turn-req01-b",
         });
         const runSource = await makeRun("run-req01-src", "turn-req01-s", "shell", "run_shell",
           "cat notes.txt\\n", "source-linked-log\\n", { SOURCE_ENV: "1" }, "env-req01-py");
         const sourceLinked = await store.createArtifactVersion({
           content: await cas.put("source,linked\\n"), executionRunIds: [runSource.id],
-          kind: "table", logicalName: "source-linked.csv", mediaType: "text/csv",
+          kind: "dataset", logicalName: "source-linked.csv", mediaType: "text/csv",
           origin: "llm_declared", sessionId: sidA, turnId: "turn-req01-s",
         });
         const report = await store.createArtifactVersion({
@@ -2102,7 +2102,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         };
         const makeArtifact = async (name, versionId) => {
           const v = await store.createArtifactVersion({
-            content: await cas.put(name + ":" + versionId), kind: "table", logicalName: name,
+            content: await cas.put(name + ":" + versionId), kind: "dataset", logicalName: name,
             mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-" + versionId,
           });
           return v;
@@ -2117,14 +2117,14 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         const normalRun = await mkRun("run-normal-0001", "turn-n1", "print('normal')", "normal-log\\n", { NORMAL_ENV: "1" });
         const normal = await store.createArtifactVersion({
           content: await cas.put("normal,result\\n"), executionRunIds: [normalRun.id],
-          inputArtifactVersionIds: [raw.version.id], kind: "table", logicalName: "normal-result.csv",
+          inputArtifactVersionIds: [raw.version.id], kind: "dataset", logicalName: "normal-result.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-n1",
         });
         await makeReport("normal.md", [{ id: normal.artifact.id, kind: "artifact", label: "artifact1", version: 1 }]);
 
         // Dangling dependency: points to a version id that does not exist.
         const dangling = await store.createArtifactVersion({
-          content: await cas.put("dangling,result\\n"), kind: "table", logicalName: "dangling.csv",
+          content: await cas.put("dangling,result\\n"), kind: "dataset", logicalName: "dangling.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-d",
         });
         await store.saveCatalog(() => {
@@ -2135,12 +2135,12 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
 
         // Cycle: two versions of one artifact each reading the other.
         const cycleA = await store.createArtifactVersion({
-          content: await cas.put("cycle,a\\n"), kind: "table", logicalName: "cycle.csv",
+          content: await cas.put("cycle,a\\n"), kind: "dataset", logicalName: "cycle.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-ca",
         });
         const cycleB = await store.createArtifactVersion({
           artifactId: cycleA.artifact.id, baseVersionId: cycleA.version.id,
-          content: await cas.put("cycle,b\\n"), kind: "table", logicalName: "cycle.csv",
+          content: await cas.put("cycle,b\\n"), kind: "dataset", logicalName: "cycle.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-cb",
         });
         await store.saveCatalog(() => {
@@ -2154,7 +2154,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         // Missing ExecutionRun.
         const missingRun = await store.createArtifactVersion({
           content: await cas.put("missing,run\\n"), executionRunIds: ["run-missing-0001"],
-          kind: "table", logicalName: "missing-run.csv", mediaType: "text/csv",
+          kind: "dataset", logicalName: "missing-run.csv", mediaType: "text/csv",
           origin: "llm_declared", sessionId: sid, turnId: "turn-mr",
         });
         await makeReport("missing-run.md", [{ id: missingRun.artifact.id, kind: "artifact", label: "artifact1", version: 1 }]);
@@ -2164,7 +2164,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           { environmentRevisionId: "env-rev-missing" });
         const missingEnv = await store.createArtifactVersion({
           content: await cas.put("missing,env\\n"), executionRunIds: [envRun.id],
-          kind: "table", logicalName: "missing-env.csv", mediaType: "text/csv",
+          kind: "dataset", logicalName: "missing-env.csv", mediaType: "text/csv",
           origin: "llm_declared", sessionId: sid, turnId: "turn-me",
         });
         await makeReport("missing-env.md", [{ id: missingEnv.artifact.id, kind: "artifact", label: "artifact1", version: 1 }]);
@@ -2173,7 +2173,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         const casRun = await mkRun("run-cas-0001", "turn-cas", "print('cas-code')", "cas-log\\n", { CAS: "1" });
         const missingCas = await store.createArtifactVersion({
           content: await cas.put("cas,result\\n"), executionRunIds: [casRun.id],
-          inputArtifactVersionIds: [raw.version.id], kind: "table", logicalName: "cas.csv",
+          inputArtifactVersionIds: [raw.version.id], kind: "dataset", logicalName: "cas.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-cas",
         });
         await makeReport("missing-cas.md", [{ id: missingCas.artifact.id, kind: "artifact", label: "artifact1", version: 1 }]);
@@ -2402,21 +2402,21 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         const r1 = await mkRun(sidA, "run-req03-v1", "turn-a1", "print('a-v1')", "a-v1-log");
         const v1 = await store.createArtifactVersion({
           content: await cas.put("样品,值\\nA,v1\\n"), executionRunIds: [r1],
-          kind: "table", logicalName: "结果.csv", mediaType: "text/csv",
+          kind: "dataset", logicalName: "结果.csv", mediaType: "text/csv",
           origin: "llm_declared", sessionId: sidA, turnId: "turn-a1",
         });
         const r2 = await mkRun(sidA, "run-req03-v2", "turn-a2", "print('a-v2')", "a-v2-log");
         const v2 = await store.createArtifactVersion({
           artifactId: v1.artifact.id, baseVersionId: v1.version.id,
           content: await cas.put("样品,值\\nA,v2\\n"), executionRunIds: [r2],
-          kind: "table", logicalName: "结果.csv", mediaType: "text/csv",
+          kind: "dataset", logicalName: "结果.csv", mediaType: "text/csv",
           origin: "llm_declared", sessionId: sidA, turnId: "turn-a2",
         });
         const r3 = await mkRun(sidA, "run-req03-v3", "turn-a3", "print('a-v3')", "a-v3-log");
         const v3 = await store.createArtifactVersion({
           artifactId: v1.artifact.id, baseVersionId: v2.version.id,
           content: await cas.put("样品,值\\nA,v3\\n"), executionRunIds: [r3],
-          kind: "table", logicalName: "结果.csv", mediaType: "text/csv",
+          kind: "dataset", logicalName: "结果.csv", mediaType: "text/csv",
           origin: "llm_declared", sessionId: sidA, turnId: "turn-a3",
         });
         const reportA = await store.createArtifactVersion({
@@ -2427,7 +2427,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         const rb = await mkRun(sidB, "run-req03-b1", "turn-b1", "print('b-only')", "b-v1-log");
         const bV1 = await store.createArtifactVersion({
           content: await cas.put("样品,值\\nB,v1\\n"), executionRunIds: [rb],
-          kind: "table", logicalName: "结果.csv", mediaType: "text/csv",
+          kind: "dataset", logicalName: "结果.csv", mediaType: "text/csv",
           origin: "llm_declared", sessionId: sidB, turnId: "turn-b1",
         });
         await store.createArtifactVersion({

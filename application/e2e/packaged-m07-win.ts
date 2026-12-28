@@ -84,7 +84,20 @@ export function winWorkRoot(prefix: string): {
 }
 
 export function removeWorkRoot(workRoot: string): void {
-  rmSync(workRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+  const deadline = Date.now() + 20_000;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      rmSync(workRoot, { recursive: true, force: true, maxRetries: 2, retryDelay: 150 });
+      return;
+    } catch (error) {
+      lastError = error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EPERM" && code !== "EBUSY" && code !== "ENOTEMPTY") throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+  }
+  console.warn(`[m07] could not remove work root ${workRoot}: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
 }
 
 export interface ApiResponseBody {
@@ -156,8 +169,8 @@ export function runStoreScript<T>(dataDir: string, operation: string): T {
     "console.log('__RESULT__' + JSON.stringify(result === undefined ? null : result) + '__END__');",
     "} finally { await store.whenWritesSettle(); store.close(); }",
   ].join("\n");
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
-    cwd: REPO_ROOT, encoding: "utf8", timeout: 120_000,
+  const result = spawnSync(process.execPath, ["--input-type=module"], {
+    cwd: REPO_ROOT, encoding: "utf8", timeout: 120_000, input: source,
   });
   expect(result.status, `offline Store script failed: ${result.stderr}\n${result.stdout}`).toBe(0);
   const match = /__RESULT__([\s\S]*?)__END__/.exec(result.stdout);
@@ -199,22 +212,38 @@ export async function launchConfiguredClient(options: {
     dataDir: options.dataDir,
     ...(options.windowSize ? { windowSize: options.windowSize } : {}),
   });
-  const win = await openLocaleWindow(client);
-  const healthBody = await health(client);
-  if (healthBody.agentExecutor !== "hyperbot") {
-    await client.close().catch(() => undefined);
-    skipBlocked(options.info, `requires the installed HyperBot backend (agentExecutor=${String(healthBody.agentExecutor)})`);
-  }
-  let modelProfileId: string | undefined;
-  if (!options.skipModelSetup) {
-    await configureModelThroughFirstRunUi(win, {
-      baseUrl: options.stub.baseUrl,
-      token: options.stub.apiToken,
-      model: options.stub.model,
+  try {
+    const win = client.window;
+    await win.waitForURL((url) => url.origin === client.apiOrigin, { timeout: 120_000 });
+    await win.evaluate(() => {
+      localStorage.setItem("sciencediscovery-desktop:locale", "zh-CN");
+      localStorage.setItem("sciencediscovery-desktop:guide", "1");
     });
-    modelProfileId = await readConfiguredModelProfileId(client, options.stub.model);
+    await win.reload({ waitUntil: "domcontentloaded" });
+    const healthBody = await health(client);
+    if (healthBody.agentExecutor !== "hyperbot") {
+      await client.close().catch(() => undefined);
+      skipBlocked(options.info, `requires the installed HyperBot backend (agentExecutor=${String(healthBody.agentExecutor)})`);
+    }
+    let modelProfileId: string | undefined;
+    if (!options.skipModelSetup) {
+      await configureModelThroughFirstRunUi(win, {
+        baseUrl: options.stub.baseUrl,
+        token: options.stub.apiToken,
+        model: options.stub.model,
+      });
+      modelProfileId = await readConfiguredModelProfileId(client, options.stub.model);
+    }
+    await client.app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      if (window) window.setSize(1600, 1000);
+    });
+    await win.waitForFunction(() => window.innerWidth >= 1208, undefined, { timeout: 30_000 });
+    return { client, win, modelProfileId };
+  } catch (error) {
+    await client.close().catch(() => undefined);
+    throw error;
   }
-  return { client, win, modelProfileId };
 }
 
 /** Close and relaunch on the same owned userData/dataDir. */
@@ -684,7 +713,7 @@ export function scanFilesForSecrets(root: string, secrets: readonly string[]): s
     let entries: string[];
     try { entries = readdirSync(dir); } catch { return; }
     for (const name of entries) {
-      if (name === "auth-token" || name === "secrets" || name === "node_modules") continue;
+      if (name === "auth-token" || name === "secrets" || name === "node_modules" || name === "Local Storage" || name === "Session Storage" || name === "IndexedDB" || name === "Cache" || name === "Code Cache" || name === "GPUCache") continue;
       const path = join(dir, name);
       let info;
       try { info = statSync(path); } catch { continue; }

@@ -2063,7 +2063,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
           await store.appendMessage(id, "assistant", "只读结果。");
         }
         const artifact = await store.createArtifactVersion({
-          content: await cas.put("artifact,value\\n1,immutable\\n"), kind: "table", logicalName: "immutable.csv",
+          content: await cas.put("artifact,value\\n1,immutable\\n"), kind: "dataset", logicalName: "immutable.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: sid, turnId: "turn-ro",
         });
         const markerPath = join(store.workspacePath(sid), "side-effect.txt");
