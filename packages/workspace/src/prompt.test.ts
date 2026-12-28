@@ -64,7 +64,7 @@ test("system prompt shows produced images by path and links produced files", () 
   assert.match(prompt, /save it as an image file such as PNG/);
   assert.match(prompt, /Declare the useful ones as artifacts/);
   assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
-assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.11");
+assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.12");
 });
 
 test("the file-reference guidance reaches the main agent, not a subagent", () => {
@@ -84,6 +84,19 @@ test("the file-reference guidance reaches the main agent, not a subagent", () =>
   // its artifacts are read in the parent, so it stays.
   assert.ok(subagent.includes(ARTIFACT_DESCRIPTION_GUIDANCE));
   assert.ok(main.includes(ARTIFACT_DESCRIPTION_GUIDANCE));
+});
+
+test("prompt discourages workspace-local pip --target installs", () => {
+  for (const prompt of [
+    buildWorkspaceSystemPrompt(),
+    buildWorkspaceSystemPrompt([], true),
+    buildWorkspaceSystemPrompt([], true, { visibleToolNames: new Set(["run_shell"]) }),
+    buildWorkspaceSystemPrompt([], false, { disclosedToolNames: new Set(["run_shell"]) }),
+  ]) {
+    assert.match(prompt, /pip install --target/);
+    assert.match(prompt, /environment_create\/environment_install/);
+    assert.match(prompt, /\.venv/);
+  }
 });
 
 test("managed environment prompt directs mutations through governed tools", () => {

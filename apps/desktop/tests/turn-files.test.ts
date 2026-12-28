@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 
+import { WORKSPACE_TOOLING_DIRECTORIES } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { SessionArtifactOutput, SessionExecutionRun } from "../src/api/types.js";
 import { fileKind, normalizeWorkspacePath, TOOLING_DIRECTORIES, turnFilesByRun } from "../src/app/turn-files.js";
@@ -177,23 +177,44 @@ describe("the files a turn wrote (#1797)", () => {
     assert.deepEqual(listed.get("run-1"), ["created:partial.csv", "created:pillars.png"]);
   });
 
-  it("leaves tooling directories out, as the workspace listing does", async () => {
+  it("leaves tooling directories out, sharing the workspace ignore policy", () => {
     const listed = paths([
       execution({ createdFiles: ["__pycache__/plot.cpython-312.pyc", "plot.py", ".venv/lib/site-packages/numpy/version.py"] }),
     ]);
     assert.deepEqual(listed.get("run-1"), ["created:plot.py"]);
-    // The desktop cannot import the server's package, so the names are repeated
-    // here; this fails when either list moves on its own.
-    const source = await readFile(
-      new URL("../../../packages/workspace/src/workspace.ts", import.meta.url),
-      "utf8",
+    assert.deepEqual(
+      [...TOOLING_DIRECTORIES].sort(),
+      [...WORKSPACE_TOOLING_DIRECTORIES].sort(),
+      "the desktop and server workspace scans must consume the same shared policy",
     );
-    const block = /const IGNORED_WORKSPACE_DIRECTORIES = new Set\(\[([\s\S]*?)\]\);/u.exec(source)?.[1] ?? "";
-    const serverNames = [...block.matchAll(/"([^"]+)"/gu)].map((match) => match[1]);
-    const desktopNames = [...TOOLING_DIRECTORIES].sort();
-    const servedNames = [...serverNames].sort();
-    assert.deepEqual(desktopNames, servedNames,
-      "IGNORED_WORKSPACE_DIRECTORIES and TOOLING_DIRECTORIES must move together");
+  });
+
+  it("leaves arbitrary Python package-target and virtualenv directories out by structure", () => {
+    const executions = [
+      execution({
+        createdFiles: [
+          "pylib/python_pptx-0.6.21.dist-info/METADATA",
+          "pylib/pptx/__init__.py",
+          "pylibs/pkg.egg-info/PKG-INFO",
+          "pylibs/pkg/__init__.py",
+          ".deps/pylib/dep.dist-info/METADATA",
+          ".deps/pylib/dep.py",
+          "env/pyvenv.cfg",
+          "env/lib/site.py",
+          "plot.py",
+          "report.md",
+        ],
+        lineChanges: {
+          "pylib/pptx/__init__.py": { added: 100_000, deleted: 0 },
+          "plot.py": { added: 12, deleted: 0 },
+        },
+      }),
+    ];
+    assert.deepEqual(paths(executions).get("run-1"), ["created:plot.py", "created:report.md"]);
+    assert.deepEqual(turnFilesByRun(executions, [], LINEAGE).get("run-1") ?? [], [
+      { change: "created", path: "plot.py", runId: "run-1", added: 12, deleted: 0 },
+      { change: "created", path: "report.md", runId: "run-1" },
+    ]);
   });
 
   it("sums the line counts one file's executions reported", () => {

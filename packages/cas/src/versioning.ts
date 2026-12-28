@@ -9,6 +9,11 @@ import { dirname, resolve, toNamespacedPath } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 
+import {
+  hasWorkspacePythonToolingMarker,
+  WORKSPACE_TOOLING_DIRECTORIES,
+} from "@sciencediscovery/schema";
+
 import { fileContentStream, hashOpenFile } from "./file-hasher.js";
 // [windows-desktop] Windows cannot fsync a directory handle (EPERM), so
 // directory durability goes through the platform facade (posix: fsync, win32: no-op).
@@ -566,9 +571,11 @@ export type TreeEntry =
 export interface WorkspaceTree { entries: TreeEntry[] }
 
 /** Generated/tooling directories that would otherwise make every snapshot re-hash
- *  hundreds of MB (e.g. a 470 MB `deps/`). Matched by basename at any depth and
- *  recorded in the tree as `excluded`, never silently dropped. */
-export const DEFAULT_WORKSPACE_SNAPSHOT_EXCLUDE: readonly string[] = ["deps", "node_modules", ".venv", "__pycache__"];
+ *  hundreds of MB (e.g. a 470 MB `deps/`). The default derives from the shared
+ *  workspace policy plus structural Python package-target/virtualenv detection;
+ *  excluded directories are recorded in the tree as `excluded`, never silently
+ *  dropped. */
+export const DEFAULT_WORKSPACE_SNAPSHOT_EXCLUDE: readonly string[] = WORKSPACE_TOOLING_DIRECTORIES;
 
 export interface SnapshotWorkspaceMetrics {
   files: number;
@@ -614,6 +621,7 @@ export async function snapshotWorkspace(store: VersionStore, root: string, optio
     bytesHashed: 0, bytesCopied: 0, cacheHits: 0, reverifiedObjects: 0, workerHashedFiles: 0,
     totalMs: 0, hashMs: 0, treePutMs: 0,
   };
+  const useDefaultPolicy = options.exclude === undefined;
   const exclude = new Set(options.exclude ?? DEFAULT_WORKSPACE_SNAPSHOT_EXCLUDE);
   const concurrency = 4;
   // Bound descriptors and read buffers across nested directories, not per
@@ -632,11 +640,15 @@ export async function snapshotWorkspace(store: VersionStore, root: string, optio
       if (next) next(); else readers--;
     }
   };
-  const scan = async (path: Buffer): Promise<AgentStateRef> => {
+  const scan = async (path: Buffer, rootDirectory = false): Promise<AgentStateRef | "excluded"> => {
     const before = await lstat(path, { bigint: true });
     if (!before.isDirectory()) throw new Error("Workspace root must be a directory, not a symlink");
-    metrics.directories++;
     const names = (await readdir(path, { encoding: "buffer" })).sort(Buffer.compare);
+    if (!rootDirectory && useDefaultPolicy
+      && hasWorkspacePythonToolingMarker(names.map((name) => name.toString("utf8")))) {
+      return "excluded";
+    }
+    metrics.directories++;
     const entries: TreeEntry[] = new Array(names.length);
     const readEntry = async (name: Buffer): Promise<TreeEntry> => {
       const child = Buffer.concat([path, Buffer.from("/"), name]);
@@ -653,7 +665,12 @@ export async function snapshotWorkspace(store: VersionStore, root: string, optio
         metrics.symlinks++;
         entry = { name: encoded, type: "symlink", target: (await readlink(child, { encoding: "buffer" })).toString("base64url") };
       } else if (info.isDirectory()) {
-        entry = { name: encoded, type: "directory", tree: await scan(child) };
+        const subtree = await scan(child);
+        if (subtree === "excluded") {
+          metrics.excluded++;
+          return { name: encoded, type: "excluded" };
+        }
+        entry = { name: encoded, type: "directory", tree: subtree };
       } else if (info.isFile()) {
         metrics.files++;
         const content = await withReader(async () => {
@@ -695,7 +712,9 @@ export async function snapshotWorkspace(store: VersionStore, root: string, optio
   };
   return snapshotMetricsStorage.run(metrics, async () => {
     try {
-      return await scan(Buffer.from(resolve(root)));
+      const tree = await scan(Buffer.from(resolve(root)), true);
+      if (tree === "excluded") throw new Error("Workspace root must be a directory, not a symlink");
+      return tree;
     } finally {
       metrics.totalMs = performance.now() - startedAt;
       options.onMetrics?.(metrics);

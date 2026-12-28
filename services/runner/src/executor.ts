@@ -45,6 +45,7 @@ import {
   SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID,
   epochDirectoryMounts,
   epochSandboxNetworkAccess,
+  filterWorkspaceChangePaths,
   homeContextPathDenial,
   type PermissionDirectoryMount,
   type PythonExecutionRequest,
@@ -2487,11 +2488,14 @@ export async function executePython(
   ));
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
-  const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
-  const modifiedFiles = [...after.entries()]
-    .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
-    .map(([path]) => path)
-    .toSorted();
+  const allPaths = [...after.keys()];
+  const createdFiles = filterWorkspaceChangePaths(
+    allPaths.filter((path) => !before.has(path)).toSorted(), allPaths);
+  const modifiedFiles = filterWorkspaceChangePaths(
+    [...after.entries()]
+      .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
+      .map(([path]) => path)
+      .toSorted(), allPaths);
 
   return {
     ...processResult,
@@ -2722,10 +2726,13 @@ export async function executeShell(
   });
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
-  const shellCreatedFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
-  const shellModifiedFiles = [...after.entries()]
-    .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
-    .map(([path]) => path);
+  const allPaths = [...after.keys()];
+  const shellCreatedFiles = filterWorkspaceChangePaths(
+    allPaths.filter((path) => !before.has(path)).toSorted(), allPaths);
+  const shellModifiedFiles = filterWorkspaceChangePaths(
+    [...after.entries()]
+      .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
+      .map(([path]) => path), allPaths);
   return {
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
@@ -2834,6 +2841,7 @@ export async function executeDirectShell(
     }));
   const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
+  const allPaths = [...after.keys()];
   // The direct host shell reaches the same shims as `runDirectShell`; this
   // exit builds its own result, so it strips on its own too (#2058).
   return { ...result, ...(diagnostic ? { diagnostic } : {}), stderr: stripShimCacheWarnings(result.stderr),
@@ -2841,8 +2849,8 @@ export async function executeDirectShell(
     ...(launch.cpuAffinity !== undefined
       ? { assignedCpuCores: launch.assignedCpuCores, cpuAffinity: launch.cpuAffinity }
       : {}),
-    createdFiles: [...after.keys()].filter(path => !before.has(path)).sort(),
-    modifiedFiles: [...after.keys()].filter(path => before.has(path) && before.get(path) !== after.get(path)).sort(),
+    createdFiles: filterWorkspaceChangePaths(allPaths.filter(path => !before.has(path)).sort(), allPaths),
+    modifiedFiles: filterWorkspaceChangePaths(allPaths.filter(path => before.has(path) && before.get(path) !== after.get(path)).sort(), allPaths),
     environmentRevisionId: "system-shell-direct-v1", environmentVariables: env, executionId: request.executionId,
     finishedAt: new Date().toISOString(), kernelId: `ephemeral:${request.executionId}`, kernelMode: "ephemeral",
     language: "shell", networkPolicy: "host", runnerVersion: RUNNER_VERSION, sandbox: "none",
@@ -3050,11 +3058,14 @@ async function runDirectShell(
   });
 
   const after = await workspaceSnapshot(workspaceRoot);
-  const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
-  const modifiedFiles = [...after.entries()]
-    .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
-    .map(([path]) => path)
-    .toSorted();
+  const allPaths = [...after.keys()];
+  const createdFiles = filterWorkspaceChangePaths(
+    allPaths.filter((path) => !before.has(path)).toSorted(), allPaths);
+  const modifiedFiles = filterWorkspaceChangePaths(
+    [...after.entries()]
+      .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
+      .map(([path]) => path)
+      .toSorted(), allPaths);
   return {
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),

@@ -19,6 +19,7 @@ import { createInterface } from "node:readline";
 
 import {
   epochSandboxNetworkAccess,
+  filterWorkspaceChangePaths,
   type KernelSession,
   type PythonExecutionRequest,
   type PythonExecutionResult,
@@ -478,11 +479,14 @@ export class KernelManager {
     }
     await settleWorkspace(this.config.dataDir, workspaceRoot, workspaceLimit);
     const after = await workspaceSnapshot(workspaceRoot);
-    const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
-    const modifiedFiles = [...after.entries()]
-      .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
-      .map(([path]) => path)
-      .toSorted();
+    const allPaths = [...after.keys()];
+    const createdFiles = filterWorkspaceChangePaths(
+      allPaths.filter((path) => !before.has(path)).toSorted(), allPaths);
+    const modifiedFiles = filterWorkspaceChangePaths(
+      [...after.entries()]
+        .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
+        .map(([path]) => path)
+        .toSorted(), allPaths);
     return {
       cgroupMode: RESOURCE_LIMIT_MODE,
       ...(kernel.launch.cpuAffinity !== undefined

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
-import { snapshotWorkspace, VersionStore, type WorkspaceTree } from "./versioning.js";
+import { snapshotWorkspace, VersionStore, type SnapshotWorkspaceMetrics, type WorkspaceTree } from "./versioning.js";
 import { committedWorkspaceSnapshot, withWorkspaceMutation } from "./workspace-lease.js";
 import { materializeWorkspaceSnapshot, streamSnapshotFile, workspaceSnapshotFiles, workspaceSnapshotManifest } from "./workspace-snapshot.js";
 
@@ -112,6 +112,50 @@ test("manifest reports only explicit committed exclusions, with selection and cu
   for (const path of ["../cache/data", "cache/../report.pyc", "cache\\data"]) {
     await assert.rejects(workspaceSnapshotManifest(versions, snapshot, [path]), /relative Workspace/);
   }
+});
+
+test("snapshot structurally excludes Python package-target and virtualenv directories", async (t) => {
+  const { workspace, versions } = await fixture(t);
+  await mkdir(join(workspace, "pylib", "pptx-0.6.dist-info"), { recursive: true });
+  await writeFile(join(workspace, "pylib", "pptx-0.6.dist-info", "METADATA"), "vendored");
+  await writeFile(join(workspace, "pylib", "pptx.py"), "vendored");
+  await mkdir(join(workspace, "pylibs", "pkg.egg-info"), { recursive: true });
+  await writeFile(join(workspace, "pylibs", "pkg.egg-info", "PKG-INFO"), "vendored");
+  await mkdir(join(workspace, ".deps", "pylib", "dep.dist-info"), { recursive: true });
+  await writeFile(join(workspace, ".deps", "pylib", "dep.dist-info", "METADATA"), "vendored");
+  await mkdir(join(workspace, "env", "bin"), { recursive: true });
+  await writeFile(join(workspace, "env", "pyvenv.cfg"), "home = /usr/bin");
+  await writeFile(join(workspace, "env", "bin", "python"), "binary");
+  await mkdir(join(workspace, "venv", "lib"), { recursive: true });
+  await writeFile(join(workspace, "venv", "lib", "module.py"), "vendored");
+  await mkdir(join(workspace, "site-packages"), { recursive: true });
+  await writeFile(join(workspace, "site-packages", "module.py"), "vendored");
+  await mkdir(join(workspace, "myproject.egg-info"), { recursive: true });
+  await writeFile(join(workspace, "myproject.egg-info", "PKG-INFO"), "project metadata");
+  await writeFile(join(workspace, "report.md"), "deliverable");
+
+  let metrics: SnapshotWorkspaceMetrics | undefined;
+  const snapshot = await snapshotWorkspace(versions, workspace, { onMetrics: (value) => { metrics = value; } });
+  const manifest = await workspaceSnapshotManifest(versions, snapshot);
+  assert.deepEqual(manifest.excludedPaths, [".deps/pylib", "env", "pylib", "pylibs", "site-packages", "venv"]);
+  assert.ok(manifest.files.some((file) => file.path === "report.md"));
+  assert.ok(manifest.files.some((file) => file.path === "myproject.egg-info/PKG-INFO"));
+  assert.equal(manifest.excludedPaths.some((path) => path.startsWith("myproject.egg-info")), false,
+    "a root-level project egg-info must not hide the repository");
+  assert.equal(manifest.files.some((file) => /^(pylib|pylibs|\.deps\/pylib|env|venv|site-packages)\//u.test(file.path)), false,
+    manifest.files.map((file) => file.path).join(","));
+  assert.equal(metrics?.excluded, 6);
+});
+
+test("an explicit snapshot exclude list replaces the default structural policy", async (t) => {
+  const { workspace, versions } = await fixture(t);
+  await mkdir(join(workspace, "pylib", "pkg.dist-info"), { recursive: true });
+  await writeFile(join(workspace, "pylib", "pkg.dist-info", "METADATA"), "metadata");
+  await writeFile(join(workspace, "pylib", "pkg.py"), "code");
+  const snapshot = await snapshotWorkspace(versions, workspace, { exclude: [] });
+  const manifest = await workspaceSnapshotManifest(versions, snapshot);
+  assert.deepEqual(manifest.excludedPaths, []);
+  assert.ok(manifest.files.some((file) => file.path === "pylib/pkg.py"));
 });
 
 test("failed writes publish actual partial effects and provide a committed receipt", async (t) => {

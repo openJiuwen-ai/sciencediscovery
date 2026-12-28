@@ -25,6 +25,8 @@ import { invalidToolArguments, missingRequiredArguments } from "@sciencediscover
 import type { SandboxKind, WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
 import {
   executionOutcome,
+  hasWorkspacePythonToolingMarker,
+  isWorkspaceToolingDirectoryName,
   DEFAULT_PTC_LIMITS,
   DEFAULT_SHELL_FOREGROUND_WAIT_MS,
   MAX_SHELL_FOREGROUND_WAIT_MS,
@@ -1227,37 +1229,24 @@ function summarizeSpecialistsForTaskTool(
 
 const MAX_WORKSPACE_SCAN_FILES = 500;
 
-/** Directories that hold tooling state, never the Agent's own outputs. A
- *  workspace with a virtualenv or a dependency tree otherwise spends its whole
- *  file budget inside one of them, and the UI lists site-packages instead of the
- *  data the task produced. */
-const IGNORED_WORKSPACE_DIRECTORIES = new Set([
-  ".cache",
-  ".git",
-  ".hg",
-  ".mypy_cache",
-  ".pytest_cache",
-  ".svn",
-  ".venv",
-  "__pycache__",
-  "node_modules",
-  "site-packages",
-  "venv",
-]);
-
+/** Tooling directories (the shared policy plus structural Python package-target
+ *  and virtualenv detection) never count against the file budget, so root
+ *  deliverables stay visible. */
 export async function scanWorkspaceWithStatus(workspaceRoot: string, limit = MAX_WORKSPACE_SCAN_FILES): Promise<WorkspaceScanResult> {
   await mkdir(workspaceRoot, { recursive: true });
   const files: WorkspaceFileInfo[] = [];
 
-  async function visit(directory: string): Promise<void> {
+  async function visit(directory: string, rootDirectory = false): Promise<void> {
     if (files.length > limit) return;
-    const entries = await readdir(directory, { withFileTypes: true });
-    for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+    const entries = (await readdir(directory, { withFileTypes: true }))
+      .sort((left, right) => left.name.localeCompare(right.name));
+    if (!rootDirectory && hasWorkspacePythonToolingMarker(entries.map((entry) => entry.name))) return;
+    for (const entry of entries) {
       if (files.length > limit) break;
       const fullPath = resolve(directory, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        if (!IGNORED_WORKSPACE_DIRECTORIES.has(entry.name)) await visit(fullPath);
+        if (!isWorkspaceToolingDirectoryName(entry.name)) await visit(fullPath);
         continue;
       }
       if (!entry.isFile()) continue;
@@ -1270,7 +1259,7 @@ export async function scanWorkspaceWithStatus(workspaceRoot: string, limit = MAX
     }
   }
 
-  await visit(resolve(workspaceRoot));
+  await visit(resolve(workspaceRoot), true);
   return {
     files: files.slice(0, limit),
     truncated: files.length > limit,

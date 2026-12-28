@@ -20,6 +20,7 @@ import {
   SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
   SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID,
   epochSandboxNetworkAccess,
+  filterWorkspaceChangePaths,
   type KernelSession,
   type SandboxKind,
   type SandboxNetworkAccess,
@@ -569,11 +570,14 @@ export class ShellSessionManager {
       );
     }
     const after = await workspaceSnapshot(workspaceRoot);
-    const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
-    const modifiedFiles = [...after.entries()]
-      .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
-      .map(([path]) => path)
-      .toSorted();
+    const allPaths = [...after.keys()];
+    const createdFiles = filterWorkspaceChangePaths(
+      allPaths.filter((path) => !before.has(path)).toSorted(), allPaths);
+    const modifiedFiles = filterWorkspaceChangePaths(
+      [...after.entries()]
+        .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
+        .map(([path]) => path)
+        .toSorted(), allPaths);
     return {
       cgroupMode: RESOURCE_LIMIT_MODE,
       ...(shellSession.launch.cpuAffinity !== undefined
