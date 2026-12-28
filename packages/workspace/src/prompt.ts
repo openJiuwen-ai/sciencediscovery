@@ -323,8 +323,15 @@ function capabilityVisible(governance: WorkspacePromptGovernance | undefined, na
   return !visible || names.some((name) => visible.has(name));
 }
 
+function ruleToolsForWorkspace(rule: (typeof WORKSPACE_RULES)[number], governance?: WorkspacePromptGovernance): readonly string[] {
+  return governance?.workspaceExternalRoot
+    ? rule.tools.filter((name) => !DIRECT_EXECUTION_TOOL_NAMES.has(name))
+    : rule.tools;
+}
+
 function ruleAvailableForWorkspace(rule: (typeof WORKSPACE_RULES)[number], governance?: WorkspacePromptGovernance): boolean {
-  return !(governance?.workspaceExternalRoot && rule.tools.some((name) => DIRECT_EXECUTION_TOOL_NAMES.has(name)));
+  if (!governance?.workspaceExternalRoot || rule.tools.length === 0) return true;
+  return ruleToolsForWorkspace(rule, governance).length > 0;
 }
 
 function basePrompt(governance?: WorkspacePromptGovernance): string {
@@ -332,7 +339,10 @@ function basePrompt(governance?: WorkspacePromptGovernance): string {
     return [
       ...(governance.specialist ? [] : ["You are a local science analysis agent. Inspect data before analyzing it."]),
       ...WORKSPACE_RULES.filter((rule) => ruleAvailableForWorkspace(rule, governance))
-        .filter((rule) => !rule.tools.length || capabilityVisible(governance, rule.tools))
+        .filter((rule) => {
+          const tools = ruleToolsForWorkspace(rule, governance);
+          return !tools.length || capabilityVisible(governance, tools);
+        })
         .map((rule) => rule.text),
       "Tool discovery never grants permission. Respect session scope and approval decisions; do not bypass sandbox, network or filesystem policy. Discover tools before executing unavailable capabilities.",
       ...(governance.memoryGraphEnabled ? ["For sourced reports, use declare_claim for retrieved database records, or declare_evidence then declare_claim for Paper/PDF/WebPage findings, before publishing the final artifact; discover them only if their schemas are not already visible. Ordinary Markdown links do not replace platform citation references. For webpage findings, retrieve full text and verify that the WebPage exists with content in the graph before declaring evidence. If no supported graph source is available, report the limitation without inventing evidence."] : []),
@@ -342,7 +352,10 @@ function basePrompt(governance?: WorkspacePromptGovernance): string {
   if (disclosed) {
     const rules = WORKSPACE_RULES
       .filter((rule) => ruleAvailableForWorkspace(rule, governance))
-      .filter((rule) => !rule.tools.length || rule.tools.some((name) => disclosed.has(name)))
+      .filter((rule) => {
+        const tools = ruleToolsForWorkspace(rule, governance);
+        return !tools.length || tools.some((name) => disclosed.has(name));
+      })
       .map((rule) => rule.text).join(" ");
     return governance.specialist
       ? rules
