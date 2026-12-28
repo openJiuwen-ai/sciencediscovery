@@ -22,7 +22,7 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "./native-signin-fixture.js";
 
 type Renderer = <T>(action: () => T | Promise<T>) => Promise<T>;
-type CallbackResult = { error?: string; ticket?: string };
+type CallbackResult = { flowId: string; error?: string; ticket?: string };
 type SignInWindow = Window & {
   sdShell: {
     accountSessionStorage: { getItem(key: string): string | null };
@@ -34,6 +34,10 @@ type SignInWindow = Window & {
 async function showAccount(render: Renderer) {
   await render(() => document.querySelector<HTMLButtonElement>(".rail-user")!.click());
   await expect.poll(() => render(() => Boolean(document.querySelector(".account-signin")))).toBe(true);
+}
+
+function flowIdOf(callback: string): string {
+  return new URL(callback).pathname.replace(/^\/callback\//, "");
 }
 
 async function startSignIn(render: Renderer, starts: string[]) {
@@ -87,7 +91,7 @@ test.describe("Native account recovery through the loopback browser page", {
     await expect(page).toHaveURL(callback);
     await expect.poll(() => accounts.exchanged).toEqual([accounts.ticket]);
     await expect.poll(() => native.renderer(() => document.querySelector(".account-hero h1")?.textContent)).toBe("Owned native account");
-    expect(await receivedResults(native.renderer)).toEqual([{ ticket: accounts.ticket }]);
+    expect(await receivedResults(native.renderer)).toEqual([{ flowId: flowIdOf(callback), ticket: accounts.ticket }]);
     expect(JSON.parse((await accountStorage(native.renderer))!)).toMatchObject({ refreshToken: accounts.refreshToken });
   });
 
@@ -98,7 +102,7 @@ test.describe("Native account recovery through the loopback browser page", {
     await deliver(page, initial, "?error=user%20declined", "error=stale_fragment_error");
     await expect(page.locator("#title")).toContainText("Sign-in did not complete");
     await expect.poll(() => native.renderer(() => Boolean(document.querySelector(".account-signin-failed")))).toBe(true);
-    expect(await receivedResults(native.renderer)).toEqual([{ error: "user declined" }]);
+    expect(await receivedResults(native.renderer)).toEqual([{ flowId: flowIdOf(initial), error: "user declined" }]);
     expect(accounts.exchanged).toEqual([]);
     expect(await accountStorage(native.renderer)).toBeNull();
     const fresh = await startSignIn(native.renderer, accounts.starts);
@@ -114,7 +118,7 @@ test.describe("Native account recovery through the loopback browser page", {
     const callback = await startSignIn(native.renderer, accounts.starts);
     await deliver(page, callback, "", "");
     await expect(page.locator("#status")).toContainText("Return to the app and try again");
-    await expect.poll(() => receivedResults(native.renderer)).toEqual([{ error: "sign-in failed" }]);
+    await expect.poll(() => receivedResults(native.renderer)).toEqual([{ flowId: flowIdOf(callback), error: "sign-in failed" }]);
     await expect.poll(() => fetch(callback, { signal: AbortSignal.timeout(500) }).then(() => false, () => true)).toBe(true);
     expect(accounts.exchanged).toEqual([]);
     expect(await accountStorage(native.renderer)).toBeNull();
@@ -155,7 +159,7 @@ test.describe("Native account recovery through the loopback browser page", {
     await deliver(page, callback, "", "auth-ticket=owned-expired-ticket");
     await expect.poll(() => accounts.exchanged).toEqual(["owned-expired-ticket"]);
     await expect.poll(() => native.renderer(() => Boolean(document.querySelector(".account-signin-failed")))).toBe(true);
-    expect(await receivedResults(native.renderer)).toEqual([{ ticket: "owned-expired-ticket" }]);
+    expect(await receivedResults(native.renderer)).toEqual([{ flowId: flowIdOf(callback), ticket: "owned-expired-ticket" }]);
     expect(await accountStorage(native.renderer)).toBeNull();
     expect(await native.renderer(() => Boolean(document.querySelector(".account-signin-pending")))).toBe(false);
   });

@@ -14,20 +14,64 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 
 import { startSignInCallbackServer } from "../src/signin-callback.ts";
 
-type Results = Array<{ ticket?: string; error?: string }>;
+type Results = Array<{ flowId: string; ticket?: string; error?: string }>;
 
 /** The per-flow result URL the served page posts to. */
 function resultUrlOf(callbackUrl: string): string {
   return callbackUrl.replace("/callback/", "/result/");
 }
 
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Start a valid JSON POST but hold back the tail of its body, so a test can
+ *  terminate the flow while the request is still in flight. */
+function startPartialPost(resultUrl: string, body: string, splitAt: number): {
+  finish: () => Promise<{ status: number; body: string }>;
+} {
+  const target = new URL(resultUrl);
+  const raw = Buffer.from(body, "utf8");
+  const head = raw.subarray(0, splitAt);
+  const tail = raw.subarray(splitAt);
+  const client = httpRequest({
+    hostname: target.hostname,
+    port: target.port,
+    path: `${target.pathname}${target.search}`,
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "content-length": String(raw.length),
+    },
+  });
+  const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+    client.on("response", (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => { text += chunk; });
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text }));
+    });
+    client.on("error", reject);
+  });
+  client.write(head);
+  return {
+    finish: () => {
+      client.end(tail);
+      return response;
+    },
+  };
+}
+
 test("the loopback callback URL serves the browser page", async () => {
   const server = await startSignInCallbackServer({ onResult: () => {} });
   try {
     assert.match(server.callbackUrl, /^http:\/\/127\.0\.0\.1:\d+\/callback\/[A-Za-z0-9_-]{20,}$/u);
+    assert.match(server.flowId, /^[A-Za-z0-9_-]{20,}$/u);
+    assert.ok(server.callbackUrl.endsWith(`/callback/${server.flowId}`));
     const response = await fetch(server.callbackUrl);
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type") ?? "", /text\/html/u);
@@ -54,7 +98,7 @@ test("a posted ticket reaches the shell once", async () => {
       body: JSON.stringify({ ticket: "t-1" }),
     });
     assert.equal(response.status, 200);
-    assert.deepEqual(results, [{ ticket: "t-1" }]);
+    assert.deepEqual(results, [{ flowId: server.flowId, ticket: "t-1" }]);
   } finally {
     server.stop();
   }
@@ -70,7 +114,7 @@ test("a posted error is delivered without a ticket", async () => {
       body: JSON.stringify({ error: "access_denied" }),
     });
     assert.equal(response.status, 200);
-    assert.deepEqual(results, [{ error: "access_denied" }]);
+    assert.deepEqual(results, [{ flowId: server.flowId, error: "access_denied" }]);
   } finally {
     server.stop();
   }
@@ -141,4 +185,55 @@ test("a post from another origin is refused", async () => {
   } finally {
     server.stop();
   }
+});
+
+test("stop terminates an in-flight post without delivering a result", async () => {
+  const results: Results = [];
+  const server = await startSignInCallbackServer({ onResult: (result) => results.push(result) });
+  try {
+    const body = JSON.stringify({ ticket: "late-ticket" });
+    const post = startPartialPost(resultUrlOf(server.callbackUrl), body, Math.floor(body.length / 2));
+    // Let the server receive the headers and start reading the partial body.
+    await wait(50);
+    server.stop();
+    server.stop();
+    const response = await post.finish();
+    assert.equal(response.status, 410);
+    assert.match(response.body, /flow_closed/u);
+    assert.deepEqual(results, []);
+  } finally {
+    server.stop();
+  }
+});
+
+test("timeout terminates an in-flight post without delivering a result", async () => {
+  const results: Results = [];
+  let timedOut!: () => void;
+  const timeoutLogged = new Promise<void>((resolve) => { timedOut = resolve; });
+  const server = await startSignInCallbackServer({
+    timeoutMs: 120,
+    log: (line) => { if (line.includes("timed out")) timedOut(); },
+    onResult: (result) => results.push(result),
+  });
+  try {
+    const body = JSON.stringify({ ticket: "timed-out-ticket" });
+    const post = startPartialPost(resultUrlOf(server.callbackUrl), body, Math.floor(body.length / 2));
+    await wait(25);
+    await timeoutLogged;
+    const response = await post.finish();
+    assert.equal(response.status, 410);
+    assert.match(response.body, /flow_closed/u);
+    assert.deepEqual(results, []);
+  } finally {
+    server.stop();
+  }
+});
+
+test("stop is idempotent and releases the listening port", async () => {
+  const server = await startSignInCallbackServer({ onResult: () => {} });
+  server.stop();
+  server.stop();
+  await assert.rejects(
+    fetch(server.callbackUrl, { signal: AbortSignal.timeout(1000) }),
+  );
 });
