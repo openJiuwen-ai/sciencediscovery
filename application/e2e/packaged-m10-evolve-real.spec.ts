@@ -106,6 +106,7 @@ interface EvolveRunRecord {
   createdAt: string;
   goal: {
     algorithm?: string;
+    baselineProgramCas?: string;
     budget?: { expansions?: number; workers?: number };
     checkpointMode?: string;
     modelId?: string;
@@ -704,11 +705,11 @@ async function closeRealClient(client: PackagedClientHandle | undefined, workRoo
 test.describe("packaged-m10-evolve-real (windows-amd64)", { tag: [...realTags] }, () => {
   /**
    * E2E-META
-   * Purpose: Verify a live configured model drives `/evolve-design` on the installed Windows client to create one small PUCT evolve run with consistent UI/API/disk state and recorded model usage.
+   * Purpose: Verify a live configured model drives `/evolve-design` on the installed Windows client to create one small PUCT evolve run with consistent UI/API/disk state and recorded model usage (real-model execution/usage/config evidence; deterministic candidate scoring is E2E-M10-REQ-06/07).
    * Steps:
    *   1. Launch the installed client in isolated dirs, register the real model from .env without a loopback stub, and require the evolve sidecar ready.
    *   2. Send `/evolve-design --no-confirm` with a small safe task through the create dialog and acknowledge the direct-execution prompt.
-   *   3. Wait for the live model turn to call create_evolve_run, then compare the API run, UI panel and disk run/events/candidates; require one run and no duplicate.
+   *   3. Wait for the live model turn to call create_evolve_run, then compare the API run, UI panel and disk run/events/candidates; require one run, no duplicate and the chosen goal/config persisted.
    *   4. Confirm a prompt manifest and session usage record report real-model tokens from the configured endpoint host, and scan DOM/API/logs for the configured token.
    * Environment: Installed Windows x64 client with HyperBot stack, frozen Evolve sidecar, isolated userData/dataDir and real model endpoint from .env.
    * Type: real
@@ -783,6 +784,9 @@ test.describe("packaged-m10-evolve-real (windows-amd64)", { tag: [...realTags] }
       expect(run.goal.statement ?? "", "the run goal carries the task marker from the live request").toContain(marker);
       expect(run.goal.modelId, "the run is bound to the session's real model profile").toBe(profileId);
       expect(run.goal.checkpointMode, "the no-confirm command records auto pace").toBe("auto");
+      expect(run.goal.baselineProgramCas ?? "", "the run keeps a stored starting point").toMatch(/^sha256:/u);
+      const frozenCriteria = (run.goal.scorecard as { criteria?: unknown[] } | undefined)?.criteria;
+      expect(frozenCriteria?.length ?? 0, "the frozen scorecard keeps at least one criterion").toBeGreaterThan(0);
       if (run.goal.budget?.expansions !== undefined) {
         expect(run.goal.budget.expansions, "the small budget stays small").toBeGreaterThanOrEqual(1);
         expect(run.goal.budget.expansions, "the small budget stays small").toBeLessThanOrEqual(4);
@@ -929,13 +933,13 @@ test.describe("packaged-m10-evolve-real (windows-amd64)", { tag: [...realTags] }
 
   /**
    * E2E-META
-   * Purpose: Verify a live configured model's confirm checkpoint can be adjusted with unique feedback, the next real request carries it, and a stopped small search keeps inputs without duplicates or revival across reload and relaunch.
+   * Purpose: Verify a live configured model's confirm checkpoint adjustment affects only the current step (the next checkpoint still waits), the next real request carries the feedback, and a stopped small search keeps inputs without duplicates or revival across reload and relaunch.
    * Steps:
    *   1. Launch the installed client in isolated dirs, register the real model from .env without a loopback stub, and require the evolve sidecar ready.
    *   2. Send `/evolve-design` with checkpoints enabled from the create dialog and wait for the live model's confirm checkpoint card.
-   *   3. Click Adjust, send one unique feedback note, and read the next run's prompt manifest CAS inputs to require the feedback in the real model request.
+   *   3. Click Adjust, send one unique feedback note, read the next run's prompt manifest CAS inputs to require the feedback, and assert the next checkpoint still waits with no cascade approval.
    *   4. Confirm checkpoints via the cards until the live model creates the small search, stop it after a candidate, and compare UI/API/disk candidates.
-   *   5. Reload the window and relaunch the client on the same isolated dirs; require the same terminal run and candidates, no duplicate run/message, and no revival.
+   *   5. Reload the window and relaunch the client on the same isolated dirs; require the same terminal run and candidates, no duplicate run/message/advance, and no revival.
    * Environment: Installed Windows x64 client with HyperBot stack, frozen Evolve sidecar, isolated userData/dataDir and real model endpoint from .env.
    * Type: real
    * LLM: Live OpenAI-compatible model from E2E_LLM_BASE_URL/E2E_LLM_MODEL/E2E_LLM_TOKEN emits checkpoints and calls create_evolve_run.
@@ -1067,8 +1071,18 @@ test.describe("packaged-m10-evolve-real (windows-amd64)", { tag: [...realTags] }
         };
         return detail.messages.filter((message) => message.role === "user" && message.content === `我想调整这一步：${note}`).length;
       }, { timeout: 30_000, message: "the unique feedback is persisted exactly once" }).toBe(1);
+      const postsAfterAdjust = messagePosts.length;
       const feedbackTerminal = await waitForSessionRunTerminal(win, client, sessionId, feedbackRun.id, deadline);
       expect(feedbackTerminal.status, "the live model completes the adjusted design turn").toBe("completed");
+      // Adjusting one step does not approve or advance the next one: any next
+      // confirm checkpoint still waits for the reader and no cascade POST appears.
+      const nextWaitingCard = await visibleConfirmCard(win);
+      if (nextWaitingCard) {
+        expect(nextWaitingCard.step, "the next checkpoint is a later step").toBeGreaterThan(1);
+        await expect(nextWaitingCard.card).toContainText("检查点等待确认");
+        await expect(nextWaitingCard.card.getByRole("button", { name: "确认，继续", exact: true })).toBeEnabled({ timeout: 30_000 });
+      }
+      expect(messagePosts.length, "one adjustment produces at most one advance until the next checkpoint is answered").toBe(postsAfterAdjust);
 
       // The next real model request carries that feedback: read the run's
       // prompt manifest and its CAS-backed input messages.
@@ -1229,6 +1243,7 @@ test.describe("packaged-m10-evolve-real (windows-amd64)", { tag: [...realTags] }
         .filter((message) => message.role === "user" && /^确认检查点 \d+(?:\/\d+)?，继续。$/u.test(message.content))
         .map((message) => message.content);
       const confirmSnapshot = [...confirmMessages];
+      expect(new Set(confirmSnapshot).size, "each checkpoint step is confirmed once").toBe(confirmSnapshot.length);
       metrics.run = { id: searchId, status: current.status, candidates: candidateHashes.length, events: eventCount, nodes: nodeIndexes.size };
 
       // Refresh the window: the same terminal run and candidates stay, no
