@@ -299,6 +299,29 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const [dragging, setDragging] = useState(false);
   const [file, setFile] = useState<File>(), [inspection, setInspection] = useState<PackageInspection>();
   const [inspectedProject, setInspectedProject] = useState<string>();
+  /** The project that parsed the finished inspection in `inspection`, paired
+   *  with the checksum needed to hand its staged upload back. A ref lets the
+   *  close and unmount paths see it even after the visible state is cleared,
+   *  and keeps the receipt on the project that owns it when the destination
+   *  select has moved on. */
+  const inspectionReceipt = useRef<{ project: string; checksum?: string } | undefined>(undefined);
+  const discardInspectionReceipt = useCallback(() => {
+    const receipt = inspectionReceipt.current;
+    inspectionReceipt.current = undefined;
+    if (receipt?.checksum) {
+      // The receipt belongs to the project that parsed the upload, not to the
+      // destination currently selected for a later import.
+      void discardInspection(client, receipt.project, receipt.checksum).catch(() => undefined);
+    }
+  }, [client]);
+  /** Clear the visible inspection and its receipt. `discard` is false only
+   *  when a successful import already consumed the staged upload. */
+  const dropInspection = useCallback((discard = true) => {
+    if (discard) discardInspectionReceipt();
+    else inspectionReceipt.current = undefined;
+    setInspection(undefined);
+    setInspectedProject(undefined);
+  }, [discardInspectionReceipt]);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   /** Inspection is busy too, but unlike import/export it can be abandoned: the
    *  dialog's close paths stay enabled while the server parses the file. */
@@ -327,11 +350,9 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       controller.abort();
     }
     // A finished inspection is only useful to the dialog that showed it. Closing
-    // the dialog hands the staged upload back now instead of waiting for its TTL.
-    if (projectId && inspection?.packageChecksum && inspectedProject === projectId) {
-      void discardInspection(client, projectId, inspection.packageChecksum).catch(() => undefined);
-    }
-    setInspection(undefined); setInspectedProject(undefined);
+    // the dialog hands the staged upload back against the project that parsed it,
+    // even if the destination select has moved to another project since.
+    dropInspection();
     setError(""); setDialog(undefined);
   }
   // The preview service's own sentence: shown under 技术细节/Technical details, never as
@@ -534,11 +555,14 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     // A dialog that unmounts mid-inspection aborts its request; the server stops
     // parsing and removes the staged upload.
     const controller = inspectionAbort.current;
-    if (!controller) return;
-    inspectionAbort.current = undefined;
-    inspectingRef.current = false;
-    controller.abort();
-  }, []);
+    if (controller) {
+      inspectionAbort.current = undefined;
+      inspectingRef.current = false;
+      controller.abort();
+    }
+    // A finished inspection still staged belongs to the dialog that unmounted.
+    discardInspectionReceipt();
+  }, [discardInspectionReceipt]);
 
   useEffect(() => {
     if (!request) return;
@@ -552,14 +576,14 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       setBusy(false);
       pendingInspection.abort();
     }
-    setImportProjectId(""); setInspectedProject(undefined);
-    setDialog(request.kind); setDetail(undefined); setPreview(undefined); setPreviewSelection(undefined); setEstimating(false); previewScope.current = ""; setPair(undefined); setScopeGone(false); setError(""); setFiles(undefined); setFile(undefined); setInspection(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
+    dropInspection(); setImportProjectId("");
+    setDialog(request.kind); setDetail(undefined); setPreview(undefined); setPreviewSelection(undefined); setEstimating(false); previewScope.current = ""; setPair(undefined); setScopeGone(false); setError(""); setFiles(undefined); setFile(undefined); setLevel("necessary"); setGraph(false); setAcknowledgedLimitKey(undefined); setMessageId(request.messageId ?? "");
     // Every open starts a fresh bounded wait: a stalled preview from the previous
     // open must not greet the user as already exhausted (#1235 review 2, F11).
     pendingTries.current = 0; pendingScope.current = ""; setPreviewStalled(false);
     if (request.sessionId) void getSession(client, request.sessionId).then(value => { if (active) setDetail(value); }).catch(reason => { if (active) setError(reason?.status === 404 ? t.sourceUnavailable : String(reason.message ?? reason)); });
     return () => { active = false; };
-  }, [client, request]);
+  }, [client, dropInspection, request]);
 
   useEffect(() => {
     if (!dialog) return;
@@ -741,7 +765,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   async function inspectSelected(selected: File) {
     const previous = inspectionAbort.current;
     if (previous) previous.abort();
-    setFile(selected); setInspection(undefined); setInspectedProject(undefined);
+    dropInspection(); setFile(selected);
     if (!projectId) return;
     const controller = new AbortController();
     inspectionAbort.current = controller;
@@ -756,6 +780,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
         if (next?.packageChecksum) void discardInspection(client, projectId, next.packageChecksum).catch(() => undefined);
         return;
       }
+      inspectionReceipt.current = next?.packageChecksum ? { project: projectId, checksum: next.packageChecksum } : undefined;
       setInspection(next); setInspectedProject(projectId);
     } catch (reason) {
       if (controller.signal.aborted || isAbortError(reason) || inspectionAbort.current !== controller) return;
@@ -958,7 +983,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
               <div className="research-file-card-header">
                 <span aria-hidden="true" className="research-file-card-icon"><svg fill="none" height="20" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="20"><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v5h4" /></svg></span>
                 <span className="research-file-card-body"><b>{file.name}</b><span>{formatBytes(file.size)}</span></span>
-                <label className="research-file-card-reselect">{t.reselect}<input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; if (selected) void inspectSelected(selected); else { setFile(undefined); setInspection(undefined); setInspectedProject(undefined); } }} /></label>
+                <label className="research-file-card-reselect">{t.reselect}<input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; if (selected) void inspectSelected(selected); else { dropInspection(); setFile(undefined); } }} /></label>
               </div>
               {inspection ? <>
                 <p className="research-import-meta">{inspection.manifest.source.title ? <><b>{inspection.manifest.source.title}</b> · </> : null}{inspection.objectCount} {t.objects} · {t.recordsBytes} {formatBytes(inspection.recordsBytes)}</p>
@@ -977,7 +1002,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
 
             </div>
           ) : (
-            <label className={`research-package-upload${dragging ? " is-dragging" : ""}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); const selected = event.dataTransfer.files[0]; if (!selected || busy) return; void inspectSelected(selected); }}><svg aria-hidden="true" className="research-upload-icon" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11a3 3 0 0 1 3-3h8l4 4h12a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><circle cx="31" cy="13" r="7" fill="white"/><path d="M31 9v8m-4-4h8"/></svg><strong>{t.choose}</strong><span>{t.dropHint}</span><input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; if (selected) void inspectSelected(selected); else { setFile(undefined); setInspection(undefined); setInspectedProject(undefined); } }} /></label>
+            <label className={`research-package-upload${dragging ? " is-dragging" : ""}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); const selected = event.dataTransfer.files[0]; if (!selected || busy) return; void inspectSelected(selected); }}><svg aria-hidden="true" className="research-upload-icon" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11a3 3 0 0 1 3-3h8l4 4h12a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><circle cx="31" cy="13" r="7" fill="white"/><path d="M31 9v8m-4-4h8"/></svg><strong>{t.choose}</strong><span>{t.dropHint}</span><input className="research-package-upload-input" type="file" accept=".sdresearch" disabled={busy} onChange={event => { const selected = event.target.files?.[0]; if (selected) void inspectSelected(selected); else { dropInspection(); setFile(undefined); } }} /></label>
           )}
         </> : <p>{t.branchHint}</p>}
         {error ? <div role="alert" className="research-package-error">
@@ -1008,7 +1033,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
           else if (task.status === "failed") { const message = taskErrorMessage(task.error); patchExport(task.id, { phase: "pack-failed", error: message ?? t.failed, rawError: task.error }); pushFlash("error", message ?? t.failed); }
           else if (task.status === "canceled") { patchExport(task.id, { phase: "canceled" }); pushFlash("neutral", t.exportCanceled); }
         });
-        else if (file && projectId) void perform(async () => { const result = await importPackage(client, projectId, file, inspectedProject === projectId ? inspection?.packageChecksum : undefined); setInspection(undefined); setInspectedProject(undefined); await onRefresh(); setDialog(undefined); const source = result.importedSessionIds[0]; if (source) onOpen(source);
+        else if (file && projectId) void perform(async () => { const consumedChecksum = inspectedProject === projectId ? inspection?.packageChecksum : undefined; const result = await importPackage(client, projectId, file, consumedChecksum); dropInspection(consumedChecksum === undefined); await onRefresh(); setDialog(undefined); const source = result.importedSessionIds[0]; if (source) onOpen(source);
           // A dialog that just closes is indistinguishable from an import that
           // did nothing (#1626). Say which of the two happened: the original
           // session was opened because the package is already here, or the

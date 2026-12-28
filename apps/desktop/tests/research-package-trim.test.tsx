@@ -1619,3 +1619,130 @@ test("an import in flight keeps the close paths locked and never discards the re
     assert.equal(calls.some((call) => call.method === "DELETE"), false, "a successful import never discards its receipt");
   });
 });
+
+
+test("closing after switching the import destination discards the project that owns the inspection", async (context) => {
+  const calls: InspectCall[] = [];
+  const client = {
+    request: async (path: string, init?: { method?: string }) => {
+      calls.push({ path, method: init?.method });
+      if (path.includes("/inspect") && init?.method === "POST") return inspectionBody("checked/hash");
+      if (path.includes("/inspect") && init?.method === "DELETE") return { discarded: true };
+      return {};
+    },
+  } as never;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props,
+    client,
+    projects: [{ id: "p1", name: "P1" }, { id: "p2", name: "P2" }] as never,
+    request: { kind: "import", projectId: "p1" },
+  }), async (view) => {
+    await choosePackage(view);
+    const destination = view.root.findAllByProps({ className: "research-import-select" })[0]!;
+    await act(async () => {
+      (destination.props.onChange as (event: unknown) => void)({ target: { value: "p2" } });
+      await settleMicrotasks();
+    });
+    const close = view.root.findAllByProps({ className: "modal-close" })[0]!;
+    await act(async () => {
+      (close.props.onClick as () => void)();
+      await settleMicrotasks();
+    });
+    const discard = calls.find((call) => call.method === "DELETE");
+    assert.ok(discard, "closing hands back the upload against the inspected project");
+    assert.equal(discard!.path, "/api/projects/p1/research-package/inspect?inspectionChecksum=checked%2Fhash");
+    assert.equal(calls.some((call) => call.method === "DELETE" && call.path.includes("/projects/p2/")), false,
+      "the destination select does not decide who owns the receipt");
+    assert.equal(importDialog(view) === undefined ? 0 : 1, 0);
+  });
+});
+
+test("clearing the selected import file discards its finished inspection", async (context) => {
+  const calls: InspectCall[] = [];
+  const client = {
+    request: async (path: string, init?: { method?: string }) => {
+      calls.push({ path, method: init?.method });
+      if (path.includes("/inspect") && init?.method === "POST") return inspectionBody("checked/hash");
+      if (path.includes("/inspect") && init?.method === "DELETE") return { discarded: true };
+      return {};
+    },
+  } as never;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props,
+    client,
+    request: { kind: "import", projectId: "p1" },
+  }), async (view) => {
+    await choosePackage(view);
+    const reselect = view.root.findAllByProps({ type: "file" })[0]!;
+    await act(async () => {
+      (reselect.props.onChange as (event: unknown) => void)({ target: { files: [] } });
+      await settleMicrotasks();
+    });
+    const discard = calls.find((call) => call.method === "DELETE");
+    assert.ok(discard, "clearing the file hands back the upload it inspected");
+    assert.equal(discard!.path, "/api/projects/p1/research-package/inspect?inspectionChecksum=checked%2Fhash");
+    assert.equal(view.root.findAllByProps({ className: "research-file-card" }).length, 0);
+  });
+});
+
+test("unmounting the import dialog after inspection discards the staged upload", async (context) => {
+  const calls: InspectCall[] = [];
+  const client = {
+    request: async (path: string, init?: { method?: string }) => {
+      calls.push({ path, method: init?.method });
+      if (path.includes("/inspect") && init?.method === "POST") return inspectionBody("checked/hash");
+      if (path.includes("/inspect") && init?.method === "DELETE") return { discarded: true };
+      return {};
+    },
+  } as never;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props,
+    client,
+    request: { kind: "import", projectId: "p1" },
+  }), async (view) => {
+    await choosePackage(view);
+    assert.ok(rendered(view).includes("pkg"), "the completed inspection is on screen before unmount");
+  });
+  const discard = calls.find((call) => call.method === "DELETE");
+  assert.ok(discard, "unmount hands back the finished inspection");
+  assert.equal(discard!.path, "/api/projects/p1/research-package/inspect?inspectionChecksum=checked%2Fhash");
+});
+
+test("importing into another destination discards the earlier inspection", async (context) => {
+  const calls: InspectCall[] = [];
+  const client = {
+    request: async (path: string, init?: { method?: string }) => {
+      calls.push({ path, method: init?.method });
+      if (path.includes("/inspect") && init?.method === "POST") return inspectionBody("checked/hash");
+      if (path.includes("/inspect") && init?.method === "DELETE") return { discarded: true };
+      if (path.includes("/import") && init?.method === "POST") return { importedSessionIds: ["s9"], alreadyImported: false };
+      return {};
+    },
+  } as never;
+  await withView(context, React.createElement(ResearchPackage, {
+    ...props,
+    client,
+    projects: [{ id: "p1", name: "P1" }, { id: "p2", name: "P2" }] as never,
+    request: { kind: "import", projectId: "p1" },
+  }), async (view) => {
+    await choosePackage(view);
+    const destination = view.root.findAllByProps({ className: "research-import-select" })[0]!;
+    await act(async () => {
+      (destination.props.onChange as (event: unknown) => void)({ target: { value: "p2" } });
+      await settleMicrotasks();
+    });
+    const primary = view.root.findAllByProps({ className: "primary-button" })[0]!;
+    assert.equal(primary.props.disabled, false, "the inspected file can be imported into the chosen destination");
+    await act(async () => {
+      (primary.props.onClick as () => void)();
+      await settleMicrotasks();
+    });
+    const imported = calls.find((call) => call.method === "POST" && call.path.includes("/import"));
+    assert.ok(imported);
+    assert.equal(imported!.path, "/api/projects/p2/research-package/import",
+      "a different destination imports the file itself, not the other project's receipt");
+    const discard = calls.find((call) => call.method === "DELETE");
+    assert.ok(discard, "the unused inspection is handed back after the import succeeds");
+    assert.equal(discard!.path, "/api/projects/p1/research-package/inspect?inspectionChecksum=checked%2Fhash");
+  });
+});
