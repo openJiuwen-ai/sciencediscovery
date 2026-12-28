@@ -609,6 +609,12 @@ export async function closeAutomationPanel(win: Page): Promise<void> {
     if (await close.count() === 0) break;
     await close.click();
   }
+  if (await win.locator(".automation-panel").count() > 0) {
+    // The list view draws no tab close button; collapsing the workspace closes the panel.
+    const collapse = win.locator(".panel-head-actions .panel-icon-button").first();
+    await expect(collapse).toBeVisible({ timeout: 10_000 });
+    await collapse.click();
+  }
   await expect(win.locator(".automation-panel")).toHaveCount(0);
 }
 

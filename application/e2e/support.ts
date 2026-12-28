@@ -656,7 +656,7 @@ export async function configureModelThroughFirstRunUi(
   { timeout: 90_000 }).catch(() => undefined);
 
   let verdict: { ok?: boolean; category?: string; providerStatus?: number } = {};
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
     const probe = win.waitForResponse(response => {
       const path = new URL(response.url()).pathname;
       return response.request().method() === "POST"
@@ -668,8 +668,8 @@ export async function configureModelThroughFirstRunUi(
     if (verdict.ok) break;
     const transient = (verdict.category === "provider_error" && [429, 502, 503, 504].includes(Number(verdict.providerStatus)))
       || verdict.category === "network" || verdict.category === "timeout";
-    if (!transient || attempt === 2) break;
-    await win.waitForTimeout(3_000);
+    if (!transient || attempt === 5) break;
+    await win.waitForTimeout(5_000);
   }
   expect(verdict.ok, `First-run model probe: ${verdict.category ?? "unknown"} (provider HTTP ${verdict.providerStatus ?? "n/a"})`)
     .toBe(true);
