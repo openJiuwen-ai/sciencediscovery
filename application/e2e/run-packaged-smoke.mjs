@@ -61,6 +61,56 @@ function loadRealLlmEnvFromDotEnv() {
   }
 }
 
+function summarizeReportTests(report) {
+  const tests = [];
+  const walk = (suites, parents) => {
+    for (const suite of suites ?? []) {
+      const titlePath = [...parents, suite.title].filter(Boolean);
+      for (const spec of suite.specs ?? []) {
+        for (const test of spec.tests ?? []) {
+          const annotations = Array.isArray(test.annotations) ? test.annotations : [];
+          const results = Array.isArray(test.results) ? test.results : [];
+          const status = String(test.status ?? results.at(-1)?.status ?? "unknown");
+          const blockedAnnotation = annotations.some((annotation) => annotation.type === "BLOCKED");
+          tests.push({
+            title: [...titlePath, spec.title].join(" > "),
+            status,
+            blockedAnnotation,
+            annotations,
+            results,
+          });
+        }
+      }
+      walk(suite.suites ?? [], titlePath);
+    }
+  };
+  walk(report?.suites, []);
+  const passed = tests.filter((test) => test.status === "expected" && test.results.some((result) => result.status === "passed"));
+  const failed = tests.filter((test) => test.status === "unexpected"
+    || test.results.some((result) => ["failed", "timedOut", "interrupted"].includes(String(result.status))));
+  const flaky = tests.filter((test) => test.status === "flaky");
+  const blocked = tests.filter((test) => test.status === "skipped" && test.blockedAnnotation);
+  const unannotatedSkipped = tests.filter((test) => test.status === "skipped" && !test.blockedAnnotation);
+  return {
+    total: tests.length,
+    passed: passed.length,
+    failed: failed.length,
+    flaky: flaky.length,
+    blocked: blocked.length,
+    unannotatedSkipped: unannotatedSkipped.length,
+    blockedCases: blocked.map((test) => ({
+      title: test.title,
+      reason: test.annotations.find((annotation) => annotation.type === "BLOCKED")?.description ?? "",
+    })),
+    failedCases: failed.map((test) => test.title),
+    subitemBlocked: tests
+      .filter((test) => test.status === "expected" && test.blockedAnnotation)
+      .flatMap((test) => test.annotations
+        .filter((annotation) => annotation.type === "BLOCKED")
+        .map((annotation) => ({ title: test.title, reason: annotation.description ?? "" }))),
+  };
+}
+
 function parseArgs(argv) {
   const opts = { installer: "", exe: "", tier: "l4", biomni: false, drb59: false, gaia: false, m14: false };
   for (let i = 0; i < argv.length; i += 1) {
@@ -323,19 +373,31 @@ async function run() {
     }
 
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
-    const expected = opts.m14 ? 4 : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
+    const m14Expected = 27;
+    const m14Summary = opts.m14 && report ? summarizeReportTests(report) : undefined;
+    const expected = opts.m14 ? m14Expected : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
       : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6) : 2;
-    const passed = pw.status === 0 && uninstallOk && installedProcessesStopped && report?.stats?.expected === expected
-      && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0;
+    const passed = opts.m14
+      ? pw.status === 0 && uninstallOk && installedProcessesStopped && m14Summary !== undefined
+        && m14Summary.total === m14Expected && m14Summary.failed === 0 && m14Summary.flaky === 0
+        && m14Summary.unannotatedSkipped === 0 && m14Summary.passed + m14Summary.blocked === m14Expected
+      : pw.status === 0 && uninstallOk && installedProcessesStopped && report?.stats?.expected === expected
+        && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0;
+    const allBlocked = opts.m14 && passed && m14Summary?.blocked === m14Expected;
+    const result = passed ? (opts.m14 && m14Summary.blocked > 0 ? (allBlocked ? "BLOCKED" : "PASS_WITH_BLOCKED") : "PASS") : "FAIL";
     writeSummary(resultsRoot, {
       mode: "packaged",
       platform: process.platform,
       executable: exePath,
-      status: passed ? "passed" : "failed",
-      result: passed ? "PASS" : "FAIL",
+      status: allBlocked ? "blocked" : passed ? "passed" : "failed",
+      result,
       playwrightExitCode: pw.status,
       uninstallOk,
       installedProcessesStopped,
+      ...(opts.m14 ? {
+        expectedCases: m14Expected,
+        caseSummary: m14Summary,
+      } : {}),
       ...([uninstallFailure, processCleanupFailure].filter(Boolean).length
         ? { cleanupFailure: [uninstallFailure, processCleanupFailure].filter(Boolean).join("; ") }
         : {}),
