@@ -672,6 +672,123 @@ test("a refresh refused after another window rotated adopts that window's sessio
   assert.equal(next?.refreshToken, "refresh-2");
 });
 
+function deferredRefreshFetch(): {
+  fetchImpl: typeof fetch;
+  started: Promise<void>;
+  release: (response: Response) => void;
+} {
+  let release!: (response: Response) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const fetchImpl = ((_input: string | URL | Request, _init?: RequestInit) => {
+    markStarted();
+    return new Promise<Response>((resolve) => { release = resolve; });
+  }) as typeof fetch;
+  return { fetchImpl, started, release: (response) => release(response) };
+}
+
+const jsonResponse = (body: unknown): Response => new Response(JSON.stringify(body), {
+  headers: { "content-type": "application/json" },
+  status: 200,
+});
+
+test("a refresh that returns after clearSession is discarded and does not restore the stored session", async () => {
+  memoryStorage();
+  const expired = session({
+    accessToken: "old-access",
+    refreshToken: "refresh-1",
+    accessExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+  });
+  saveSession(expired);
+  const pendingFetch = deferredRefreshFetch();
+
+  const pending = ensureFreshAccountSession(expired, {
+    baseUrl: "https://accounts.example.test",
+    fetchImpl: pendingFetch.fetchImpl,
+  });
+  await pendingFetch.started;
+  clearSession();
+  assert.equal(readSession(), undefined);
+  pendingFetch.release(jsonResponse(accountSession()));
+
+  assert.equal(await pending, undefined, "a late refresh result must be discarded");
+  assert.equal(readSession(), undefined, "signing out must not be undone by the late response");
+});
+
+test("a late refresh response after sign-out never reaches the refresh loop callback", async () => {
+  memoryStorage();
+  const expired = session({
+    accessToken: "old-access",
+    refreshToken: "refresh-1",
+    accessExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+  });
+  saveSession(expired);
+  const pendingFetch = deferredRefreshFetch();
+  const adopted: UserSession[] = [];
+  let markFinished!: () => void;
+  const finished = new Promise<void>((resolve) => { markFinished = resolve; });
+  const loop = startSessionRefreshLoop({
+    session: expired,
+    ensureFresh: async (current) => {
+      const next = await ensureFreshAccountSession(current, {
+        baseUrl: "https://accounts.example.test",
+        fetchImpl: pendingFetch.fetchImpl,
+      });
+      markFinished();
+      return next;
+    },
+    onSession: (next) => adopted.push(next),
+    now: () => Date.now(),
+    setTimer: () => 1,
+    clearTimer: () => undefined,
+  });
+  try {
+    loop.wake();
+    await pendingFetch.started;
+    clearSession();
+    pendingFetch.release(jsonResponse(accountSession()));
+    await finished;
+    await settle();
+    await settle();
+    assert.deepEqual(adopted, [], "onSession must not restore the signed-out account");
+    assert.equal(readSession(), undefined);
+  } finally {
+    loop.stop();
+  }
+});
+
+test("a late refresh from a signed-out account cannot overwrite a newer signed-in session", async () => {
+  memoryStorage();
+  const old = session({
+    userId: 7,
+    openId: "old-openid",
+    accessToken: "old-access",
+    refreshToken: "old-refresh",
+    accessExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+  });
+  saveSession(old);
+  const pendingFetch = deferredRefreshFetch();
+
+  const pending = ensureFreshAccountSession(old, {
+    baseUrl: "https://accounts.example.test",
+    fetchImpl: pendingFetch.fetchImpl,
+  });
+  await pendingFetch.started;
+  clearSession();
+  const fresh = futureSession({
+    userId: 8,
+    openId: "new-openid",
+    displayName: "New user",
+    accessToken: "new-access",
+    refreshToken: "new-refresh",
+  });
+  saveSession(fresh);
+  pendingFetch.release(jsonResponse(accountSession()));
+
+  assert.equal(await pending, undefined, "the old account's refresh must be discarded");
+  assert.deepEqual(readSession(), fresh, "the newer account session must stay intact");
+});
+
 test("a refused refresh with no stored rotation is still a denial", async () => {
   memoryStorage();
   const stale = futureSession({ accessToken: "stale-access", refreshToken: "refresh-1" });

@@ -213,6 +213,63 @@ test("a denied refresh keeps its account error classification so the caller can 
   assert.equal(f.requests.length, 1);
 });
 
+test("an in-flight refresh answered after sign-out does not restore the cleared Desktop session", async t => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const f = await fixture(t, async row => {
+    if (row.path === "/account/v1/auth/refresh") {
+      await gate;
+      return { body: session("late-access", "late-refresh") };
+    }
+    return { status: 404, body: { error: { code: "not_found" } } };
+  });
+  const old = saveExpired();
+  const pending = ensureFreshAccountSession(old, f.options);
+  try {
+    while (f.requests.length === 0) await new Promise(resolve => setImmediate(resolve));
+    clearSession();
+    assert.equal(existsSync(f.file), false);
+  } finally {
+    release();
+  }
+  assert.equal(await pending, undefined);
+  assert.equal(readSession(), undefined);
+  assert.equal(existsSync(f.file), false);
+});
+
+test("a late refresh cannot overwrite the Desktop session saved for the next account", async t => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const f = await fixture(t, async row => {
+    if (row.path === "/account/v1/auth/refresh") {
+      await gate;
+      return { body: session("old-late-access", "old-late-refresh") };
+    }
+    return { status: 404, body: { error: { code: "not_found" } } };
+  });
+  const old = saveExpired(session("old-access", "old-refresh"));
+  const fresh = accountSessionToUserSession(session("new-access", "new-refresh", {
+    user: {
+      id: 62, openid: "next-account-id", openidTail: "t-next", displayName: "Next researcher",
+      avatarUrl: null, email: "next@example.test", status: 0, createdAt, lastLoginAt: null,
+    },
+  }));
+  const pending = ensureFreshAccountSession(old, f.options);
+  try {
+    while (f.requests.length === 0) await new Promise(resolve => setImmediate(resolve));
+    clearSession();
+    saveSession(fresh);
+    assert.equal(readSession()?.userId, 62);
+    assert.equal(readSession()?.refreshToken, "new-refresh");
+  } finally {
+    release();
+  }
+  assert.equal(await pending, undefined);
+  assert.equal(readSession()?.userId, 62);
+  assert.equal(readSession()?.accessToken, "new-access");
+  assert.equal(readSession()?.refreshToken, "new-refresh");
+});
+
 test("logout sends only the current bearer credential and makes the same remote profile session unavailable", async t => {
   const account = session("logout-access", "logout-refresh");
   let revoked = false;
