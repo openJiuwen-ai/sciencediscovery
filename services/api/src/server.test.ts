@@ -4676,7 +4676,7 @@ test("a pressed run that carries a composer reference reaches the turn that read
   );
 });
 
-test("a pressed run with a local_path reference registers the read-only mount before the running turn reads it", async (context) => {
+test("a pressed run with a local_path reference registers the read-only mount before the running turn reads it", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `pressed-run-local-context-${Date.now()}-${process.pid}`);
   const contextRoot = resolve(process.cwd(), ".tmp", `pressed-run-local-context-file-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
