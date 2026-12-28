@@ -31,6 +31,7 @@ test("R2-APP-014 actual native sign-in rejects foreign origin and wrong nonce be
   await expect.poll(() => accounts.starts.length).toBe(1);
   const callback = new URL(accounts.starts[0]);
   expect(callback.hostname).toBe("127.0.0.1"); expect(callback.pathname).toMatch(/^\/callback\/[A-Za-z0-9_-]+$/);
+  const flowId = callback.pathname.replace(/^\/callback\//, "");
   const endpoint = new URL(callback.href); endpoint.pathname = callback.pathname.replace("/callback/", "/result/");
   const post = (url: string, origin: string, ticket: string) => fetch(url, { method: "POST", headers: { origin, "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: JSON.stringify({ ticket }), signal: AbortSignal.timeout(3000) });
   expect((await post(`${callback.origin}/result/owned-wrong-nonce`, callback.origin, "wrong-nonce-ticket")).status).toBe(404);
@@ -40,7 +41,7 @@ test("R2-APP-014 actual native sign-in rejects foreign origin and wrong nonce be
   expect((await post(endpoint.href, callback.origin, accounts.ticket)).status).toBe(200);
   await expect.poll(() => accounts.exchanged).toEqual([accounts.ticket]);
   await expect.poll(() => native.renderer(() => document.querySelector(".account-hero h1")?.textContent)).toBe("Owned native account");
-  expect(await native.renderer(() => (window as any).round2SignInResults)).toEqual([{ ticket: accounts.ticket }]);
+  expect(await native.renderer(() => (window as any).round2SignInResults)).toEqual([{ flowId, ticket: accounts.ticket }]);
   expect(await native.renderer(() => localStorage.getItem("sciencediscovery-token"))).toBe(product.token);
   const persisted = await native.renderer(() => JSON.parse((window as any).sdShell.accountSessionStorage.getItem("sciencediscovery-session")));
   expect(persisted).toMatchObject({ displayName: "Owned native account", accessToken: accounts.accessToken, refreshToken: accounts.refreshToken });

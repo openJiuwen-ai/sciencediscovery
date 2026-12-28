@@ -32,13 +32,17 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 
-/** What the browser posted back: a ticket, or the service's failure marker. */
+/** What the browser posted back, tied to the flow that accepted it. */
 export interface SignInResult {
+  /** Per-flow nonce, matching the callback URL this result belongs to. */
+  flowId: string;
   ticket?: string;
   error?: string;
 }
 
 export interface SignInCallbackServer {
+  /** Opaque per-flow identifier, carried on the forwarded result too. */
+  flowId: string;
   /** The `returnUrl` handed to the account service. */
   callbackUrl: string;
   /** Stop accepting requests and release the port. Idempotent. */
@@ -170,7 +174,13 @@ export function startSignInCallbackServer(
   options: StartSignInCallbackOptions,
 ): Promise<SignInCallbackServer> {
   return new Promise((resolve, reject) => {
-    let finished = false;
+    /** No further result may be accepted once this is true (accepted, stopped,
+     *  timed out, or failed). Checked synchronously with state changes. */
+    let terminated = false;
+    /** True only when a posted result won the flow; distinguishes a duplicate
+     *  post (409) from one that arrived after cancel/timeout (410). */
+    let accepted = false;
+    let serverClosed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     /** Unguessable per flow: it is what ties a posted result to this sign-in,
      *  so another page (or another local process) cannot settle it. */
@@ -178,7 +188,19 @@ export function startSignInCallbackServer(
     /** This server's own origin, known once it is listening. */
     let selfOrigin = "";
 
+    const rejectClosed = (response: ServerResponse): void => {
+      if (accepted) {
+        send(response, 409, "application/json; charset=utf-8", '{"ok":false,"error":"already_received"}', { connection: "close" });
+      } else {
+        send(response, 410, "application/json; charset=utf-8", '{"ok":false,"error":"flow_closed"}', { connection: "close" });
+      }
+    };
+
     const server = createServer((request, response) => {
+      if (terminated) {
+        rejectClosed(response);
+        return;
+      }
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (request.method === "GET" && url.pathname === `/callback/${nonce}`) {
         send(response, 200, "text/html; charset=utf-8", CALLBACK_PAGE, PAGE_HEADERS);
@@ -204,6 +226,12 @@ export function startSignInCallbackServer(
           return;
         }
         void readBody(request).then((text) => {
+          if (terminated) {
+            // stop()/timeout may have fired while the body was still arriving;
+            // the request must not settle a flow that is already over.
+            rejectClosed(response);
+            return;
+          }
           let body: { ticket?: unknown; error?: unknown };
           try {
             body = JSON.parse(text) as { ticket?: unknown; error?: unknown };
@@ -217,18 +245,28 @@ export function startSignInCallbackServer(
             send(response, 400, "application/json; charset=utf-8", '{"ok":false,"error":"missing_result"}');
             return;
           }
-          if (finished) {
-            // A second post cannot spend a second ticket: the first one won.
-            send(response, 409, "application/json; charset=utf-8", '{"ok":false,"error":"already_received"}');
+          if (terminated) {
+            rejectClosed(response);
             return;
           }
-          finished = true;
-          send(response, 200, "application/json; charset=utf-8", '{"ok":true}');
+          accepted = true;
+          terminated = true;
+          send(response, 200, "application/json; charset=utf-8", '{"ok":true}', { connection: "close" });
           options.log?.(ticket ? "sign-in callback: ticket received" : `sign-in callback: ${error || "failed"}`);
-          options.onResult(ticket ? { ticket } : { error: error || "sign-in failed" });
-          stop();
+          try {
+            const result: SignInResult = ticket
+              ? { flowId: nonce, ticket }
+              : { flowId: nonce, error: error || "sign-in failed" };
+            options.onResult(result);
+          } finally {
+            stop();
+          }
           return;
         }).catch(() => {
+          if (terminated) {
+            rejectClosed(response);
+            return;
+          }
           send(response, 400, "application/json; charset=utf-8", '{"ok":false,"error":"invalid_body"}');
         });
         return;
@@ -237,18 +275,21 @@ export function startSignInCallbackServer(
     });
 
     function stop(): void {
+      terminated = true;
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
       }
-      server.close();
+      if (serverClosed) return;
+      serverClosed = true;
+      if (server.listening) server.close();
+      server.closeIdleConnections();
       server.unref();
     }
 
     server.on("error", (error) => {
-      if (finished) return;
-      finished = true;
-      if (timer !== undefined) clearTimeout(timer);
+      if (terminated) return;
+      stop();
       reject(error);
     });
 
@@ -263,13 +304,13 @@ export function startSignInCallbackServer(
       }
       selfOrigin = `http://127.0.0.1:${address.port}`;
       timer = setTimeout(() => {
-        if (finished) return;
-        finished = true;
+        if (terminated) return;
         options.log?.("sign-in callback timed out");
         stop();
       }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
       timer.unref?.();
       resolve({
+        flowId: nonce,
         callbackUrl: `${selfOrigin}/callback/${nonce}`,
         stop,
       });

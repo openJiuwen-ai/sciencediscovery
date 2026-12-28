@@ -54,11 +54,16 @@ export interface BrowserSignInFlow {
   cancel: () => void;
 }
 
+interface ShellSignInResult extends BrowserSignInResult {
+  flowId: string;
+}
+
 interface AccountSignInBridge {
-  begin: () => Promise<{ callbackUrl: string }>;
+  begin: () => Promise<{ flowId: string; callbackUrl: string }>;
   open: (url: string) => Promise<void>;
-  cancel: () => Promise<void>;
-  onResult: (callback: (result: BrowserSignInResult) => void) => () => void;
+  /** With a flow id, stops only that flow; without one, the shell's active flow. */
+  cancel: (flowId?: string) => Promise<void>;
+  onResult: (callback: (result: ShellSignInResult) => void) => () => void;
 }
 
 function bridge(): AccountSignInBridge | undefined {
@@ -89,6 +94,7 @@ export function startBrowserSignIn(
 
   let unsubscribe: (() => void) | undefined;
   let finished = false;
+  let flowId: string | undefined;
   let settle: (value: BrowserSignInResult | null) => void = () => {};
   const result = new Promise<BrowserSignInResult | null>((resolve) => { settle = resolve; });
 
@@ -106,34 +112,54 @@ export function startBrowserSignIn(
     settle(value);
   };
 
+  /** Tell the shell to release the server this flow no longer wants. Before
+   *  `begin()` resolves there is no id yet, so the shell cancels its active
+   *  attempt; once known, the id scopes the cancel to this flow only. */
+  const cancelFlow = (): void => {
+    if (flowId !== undefined) {
+      void accountSignIn.cancel(flowId).catch(() => undefined);
+    } else {
+      void accountSignIn.cancel().catch(() => undefined);
+    }
+  };
+  /** Cancel only a flow whose id is known: never let a stale attempt cancel
+   *  whatever newer flow the shell may have started meanwhile. */
+  const abandon = (): void => {
+    if (flowId === undefined) return;
+    void accountSignIn.cancel(flowId).catch(() => undefined);
+  };
+
   // The reader can close the browser tab or walk away: without a deadline the
   // page would spin forever, because no callback ever arrives to settle it.
   deadline = setTimeout(() => {
     if (finished) return;
     // Tell the shell to release its loopback server; a late callback must not
     // land on a flow this app has already abandoned.
-    void accountSignIn.cancel().catch(() => undefined);
+    cancelFlow();
     finish({ error: "timeout" });
   }, SIGN_IN_DEADLINE_MS);
   (deadline as { unref?: () => void }).unref?.();
 
   // Subscribe before opening the browser: the callback can arrive before
-  // `open` resolves on a fast sign-in.
-  unsubscribe = accountSignIn.onResult((value) => finish(value));
-  /** Tell the shell to release a server this flow no longer wants. Needed
-   *  separately from `cancel()`: `begin()` may resolve after the reader has
-   *  already given up, and that server would otherwise stay listening. */
-  const abandon = (): void => { void accountSignIn.cancel().catch(() => undefined); };
+  // `open` resolves on a fast sign-in. Results for another flow are ignored.
+  unsubscribe = accountSignIn.onResult((value) => {
+    if (flowId === undefined || value.flowId !== flowId) return;
+    const outcome: BrowserSignInResult = {};
+    if (value.ticket !== undefined) outcome.ticket = value.ticket;
+    if (value.error !== undefined) outcome.error = value.error;
+    finish(outcome);
+  });
   void (async () => {
     try {
-      const { callbackUrl } = await accountSignIn.begin();
+      const started = await accountSignIn.begin();
+      flowId = started.flowId;
       if (finished) {
         // Cancelled while the shell was still starting its callback server:
-        // the server it has just created belongs to no flow, so close it.
+        // the server it has just created belongs to this flow, so close only it.
         abandon();
         return;
       }
-      await accountSignIn.open(buildSignInUrl(callbackUrl));
+      await accountSignIn.open(buildSignInUrl(started.callbackUrl));
     } catch (error) {
       abandon();
       finish({ error: error instanceof Error ? error.message : String(error) });
@@ -148,7 +174,7 @@ export function startBrowserSignIn(
       // is stopped explicitly so a late callback cannot land on a flow this
       // page has already abandoned.
       finish(null);
-      void accountSignIn.cancel().catch(() => undefined);
+      cancelFlow();
     },
   };
 }

@@ -47,6 +47,7 @@ import {
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
+import { SignInFlowController } from "./signin-flow.ts";
 import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileChannelStore, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
 import { parseUpdateChannel, type LocalReleaseIdentity, type UpdateChannel } from "./release-manifest.ts";
 import { cleanupStaleMacUpdateBundles, createReleaseUpdater, parseVersionJson } from "./release-updater.ts";
@@ -2242,29 +2243,40 @@ ipcMain.on("sd-shell:account-session-remove", (event, key: unknown) => {
 // browser. The account service only redirects to an allowed http(s) origin; the
 // deployed service allows `http://127.0.0.1:*`, so the shell receives the
 // single-use ticket on its own one-shot server and forwards it to the renderer.
-let signInCallback: SignInCallbackServer | null = null;
+const signInFlows = new SignInFlowController();
 
-function stopSignInCallback(): void {
-  signInCallback?.stop();
-  signInCallback = null;
+function stopSignInCallback(flowId?: string): void {
+  signInFlows.cancel(flowId);
 }
 
-async function beginSignInCallback(): Promise<{ callbackUrl: string }> {
-  stopSignInCallback();
-  const server = await startSignInCallbackServer({
-    log,
-    onResult: (result) => {
-      signInCallback = null;
-      try {
-        mainWindow?.webContents.send("sd-shell:account-signin-result", result);
-      } catch {
-        // The window closed while the browser was still signing in; the next
-        // launch reads the stored session instead.
-      }
-    },
-  });
-  signInCallback = server;
-  return { callbackUrl: server.callbackUrl };
+async function beginSignInCallback(): Promise<{ flowId: string; callbackUrl: string }> {
+  const attempt = signInFlows.beginAttempt();
+  let server: SignInCallbackServer;
+  try {
+    server = await startSignInCallbackServer({
+      log,
+      onResult: (result) => {
+        // Only the active flow may clear the handle or reach the renderer; a
+        // late result from an older flow must leave the newer flow untouched.
+        if (!signInFlows.take(result.flowId)) return;
+        try {
+          mainWindow?.webContents.send("sd-shell:account-signin-result", result);
+        } catch {
+          // The window closed while the browser was still signing in; the next
+          // launch reads the stored session instead.
+        }
+      },
+    });
+  } catch (error) {
+    if (!signInFlows.isCurrentAttempt(attempt)) {
+      throw new Error("account sign-in flow was superseded");
+    }
+    throw error;
+  }
+  if (!signInFlows.activate(attempt, server)) {
+    throw new Error("account sign-in flow was superseded");
+  }
+  return { flowId: server.flowId, callbackUrl: server.callbackUrl };
 }
 
 /** The renderer bridge's only opener: parse, re-stringify, and hand the OS
@@ -2282,7 +2294,10 @@ ipcMain.handle("sd-shell:account-signin-open", async (_event, url: unknown) => {
   if (!target) throw new Error("account sign-in URL must be http or https");
   await electronShell.openExternal(target.toString());
 });
-ipcMain.handle("sd-shell:account-signin-cancel", () => { stopSignInCallback(); });
+ipcMain.handle("sd-shell:account-signin-cancel", (_event, flowId: unknown) => {
+  if (flowId === undefined) stopSignInCallback();
+  else if (typeof flowId === "string") stopSignInCallback(flowId);
+});
 
 // --- [mac-direct] installation-level opt-in for direct execution ---------------
 // The 设置 › 连接 › 沙箱网络 switch on darwin. Windows never reads or writes it (its

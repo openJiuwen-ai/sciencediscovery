@@ -639,11 +639,12 @@ const accountSessionStorage = {
  *  open it in the default browser. The ticket comes back as an IPC event.
  *  A plain browser has no bridge: the SPA keeps its in-page navigation. */
 const accountSignIn = {
-  begin: (): Promise<{ callbackUrl: string }> => ipcRenderer.invoke("sd-shell:account-signin-begin"),
+  begin: (): Promise<{ flowId: string; callbackUrl: string }> =>
+    ipcRenderer.invoke("sd-shell:account-signin-begin"),
   open: (url: string): Promise<void> => ipcRenderer.invoke("sd-shell:account-signin-open", url),
-  cancel: (): Promise<void> => ipcRenderer.invoke("sd-shell:account-signin-cancel"),
-  onResult: (callback: (result: { ticket?: string; error?: string }) => void): (() => void) => {
-    const listener = (_event: unknown, value: { ticket?: string; error?: string }) => callback(value);
+  cancel: (flowId?: string): Promise<void> => ipcRenderer.invoke("sd-shell:account-signin-cancel", flowId),
+  onResult: (callback: (result: { flowId: string; ticket?: string; error?: string }) => void): (() => void) => {
+    const listener = (_event: unknown, value: { flowId: string; ticket?: string; error?: string }) => callback(value);
     ipcRenderer.on("sd-shell:account-signin-result", listener);
     return () => ipcRenderer.removeListener("sd-shell:account-signin-result", listener);
   },

@@ -24,7 +24,9 @@ test("R2-APP-013 cancelling a native sign-in while its real begin reply is held 
     await expect.poll(() => native.renderer(() => Boolean(document.querySelector(".account-signin")))).toBe(true);
     await native.renderer(() => { const button = document.querySelector<HTMLButtonElement>(".account-signin"); if (!button) { throw new Error("Expected renderer button " + ".account-signin"); } button.click(); });
     await expect.poll(() => native.app.evaluate(() => (globalThis as any).round2SignInBegins.length)).toBe(1);
-    const first = await native.app.evaluate(() => (globalThis as any).round2SignInBegins[0].callbackUrl);
+    const firstBegin = await native.app.evaluate(() => (globalThis as any).round2SignInBegins[0]);
+    const first = firstBegin.callbackUrl;
+    expect(new URL(first).pathname).toBe(`/callback/${firstBegin.flowId}`);
     expect((await fetch(first, { signal: AbortSignal.timeout(2000) })).status).toBe(200);
     await expect.poll(() => native.renderer(() => Boolean(document.querySelector(".account-secondary")))).toBe(true);
     await native.renderer(() => { const button = document.querySelector<HTMLButtonElement>(".account-secondary"); if (!button) { throw new Error("Expected renderer button " + ".account-secondary"); } button.click(); });
