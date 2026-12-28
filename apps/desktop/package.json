@@ -22,6 +22,7 @@
     "@sciencediscovery/configuration-ui": "workspace:*"
   },
   "devDependencies": {
+    "@sciencediscovery/research-package": "workspace:*",
     "@sciencediscovery/tools": "workspace:*",
     "@sciencediscovery/trajectory": "workspace:*",
     "@types/react": "19.2.17",
