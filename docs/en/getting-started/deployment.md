@@ -60,7 +60,7 @@ Once the environment is ready you land on the account sign-in page:
 Choosing **Skip for now and configure a custom model** opens **Custom model setup**:
 
 - pick a preset provider under **Provider type** (DeepSeek, Moonshot Kimi, Zhipu GLM, Z.AI, MiniMax, Alibaba Cloud
-  Model Studio, OpenAI, Anthropic, Google Gemini, SiliconFlow, OpenRouter, Ollama, and others);
+  Model Studio, OpenAI, Anthropic, Google Gemini, SiliconFlow, OpenRouter, TrustedRouter, Ollama, and others);
 - for a self-hosted or relay service choose **Custom (enter the address yourself)** and fill in **API protocol**,
   **Base URL**, **API key** and **Model name**;
 - **Refresh list** fetches the available models again, and **Test timeout (seconds)** caps how long the connectivity test waits.

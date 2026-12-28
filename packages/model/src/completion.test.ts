@@ -325,6 +325,15 @@ for (const apiProtocol of protocols) test(`${apiProtocol} validates top_p before
   for (const topP of [0, 1]) assert.equal(JSON.parse(createModelRequest(endpoint, "s", [], [], { ...policy, topP }, false).body).top_p, topP);
 });
 
+test("only TrustedRouter requests name the app", () => {
+  const title = (baseUrl: string, apiProtocol: (typeof protocols)[number] = "openai-chat-completions") =>
+    createModelRequest({ apiProtocol, baseUrl, model: "synthetic" }, "s", [], [], policy, false).headers["x-title"];
+  assert.equal(title("https://api.trustedrouter.com/v1"), "ScienceDiscovery");
+  assert.equal(title("https://api.trustedrouter.com/v1", "openai-responses"), "ScienceDiscovery");
+  assert.equal(title("https://openrouter.ai/api/v1"), undefined);
+  assert.equal(title("https://api.trustedrouter.com.example.test/v1"), undefined);
+});
+
 test("Chat auxiliary images stay in the first user message when no system instruction was supplied", () => {
   const endpoint = { baseUrl: "http://fixture/v1", model: "synthetic" };
   const history = [{ role: "user", content: [{ type: "text", text: "synthetic" }, { type: "image_url", image_url: { url: "data:image/png;base64,aW1hZ2U=" } }] }];

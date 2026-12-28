@@ -147,6 +147,16 @@ export const MODEL_PROVIDER_PRESETS: readonly ModelProviderPreset[] = [
   },
   {
     apiProtocol: "openai-chat-completions",
+    apiVariant: "openai",
+    baseUrl: "https://api.trustedrouter.com/v1",
+    docsUrl: "https://trustedrouter.com/docs?utm_source=sciencediscovery",
+    id: "trustedrouter",
+    keyUrl: "https://trustedrouter.com/console/api-keys?utm_source=sciencediscovery",
+    modelDiscovery: "trustedrouter-models",
+    name: "TrustedRouter",
+  },
+  {
+    apiProtocol: "openai-chat-completions",
     apiVariant: "ollama",
     baseUrl: "http://localhost:11434/v1",
     docsUrl: "https://docs.ollama.com/openai",

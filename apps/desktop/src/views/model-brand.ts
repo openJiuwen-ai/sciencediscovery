@@ -30,7 +30,7 @@ export type ModelBrand =
   | "custom";
 
 /** Presets whose brand has its own mark. The rest — gemini, ollama,
- *  openrouter, siliconflow — were not in the handoff, and borrowing another
+ *  openrouter, siliconflow, trustedrouter — were not in the handoff, and borrowing another
  *  company's logo would be worse than the neutral one. */
 const PRESET_BRANDS: Partial<Record<string, ModelBrand>> = {
   anthropic: "anthropic",

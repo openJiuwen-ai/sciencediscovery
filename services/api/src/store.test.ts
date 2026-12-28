@@ -5653,6 +5653,25 @@ test("conversation-scoped model registration leaves the global task model unset"
   assert.equal(store.getModel(model.id)?.id, model.id);
 });
 
+test("the TrustedRouter preset uses its own endpoint and model listing", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `trustedrouter-preset-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+
+  const provider = await store.createProvider({ apiToken: "local-test-key", presetId: "trustedrouter" });
+  assert.equal(provider.name, "TrustedRouter");
+  assert.equal(provider.baseUrl, "https://api.trustedrouter.com/v1");
+  assert.equal(provider.modelDiscovery, "trustedrouter-models");
+  const model = await store.materializeProviderModel(provider.id, "anthropic/claude-sonnet-5.5");
+  assert.equal(model.model, "anthropic/claude-sonnet-5.5");
+  assert.equal(model.apiProtocol, "openai-chat-completions");
+
+  const renamed = await store.updateProvider(provider.id, { name: "Renamed" });
+  assert.equal(renamed.modelDiscovery, "trustedrouter-models");
+});
+
 test("provider models materialize exact Kimi, Responses, and Anthropic capabilities", async (context) => {
   installApiTestModelCatalog();
   const tempRoot = resolve(process.cwd(), ".tmp", `provider-capabilities-${Date.now()}-${process.pid}`);

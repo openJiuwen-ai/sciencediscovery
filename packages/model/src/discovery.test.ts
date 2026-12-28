@@ -146,6 +146,35 @@ test("a missing token sends no auth header at all", async () => {
   });
 });
 
+test("the TrustedRouter listing asks for text models and sends no key", async () => {
+  let requestPath = "";
+  let sawAuth: string | undefined = "unset";
+  await withServer((request, response) => {
+    requestPath = request.url ?? "";
+    sawAuth = request.headers.authorization;
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({
+      data: [
+        { id: "vendor/some-model", name: "Some Model", context_length: 200_000, architecture: { input_modalities: ["text"] } },
+        { id: "vendor/odd-model", architecture: null, pricing: "free", supported_parameters: null, top_provider: [] },
+        null,
+      ],
+    }));
+  }, async (baseUrl) => {
+    const models = await listProviderModels({
+      apiToken: "secret",
+      baseUrl: `${baseUrl}/v1`,
+      discovery: "trustedrouter-models",
+    });
+    assert.equal(requestPath, "/v1/models?output_modalities=text&view=compact");
+    assert.equal(sawAuth, undefined);
+    assert.deepEqual(models, [
+      { id: "vendor/odd-model" },
+      { contextWindow: 200_000, displayName: "Some Model", id: "vendor/some-model", vision: false },
+    ]);
+  });
+});
+
 test("upstream failures keep the status code and bounded detail", async () => {
   await withServer((request, response) => {
     response.statusCode = 401;

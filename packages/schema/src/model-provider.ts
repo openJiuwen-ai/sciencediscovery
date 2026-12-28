@@ -22,7 +22,9 @@ import type { ProxyPolicy } from "./proxy.js";
 
 /**
  * How a provider's model list is obtained: which listing endpoint shape to
- * call. Derived from the protocol family.
+ * call. Derived from the protocol family, except TrustedRouter's: its public
+ * list also holds image, audio and embedding models, so the text models are
+ * asked for, and no key is sent.
  *
  * There is deliberately no "do not ask the provider" strategy. The model list
  * is the provider's own answer; the catalog only annotates the models that
@@ -30,7 +32,7 @@ import type { ProxyPolicy } from "./proxy.js";
  * a visible error and the manual add path, never a list assembled from
  * somewhere else.
  */
-export type ModelDiscoveryStrategy = "anthropic-models" | "openai-models";
+export type ModelDiscoveryStrategy = "anthropic-models" | "openai-models" | "trustedrouter-models";
 
 export const DEFAULT_MODEL_DISCOVERY: Record<ModelApiProtocol, ModelDiscoveryStrategy> = {
   "anthropic-messages": "anthropic-models",
@@ -403,6 +405,7 @@ export type ModelProviderPresetId =
   | "openai"
   | "openrouter"
   | "siliconflow"
+  | "trustedrouter"
   | "zai"
   | "zhipu";
 

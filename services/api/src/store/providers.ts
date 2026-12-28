@@ -33,6 +33,7 @@ import { cleanLabel } from "@sciencediscovery/governance";
 const DISCOVERY_STRATEGIES: readonly ModelDiscoveryStrategy[] = [
   "anthropic-models",
   "openai-models",
+  "trustedrouter-models",
 ];
 
 /** Catalogs written before the model list always came from the provider store

@@ -59,7 +59,7 @@ Linux 使用预编译单文件发行包：下载后在终端执行一条命令�
 选择 **暂不登录，配置自定义模型** 后进入 **自定义模型配置**：
 
 - 在 **服务商类型** 中选择预置服务商（DeepSeek、Moonshot Kimi、智谱 GLM、Z.AI、MiniMax、
-  Alibaba Cloud Model Studio、OpenAI、Anthropic、Google Gemini、SiliconFlow、OpenRouter、Ollama 等）；
+  Alibaba Cloud Model Studio、OpenAI、Anthropic、Google Gemini、SiliconFlow、OpenRouter、TrustedRouter、Ollama 等）；
 - 如果要接自建或中转服务，选择 **自定义（手填地址）**，再填写 **接口协议**、**基础URL**、**API key** 和 **模型名称**；
 - **刷新列表** 可以重新拉取模型列表，**测试时限（秒）** 控制连通性测试的等待时间。
 

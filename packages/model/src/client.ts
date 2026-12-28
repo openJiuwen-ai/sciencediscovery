@@ -2061,6 +2061,11 @@ async function streamAnthropicTurn(
   };
 }
 
+/** TrustedRouter shows usage per app from `X-Title`; no other host gets it. */
+function attributionHeaders(endpoint: ModelEndpoint): Record<string, string> {
+  return modelEndpointIdentity(endpoint) === "https://api.trustedrouter.com" ? { "x-title": "ScienceDiscovery" } : {};
+}
+
 /** The single protocol request boundary, used by streaming, auxiliary calls and probes. */
 export function createModelRequest(
   endpoint: ModelEndpoint, systemPrompt: string, history: AgentHistoryMessage[],
@@ -2075,7 +2080,7 @@ export function createModelRequest(
       const effectiveSystem = joinedSystemPrompt(systemPrompt, policy.promptCache);
       return {
         url: chatUrl(endpoint.baseUrl),
-        headers: { "content-type": "application/json", authorization: `Bearer ${endpoint.apiToken || "dummy"}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${endpoint.apiToken || "dummy"}`, ...attributionHeaders(endpoint) },
         body: JSON.stringify({
           model: endpoint.model,
           ...(policy.temperature === undefined ? {} : { temperature: policy.temperature }),
@@ -2097,7 +2102,7 @@ export function createModelRequest(
     case "openai-responses":
       return {
         url: responsesUrl(endpoint.baseUrl),
-        headers: { "content-type": "application/json", authorization: `Bearer ${endpoint.apiToken || "dummy"}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${endpoint.apiToken || "dummy"}`, ...attributionHeaders(endpoint) },
         body: JSON.stringify({
           model: endpoint.model,
           ...(policy.temperature === undefined ? {} : { temperature: policy.temperature }),

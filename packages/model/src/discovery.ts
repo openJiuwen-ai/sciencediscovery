@@ -71,6 +71,7 @@ export function modelDiscoveryUrl(endpoint: Pick<ModelDiscoveryEndpoint, "baseUr
   if (endpoint.discovery === "anthropic-models") {
     return root.endsWith("/v1") ? `${root}/models` : `${root}/v1/models`;
   }
+  if (endpoint.discovery === "trustedrouter-models") return `${root}/models?output_modalities=text&view=compact`;
   return `${root}/models`;
 }
 
@@ -81,6 +82,8 @@ function discoveryHeaders(endpoint: ModelDiscoveryEndpoint): Record<string, stri
       ...(endpoint.apiToken ? { "x-api-key": endpoint.apiToken } : {}),
     };
   }
+  // The TrustedRouter list is public; the key stays out of the request.
+  if (endpoint.discovery === "trustedrouter-models") return {};
   // Local endpoints (Ollama) and some public listings work unauthenticated;
   // only send credentials we actually have.
   return endpoint.apiToken ? { authorization: `Bearer ${endpoint.apiToken}` } : {};

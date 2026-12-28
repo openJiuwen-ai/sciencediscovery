@@ -43,7 +43,7 @@ export function createProviderConnectionAdapter(store: SessionStore, authorizer:
         result[field] = value.trim();
       }
       if (result.apiProtocol !== undefined && !Object.hasOwn(MODEL_API_VARIANTS, String(result.apiProtocol))) invalid("Choose a registered API protocol", "apiProtocol");
-      if (result.modelDiscovery !== undefined && !["openai-models", "anthropic-models"].includes(String(result.modelDiscovery))) invalid("Choose a registered discovery strategy", "modelDiscovery");
+      if (result.modelDiscovery !== undefined && !["openai-models", "anthropic-models", "trustedrouter-models"].includes(String(result.modelDiscovery))) invalid("Choose a registered discovery strategy", "modelDiscovery");
       return result;
     },
     target: input => String(input.providerId ?? ""),
@@ -73,7 +73,7 @@ export function createProviderConnectionAdapter(store: SessionStore, authorizer:
           { id: "baseUrl", label: "Provider API base URL", kind: "url", required: Boolean(provider), ...(candidate ? { value: candidate.baseUrl } : {}) },
           { id: "apiProtocol", label: "Provider API protocol", kind: "enum", required: Boolean(provider), choices: choices(Object.keys(MODEL_API_VARIANTS)), ...(candidate ? { value: candidate.apiProtocol } : {}) },
           { id: "apiVariant", label: "Default protocol variant for new provider models", kind: "enum", required: Boolean(provider), choices: provider ? choices(MODEL_API_VARIANTS[protocol]) : [], ...(candidate ? { value: candidate.apiVariant } : {}) },
-          { id: "modelDiscovery", label: "Provider model discovery format", kind: "enum", required: Boolean(provider), choices: choices(["openai-models", "anthropic-models"]), ...(candidate ? { value: candidate.modelDiscovery } : {}) },
+          { id: "modelDiscovery", label: "Provider model discovery format", kind: "enum", required: Boolean(provider), choices: choices(["openai-models", "anthropic-models", "trustedrouter-models"]), ...(candidate ? { value: candidate.modelDiscovery } : {}) },
         ], changes, impact: { resourceLocation: "Shared provider and its model profiles", effectiveScope: `This provider and ${source.children.length} existing model profiles`,
           message: `Every listed model-call and discovery destination requires independent human confirmation before the saved provider or profile override keys can be reused. The ${source.children.length} child profiles follow the saved endpoint/protocol. Changing protocol family resets their variants to the provider default; changing the default within the same family retains their existing variants. No key is read, no discovery/probe/model call is sent. Keys, token-optional policy, proxy route, model identities/metadata and default selection stay unchanged. New configuration affects later resource reads; recorded task settings stay unchanged and a bound original wait may continue normally. Readiness, capabilities and future costs remain unverified.` },
         verificationPlan: { targets: [], actions: [], maxRequests: 0, mayCharge: false }, activationMode: "next_run",
