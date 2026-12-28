@@ -32,7 +32,7 @@ import { startEvolveControl, type EvolveControl } from "./evolve-runtime.js";
 import { runBootstrap } from "./bootstrap.js";
 import { planMemoryGraph, startMemoryGraph } from "./memory-graph.js";
 import { adapterServiceDefinition, ensureInstance, jiuwenswarmServiceDefinition, waitForGateway } from "./jiuwenswarm.js";
-import { bundledHyperbotAvailable, startBundledHyperbot, type BundledHyperbotHandle } from "./hyperbot.js";
+import { bundledHyperbotAvailable, handleHyperbotStartupFailure, startBundledHyperbot, type BundledHyperbotHandle } from "./hyperbot.js";
 import type { PayloadManifest } from "./payload-manifest.js";
 import { runPreflight } from "./preflight.js";
 import { Supervisor, type ServiceDefinition } from "./supervisor.js";
@@ -374,10 +374,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
         Object.assign(apiService!.env, hyperbotControl.env);
         Object.assign(context.baseEnv, hyperbotControl.env);
       } catch (error) {
-        // A stalled local Worker cannot be repaired by entering remote credentials.
-        if (stopping || (error instanceof Error && error.name === "TimeoutError")) throw error;
-        log(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
-          + "continuing so the Hyperbot connection guide can open.");
+        handleHyperbotStartupFailure(error, log, stopping);
         hyperbotControl = undefined;
       }
     }

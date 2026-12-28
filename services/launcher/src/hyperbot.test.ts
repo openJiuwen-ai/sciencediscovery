@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { bundledHyperbotAvailable, bundledHyperbotHome, startBundledHyperbot } from "./hyperbot.js";
+import { bundledHyperbotAvailable, bundledHyperbotHome, handleHyperbotStartupFailure, startBundledHyperbot } from "./hyperbot.js";
 import type { PayloadManifest } from "./payload-manifest.js";
 
 function manifestWithHyperbot(home = "hyperbot"): PayloadManifest {
@@ -70,10 +70,17 @@ describe("bundled Hyperbot payload helpers", () => {
       await symlink(process.execPath, join(home, "bin", "node"));
       await writeFile(join(home, "scripts", "hyperbot-identity.mjs"),
         'console.log(JSON.stringify({ ownerToken: "owner", database: "db", bindingFile: "binding" }));');
+      const logs: string[] = [];
+      const launch = (stopping = false) => startBundledHyperbot(options)
+        .catch((error) => handleHyperbotStartupFailure(error, (line) => logs.push(line), stopping));
       await writeFile(server, "process.exit(124);");
-      await assert.rejects(startBundledHyperbot(options), { name: "TimeoutError" });
+      await assert.rejects(launch(), { name: "TimeoutError" });
       await writeFile(server, "process.exit(1);");
-      await assert.rejects(startBundledHyperbot(options), { name: "Error", message: /exited during startup/ });
+      await assert.rejects(launch(true), /exited during startup/);
+      assert.deepEqual(logs, []);
+      await launch();
+      assert.equal(logs.length, 1);
+      assert.match(logs[0]!, /exited during startup .*connection guide/);
 
       await writeFile(server, 'require("node:fs").writeFileSync("pid", String(process.pid)); setInterval(() => {}, 1000);');
       const controller = new AbortController();

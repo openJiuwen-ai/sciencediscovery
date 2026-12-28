@@ -15,6 +15,15 @@ import { setTimeout as delay } from "node:timers/promises";
 export const isWindows = process.platform === "win32";
 export const isMac = process.platform === "darwin";
 
+// Never expose a healthy API with a missing Worker after a timeout (#2867).
+// macOS treats all bundle failures as fatal. Other hosts can still offer
+// the external connection guide for non-timeout failures (#2173).
+export function handleHyperbotStartupFailure(error, log, mac = isMac) {
+  if (mac || error?.name === "TimeoutError") throw error;
+  log(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
+    + "continuing so the Hyperbot connection guide can open.");
+}
+
 /** Resolve a value that may be relative to the repository root. Absolute forms:
  *  posix `/x`, Windows `C:\x` / `C:/x`, UNC `\\host\share`. */
 export function absoluteFromRepository(repositoryRoot, value) {

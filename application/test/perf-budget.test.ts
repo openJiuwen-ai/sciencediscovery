@@ -2150,7 +2150,18 @@ test("G1: a bundled-Hyperbot stack emits hyperbot-ready and we judge the start->
   assert.equal(row!.durationMs, 8000);
   const judged = judgeSession(session).rows.find((r) => r.component === "hyperbot-ready");
   assert.equal(judged?.verdict, "ok");
-  assert.equal(judged?.budget, 160000);
+  assert.equal(judged?.budget, 420000);
+});
+
+test("G1: slow Hyperbot readiness within the launch deadline is not a hang in any session", () => {
+  for (const kind of ["first", "warm", "real"] as const) {
+    const budget = BUDGETS[kind]["hyperbot-ready"];
+    assert.equal(budget.hangMs, 420000, kind);
+    for (const ms of [160001, 300000, 360000]) {
+      assert.equal(judgeComponent("hyperbot-ready", ms, undefined, budget).verdict, "ok", kind);
+    }
+    assert.equal(judgeComponent("hyperbot-ready", 420001, undefined, budget).verdict, "hang", kind);
+  }
 });
 
 test("G1: a stack hyperbot-skipped marker skips hyperbot-ready instead of hanging", () => {

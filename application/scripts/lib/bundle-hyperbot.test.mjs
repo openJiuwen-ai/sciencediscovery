@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { waitForHyperbotAddress } from "../../../scripts/lib/hyperbot-desktop.mjs";
+import { handleHyperbotStartupFailure } from "../../../scripts/lib/stack-platform.mjs";
 import {
   linuxHyperbotPlatform,
   patchWindowsWorkerShutdown,
@@ -35,6 +36,20 @@ test("The inner and outer deadlines both signal a retryable startup timeout", as
   const pending = waitForHyperbotAddress(new PassThrough(), new Promise(() => {}));
   deadline.abort();
   await assert.rejects(pending, { name: "TimeoutError", message: /360 seconds/ });
+});
+
+test("desktop aborts before runner startup on timeout and only offers the guide for ordinary non-Mac failures", async () => {
+  const logs = [];
+  const log = (line) => logs.push(line);
+  const launch = (code, mac) => waitForHyperbotAddress(new PassThrough(), Promise.resolve(code))
+    .catch((error) => handleHyperbotStartupFailure(error, log, mac));
+  await assert.rejects(launch(124, false), { name: "TimeoutError" });
+  await assert.rejects(launch(124, true), { name: "TimeoutError" });
+  await assert.rejects(launch(1, true), /exited during startup/);
+  assert.deepEqual(logs, []);
+  await launch(1, false);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /exited during startup .*connection guide/);
 });
 
 test("ordinary exits retain the original startup error", async () => {

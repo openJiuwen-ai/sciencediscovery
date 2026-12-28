@@ -17,6 +17,13 @@ import type { PayloadManifest } from "./payload-manifest.js";
 const exec = promisify(execFile);
 const HYPERBOT_READY_PREFIX = "Hyperbot API listening at ";
 
+// A timed-out local Worker needs a fresh launch, not remote credentials.
+export function handleHyperbotStartupFailure(error: unknown, log: (message: string) => void, stopping: boolean): void {
+  if (stopping || (error instanceof Error && error.name === "TimeoutError")) throw error;
+  log(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
+    + "continuing so the Hyperbot connection guide can open.");
+}
+
 export interface BundledHyperbotOptions {
   payloadRoot: string;
   manifest: PayloadManifest;
