@@ -175,14 +175,15 @@ function sandboxNetworkArgumentRecovery(error: unknown) {
 /** Keep the model-facing Shell result focused on facts it can act on.
  * The execution ledger and provenance store retain the complete record. */
 function shellExecutionModelView(execution: Pick<AgentShellExecution,
-  "error" | "finalization" | "id" | "outcome" | "recovery" | "result" | "state">): Record<string, unknown> {
+  "error" | "finalization" | "id" | "observation" | "outcome" | "recovery" | "result" | "state">): Record<string, unknown> {
   const result = execution.result;
   const pending = execution.state === "queued" || execution.state === "running";
   // Records written before `outcome` existed carry none, so derive it from the
   // same rule the runner used rather than treating a non-zero exit as failure.
   const outcome = execution.outcome ?? executionOutcome(execution.state, result);
+  const lastError = execution.observation?.lastError;
   const instruction = execution.state === "unknown"
-    ? "Original execution outcome is unconfirmed. Use execution_status to re-synchronize the same ID and execution_logs for retained output. Do not create a replacement or resume from a checkpoint while its process state is unknown."
+    ? `Original execution outcome is unconfirmed. Use execution_status to re-synchronize the same ID and execution_logs for retained output. Do not create a replacement or resume from a checkpoint while its process state is unknown. If execution_status cannot confirm the outcome, call execution_cancel(execution_id="${execution.id}") to explicitly settle it as cancelled (it may have run; inspect workspace side effects before continuing) so this workspace accepts new work.`
     : pending
       ? `Execution is still running or queued. The wait ended, not the command. Wait with execution_status(execution_id="${execution.id}", wait_ms=120000) (up to ${MAX_EXECUTION_STATUS_WAIT_MS}) or do independent non-shell work first; read logs without a shell lock via read_file or execution_logs. Never run sleep, tail, sed, or another run_shell to check on it, and do not resubmit it.`
       : outcome === "command-failed"
@@ -230,6 +231,10 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
       ...(result.producedArtifacts?.length ? { producedArtifacts: result.producedArtifacts } : {}),
     } : {}),
     ...(execution.error ? { error: execution.error } : {}),
+    ...(lastError ? {
+      errorCode: lastError.code,
+      ...(lastError.cause ? { errorCause: lastError.cause } : {}),
+    } : {}),
     ...(execution.recovery ? { recovery: execution.recovery } : {}),
     ...(execution.finalization && execution.finalization !== "committed"
       ? { finalization: execution.finalization } : {}),
@@ -774,6 +779,8 @@ export interface WorkspaceToolOptions {
     cancel(id: string): Promise<WorkspaceTransfer>;
   };
   localRunnerAllowed?: boolean;
+  /** The validated external Project root when this workspace is the user's own folder. */
+  workspaceExternalRoot?: string;
   remoteRunners?: Array<{
     runnerId: string;
     description?: string;
@@ -2328,7 +2335,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     };
     tools.push(requestDirectory);
   }
-  if (options.directExecution) {
+  // Direct host execution is refused at runtime for external workspace
+  // Projects, so never offer its tools there; the prompt states the same limit.
+  if (options.directExecution && !options.workspaceExternalRoot) {
     const consentParameters = Type.Object({ operation_id: Type.Optional(Type.String()), runner_id: Type.Optional(runnerIdParameter), command: Type.String({ minLength: 1, maxLength: 20000 }), cwd: Type.String() });
     const consent: AgentTool<typeof consentParameters> = {
       name: "request_direct_execution", label: "Request host execution consent", parameters: consentParameters,
@@ -2680,7 +2689,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       description: `List this Agent's executions, or inspect one by execution_id. Optional wait_ms (default ${DEFAULT_EXECUTION_STATUS_WAIT_MS} ms for execution_id, up to ${MAX_EXECUTION_STATUS_WAIT_MS} ms) waits without cancelling the command. `
         + "For long-running commands, pass a large wait_ms (60000-300000 ms, backing off on repeated checks) or do available independent work instead of tight 20-30s polling or peeking with execution_logs. "
         + "No Shell is started and no Workspace write lock is taken. Inspection re-synchronizes the original Runner execution when recovery context is available. "
-        + "Read observation.status/lastError and finalization separately from process state. Unknown is not proof of failure: never replay it. "
+        + "Read error, errorCode/errorCause and finalization separately from process state. Unknown is not proof of failure: never replay it. "
+        + "If an unknown outcome cannot be confirmed by re-synchronization, call execution_cancel(execution_id=...) to explicitly settle it as cancelled (it may have run; inspect workspace side effects) so the workspace accepts new work. "
         + "Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
       parameters: statusParameters,
       execute: async (_id, params, signal) => {
@@ -2716,7 +2726,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     const cancelParameters = Type.Object({ execution_id: Type.String({ minLength: 1 }) });
     const cancelTool: AgentTool<typeof cancelParameters> = {
       name: "execution_cancel", label: "Cancel execution",
-      description: "Explicitly request cancellation of this Agent's execution. Query status until termination and version/provenance finalization; this call does not imply the process already stopped.",
+      description: "Explicitly request cancellation of this Agent's execution. Query status until termination and version/provenance finalization; this call does not imply the process already stopped. For an unconfirmed (unknown) outcome, this explicitly settles the record as cancelled locally (it may have run; inspect workspace side effects) so the workspace accepts new work.",
       parameters: cancelParameters,
       execute: async (_id, params) => {
         const value = await manager.cancel(params.execution_id);

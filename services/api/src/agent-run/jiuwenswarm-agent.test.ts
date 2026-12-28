@@ -109,6 +109,32 @@ test("the JiuwenSwarm adapter receives the platform base and the selected Specia
   }
 });
 
+test("JiuwenSwarm external workspace receives no direct-execution tools and the matching prompt rule", async () => {
+  const adapter = await fakeAdapter((_request, response) => {
+    response.writeHead(200);
+    response.end(line({ done: { finalText: "Checked." } }));
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({
+      workspaceExternalRoot: "/Users/example/project",
+      directExecution: {
+        request: async () => { throw new Error("must not request direct execution"); },
+        start: async () => { throw new Error("must not run direct execution"); },
+      },
+    })).execute("List the folder.");
+    const body = adapter.requests[0]?.body;
+    const names = (body.tools ?? []).map((tool: { name: string }) => tool.name);
+    assert.equal(names.includes("request_direct_execution"), false);
+    assert.equal(names.includes("run_direct_shell"), false);
+    assert.ok(names.includes("run_shell"));
+    assert.match(body.systemPrompt, /external host workspace folder/);
+    assert.match(body.systemPrompt, /not available for an external workspace Project/);
+    assert.doesNotMatch(body.systemPrompt, /Sandbox and direct tools are peers/);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("the JiuwenSwarm adapter receives the report language rule for the run locale", async () => {
   const adapter = await fakeAdapter((_request, response) => {
     response.writeHead(200);

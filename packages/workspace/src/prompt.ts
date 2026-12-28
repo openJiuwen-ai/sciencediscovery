@@ -39,7 +39,7 @@ import type { ToolFilterPolicy, WorkspaceToolOptions } from "./workspace.js";
 // results) survive replay; the prompt layer only forwards them to the runtime.
 type AgentHistoryMessage = Record<string, unknown> & { role?: string };
 
-export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.11";
+export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.12";
 // Bump when the workspace prompt contract changes, including subagent orchestration or skill disclosure rules.
 /** How a declaration says what the file holds. Shared by every agent: a
  *  subagent's artifacts are read in the parent, and a report-writer answers
@@ -48,6 +48,8 @@ export const ARTIFACT_DESCRIPTION_GUIDANCE = "When you declare one file with pat
 
 const RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE = "run_shell without environment_id uses an active external Session selection or global-default external environment on the local Runner, and otherwise uses the system Shell sandbox (a Managed Session selection on the local Runner resolves to no environment id, i.e., the system Shell sandbox).";
 const LOCAL_ENVIRONMENT_PRECEDENCE_GUIDANCE = "on the local Runner, an active external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id";
+const EXTERNAL_WORKSPACE_DIRECT_EXECUTION_GUIDANCE = "This Project uses an external host workspace folder. Direct host execution (request_direct_execution / run_direct_shell) is not available for an external workspace Project; run commands in the sandboxed workspace with run_shell instead, and do not request direct execution.";
+const DIRECT_EXECUTION_TOOL_NAMES: ReadonlySet<string> = new Set(["request_direct_execution", "run_direct_shell"]);
 
 /** Platform rules shared by the default agent and selected Specialists. */
 const WORKSPACE_RULES = [
@@ -66,6 +68,7 @@ const WORKSPACE_RULES = [
   { tools: ["run_shell"], text: "Use run_shell with scriptPath to execute an existing workspace or Skill package Bash script without rewriting it; run Python and R scripts through command with an explicit interpreter (for example command=\"python analysis.py\")." },
   { tools: ["run_shell", "run_direct_shell", "execution_status", "execution_logs", "execution_cancel"], text: "Foreground wait_ms only limits how long you wait; it never kills the command. Same-workspace shell calls share one write lock: prefer foreground wait_ms (up to 300000 ms) unless you have independent non-shell work (such as a subagent task) to overlap with background=true. Never run sleep, tail, sed, or ls in run_shell to check a running command; read logs via read_file or execution_logs and wait via execution_status(execution_id=..., wait_ms=120000-300000). Discover execution_status/execution_logs/execution_cancel when needed to manage an execution, not another Shell." },
   { tools: ["run_shell", "run_direct_shell", "execution_status", "timer_create", "timer_list", "timer_cancel"], text: "A completed execution or one-time timer can notify you in a later turn; inspect recorded outcomes and never replay a command merely because a notification arrived." },
+  { tools: ["run_shell", "run_direct_shell", "execution_status", "execution_logs", "execution_cancel"], text: "When an execution outcome is unknown, do not replay the command; re-synchronize it with execution_status and inspect retained output with execution_logs. If execution_status cannot confirm the outcome, call execution_cancel(execution_id=...) to explicitly settle it as cancelled (it may have run, so inspect workspace side effects) before starting new work in the workspace." },
   { tools: ["timer_create", "timer_list", "timer_cancel"], text: "Use timer_create/list/cancel for reminders, not shell sleep." },
   { tools: ["schedule_create", "schedule_list", "schedule_view", "schedule_edit"], text: "Host scheduled tasks (schedule_create/list/view/edit) require explicit user permission before creation or modification; each delivery starts a model turn at the scheduled time, and the owning Agent may pause or delete a running task. Use them for recurring checks of external conditions that have no completion event. Do not use them to wait for a background execution or task: completion notices already wake you when it finishes." },
   { tools: ["workspace_transfer"], text: "Transfer selected files explicitly with workspace_transfer between owned Workspaces; only local files may be declared as Artifacts." },
@@ -289,6 +292,8 @@ export interface WorkspacePromptGovernance {
   approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   memoryGraphEnabled?: boolean;
   localRunnerAllowed?: boolean;
+  /** The validated external Project root when this Session runs in the user's own folder. */
+  workspaceExternalRoot?: string;
   /** False when only external environments are usable; the managed base is not installed. */
   managedEnvironmentsAvailable?: boolean;
   /** Additional locations selected for this Session. */
@@ -318,11 +323,26 @@ function capabilityVisible(governance: WorkspacePromptGovernance | undefined, na
   return !visible || names.some((name) => visible.has(name));
 }
 
+function ruleToolsForWorkspace(rule: (typeof WORKSPACE_RULES)[number], governance?: WorkspacePromptGovernance): readonly string[] {
+  return governance?.workspaceExternalRoot
+    ? rule.tools.filter((name) => !DIRECT_EXECUTION_TOOL_NAMES.has(name))
+    : rule.tools;
+}
+
+function ruleAvailableForWorkspace(rule: (typeof WORKSPACE_RULES)[number], governance?: WorkspacePromptGovernance): boolean {
+  if (!governance?.workspaceExternalRoot || rule.tools.length === 0) return true;
+  return ruleToolsForWorkspace(rule, governance).length > 0;
+}
+
 function basePrompt(governance?: WorkspacePromptGovernance): string {
   if (governance?.visibleToolNames) {
     return [
       ...(governance.specialist ? [] : ["You are a local science analysis agent. Inspect data before analyzing it."]),
-      ...WORKSPACE_RULES.filter((rule) => !rule.tools.length || capabilityVisible(governance, rule.tools))
+      ...WORKSPACE_RULES.filter((rule) => ruleAvailableForWorkspace(rule, governance))
+        .filter((rule) => {
+          const tools = ruleToolsForWorkspace(rule, governance);
+          return !tools.length || capabilityVisible(governance, tools);
+        })
         .map((rule) => rule.text),
       "Tool discovery never grants permission. Respect session scope and approval decisions; do not bypass sandbox, network or filesystem policy. Discover tools before executing unavailable capabilities.",
       ...(governance.memoryGraphEnabled ? ["For sourced reports, use declare_claim for retrieved database records, or declare_evidence then declare_claim for Paper/PDF/WebPage findings, before publishing the final artifact; discover them only if their schemas are not already visible. Ordinary Markdown links do not replace platform citation references. For webpage findings, retrieve full text and verify that the WebPage exists with content in the graph before declaring evidence. If no supported graph source is available, report the limitation without inventing evidence."] : []),
@@ -331,7 +351,21 @@ function basePrompt(governance?: WorkspacePromptGovernance): string {
   const disclosed = governance?.disclosedToolNames;
   if (disclosed) {
     const rules = WORKSPACE_RULES
-      .filter((rule) => !rule.tools.length || rule.tools.some((name) => disclosed.has(name)))
+      .filter((rule) => ruleAvailableForWorkspace(rule, governance))
+      .filter((rule) => {
+        const tools = ruleToolsForWorkspace(rule, governance);
+        return !tools.length || tools.some((name) => disclosed.has(name));
+      })
+      .map((rule) => rule.text).join(" ");
+    return governance.specialist
+      ? rules
+      : ["You are a local science analysis agent.",
+        "Inspect data before analyzing it, use a scientific execution tool to save useful tables or figures in the workspace.",
+        rules].join(" ");
+  }
+  if (governance?.workspaceExternalRoot) {
+    const rules = WORKSPACE_RULES
+      .filter((rule) => ruleAvailableForWorkspace(rule, governance))
       .map((rule) => rule.text).join(" ");
     return governance.specialist
       ? rules
@@ -350,6 +384,8 @@ function buildWorkspacePromptValues(
   const projectArtifactReadTool = governance?.projectArtifactReadTool ?? "read_artifact";
   return [
     `${basePrompt(governance).replace(/\bread_artifact\b/g, projectArtifactReadTool)}${
+      governance?.workspaceExternalRoot ? ` ${EXTERNAL_WORKSPACE_DIRECT_EXECUTION_GUIDANCE}` : ""
+    }${
       governance?.subagent === undefined ? ` ${MAIN_AGENT_FILE_REFERENCE_GUIDANCE}` : ""
     }`,
     governance?.localRunnerAllowed === false
@@ -480,6 +516,8 @@ export interface WorkspaceAgentOptions {
    */
   externalApprovalWaits?: Map<string, import("@sciencediscovery/schema").ExternalPermissionWait>;
   localRunnerAllowed?: boolean;
+  /** The validated external Project root when this workspace is the user's own folder. */
+  workspaceExternalRoot?: string;
   /** False when only external environments are usable; the managed base is not installed. */
   managedEnvironmentsAvailable?: boolean;
   workflowInstructions?: string;

@@ -254,7 +254,7 @@ import type { EvolveRunProposal } from "@sciencediscovery/schema";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
 import type { EvolutionStore } from "../evolution/store.js";
 import { createRequestExecutionContext } from "../agent-run/request-execution.js";
-import { createWorkspaceExecutionBindings } from "../agent-run/workspace-bindings.js";
+import { createWorkspaceExecutionBindings, type WorkspaceExecutionBindingOptions } from "../agent-run/workspace-bindings.js";
 import { prepareSkillSandbox, skillPackageSetHash } from "../skill-sandbox.js";
 import { remoteWorkspaceKey, syncRemoteWorkspace } from "../remote-runner.js";
 import {
@@ -309,6 +309,21 @@ export function canUseJiuwenSwarmApproval(action: PermissionAction, resource: st
   if (action === "connector" && resource.startsWith("ptc:")) return false;
   return action !== "direct_code" && action !== "sandbox_network"
     && description?.kind !== "web" && !neverAutoApproves(action);
+}
+
+/**
+ * Subagent workspaces are managed directories under the data root, so an
+ * external Project's folder must not become their Runner workspace root. The
+ * subagent still inherits the Project's prompt/tool exposure and runtime
+ * restriction through these separate option sets.
+ */
+export function subagentExternalWorkspaceOptions(workspaceExternalRoot: string | undefined): {
+  workspace: Pick<WorkspaceAgentOptions, "workspaceExternalRoot">;
+  bindings: Pick<WorkspaceExecutionBindingOptions, "externalWorkspaceProject">;
+} {
+  return workspaceExternalRoot
+    ? { workspace: { workspaceExternalRoot }, bindings: { externalWorkspaceProject: true } }
+    : { workspace: {}, bindings: {} };
 }
 
 const PRIMARY_TOOL_INPUT_FIELDS = ["code", "command", "query", "path", "url", "prompt", "content", "text", "input"];
@@ -1583,6 +1598,7 @@ async function executeAgentRun(
         ? [`Profiles requiring analysis_preflight (${preflightProfiles.map(p => `${p.skillId}:${p.profileId} -> engineer=${p.engineerId}, reviewer=${p.reviewerId}`).join("; ")}): when activated, first call task(specialistId=<engineer>, analysisPhase="plan", <inputPaths and/or inputSources>) for a read-only JSON grouping plan, then task(specialistId=<reviewer>, analysisPhase="review-plan", planTaskId=<plan task>), and only after ACCEPT with all checks PASS call task(specialistId=<engineer>, analysisPhase="implement", planReviewTaskId=<review task>), followed by normal full evaluation. Do not skip review-plan or substitute general/unrelated specialists. Format-only repairs reuse the same task, separately from scientific plan revisions.`]
         : []),
   ].filter(Boolean).join("\n\n");
+  const workspaceExternalRoot = store.externalRootForSession(sessionId);
   const systemPrompt = buildWorkspaceSystemPrompt(
     runtimeSkills,
     Boolean(scientificEnvironments),
@@ -1590,6 +1606,7 @@ async function executeAgentRun(
       approvalMode: session.approvalMode,
       memoryGraphEnabled: memoryGraphSink.enabled,
       localRunnerAllowed: store.effectiveRunnerIds(sessionId).includes("local"),
+      ...(workspaceExternalRoot ? { workspaceExternalRoot } : {}),
       managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
       ...(allowedRemoteHosts.length ? { remoteRunners: allowedRemoteHosts.map((host) => `${host.id}: ${host.description || host.runnerName || host.alias}`) } : {}),
       ...(sessionSpecialist ? { specialist: { description: sessionSpecialist.description, instructions: sessionSpecialist.instructions, name: sessionSpecialist.name } } : {}),
@@ -2512,7 +2529,7 @@ async function executeAgentRun(
       ...(scientificEnvironments ? { scientificEnvironments } : {}),
       sessionId,
       store,
-      ...(store.externalRootForSession(sessionId) ? { workspaceExternalRoot: store.externalRootForSession(sessionId)! } : {}),
+      ...(workspaceExternalRoot ? { workspaceExternalRoot } : {}),
       workspaceRoot: store.workspacePath(sessionId),
     }),
     ...mainMcpTools,
@@ -2529,6 +2546,7 @@ async function executeAgentRun(
     approvalMode: session.approvalMode,
     ...(unsandboxedExecution !== undefined ? { unsandboxedExecution } : {}),
     localRunnerAllowed: store.effectiveRunnerIds(sessionId).includes("local"),
+    ...(workspaceExternalRoot ? { workspaceExternalRoot } : {}),
     remoteRunners: workspaceRunners(store.workspacePath(sessionId), runId, requestExecution.permission),
     proposeSkillLibraryUpdate: async (input, _signal, toolCallId) => {
       const library = skillLibraryCatalog.get(input.libraryId);
@@ -3052,7 +3070,9 @@ async function executeAgentRun(
             responseSink: requestExecution.responseSink,
           });
           let subagentRunHandle: ReturnType<typeof runSubagentTask> | undefined;
+          const subagentExternal = subagentExternalWorkspaceOptions(workspaceExternalRoot);
           const subagentWorkspace: CreditBackedWorkspaceOptions = {
+            ...subagentExternal.workspace,
             pluginSettings: settingsSnapshot.plugins,
             ...(unsandboxedExecution !== undefined ? { unsandboxedExecution } : {}),
             ...(uiLocale ? { outputLanguage: uiLocale } : {}),
@@ -3101,6 +3121,7 @@ async function executeAgentRun(
               })) } : {}),
               ...(subagentSkillPackagesRoot ? { skillPackagesRoot: subagentSkillPackagesRoot } : {}),
               ...(scientificEnvironments ? { scientificEnvironments } : {}),
+              ...subagentExternal.bindings,
               sessionId,
               store,
               workspaceRoot: subagentWorkspaceRoot,

@@ -64,7 +64,7 @@ test("system prompt shows produced images by path and links produced files", () 
   assert.match(prompt, /save it as an image file such as PNG/);
   assert.match(prompt, /Declare the useful ones as artifacts/);
   assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
-assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.11");
+assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.12");
 });
 
 test("the file-reference guidance reaches the main agent, not a subagent", () => {
@@ -448,6 +448,34 @@ test("report language policy is protected and prefers explicit requests over the
   });
   assert.match(subagent, /Output language policy/);
   assert.match(subagent, /Simplified Chinese \(zh-CN\)/);
+});
+
+test("an external workspace Project prompt says direct host execution is unavailable", () => {
+  const prompts = [
+    buildWorkspaceSystemPrompt([], true, { workspaceExternalRoot: "/Users/example/project" }),
+    buildWorkspaceSystemPrompt([], true, { workspaceExternalRoot: "/Users/example/project",
+      visibleToolNames: new Set(["run_shell", "execution_status", "execution_cancel"]) }),
+    buildWorkspaceSystemPrompt([], true, { workspaceExternalRoot: "/Users/example/project",
+      disclosedToolNames: new Set(["run_shell", "execution_status"]) }),
+  ];
+  for (const prompt of prompts) {
+    assert.match(prompt, /external host workspace folder/);
+    assert.match(prompt, /Direct host execution \(request_direct_execution \/ run_direct_shell\) is not available for an external workspace Project/);
+    assert.match(prompt, /run commands in the sandboxed workspace with run_shell instead/);
+    assert.match(prompt, /Prefer run_shell in a sandbox/);
+    // Only the direct-only rule is dropped; mixed rules keep their sandbox,
+    // execution-management and timer guidance for external workspaces.
+    assert.match(prompt, /Foreground wait_ms only limits how long you wait; it never kills the command/);
+    assert.match(prompt, /Same-workspace shell calls share one write lock/);
+    assert.match(prompt, /A completed execution or one-time timer can notify you in a later turn; inspect recorded outcomes and never replay a command merely because a notification arrived/);
+    assert.match(prompt, /When an execution outcome is unknown, do not replay the command; re-synchronize it with execution_status/);
+    assert.match(prompt, /call execution_cancel\(execution_id=\.\.\.\) to explicitly settle it as cancelled/);
+    assert.match(prompt, /When execution readiness fails before dispatch with Session runnerRecovery=ask/);
+    assert.match(prompt, /RUNNER_UNAVAILABLE with dispatched=false includes recovery and fresh diagnostics/);
+    assert.doesNotMatch(prompt, /Sandbox and direct tools are peers|use request_direct_execution with runner_id|Only a NEW run_direct_shell call/);
+  }
+  // A managed workspace still receives the direct-execution rule.
+  assert.match(buildWorkspaceSystemPrompt([], true), /Sandbox and direct tools are peers/);
 });
 
 test("runner, transfer and timer rules follow their own tools while execution safeguards remain", () => {

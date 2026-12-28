@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { canonicalize, snapshotWorkspace, VersionStore } from "@sciencediscovery/cas";
 import type { RunnerClient } from "@sciencediscovery/executor";
-import type { ArtifactDerivation, EnvironmentRevision, ExecutionRun, ShellExecutionResult, WorkspaceFileRevision } from "@sciencediscovery/schema";
+import { DEFAULT_ENVIRONMENT_REVISION_ID, type ArtifactDerivation, type EnvironmentRevision, type ExecutionRun, type ShellExecutionResult, type WorkspaceFileRevision } from "@sciencediscovery/schema";
 import { prepareShellExecutionContext, ProvenanceRecorder, type ProvenanceStore, type ShellExecutionContext } from "./recorder.js";
 
 const timestamp = "2026-10-20T01:00:00.000Z";
@@ -124,6 +124,48 @@ test("existing shell results commit without dispatch and reenter after recorder 
   assert.equal(run.status, "succeeded");
   assert.equal(run.resultDigest?.length, 64);
   assert.equal((await f.recorder.cas.read(run.stdout.hash)).toString(), "done\n");
+});
+
+test("external workspace shell and scientific results commit without snapshots and keep reported file changes", async (t) => {
+  const f = await fixture(t);
+  const externalRoot = "/Users/example/project";
+  const cases: Array<[string, { createdFiles: string[]; modifiedFiles: string[] }]> = [
+    ["external-readonly", { createdFiles: [], modifiedFiles: [] }],
+    ["external-files", { createdFiles: ["analysis.txt"], modifiedFiles: ["data.csv"] }],
+  ];
+  for (const [executionId, files] of cases) {
+    const context = { ...f.context, executionId, workspaceRoot: externalRoot, workspaceExternalRoot: externalRoot };
+    const result = { ...f.result, ...files, executionId };
+    const returned = await f.recorder.commitExistingShellExecutionResult(context, result, f.reader);
+    assert.deepEqual(returned, result);
+    const run = f.runs.get(executionId)!;
+    assert.deepEqual(run.createdFiles, files.createdFiles);
+    assert.deepEqual(run.modifiedFiles, files.modifiedFiles);
+    assert.equal(run.workspaceSnapshot, undefined);
+  }
+  assert.equal(f.derivations.size, 0, "mutable external files are not content-derived");
+  assert.equal(f.outputs.size, 0);
+
+  const pythonResult = {
+    ...f.result, executionId: "external-python", language: "python" as const,
+    environmentRevisionId: DEFAULT_ENVIRONMENT_REVISION_ID,
+    createdFiles: ["plot.png"], modifiedFiles: ["data.csv"],
+  };
+  const runner = {
+    async health() { return { sandbox: "bubblewrap" }; },
+    async execute() { return pythonResult; },
+  } as unknown as RunnerClient;
+  const returned = await f.recorder.executeScientific({
+    ...f.context, workspaceRoot: externalRoot,
+    workspaceExternalRoot: externalRoot, runnerClient: runner,
+  });
+  assert.deepEqual(returned, pythonResult);
+  const pythonRun = [...f.runs.values()].find((run) => run.language === "python")!;
+  assert.deepEqual(pythonRun.createdFiles, ["plot.png"]);
+  assert.deepEqual(pythonRun.modifiedFiles, ["data.csv"]);
+  assert.equal(pythonRun.workspaceSnapshot, undefined);
+  assert.equal(f.derivations.size, 0, "external scientific outputs are not content-derived");
+  assert.equal(f.outputs.size, 0);
 });
 
 test("existing shell result rejects changed identity, result, status, or workspace references", async (t) => {

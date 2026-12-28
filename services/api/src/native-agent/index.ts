@@ -458,6 +458,7 @@ export function composeSystemPrompt(
     ...(visibleToolNames ? { visibleToolNames } : {}),
     ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
+    ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
     ...(options.managedEnvironmentsAvailable !== undefined
       ? { managedEnvironmentsAvailable: options.managedEnvironmentsAvailable }
       : {}),
@@ -1415,6 +1416,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     ...(options.declareClaim ? { declareClaim: options.declareClaim } : {}),
     ...(options.reviewCheckpoint ? { reviewCheckpoint: options.reviewCheckpoint } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
+    ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
     ...(options.remoteRunners ? { remoteRunners: options.remoteRunners } : {}),
     ...(options.workspaceTransfers ? { workspaceTransfers: options.workspaceTransfers } : {}),
     ...(options.shellExecutions ? { shellExecutions: options.shellExecutions } : {}),
