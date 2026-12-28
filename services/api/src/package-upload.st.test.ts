@@ -2,7 +2,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { readdir, stat } from "node:fs/promises";
+import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { importResearchPackage } from "@sciencediscovery/research-package";
@@ -14,6 +14,15 @@ import { waitFor } from "./native-artifact.fixture.js";
 async function project(api: Awaited<ReturnType<typeof apiFixture>>, name: string) {
   const response = await api.json("/api/projects", { name }, "POST"); assert.equal(response.status, 201);
   return await response.json() as { id: string; firstSession: { id: string } };
+}
+
+async function uploadDirectories(api: Awaited<ReturnType<typeof apiFixture>>): Promise<string[]> {
+  try {
+    return await readdir(join(api.root, "research-package-uploads"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
 }
 
 test("R2-CAPI-004 interrupted HTTP package uploads clean actual staging bytes and a full retry restores exact objects", async context => {
@@ -132,4 +141,134 @@ test("R2-CAPI-006 a concurrent new inspection cannot evict the directory already
     }
     await waitFor(async () => await readdir(uploadRoot), names => names.length === 0);
   } finally { release(); CasStore.prototype.put = originalPut; await importingA.catch(() => undefined); }
+});
+
+
+test("R2-CAPI-007 cancelling an inspection while it is parsing deletes the staged upload and leaves no receipt", async context => {
+  const api = await apiFixture(context);
+  const p = await project(api, "owned cancel during inspection");
+  const base = `/api/projects/${p.id}/research-package`;
+  const uploadRoot = join(api.root, "research-package-uploads");
+  // Many real object entries make the parser yield at its per-object writes, so
+  // the client can close the dialog while inspection is genuinely still parsing.
+  const extras = Array.from({ length: 1024 }, (_, index) => ({ path: `owned-cancel-${index}.bin`, bytes: randomBytes(6 * 1024) }));
+  const pkg = researchHistoryFixture(extras);
+  const baseline = await (await api.request(`/api/projects/${p.id}/sessions`)).json();
+  const request = httpRequest(`${api.origin}${base}/inspect`, { method: "POST", headers: {
+    authorization: `Bearer ${api.config.authToken}`, "content-type": "application/octet-stream", "content-length": pkg.bytes.length,
+  } });
+  request.on("error", () => undefined); request.on("response", response => response.resume());
+  request.end(Buffer.from(pkg.bytes));
+  const deadline = performance.now() + 15000;
+  let parsing = false;
+  while (performance.now() < deadline) {
+    for (const name of await uploadDirectories(api)) {
+      const objects = await stat(join(uploadRoot, name, "objects")).catch(() => undefined);
+      if (objects?.isDirectory()) { parsing = true; break; }
+    }
+    if (parsing) break;
+    await new Promise(done => setTimeout(done, 2));
+  }
+  assert.equal(parsing, true, "inspection reached its parsing stage before the client cancelled");
+  request.destroy(new Error("owned dialog closed during inspection"));
+  await waitFor(async () => await uploadDirectories(api), names => names.length === 0);
+  assert.deepEqual(await (await api.request(`/api/projects/${p.id}/sessions`)).json(), baseline);
+  // The cancelled inspection cached no receipt for its exact compressed bytes.
+  const cancelledChecksum = createHash("sha256").update(pkg.bytes).digest("hex");
+  const stale = await api.request(`${base}/import?sessionId=${p.firstSession.id}&inspectionChecksum=${cancelledChecksum}`, { method: "POST", body: Buffer.alloc(0) });
+  assert.equal(stale.status, 409);
+  // A fresh inspection and import still work end to end.
+  const retry = researchHistoryFixture();
+  const inspected = await api.request(`${base}/inspect`, { method: "POST", body: Buffer.from(retry.bytes) });
+  assert.equal(inspected.status, 200, await inspected.clone().text());
+  const receipt = await inspected.json() as { packageChecksum: string };
+  assert.equal((await uploadDirectories(api)).length, 1);
+  const imported = await api.request(`${base}/import?sessionId=${p.firstSession.id}&inspectionChecksum=${encodeURIComponent(receipt.packageChecksum)}`, { method: "POST", body: Buffer.alloc(0) });
+  assert.equal(imported.status, 201, await imported.clone().text());
+  await waitFor(async () => await uploadDirectories(api), names => names.length === 0);
+});
+
+test("R2-CAPI-008 discarding an inspection removes only its owning project's staged upload and is idempotent", async context => {
+  const api = await apiFixture(context);
+  const a = await project(api, "owned discard A"); const b = await project(api, "owned discard B");
+  const base = (id: string) => `/api/projects/${id}/research-package`;
+  const pkgA = researchHistoryFixture();
+  const pkgB = researchHistoryFixture([{ path: "owned-discard-b.bin", bytes: randomBytes(2048) }]);
+  const inspect = async (id: string, bytes: Uint8Array) => {
+    const response = await api.request(`${base(id)}/inspect`, { method: "POST", body: Buffer.from(bytes) });
+    assert.equal(response.status, 200, await response.clone().text());
+    return await response.json() as { packageChecksum: string };
+  };
+  const receiptA = await inspect(a.id, pkgA.bytes);
+  const receiptB = await inspect(b.id, pkgB.bytes);
+  assert.notEqual(receiptA.packageChecksum, receiptB.packageChecksum);
+  assert.equal((await uploadDirectories(api)).length, 2);
+  const missing = await api.request(`${base(a.id)}/inspect`, { method: "DELETE" });
+  assert.equal(missing.status, 400);
+  const foreign = await api.request(`${base(a.id)}/inspect?inspectionChecksum=${encodeURIComponent(receiptB.packageChecksum)}`, { method: "DELETE" });
+  assert.equal(foreign.status, 200); assert.deepEqual(await foreign.json(), { discarded: false });
+  assert.equal((await uploadDirectories(api)).length, 2);
+  const own = await api.request(`${base(a.id)}/inspect?inspectionChecksum=${encodeURIComponent(receiptA.packageChecksum)}`, { method: "DELETE" });
+  assert.equal(own.status, 200); assert.deepEqual(await own.json(), { discarded: true });
+  await waitFor(async () => await uploadDirectories(api), names => names.length === 1);
+  const repeated = await api.request(`${base(a.id)}/inspect?inspectionChecksum=${encodeURIComponent(receiptA.packageChecksum)}`, { method: "DELETE" });
+  assert.equal(repeated.status, 200); assert.deepEqual(await repeated.json(), { discarded: false });
+  const stale = await api.request(`${base(a.id)}/import?sessionId=${a.firstSession.id}&inspectionChecksum=${encodeURIComponent(receiptA.packageChecksum)}`, { method: "POST", body: Buffer.alloc(0) });
+  assert.equal(stale.status, 409);
+  // A replacement inspection of B consumes B's previous staged upload.
+  const replacement = await inspect(b.id, pkgA.bytes);
+  assert.notEqual(replacement.packageChecksum, receiptB.packageChecksum);
+  assert.equal((await uploadDirectories(api)).length, 1);
+  const discardReplacement = await api.request(`${base(b.id)}/inspect?inspectionChecksum=${encodeURIComponent(replacement.packageChecksum)}`, { method: "DELETE" });
+  assert.equal(discardReplacement.status, 200); assert.deepEqual(await discardReplacement.json(), { discarded: true });
+  await waitFor(async () => await uploadDirectories(api), names => names.length === 0);
+  const replaced = await api.request(`${base(b.id)}/import?sessionId=${b.firstSession.id}&inspectionChecksum=${encodeURIComponent(receiptB.packageChecksum)}`, { method: "POST", body: Buffer.alloc(0) });
+  assert.equal(replaced.status, 409);
+});
+
+test("R2-CAPI-009 startup sweeps leftover research-package uploads and leaves unrelated directories alone", async context => {
+  const api = await apiFixture(context);
+  const p = await project(api, "owned startup upload sweep");
+  const uploadRoot = join(api.root, "research-package-uploads");
+  const base = `/api/projects/${p.id}/research-package`;
+  await api.stop();
+  await mkdir(join(uploadRoot, "research-package-inspect-crashed"), { recursive: true });
+  await mkdir(join(uploadRoot, "research-package-import-crashed"), { recursive: true });
+  await mkdir(join(uploadRoot, "owned-unrelated"), { recursive: true });
+  await writeFile(join(uploadRoot, "research-package-inspect-crashed", "package.sdresearch"), Buffer.from("partial inspection"));
+  await writeFile(join(uploadRoot, "research-package-import-crashed", "package.sdresearch"), Buffer.from("partial import"));
+  await api.start();
+  await waitFor(async () => await uploadDirectories(api), names => !names.includes("research-package-inspect-crashed") && !names.includes("research-package-import-crashed"));
+  assert.deepEqual(await uploadDirectories(api), ["owned-unrelated"]);
+  const pkg = researchHistoryFixture();
+  const inspected = await api.request(`${base}/inspect`, { method: "POST", body: Buffer.from(pkg.bytes) });
+  assert.equal(inspected.status, 200, await inspected.clone().text());
+  const receipt = await inspected.json() as { packageChecksum: string };
+  const imported = await api.request(`${base}/import?sessionId=${p.firstSession.id}&inspectionChecksum=${encodeURIComponent(receipt.packageChecksum)}`, { method: "POST", body: Buffer.alloc(0) });
+  assert.equal(imported.status, 201, await imported.clone().text());
+  await waitFor(async () => await uploadDirectories(api), names => names.filter(name => name !== "owned-unrelated").length === 0);
+  assert.deepEqual(await uploadDirectories(api), ["owned-unrelated"]);
+});
+
+test("R2-CAPI-010 HTTP shutdown sweeps staged uploads and invalidates their cached inspection receipts", async context => {
+  const api = await apiFixture(context);
+  const p = await project(api, "owned shutdown upload sweep");
+  const base = `/api/projects/${p.id}/research-package`;
+  const pkg = researchHistoryFixture();
+  const inspected = await api.request(`${base}/inspect`, { method: "POST", body: Buffer.from(pkg.bytes) });
+  assert.equal(inspected.status, 200, await inspected.clone().text());
+  const receipt = await inspected.json() as { packageChecksum: string };
+  assert.equal((await uploadDirectories(api)).length, 1);
+  await api.stop();
+  assert.deepEqual(await uploadDirectories(api), [], "server shutdown removes staged inspection and import uploads");
+  await api.start();
+  const stale = await api.request(`${base}/import?sessionId=${p.firstSession.id}&inspectionChecksum=${encodeURIComponent(receipt.packageChecksum)}`, { method: "POST", body: Buffer.alloc(0) });
+  assert.equal(stale.status, 409);
+  await waitFor(async () => await uploadDirectories(api), names => names.length === 0);
+  const retried = await api.request(`${base}/inspect`, { method: "POST", body: Buffer.from(pkg.bytes) });
+  assert.equal(retried.status, 200, await retried.clone().text());
+  const fresh = await retried.json() as { packageChecksum: string };
+  const imported = await api.request(`${base}/import?sessionId=${p.firstSession.id}&inspectionChecksum=${encodeURIComponent(fresh.packageChecksum)}`, { method: "POST", body: Buffer.alloc(0) });
+  assert.equal(imported.status, 201, await imported.clone().text());
+  await waitFor(async () => await uploadDirectories(api), names => names.length === 0);
 });
