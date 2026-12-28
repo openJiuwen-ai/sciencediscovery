@@ -49,11 +49,29 @@ import {
   type ResearchEventRecorder,
 } from "./support.ts";
 
-const tags = ["@local", "@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:local", "@sandbox:none"];
+const tags = ["@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:mock", "@sandbox:none"];
 
 const sleep = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 test.describe("IDEA-LIFE-01 research pause, continue, end and reopen", () => {
+  /**
+   * E2E-META
+   * Purpose: Verify packaged Windows Idea Tree research pauses in flight, stays paused across reload, continues to grow the tree, ends through confirmation and reopens the ended record with a local deterministic model through the real HyperBot tool loop.
+   * Steps:
+   *   1. Launch the packaged Windows client with isolated userData/data directories, register a local deterministic research stub model and create a project/session.
+   *   2. Start Idea Tree research, hold an in-flight design call, pause through the UI and verify no further dispatch, no running activity and a paused SSE state.
+   *   3. Reload while paused, verify the paused record and controls survive, continue research to grow the node tree, cancel the End confirmation once, then confirm End.
+   *   4. Reopen the ended research and verify it stays ended with no new run, no model calls and no continue/end controls.
+   * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot stack and a local deterministic research stub; isolated temporary userData/data directories.
+   * Type: real
+   * LLM: Local deterministic OpenAI-compatible research stub; no external model or API key.
+   * WebSearch: none requested
+   * PaperSources: none requested
+   * MCP: Built-in HyperBot tool loop for Idea Tree research.
+   * OtherExternal: Local loopback research stub only.
+   * Credentials: none
+   * CostSideEffects: No billable model calls; temporary project, model registration, userData and data directories are removed in finally.
+   */
   test("IDEA-LIFE-01 pause, continue, end and reopen", { tag: tags }, async ({}, info) => {
     test.setTimeout(900_000);
     const environment = requirePackagedEnvironment(info);

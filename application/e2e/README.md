@@ -49,6 +49,9 @@ CI_ALLOW_REAL=1 E2E_LLM_BASE_URL=... E2E_LLM_MODEL=... E2E_LLM_TOKEN=... \
 # M08 PATH packaged journey (W-d, local deterministic model: PKG-POS-02 only, no live-model credentials):
 node application/e2e/run-packaged-smoke.mjs --m08-path-local --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"
 
+# M11 STATE packaged journeys (W-d, local deterministic model: IDEA-LIFE-01 and IDEA-LIFE-03, no live-model credentials):
+node application/e2e/run-packaged-smoke.mjs --m11-state --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"
+
 # L5 real-model Windows Electron journeys (PR 4/8: J5, Idea Tree, SRBench & Biomni da-13-3):
 CI_ALLOW_REAL=1 E2E_LLM_BASE_URL=... E2E_LLM_MODEL=... E2E_LLM_TOKEN=... \
   node application/e2e/run-packaged-smoke.mjs --l5 --exe "D:\software\sd\ScienceDiscovery\ScienceDiscovery.exe"

@@ -57,7 +57,7 @@ async function screenshot(info: TestInfo, page: Page, name: string, attachmentNa
   return path;
 }
 
-test.describe("Idea Tree state under a spent token budget", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:local", "@tier:l5", "@sandbox:bubblewrap"] }, () => {
+test.describe("Idea Tree state under a spent token budget", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@tier:l5", "@sandbox:bubblewrap"] }, () => {
   test.use({ locale: "zh-CN" });
 
   /**
