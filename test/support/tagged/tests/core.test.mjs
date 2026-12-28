@@ -16,6 +16,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeTags, inheritTags, compileSelector } from '../tags.mjs';
 import { createPlan, validatePlan, verifyResults, digest } from '../plan.mjs';
+import { checks } from '../checks.mjs';
+import { profiles, slices } from '../profiles.mjs';
 import { assertManagedPythonDeclarations, preflight, hostPlatform, hostArch } from '../environment.mjs';
 import { parse } from '../cli.mjs';
 import { spawnSync } from 'node:child_process';
@@ -66,6 +68,17 @@ test('selector boolean precedence, parentheses and negation', () => {
   for (const bad of ['category:ut and', '(category:ut', 'category:ut blah', 'category:ut || model:real']) {
     assert.throws(() => compileSelector(bad));
   }
+});
+test('typecheck is an L1 check and excluded from the UT slice', () => {
+  const typecheck = checks.find(check => check.id === 'check:typecheck');
+  assert.ok(typecheck, 'the checks catalog declares check:typecheck');
+  const declared = normalizeTags(typecheck.tags);
+  assert.ok(declared.includes('tier:l1'));
+  const selected = (profile, slice) => compileSelector(`(${profile.selector}) and (${slices[slice]})`)(declared);
+  assert.equal(selected(profiles.l1, 'l1'), true, 'L1 selects check:typecheck');
+  assert.equal(selected(profiles.pr, 'ut'), false, 'the UT slice excludes check:typecheck');
+  assert.equal(compileSelector(slices.l1)(declared), true);
+  assert.equal(compileSelector(slices.ut)(declared), false);
 });
 test('plan is independent of ambient environment and inventory ordering', () => {
   const first = plan([item(), item({ id: 'two' })]);
