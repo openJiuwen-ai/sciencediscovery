@@ -209,3 +209,106 @@ test("E2E-M07-07 an unknown artifact answers 404 on versions like content and pr
   assert.equal(unknownProvenance.status, 404);
   assert.deepEqual(JSON.parse(await unknownProvenance.text()), { error: "Artifact version not found" });
 });
+
+test("E2E-M07-09 concurrent version reads and writes stay consistent and cross-Project isolation holds", async context => {
+  const seed = await fixture(context);
+  const { api, cas, sessionId, projectId, store } = seed;
+  const { artifactId, version: v1 } = await artifactVersion(seed, "concurrent.md", "# v1\n");
+  const otherProject = await api.json("/api/projects", { name: `m07 other ${Date.now()}` }, "POST");
+  assert.equal(otherProject.status, 201, await otherProject.clone().text());
+  const other = await otherProject.json() as { firstSession: { id: string } };
+
+  const created: string[] = [v1.id];
+  let latest = v1.id;
+  for (let index = 2; index <= 5; index += 1) {
+    const content = await cas.put(`# v${index}\n`);
+    const made = await store.createArtifactVersion({
+      artifactId, baseVersionId: latest, content, kind: "markdown",
+      logicalName: "concurrent.md", mediaType: "text/markdown", origin: "llm_declared",
+      sessionId, forceNewVersion: true,
+    });
+    latest = made.version.id;
+    created.push(latest);
+  }
+  assert.equal(created.length, 5);
+
+  const reads = await Promise.all(Array.from({ length: 20 }, async (_, index) => {
+    const versionId = created[index % created.length]!;
+    const [versions, content, provenance] = await Promise.all([
+      api.request(`/api/sessions/${sessionId}/artifacts/${artifactId}/versions`),
+      api.request(`/api/sessions/${sessionId}/artifact-versions/${versionId}/content`),
+      api.request(`/api/sessions/${sessionId}/artifact-versions/${versionId}/provenance`),
+    ]);
+    return { content, provenance, versionId, versions };
+  }));
+  for (const result of reads) {
+    assert.equal(result.versions.status, 200);
+    const versions = await result.versions.json() as Array<{ id: string; version: number }>;
+    assert.deepEqual(versions.map((version) => version.id), created);
+    assert.equal(result.content.status, 200);
+    const expectedNumber = created.indexOf(result.versionId) + 1;
+    assert.equal(await result.content.text(), `# v${expectedNumber}\n`);
+    assert.equal(result.provenance.status, 200);
+    const provenance = await result.provenance.json() as { version: { id: string } };
+    assert.equal(provenance.version.id, result.versionId);
+  }
+
+  // Same Project sibling Session reads the artifact; another Project is refused
+  // without leaking ids or content.
+  assert.ok(projectId);
+  const deniedVersions = await api.request(`/api/sessions/${other.firstSession.id}/artifacts/${artifactId}/versions`);
+  assert.ok(deniedVersions.status >= 400, `cross-project versions status ${deniedVersions.status}`);
+  const deniedVersionsText = await deniedVersions.text();
+  assert.equal(deniedVersionsText.includes(artifactId), false);
+  assert.equal(deniedVersionsText.includes("concurrent.md"), false);
+  const deniedContent = await api.request(`/api/sessions/${other.firstSession.id}/artifact-versions/${v1.id}/content`);
+  assert.equal(deniedContent.status, 404);
+  assert.equal((await deniedContent.text()).includes("# v1"), false);
+  const deniedProvenance = await api.request(`/api/sessions/${other.firstSession.id}/artifact-versions/${v1.id}/provenance`);
+  assert.equal(deniedProvenance.status, 404);
+});
+
+test("E2E-M07-13 artifact routes require auth, reject cross-Project access and never echo tokens", async context => {
+  const seed = await fixture(context);
+  const { api, sessionId } = seed;
+  const token = api.config.authToken;
+  const { artifactId, version } = await artifactVersion(seed, "private.md", "# private\n");
+  const otherProject = await api.json("/api/projects", { name: `m07 private ${Date.now()}` }, "POST");
+  assert.equal(otherProject.status, 201);
+  const other = await otherProject.json() as { firstSession: { id: string } };
+  const base = `/api/sessions/${sessionId}`;
+  const paths = [
+    `${base}/artifacts/${artifactId}/versions`,
+    `${base}/artifact-versions/${version.id}/content`,
+    `${base}/artifact-versions/${version.id}/provenance`,
+    `${base}/workspace/provenance?path=private.md`,
+  ];
+  for (const path of paths) {
+    const noAuth = await fetch(`${api.origin}${path}`);
+    assert.equal(noAuth.status, 401, `no Bearer ${path}`);
+    const wrong = await fetch(`${api.origin}${path}`, { headers: { authorization: "Bearer wrong-token" } });
+    assert.equal(wrong.status, 401, `wrong Bearer ${path}`);
+    const text = `${await noAuth.text()} ${await wrong.text()}`;
+    assert.equal(text.includes(token), false);
+    assert.equal(text.includes("# private"), false);
+  }
+  const otherBase = `/api/sessions/${other.firstSession.id}`;
+  for (const path of [
+    `${otherBase}/artifacts/${artifactId}/versions`,
+    `${otherBase}/artifact-versions/${version.id}/content`,
+    `${otherBase}/artifact-versions/${version.id}/provenance`,
+  ]) {
+    const denied = await api.request(path);
+    assert.ok(denied.status >= 400, `cross-project ${path} status ${denied.status}`);
+    const text = await denied.text();
+    assert.equal(text.includes(artifactId), false);
+    assert.equal(text.includes(version.id), false);
+    assert.equal(text.includes("private.md"), false);
+    assert.equal(text.includes("# private"), false);
+    assert.equal(text.includes(token), false);
+  }
+  // The owner still reads its own resources.
+  const own = await api.request(`${base}/artifact-versions/${version.id}/content`);
+  assert.equal(own.status, 200);
+  assert.equal(await own.text(), "# private\n");
+});

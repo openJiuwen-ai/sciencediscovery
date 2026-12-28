@@ -596,7 +596,7 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       await expect(win.locator(".trajectory")).toContainText(marker, { timeout: 60_000 });
       await expect(win.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "run_shell" }).first()).toBeVisible();
       const afterReload = await m07TrajectoryIndex(client, headers, sessionId);
-      expect(m07AllTrajectoryEntries(afterReload).map((entry) => entry.id)).toEqual(entryIds);
+      expect(m07AllTrajectoryEntries(afterReload)).toEqual(allEntries);
 
       // Cold restart: the persisted ledger and its board are unchanged.
       client = await m07RelaunchClient(client, info);
@@ -606,7 +606,7 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       await expect(win.locator(".trajectory")).toContainText(marker, { timeout: 60_000 });
       await expect(win.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "run_shell" }).first()).toBeVisible();
       const afterRestart = await m07TrajectoryIndex(client, headers, sessionId);
-      expect(m07AllTrajectoryEntries(afterRestart).map((entry) => entry.id)).toEqual(entryIds);
+      expect(m07AllTrajectoryEntries(afterRestart)).toEqual(allEntries);
 
       // Export the trajectory through the native save dialog into a temp file.
       const exportDir = join(workRoot, "exports");
@@ -637,6 +637,7 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       const exportedIds = exportedEntries.map((entry) => entry.id);
       expect(new Set(exportedIds).size, "exported trajectory entries must not duplicate").toBe(exportedIds.length);
       expect(exportedIds).toEqual(entryIds);
+      expect(exportedEntries).toEqual(allEntries);
       expect(exportedText).toContain(marker);
       expect(exportedEntries.some((entry) => entry.kind === "output" && entry.eventType === "model.completed"
         && (entry.usage?.input ?? 0) + (entry.usage?.output ?? 0) > 0), "export must carry real model usage").toBe(true);
@@ -648,6 +649,46 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
         && entry.requestExecutionId !== runId)).toEqual([]);
       const secrets = [client.apiToken, process.env.E2E_LLM_TOKEN ?? ""];
       assertNoCredentialLeak([exportedText, JSON.stringify(afterRestart)], secrets);
+
+      // S-15: appending a second Run keeps every old entry unchanged; the old
+      // export file is byte-identical and a new export carries the addition.
+      const oldExportedBytes = readFileSync(exportPath);
+      await win.keyboard.press("Escape");
+      const conversationToggle = win.locator(".view-toggle").getByRole("button", { name: "对话", exact: true });
+      if (await conversationToggle.count() > 0) await conversationToggle.click();
+      const composer = win.locator("#composer-textarea");
+      await expect(composer).toBeEnabled({ timeout: 30_000 });
+      await composer.fill(`继续一步：用 run_shell 读取 marker.txt 并在回复里写出同一标记 ${marker}`);
+      const secondMessage = win.waitForResponse((response) => response.request().method() === "POST"
+        && /\/api\/sessions\/[^/]+\/messages$/u.test(new URL(response.url()).pathname), { timeout: 60_000 });
+      await composer.press("Enter");
+      const secondResponse = await secondMessage;
+      expect(secondResponse.status()).toBe(200);
+      const secondTerminal = await waitForM07SubmittedRunCompleted(
+        win, secondResponse, client, headers, modelProfileId, M07_REAL_RUN_WAIT_MS, info,
+      );
+      expect(secondTerminal.status, "the appended real run must complete").toBe("completed");
+      expect(secondTerminal.runId).not.toBe(runId);
+      await openM07TrajectoryView(win);
+      const appendedIndex = await m07TrajectoryIndex(client, headers, sessionId);
+      const appendedEntries = m07AllTrajectoryEntries(appendedIndex);
+      expect(appendedEntries.length).toBeGreaterThan(allEntries.length);
+      expect(appendedEntries.slice(0, allEntries.length)).toEqual(allEntries);
+      expect(appendedEntries.filter((entry) => entry.requestExecutionId === secondTerminal.runId).length).toBeGreaterThan(0);
+      const secondExportPath = join(workRoot, "exports", "m07-rl-02-appended.ndjson");
+      await stubSaveDialog(client.app, secondExportPath);
+      await exportM07TrajectoryFrom(win, title);
+      await expect(win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" }).last()).toBeVisible({ timeout: 60_000 });
+      expect(readFileSync(exportPath).equals(oldExportedBytes), "the old export file must not be rewritten").toBe(true);
+      const appendedExport = readFileSync(secondExportPath);
+      expect(appendedExport.equals(await fetch(`${client.apiOrigin}/api/sessions/${encodeURIComponent(sessionId)}/trajectory/export`, { headers })
+        .then(async (response) => { expect(response.ok).toBe(true); return Buffer.from(await response.arrayBuffer()); }))).toBe(true);
+      const appendedParsed = parseM07TrajectoryNdjson(appendedExport);
+      expect(appendedParsed.entries.length).toBe(appendedEntries.length);
+      expect(appendedParsed.entries.map((line) => (line.entry as M07TrajectoryEntry).id))
+        .toEqual(appendedEntries.map((entry) => entry.id));
+      expect(appendedExport.toString("utf8").includes(marker)).toBe(true);
+      assertNoCredentialLeak([appendedExport.toString("utf8"), JSON.stringify(appendedIndex)], secrets);
 
       // Sibling Session isolation: its trajectory is empty, the first Run's
       // entry is not addressable there and the export never names it.
