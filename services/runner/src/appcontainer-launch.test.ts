@@ -35,8 +35,8 @@ import {
 import { EgressGatewayRegistry } from "./egress-gateway.js";
 import { EnvironmentStore } from "./environment-store.js";
 import { KernelManager } from "./kernel-manager.js";
-import { APP_CONTAINER_SHELL_UTILITIES, APP_CONTAINER_SHELL_WRAPPER, APP_CONTAINER_UTILITY_PROBE, appContainerLiveProbe, appContainerShellUtilitiesProbe, interpretAppContainerUtilityProbe, parseAppContainerShellOutput, RunnerReadiness } from "./readiness.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
+import { APP_CONTAINER_SHELL_UTILITIES, APP_CONTAINER_SHELL_WRAPPER, APP_CONTAINER_UTILITY_PROBE, RunnerReadiness, appContainerLiveProbe, appContainerShellUtilitiesProbe, interpretAppContainerUtilityProbe, parseAppContainerShellOutput } from "./readiness.js";
 import { loadRunnerConfig, sandboxNetworkBanner, sandboxNetworkCapability } from "./server.js";
 
 function epoch(id = "epoch-appcontainer"): PermissionEpoch {
@@ -409,25 +409,22 @@ test("EnvironmentStore.shellCapability reports cmd with only Windows utilities t
     revision: { id: "rev-python" },
   });
   const capability = await available.shellCapability();
-  // W19: the probe is a real spawn, not the old m2-* file-exists check that
-  // advertised utilities which crashed 0xC0000022 inside the container. Every
-  // listed utility must name a tool cmd.exe actually executed during this
-  // test, the shell is cmd.exe semantics, and "bash" is never claimed.
+  // W21: the probe now runs inside the container through the real wrapper
+  // path. This test configures no launcher (config.sdboxPath unset → a bare
+  // "sdbox.exe" name the test host will not spawn successfully), so the
+  // in-container probe fails and the report must fail CLOSED: available=false
+  // with the probe's detail, never a host-probed list presented as container
+  // evidence. The available-with-utilities verdict is covered by the real
+  // launcher test below ("shellCapability reports only container-executed
+  // utilities when a real launcher and interpreter are present").
   assert.equal(capability.name, "cmd");
-  assert.equal(capability.available, true);
-  for (const utility of capability.utilities) {
-    assert.ok(["echo", "type", "findstr", "where", "sort", "more"].includes(utility), `${utility} must be a Windows-native utility`);
-    const probe = spawnSync("cmd.exe", ["/d", "/c", `${utility} /? > NUL 2>&1`], { stdio: "ignore", windowsHide: true });
-    assert.equal(probe.status, 0, `${utility} was reported but does not execute on this host`);
-  }
-  // The list is non-empty on a healthy Windows host (every probe ran during
-  // the test); a fully empty list would mean the host lost cmd.exe.
-  assert.ok(capability.utilities.length > 0, "a healthy Windows host reports at least one runnable utility");
-  // The old report claimed bash with MSYS2 utilities that cannot start in the
-  // container at all; the new report must never mention them.
-  for (const utility of capability.utilities) {
-    assert.doesNotMatch(utility, /^m2-|cat$|grep$|head$|sed$|tail$|wc$/, "MSYS2 utilities must never be advertised");
-  }
+  assert.equal(capability.available, false);
+  assert.deepEqual(capability.utilities, []);
+  assert.match(
+    capability.unavailableReason ?? "",
+    /in-container utility probe|wrapper is unavailable/u,
+    "the unavailable reason must carry the container probe failure, not a host-side message",
+  );
 });
 
 test("executePython and executeShell refuse the routes AppContainer v1 does not carry", async (context) => {
@@ -729,14 +726,13 @@ test("probeAppContainer turns a failed live trial run into sandboxUsable=false (
   assert.equal(healthyReport.reason, "ready");
 });
 
-test("loadRunnerConfig keeps auto resolving to direct execution on Windows in layer 2, honours an explicit provider, and the SDBOX path", async () => {
+test("loadRunnerConfig keeps auto resolving to direct execution on Windows in layer 3, honours an explicit provider, and the SDBOX path", async () => {
   const cwd = resolve(tmpdir(), "sd-load-config-appcontainer");
   const auto = loadRunnerConfig({ SCIENCE_AGENT_DATA_DIR: "data" }, cwd);
-  // Layer 2 (#2885): the provider set accepts `appcontainer` and the
-  // execution semantics carry it, but `auto` still resolves to direct
+  // Layer 3 (#2886): readiness probes the AppContainer honestly (live trial
+  // run, in-container utility probe), but `auto` still resolves to direct
   // execution (`none`) on Windows — the default-on flip is layer 4 (#2887),
-  // gated on layer 3's live readiness probe. An install stays unsandboxed
-  // until that flip; an explicit provider opts in today.
+  // gated on this layer's probe verdicts. An explicit provider opts in today.
   assert.equal(auto.sandboxProvider, "none");
   assert.equal(auto.sdboxPath, undefined);
   // Direct execution stays available as an explicit choice.

@@ -109,6 +109,9 @@ export class ExecutionProbe {
       // 按无沙箱处理（fail-closed，见 safe()）。
       sandboxed: capability ? capability.sandbox !== "none" && capability.sandboxUsable : false,
       ...(wsl ? { wsl } : {}),
+      // #1690 review item 8：Runner 回落信息原样透传，角标/API 不能把回落
+      // 误读成「有意选择 none」。
+      ...(capability?.fallbackFrom ? { fallbackFrom: capability.fallbackFrom } : {}),
       scientificEnvs: {
         available: scientificEnvs?.available ?? false,
         languages: scientificEnvs?.languages ?? [],

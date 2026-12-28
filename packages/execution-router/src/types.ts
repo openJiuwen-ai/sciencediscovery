@@ -46,6 +46,12 @@ export interface ExecutionCapability {
   sandbox?: SandboxCapability | SeatbeltCapability;  // 来自 sandbox-capability 缓存，原样透传
   wsl?: WslState;                        // Provider B 三态（§3）
   remote?: { host: string; reachable: boolean };
+  /**
+   * Runner 启动时想用沙箱 provider 但探测失败、回落 direct 的记录
+   * （#1690 review item 8）：尝试过的 provider 与拒绝原因。与
+   * RunnerExecutionCapability.fallbackFrom 同构，探针原样透传；无回落则缺省。
+   */
+  fallbackFrom?: { provider: string; reason: string };
   scientificEnvs: { available: boolean; provisioner: "micromamba" | null; languages: string[] };
 }
 
