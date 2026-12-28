@@ -205,18 +205,27 @@ export function AccountPage({
   const onSignOutRef = useRef(onSignOut);
   onSignOutRef.current = onSignOut;
   const accessToken = account.accessToken;
+  /** Monotonic round id: a response from an older token/generation must not
+   *  update the page, merge into the current account, or sign anyone out. */
+  const loadGeneration = useRef(0);
 
   // The whole ledger arrives in one read; paging is local from here.
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (roundAccount: UserSession, roundAccessToken: string) => {
+    const generation = ++loadGeneration.current;
+    // The props may already carry a newer session before React runs the next
+    // effect; matching both the round id and its token catches that gap too.
+    const isCurrentRound = () =>
+      loadGeneration.current === generation && accountRef.current.accessToken === roundAccessToken;
     setError("");
     try {
       const [me, ledgerPage, sessionPage, usage] = await Promise.all([
-        fetchAccountMe(accessToken),
-        listAccountLedgerAll(accessToken),
-        listAccountSessions(accessToken),
-        fetchAccountUsage(accessToken),
+        fetchAccountMe(roundAccessToken),
+        listAccountLedgerAll(roundAccessToken),
+        listAccountSessions(roundAccessToken),
+        fetchAccountUsage(roundAccessToken),
       ]);
+      if (!isCurrentRound()) return;
       const current = accountRef.current;
       onAccountChangeRef.current({
         ...current,
@@ -235,10 +244,16 @@ export function AccountPage({
       setCredit({ balance: me.credit.balance, earned: me.credit.totalEarned });
       setCheckinSummary(me.checkins);
     } catch (reason) {
+      if (!isCurrentRound()) return;
       if (reason instanceof AccountApiError && reason.denied) {
         // An access token lives 15 minutes. A page that was suspended can load
         // with an expired one; refresh before treating the account as revoked.
-        const next = await recoverDeniedSession(accountRef.current, ensureFreshAccountSession);
+        // Match the rejected token, not the latest props: a late 401 from an
+        // old round must not touch or replay the refreshed session.
+        const next = await recoverDeniedSession(roundAccount, (current) =>
+          ensureFreshAccountSession(current, { force: { rejectedAccessToken: roundAccessToken } }),
+        );
+        if (!isCurrentRound()) return;
         if (next) {
           onAccountChangeRef.current(next);
           return;
@@ -248,11 +263,16 @@ export function AccountPage({
         setError(reason instanceof Error ? reason.message : TEXT.account.loadFailed);
       }
     }
-  }, [accessToken]);
+  }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(accountRef.current, accessToken);
+  }, [accessToken, load]);
+
+  useEffect(() => () => {
+    // A response that lands after the page unmounts belongs to no visible round.
+    loadGeneration.current += 1;
+  }, []);
 
   const totals = creditTotals(
     credit?.balance ?? Math.round(account.balanceCredits * 1000),
