@@ -249,6 +249,21 @@ function expectedGainDelta(baseline: number, scores: Array<number | null | undef
   return `${gain > 0 ? "+" : ""}${gain.toFixed(3)}%`;
 }
 
+/** A schema-shaped empty scorecard for seeded terminal runs. The retry path
+ *  reads `scorecard.criteria` to judge isolation, so a hash-only object would
+ *  make the stored goal invalid. */
+const seededScorecard = {
+  aggregate: "weighted_sum" as const,
+  confirmedAt: "2026-12-27T00:00:00.000Z",
+  confirmedBy: "m10-seed",
+  constraints: [],
+  criteria: [],
+  derivedFrom: { draftRunId: "m10-draft", statement: "M10 seeded" },
+  hash: "sha256:card",
+  schemaVersion: 1 as const,
+  solvedThreshold: 1,
+};
+
 /** Wait until the app shell lists a Session with the given title and open it. */
 async function openSeededSession(win: Page, title: string): Promise<void> {
   await expect(win.locator(".side-session-name").filter({ hasText: title })).toBeVisible({ timeout: 30_000 });
@@ -480,11 +495,11 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
     const userDataDir = join(workRoot, "userData");
     const dataDir = join(workRoot, "data");
     const cardOne = checkpointAnswer(
-      { pace: "confirm", step: 1, title: "什么算“更好”", total: 3 },
+      { pace: "confirm", step: 1, title: "什么算“更好”", total: 4 },
       "**度量：** 压缩比 ✨\n\n**冻结：** 不许使用现成压缩库",
     );
     const cardTwo = checkpointAnswer(
-      { pace: "confirm", step: 2, title: "第二次检查点", total: 3 },
+      { pace: "confirm", step: 2, title: "第二次检查点", total: 4 },
       "进入第二步：评估器已定。",
     );
     const stub = await startScriptedStub((messages) => {
@@ -671,7 +686,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
             workers: 1,
           },
           modelId: profileId,
-          scorecard: { hash: "sha256:card" },
+          scorecard: seededScorecard,
           statement: "安装版 PUCT 端到端搜索",
         },
         id: "m10-31-run",
@@ -748,6 +763,8 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
       await expect(drawer).toContainText("PUCT candidate B");
       await expect(drawer).toContainText("PUCT_B");
       await expect(drawer.locator(".evolve-diff-row.is-added")).not.toHaveCount(0);
+      await drawer.locator(".evolve-drawer-close").click();
+      await expect(drawer).toBeHidden();
       await win.locator(".evolve-node-row").filter({ hasText: "Node #0" }).click();
       await expect(drawer).toContainText("这是起点，没有父代。");
       await expect(drawer.locator(".evolve-diff-row.is-removed")).toHaveCount(0);
@@ -870,7 +887,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
             workers: 1,
           },
           modelId: profileId,
-          scorecard: { hash: "sha256:card" },
+          scorecard: seededScorecard,
           statement: "安装版 OpenEvolve 端到端搜索",
         },
         id: "m10-32-run",
@@ -1013,7 +1030,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
             workers: 1,
           },
           modelId: profileId,
-          scorecard: { hash: "sha256:card" },
+          scorecard: seededScorecard,
           statement: "已停止搜索",
         },
         id: "m10-42-stopped",
@@ -1045,7 +1062,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
             workers: 1,
           },
           modelId: profileId,
-          scorecard: { hash: "sha256:card" },
+          scorecard: seededScorecard,
           statement: "预算用尽搜索",
         },
         id: "m10-42-budget",
@@ -1071,7 +1088,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
           },
           engine: "stub",
           modelId: profileId,
-          scorecard: { hash: "sha256:card" },
+          scorecard: seededScorecard,
           statement: "服务重启搜索",
         },
         id: "m10-42-failed",
