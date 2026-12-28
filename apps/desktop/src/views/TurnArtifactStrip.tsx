@@ -30,7 +30,8 @@
  * A card names its file first and says what is in it second: the file's path,
  * then the sentence the model wrote when it declared the artifact, or the
  * file's kind, version and size where it wrote none. The cards carry no heading
- * of their own — the file list above them says what the turn wrote, and these
+ * of their own — the fallback-only file list (shown when the turn declared no
+ * artifacts or did not complete cleanly) says what the turn wrote, and these
  * are what it chose to hand over.
  *
  * Opening one is the panel's own gesture, not the dialog's: the reader who
