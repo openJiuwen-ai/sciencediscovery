@@ -139,6 +139,11 @@ export interface WorkspaceExecutionBindingOptions {
    *  folder. Sent with every execution so the Runner can authorize it (and
    *  exempt it from the product workspace quota). */
   workspaceExternalRoot?: string;
+  /** True when this Session belongs to an external-workspace Project but the
+   *  binding's workspaceRoot is a managed subagent workspace. Enforces the
+   *  Project's direct-host-execution and local-Runner limits without sending
+   *  the external folder to the Runner as this workspace's root. */
+  externalWorkspaceProject?: boolean;
   /** Optional governed PTC bridge dependencies for `run_shell(ptc_sources=...)`. */
   ptc?: {
     broker: Pick<McpGovernanceBroker, "invoke">;
@@ -165,6 +170,7 @@ export function createWorkspaceExecutionBindings(
   options: WorkspaceExecutionBindingOptions,
 ): ExecutionBindings {
   const executionLogger = () => createOperationalLogger({ category: "api", service: "api", dataDir: options.store.dataDir });
+  const externalWorkspaceProject = Boolean(options.workspaceExternalRoot || options.externalWorkspaceProject);
   /** Fields every summary shares: which workspace the grant covers. */
   const permissionScope = (): { subagentId?: string } =>
     options.permissionSubagentId ? { subagentId: options.permissionSubagentId } : {};
@@ -251,7 +257,7 @@ export function createWorkspaceExecutionBindings(
         ...(options.skillPackagesRoot ? { skillPackagesRoot: options.skillPackagesRoot } : {}),
       };
     }
-    if (options.workspaceExternalRoot) {
+    if (externalWorkspaceProject) {
       throw new Error("An external workspace Project can only run on the local machine; its folder exists only there");
     }
     const target = options.remoteTargets?.find((candidate) => candidate.runnerId === requested);
@@ -757,7 +763,7 @@ export function createWorkspaceExecutionBindings(
   };
   const directScope = async (runnerId: string, cwdValue: string, signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    if (options.workspaceExternalRoot) {
+    if (externalWorkspaceProject) {
       throw new Error("Direct host execution is not available for an external workspace Project; run the command in the sandboxed workspace instead");
     }
     const target = resolveExecutionTarget(runnerId);
