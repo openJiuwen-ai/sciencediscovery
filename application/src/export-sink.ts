@@ -31,6 +31,18 @@ const NODE_IO: ExportSinkIo = {
   rename: (from, to) => { renameSync(from, to); },
 };
 
+/** Decode the legacy single-buffer export payload. A zero-byte payload is
+ *  refused like an empty stream: it must not write a file or be reported as a
+ *  saved export. */
+export function requireExportBytes(data: unknown): Uint8Array {
+  let bytes: Uint8Array | null = null;
+  if (data instanceof Uint8Array) bytes = data;
+  else if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
+  if (!bytes) throw new Error("导出数据无效。");
+  if (bytes.byteLength === 0) throw new Error("导出数据为空，未保存。");
+  return bytes;
+}
+
 /** The temporary a destination token streams into before it is committed. */
 function partPath(path: string, token: string): string {
   const tag = token.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 12) || "export";

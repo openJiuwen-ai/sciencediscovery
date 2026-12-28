@@ -79,3 +79,25 @@ test("session menu exports the trajectory as NDJSON", { tag: "@ui-st" }, async (
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 });
+
+test("session menu refuses an empty trajectory export without downloading", { tag: "@ui-st" }, async ({ page }) => {
+  await installMockApi(page, { sessions: [makeSession()] });
+  await page.route("**/api/sessions/*/trajectory/export", route => route.fulfill({
+    body: "",
+    contentType: "application/x-ndjson",
+    status: 200,
+  }));
+  await page.goto("/");
+  let downloads = 0;
+  page.on("download", () => { downloads += 1; });
+
+  await revealAndClick(page, page.getByRole("button", { name: "会话菜单" }));
+  await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
+  await page.getByRole("menuitem", { name: "导出轨迹" }).click();
+
+  const toast = page.locator(".toast").filter({ hasText: "导出轨迹失败" });
+  await expect(toast).toBeVisible();
+  await expect(toast).toHaveCSS("opacity", "1");
+  await expect(page.locator(".toast").filter({ hasText: "已导出轨迹" })).toHaveCount(0);
+  expect(downloads).toBe(0);
+});

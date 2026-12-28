@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ExportSinks, type ExportSinkIo } from "../src/export-sink.ts";
+import { ExportSinks, requireExportBytes, type ExportSinkIo } from "../src/export-sink.ts";
 
 function recordingIo() {
   const events: string[] = [];
@@ -129,6 +129,13 @@ test("an empty stream is refused instead of published as a finished export", () 
     "remove:C:/exports/a.sdresearch.t1.part",
   ], "no rename when nothing was written");
   assert.equal(sinks.size, 0, "the token is forgotten, so a retry opens a fresh temporary");
+});
+
+test("a zero-byte single-buffer write is refused like an empty stream", () => {
+  assert.throws(() => requireExportBytes(new Uint8Array(0)), /导出数据为空，未保存。/u);
+  assert.throws(() => requireExportBytes(new ArrayBuffer(0)), /导出数据为空，未保存。/u);
+  assert.throws(() => requireExportBytes("not a byte buffer"), /导出数据无效。/u);
+  assert.deepEqual([...requireExportBytes(Uint8Array.from([1, 2]).buffer)], [1, 2]);
 });
 
 test("an aborted save over an existing destination leaves the old bytes", async () => {
