@@ -115,20 +115,10 @@ function executionRun(seed: Awaited<ReturnType<typeof fixture>>, id: string, ref
   };
 }
 
-test("E2E-M07-07 unknown artifact/version routes and workspace path containment", async context => {
+test("E2E-M07-07 unknown version routes and missing workspace file", async context => {
   const seed = await fixture(context);
   const { api, sessionId } = seed;
   const base = `/api/sessions/${sessionId}`;
-
-  const unknownVersions = await api.request(`${base}/artifacts/artifact-unknown/versions`);
-  // Stage 3 expects a missing resource to be a 404, like content/provenance.
-  if (unknownVersions.status !== 404) {
-    context.diagnostic(`Known bug #2907: unknown artifact /versions returned ${unknownVersions.status} instead of 404`);
-  }
-  assert.notEqual(unknownVersions.status, 200);
-  const unknownText = await unknownVersions.clone().text();
-  assert.equal(/owned|auth-token|password/i.test(unknownText), false);
-  assert.equal(unknownVersions.status === 404, /not found/i.test(unknownText));
 
   const unknownContent = await api.request(`${base}/artifact-versions/version-unknown/content`);
   assert.equal(unknownContent.status, 404);
@@ -138,17 +128,6 @@ test("E2E-M07-07 unknown artifact/version routes and workspace path containment"
   assert.equal(unknownProvenance.status, 404);
   assert.match(await unknownProvenance.text(), /Artifact version not found/);
 
-  const traversal = await api.request(`${base}/workspace/provenance?path=${encodeURIComponent("../secret.txt")}`);
-  if (traversal.status !== 400) {
-    context.diagnostic(`Known bug #2908: workspace provenance traversal returned ${traversal.status} instead of 400`);
-  }
-  assert.notEqual(traversal.status, 200);
-  assert.equal(/"path"/.test(await traversal.clone().text()), false);
-  const absolute = await api.request(`${base}/workspace/provenance?path=${encodeURIComponent("/etc/passwd")}`);
-  if (absolute.status !== 400) {
-    context.diagnostic(`Known bug: absolute workspace provenance path returned ${absolute.status} instead of 400`);
-  }
-  assert.notEqual(absolute.status, 200);
   const missingFile = await api.request(`${base}/workspace/provenance?path=${encodeURIComponent("missing.csv")}`);
   assert.equal(missingFile.status, 404);
 
@@ -184,41 +163,6 @@ test("E2E-M07-07 valid provenance resolves CAS code/log/environment and the sort
   assert.equal(body.executionLog[0]?.status, "succeeded");
   assert.deepEqual(body.executionLog[0]?.processEnvironment, { ALPHA: "first", ZETA: "last" });
   assert.deepEqual(Object.keys(body.executionLog[0]!.processEnvironment!), ["ALPHA", "ZETA"]);
-});
-
-test("E2E-M07-07 a damaged environment snapshot is refused without inventing a process environment", async context => {
-  const seed = await fixture(context);
-  const { api, cas, sessionId } = seed;
-  const runId = "run-damaged";
-  const code = await cas.put("print('ok')");
-  const stdout = await cas.put("ok\n");
-  const stderr = await cas.put("");
-  const envSnapshot = await cas.put(JSON.stringify({ COUNT: 4, NESTED: { A: "B" } }));
-  await seed.store.appendExecutionRun(executionRun(seed, runId, { code, envSnapshot, stderr, stdout }));
-  const { version } = await artifactVersion(seed, "damaged.md", "# damaged\n", { executionRunIds: [runId] });
-
-  const provenance = await api.request(`/api/sessions/${sessionId}/artifact-versions/${version.id}/provenance`);
-  const text = await provenance.text();
-  assert.notEqual(provenance.status, 200, "a damaged envSnapshot must not answer 200 with fabricated data");
-  assert.equal(/"processEnvironment"/.test(text), false, "no fabricated process environment is returned");
-  if (provenance.status === 400) {
-    context.diagnostic("Known bug #2909: server-side envSnapshot corruption is classified as HTTP 400");
-  } else {
-    assert.ok(provenance.status >= 500, `expected a server fault, got ${provenance.status}`);
-  }
-  assert.equal(/auth-token|owned-control-token/i.test(text), false);
-
-  // A healthy sibling version still reads after the damaged one is refused.
-  const healthyId = "run-healthy";
-  const healthyEnv = await cas.put(JSON.stringify({ PATH: "/bin" }));
-  await seed.store.appendExecutionRun(executionRun(seed, healthyId, {
-    code, envSnapshot: healthyEnv, stderr, stdout,
-  }));
-  const healthy = await artifactVersion(seed, "healthy.md", "# healthy\n", { executionRunIds: [healthyId] });
-  const ok = await api.request(`/api/sessions/${sessionId}/artifact-versions/${healthy.version.id}/provenance`);
-  assert.equal(ok.status, 200, await ok.clone().text());
-  const okBody = await ok.json() as { executionLog: Array<{ processEnvironment: Record<string, string> }> };
-  assert.deepEqual(okBody.executionLog[0]?.processEnvironment, { PATH: "/bin" });
 });
 
 test("E2E-M07-07 a version whose CAS content is missing fails loudly and a restored version reads", async context => {

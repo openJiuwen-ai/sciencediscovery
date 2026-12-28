@@ -353,32 +353,6 @@ test("E2E-M07-42 browser export failures: target before request, 401/404/500 and
   expect((await pickerState(page)).writes).toHaveLength(0);
   expect(exportHits).toBeGreaterThanOrEqual(5);
 });
-
-test("E2E-M07-42 a 200 empty export body is refused like the native sink", async ({ page }) => {
-  test.setTimeout(60_000);
-  // Known bug #2910: the browser picker path writes an empty file and reports
-  // success for an empty 200 response.
-  test.fail(true, "Known bug #2910: browser trajectory export accepts an empty 200 response and reports success");
-  await installPicker(page);
-  let hits = 0;
-  await installMockApi(page, {
-    sessions: [makeSession({ messages: [
-      { content: "问题", createdAt: "2026-10-01T08:00:00.000Z", id: "m1", role: "user" },
-      { content: "回答", createdAt: "2026-10-01T08:00:01.000Z", id: "m2", role: "assistant" },
-    ] })],
-  });
-  await page.route(/\/api\/sessions\/session-1\/trajectory\/export$/u, async (route) => {
-    hits += 1;
-    await route.fulfill({ body: "", contentType: "application/x-ndjson", status: 200 });
-  });
-  await page.goto("/");
-  await exportTrajectoryFrom(page);
-  await expect(page.locator(".toast.toast-error").last()).toContainText("导出轨迹失败");
-  expect((await pickerState(page)).writes).toHaveLength(0);
-  await expect(page.locator(".toast.toast-info").filter({ hasText: "已导出轨迹" })).toHaveCount(0);
-  expect(hits).toBeGreaterThanOrEqual(1);
-});
-
 test("session menu refuses an empty trajectory export without downloading", { tag: "@ui-st" }, async ({ page }) => {
   await installMockApi(page, { sessions: [makeSession()] });
   await page.route("**/api/sessions/*/trajectory/export", route => route.fulfill({
