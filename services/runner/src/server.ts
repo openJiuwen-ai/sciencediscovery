@@ -381,14 +381,19 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
     throw new Error("SCIENCE_AGENT_MAX_CPU_CORES and SCIENCE_AGENT_CPU_CORE_IDS cannot both be set");
   }
   const requestedProvider = env.SCIENCE_AGENT_SANDBOX_PROVIDER?.trim() || "auto";
-  if (!["auto", "bubblewrap", "seatbelt", "none"].includes(requestedProvider)) {
-    throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, or none");
+  if (!["auto", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(requestedProvider)) {
+    throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none");
   }
-  // [windows-desktop] Windows resolves to the direct-execution
-  // provider; the WSL sandbox (Provider B) stays an optional plugin.
+  // [windows-desktop] Layer 2 (#2885): the provider set now accepts
+  // `appcontainer` — the execution semantics (launcher dispatch, python
+  // wrapper, exit-code propagation) land in this layer. `auto` still resolves
+  // to direct execution (`none`) on Windows; the default-on flip is layer 4
+  // (#2887), gated on layer 3's live readiness probe. An explicit
+  // `appcontainer` here requires the launcher — startRunnerServer probes the
+  // provider and fails/degrades per the readiness contract (layer 3).
   const sandboxProvider = requestedProvider === "auto"
     ? (process.platform === "darwin" ? "seatbelt" : process.platform === "win32" ? "none" : "bubblewrap")
-    : requestedProvider as "bubblewrap" | "seatbelt" | "none";
+    : requestedProvider as "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   return {
     authToken: env.SCIENCE_AGENT_RUNNER_TOKEN?.trim() || "sciencediscovery-runner-local",
     bwrapPath: env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",

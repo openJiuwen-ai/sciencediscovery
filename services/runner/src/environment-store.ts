@@ -171,7 +171,7 @@ export interface EnvironmentStoreConfig {
   root: string;
   runnerVersion: string;
   /** Resolved sandbox provider; capability follows the provider actually in use. */
-  sandboxProvider?: "bubblewrap" | "seatbelt" | "none";
+  sandboxProvider?: "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   /** macOS sandbox-exec; defaults to /usr/bin/sandbox-exec. */
   seatbeltPath?: string;
 }
@@ -768,6 +768,9 @@ export class EnvironmentStore {
     await mkdir(this.wheelsRoot, { recursive: true });
     const provider = this.config.sandboxProvider
       ?? (this.platform === "linux" ? "bubblewrap" : this.platform === "darwin" ? "seatbelt" : "none");
+    // AppContainer is an isolation provider, but Windows external environments
+    // already report `readOnlyEnforced: false` (no read-only reuse is promised),
+    // so it never enters the isolation downgrade below.
     this.externalIsolationAvailable = provider === "none"
       ? false
       : this.platform === "linux"
