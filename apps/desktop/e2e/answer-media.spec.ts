@@ -102,8 +102,17 @@ test("an answer shows a workspace image, a file link and a long block in full", 
       status: 200,
     }));
   }
+  const held = new Set(FILES.map((file) => file.path));
   await page.route(`**/api/sessions/${SESSION}/file?*`, async route => {
     const path = new URL(route.request().url()).searchParams.get("path") ?? "";
+    if (!held.has(path)) {
+      await route.fulfill({
+        body: JSON.stringify({ error: "File not found" }),
+        contentType: "application/json; charset=utf-8",
+        status: 404,
+      });
+      return;
+    }
     await route.fulfill({
       body: path.endsWith(".svg") ? SVG : `# ${path}\n`,
       contentType: path.endsWith(".svg") ? "image/svg+xml" : "text/markdown; charset=utf-8",
