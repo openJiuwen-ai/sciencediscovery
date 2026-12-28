@@ -4662,14 +4662,18 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       let fgExecution: any;
       for (let attempt = 0; attempt < 2 && !fgExecution; attempt += 1) {
         const fgToken = `M14-15-fg-${suffix}-${attempt}`;
+        const beforeExecutions = new Set(((await packagedApi(client, `${sessionPath(fixtureA.sessionId)}/agent-activity`)).body.executions ?? [])
+          .map((execution: any) => String(execution.id)));
         const fgRun = await sendUiPrompt(client,
           `调用 run_shell 工具一次，必须在前台执行（background 字段不要设为 true，或者设为 false），command 字段严格为 "echo ${fgToken}"。执行完成后用一句中文简短回复。`,
           { modelProfileId });
         expect((await waitForRunTerminal(client, fixtureA.sessionId, fgRun.runId!, 240_000)).status).toBe("completed");
         await delay(1_000);
         const activity = await packagedApi(client, `${sessionPath(fixtureA.sessionId)}/agent-activity`);
-        fgExecution = (activity.body.executions ?? []).find((execution: any) => execution.background !== true
-          && String(execution.command ?? "").includes(`M14-15-fg-${suffix}`));
+        // Foreground executions do not persist the command string (only background
+        // task surfaces do), so identify the new non-background execution by id.
+        fgExecution = (activity.body.executions ?? []).find((execution: any) =>
+          !beforeExecutions.has(String(execution.id)) && execution.background !== true);
       }
       expect(fgExecution, "the real model must run the requested foreground command through run_shell").toBeTruthy();
       const fgStop = await stopBackgroundTaskApi(client, fixtureA.sessionId, "execution", fgExecution.id);
@@ -5046,7 +5050,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         await route.dispose();
         await openM14Session(client, fixtureA);
         const longToken = `M14-16-long-${suffix}`;
-        const longRun = await sendUiPrompt(client, backgroundCommandPrompt(`sleep 120; echo ${longToken}`), { modelProfileId });
+        const longRun = await sendUiPrompt(client, backgroundCommandPrompt(`sleep 600; echo ${longToken}`), { modelProfileId });
         expect((await waitForRunTerminal(client, sessionA, longRun.runId!, 240_000)).status).toBe("completed");
         const longTask = await waitForBackgroundTask(client, sessionA,
           (task) => task.kind === "execution" && String(task.command ?? task.title).includes(longToken), ["running", "completed"], 120_000);
