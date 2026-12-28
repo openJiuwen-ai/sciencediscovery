@@ -5906,6 +5906,65 @@ test("ART-001 a missing artifact version answers 404 on provenance and diff like
   assert.ok(diff.body.lines.some((line) => line.kind === "added" && line.text === "Corrected value."));
 });
 
+test("ART-002 an unknown artifact answers 404 on versions like content and provenance", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `artifact-versions-unknown-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin);
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Unknown artifact versions" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Unknown artifact versions" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(session.response.status, 201);
+  // Seed a real artifact so the missing artifact id below is the only unknown part of
+  // that request and the existing versions route still answers 200 afterwards.
+  const saved = await fetch(`${origin}/api/sessions/${session.body.id}/files`, {
+    body: JSON.stringify({ content: "# Result\n\nOriginal value.\n", path: "report.md" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(saved.status, 201);
+  const artifacts = await jsonRequest<ScientificArtifact[]>(
+    `${origin}/api/sessions/${session.body.id}/artifacts`,
+    { headers: authorization },
+  );
+  const artifact = artifacts.body.find((item) => item.logicalName === "report.md")!;
+
+  const getJson = async (url: string) => {
+    const response = await fetch(url, { headers: authorization });
+    return { body: await response.json() as Record<string, unknown>, status: response.status };
+  };
+  // A stale artifact link is the caller's own bad id, not a server fault, and its
+  // body must stay the plain not-found sentence without internal paths or tokens.
+  assert.deepEqual(
+    await getJson(`${origin}/api/sessions/${session.body.id}/artifacts/artifact-unknown/versions`),
+    { body: { error: "Artifact not found" }, status: 404 },
+  );
+  assert.deepEqual(
+    await getJson(`${origin}/api/sessions/session-unknown/artifacts/${artifact.id}/versions`),
+    { body: { error: "Session not found" }, status: 404 },
+  );
+  const missingVersion = { body: { error: "Artifact version not found" }, status: 404 };
+  assert.deepEqual(
+    await getJson(`${origin}/api/sessions/${session.body.id}/artifact-versions/missing/content`),
+    missingVersion,
+  );
+  assert.deepEqual(
+    await getJson(`${origin}/api/sessions/${session.body.id}/artifact-versions/missing/provenance`),
+    missingVersion,
+  );
+  const existing = await getJson(`${origin}/api/sessions/${session.body.id}/artifacts/${artifact.id}/versions`);
+  assert.equal(existing.status, 200);
+  assert.ok(Array.isArray(existing.body));
+});
+
 test("Agent-created Skill stays in draft until review publishes it to a Library and installs it in the catalog", { tags: ["swarm:required"] }, async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `agent-skill-creator-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
