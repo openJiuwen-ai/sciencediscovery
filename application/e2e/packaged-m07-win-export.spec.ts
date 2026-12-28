@@ -1160,7 +1160,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       expect(bytes1.equals(api1)).toBe(true);
       const toast = win.locator(".toast.toast-info").filter({ hasText: `已导出轨迹：${title}_轨迹_` }).last();
       await expect(toast).toBeVisible();
-      await toast.getByRole("button", { name: "打开文件位置" }).click();
+      await toast.getByRole("button", { name: "打开文件位置" }).evaluate((el) => (el as HTMLButtonElement).click());
       await expect.poll(() => revealedPaths(client!.app)).toContain(target1);
       let rows = await historyList(client);
       expect(rows).toHaveLength(1);

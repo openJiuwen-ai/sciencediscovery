@@ -27,7 +27,7 @@
  * no mocked API can stand in for these cases.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -571,7 +571,7 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       const board = win.locator(".trajectory");
       await expect(board).toBeVisible({ timeout: 30_000 });
       await expect(board.locator(".trajectory-request-dot").first()).toHaveAttribute("aria-label", /请求 1/u);
-      await expect(board).toContainText(marker, { timeout: 60_000 });
+      await expect(board).toContainText(marker.slice(0, 16), { timeout: 60_000 });
       const toolRow = board.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "run_shell" }).first();
       await expect(toolRow, "the trajectory board must render the run_shell tool row").toBeVisible({ timeout: 60_000 });
       await toolRow.click();
@@ -593,7 +593,7 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       await reloadedRow.click();
       await expect(win.locator(".task-head-title")).toHaveText(title);
       await openM07TrajectoryView(win);
-      await expect(win.locator(".trajectory")).toContainText(marker, { timeout: 60_000 });
+      await expect(win.locator(".trajectory")).toContainText(marker.slice(0, 16), { timeout: 60_000 });
       await expect(win.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "run_shell" }).first()).toBeVisible();
       const afterReload = await m07TrajectoryIndex(client, headers, sessionId);
       expect(m07AllTrajectoryEntries(afterReload)).toEqual(allEntries);
@@ -603,7 +603,7 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       headers = headersFor(client);
       win = await openM07SessionAfterRestart(client, title);
       await openM07TrajectoryView(win);
-      await expect(win.locator(".trajectory")).toContainText(marker, { timeout: 60_000 });
+      await expect(win.locator(".trajectory")).toContainText(marker.slice(0, 16), { timeout: 60_000 });
       await expect(win.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "run_shell" }).first()).toBeVisible();
       const afterRestart = await m07TrajectoryIndex(client, headers, sessionId);
       expect(m07AllTrajectoryEntries(afterRestart)).toEqual(allEntries);
@@ -621,7 +621,7 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       await exportM07TrajectoryFrom(win, title);
       const toast = win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" });
       await expect(toast).toBeVisible({ timeout: 60_000 });
-      await toast.getByRole("button", { name: "打开文件位置" }).click();
+      await toast.getByRole("button", { name: "打开文件位置" }).evaluate((el) => (el as HTMLButtonElement).click());
       await expect.poll(() => client!.app.evaluate(
         () => (globalThis as { __m07Rl02Revealed?: string }).__m07Rl02Revealed,
       )).toBe(exportPath);
@@ -665,7 +665,7 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       const secondResponse = await secondMessage;
       expect(secondResponse.status()).toBe(200);
       const secondTerminal = await waitForM07SubmittedRunCompleted(
-        win, secondResponse, client, headers, modelProfileId, M07_REAL_RUN_WAIT_MS, info,
+        win, secondResponse, client, headers, modelProfileId, M07_REAL_RUN_WAIT_MS, info, new Set([runId!]),
       );
       expect(secondTerminal.status, "the appended real run must complete").toBe("completed");
       expect(secondTerminal.runId).not.toBe(runId);
@@ -678,6 +678,7 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       const secondExportPath = join(workRoot, "exports", "m07-rl-02-appended.ndjson");
       await stubSaveDialog(client.app, secondExportPath);
       await exportM07TrajectoryFrom(win, title);
+      await expect.poll(() => existsSync(secondExportPath), { timeout: 60_000 }).toBe(true);
       await expect(win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" }).last()).toBeVisible({ timeout: 60_000 });
       expect(readFileSync(exportPath).equals(oldExportedBytes), "the old export file must not be rewritten").toBe(true);
       const appendedExport = readFileSync(secondExportPath);

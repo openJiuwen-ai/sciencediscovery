@@ -186,6 +186,7 @@ export async function waitForM07SubmittedRunCompleted(
   modelProfileId: string,
   timeoutMs: number,
   info: RunTimeoutOutput,
+  excludeRunIds: ReadonlySet<string> = new Set(),
 ): Promise<M07RunTerminal> {
   const sessionUrl = new URL(messageResponse.url().replace(/\/messages$/u, ""));
   const sessionId = decodeURIComponent(sessionUrl.pathname.split("/").at(-1)!);
@@ -206,7 +207,7 @@ export async function waitForM07SubmittedRunCompleted(
     const runsRes = await fetch(`${sessionUrl.href}/runs`, { headers });
     if (runsRes.ok) {
       const runs = await runsRes.json() as SessionRun[];
-      const run = runs.find((candidate) => !candidate.automaticWake && !candidate.notificationDelivery);
+      const run = runs.find((candidate) => !candidate.automaticWake && !candidate.notificationDelivery && !excludeRunIds.has(candidate.id));
       if (run) {
         expect(run.settingsSnapshot, "The real Run must use the configured model profile").toMatchObject({ modelId: modelProfileId });
         lastRunId = run.id;
