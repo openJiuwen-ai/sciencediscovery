@@ -19,6 +19,7 @@
  * only injects controlled window routes, isolated SQLite fixtures and a local
  * loopback model where the scenario needs deterministic boundaries or faults.
  */
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -616,6 +617,24 @@ export async function closeAutomationPanel(win: Page): Promise<void> {
     await collapse.click();
   }
   await expect(win.locator(".automation-panel")).toHaveCount(0);
+}
+
+/** Kill any OS process still holding the test's isolated data directory.
+ *  A stopped background shell can leave a child process alive; cleaning the
+ *  workspace must not hang the worker or fail with EPERM because of it. */
+export function killProcessesUnder(root: string): void {
+  if (process.platform !== "win32" || !root) return;
+  const script = `$root = $env:M14_KILL_ROOT
+if (-not $root) { exit 0 }
+$prefix = $root.TrimEnd('\\') + '\\'
+$owned = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
+foreach ($proc in $owned) { & taskkill.exe /PID $proc.ProcessId /T /F | Out-Null }
+exit 0`;
+  try {
+    spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      env: { ...process.env, M14_KILL_ROOT: root }, timeout: 30_000, windowsHide: true,
+    });
+  } catch { /* best effort */ }
 }
 
 export async function openM14Session(

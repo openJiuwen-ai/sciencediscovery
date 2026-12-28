@@ -58,6 +58,7 @@ import {
   captureWindowRequests,
   closeAutomationPanel,
   createRouteResponder,
+  killProcessesUnder,
   closeM14Client,
   createM14ProjectSession,
   createM14SessionInProject,
@@ -190,6 +191,7 @@ function backgroundCommandPrompt(command: string): string {
     `Pass only these two tool fields: {"command": ${JSON.stringify(command)}, "background": true}.`,
     "Do not include scriptPath, arguments, wait_ms, timeout, or any other field.",
     "Do not change the command, run it in the foreground, wait for it, or call execution_status or any other tool after that call.",
+    "Keep the command string exactly as given: do not add sleep, wrappers, redirections, or extra commands.",
     "After run_shell accepts the background command, reply with one short sentence that it started and end your turn.",
   ].join("\n");
 }
@@ -640,7 +642,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -928,7 +930,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -1216,7 +1218,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -1410,7 +1412,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (quotaFixture) await deleteM14Project(client, quotaFixture);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -1607,7 +1609,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -1817,7 +1819,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixtureB) await deleteM14Project(client, fixtureB);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -1991,7 +1993,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -2215,7 +2217,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         await deleteM14Project(client, fixture);
       }
       await closeM14Client(client, portEpoch);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -2406,7 +2408,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -2657,7 +2659,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -2896,7 +2898,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -3076,7 +3078,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -3214,7 +3216,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixtureB) await deleteM14Project(client, fixtureB);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -3371,7 +3373,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (project2Id) await packagedApi(restarted ?? client, `/api/projects/${encodeURIComponent(project2Id)}`, { method: "DELETE", data: { confirmationId: project2Id } }).catch(() => undefined);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -3437,6 +3439,15 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const shortTask = await waitForBackgroundTask(client, fixture.sessionId,
         (task) => task.kind === "execution" && String(task.command ?? task.title).includes(shortToken),
         ["completed", "failed"], 120_000);
+      if (shortTask.status !== "completed") {
+        const allAfterShort = (await listBackgroundTasks(client, fixture.sessionId)).tasks
+          .map((task) => ({ id: task.id, kind: task.kind, status: task.status, command: task.command ?? task.title }));
+        const activityAfterShort = await packagedApi(client, `${sessionPath(fixture.sessionId)}/agent-activity`);
+        console.log(`[WIN-45 debug] ${JSON.stringify({ shortTask, allAfterShort,
+          executions: (activityAfterShort.body.executions ?? []).map((execution: any) => ({
+            id: execution.id, state: execution.state, background: execution.background, outcome: execution.outcome, error: execution.error,
+          })) })}`);
+      }
       expect(shortTask.status).toBe("completed");
       expect(shortTask.exitCode).toBe(0);
       const wake = await waitForBackgroundNotice(client, fixture.sessionId, shortTask.id, 240_000);
@@ -3573,7 +3584,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         await deleteM14Project(client, fixture);
       }
       await closeM14Client(client, portEpoch);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -3694,22 +3705,6 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       } else {
         annotateBlocked(info, "Idea Tree research manual-stop subitem is unavailable in this packaged runtime");
       }
-      if (await evolveEngineReady(client)) {
-        try {
-          const evolve = await startEvolveViaDesign(client, fixtureA.sessionId, `M14-WIN-11-${suffix}`);
-          evolveRunId = String(evolve?.id ?? "");
-          if (evolveRunId) {
-            await waitForBackgroundTask(client, fixtureA.sessionId, (task) => task.kind === "evolve" && task.id === evolveRunId, ["running", "paused", "blocked", "completed", "failed", "stopped"], 60_000);
-            await stopBackgroundTaskApi(client, fixtureA.sessionId, "evolve", evolveRunId);
-            await waitForBackgroundTask(client, fixtureA.sessionId, (task) => task.kind === "evolve" && task.id === evolveRunId, ["stopped", "completed"], 60_000);
-            expect((await stopBackgroundTaskApi(client, fixtureA.sessionId, "evolve", evolveRunId)).status).toBe(409);
-          }
-        } catch (error) {
-          annotateBlocked(info, `Evolve manual-stop subitem could not complete: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      } else {
-        annotateBlocked(info, "Evolve manual-stop subitem requires an Evolve runtime in state ready");
-      }
       await delay(4_000);
       expect((await readRuns(client, fixtureA.sessionId)).filter((run) => run.automaticWake === true)).toHaveLength(wakeCountAfterShort);
 
@@ -3750,6 +3745,23 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect((await packagedApi(client, sessionPath(fixtureB.sessionId))).status).toBe(404);
       expect((await packagedApi(client, backgroundTasksPath(fixtureB.sessionId))).status).toBe(404);
       annotateBlocked(info, "product confirmation #5: session deletion now asserts the default cancel/cleanup contract; any different product decision must be confirmed explicitly");
+
+      if (await evolveEngineReady(client)) {
+        try {
+          const evolve = await startEvolveViaDesign(client, fixtureA.sessionId, `M14-WIN-11-${suffix}`);
+          evolveRunId = String(evolve?.id ?? "");
+          if (evolveRunId) {
+            await waitForBackgroundTask(client, fixtureA.sessionId, (task) => task.kind === "evolve" && task.id === evolveRunId, ["running", "paused", "blocked", "completed", "failed", "stopped"], 60_000);
+            await stopBackgroundTaskApi(client, fixtureA.sessionId, "evolve", evolveRunId);
+            await waitForBackgroundTask(client, fixtureA.sessionId, (task) => task.kind === "evolve" && task.id === evolveRunId, ["stopped", "completed"], 60_000);
+            expect((await stopBackgroundTaskApi(client, fixtureA.sessionId, "evolve", evolveRunId)).status).toBe(409);
+          }
+        } catch (error) {
+          annotateBlocked(info, `Evolve manual-stop subitem could not complete: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } else {
+        annotateBlocked(info, "Evolve manual-stop subitem requires an Evolve runtime in state ready");
+      }
     } finally {
       if (ideaId && fixtureA) await packagedApi(client, `${sessionPath(fixtureA.sessionId)}/idea-tree/research`, { method: "POST", data: { operation: "end", researchId: ideaId } }).catch(() => undefined);
       if (evolveRunId) await packagedApi(client, `/api/evolve/runs/${encodeURIComponent(evolveRunId)}/stop`, { method: "POST" }).catch(() => undefined);
@@ -3761,7 +3773,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       if (fixtureB) await deleteM14Project(client, fixtureB);
       await closeM14Client(client, portEpoch);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -4071,7 +4083,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixture) await deleteM14Project(client, fixture);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -4402,7 +4414,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixtureA) await deleteM14Project(client, fixtureA);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -4605,7 +4617,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixture) await deleteM14Project(client, fixture);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -4748,7 +4760,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       if (fixtureB) await deleteM14Project(client, fixtureB);
       await closeM14Client(client, portEpoch);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -4895,7 +4907,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         await deleteM14Project(client, fixture);
       }
       await closeM14Client(client, portEpoch);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -5117,7 +5129,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       }
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -5323,7 +5335,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixture) await deleteM14Project(client, fixture);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -5600,7 +5612,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixtureA) await deleteM14Project(client, fixtureA);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -5794,7 +5806,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixture) await deleteM14Project(client, fixture);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -5991,7 +6003,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixtureA) await deleteM14Project(client, fixtureA);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
@@ -6172,7 +6184,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       if (fixtureA) await deleteM14Project(client, fixtureA);
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
-      try { rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
     }
   });
 
