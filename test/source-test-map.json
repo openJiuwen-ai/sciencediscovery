@@ -886,6 +886,11 @@
           "complexity": "C2"
         },
         {
+          "source": "apps/desktop/tests/account-metrics-load.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
           "source": "apps/desktop/tests/account-reward-progress.test.ts",
           "layer": "ut",
           "complexity": "C1"

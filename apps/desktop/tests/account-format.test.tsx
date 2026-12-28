@@ -134,22 +134,24 @@ function renderAccount(): string {
   );
 }
 
-test("the account page itself prints no Chinese and no 万 in English", () => {
-  // 598.891 credits is the report's balance, and the token estimate is
-  // balance × 40 000, the figure the page shows in its second metric.
+test("the account page itself prints no Chinese and no 万 in English before the first read", () => {
+  // The cached 598.891 credits are not a server snapshot, so the initial
+  // render must show the unavailable placeholder instead of deriving tokens.
   setLanguage("en");
   const markup = renderAccount();
-  assert.ok(markup.includes("24M"), "the English page should read 24M, not 2396万");
+  assert.ok(markup.includes(EN.account.unavailable));
+  assert.ok(!markup.includes("24M"), "the initial page must not derive tokens from cached balance");
   assert.ok(!markup.includes("万"), "the English page still prints 万");
   assert.ok(!CJK.test(markup), "the English page still prints Chinese text");
   assert.ok(markup.includes("Available credits"));
   assert.ok(markup.includes("Credit activity and spending"));
 });
 
-test("the account page keeps the Chinese labels and 万 scale in Chinese", () => {
+test("the account page keeps the Chinese labels and unavailable placeholder in Chinese", () => {
   setLanguage("zh-CN");
   const markup = renderAccount();
-  assert.ok(markup.includes("2396万"));
+  assert.ok(markup.includes(ZH.account.unavailable));
+  assert.ok(!markup.includes("2396万"), "the initial page must not derive tokens from cached balance");
   assert.ok(markup.includes("可用积分"));
   assert.ok(markup.includes("积分流水与消耗明细"));
 });

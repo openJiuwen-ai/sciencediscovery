@@ -289,6 +289,7 @@ export const EN: Text = {
     emailReadonly: (email: string) => `Email ${email}`,
     available: "Available credits",
     creditsUnit: "credits",
+    unavailable: "Unavailable",
     tokenEstimate: "Approx. tokens",
     tokensUnit: "tokens",
     tokenCount: compactCount,
