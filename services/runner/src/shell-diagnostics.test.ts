@@ -156,6 +156,71 @@ test("a sandbox write denial outside the shim cache names the path and the way o
   });
 });
 
+test("read-only Operation not permitted is a neutral path denial, not a sandbox write denial", () => {
+  const cases = [
+    { stderr: "ls: /Applications: Operation not permitted\n", path: "/Applications" },
+    { stderr: "cat: /Applications/LibreOffice.app/Contents/Info.plist: Operation not permitted\n", path: "/Applications/LibreOffice.app/Contents/Info.plist" },
+    { stderr: "grep: /Applications/notes.txt: Operation not permitted\n", path: "/Applications/notes.txt" },
+    { stderr: "find: '/Applications': Operation not permitted\n", path: "/Applications" },
+    { stderr: "stat: cannot statx '/Applications': Operation not permitted\n", path: "/Applications" },
+    { stderr: "python3: PermissionError: [Errno 1] Operation not permitted: '/Applications/LibreOffice.app'\n", path: "/Applications/LibreOffice.app" },
+  ];
+  for (const sandbox of ["seatbelt", "bubblewrap"] as const) {
+    for (const { stderr, path } of cases) {
+      const diagnostic = shellFailureDiagnostic(1, stderr, sandbox);
+      assert.equal(diagnostic?.code, "SANDBOX_PATH_DENIED", `${sandbox}: ${stderr.trim()}`);
+      assert.equal(diagnostic?.path, path, `${sandbox}: ${stderr.trim()}`);
+      assert.match(diagnostic?.instruction ?? "", /request_directory_access/u);
+      assert.match(diagnostic?.instruction ?? "", /directory_authorization_id/u);
+      assert.doesNotMatch(diagnostic?.instruction ?? "", /Write the result|\.\/Applications/u);
+    }
+  }
+  // The command context alone must not turn a read probe into a write denial,
+  // and an ambiguous Python PermissionError stays neutral even when the script
+  // appears to open the path for writing.
+  const read = shellFailureDiagnostic(1, "ls: /Applications: Operation not permitted\n", "seatbelt", {
+    command: "ls /Applications > /tmp/listing.txt",
+    cwd: "/workspace",
+    writableRoots: ["/workspace"],
+  });
+  assert.equal(read?.code, "SANDBOX_PATH_DENIED");
+  const ambiguous = shellFailureDiagnostic(
+    1,
+    "python3: PermissionError: [Errno 1] Operation not permitted: '/Applications/out.txt'\n",
+    "seatbelt",
+    { command: "python3 -c \"open('/Applications/out.txt', 'w').write('x')\"", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(ambiguous?.code, "SANDBOX_PATH_DENIED");
+});
+
+test("positive write-intent evidence keeps SANDBOX_WRITE_DENIED", () => {
+  for (const stderr of [
+    "mkdir: /Applications/out: Operation not permitted\n",
+    "touch: cannot touch '/Applications/out': Operation not permitted\n",
+    "tee: /Applications/out: Operation not permitted\n",
+  ]) {
+    assert.equal(shellFailureDiagnostic(1, stderr, "seatbelt")?.code, "SANDBOX_WRITE_DENIED", stderr.trim());
+  }
+  // Ambiguous stderr is resolved by an explicit shell redirection to the same
+  // denied path in the executed command.
+  const contextual = shellFailureDiagnostic(
+    1,
+    "mytool: Operation not permitted: '/Applications/out.txt'\n",
+    "seatbelt",
+    { command: "printf x > /Applications/out.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(contextual?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(contextual?.path, "/Applications/out.txt");
+  // A redirection to another path does not make a read of the denied path a write.
+  const unrelatedRedirect = shellFailureDiagnostic(
+    1,
+    "mytool: Operation not permitted: '/Applications/out.txt'\n",
+    "seatbelt",
+    { command: "printf x > ./out.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(unrelatedRedirect?.code, "SANDBOX_PATH_DENIED");
+});
+
 test("a curl output write refused by the sandbox is labelled as a sandbox write denial, not a network failure", () => {
   const curl = "curl: (56) Failure writing output to destination, passed 1369 returned 4294967295\n";
   for (const sandbox of ["seatbelt", "bubblewrap"] as const) {

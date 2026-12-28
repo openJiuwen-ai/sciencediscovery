@@ -177,14 +177,74 @@ function commandNotFound(
 }
 
 /**
- * A sandbox refused a write. The Xcode cache case is separated from the general
- * case because it is expected, harmless, and already stripped from stderr: the
- * model needs to be told not to chase it, not told to move a file.
+ * Wording that positively identifies a write failure. A bare EPERM is not a
+ * write denial: `ls /Applications` and `cat` fail the same way on a host path
+ * outside the Seatbelt read scope, and pointing those at `./Applications` sent
+ * the model into a retry loop (#2944).
+ */
+const WRITE_FAILURE_WORDING = /\b(?:cannot|can't|failed to|couldn't|could not)\s+(?:create|move|rename|remove|unlink|delete|write|replace|overwrite|append|truncate|mkdir|touch|link|copy)\b|\b(?:write|failure) (?:error|failed|failure|writing|creating|moving|removing|replacing)\b|\bopen[^\r\n]* for (?:writing|append)/iu;
+
+/** Utilities whose own failure with Operation not permitted can only be a write. */
+const WRITE_ONLY_UTILITY_LINE = /^(?:[^\s:]*[\\/])?(?:mkdir|rmdir|rm|touch|tee|chmod|chown|chgrp|ln|truncate|install)\b[^\r\n]*Operation not permitted/u;
+
+/**
+ * Bash reports a failed redirection as its own error, naming the target path
+ * directly: `bash: /path: Operation not permitted` or
+ * `/bin/bash: line 3: /path: Operation not permitted`. Other programs prefix
+ * their own name (`ls: /path: Operation not permitted`), so requiring an
+ * absolute path (or quoted path) after the shell's prefix keeps read tools out.
+ */
+const SHELL_REDIRECT_FAILURE = /^(?:[^\s:]*[\\/])?(?:ba|da|z|k)?sh(?:\.exe)?: (?:line \d+: )?(?:\/|')/u;
+
+/** Find the target words of shell output redirections in a command line. */
+function redirectTargets(command: string): string[] {
+  const targets: string[] = [];
+  const pattern = /(?:^|[\s;&|()])(?:\d+)?(?:>>?|>\||<>)\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|()<>]+))/gu;
+  for (const match of command.matchAll(pattern)) {
+    const target = match[1] ?? match[2] ?? match[3];
+    if (target !== undefined && target.length > 0) targets.push(target);
+  }
+  return targets;
+}
+
+function commandWritesToPath(command: string, path: string, cwd: string | undefined): boolean {
+  for (const target of redirectTargets(command)) {
+    if (/[$`~]/u.test(target)) continue;
+    if (target === path) return true;
+    if (!isAbsolute(target)) {
+      if (cwd !== undefined && resolve(cwd, target) === resolve(path)) return true;
+    } else if (resolve(target) === resolve(path)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasWriteIntent(stderr: string, path: string, context?: ShellFailureContext): boolean {
+  for (const line of stderr.split(/\r?\n/u)) {
+    if (!/Operation not permitted/u.test(line)) continue;
+    if (WRITE_FAILURE_WORDING.test(line)) return true;
+    if (WRITE_ONLY_UTILITY_LINE.test(line)) return true;
+    if (SHELL_REDIRECT_FAILURE.test(line) && line.includes(path)) return true;
+  }
+  // Some failures name only the errno (for example a script's own message), so
+  // an explicit redirection to the denied path in the executed command is the
+  // remaining positive evidence. Ambiguous shapes fall back to the neutral code.
+  return context?.command !== undefined && commandWritesToPath(context.command, path, context.cwd);
+}
+
+/**
+ * A sandbox refused access to a path. The Xcode cache case is separated from
+ * the general case because it is expected, harmless, and already stripped from
+ * stderr: the model needs to be told not to chase it, not told to move a file.
+ * For everything else, only positive write-intent evidence earns
+ * SANDBOX_WRITE_DENIED; read-only and ambiguous EPERM get the neutral denial.
  */
 function sandboxWriteDenied(
   exitCode: number,
   stderr: string,
   sandbox: SandboxKind | undefined,
+  context?: ShellFailureContext,
 ): ShellExecutionDiagnostic | undefined {
   if (!/Operation not permitted/u.test(stderr)) return undefined;
   const path = deniedPath(stderr);
@@ -206,6 +266,13 @@ function sandboxWriteDenied(
   // cannot write its own output file has a script problem, not a sandbox one.
   // A successful command that logged a denial is likewise not explained by it.
   if (!path || exitCode === 0 || (sandbox !== "seatbelt" && sandbox !== "bubblewrap")) return undefined;
+  if (!hasWriteIntent(stderr, path, context)) {
+    return {
+      code: "SANDBOX_PATH_DENIED",
+      path,
+      instruction: `The sandbox refused access to "${path}" (Operation not permitted), and the failure alone does not confirm a modification to that path. Treat this as a read/access denial: the path is outside the sandbox's readable scope. If the command needs to read this host location, call request_directory_access with the exact absolute path the user named, then pass the returned directory_authorization_id in a new run_shell call; do not retry the same command unchanged.`,
+    };
+  }
   const example = `./${path.split("/").pop() || "output"}`;
   return {
     code: "SANDBOX_WRITE_DENIED",
@@ -648,7 +715,7 @@ export function shellFailureDiagnostic(
   return unboundVariable(exitCode, stderr)
     ?? windowsStorePythonAlias(exitCode, stderr, sandbox, context)
     ?? commandNotFound(exitCode, stderr, sandbox)
-    ?? sandboxWriteDenied(exitCode, stderr, sandbox)
+    ?? sandboxWriteDenied(exitCode, stderr, sandbox, context)
     ?? sandboxCurlWriteDenied(exitCode, stderr, sandbox, context)
     ?? sandboxNetworkDisabled(exitCode, stderr, context)
     ?? sandboxLoopbackRefused(exitCode, stderr, context);
