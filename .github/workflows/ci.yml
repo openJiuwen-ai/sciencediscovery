@@ -1711,7 +1711,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host 'AppContainer launcher built and escape-checked'
 
-      - name: Provision the shared Python environment
+      - name: Install the backend workspace
+        run: pnpm install --frozen-lockfile
 
       - name: Build the backend workspace
         run: pnpm build
