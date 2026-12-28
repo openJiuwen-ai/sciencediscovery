@@ -115,7 +115,7 @@ export function configuredAgentExecutor(
   // An unset executor means Hyperbot, the product's default. Missing connection
   // settings still do not stop the API from starting: creating a run then fails
   // with `hyperbot-unconfigured`, the operator-facing hint to configure them.
-  const selected = requested ?? "hyperbot";
+  const selected = requested || "hyperbot";
   const selectedEnv = requested === "jiuwenswarm" ? env : { ...env, SCIENCE_AGENT_EXECUTOR: "hyperbot" };
   // The connection may come from the product's settings file instead of the
   // environment. Reading it here (per call, not once at startup) is what makes

@@ -2290,6 +2290,11 @@ test("Hyperbot is the default executor and protects the application token from c
   const unset = configuredAgentExecutor({});
   assert.equal(unset.name, "hyperbot");
   assert.throws(() => unset.factory({} as never), /Hyperbot needs/);
+  for (const blank of ["", "   "]) {
+    const selected = configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: blank });
+    assert.equal(selected.name, "hyperbot");
+    assert.throws(() => selected.factory({} as never), /Hyperbot needs/);
+  }
   assert.throws(() => configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "native" }), /SCIENCE_AGENT_EXECUTOR=native has been removed/);
   assert.equal(configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://127.0.0.1" }).name, "jiuwenswarm");
   assert.throws(() => configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "hyperbot-typo" }), /SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot/);
