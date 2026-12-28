@@ -12,6 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {
+  isWorkspaceToolingPath,
+  workspacePythonToolingDirectories,
+  WORKSPACE_TOOLING_DIRECTORIES,
+} from "@sciencediscovery/schema";
 import type {
   ExecutionFileLines,
   SessionArtifactOutput,
@@ -53,26 +58,13 @@ export const TURN_FILE_LIMIT = 4;
 /**
  * Directories that hold tooling state rather than the agent's own output.
  *
- * These are the names the server leaves out of the workspace listing
- * (`IGNORED_WORKSPACE_DIRECTORIES` in `packages/workspace/src/workspace.ts`). An
- * execution's change scan does see them — importing a module writes a
- * `__pycache__` entry — so a turn's list leaves them out here. The desktop
- * cannot import that package, so the names are repeated and a test reads the
- * server's source to fail when the two lists drift apart.
+ * The names come from the shared workspace ignore policy in
+ * `@sciencediscovery/schema`, which the server's workspace scan and CAS
+ * snapshots also consume. Structural Python package-target and virtualenv
+ * detection is applied from the execution paths below, so arbitrary target
+ * names such as `pylib/` are left out without another hardcoded list.
  */
-export const TOOLING_DIRECTORIES: ReadonlySet<string> = new Set([
-  ".cache",
-  ".git",
-  ".hg",
-  ".mypy_cache",
-  ".pytest_cache",
-  ".svn",
-  ".venv",
-  "__pycache__",
-  "node_modules",
-  "site-packages",
-  "venv",
-]);
+export const TOOLING_DIRECTORIES: ReadonlySet<string> = new Set(WORKSPACE_TOOLING_DIRECTORIES);
 
 /** A workspace path as the transcript compares it: `/` between the segments and
  *  no `.` segment, so `./report.md` and `report.md` are one file. A path that
@@ -88,8 +80,8 @@ export function normalizeWorkspacePath(value: string): string | undefined {
 }
 
 /** Whether a path is inside a directory that only holds tooling state. */
-function isToolingPath(path: string): boolean {
-  return path.split("/").some((segment) => TOOLING_DIRECTORIES.has(segment));
+function isToolingPath(path: string, structuralDirectories: ReadonlySet<string>): boolean {
+  return isWorkspaceToolingPath(path, structuralDirectories);
 }
 
 /** What a file is, from its name: the same reading the panel gives a document,
@@ -202,17 +194,20 @@ export function turnFilesByRun(
   }
 
   const byRun = new Map<string, Map<string, TurnFile>>();
-  for (const execution of settledExecutions(executions)) {
-    if (execution.remoteHostAlias !== undefined) continue;
+  const relevantExecutions = settledExecutions(executions).filter((execution) =>
+    execution.remoteHostAlias === undefined && lineage.runIds.has(execution.turnId));
+  const structuralDirectories = workspacePythonToolingDirectories(
+    relevantExecutions.flatMap((execution) => [...execution.createdFiles, ...execution.modifiedFiles]),
+  );
+  for (const execution of relevantExecutions) {
     // The run itself, never a subagent the lineage would climb to: the files
     // are relative to the workspace the execution ran in (see the doc comment).
-    if (!lineage.runIds.has(execution.turnId)) continue;
     const runId = execution.turnId;
     const files = byRun.get(runId) ?? new Map<string, TurnFile>();
     const taken = declared.get(runId);
     const record = (value: string, change: TurnFileChange): void => {
       const path = normalizeWorkspacePath(value);
-      if (path === undefined || isToolingPath(path) || taken?.has(path) === true) return;
+      if (path === undefined || isToolingPath(path, structuralDirectories) || taken?.has(path) === true) return;
       // A file the run removed later is still named by the execution record;
       // the server's live record says it is gone, and its row would open a
       // comparison that cannot answer. Unknown presence keeps the row.

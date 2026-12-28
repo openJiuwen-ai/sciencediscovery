@@ -86,6 +86,19 @@ test("the file-reference guidance reaches the main agent, not a subagent", () =>
   assert.ok(main.includes(ARTIFACT_DESCRIPTION_GUIDANCE));
 });
 
+test("prompt discourages workspace-local pip --target installs", () => {
+  for (const prompt of [
+    buildWorkspaceSystemPrompt(),
+    buildWorkspaceSystemPrompt([], true),
+    buildWorkspaceSystemPrompt([], true, { visibleToolNames: new Set(["run_shell"]) }),
+    buildWorkspaceSystemPrompt([], false, { disclosedToolNames: new Set(["run_shell"]) }),
+  ]) {
+    assert.match(prompt, /pip install --target/);
+    assert.match(prompt, /environment_create\/environment_install/);
+    assert.match(prompt, /\.venv/);
+  }
+});
+
 test("managed environment prompt directs mutations through governed tools", () => {
   const prompt = buildWorkspaceSystemPrompt([], true);
   assert.match(prompt, /environment_list\/environment_create\/environment_delete\/environment_install\/environment_uninstall/);

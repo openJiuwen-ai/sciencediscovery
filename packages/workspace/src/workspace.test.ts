@@ -3907,6 +3907,59 @@ test("the workspace scan skips tooling directories so its budget goes to the Age
   assert.equal(scan.truncated, false);
 });
 
+test("the workspace scan structurally skips Python package-target and virtualenv directories", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `workspace-scan-python-${process.pid}-${Date.now()}`);
+  context.after(() => rm(root, { force: true, recursive: true }));
+  for (const directory of [
+    "pylib/python_pptx-0.6.21.dist-info",
+    "pylib/pptx",
+    "pylibs/pkg.egg-info",
+    ".deps/pylib/dep.dist-info",
+    "env/bin",
+    "myproject.egg-info",
+    "results",
+  ]) {
+    await mkdir(resolve(root, directory), { recursive: true });
+  }
+  for (const file of [
+    "pylib/python_pptx-0.6.21.dist-info/METADATA",
+    "pylib/pptx/__init__.py",
+    "pylibs/pkg.egg-info/PKG-INFO",
+    ".deps/pylib/dep.dist-info/METADATA",
+    "env/pyvenv.cfg",
+    "myproject.egg-info/PKG-INFO",
+    "results/figure.png",
+    "report.md",
+  ]) {
+    await writeFile(resolve(root, file), "x", "utf8");
+  }
+
+  const scan = await scanWorkspaceWithStatus(root);
+  const paths = scan.files.map((file) => file.path);
+  assert.ok(paths.includes("results/figure.png"), paths.join(","));
+  assert.ok(paths.includes("report.md"), "a root-level project egg-info must not hide root deliverables");
+  assert.equal(paths.some((path) => path.startsWith("pylib/")), false, paths.join(","));
+  assert.equal(paths.some((path) => path.startsWith("pylibs/")), false, paths.join(","));
+  assert.equal(paths.some((path) => path.startsWith(".deps/pylib/")), false, paths.join(","));
+  assert.equal(paths.some((path) => path.startsWith("env/")), false, paths.join(","));
+});
+
+test("vendored Python target files do not consume the workspace scan file cap", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `workspace-scan-cap-${process.pid}-${Date.now()}`);
+  context.after(() => rm(root, { force: true, recursive: true }));
+  await mkdir(resolve(root, "pylib", "python_pptx-0.6.21.dist-info"), { recursive: true });
+  await mkdir(resolve(root, "results"), { recursive: true });
+  await writeFile(resolve(root, "pylib", "python_pptx-0.6.21.dist-info", "METADATA"), "x", "utf8");
+  await Promise.all(Array.from({ length: 520 }, (_, index) =>
+    writeFile(resolve(root, "pylib", `vendored-${index}.py`), "x", "utf8")));
+  await writeFile(resolve(root, "results", "figure.png"), "x", "utf8");
+  await writeFile(resolve(root, "report.md"), "x", "utf8");
+
+  const scan = await scanWorkspaceWithStatus(root);
+  assert.deepEqual(scan.files.map((file) => file.path), ["report.md", "results/figure.png"]);
+  assert.equal(scan.truncated, false);
+});
+
 test("isWindowsReservedDeviceName names the devices and nothing else", () => {
   // Windows resolves these in every directory with any extension, so a file with
   // that name is never created there, whatever the platform that asks.
