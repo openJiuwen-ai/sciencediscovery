@@ -1,11 +1,12 @@
 /**
  * E2E-META
- * Purpose: Exercise the artifact dialog's reading mode and the reader's type size against the deterministic API fixture.
+ * Purpose: Exercise the artifact dialog's reading mode, retry entry, and the reader's type size against the deterministic API fixture.
  * Steps:
  *   1. Open a report in the workspace panel and enter full screen with the shortcut.
  *   2. Change the type size and read it back, then leave with Escape.
  *   3. Reload and check the size was remembered.
  *   4. Open an artifact chip's dialog, stretch it over the window, and leave it one layer at a time.
+ *   5. Fail the preview content read, press 重试, and read the version content again.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -152,7 +153,7 @@ async function openArtifactDialog(page: Page, chip = 0): Promise<void> {
 
 /** The fixture the dialog journeys share: the chip report, one prose artifact
  *  and one table. */
-function artifactOptions(): Parameters<typeof installMockApi>[1] {
+function artifactOptions(): NonNullable<Parameters<typeof installMockApi>[1]> {
   return {
     artifactContents: {
       "summary-version-1": REPORT,
@@ -350,6 +351,35 @@ test("zh: a table fills the dialog's reading mode rather than taking the prose m
   await expect(dialog.locator(".reader-font")).toHaveCount(0);
   const height = await dialog.locator(".data-scroll").evaluate((node) => node.getBoundingClientRect().height);
   expect(height).toBeGreaterThan(600);
+});
+
+test("zh: a failed preview offers 重试 and re-reads the version content", async ({ page }) => {
+  const options = artifactOptions();
+  options.fail = {
+    message: "artifact bytes are missing",
+    method: "GET",
+    path: /artifact-versions\/summary-version-1\/content/u,
+  };
+  const mock = await installMockApi(page, options);
+  await page.goto("/");
+  await openArtifactDialog(page);
+  const dialog = page.locator(".artifact-dialog");
+  const contentCalls = () => mock.calls
+    .filter((call) => call.path === `/api/sessions/${SESSION}/artifact-versions/summary-version-1/content`)
+    .length;
+
+  await expect(dialog.locator(".doc-body .memory-state")).toContainText("artifact bytes are missing");
+  const retry = dialog.getByRole("button", { name: "重试" });
+  await expect(retry).toBeVisible();
+  expect(contentCalls()).toBe(1);
+
+  // The bytes become readable without closing the dialog; the press reads the
+  // same version again instead of leaving the reader with only the error.
+  delete options.fail;
+  await retry.click();
+  await expect(dialog.locator(".doc-body .text")).toContainText("晶体结构分析报告");
+  await expect(retry).toHaveCount(0);
+  expect(contentCalls()).toBe(2);
 });
 
 test("en: the dialog's reading control and size group are named in English", async ({ page }) => {

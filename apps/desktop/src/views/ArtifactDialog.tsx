@@ -204,6 +204,8 @@ export function ArtifactDialog({
   };
   /** Re-reads the version's record without touching the selection. */
   const [provenanceAttempt, setProvenanceAttempt] = useState(0);
+  /** Re-reads the version's bytes without touching the selection. */
+  const [previewAttempt, setPreviewAttempt] = useState(0);
 
   // A structure's full-screen view sits above the dialog and is the first
   // thing Escape should leave; the viewer handles it, so the dialog stands
@@ -312,13 +314,13 @@ export function ArtifactDialog({
 
   // The chosen version's bytes and provenance, in parallel: the provenance tab
   // is one press away, and the old UI read both as soon as the version opened.
+  // Each read has its own retry so retrying one does not reload the other.
   useEffect(() => {
     if (state.status !== "ready" || versionId === undefined) return;
     const version = state.versions.find((candidate) => candidate.id === versionId);
     if (version === undefined) return;
     let alive = true;
     setPreview({ status: "loading" });
-    setProvenance({ status: "loading" });
     const readSession = version.sessionId || target || "";
     const name = artifactName(state.output);
     const path = version.sourcePath ?? "";
@@ -353,6 +355,18 @@ export function ArtifactDialog({
         }
       },
     );
+    return () => {
+      alive = false;
+    };
+  }, [client, previewAttempt, state, target, versionId]);
+
+  useEffect(() => {
+    if (state.status !== "ready" || versionId === undefined) return;
+    const version = state.versions.find((candidate) => candidate.id === versionId);
+    if (version === undefined) return;
+    let alive = true;
+    setProvenance({ status: "loading" });
+    const readSession = version.sessionId || target || "";
     void readArtifactProvenance(client, readSession, version.id).then(
       (record) => {
         if (alive) setProvenance({ provenance: record, status: "ready" });
@@ -608,7 +622,12 @@ export function ArtifactDialog({
             <Failure message={state.message} onRetry={() => setAttempt((value) => value + 1)} />
           ) : null}
           {state.status === "ready" && mode === "preview" ? (
-            preview.status === "error" ? <Failure message={preview.message} />
+            preview.status === "error" ? (
+              <Failure
+                message={preview.message}
+                onRetry={() => setPreviewAttempt((value) => value + 1)}
+              />
+            )
               : preview.status === "ready" ? (
                 <div className="artifact-canvas">
                   <DocumentPreview
