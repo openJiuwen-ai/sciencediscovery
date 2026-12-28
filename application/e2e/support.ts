@@ -422,6 +422,12 @@ export interface LocalOpenAiStub {
   baseUrl: string;
   model: string;
   apiToken: string;
+  /** Hold streaming turn replies until `release()` is called. */
+  setHold(held: boolean): void;
+  /** Release every held streaming reply and stop holding new ones. */
+  release(): void;
+  streamRequestCount(): number;
+  waitForStreamRequest(count?: number, timeoutMs?: number): Promise<void>;
   stop(): Promise<void>;
   /** Control the next chat-completion responses; "none" restores normal replies. */
   setFailure(mode: LocalOpenAiStubFailure): void;
@@ -443,6 +449,8 @@ export async function startLocalOpenAiStub(options: {
   replyText?: string;
   model?: string;
   apiToken?: string;
+  holdStream?: boolean;
+  streamDelayMs?: number;
 } = {}): Promise<LocalOpenAiStub> {
   const replyText = options.replyText ?? "PACKAGED_ELECTRON_SMOKE_OK";
   const model = options.model ?? "packaged-smoke-model";
@@ -451,6 +459,24 @@ export async function startLocalOpenAiStub(options: {
   let failureMode: LocalOpenAiStubFailure = "none";
   let failureCount = 0;
   let responseDelayMs = 0;
+  let streamRequests = 0;
+  let holding = options.holdStream === true;
+  const streamWaiters: Array<() => void> = [];
+  const requestWaiters: Array<{ count: number; resolve: () => void }> = [];
+  let gate: Array<() => void> = [];
+  const notifyRequestWaiters = () => {
+    for (let index = requestWaiters.length - 1; index >= 0; index -= 1) {
+      if (streamRequests >= requestWaiters[index]!.count) {
+        requestWaiters[index]!.resolve();
+        requestWaiters.splice(index, 1);
+      }
+    }
+  };
+  const releaseGate = () => {
+    const waiting = gate;
+    gate = [];
+    for (const resolveGate of waiting) resolveGate();
+  };
 
   const server: Server = createServer((req, res) => {
     const url = req.url ?? "/";
@@ -490,6 +516,16 @@ export async function startLocalOpenAiStub(options: {
       const created = Math.floor(Date.now() / 1000);
       const activeModel = body.model || model;
       if (body.stream) {
+        streamRequests += 1;
+        notifyRequestWaiters();
+        for (const waiter of streamWaiters.splice(0)) waiter();
+        if (holding) {
+          await new Promise<void>((resolveGate) => { gate.push(resolveGate); });
+        }
+        if (options.streamDelayMs && options.streamDelayMs > 0) {
+          await new Promise((resolveDelay) => setTimeout(resolveDelay, options.streamDelayMs));
+        }
+        if (res.destroyed || res.writableEnded) return;
         res.writeHead(200, { "cache-control": "no-cache", "content-type": "text/event-stream" });
         res.write(
           `data: ${JSON.stringify({
@@ -536,8 +572,32 @@ export async function startLocalOpenAiStub(options: {
     baseUrl: `http://127.0.0.1:${addr.port}/v1`,
     model,
     apiToken,
+    setHold(held: boolean) {
+      holding = held;
+      if (!held) releaseGate();
+    },
+    release() {
+      holding = false;
+      releaseGate();
+    },
+    streamRequestCount: () => streamRequests,
+    waitForStreamRequest(count = 1, timeoutMs = 30_000) {
+      if (streamRequests >= count) return Promise.resolve();
+      return new Promise<void>((resolveWait, rejectWait) => {
+        const timer = setTimeout(() => {
+          const at = requestWaiters.findIndex((entry) => entry.resolve === resolveWait);
+          if (at >= 0) requestWaiters.splice(at, 1);
+          rejectWait(new Error(`local model stub did not receive ${count} streaming request(s) within ${timeoutMs}ms`));
+        }, timeoutMs);
+        requestWaiters.push({
+          count,
+          resolve: () => { clearTimeout(timer); resolveWait(); },
+        });
+      });
+    },
     stop: () =>
       new Promise<void>((resolveClose) => {
+        releaseGate();
         server.close(() => resolveClose());
         server.closeAllConnections();
       }),

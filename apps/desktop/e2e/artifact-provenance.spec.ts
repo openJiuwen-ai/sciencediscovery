@@ -14,11 +14,12 @@
 
 /**
  * E2E-META
- * Purpose: Exercise artifact version provenance, deleted-source-session state and boundary inputs against the deterministic API fixture (E2E-M07-01, E2E-M07-03, E2E-M07-06).
+ * Purpose: Keep deterministic quick-gate regressions for artifact version provenance, version-switch races and security inputs against the mocked API fixture (E2E-M07-01, E2E-M07-06, E2E-M07-08, E2E-M07-12); Windows installed real journeys are the acceptance evidence.
  * Steps:
  *   1. Open a report pinned to an artifact version, read the picker, preview, provenance, downloads and upstream link, then switch version and session (E2E-M07-01).
- *   2. Open a version whose source Session was deleted, check the deleted notice and loading/retry state, and reopen the dialog (E2E-M07-03).
- *   3. Drive missing artifacts/versions, empty or hostile provenance, long logs/code, long process environment values and a pinned version that is absent (E2E-M07-06).
+ *   2. Drive missing artifacts/versions, empty or hostile provenance, long logs/code, long process environment values and a pinned version that is absent (E2E-M07-06).
+ *   3. Hold late version/provenance responses while switching versions, closing the dialog and retrying; verify the last selection wins and one dialog stays (E2E-M07-08).
+ *   4. Render hostile names/HTML/links, reject dangerous downloads names and verify no scripts execute (E2E-M07-12).
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -351,125 +352,6 @@ test("E2E-M07-01 a cited artifact opens the pinned version with its own provenan
   }
 });
 
-test("E2E-M07-03 a version from a deleted source Session keeps its bytes and explains the missing execution details", async ({ page }) => {
-  test.setTimeout(90_000);
-  const CURRENT = "session-current";
-  const DELETED = "session-deleted";
-  const TITLE = "当前会话";
-  const reportOut = report(CURRENT, TITLE, "report.md", "report-cur-v1", [
-    { id: "artifact-cur", kind: "artifact", label: "artifact1", version: 1 },
-  ]);
-  const deletedV1 = output(DELETED, "已删会话", "artifact-cur", 1, { name: "data.csv", versionId: "cur-v1" });
-  const currentV2 = output(CURRENT, TITLE, "artifact-cur", 2, { name: "data.csv", versionId: "cur-v2" });
-  const deletedProv = provenance(deletedV1.version, { sourceSessionDeleted: true });
-  const currentProv = provenance(currentV2.version, {
-    code: [{ code: "print('current only')", language: "python", runId: "run-cccc11112222", tool: "python" }],
-    environments: [{ id: "env-cur", language: "python", languageVersion: "3.12", packages: ["pandas=2.2.3"], platform: "linux-64", provisioner: "micromamba" }],
-    executionLog: [{ exitCode: 0, finishedAt: "2026-10-01T09:30:00.000Z", processEnvironment: null, runId: "run-cccc11112222", status: "succeeded", stderr: "", stdout: "wrote current", workingDirectory: "/runs/cur" }],
-  });
-
-  let holdProvenance: (() => void) | undefined;
-  let releaseGate: () => void = () => {};
-  const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
-  let provenanceHits = 0;
-  let failNext = false;
-  const mock = await installMockApi(page, {
-    artifactContents: {
-      "report-cur-v1": "# 报告\n\n甲烷转化率提升。见 [artifact1]。\n",
-      "cur-v1": "样品,值\nA,旧\n",
-      "cur-v2": "样品,值\nA,新\n",
-    },
-    artifactProvenance: { "cur-v1": deletedProv, "cur-v2": currentProv },
-    artifactsBySession: { [CURRENT]: [reportOut, currentV2] },
-    artifactVersions: {
-      [`${CURRENT}|artifact-report-report.md`]: [reportOut.version],
-      [`${CURRENT}|artifact-cur`]: [deletedV1.version, currentV2.version],
-    },
-    sessions: [makeSessionWithTranscript({ id: CURRENT, title: TITLE })],
-    memory: { hits: [] },
-  });
-
-  try {
-    await page.goto("/");
-    await openReport(page, TITLE, "report.md");
-    await page.locator(".workspace-panel .graph-chip").filter({ hasText: "artifact1" }).click();
-    const dialog = page.locator(".artifact-dialog");
-    const picker = dialog.getByRole("combobox", { name: "产物版本" });
-    await expect(dialog.locator("h2")).toHaveText("data.csv");
-    await expect(picker).toHaveValue("cur-v1");
-    await expect(dialog.locator(".artifact-dialog-source")).toHaveText("更新于会话 已删除会话");
-    await expect(picker.locator("option")).toHaveText([
-      /^v2 · 来源：当前会话 · /u,
-      /^v1 · 来源：已删除会话 · /u,
-    ]);
-    // The bytes of a deleted source Session are still readable and downloadable.
-    await expect(dialog.locator(".data-table tbody")).toContainText("A旧");
-    await expect(dialog.getByRole("button", { name: "下载当前版本" })).toBeEnabled();
-
-    await dialog.getByRole("button", { name: "溯源" }).click();
-    const prov = dialog.locator(".memory-artifact-provenance");
-    await expect(prov.locator(".memory-trace-empty")).toHaveText(
-      "来源会话已被删除。产物内容和版本历史仍然保留，但会话执行详情不可用。",
-    );
-    // No fabricated code, log or environment blocks from another Session.
-    await expect(prov.locator(".memory-provenance-block")).toHaveCount(0);
-    await expect(prov.locator(".memory-code")).toHaveCount(0);
-    await expect(prov.locator(".memory-execution")).toHaveCount(0);
-    await expect(prov).not.toContainText("print('current only')");
-
-    // Reopening the same chip lands in the same state.
-    await page.keyboard.press("Escape");
-    await expect(page.locator(".artifact-dialog")).toHaveCount(0);
-    await page.locator(".workspace-panel .graph-chip").filter({ hasText: "artifact1" }).click();
-    await expect(dialog.locator(".artifact-dialog-source")).toHaveText("更新于会话 已删除会话");
-    await dialog.getByRole("button", { name: "溯源" }).click();
-    await expect(prov.locator(".memory-trace-empty")).toContainText("来源会话已被删除");
-    await expect(prov.locator(".memory-provenance-block")).toHaveCount(0);
-
-    // Choosing the current Session's version replaces the deleted notice with
-    // that version's own provenance.
-    await picker.selectOption("cur-v2");
-    await expect(dialog.locator(".artifact-dialog-source")).toHaveText(`更新于会话 ${TITLE}`);
-    await expect(dialog.locator(".artifact-dialog-version")).toHaveText("第 2 版 / 共 2 版");
-    await expect(prov).not.toContainText("来源会话已被删除");
-    await expect(prov.locator(".memory-code-body")).toContainText("print('current only')");
-    await expect(prov.locator(".memory-environment")).toContainText("pandas=2.2.3");
-    await picker.selectOption("cur-v1");
-    await expect(prov.locator(".memory-trace-empty")).toHaveText(/来源会话已被删除/u);
-
-    // A slow provenance read shows its loading line, then lands on the ready block.
-    holdProvenance = () => {};
-    await page.route(/\/api\/sessions\/[^/]+\/artifact-versions\/[^/]+\/provenance$/u, async (route) => {
-      provenanceHits += 1;
-      if (failNext) {
-        failNext = false;
-        await route.fulfill({ contentType: "application/json", status: 500, body: JSON.stringify({ error: "provenance gateway failed" }) });
-        return;
-      }
-      if (provenanceHits === 1) await gate;
-      await route.fallback();
-    });
-    await picker.selectOption("cur-v2");
-    await expect(dialog.getByText("正在读取溯源…")).toBeVisible();
-    releaseGate();
-    await expect(prov.locator(".memory-code-body")).toContainText("print('current only')");
-
-    // A 500 shows the provenance failure with a retry that recovers in place.
-    failNext = true;
-    await picker.selectOption("cur-v1");
-    await expect(dialog.locator(".memory-state")).toContainText("溯源没有读出来。");
-    await expect(dialog.locator(".memory-state").getByRole("button", { name: "重试" })).toBeVisible();
-    await dialog.locator(".memory-state").getByRole("button", { name: "重试" }).click();
-    await expect(prov.locator(".memory-trace-empty")).toHaveText(/来源会话已被删除/u);
-    await expect(dialog.locator(".memory-state")).toHaveCount(0);
-    expect(provenanceHits).toBeGreaterThanOrEqual(3);
-  } finally {
-    releaseGate();
-    holdProvenance?.();
-    await page.unroute(/\/api\/sessions\/[^/]+\/artifact-versions\/[^/]+\/provenance$/u).catch(() => undefined);
-  }
-});
-
 test("E2E-M07-06 boundaries: missing artifact/version, empty or hostile provenance, long content and environment", async ({ page }) => {
   test.setTimeout(90_000);
   const SESSION = "session-1";
@@ -722,4 +604,236 @@ test("E2E-M07-06 boundaries: missing artifact/version, empty or hostile provenan
   } finally {
     await page.unroute(/\/api\/sessions\/[^/]+\/artifacts\/artifact-ok\/versions$/u).catch(() => undefined);
   }
+});
+
+test("E2E-M07-08 late provenance/version responses never overwrite the last selection", async ({ page }) => {
+  test.setTimeout(90_000);
+  const SESSION = "session-race";
+  const TITLE = "竞态会话";
+  const reportOut = report(SESSION, TITLE, "report.md", "race-report-v1", [
+    { id: "artifact-race", kind: "artifact", label: "artifact1", version: 1 },
+  ]);
+  const v1 = output(SESSION, TITLE, "artifact-race", 1, { name: "结果.csv", versionId: "race-v1" });
+  const v2 = output(SESSION, TITLE, "artifact-race", 2, { name: "结果.csv", versionId: "race-v2" });
+  const v3 = output(SESSION, TITLE, "artifact-race", 3, { name: "结果.csv", versionId: "race-v3" });
+  const prov = (version: JsonRecord, log: string) => provenance(version, {
+    code: [{ code: `print('${log}')`, language: "python", runId: `run-${log}`, tool: "python" }],
+    executionLog: [{ exitCode: 0, finishedAt: "2026-10-01T08:30:00.000Z", processEnvironment: null, runId: `run-${log}`, status: "succeeded", stderr: "", stdout: log, workingDirectory: "/runs/race" }],
+  });
+  const mock = await installMockApi(page, {
+    artifactContents: {
+      "race-report-v1": "# 报告\n\n甲烷转化率提升。见 [artifact1]。\n",
+      "race-v1": "样品,值\nA,v1\n",
+      "race-v2": "样品,值\nA,v2\n",
+      "race-v3": "样品,值\nA,v3\n",
+    },
+    artifactProvenance: { "race-v1": prov(v1.version, "log-v1"), "race-v2": prov(v2.version, "log-v2"), "race-v3": prov(v3.version, "log-v3") },
+    artifactsBySession: { [SESSION]: [reportOut, v3] },
+    artifactVersions: {
+      [`${SESSION}|artifact-report-report.md`]: [reportOut.version],
+      [`${SESSION}|artifact-race`]: [v1.version, v2.version, v3.version],
+    },
+    sessions: [makeSessionWithTranscript({ id: SESSION, title: TITLE })],
+  });
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  let held: { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred>; version: string } | undefined;
+  await page.route(/\/api\/sessions\/[^/]+\/artifact-versions\/race-v[123]\/provenance$/u, async (route) => {
+    const target = held;
+    if (target !== undefined && route.request().url().includes(`/${target.version}/`)) {
+      target.entered.resolve();
+      await target.release.promise;
+    }
+    await route.fallback();
+  });
+  const holdVersion = (version: string) => {
+    held = { entered: deferred(), release: deferred(), version };
+    return held;
+  };
+  const releaseHeld = async () => {
+    const target = held;
+    held = undefined;
+    target?.release.resolve();
+    await new Promise((done) => setTimeout(done, 150));
+  };
+  await page.goto("/");
+  await openReport(page, TITLE, "report.md");
+  await page.locator(".workspace-panel .graph-chip").filter({ hasText: "artifact1" }).click();
+  const dialog = page.locator(".artifact-dialog");
+  await expect(dialog).toBeVisible();
+  const picker = dialog.getByRole("combobox", { name: "产物版本" });
+  const provView = dialog.locator(".memory-artifact-provenance");
+  await dialog.getByRole("button", { name: "溯源" }).click();
+  await expect(provView.locator(".memory-log-body")).toContainText("log-v1");
+
+  // Hold v2, switch to v3, then release v2's late response: v3 stays.
+  const gateV2 = holdVersion("race-v2");
+  await picker.selectOption("race-v2");
+  await gateV2.entered.promise;
+  await picker.selectOption("race-v3");
+  await expect(provView.locator(".memory-log-body")).toContainText("log-v3");
+  await releaseHeld();
+  await expect(provView.locator(".memory-log-body")).toContainText("log-v3");
+  await expect(provView.locator(".memory-log-body")).not.toContainText("log-v2");
+
+  // Rapid v1 -> v2 -> v1 with v2 held: final v1 is not overwritten.
+  const gateV2b = holdVersion("race-v2");
+  await picker.selectOption("race-v2");
+  await gateV2b.entered.promise;
+  await picker.selectOption("race-v1");
+  await expect(provView.locator(".memory-log-body")).toContainText("log-v1");
+  await picker.selectOption("race-v3");
+  await picker.selectOption("race-v1");
+  await expect(provView.locator(".memory-log-body")).toContainText("log-v1");
+  await releaseHeld();
+  await expect(provView.locator(".memory-log-body")).toContainText("log-v1");
+  await expect(provView.locator(".memory-log-body")).not.toContainText("log-v3");
+
+  // Closing while a response is held never reopens the dialog later.
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const gateV1 = holdVersion("race-v1");
+  await picker.selectOption("race-v3");
+  await picker.selectOption("race-v1");
+  await gateV1.entered.promise;
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await releaseHeld();
+  await expect(dialog).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+
+  // First versions request fails; a rapid double retry converges on one dialog.
+  let versionsHits = 0;
+  let versionsFail = true;
+  await page.route(/\/api\/sessions\/[^/]+\/artifacts\/artifact-race\/versions$/u, async (route) => {
+    versionsHits += 1;
+    if (versionsFail) {
+      versionsFail = false;
+      await route.fulfill({ contentType: "application/json", status: 500, body: JSON.stringify({ error: "versions temporary failure" }) });
+      return;
+    }
+    await route.fallback();
+  });
+  await page.locator(".workspace-panel .graph-chip").filter({ hasText: "artifact1" }).click();
+  await expect(dialog.locator(".memory-state")).toContainText("打不开这条产物。");
+  await dialog.getByRole("button", { name: "重试" }).dblclick();
+  await expect(dialog.locator("h2")).toHaveText("结果.csv");
+  await expect(dialog.locator(".data-table tbody")).toContainText("v3");
+  expect(versionsHits).toBeGreaterThanOrEqual(2);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.locator(".workspace-panel .graph-chip").filter({ hasText: "artifact1" }).dblclick();
+  await expect(dialog).toHaveCount(1);
+  expect(mock.calls.filter((call) => call.path.endsWith("/versions")).length).toBeGreaterThanOrEqual(2);
+});
+
+test("E2E-M07-12 hostile artifact names, HTML, external links and download names stay safe", async ({ page }) => {
+  test.setTimeout(90_000);
+  const SESSION = "session-hostile";
+  const TITLE = "安全会话";
+  const hostile = output(SESSION, TITLE, "artifact-hostile", 1, {
+    name: "<img src=x onerror=window.__xss=1>.md",
+    mediaType: "text/markdown",
+    versionId: "hostile-v1",
+  });
+  const traversal = output(SESSION, TITLE, "artifact-traversal", 1, {
+    name: "..\\..\\secret.txt",
+    mediaType: "text/plain",
+    versionId: "traversal-v1",
+  });
+  const drive = output(SESSION, TITLE, "artifact-drive", 1, {
+    name: "..\\..\\C:\\Windows\\evil.txt",
+    mediaType: "text/plain",
+    versionId: "drive-v1",
+  });
+  const unc = output(SESSION, TITLE, "artifact-unc", 1, {
+    name: "\\\\server\\share\\evil",
+    mediaType: "text/plain",
+    versionId: "unc-v1",
+  });
+  const reportOut = report(SESSION, TITLE, "report.md", "hostile-report-v1", [
+    { id: "artifact-hostile", kind: "artifact", label: "artifact1", version: 1 },
+    { id: "artifact-traversal", kind: "artifact", label: "artifact2", version: 1 },
+    { id: "artifact-drive", kind: "artifact", label: "artifact3", version: 1 },
+    { id: "artifact-unc", kind: "artifact", label: "artifact4", version: 1 },
+    { id: "artifact-absent", kind: "artifact", label: "artifact5", version: 1 },
+  ]);
+  await installMockApi(page, {
+    artifactContents: {
+      "hostile-report-v1": "# 报告\n\n甲烷转化率提升。\n\n[恶意](javascript:alert(1)) [文件](file:///C:/Windows/win.ini) [数据](data:text/html,<script>alert(1)</script>) [正常](https://ok.example/page)\n\n见 [artifact1] [artifact2] [artifact3] [artifact4] [artifact5]。\n",
+      "hostile-v1": "hostile <img src=x onerror=window.__xss=2>",
+      "traversal-v1": "traversal",
+      "drive-v1": "drive",
+      "unc-v1": "unc",
+    },
+    artifactProvenance: {
+      "hostile-v1": provenance(hostile.version, {
+        code: [{ code: "<script>window.__xss=3</script>", language: "python", runId: "../../run-evil", tool: "python" }],
+        dependencies: [{ artifact: { id: "source-hostile", kind: "dataset", logicalName: "../../secret.txt", name: "../../secret.txt" }, kind: "source_file", version: { id: "source-hostile-1", version: 1 } }],
+        executionLog: [{ exitCode: 0, finishedAt: "2026-10-01T08:30:00.000Z", processEnvironment: { EVIL: "<img src=x onerror=window.__xss=4>" }, runId: "../../run-evil", status: "succeeded", stderr: "", stdout: "<img src=x onerror=window.__xss=5>", workingDirectory: "/runs/hostile" }],
+      }),
+    },
+    artifactsBySession: { [SESSION]: [reportOut, hostile, traversal, drive, unc] },
+    artifactVersions: {
+      [`${SESSION}|artifact-report-report.md`]: [reportOut.version],
+      [`${SESSION}|artifact-hostile`]: [hostile.version],
+      [`${SESSION}|artifact-traversal`]: [traversal.version],
+      [`${SESSION}|artifact-drive`]: [drive.version],
+      [`${SESSION}|artifact-unc`]: [unc.version],
+    },
+    sessions: [makeSessionWithTranscript({ id: SESSION, title: TITLE })],
+  });
+  await page.goto("/");
+  await openReport(page, TITLE, "report.md");
+  const docBody = page.locator(".workspace-panel .doc-body");
+  const hrefs = await docBody.locator("a").evaluateAll((anchors) => anchors.map((anchor) => ({
+    href: anchor.getAttribute("href") ?? "", text: anchor.textContent ?? "",
+  })));
+  expect(hrefs.every((link) => !/^(javascript|file|data):/iu.test(link.href))).toBe(true);
+  await expect(docBody.locator("a").filter({ hasText: "正常" })).toHaveAttribute("href", "https://ok.example/page");
+  await expect(docBody.locator("a").filter({ hasText: "恶意" })).toHaveCount(0);
+  await expect(docBody).toContainText("javascript:alert(1)");
+
+  const dialog = page.locator(".artifact-dialog");
+  const chips = page.locator(".workspace-panel .graph-chip");
+  await chips.nth(0).click();
+  await expect(dialog.locator("h2")).toHaveText("<img src=x onerror=window.__xss=1>.md");
+  await dialog.getByRole("button", { name: "溯源" }).click();
+  const prov = dialog.locator(".memory-artifact-provenance");
+  await expect(prov.locator(".memory-code-body")).toHaveText("<script>window.__xss=3</script>");
+  await expect(prov.locator(".memory-log-body")).toContainText("<img src=x onerror=window.__xss=5>");
+  await expect(prov.locator(".memory-process-environment")).toContainText("<img src=x onerror=window.__xss=4>");
+  await expect(prov.locator(".memory-dependency.is-file")).toHaveText("../../secret.txt");
+  const collect = async (action: () => Promise<void>) => {
+    const pending = page.waitForEvent("download");
+    await action();
+    const download = await pending;
+    return { body: await readFile((await download.path())!), name: download.suggestedFilename() };
+  };
+  const content = await collect(() => dialog.getByRole("button", { name: "下载当前版本" }).click());
+  expect(content.name).not.toMatch(/[\\/]/u);
+  expect(content.name).not.toMatch(/^\.\./u);
+  expect(content.name).not.toMatch(/^\\\\/u);
+  expect(content.body.toString("utf8")).toBe("hostile <img src=x onerror=window.__xss=2>");
+  const script = await collect(() => prov.getByRole("button", { name: "下载脚本" }).click());
+  expect(script.name).not.toMatch(/[\\/]/u);
+  expect(script.name).not.toMatch(/^\.\./u);
+  expect(script.body.toString("utf8")).toBe("<script>window.__xss=3</script>");
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+  await page.keyboard.press("Escape");
+  for (const [index, snippet] of [[1, "secret.txt"], [2, "evil.txt"], [3, "server"]] as const) {
+    await chips.nth(index).click();
+    await expect(dialog.locator("h2")).toContainText(snippet);
+    const download = await collect(() => dialog.getByRole("button", { name: "下载当前版本" }).click());
+    expect(download.name).not.toMatch(/[\\/]/u);
+    expect(download.name).not.toMatch(/^\.\./u);
+    expect(download.name).not.toMatch(/^\\\\/u);
+    await page.keyboard.press("Escape");
+  }
+  await chips.nth(4).click();
+  await expect(dialog.locator(".memory-state")).toContainText("打不开这条产物。");
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
 });

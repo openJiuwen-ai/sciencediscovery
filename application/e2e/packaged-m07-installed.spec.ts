@@ -299,14 +299,31 @@ test.describe("packaged-installed M07 journeys (windows-amd64)", { tag: tags }, 
       expect(before.reason).toBeUndefined();
       expect(before.hits.map((hit) => hit.id)).toEqual(expect.arrayContaining(evidenceIds));
 
-      // Delete Evidence A through the report card's confirmation.
+      // Delete Evidence A through the report card's confirmation. A cancel
+      // sends nothing; a double-confirm still submits exactly one delete.
+      let deleteRequests = 0;
+      win.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/memory/delete/node") deleteRequests += 1;
+      });
       await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
       const card = win.locator(".memory-dialog");
       await expect(card.locator(".evidence-title")).toContainText("证据 A");
       await card.getByRole("button", { name: "删除这条记忆" }).click();
       const confirm = win.locator(".modal-panel").filter({ hasText: "删除这条记忆？" });
-      await confirm.getByRole("button", { name: "删除", exact: true }).click();
+      await expect(confirm).toBeVisible();
+      await confirm.locator("button.secondary-button").click();
+      await expect(confirm).toHaveCount(0);
+      await expect(card.locator(".evidence-title")).toContainText("证据 A");
+      expect(deleteRequests).toBe(0);
+      await win.keyboard.press("Escape");
       await expect(card).toHaveCount(0);
+      await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+      await expect(card.locator(".evidence-title")).toContainText("证据 A");
+      await card.getByRole("button", { name: "删除这条记忆" }).click();
+      await expect(confirm).toBeVisible();
+      await confirm.getByRole("button", { name: "删除", exact: true }).dblclick().catch(() => undefined);
+      await expect(card).toHaveCount(0, { timeout: 30_000 });
+      expect(deleteRequests, "double-confirm must submit one delete").toBe(1);
 
       const afterDelete = await query();
       expect(afterDelete.hits.map((hit) => hit.id)).not.toContain(evidenceIds[0]);
@@ -327,6 +344,22 @@ test.describe("packaged-installed M07 journeys (windows-amd64)", { tag: tags }, 
       await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
       await expect(card.locator(".memory-state")).toContainText("没有找到这条记忆");
       await expect(card.getByRole("button", { name: "删除这条记忆" })).toHaveCount(0);
+      await win.keyboard.press("Escape");
+      // A window reload does not revive the deleted Evidence.
+      await win.reload({ waitUntil: "domcontentloaded" });
+      await expect(win.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
+      await win.locator(".side-session-name", { hasText: "记忆删除会话" }).click();
+      await expect(win.locator(".task-head-title")).toHaveText("记忆删除会话");
+      const reloadedPanel = win.locator(".workspace-panel");
+      if (!(await reloadedPanel.isVisible().catch(() => false))) {
+        await win.getByRole("button", { name: "工作区面板", exact: true }).click();
+      }
+      await expect(reloadedPanel).toBeVisible();
+      await reloadedPanel.getByRole("tab", { name: "产物" }).click();
+      await reloadedPanel.getByRole("button", { name: "report.md" }).click();
+      await expect(reloadedPanel.locator(".doc-body")).toContainText("证据见");
+      await reloadedPanel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+      await expect(win.locator(".memory-dialog .memory-state")).toContainText("没有找到这条记忆");
       await win.keyboard.press("Escape");
       // Evidence B still resolves and shows provenance from the SourceFile.
       await panel.locator(".graph-chip").filter({ hasText: "evidence2" }).click();
@@ -441,14 +474,25 @@ test.describe("packaged-installed M07 journeys (windows-amd64)", { tag: tags }, 
       expect(sessionA).toBeTruthy();
       const titleA = (await win.locator(".task-head-title").textContent())!.trim();
 
+      const dialogCalls: Array<{ buttonLabel?: string; defaultPath?: string; filters?: Array<{ extensions: string[]; name: string }>; properties?: string[]; title?: string }> = [];
       const exportTarget = async (path: string) => {
-        await stubSaveDialog(client!.app, path);
+        await client!.app.evaluate(({ dialog }, filePath) => {
+          const store = globalThis as typeof globalThis & { __m07ExportCalls?: Array<Record<string, unknown>> };
+          store.__m07ExportCalls ??= [];
+          dialog.showSaveDialog = async (_window: unknown, options: Record<string, unknown>) => {
+            store.__m07ExportCalls!.push(options);
+            return { canceled: false, filePath };
+          };
+        }, path);
         await client!.app.evaluate(({ shell }) => {
-          shell.showItemInFolder = (target) => {
+          shell.showItemInFolder = (target: string) => {
             (globalThis as { __m07Revealed?: string }).__m07Revealed = target;
           };
         });
       };
+      const readDialogCalls = async () => client!.app.evaluate(
+        () => ((globalThis as { __m07ExportCalls?: Array<Record<string, unknown>> }).__m07ExportCalls ?? []) as Array<Record<string, unknown>>,
+      );
       const targetA = join(exportDir, "session-a.ndjson");
       await exportTarget(targetA);
       const requestsBeforeDialog: string[] = [];
@@ -457,6 +501,13 @@ test.describe("packaged-installed M07 journeys (windows-amd64)", { tag: tags }, 
         if (url.pathname.endsWith("/trajectory/export")) requestsBeforeDialog.push(url.pathname);
       });
       await exportTrajectoryFrom(win, titleA);
+      const firstCalls = await readDialogCalls();
+      expect(firstCalls).toHaveLength(1);
+      expect(firstCalls[0]!.title).toContain("导出轨迹");
+      expect(firstCalls[0]!.buttonLabel).toBe("保存");
+      expect((firstCalls[0]!.filters as Array<{ extensions: string[] }>)[0]?.extensions).toEqual(["ndjson"]);
+      expect(firstCalls[0]!.properties).toEqual(expect.arrayContaining(["showOverwriteConfirmation", "createDirectory"]));
+      expect(String(firstCalls[0]!.defaultPath)).toMatch(new RegExp(`${titleA.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}_轨迹_\\d{8}_\\d{4}\\.ndjson$`, "u"));
       const toast = win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" });
       await expect(toast).toBeVisible({ timeout: 60_000 });
       await expect(toast).toHaveCSS("opacity", "1");
@@ -468,6 +519,12 @@ test.describe("packaged-installed M07 journeys (windows-amd64)", { tag: tags }, 
         return Buffer.from(await response.arrayBuffer());
       });
       expect(exportedA.equals(apiBytesA)).toBe(true);
+      // First, middle and last line agree with the embedded API export.
+      const apiLinesA = apiBytesA.toString("utf8").trimEnd().split("\n");
+      const exportedLinesA = exportedA.toString("utf8").trimEnd().split("\n");
+      expect(exportedLinesA[0]).toBe(apiLinesA[0]);
+      expect(exportedLinesA[Math.floor(exportedLinesA.length / 2)]).toBe(apiLinesA[Math.floor(apiLinesA.length / 2)]);
+      expect(exportedLinesA.at(-1)).toBe(apiLinesA.at(-1));
       const parsedA = parseNdjson(exportedA);
       expect(parsedA.header.type).toBe("trajectory");
       expect(parsedA.header.sessionId).toBe(sessionA);
@@ -489,6 +546,9 @@ test.describe("packaged-installed M07 journeys (windows-amd64)", { tag: tags }, 
       const targetB = join(exportDir, "session-b.ndjson");
       await exportTarget(targetB);
       await exportTrajectoryFrom(win, titleB);
+      const allCalls = await readDialogCalls();
+      expect(allCalls.length).toBeGreaterThanOrEqual(2);
+      expect(allCalls.at(-1)!.defaultPath).toMatch(new RegExp(`${titleB.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}_轨迹_\\d{8}_\\d{4}\\.ndjson$`, "u"));
       await expect(win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" }).last()).toBeVisible({ timeout: 60_000 });
       const exportedB = readFileSync(targetB);
       const parsedB = parseNdjson(exportedB);
@@ -515,7 +575,10 @@ test.describe("packaged-installed M07 journeys (windows-amd64)", { tag: tags }, 
         return BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(script) as Promise<Array<{ filename: string; sessionTitle?: string; directory?: string }>>;
       });
       expect(historyRows.map((row) => row.filename)).toEqual(expect.arrayContaining(["session-a.ndjson", "session-b.ndjson"]));
-      expect(JSON.stringify(historyRows)).not.toContain(exportDir);
+      // History carries the folder for display and never the commandable file path.
+      for (const row of historyRows) expect(Object.hasOwn(row as object, "path")).toBe(false);
+      expect(JSON.stringify(historyRows)).not.toContain(targetA);
+      expect(JSON.stringify(historyRows)).not.toContain(targetB);
 
       // 设置 › 导出记录 shows the rows, and quitting stops the embedded API.
       await win.getByRole("button", { name: "设置", exact: true }).click();
