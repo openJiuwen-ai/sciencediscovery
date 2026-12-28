@@ -6032,6 +6032,80 @@ export function scheduleSessionRuns(
   return owner.task;
 }
 
+/**
+ * Release queued rows whose pre-write steer delivery was interrupted by a
+ * process exit before the running turn carried the steer.
+ *
+ * A steer-delivery claim is written before the steer message exists, so a
+ * crash can leave the row cancelled/consumed with either no message at all or
+ * a persisted steer that no model request applied. Once its consuming run is
+ * marked interrupted by recovery, the row is put back as a fresh direct-send
+ * queue row (the reader already pressed send-now), and an unapplied steer is
+ * marked rejected so the next run writes its own ordinary user message instead
+ * of replaying the attempt twice. A steer whose `run.steer.applied` event is
+ * persisted was actually carried into the interrupted turn and is left
+ * consumed so recovery cannot duplicate delivery.
+ */
+async function recoverUnappliedSteerDeliveries(store: SessionStore, sessionId: string): Promise<void> {
+  const runs = await store.listSessionRuns(sessionId);
+  const candidates = runs.filter((run) => run.status === "cancelled"
+    && run.consumedByRunId !== undefined && run.userMessageId !== undefined);
+  if (candidates.length === 0) return;
+  const messages = await store.readMessages(sessionId);
+  const messageById = new Map(messages.map((message) => [message.id, message]));
+  const appliedByRun = new Map<string, Set<string>>();
+  for (const target of candidates) {
+    const consumer = runs.find((run) => run.id === target.consumedByRunId);
+    if (consumer === undefined || consumer.status !== "interrupted") continue;
+    const message = messageById.get(target.userMessageId!);
+    // A normal boundary-consumed delivery writes an ordinary message. Only
+    // steer deliveries (or a claim that crashed before its message existed)
+    // are recovered here.
+    if (message !== undefined && message.kind !== "steer") continue;
+    if (message?.kind === "steer" && message.steerStatus === undefined) {
+      let applied = appliedByRun.get(consumer.id);
+      if (applied === undefined) {
+        try {
+          const events = await store.listSessionRunEvents(sessionId, consumer.id);
+          applied = new Set(events.flatMap((record) =>
+            record.event.type === "run.steer.applied" ? [record.event.messageId] : []));
+        } catch (error) {
+          runLog.warn("run_steer_recovery_events_unreadable", {
+            errorMessage: shortErrorMessage(runFailureMessage(error)),
+            runId: consumer.id,
+            sessionId,
+          });
+          applied = new Set();
+        }
+        appliedByRun.set(consumer.id, applied);
+      }
+      if (applied.has(message.id)) continue;
+      await store.markSteerRejected(sessionId, message.id);
+      await publishRunEvent(store, sessionId, consumer.id, {
+        content: message.content,
+        messageId: message.id,
+        reason: "run_ended",
+        type: "run.steer.rejected",
+      });
+    }
+    const requeued = await store.updateSessionRun(sessionId, target.id, {
+      consumedByRunId: undefined,
+      deliveryMessageId: undefined,
+      directSend: true,
+      finishedAt: undefined,
+      sendNowRequestedAt: undefined,
+      status: "queued",
+      userMessageId: undefined,
+    });
+    await publishRunEvent(store, sessionId, target.id, {
+      reason: "The steer was not carried before the process exited; the queued message runs next",
+      run: requeued,
+      status: requeued.status,
+      type: "run.status",
+    });
+  }
+}
+
 export async function recoverSessionRuns(store: SessionStore, memoryGraphClient: MemoryGraphClient | null = null): Promise<void> {
   for (const project of store.listProjects()) {
     for (const session of store.listSessions(project.id, "all")) {
@@ -6059,7 +6133,8 @@ export async function recoverSessionRuns(store: SessionStore, memoryGraphClient:
             interruptedByRestart: true, error: SUBAGENT_RESTART_PLACEHOLDER_ERROR });
         } finally { refs.close(); }
       }
-      for (const run of await store.listSessionRuns(session.id)) {
+      const sessionRuns = await store.listSessionRuns(session.id);
+      for (const run of sessionRuns) {
         if (run.status !== "running" && run.status !== "blocked") continue;
         const pendingConfiguration = run.configurationWait && run.configurationCheckpoint
           ? getConfigurationInteraction(store, session.id, run.configurationCheckpoint.requestId)
@@ -6112,6 +6187,7 @@ export async function recoverSessionRuns(store: SessionStore, memoryGraphClient:
           type: "run.status",
         });
       }
+      await recoverUnappliedSteerDeliveries(store, session.id);
     }
   }
 }

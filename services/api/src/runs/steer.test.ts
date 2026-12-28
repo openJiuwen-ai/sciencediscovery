@@ -21,8 +21,8 @@ import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
-import { SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
-import { deliverSessionRunBySteer, isSteerReplayable, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
+import { isRunnableQueuedRun, SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
+import { deliverSessionRunBySteer, isSteerReplayable, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
 import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -548,5 +548,117 @@ test("a late turn end requeues the steer row but never overwrites a row the sche
     }), false, "no stale consumed event lands after teardown");
   } finally {
     releaseSteerInbox("active-run");
+  }
+});
+
+
+async function steerRecoveryFixture(context: import("node:test").TestContext, label: string) {
+  const root = await mkdtemp(join(tmpdir(), `steer-recovery-${label}-`));
+  context.after(() => rm(root, { force: true, recursive: true }).catch(() => undefined));
+  const store = new SessionStore(root);
+  await store.load();
+  const project = await store.createProject("Steer recovery");
+  const session = await store.createSession(project.id, "Steer recovery", {}, {}, { allowUnconfiguredModel: true });
+  const settingsSnapshot = store.resolveRuntimeSettings(session.id).effective;
+  const active = await store.createSessionRun({ prompt: "Active turn", sessionId: session.id, settingsSnapshot });
+  await store.updateSessionRunStatus(session.id, active.id, "running", { startedAt: new Date().toISOString() });
+  const target = await store.createSessionRun({ prompt: "Queued steer question", sessionId: session.id, settingsSnapshot });
+  return { root, store, session, active, target };
+}
+
+async function recoverAfterRestart(root: string): Promise<SessionStore> {
+  const store = new SessionStore(root);
+  await store.load();
+  await recoverSessionRuns(store);
+  return store;
+}
+
+test("restart recovery requeues a steer-claimed row when the process died before writing the steer", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "claim-before-message");
+  const messageId = "steer-never-written";
+  await fixture.store.claimSessionRunForSteerDelivery(
+    fixture.session.id, fixture.target.id, fixture.active.id, messageId);
+  fixture.store.close();
+
+  const recovered = await recoverAfterRestart(fixture.root);
+  try {
+    const active = await recovered.getSessionRun(fixture.session.id, fixture.active.id);
+    assert.equal(active?.status, "interrupted");
+    assert.equal(active?.error, RECOVERY_INTERRUPTION_REASON);
+    const target = await recovered.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(target?.status, "queued", "the stranded claim goes back to the queue");
+    assert.equal(target?.consumedByRunId, undefined);
+    assert.equal(target?.userMessageId, undefined, "no ghost message id remains on the row");
+    assert.equal(target?.deliveryMessageId, undefined);
+    assert.equal(target?.finishedAt, undefined);
+    assert.equal(target?.directSend, true, "the reader pressed send-now, so it runs on its own");
+    assert.equal(target && isRunnableQueuedRun(target, false), true, "the scheduler can pick it up after restart");
+    const events = await recovered.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(events.some((record) => record.event.type === "run.status"
+      && record.event.status === "queued" && record.event.run?.directSend === true));
+  } finally {
+    recovered.close();
+  }
+});
+
+test("restart recovery rejects a persisted-but-unapplied steer and requeues its row as a fresh message", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "persisted-unapplied");
+  const messageId = "steer-persisted-unapplied";
+  await fixture.store.claimSessionRunForSteerDelivery(
+    fixture.session.id, fixture.target.id, fixture.active.id, messageId);
+  await fixture.store.appendMessage(fixture.session.id, "user", "Queued steer question", undefined,
+    undefined, undefined, "steer", undefined, undefined, fixture.active.id, messageId);
+  fixture.store.close();
+
+  const recovered = await recoverAfterRestart(fixture.root);
+  try {
+    const target = await recovered.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(target?.status, "queued");
+    assert.equal(target?.consumedByRunId, undefined);
+    assert.equal(target?.userMessageId, undefined, "the next run writes its own ordinary user message");
+    assert.equal(target?.directSend, true);
+    assert.equal(target && isRunnableQueuedRun(target, false), true);
+    const messages = await recovered.readMessages(fixture.session.id);
+    const steer = messages.find((message) => message.id === messageId);
+    assert.equal(steer?.kind, "steer");
+    assert.equal(steer?.steerStatus, "rejected", "the unapplied steer stays only as a notice");
+    assert.deepEqual(replayableMessages(messages).map((message) => message.id), [],
+      "the next prompt does not replay the rejected steer");
+    const targetEvents = await recovered.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(targetEvents.some((record) => record.event.type === "run.status" && record.event.status === "queued"));
+    const activeEvents = await recovered.listSessionRunEvents(fixture.session.id, fixture.active.id);
+    assert.ok(activeEvents.some((record) => record.event.type === "run.steer.rejected" && record.event.messageId === messageId));
+  } finally {
+    recovered.close();
+  }
+});
+
+test("restart recovery leaves a consumed steer row alone when the interrupted run had applied the steer", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "persisted-applied");
+  const messageId = "steer-persisted-applied";
+  await fixture.store.claimSessionRunForSteerDelivery(
+    fixture.session.id, fixture.target.id, fixture.active.id, messageId);
+  await fixture.store.appendMessage(fixture.session.id, "user", "Queued steer question", undefined,
+    undefined, undefined, "steer", undefined, undefined, fixture.active.id, messageId);
+  await fixture.store.appendSessionRunEvent(fixture.session.id, fixture.active.id, {
+    messageId,
+    type: "run.steer.applied",
+  });
+  fixture.store.close();
+
+  const recovered = await recoverAfterRestart(fixture.root);
+  try {
+    const target = await recovered.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(target?.status, "cancelled", "an applied steer is not requeued as a duplicate turn");
+    assert.equal(target?.consumedByRunId, fixture.active.id);
+    assert.equal(target?.userMessageId, messageId);
+    assert.notEqual(target?.directSend, true);
+    const messages = await recovered.readMessages(fixture.session.id);
+    assert.equal(messages.find((message) => message.id === messageId)?.steerStatus, undefined);
+    assert.equal(replayableMessages(messages).some((message) => message.id === messageId), true);
+    const targetEvents = await recovered.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.equal(targetEvents.some((record) => record.event.type === "run.status" && record.event.status === "queued"), false);
+  } finally {
+    recovered.close();
   }
 });
