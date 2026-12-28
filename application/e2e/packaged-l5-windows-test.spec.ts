@@ -332,7 +332,9 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
         expect(allowedPhases.has(phase), `observed research phase ${phase} must be one of the declared research roles`).toBe(true);
       }
       for (const node of graph.nodes) {
-        for (const stage of Object.keys(node.stages ?? {})) {
+        const stageKeys = Object.keys(node.stages ?? {});
+        expect(stageKeys.length, `node ${node.id} cannot exceed the template's five stages`).toBeLessThanOrEqual(5);
+        for (const stage of stageKeys) {
           expect(allowedStages.has(stage), `node ${node.id} carries an unexpected stage ${stage}`).toBe(true);
         }
       }
