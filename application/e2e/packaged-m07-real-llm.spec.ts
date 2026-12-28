@@ -13,21 +13,22 @@
 // limitations under the License.
 
 /**
- * Installed-client M07 real-model journey (`E2E-M07-RL-01`).
+ * Installed-client M07 real-model journeys (`E2E-M07-RL-01`, `E2E-M07-RL-02`).
  *
- * Drives the real Windows installed client, its embedded HyperBot backend with
- * the bundled real Runner, and the live model configured through the first-run
- * UI from `.env` / `E2E_LLM_*`. The model is asked to use the product's real
- * tools to write and execute a small script/workspace file, so the provenance
- * records under test come from a genuine Run.
+ * Both cases drive the real Windows installed client, its embedded HyperBot
+ * backend with the bundled real Runner, and the live model configured through
+ * the first-run UI from `.env` / `E2E_LLM_*`. The model is asked to use the
+ * product's real tools to write and execute a small script/workspace file, so
+ * the provenance and trajectory records under test come from a genuine Run.
  *
- * The journey is capability-gated: missing `.env`/`CI_ALLOW_REAL`, an installed
- * HyperBot executable, the hosted Runner shell or the bundled memory-graph
- * sidecar skip with a BLOCKED annotation. No local stub model and no mocked
- * API can stand in for this case.
+ * The journeys are capability-gated: missing `.env`/`CI_ALLOW_REAL`, an
+ * installed HyperBot executable, the hosted Runner shell or the bundled
+ * memory-graph sidecar skip with a BLOCKED annotation. No local stub model and
+ * no mocked API can stand in for these cases.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type {
@@ -43,6 +44,7 @@ import {
   assertNoCredentialLeak,
   cancelM07RunIfActive,
   ensureM07MemoryGraphReady,
+  exportM07TrajectoryFrom,
   M07_REAL_RUN_WAIT_MS,
   M07_REAL_TEST_TIMEOUT_MS,
   m07AllTrajectoryEntries,
@@ -50,12 +52,21 @@ import {
   m07ApiText,
   m07RelaunchClient,
   m07Runs,
+  m07TrajectoryDetail,
   m07TrajectoryIndex,
   openM07SessionAfterRestart,
+  openM07TrajectoryView,
+  parseM07TrajectoryNdjson,
   waitForM07SubmittedRunCompleted,
+  type M07TrajectoryEntry,
+  type M07TrajectoryIndex,
 } from "./packaged-m07-real.ts";
 import { openNewDraftAndSubmit, openWorkspaceArtifacts, prepareElectronRealSession } from "./packaged-windows-real.ts";
-import { openNewSessionThroughUi, type PackagedClientHandle } from "./support.ts";
+import {
+  openNewSessionThroughUi,
+  stubSaveDialog,
+  type PackagedClientHandle,
+} from "./support.ts";
 
 const tags = ["@real", "@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:real", "@sandbox:none"];
 
@@ -198,68 +209,13 @@ async function openCitedArtifactDialog(win: Page, marker: string) {
   return { dialog, panel };
 }
 
-/**
- * Click a UI download action and capture its generated Blob URL.
- *
- * Electron's packaged renderer does not surface anchor downloads as Playwright
- * Download events, so the real handler still runs (anchor created and clicked)
- * while the test reads the bytes the page would have saved. Copied from the
- * M07 Windows suite so this archived case does not pull in that whole helper.
- */
-async function collectUiDownload(win: Page, action: () => Promise<void>): Promise<{ bytes: Buffer; name: string }> {
-  await win.evaluate(() => {
-    const w = window as unknown as {
-      __m07Download?: { href: string; name: string };
-      __m07OriginalAnchorClick?: (this: HTMLAnchorElement) => void;
-      __m07OriginalRevoke?: (url: string) => void;
-    };
-    if (w.__m07OriginalAnchorClick === undefined) {
-      w.__m07OriginalAnchorClick = HTMLAnchorElement.prototype.click;
-      HTMLAnchorElement.prototype.click = function captureDownload(this: HTMLAnchorElement) {
-        if (this.download) {
-          w.__m07Download = { href: this.href, name: this.download };
-          return;
-        }
-        w.__m07OriginalAnchorClick?.call(this);
-      };
-    }
-    if (w.__m07OriginalRevoke === undefined) {
-      w.__m07OriginalRevoke = URL.revokeObjectURL.bind(URL);
-      URL.revokeObjectURL = () => undefined;
-    }
-    w.__m07Download = undefined;
-  });
-  try {
-    await action();
-    const downloaded = await win.evaluate(async () => {
-      const w = window as unknown as { __m07Download?: { href: string; name: string } };
-      const captured = w.__m07Download;
-      if (captured === undefined) throw new Error("download action did not create a download link");
-      const response = await fetch(captured.href);
-      if (!response.ok) throw new Error(`download link returned HTTP ${response.status}`);
-      return { bytes: Array.from(new Uint8Array(await response.arrayBuffer())), name: captured.name };
-    });
-    return { bytes: Buffer.from(downloaded.bytes), name: downloaded.name };
-  } finally {
-    await win.evaluate(() => {
-      const w = window as unknown as {
-        __m07Download?: { href: string; name: string };
-        __m07OriginalAnchorClick?: (this: HTMLAnchorElement) => void;
-        __m07OriginalRevoke?: (url: string) => void;
-      };
-      if (w.__m07OriginalAnchorClick !== undefined) HTMLAnchorElement.prototype.click = w.__m07OriginalAnchorClick;
-      if (w.__m07OriginalRevoke !== undefined) URL.revokeObjectURL = w.__m07OriginalRevoke;
-      const href = w.__m07Download?.href;
-      if (href !== undefined) w.__m07OriginalRevoke?.call(URL, href);
-      delete w.__m07Download;
-      delete w.__m07OriginalAnchorClick;
-      delete w.__m07OriginalRevoke;
-    }).catch(() => undefined);
-  }
-}
-
 async function collectDownload(page: Page, action: () => Promise<void>): Promise<{ bytes: Buffer; name: string }> {
-  return collectUiDownload(page, action);
+  const pending = page.waitForEvent("download");
+  await action();
+  const download = await pending;
+  const path = await download.path();
+  expect(path, "the artifact download must produce a local file").toBeTruthy();
+  return { bytes: readFileSync(path!), name: download.suggestedFilename() };
 }
 
 async function assertProvenancePanel(dialog: Locator, marker: string): Promise<void> {
@@ -492,6 +448,226 @@ test.describe("packaged-installed M07 real-model journeys (windows-amd64)", { ta
       expect(m07AllTrajectoryEntries(siblingTrajectory)).toEqual([]);
       const siblingUi = await uiList(await openWorkspaceArtifacts(reopened));
       expect(siblingUi.some((label) => label.includes(marker))).toBe(false);
+    } finally {
+      if (sessionId !== undefined && runId !== undefined) {
+        await cancelM07RunIfActive(client, headers, sessionId, runId).catch(() => undefined);
+      }
+      try { await client.close(); } catch { /* report the primary failure */ }
+      rmSync(workRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    }
+  });
+
+  /**
+   * E2E-META
+   * Purpose: A live model calls a real Runner tool to write a unique M07RL02 marker file and reports it; the trajectory view and exported NDJSON show the real model request, tool arguments and result belonging to the same Run, unchanged across reload, restart and another Session (E2E-M07-RL-02).
+   * Steps:
+   *   1. Launch the installed HyperBot client with an isolated dataDir, configure the `.env` model through first-run UI and wait for Runner shell readiness.
+   *   2. Ask the live model to create marker.txt with a unique marker via run_shell, read it back and report the marker; open the trajectory view while the Run executes and wait for completion.
+   *   3. Verify real model usage, the Run's model request/response and tool entries in the trajectory API and UI inspect the tool row and request inspector.
+   *   4. Reload the window, then cold-restart the client and confirm entry identities and order are unchanged.
+   *   5. Export the Session trajectory through the native save dialog, verify the NDJSON has one entry per indexed entry, real model/tool records, no duplicates, no credentials, and a sibling Session export remains empty and isolated.
+   * Environment: Installed NSIS Windows client with embedded HyperBot stack and real Runner; isolated userData/dataDir.
+   * Type: real
+   * LLM: Live OpenAI-compatible model configured from `.env` (E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN).
+   * WebSearch: none requested.
+   * PaperSources: none requested.
+   * MCP: Built-in HyperBot workspace and Runner shell tools.
+   * OtherExternal: Configured live model endpoint and local bundled services only.
+   * Credentials: CI_ALLOW_REAL=1 and E2E_LLM_BASE_URL/E2E_LLM_MODEL/E2E_LLM_TOKEN; generated local API token.
+   * CostSideEffects: Billable live model calls; temporary userData/dataDir and exported NDJSON removed in finally.
+   */
+  test("[windows-amd64] E2E-M07-RL-02 installed real model trajectory and export belong to one Run without secrets", async ({}, info) => {
+    test.setTimeout(M07_REAL_TEST_TIMEOUT_MS);
+    const marker = `M07RL02-${randomUUID()}`;
+    const title = `M07RL02-${marker.slice(-6)}`;
+    const prepared = await prepareElectronRealSession(info);
+    let client: PackagedClientHandle = prepared.client;
+    let headers = headersFor(client);
+    const { workRoot, modelProfileId } = prepared;
+    let sessionId: string | undefined;
+    let runId: string | undefined;
+    try {
+      let win = client.window;
+      const profile: ModelProfile = await assertM07RealModelProfile(client, headers, modelProfileId);
+      expect(profile.hasApiToken, "the configured real model must hold a credential").toBe(true);
+      const readiness = await waitForRunnerShellReadiness({
+        apiOrigin: client.apiOrigin,
+        headers,
+        timeoutMs: PACKAGED_L5_J5_READINESS_TIMEOUT_MS,
+      });
+      await info.attach("m07-rl-02-runner-shell-readiness", {
+        body: JSON.stringify(readiness, null, 2),
+        contentType: "application/json",
+      });
+
+      const prompt = [
+        "在当前会话的 workspace 根目录用真实工具完成一个很小的任务，不要联网。",
+        `唯一标记：${marker}`,
+        "1. 必须用 run_shell 工具执行 Python 命令在当前 workspace 根目录创建 marker.txt，文件内容恰好是唯一标记（不要换行），命令里直接写这个标记。",
+        "2. 再用一次 run_shell 调用读取并打印 marker.txt 的内容确认。",
+        "3. 最后在回复里明确写出这个唯一标记。",
+        "不要使用 write_file 或 edit_file；不要输出任何 API key、token 或环境变量。",
+      ].join("\n");
+
+      const messageResponse = await openNewDraftAndSubmit(win, modelProfileId, prompt);
+      // Open the live trajectory while the Run is in flight; the board also
+      // settles on the same recorded ledger when the Run finishes first.
+      await openM07TrajectoryView(win);
+      const terminal = await waitForM07SubmittedRunCompleted(
+        win,
+        messageResponse,
+        client,
+        headers,
+        modelProfileId,
+        M07_REAL_RUN_WAIT_MS,
+        info,
+      );
+      sessionId = terminal.sessionId;
+      runId = terminal.runId;
+      expect(terminal.status, "the real model run must complete").toBe("completed");
+
+      const runs = await m07Runs(client, headers, sessionId);
+      const userRuns = runs.filter((run) => !run.automaticWake && !run.notificationDelivery);
+      expect(userRuns.map((run) => run.id)).toEqual([runId]);
+      const events = await runEvents(client, headers, sessionId, runId);
+      const usage = reportedModelUsage(events);
+      expect(usage.input + usage.output, "the live model must report token usage").toBeGreaterThan(0);
+      await patchSessionTitle(client, headers, sessionId, title);
+
+      const index = await m07TrajectoryIndex(client, headers, sessionId);
+      expect(index.sessionId).toBe(sessionId);
+      const allEntries = m07AllTrajectoryEntries(index);
+      expect(allEntries.length).toBeGreaterThan(0);
+      const entryIds = allEntries.map((entry) => entry.id);
+      expect(new Set(entryIds).size, "trajectory entries must not duplicate identities").toBe(entryIds.length);
+      const foreignOwned = allEntries.filter((entry) => entry.requestExecutionId !== undefined
+        && entry.requestExecutionId !== runId);
+      expect(foreignOwned, "trajectory entries must belong to this Run").toEqual([]);
+      const owned = allEntries.filter((entry) => entry.requestExecutionId === runId || entry.runId === runId);
+      expect(owned.length, "the trajectory must contain entries attributed to the Run").toBeGreaterThan(0);
+      const modelCompleted = allEntries.filter((entry) => entry.kind === "output" && entry.eventType === "model.completed");
+      expect(modelCompleted.length, "the trajectory must record the real model response").toBeGreaterThan(0);
+      expect(owned.some((entry) => entry.kind === "output" && entry.eventType === "model.completed")).toBe(true);
+      expect(modelCompleted.some((entry) => (entry.usage?.input ?? 0) + (entry.usage?.output ?? 0) > 0)
+        || usage.input + usage.output > 0, "the trajectory must show real model usage").toBe(true);
+
+      const toolEntries = allEntries.filter((entry) => entry.kind === "tool");
+      expect(toolEntries.length, "the trajectory must record the real tool call").toBeGreaterThan(0);
+      const shellEntry = toolEntries.find((entry) => entry.label === "run_shell" || (entry.preview ?? "").includes("run_shell"));
+      expect(shellEntry, "the model must have called run_shell").toBeDefined();
+      const matchingTool = toolEntries.find((entry) => JSON.stringify(entry).includes(marker));
+      const toolOwned = matchingTool ?? shellEntry!;
+      const toolDetail = await m07TrajectoryDetail(client, headers, sessionId, toolOwned.id);
+      expect(JSON.stringify(toolDetail), "the tool entry must carry the marker argument or result").toContain(marker);
+      expect(JSON.stringify(toolDetail.value)).toMatch(/run_shell|marker\.txt/u);
+
+      const contextEntry = allEntries.find((entry) => entry.contextId !== undefined);
+      expect(contextEntry, "the trajectory must expose a model request context").toBeDefined();
+      const contextDetail = await m07TrajectoryDetail(client, headers, sessionId, contextEntry!.id);
+      expect(contextDetail.context, "the request detail must include its recorded model input").toBeDefined();
+      expect(JSON.stringify(contextDetail.context?.input ?? {}), "the model request must carry the user's marker prompt")
+        .toContain(marker);
+
+      const board = win.locator(".trajectory");
+      await expect(board).toBeVisible({ timeout: 30_000 });
+      await expect(board.locator(".trajectory-request-dot").first()).toHaveAttribute("aria-label", /请求 1/u);
+      await expect(board).toContainText(marker, { timeout: 60_000 });
+      const toolRow = board.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "run_shell" }).first();
+      await expect(toolRow, "the trajectory board must render the run_shell tool row").toBeVisible({ timeout: 60_000 });
+      await toolRow.click();
+      const inspector = board.locator(".trajectory-inspector");
+      await expect(inspector).toBeVisible();
+      await inspector.getByRole("tab", { name: "原始 JSON" }).click();
+      await expect(inspector).toContainText(marker, { timeout: 30_000 });
+      await win.keyboard.press("Escape");
+      await board.locator(".trajectory-request-dot").first().click();
+      await expect(inspector).toBeVisible();
+      await win.keyboard.press("Escape");
+      await win.screenshot({ path: info.outputPath("m07-rl-02-trajectory.png") });
+
+      // Reload: the same entry identities and order come back.
+      await win.reload({ waitUntil: "domcontentloaded" });
+      await expect(win.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
+      const reloadedRow = win.locator(".side-session-name", { hasText: title }).first();
+      await expect(reloadedRow).toBeVisible({ timeout: 60_000 });
+      await reloadedRow.click();
+      await expect(win.locator(".task-head-title")).toHaveText(title);
+      await openM07TrajectoryView(win);
+      await expect(win.locator(".trajectory")).toContainText(marker, { timeout: 60_000 });
+      await expect(win.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "run_shell" }).first()).toBeVisible();
+      const afterReload = await m07TrajectoryIndex(client, headers, sessionId);
+      expect(m07AllTrajectoryEntries(afterReload).map((entry) => entry.id)).toEqual(entryIds);
+
+      // Cold restart: the persisted ledger and its board are unchanged.
+      client = await m07RelaunchClient(client, info);
+      headers = headersFor(client);
+      win = await openM07SessionAfterRestart(client, title);
+      await openM07TrajectoryView(win);
+      await expect(win.locator(".trajectory")).toContainText(marker, { timeout: 60_000 });
+      await expect(win.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "run_shell" }).first()).toBeVisible();
+      const afterRestart = await m07TrajectoryIndex(client, headers, sessionId);
+      expect(m07AllTrajectoryEntries(afterRestart).map((entry) => entry.id)).toEqual(entryIds);
+
+      // Export the trajectory through the native save dialog into a temp file.
+      const exportDir = join(workRoot, "exports");
+      mkdirSync(exportDir, { recursive: true });
+      const exportPath = join(exportDir, "m07-rl-02-trajectory.ndjson");
+      await stubSaveDialog(client.app, exportPath);
+      await client.app.evaluate(({ shell }) => {
+        shell.showItemInFolder = (target: string) => {
+          (globalThis as { __m07Rl02Revealed?: string }).__m07Rl02Revealed = target;
+        };
+      });
+      await exportM07TrajectoryFrom(win, title);
+      const toast = win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" });
+      await expect(toast).toBeVisible({ timeout: 60_000 });
+      await toast.getByRole("button", { name: "打开文件位置" }).click();
+      await expect.poll(() => client!.app.evaluate(
+        () => (globalThis as { __m07Rl02Revealed?: string }).__m07Rl02Revealed,
+      )).toBe(exportPath);
+      const exportedText = readFileSync(exportPath, "utf8");
+      const parsed = parseM07TrajectoryNdjson(exportedText);
+      expect(parsed.header.type).toBe("trajectory");
+      expect(parsed.header.sessionId).toBe(sessionId);
+      expect(parsed.footer.type).toBe("complete");
+      expect(parsed.footer.entries).toBe(parsed.entries.length);
+      expect(parsed.entries.length).toBe(allEntries.length);
+      expect(parsed.entries.every((line) => line.type === "entry")).toBe(true);
+      const exportedEntries = parsed.entries.map((line) => line.entry as M07TrajectoryEntry);
+      const exportedIds = exportedEntries.map((entry) => entry.id);
+      expect(new Set(exportedIds).size, "exported trajectory entries must not duplicate").toBe(exportedIds.length);
+      expect(exportedIds).toEqual(entryIds);
+      expect(exportedText).toContain(marker);
+      expect(exportedEntries.some((entry) => entry.kind === "output" && entry.eventType === "model.completed"
+        && (entry.usage?.input ?? 0) + (entry.usage?.output ?? 0) > 0), "export must carry real model usage").toBe(true);
+      expect(parsed.entries.some((line) => {
+        const entry = line.entry as M07TrajectoryEntry;
+        return entry.kind === "tool" && JSON.stringify(line).includes(marker);
+      }), "export must carry the real tool call and result").toBe(true);
+      expect(exportedEntries.filter((entry) => entry.requestExecutionId !== undefined
+        && entry.requestExecutionId !== runId)).toEqual([]);
+      const secrets = [client.apiToken, process.env.E2E_LLM_TOKEN ?? ""];
+      assertNoCredentialLeak([exportedText, JSON.stringify(afterRestart)], secrets);
+
+      // Sibling Session isolation: its trajectory is empty, the first Run's
+      // entry is not addressable there and the export never names it.
+      await win.keyboard.press("Escape");
+      await openNewSessionThroughUi(win);
+      const siblingId = await win.locator("main[data-session-id]").getAttribute("data-session-id");
+      expect(siblingId).toBeTruthy();
+      expect(siblingId).not.toBe(sessionId);
+      const siblingIndex: M07TrajectoryIndex = await m07TrajectoryIndex(client, headers, siblingId!);
+      expect(siblingIndex.sessionId).toBe(siblingId);
+      expect(m07AllTrajectoryEntries(siblingIndex)).toEqual([]);
+      const forbidden = await fetch(
+        `${client.apiOrigin}/api/sessions/${encodeURIComponent(siblingId!)}/trajectory/detail?id=${encodeURIComponent(entryIds[0]!)}`,
+        { headers },
+      );
+      expect(forbidden.status).toBe(404);
+      expect(exportedText.includes(String(siblingId))).toBe(false);
+      await openM07TrajectoryView(win);
+      await expect(win.locator(".trajectory")).toContainText("这个会话还没有轨迹。", { timeout: 60_000 });
+      await expect(win.locator(".trajectory")).not.toContainText(marker);
     } finally {
       if (sessionId !== undefined && runId !== undefined) {
         await cancelM07RunIfActive(client, headers, sessionId, runId).catch(() => undefined);
