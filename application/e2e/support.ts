@@ -416,11 +416,19 @@ export async function stubSaveDialog(
   }, targetFilePath);
 }
 
+export type LocalOpenAiStubFailure = "none" | "http-500" | "http-503" | "abort";
+
 export interface LocalOpenAiStub {
   baseUrl: string;
   model: string;
   apiToken: string;
   stop(): Promise<void>;
+  /** Control the next chat-completion responses; "none" restores normal replies. */
+  setFailure(mode: LocalOpenAiStubFailure): void;
+  /** Number of completion requests rejected while a failure mode was active. */
+  failureRequests(): number;
+  /** Delay every normal chat-completion response by this many milliseconds. */
+  setDelay(ms: number): void;
 }
 
 /**
@@ -440,6 +448,9 @@ export async function startLocalOpenAiStub(options: {
   const model = options.model ?? "packaged-smoke-model";
   const apiToken = options.apiToken ?? "packaged-smoke-stub-token";
   let seq = 0;
+  let failureMode: LocalOpenAiStubFailure = "none";
+  let failureCount = 0;
+  let responseDelayMs = 0;
 
   const server: Server = createServer((req, res) => {
     const url = req.url ?? "/";
@@ -450,13 +461,30 @@ export async function startLocalOpenAiStub(options: {
     }
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(Buffer.from(c)));
-    req.on("end", () => {
+    req.on("end", async () => {
       let body: { stream?: boolean; model?: string } = {};
       try {
         body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
       } catch {
         body = {};
       }
+      if (failureMode !== "none") {
+        failureCount += 1;
+        if (failureMode === "abort") {
+          req.socket.destroy();
+          return;
+        }
+        const status = failureMode === "http-500" ? 500 : 503;
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          error: { message: `stub injected ${status}`, type: "server_error", code: `stub_${status}` },
+        }));
+        return;
+      }
+      if (responseDelayMs > 0) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, responseDelayMs));
+      }
+      if (res.destroyed) return;
       seq += 1;
       const id = `chatcmpl-packaged-smoke-${seq}`;
       const created = Math.floor(Date.now() / 1000);
@@ -513,6 +541,9 @@ export async function startLocalOpenAiStub(options: {
         server.close(() => resolveClose());
         server.closeAllConnections();
       }),
+    setFailure: (mode: LocalOpenAiStubFailure) => { failureMode = mode; },
+    failureRequests: () => failureCount,
+    setDelay: (ms: number) => { responseDelayMs = Math.max(0, Math.floor(ms)); },
   };
 }
 
