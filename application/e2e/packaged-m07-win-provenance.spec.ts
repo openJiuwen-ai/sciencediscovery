@@ -30,6 +30,7 @@ import {
   apiJson,
   apiResponse,
   assertNoSecretText,
+  collectUiDownload,
   createStub,
   launchConfiguredClient,
   M07_WIN_EPOCHS,
@@ -89,12 +90,7 @@ function deferred(): Deferred {
 }
 
 async function collectDownload(win: Page, action: () => Promise<void>): Promise<{ bytes: Buffer; name: string }> {
-  const pending = win.waitForEvent("download");
-  await action();
-  const download = await pending;
-  const path = await download.path();
-  expect(path, "the artifact download must produce a local file").toBeTruthy();
-  return { bytes: readFileSync(path!), name: download.suggestedFilename() };
+  return collectUiDownload(win, action);
 }
 
 const EXECUTION_RUN_SHAPE = (sessionId: string, id: string, turnId: string, refs: {
@@ -816,18 +812,26 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       void routeVersions;
 
       // Hold a specific version's provenance response.
-      let holdGate: { held: Deferred; release: Deferred } | undefined;
+      let holdGate: { active: number; done: Deferred; held: Deferred; release: Deferred } | undefined;
       const holdVersion = async (versionId: string) => {
-        holdGate = { held: deferred(), release: deferred() };
+        holdGate = { active: 0, done: deferred(), held: deferred(), release: deferred() };
         const gate = holdGate;
         await win.route(new RegExp(`/api/sessions/[^/]+/artifact-versions/${versionId}/provenance$`, "u"), async (route) => {
+          gate.active += 1;
           gate.held.resolve();
           await gate.release.promise;
-          await route.continue();
+          try {
+            await route.continue();
+          } finally {
+            gate.active -= 1;
+            if (gate.active === 0) gate.done.resolve();
+          }
         });
       };
       const releaseHeld = async (versionId: string) => {
-        holdGate?.release.resolve();
+        const gate = holdGate;
+        gate?.release.resolve();
+        await gate?.done.promise;
         await win.unroute(new RegExp(`/api/sessions/[^/]+/artifact-versions/${versionId}/provenance$`, "u"));
         await new Promise((done) => setTimeout(done, 200));
         holdGate = undefined;
@@ -1160,6 +1164,10 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         }
         await route.continue();
       });
+      // Version bytes are immutable and cached per renderer client. Reload to
+      // start from an empty cache before making the content read fail.
+      await win.reload({ waitUntil: "domcontentloaded" });
+      await expect(win.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
       await openResult();
       await expect(dialog.locator(".memory-state")).toContainText("content unavailable");
       await dialog.getByRole("button", { name: "溯源" }).click();
@@ -1898,12 +1906,8 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       const prov = dialog.locator(".memory-artifact-provenance");
       const downloads: Array<{ bytes: Buffer; name: string }> = [];
       const collect = async (action: () => Promise<void>) => {
-        const pending = win.waitForEvent("download");
-        await action();
-        const download = await pending;
-        download.suggestedFilename();
-        const bytes = readFileSync((await download.path())!);
-        downloads.push({ bytes, name: download.suggestedFilename() });
+        const download = await collectUiDownload(win, action);
+        downloads.push(download);
       };
       const openAlias = async (alias: string) => {
         await selectSession(win, "报告会话B");
@@ -2431,11 +2435,9 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       const prov = dialog.locator(".memory-artifact-provenance");
       const downloads: Array<{ bytes: Buffer; name: string }> = [];
       const collect = async (action: () => Promise<void>) => {
-        const pending = win.waitForEvent("download");
-        await action();
-        const download = await pending;
-        downloads.push({ bytes: readFileSync((await download.path())!), name: download.suggestedFilename() });
-        return downloads.at(-1)!;
+        const download = await collectUiDownload(win, action);
+        downloads.push(download);
+        return download;
       };
       const openSessionReport = async (title: string, reportName: string) => {
         await selectSession(win, title);
@@ -2477,18 +2479,18 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       // disabled download never saves the v2 response.
       await openSessionReport("下载竞态会话A", "report-a.md");
       await expect(picker).toHaveValue(seeded.v1Id);
-      await expect(dialog.locator(".data-table tbody")).toContainText("A,v1");
+      await expect(dialog.locator(".data-table tbody")).toContainText(/A\s*v1/u);
       holdContentV2 = { entered: deferred(), release: deferred() };
       await picker.selectOption(seeded.v2Id);
       await holdContentV2.entered.promise;
       const downloadButton = dialog.getByRole("button", { name: "下载当前版本" });
       await expect(downloadButton).toBeDisabled();
       await picker.selectOption(seeded.v3Id);
-      await expect(dialog.locator(".data-table tbody")).toContainText("A,v3");
+      await expect(dialog.locator(".data-table tbody")).toContainText(/A\s*v3/u);
       holdContentV2.release.resolve();
       holdContentV2 = undefined;
-      await expect(dialog.locator(".data-table tbody")).toContainText("A,v3");
-      await expect(dialog.locator(".data-table tbody")).not.toContainText("A,v2");
+      await expect(dialog.locator(".data-table tbody")).toContainText(/A\s*v3/u);
+      await expect(dialog.locator(".data-table tbody")).not.toContainText(/A\s*v2/u);
       await expect(downloadButton).toBeEnabled();
       const v3Download = await collect(() => downloadButton.click());
       expect(v3Download.name).toBe("结果.csv");
@@ -2536,7 +2538,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       await expect(dialog.locator(".memory-state")).toContainText("打不开这条产物。");
       await dialog.getByRole("button", { name: "重试" }).dblclick();
       await expect(dialog.locator("h2")).toHaveText("结果.csv");
-      await expect(dialog.locator(".data-table tbody")).toContainText("A,v3");
+      await expect(dialog.locator(".data-table tbody")).toContainText(/A\s*v3/u);
       await expect(dialog).toHaveCount(1);
       expect(versionsHits).toBeGreaterThanOrEqual(2);
       await win.keyboard.press("Escape");
@@ -2561,14 +2563,14 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       await reportChip(win, "artifact1").click();
       const bPicker = dialog.getByRole("combobox", { name: "产物版本" });
       await expect(bPicker).toHaveValue(seeded.bV1Id);
-      await expect(dialog.locator(".data-table tbody")).toContainText("B,v1");
+      await expect(dialog.locator(".data-table tbody")).toContainText(/B\s*v1/u);
       holdContentV2.release.resolve();
       holdContentV2 = undefined;
       await win.waitForTimeout(150);
       await expect(dialog).toHaveCount(1);
       await expect(bPicker).toHaveValue(seeded.bV1Id);
-      await expect(dialog.locator(".data-table tbody")).toContainText("B,v1");
-      await expect(dialog.locator(".data-table tbody")).not.toContainText("A,v2");
+      await expect(dialog.locator(".data-table tbody")).toContainText(/B\s*v1/u);
+      await expect(dialog.locator(".data-table tbody")).not.toContainText(/A\s*v2/u);
       const bDownload = await collect(() => dialog.getByRole("button", { name: "下载当前版本" }).click());
       expect(bDownload.name).toBe("结果.csv");
       expect(bDownload.bytes.toString("utf8")).toBe("样品,值\nB,v1\n");

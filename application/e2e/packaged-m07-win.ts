@@ -462,13 +462,21 @@ export function reportChip(win: Page, alias: string) {
   return win.locator(".workspace-panel .graph-chip").filter({ hasText: alias }).first();
 }
 
-export function openTrajectoryView(win: Page): Promise<void> {
-  return (async () => {
-    const toggle = win.locator(".view-toggle").getByRole("button", { name: "轨迹", exact: true });
-    await expect(toggle).toBeVisible({ timeout: 30_000 });
-    if (await toggle.getAttribute("aria-pressed") !== "true") await toggle.click();
-    await expect(win.locator(".trajectory")).toBeVisible({ timeout: 30_000 });
-  })();
+export async function openTrajectoryView(win: Page): Promise<void> {
+  const toggle = win.locator(".view-toggle").getByRole("button", { name: "轨迹", exact: true });
+  await expect(toggle).toBeVisible({ timeout: 30_000 });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await toggle.getAttribute("aria-pressed").catch(() => null) === "true") break;
+    try {
+      await toggle.click({ timeout: 5_000 });
+    } catch {
+      // A conversation update can replace the toggle between resolve and
+      // click; the locator re-resolves on the next attempt.
+      await win.waitForTimeout(150);
+    }
+  }
+  await expect(toggle).toHaveAttribute("aria-pressed", "true", { timeout: 15_000 });
+  await expect(win.locator(".trajectory")).toBeVisible({ timeout: 30_000 });
 }
 
 export async function exportTrajectoryFrom(win: Page, title: string): Promise<void> {
@@ -478,6 +486,65 @@ export async function exportTrajectoryFrom(win: Page, title: string): Promise<vo
   await row.getByRole("button", { name: "会话菜单", exact: true }).click();
   await win.getByRole("menuitem", { name: "导出", exact: true }).hover();
   await win.getByRole("menuitem", { name: "导出轨迹" }).click();
+}
+
+/**
+ * Click a UI download action and capture its generated Blob URL.
+ *
+ * Electron's packaged renderer does not surface anchor downloads as Playwright
+ * Download events, so the real handler still runs (anchor created and clicked)
+ * while the test reads the bytes the page would have saved.
+ */
+export async function collectUiDownload(win: Page, action: () => Promise<void>): Promise<{ bytes: Buffer; name: string }> {
+  await win.evaluate(() => {
+    const w = window as unknown as {
+      __m07Download?: { href: string; name: string };
+      __m07OriginalAnchorClick?: (this: HTMLAnchorElement) => void;
+      __m07OriginalRevoke?: (url: string) => void;
+    };
+    if (w.__m07OriginalAnchorClick === undefined) {
+      w.__m07OriginalAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function captureDownload(this: HTMLAnchorElement) {
+        if (this.download) {
+          w.__m07Download = { href: this.href, name: this.download };
+          return;
+        }
+        w.__m07OriginalAnchorClick?.call(this);
+      };
+    }
+    if (w.__m07OriginalRevoke === undefined) {
+      w.__m07OriginalRevoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = () => undefined;
+    }
+    w.__m07Download = undefined;
+  });
+  try {
+    await action();
+    const downloaded = await win.evaluate(async () => {
+      const w = window as unknown as { __m07Download?: { href: string; name: string } };
+      const captured = w.__m07Download;
+      if (captured === undefined) throw new Error("download action did not create a download link");
+      const response = await fetch(captured.href);
+      if (!response.ok) throw new Error(`download link returned HTTP ${response.status}`);
+      return { bytes: Array.from(new Uint8Array(await response.arrayBuffer())), name: captured.name };
+    });
+    return { bytes: Buffer.from(downloaded.bytes), name: downloaded.name };
+  } finally {
+    await win.evaluate(() => {
+      const w = window as unknown as {
+        __m07Download?: { href: string; name: string };
+        __m07OriginalAnchorClick?: (this: HTMLAnchorElement) => void;
+        __m07OriginalRevoke?: (url: string) => void;
+      };
+      if (w.__m07OriginalAnchorClick !== undefined) HTMLAnchorElement.prototype.click = w.__m07OriginalAnchorClick;
+      if (w.__m07OriginalRevoke !== undefined) URL.revokeObjectURL = w.__m07OriginalRevoke;
+      const href = w.__m07Download?.href;
+      if (href !== undefined) w.__m07OriginalRevoke?.call(URL, href);
+      delete w.__m07Download;
+      delete w.__m07OriginalAnchorClick;
+      delete w.__m07OriginalRevoke;
+    }).catch(() => undefined);
+  }
 }
 
 export function parseNdjson(body: string | Buffer): {

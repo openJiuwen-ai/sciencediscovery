@@ -354,7 +354,10 @@ async function collectRowSnapshot(page: Page): Promise<Array<{ key: string; kind
   const rows = new Map<string, { key: string; kind: string; text: string }>();
   for (const step of [0, 0.25, 0.5, 0.75, 1]) {
     await list.evaluate((element, ratio) => {
-      element.scrollTop = (element.scrollHeight - element.clientHeight) * ratio;
+      const max = Math.max(0, element.scrollHeight - element.clientHeight);
+      // 16px keeps the first rows mounted without crossing the <=8px
+      // auto-load-earlier threshold and consuming the test's paging step.
+      element.scrollTop = ratio === 0 ? Math.min(16, max) : max * ratio;
       element.dispatchEvent(new Event("scroll"));
     }, step);
     await page.waitForTimeout(120);
@@ -368,7 +371,10 @@ async function collectRowSnapshot(page: Page): Promise<Array<{ key: string; kind
       if (row.key !== "") rows.set(row.key, row);
     }
   }
-  await list.evaluate((element) => { element.scrollTop = 0; element.dispatchEvent(new Event("scroll")); });
+  await list.evaluate((element) => {
+    element.scrollTop = Math.min(16, Math.max(0, element.scrollHeight - element.clientHeight));
+    element.dispatchEvent(new Event("scroll"));
+  });
   return [...rows.values()].sort((left, right) => left.key.localeCompare(right.key));
 }
 
@@ -383,7 +389,7 @@ async function expectLedgerTail(board: Locator, text: string, timeout = 30_000):
     return await board.innerText();
   }, { timeout }).toContain(text);
   await list.evaluate((element) => {
-    element.scrollTop = 0;
+    element.scrollTop = Math.min(16, Math.max(0, element.scrollHeight - element.clientHeight));
     element.dispatchEvent(new Event("scroll"));
   });
 }
@@ -400,14 +406,21 @@ async function collectRequestLabels(page: Page, rowSelector: string): Promise<st
   };
   for (const step of [0, 0.25, 0.5, 0.75, 1]) {
     await list.evaluate((element, ratio) => {
-      element.scrollTop = (element.scrollHeight - element.clientHeight) * ratio;
+      const max = Math.max(0, element.scrollHeight - element.clientHeight);
+      // 16px keeps the first rows mounted without crossing the <=8px
+      // auto-load-earlier threshold and consuming the test's paging step.
+      element.scrollTop = ratio === 0 ? Math.min(16, max) : max * ratio;
       element.dispatchEvent(new Event("scroll"));
     }, step);
     await page.waitForTimeout(150);
     await add();
   }
-  // Scroll back to the top so later steps see the first rows.
-  await list.evaluate((element) => { element.scrollTop = 0; element.dispatchEvent(new Event("scroll")); });
+  // Leave the first rows mounted without crossing the auto-load-earlier
+  // threshold, so collecting labels does not consume a paging step.
+  await list.evaluate((element) => {
+    element.scrollTop = Math.min(16, Math.max(0, element.scrollHeight - element.clientHeight));
+    element.dispatchEvent(new Event("scroll"));
+  });
   return [...labels];
 }
 
@@ -503,7 +516,15 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       const board = win.locator(".trajectory");
       await expect(board.locator(".trajectory-summary")).toHaveText("1 轮 · 47 条记录 · 2 个 Agent");
       const mainRequestIds = Array.from({ length: 45 }, (_, index) => `context:r${index + 1}`);
-      const loadedMainIds = () => new Set(inputCalls.flat().filter((id) => id.startsWith("context:r")));
+      const pinnedHeader = mainRequestIds[0]!;
+      const latestTail = mainRequestIds.at(-1)!;
+      // The initial/reload read fetches the first request only for the pinned
+      // system prompt and keeps it out of the paged history until an earlier
+      // page asks for it again.
+      const pagedBatches = () => inputCalls.map((batch) => batch.filter((id) => !(
+        id === pinnedHeader && batch.includes(latestTail) && batch.length > 1
+      )));
+      const loadedMainIds = () => new Set(pagedBatches().flat().filter((id) => id.startsWith("context:r")));
       const expectGap = async () => {
         const missing = mainRequestIds.filter((id) => !loadedMainIds().has(id)).length;
         if (missing === 0) await expect(board.locator(".trajectory-gap")).toHaveCount(0);
@@ -542,7 +563,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
         expect(ids.length).toBeLessThanOrEqual(40);
         expect(new Set(ids).size).toBe(ids.length);
       }
-      const flattenedMain = inputCalls.flat().filter((id) => id.startsWith("context:r"));
+      const flattenedMain = pagedBatches().flat().filter((id) => id.startsWith("context:r"));
       expect(new Set(flattenedMain).size, "each request is read once across pages").toBe(flattenedMain.length);
       expect([...loadedMainIds()].sort()).toEqual([...mainRequestIds].sort());
 
@@ -1220,6 +1241,9 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       const expand = board.locator(".trajectory-expand").first();
       await expect(expand).toBeVisible({ timeout: 30_000 });
       await expand.dispatchEvent("click");
+      await expand.dispatchEvent("click");
+      // Re-open while the first child read is still held: the single-flight
+      // guard must reuse that read instead of issuing a second one.
       await expand.dispatchEvent("click");
       await expect.poll(() => childRequests).toBeGreaterThanOrEqual(1);
       childGate.resolve();
@@ -2152,7 +2176,8 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       const board = win.locator(".trajectory");
       await expect(board).toContainText("READONLY-REPLY", { timeout: 30_000 });
       await board.getByRole("searchbox").fill("READONLY-TOOL");
-      await expect(board.locator(".trajectory-row").filter({ hasText: "READONLY-TOOL" })).toHaveCount(2);
+      // The tool call and its completion fold into one row keyed by callId.
+      await expect(board.locator(".trajectory-row").filter({ hasText: "READONLY-TOOL" })).toHaveCount(1);
       await board.getByRole("searchbox").fill("");
       const toolRow = board.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "READONLY-TOOL" }).first();
       await toolRow.click();
@@ -2301,6 +2326,8 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       let indexMode: "normal" | "fail" | "replay" = "normal";
       let indexCalls = 0;
       const mainRequestIds = Array.from({ length: 45 }, (_, index) => `context:r${index + 1}`);
+      const pinnedHeader = mainRequestIds[0]!;
+      const latestTail = mainRequestIds.at(-1)!;
       const batches: string[][] = [];
       const installRoutes = async (page: Page) => {
         await installSyntheticTrajectory(page, seeded.sessionId, fixture, {
@@ -2334,7 +2361,12 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       await openTrajectoryView(win);
       const board = win.locator(".trajectory");
       await expectLedgerTail(board, "回答 45", 30_000);
-      const loadedMain = () => new Set(batches.flat().filter((id) => id.startsWith("context:r")));
+      // The first request fetched with a reload page only feeds the pinned
+      // system prompt, not the paged history; exclude that header-only read.
+      const pagedBatches = () => batches.map((batch) => batch.filter((id) => !(
+        id === pinnedHeader && batch.includes(latestTail) && batch.length > 1
+      )));
+      const loadedMain = () => new Set(pagedBatches().flat().filter((id) => id.startsWith("context:r")));
       const gapText = async () => {
         const missing = mainRequestIds.filter((id) => !loadedMain().has(id)).length;
         if (missing === 0) await expect(board.locator(".trajectory-gap")).toHaveCount(0);
@@ -2368,7 +2400,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
         expect(batch.length).toBeLessThanOrEqual(40);
         expect(new Set(batch).size).toBe(batch.length);
       }
-      const allMainBatches = batches.flat().filter((id) => id.startsWith("context:r"));
+      const allMainBatches = pagedBatches().flat().filter((id) => id.startsWith("context:r"));
       expect(new Set(allMainBatches).size).toBe(allMainBatches.length);
       expect([...loadedMain()].sort()).toEqual([...mainRequestIds].sort());
       const labels = await collectRequestLabels(win, ".trajectory-row:not(.trajectory-sub-row)");
