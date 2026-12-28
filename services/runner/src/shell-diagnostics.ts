@@ -177,11 +177,15 @@ function commandNotFound(
     ? "Use an available command or a Python equivalent instead of retrying the same command unchanged"
     : `Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH${sandbox === "seatbelt" ? ", and on macOS /sbin tools such as md5 resolve by name" : ""}`;
   // W19: the AppContainer Shell is the python wrapper with cmd.exe
-  // semantics — Windows-native tools (type/findstr/where/sort) replace the
-  // POSIX ones, and scriptPath is refused there. Bash guidance applies to
-  // the other sandboxes only.
+  // semantics — Windows-native tools (echo/type/findstr/where/sort/dir)
+  // replace the POSIX ones, and scriptPath is refused there. Bash guidance
+  // applies to the other sandboxes only. The list mirrors
+  // APP_CONTAINER_SHELL_UTILITIES (readiness.ts) exactly: a diagnostic that
+  // names fewer tools than the probe guarantees steers the model away from
+  // working commands (echo and dir were missing until W24's review; dir
+  // joined the probed set then, this wording catches up).
   const guaranteed = sandbox === "appcontainer"
-    ? "The Windows AppContainer Shell runs cmd.exe semantics: type, findstr, where, sort, and more replace cat/grep/head, and scriptPath is unavailable — use command with an explicit interpreter; check_runner reports the actual utilities"
+    ? "The Windows AppContainer Shell runs cmd.exe semantics: echo, type, findstr, where, sort, dir and more replace cat/grep/ls, and scriptPath is unavailable — use command with an explicit interpreter; check_runner reports the actual utilities"
     : "On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.";
   return {
     code: "COMMAND_NOT_FOUND",
