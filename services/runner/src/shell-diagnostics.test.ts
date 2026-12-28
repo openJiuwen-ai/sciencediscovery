@@ -337,6 +337,34 @@ test("positive write-intent evidence keeps SANDBOX_WRITE_DENIED", () => {
     { command: "cp /Applications/a.txt ./a.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
   );
   assert.equal(bsdCpRead?.code, "SANDBOX_PATH_DENIED");
+  // A BSD move into a writable workspace destination cannot be a write denial
+  // of that destination: the read-only source is the likely refusal, so report
+  // the source neutrally instead of claiming /workspace was refused.
+  const mvIntoWorkspace = shellFailureDiagnostic(
+    1,
+    "mv: rename /Applications/a.txt to /workspace/a.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: "mv /Applications/a.txt /workspace/a.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(mvIntoWorkspace?.code, "SANDBOX_PATH_DENIED");
+  assert.notEqual(mvIntoWorkspace?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(mvIntoWorkspace?.path, "/Applications/a.txt");
+  const mvIntoWorkspaceRelative = shellFailureDiagnostic(
+    1,
+    "mv: rename /Applications/a.txt to a.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: "mv /Applications/a.txt a.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(mvIntoWorkspaceRelative?.code, "SANDBOX_PATH_DENIED");
+  assert.equal(mvIntoWorkspaceRelative?.path, "/Applications/a.txt");
+  // The same writable-root sanity check applies to BSD cp/mv destination evidence.
+  const bsdCpIntoWorkspace = shellFailureDiagnostic(
+    1,
+    "cp: /workspace/a.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: "cp /Applications/a.txt /workspace/a.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(bsdCpIntoWorkspace?.code, "SANDBOX_PATH_DENIED");
 });
 
 test("a curl output write refused by the sandbox is labelled as a sandbox write denial, not a network failure", () => {
