@@ -27,7 +27,7 @@ async function json<T>(response: Response, status: number): Promise<T> {
   return JSON.parse(text) as T;
 }
 
-test("workspace provenance refuses a path traversal with 400 and no unclassified error", async (context) => {
+test("workspace provenance refuses traversal and absolute paths with 400 and no unclassified error", async (context) => {
   const api = await apiFixture(context);
   const project = await json<{ id: string; firstSession: { id: string } }>(
     await api.json("/api/projects", { name: "Provenance path containment" }, "POST"),
@@ -43,14 +43,25 @@ test("workspace provenance refuses a path traversal with 400 and no unclassified
   assert.equal(written.status, 201, await written.clone().text());
   const valid = await api.request(`/api/sessions/${sessionId}/workspace/provenance?path=notes.txt`);
   assert.equal(valid.status, 200, await valid.clone().text());
+  const validBody = await valid.json() as { currentRevision?: unknown };
+  assert.ok(validBody.currentRevision, "a valid workspace file still returns its provenance");
 
   const errors: string[] = [];
   context.mock.method(apiLog, "error", (event: string) => { errors.push(event); });
-  const refused = await api.request(`/api/sessions/${sessionId}/workspace/provenance?path=..%2Fsecret.txt`);
-  const text = await refused.text();
-  assert.equal(refused.status, 400, text);
-  assert.deepEqual(JSON.parse(text), { error: "The path must name a file inside the Session workspace" });
-  assert.doesNotMatch(text, /top secret|notes\.txt|secret\.txt|currentRevision|contentHash/);
+  // Hard assertions archived for Issue #2908 (E2E-M07-07) live here instead of
+  // draft PR #2914's ST spec, which is unmerged and owns that file path.
+  for (const { label, query } of [
+    { label: "../secret.txt", query: "..%2Fsecret.txt" },
+    { label: "/etc/passwd", query: "%2Fetc%2Fpasswd" },
+  ]) {
+    const refused = await api.request(`/api/sessions/${sessionId}/workspace/provenance?path=${query}`);
+    const text = await refused.text();
+    assert.equal(refused.status, 400, `${label}: ${text}`);
+    const body = JSON.parse(text) as Record<string, unknown>;
+    assert.deepEqual(body, { error: "The path must name a file inside the Session workspace" });
+    assert.equal(Object.hasOwn(body, "path"), false, `${label}: refusal must not include a path field`);
+    assert.doesNotMatch(text, /top secret|notes\.txt|secret\.txt|passwd|currentRevision|contentHash/);
+  }
   assert.equal(errors.includes("unclassified_request_error"), false,
-    `a traversal refusal is client input, not a server fault: ${JSON.stringify(errors)}`);
+    `a path refusal is client input, not a server fault: ${JSON.stringify(errors)}`);
 });
