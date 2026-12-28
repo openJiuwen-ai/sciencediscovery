@@ -17,9 +17,18 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 
-import type { ExecutionRun, ScientificArtifactVersion } from "@sciencediscovery/schema";
+import { CasStore } from "@sciencediscovery/cas";
+import type {
+  ArtifactVersionProvenance,
+  CreateProjectResponse,
+  ExecutionRun,
+  ScientificArtifactVersion,
+} from "@sciencediscovery/schema";
 
+import { apiFixture } from "../http.fixture.js";
 import { isKnownClientInputError } from "../http/error-classification.js";
+import { apiLog } from "../logging.js";
+import { SessionStore } from "../store.js";
 import { artifactVersionProvenance } from "./index.js";
 
 const version: ScientificArtifactVersion = {
@@ -236,6 +245,107 @@ test("damaged stored envSnapshot is a coded server fault on store and graph path
   assert.deepEqual(healthyFromStore.executionLog[0]?.processEnvironment, { ALPHA: "first", ZETA: "last" });
   const healthyFromGraph = await artifactVersionProvenance(store, recorder, graph, "session-1", healthyVersion.id);
   assert.deepEqual(healthyFromGraph.executionLog[0]?.processEnvironment, { ALPHA: "first", ZETA: "last" });
+});
+
+test("provenance HTTP route answers generic 500 for damaged snapshots and 200 for a healthy sibling", async (context) => {
+  const api = await apiFixture(context);
+  const created = await api.json("/api/projects", { name: "Damaged envSnapshot provenance" }, "POST");
+  assert.equal(created.status, 201, await created.clone().text());
+  const project = await created.json() as CreateProjectResponse;
+  const sessionId = project.firstSession.id;
+  await api.stop();
+
+  const seeded = await (async () => {
+    const store = new SessionStore(api.root);
+    await store.load();
+    try {
+      const session = store.getSession(sessionId);
+      assert.ok(session, "seeded Session is available");
+      const cas = new CasStore(api.root);
+      const codeRef = await cas.put("print('ok')\n");
+      const stdoutRef = await cas.put("ok\n");
+      const stderrRef = await cas.put("");
+      const run = (id: string, envSnapshot: ExecutionRun["envSnapshot"]): ExecutionRun => ({
+        cgroupMode: "none",
+        code: codeRef,
+        createdFiles: [],
+        environmentRevisionId: null,
+        envSnapshot,
+        exitCode: 0,
+        finishedAt: "2026-08-07T00:00:01.000Z",
+        id,
+        kernelId: `${id}-kernel`,
+        kernelMode: "ephemeral",
+        language: "python",
+        modifiedFiles: [],
+        networkPolicy: "none",
+        permissionEpochId: session.permissionEpochId,
+        runnerVersion: "runner-test",
+        sandbox: "bubblewrap",
+        sessionId,
+        startedAt: "2026-08-07T00:00:00.000Z",
+        status: "succeeded",
+        stderr: stderrRef,
+        stdout: stdoutRef,
+        tool: "run_python",
+        toolVersion: "1",
+        turnId: "turn-1",
+        workingDirectory: "/workspace/results",
+      });
+      const shapeRun = run("exec-shape-invalid", await cas.put(JSON.stringify({ COUNT: 4, NESTED: { A: "B" } })));
+      const invalidJsonRun = run("exec-invalid-json", await cas.put("{not-json"));
+      const healthyRun = run("exec-healthy", await cas.put(JSON.stringify({ ZETA: "last", ALPHA: "first" })));
+      const contentRef = await cas.put("recorded provenance output\n");
+      await store.appendExecutionRun(shapeRun);
+      await store.appendExecutionRun(invalidJsonRun);
+      await store.appendExecutionRun(healthyRun);
+      const versionFor = async (logicalName: string, executionRunId: string) => (await store.createArtifactVersion({
+        content: contentRef,
+        executionRunIds: [executionRunId],
+        kind: "dataset",
+        logicalName,
+        mediaType: "text/plain",
+        origin: "llm_declared",
+        sessionId,
+      })).version.id;
+      return {
+        healthyRunId: healthyRun.id,
+        healthyVersionId: await versionFor("healthy-sibling.txt", healthyRun.id),
+        invalidJsonVersionId: await versionFor("invalid-json.txt", invalidJsonRun.id),
+        shapeVersionId: await versionFor("shape-invalid.txt", shapeRun.id),
+      };
+    } finally {
+      store.close();
+    }
+  })();
+
+  await api.start();
+  const events: string[] = [];
+  context.mock.method(apiLog, "error", (event: string) => { events.push(event); });
+  const beforeEvents = events.length;
+  const provenancePath = (versionId: string) =>
+    `/api/sessions/${sessionId}/artifact-versions/${versionId}/provenance`;
+  const refused = async (versionId: string, label: string) => {
+    const response = await api.request(provenancePath(versionId));
+    assert.equal(response.status, 500, label);
+    const text = await response.text();
+    assert.deepEqual(JSON.parse(text), { error: "Internal server error" }, label);
+    assert.equal(text.includes("Execution environment snapshot must be a JSON object with string values"), false, label);
+    assert.equal(text.includes("processEnvironment"), false, label);
+    assert.equal(text.includes("NESTED"), false, label);
+  };
+  await refused(seeded.shapeVersionId, "shape-invalid envSnapshot");
+  await refused(seeded.invalidJsonVersionId, "invalid-JSON envSnapshot");
+  assert.ok(events.slice(beforeEvents).includes("unclassified_request_error"),
+    `damaged snapshots must be logged as unclassified server faults, saw ${JSON.stringify(events.slice(beforeEvents))}`);
+
+  const healthyResponse = await api.request(provenancePath(seeded.healthyVersionId));
+  assert.equal(healthyResponse.status, 200, await healthyResponse.clone().text());
+  const provenance = await healthyResponse.json() as ArtifactVersionProvenance;
+  const healthyLog = provenance.executionLog.find((entry) => entry.runId === seeded.healthyRunId);
+  assert.ok(healthyLog, "healthy sibling execution log is present");
+  assert.deepEqual(healthyLog.processEnvironment, { ALPHA: "first", ZETA: "last" });
+  assert.deepEqual(Object.keys(healthyLog.processEnvironment ?? {}), ["ALPHA", "ZETA"]);
 });
 
 test("artifact provenance falls back to the legacy store when the graph is disabled or unavailable", async () => {
