@@ -52,13 +52,31 @@ import {
   type RunRecord,
 } from "./support.ts";
 
-const tags = ["@local", "@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:local", "@sandbox:none"];
+const tags = ["@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:mock", "@sandbox:none"];
 
 function activeRuns(runs: RunRecord[]): RunRecord[] {
   return runs.filter(run => run.status === "running" || run.status === "queued" || run.status === "blocked");
 }
 
 test.describe("IDEA-LIFE-03 restart reconciliation and controls", () => {
+  /**
+   * E2E-META
+   * Purpose: Verify packaged Windows Idea Tree research quit while a node is in flight reconciles after relaunch on the same directories, keeps node identities, creates no ghost run and supports continue, end and reopen with a local deterministic model through the real HyperBot tool loop.
+   * Steps:
+   *   1. Launch the packaged Windows client with isolated userData/data directories, register a local deterministic research stub model, create a project/session and start research with a held in-flight design call.
+   *   2. Close the application while the node is held, relaunch on the same userData/data directories and verify the research is reconciled as interrupted with no running/queued/blocked activity or ghost run.
+   *   3. Verify the UI shows the interrupted card with Continue/End and node identities are unchanged; continue research, hold the assessment call, end through confirmation and verify no running activity remains.
+   *   4. Reopen after ended and verify the ended state persists with no revived run, duplicate nodes or new model calls.
+   * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot stack and a local deterministic research stub; isolated temporary userData/data directories reused across the in-test restart.
+   * Type: real
+   * LLM: Local deterministic OpenAI-compatible research stub; no external model or API key.
+   * WebSearch: none requested
+   * PaperSources: none requested
+   * MCP: Built-in HyperBot tool loop for Idea Tree research.
+   * OtherExternal: Local loopback research stub only.
+   * Credentials: none
+   * CostSideEffects: No billable model calls; temporary project, model registration, userData and data directories are removed in finally.
+   */
   test("IDEA-LIFE-03 quit while a node is in flight, relaunch and reconcile", { tag: tags }, async ({}, info) => {
     test.setTimeout(900_000);
     const environment = requirePackagedEnvironment(info);
