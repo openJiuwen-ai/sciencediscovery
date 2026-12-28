@@ -62,7 +62,7 @@ function loadRealLlmEnvFromDotEnv() {
 }
 
 function parseArgs(argv) {
-  const opts = { installer: "", exe: "", tier: "l4", biomni: false, drb59: false, gaia: false };
+  const opts = { installer: "", exe: "", tier: "l4", biomni: false, drb59: false, gaia: false, m14: false };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--installer" && argv[i + 1]) opts.installer = resolve(argv[++i]);
     else if (argv[i] === "--exe" && argv[i + 1]) opts.exe = resolve(argv[++i]);
@@ -70,6 +70,7 @@ function parseArgs(argv) {
     else if (argv[i] === "--biomni") { opts.biomni = true; opts.tier = "l5"; }
     else if (argv[i] === "--drb59") { opts.drb59 = true; opts.tier = "l5"; }
     else if (argv[i] === "--gaia") { opts.gaia = true; opts.tier = "l5"; }
+    else if (argv[i] === "--m14") opts.m14 = true;
   }
   return opts;
 }
@@ -270,10 +271,11 @@ async function run() {
 
     const reportPath = resolve(runDir, "playwright-results.json");
     const osTag = process.platform === "win32" ? "@os:windows" : "@os:macos";
-    const tierTag = opts.tier === "l5" ? "@tier:l5" : "@tier:l4";
+    const tierTag = opts.m14 ? "@suite:m14" : opts.tier === "l5" ? "@tier:l5" : "@tier:l4";
     const drbTag = "@benchmark:drb59";
     const selection = opts.drb59 ? `(?=.*${drbTag})`
-      : opts.biomni ? "(?=.*Windows BiomniBench-)" : opts.gaia ? "(?=.*@benchmark:gaia)" : "";
+      : opts.biomni ? "(?=.*Windows BiomniBench-)" : opts.gaia ? "(?=.*@benchmark:gaia)"
+        : opts.m14 ? "(?=.*@suite:m14)" : "";
     const runGaia = opts.tier === "l5" && process.platform === "win32" && !opts.drb59 && !opts.biomni
       && Boolean(process.env.GAIA_INPUT_DIR?.trim());
     const gaiaFilter = runGaia ? "" : "(?!.*@benchmark:gaia)";
@@ -321,7 +323,7 @@ async function run() {
     }
 
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
-    const expected = opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
+    const expected = opts.m14 ? 4 : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
       : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6) : 2;
     const passed = pw.status === 0 && uninstallOk && installedProcessesStopped && report?.stats?.expected === expected
       && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0;
