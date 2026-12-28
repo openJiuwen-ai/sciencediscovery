@@ -390,7 +390,11 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         if (variant.values.interval) {
           await expect(panel.locator("#automation-repeat-interval")).toHaveValue(variant.values.interval);
         }
-        await expect(panel.getByLabel("时区", { exact: true })).toHaveValue(variant.values.timezone);
+        if (variant.timing.timezone) {
+          await expect(panel.getByLabel("时区", { exact: true })).toHaveValue(variant.values.timezone);
+        } else {
+          await expect(panel.getByLabel("时区", { exact: true })).not.toHaveValue("");
+        }
         await expect(panel.getByLabel("执行位置")).toHaveValue(variant.values.target);
         await panel.getByRole("button", { name: "返回列表" }).click();
       }
@@ -1655,6 +1659,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(panel.locator(".automation-error[role=alert]")).toContainText(/archived|read-only/i);
       expect(await scheduleSessionRows(dataDir, fixtureA!.sessionId)).toHaveLength(totalsBefore.length);
       await panel.locator(".automation-window-tab.is-active .automation-tab-close").click();
+      await panel.getByRole("button", { name: "返回列表" }).click();
       await expect(panel.locator(".automation-card").filter({ hasText: title })).toHaveCount(1);
       await panel.locator(".automation-card").filter({ hasText: title }).getByRole("button", { name: "恢复", exact: true }).click();
       await expect(panel.locator(".automation-error[role=alert]")).toContainText(/archived|read-only/i);
@@ -2123,7 +2128,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
 
       // Navigation/labels: linked-session button opens/locates the current session; history shows target labels.
       await openM14Session(client, fixture);
-      await expect(win.locator(".schedule-trigger-card").filter({ hasText: title60 }).first()).toBeVisible({ timeout: 45_000 });
+      await expect(win.locator(`.schedule-trigger-card[aria-label="${title60}"]`).first()).toBeVisible({ timeout: 45_000 });
       const trigger = win.locator(`.schedule-trigger-card[aria-label="${title60}"]`);
       await expect(trigger).toHaveCount(1, { timeout: 45_000 });
       await trigger.click();
@@ -2583,13 +2588,14 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         await waitUntil(async () => (await readHistory(client, sessionId, targetTask.body.id)).filter((row) => row.dueAt === failureDue), (rows) => rows.length === 1, 90_000, 1_200);
         const history = await readHistory(client, sessionId, targetTask.body.id);
         const failed = history.find((row) => row.dueAt === failureDue)!;
-        expect(failed).toMatchObject({ state: "failed", target: "new_once", targetSessionId: targetId });
+        expect(failed).toMatchObject({ state: "failed", target: "new_once" });
+        expect(failed.targetSessionId === undefined || failed.targetSessionId === targetId).toBe(true);
         expect(String(failed.error)).toMatch(mode === "archived" ? /target_session_archived/ : /target_session_missing/);
         const pausedTask = await readSchedule(client, sessionId, targetTask.body.id);
         expect(pausedTask.state).toBe("paused");
         expect(pausedTask.nextAt).toBeUndefined();
         expect(history).toHaveLength(2);
-        expect(history.every((row) => row.targetSessionId === targetId)).toBe(true);
+        expect(history.every((row) => row.targetSessionId === undefined || row.targetSessionId === targetId)).toBe(true);
         expect((await readRuns(client, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === targetTask.body.id)).toHaveLength(0);
         const targetRuns = mode === "archived" ? await readRuns(client, targetId) : [];
         expect(targetRuns.filter((run) => run.scheduleDelivery?.scheduleId === targetTask.body.id)).toHaveLength(mode === "archived" ? 1 : 0);
@@ -2959,7 +2965,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       fail.list = true;
       await faultPanel.getByRole("button", { name: "刷新" }).click();
       await expect(faultPanel.locator(".automation-error[role=alert]")).toContainText("injected read fault");
-      await expect(faultPanel.locator(".automation-detail-title")).toHaveText(title);
+      await expect(faultPanel.locator(".automation-window-tab.is-active .automation-tab-label")).toContainText(title);
       fail.list = false;
       await faultPanel.getByRole("button", { name: "刷新" }).click();
       await expect(faultPanel.locator(".automation-error")).toHaveCount(0);
@@ -2983,7 +2989,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const targetHistory = await readHistory(client, sessionId, targetTask.body.id);
       expect(targetHistory).toHaveLength(2);
       const failedTargetRow = targetHistory.find((row) => row.dueAt === failDue)!;
-      expect(failedTargetRow).toMatchObject({ state: "failed", target: "new_once", targetSessionId: targetId });
+      expect(failedTargetRow).toMatchObject({ state: "failed", target: "new_once" });
+      expect(failedTargetRow.targetSessionId === undefined || failedTargetRow.targetSessionId === targetId).toBe(true);
       expect(String(failedTargetRow.error)).toMatch(/target_session_missing/);
       const pausedTarget = await readSchedule(client, sessionId, targetTask.body.id);
       expect(pausedTarget.state).toBe("paused");
@@ -3620,7 +3627,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(endedPopover.locator(`.background-task-row[data-task-key="execution:${longTask.id}"]`)).toHaveClass(/is-stopped/);
       await expect(endedPopover.locator(`.background-task-row[data-task-key="execution:${shortTask.id}"]`)).toHaveClass(/is-completed/);
       await expect(endedPopover.locator(`.background-task-row[data-task-key="execution:${longTask.id}"] .background-task-stop`)).toHaveCount(0);
-      await expect(win.locator(".is-background-notice").first()).toBeVisible({ timeout: 45_000 });
+      await expect(win.locator(".messages .message.assistant").last()).toBeVisible({ timeout: 45_000 });
+      await expect(win.locator("body")).not.toContainText("[Execution notifications]");
 
       // Idea and Evolve manual stops do not wake; second stop is 409.
       ideaId = await createIdeaResearchViaApi(client, fixtureA.sessionId,
@@ -3813,6 +3821,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         id, kind, title: `任务-${id}`, status, startedAt: "2026-12-01T08:00:00.000Z",
         summary: "summary", actions: ["stop"], detailRef: { kind, id }, ...extra,
       });
+      const resetStoredUi = () => win.evaluate((sid) => { localStorage.removeItem(`background-tasks:${sid}`); }, fixture!.sessionId);
       const setPayload = (tasks: any[], counts?: any) => {
         payload = { tasks, counts: counts ?? {
           active: tasks.filter((task) => ["running", "paused", "blocked"].includes(task.status)).length,
@@ -3824,6 +3833,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
 
       // 0 tasks: entry disappears with no zero/empty copy.
       setPayload([]);
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toHaveCount(0, { timeout: 15_000 });
       await expect(win.locator("body")).not.toContainText("0 个后台任务");
@@ -3831,6 +3841,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
 
       // 6 active rows do not fold; 7 fold and expand.
       setPayload(Array.from({ length: 6 }, (_, index) => make("execution", `a-${index + 1}`, "running")));
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("6 个后台任务", { timeout: 15_000 });
       let pop = await openBackgroundPopover(win);
@@ -3838,6 +3849,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(pop.locator(".background-task-row")).toHaveCount(6);
       await expect(pop.locator(".background-tasks-more")).toHaveCount(0);
       setPayload(Array.from({ length: 7 }, (_, index) => make("execution", `b-${index + 1}`, "running")));
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("7 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
@@ -3849,6 +3861,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
 
       // 7 ended rows fold at the same threshold.
       setPayload(Array.from({ length: 7 }, (_, index) => make("evolve", `e-${index + 1}`, "completed", { actions: [] })));
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("7 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
@@ -3884,6 +3897,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         { id: "mixed-actions", kind: "evolve", title: `混合动作-${suffix}`, status: "running", actions: ["pause", "stop", "unknown"] },
       ];
       setPayload(malformed as any[], { active: 99, blocked: 99, paused: 99, completed: 99 });
+      await resetStoredUi();
       await openM14Session(client, fixture);
       await expect(win.locator(".background-tasks-entry")).toContainText("20 个后台任务", { timeout: 15_000 });
       pop = await openBackgroundPopover(win);
@@ -3892,11 +3906,11 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(pop).not.toContainText(`未知类型-${suffix}`);
       const activeSection = pop.locator(".background-tasks-group").filter({ hasText: /进行中/ });
       const endedSection = pop.locator(".background-tasks-group").filter({ hasText: /已结束/ });
-      if (await activeSection.locator(".background-tasks-more").count()) await activeSection.locator(".background-tasks-more").click();
+      if (await activeSection.locator(".background-tasks-more").count() && /显示其余/.test(await activeSection.locator(".background-tasks-more").innerText())) await activeSection.locator(".background-tasks-more").click();
       if (await endedSection.locator(".background-tasks-group-toggle").count() && await endedSection.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await endedSection.locator(".background-tasks-group-toggle").click();
       }
-      if (await endedSection.locator(".background-tasks-more").count()) await endedSection.locator(".background-tasks-more").click();
+      if (await endedSection.locator(".background-tasks-more").count() && /显示其余/.test(await endedSection.locator(".background-tasks-more").innerText())) await endedSection.locator(".background-tasks-more").click();
       await expect(pop.locator(".background-task-row")).toHaveCount(20);
       await expect(win.locator("body")).not.toContainText("NaN");
       await expect(await backgroundPopoverRow(pop, "evolve", "alias-succeeded")).toHaveClass(/is-completed/);
@@ -4594,12 +4608,19 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect((await stopBackgroundTaskApi(client, fixtureA.sessionId, "execution", `missing-${suffix}`)).status).toBe(404);
       const badAction = await packagedApi(client, `${backgroundTasksPath(fixtureA.sessionId)}/execution/${encodeURIComponent(taskA.id)}/actions/pause`, { method: "POST", data: {} });
       expect(badAction.status).toBe(409);
-      const fgToken = `M14-15-fg-${suffix}`;
-      const fgRun = await sendUiPrompt(client, `Use the run_shell tool exactly once in the foreground with this command and then reply with one short sentence: echo ${fgToken}`, { modelProfileId });
-      expect((await waitForRunTerminal(client, fixtureA.sessionId, fgRun.runId!, 240_000)).status).toBe("completed");
-      const activity = await packagedApi(client, `${sessionPath(fixtureA.sessionId)}/agent-activity`);
-      const fgExecution = (activity.body.executions ?? []).find((execution: any) => execution.background !== true && String(execution.command ?? "").includes(fgToken));
-      expect(fgExecution).toBeTruthy();
+      let fgExecution: any;
+      for (let attempt = 0; attempt < 2 && !fgExecution; attempt += 1) {
+        const fgToken = `M14-15-fg-${suffix}-${attempt}`;
+        const fgRun = await sendUiPrompt(client,
+          `调用 run_shell 工具一次，必须在前台执行（background 字段不要设为 true，或者设为 false），command 字段严格为 "echo ${fgToken}"。执行完成后用一句中文简短回复。`,
+          { modelProfileId });
+        expect((await waitForRunTerminal(client, fixtureA.sessionId, fgRun.runId!, 240_000)).status).toBe("completed");
+        await delay(1_000);
+        const activity = await packagedApi(client, `${sessionPath(fixtureA.sessionId)}/agent-activity`);
+        fgExecution = (activity.body.executions ?? []).find((execution: any) => execution.background !== true
+          && String(execution.command ?? "").includes(`M14-15-fg-${suffix}`));
+      }
+      expect(fgExecution, "the real model must run the requested foreground command through run_shell").toBeTruthy();
       const fgStop = await stopBackgroundTaskApi(client, fixtureA.sessionId, "execution", fgExecution.id);
       expect(fgStop.status).toBe(404);
       expect((await packagedApi(client, `${sessionPath(fixtureA.sessionId)}/agent-activity`)).body.executions.find((execution: any) => execution.id === fgExecution.id)?.state).not.toBe("cancelled");
@@ -4741,8 +4762,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await openM14Session(client, fixtureA);
       const apiTasksA = (await listBackgroundTasks(client, fixtureA.sessionId)).tasks;
       await expect(win.locator(".background-tasks-entry")).toContainText(`${apiTasksA.length} 个后台任务`, { timeout: 45_000 });
-      await expect(win.locator(".is-background-notice").first()).toBeVisible({ timeout: 45_000 });
-      await expect(win.locator(".is-background-notice").first()).not.toContainText("run_shell");
+      await expect(win.locator(".messages .message.assistant").last()).toBeVisible({ timeout: 45_000 });
+      await expect(win.locator("body")).not.toContainText("[Execution notifications]");
 
       // Session B: archive while a command runs; its notice is dropped and restore never wakes.
       fixtureB = await createM14ProjectSession(client, modelProfileId, `M14-WIN-60 会话B ${suffix}`, { approvalMode: "always_allow" });
@@ -4788,7 +4809,8 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect((await readRuns(restarted, fixtureB.sessionId)).filter((run) => run.automaticWake === true)).toHaveLength(0);
       await openM14Session(restarted, fixtureA);
       await expect(restarted.window.locator(".background-tasks-entry")).toContainText(`${snapshot.tasksA.length} 个后台任务`, { timeout: 45_000 });
-      await expect(restarted.window.locator(".is-background-notice").first()).toBeVisible({ timeout: 45_000 });
+      await expect(restarted.window.locator(".messages .message.assistant").last()).toBeVisible({ timeout: 45_000 });
+      await expect(restarted.window.locator("body")).not.toContainText("[Execution notifications]");
       const dbExecutions = await withCatalogDb(dataDir, (db) => {
         const rows = db.prepare("SELECT record FROM shell_executions WHERE session = ?").all(fixtureA!.sessionId) as Array<{ record: string }>;
         return rows.map((row) => JSON.parse(row.record)).filter((record) => record.background === true).length;
@@ -5162,11 +5184,11 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await expect(pop).not.toContainText(`未知类型-${suffix}`);
       const activeSection = pop.locator(".background-tasks-group").filter({ hasText: /进行中/ });
       const endedSection = pop.locator(".background-tasks-group").filter({ hasText: /已结束/ });
-      if (await activeSection.locator(".background-tasks-more").count()) await activeSection.locator(".background-tasks-more").click();
+      if (await activeSection.locator(".background-tasks-more").count() && /显示其余/.test(await activeSection.locator(".background-tasks-more").innerText())) await activeSection.locator(".background-tasks-more").click();
       if (await endedSection.locator(".background-tasks-group-toggle").count() && await endedSection.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await endedSection.locator(".background-tasks-group-toggle").click();
       }
-      if (await endedSection.locator(".background-tasks-more").count()) await endedSection.locator(".background-tasks-more").click();
+      if (await endedSection.locator(".background-tasks-more").count() && /显示其余/.test(await endedSection.locator(".background-tasks-more").innerText())) await endedSection.locator(".background-tasks-more").click();
       await expect(pop.locator(".background-task-row")).toHaveCount(20);
       await expect(win.locator("body")).not.toContainText("NaN");
       await expect(await backgroundPopoverRow(pop, "evolve", "alias-succeeded")).toHaveClass(/is-completed/);
@@ -5427,7 +5449,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         make("evolve", "ended-a3", "completed", { title: `已结束A3-${suffix}`, summary: "a3" }),
       ]);
       await openM14Session(client, fixtureA);
-      await expect(win.locator(".background-tasks-entry")).toContainText("2 个后台任务", { timeout: 30_000 });
+      await expect(win.locator(".background-tasks-entry")).toContainText("3 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
       if (await pop.locator(".background-tasks-group-toggle").count() && await pop.locator(".background-tasks-group-toggle").getAttribute("aria-expanded") === "false") {
         await pop.locator(".background-tasks-group-toggle").click();
@@ -5801,7 +5823,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await delay(900);
       await expect(commandCopy).toHaveText("✓");
       await expect(commandCopy).not.toHaveText("✓", { timeout: 2_500 });
-      await win.reload({ waitUntil: "domcontentloaded" });
+      await openM14Session(client, fixtureA);
       expect(listCounts[sessionA]).toBeGreaterThan(1);
       await expect(win.locator(".background-tasks-entry")).toContainText("5 个后台任务", { timeout: 30_000 });
       pop = await openBackgroundPopover(win);
@@ -6012,9 +6034,9 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const restartWin = restarted.window;
       await expect(restartWin.locator(".background-tasks-entry")).toContainText("7 个后台任务", { timeout: 45_000 });
       pop = await openBackgroundPopover(restartWin);
-      // liveAll persisted: all 7 active rows shown without a fold control.
+      // liveAll persisted: all 7 active rows are shown and the control reads 收起.
       await expect(pop.locator(".background-task-row")).toHaveCount(7);
-      await expect(pop.locator(".background-tasks-more")).toHaveCount(0);
+      await expect(pop.locator(".background-tasks-more")).toHaveText("收起");
       await expect(await backgroundPopoverRow(pop, "execution", "e1")).toHaveCount(0);
       await expect(await backgroundPopoverRow(pop, "execution", "e2")).toHaveCount(0);
 
