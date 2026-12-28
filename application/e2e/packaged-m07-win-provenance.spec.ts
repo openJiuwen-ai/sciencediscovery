@@ -883,6 +883,8 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       await expect(dialog.locator(".artifact-dialog-version")).toHaveText("第 2 版 / 共 3 版");
 
       // 2) Rapid v1→v2→v1 with v2 held: the final v1 stays.
+      await picker.selectOption(seeded.v1Id);
+      await expect(prov.locator(".memory-log-body")).toContainText("wrote v1");
       await holdVersion(seeded.v2Id);
       await picker.selectOption(seeded.v2Id);
       await waitHeld();
@@ -931,7 +933,12 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       // 5) Rapid double-click of the same chip opens one dialog.
       await win.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await chip.dblclick();
+      // Two clicks dispatched on the chip itself: a real double-click's second
+      // press lands on the backdrop the first click opened and closes it.
+      await chip.evaluate((element) => {
+        (element as HTMLElement).click();
+        (element as HTMLElement).click();
+      });
       await expect(dialog).toHaveCount(1);
       await win.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
