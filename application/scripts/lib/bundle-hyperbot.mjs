@@ -52,11 +52,16 @@ export function hyperbotWorkerWheelPlatform(target) {
   throw new Error(`Unsupported Hyperbot distribution target: ${target}`);
 }
 
-/** Build the uv pip install argv for one Hyperbot worker dependency install. */
+/**
+ * Build the uv pip install argv for one Hyperbot worker dependency install.
+ * Linux installs also forbid source builds: a fresh sdist compiled on the
+ * build host can link symbols newer than the glibc 2.28 baseline even when the
+ * wheel platform is pinned (caio 1.0.1 is one such sdist).
+ */
 export function hyperbotPipInstallArgs({ python, packages, target, specs }) {
   const args = ["pip", "install", "--python", python, "--target", packages];
   const pythonPlatform = hyperbotWorkerWheelPlatform(target);
-  if (pythonPlatform) args.push("--python-platform", pythonPlatform);
+  if (pythonPlatform) args.push("--python-platform", pythonPlatform, "--only-binary", ":all:");
   args.push(...specs);
   return args;
 }

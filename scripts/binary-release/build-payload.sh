@@ -402,6 +402,10 @@ chmod 0755 "$output/provisioner/micromamba"
 
 # -a keeps the executable bits and the pnpm store symlinks intact.
 cp -a "$shared_dir/app" "$output/app"
+# Drop the @openai/codex vendored native toolchain (~437 MB) before the payload
+# checks. pnpm deploy keeps the `.pnpm` store layout here, so the sweep matches
+# the codex-package.json content marker and leaves the JS @openai/codex-sdk.
+node "$script_dir/sweep-codex-vendor.mjs" "$output/app"
 # The API statically imports the shared frontmatter helper; every backend
 # payload needs it even when Hyperbot itself is not packaged.
 mkdir -p "$output/app/config/hyperbot"

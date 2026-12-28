@@ -29,6 +29,10 @@ export const DEFAULT_MAX_GLIBC = "2.28";
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const SHT_GNU_VERNEED = 0x6ffffffe;
 const USAGE = `Usage: node check-glibc-baseline.mjs --root <payload directory> [--max-glibc <major.minor[.patch]>]\n`;
+const GLIBC_ABI_VERSIONS = new Map([
+  // glibc introduced the DT_RELR ABI version tag in 2.36.
+  ["GLIBC_ABI_DT_RELR", "2.36"],
+]);
 
 function readU16(buffer, offset, littleEndian) {
   return littleEndian ? buffer.readUInt16LE(offset) : buffer.readUInt16BE(offset);
@@ -58,6 +62,32 @@ export function compareGlibcVersions(left, right) {
     if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1;
   }
   return 0;
+}
+
+/**
+ * Classify one GLIBC_* version requirement tag. GLIBC_PRIVATE is a marker,
+ * not a host baseline requirement; GLIBC_ABI_* tags map to the glibc release
+ * that introduced that ABI; any other non-numeric tag fails closed so the
+ * parser never crashes or silently skips an unknown requirement.
+ */
+export function classifyGlibcRequirement(requirement) {
+  if (requirement === "GLIBC_PRIVATE") return null;
+  const suffix = requirement.slice("GLIBC_".length);
+  if (/^\d+(?:\.\d+){0,2}$/.test(suffix)) return { requirement, version: suffix, failClosed: false };
+  if (requirement.startsWith("GLIBC_ABI_")) {
+    const version = GLIBC_ABI_VERSIONS.get(requirement);
+    if (version) return { requirement, version, failClosed: false };
+  }
+  return { requirement, version: requirement, failClosed: true };
+}
+
+function compareRequirementNames(left, right) {
+  const leftClass = classifyGlibcRequirement(left);
+  const rightClass = classifyGlibcRequirement(right);
+  if (!leftClass || !rightClass || leftClass.failClosed || rightClass.failClosed) {
+    return left.localeCompare(right);
+  }
+  return compareGlibcVersions(leftClass.version, rightClass.version);
 }
 
 function readCString(buffer, offset) {
@@ -192,8 +222,10 @@ export async function scanGlibcBaseline(root, { maxGlibc = DEFAULT_MAX_GLIBC } =
     scanned += 1;
     const path = relative(root, file).replaceAll("\\", "/");
     for (const requirement of requirements) {
-      const version = requirement.slice("GLIBC_".length);
-      if (compareGlibcVersions(parseGlibcVersion(version), maximum) > 0) {
+      const classified = classifyGlibcRequirement(requirement);
+      if (classified === null) continue;
+      if (classified.failClosed
+        || compareGlibcVersions(parseGlibcVersion(classified.version), maximum) > 0) {
         violations.push({ file: path, version: requirement });
       }
     }
@@ -202,7 +234,7 @@ export async function scanGlibcBaseline(root, { maxGlibc = DEFAULT_MAX_GLIBC } =
     throw new Error(`No ELF files found under ${root}; the glibc baseline gate scanned nothing.`);
   }
   violations.sort((left, right) => left.file.localeCompare(right.file)
-    || compareGlibcVersions(left.version.slice("GLIBC_".length), right.version.slice("GLIBC_".length)));
+    || compareRequirementNames(left.version, right.version));
   return { scanned, maxGlibc, violations };
 }
 

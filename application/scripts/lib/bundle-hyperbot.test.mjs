@@ -48,7 +48,7 @@ test("Linux Hyperbot worker resolves manylinux_2_28 wheels while Windows and mac
   }), [
     "pip", "install", "--python", "/payload/python/bin/python3",
     "--target", "/payload/hyperbot/worker/site-packages",
-    "--python-platform", "x86_64-manylinux_2_28",
+    "--python-platform", "x86_64-manylinux_2_28", "--only-binary", ":all:",
     "-r", "/payload/hyperbot/worker/requirements.txt",
   ]);
   assert.deepEqual(hyperbotPipInstallArgs({
@@ -59,7 +59,7 @@ test("Linux Hyperbot worker resolves manylinux_2_28 wheels while Windows and mac
   }), [
     "pip", "install", "--python", "/payload/python/bin/python3",
     "--target", "/payload/hyperbot/worker/site-packages",
-    "--python-platform", "aarch64-manylinux_2_28",
+    "--python-platform", "aarch64-manylinux_2_28", "--only-binary", ":all:",
     "socksio==1.0.0",
   ]);
   for (const target of ["darwin-arm64", "win-x64"]) {
@@ -70,6 +70,7 @@ test("Linux Hyperbot worker resolves manylinux_2_28 wheels while Windows and mac
       specs: ["socksio==1.0.0"],
     });
     assert.equal(args.includes("--python-platform"), false, target);
+    assert.equal(args.includes("--only-binary"), false, target);
   }
   // Both worker installs must go through the platform-aware helper.
   const source = readFileSync(new URL("./bundle-hyperbot.mjs", import.meta.url), "utf8");
