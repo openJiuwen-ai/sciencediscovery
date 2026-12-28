@@ -42,16 +42,25 @@ answers start to disagree.
    network are not. That is a weaker boundary than a per-directory allowlist and
    it is stated rather than glossed.
 
-   Windows has neither backend. There a run may use the **direct** backend
-   instead, and that is not a sandbox at all: the candidate runs with the user's
-   own file, network and environment access. The control plane only hands it
-   down for an installation that opted in *and* a goal that carries the user's
-   own confirmation, so the refusal lives there rather than here. What this file
+   Windows confines candidates the same way through **AppContainer**, the
+   OS's own application-isolation mechanism, driven by the ``sdbox.exe``
+   launcher the desktop ships (``backend="appcontainer"``). AppContainer is
+   ACL-based rather than mount-based: the candidate sees host paths, and every
+   path it may open has to be granted to the container explicitly. So this
+   backend grants exactly two things — the interpreter's own tree, read-only,
+   and the scratch directory, read-write — and passes the environment through
+   the launcher's ``--env`` because the container never inherits one. The
+   network is denied by giving the container no capabilities at all.
+
+   ``direct`` is not a sandbox: the candidate runs with the user's own file,
+   network and environment access. The control plane only hands it down for an
+   installation that opted in *and* a goal that carries the user's own
+   confirmation, so the refusal lives there rather than here. What this file
    still does for direct runs is pass a scrubbed environment instead of this
    process's, so the candidate is not handed the sidecar's internal token.
 
    It is checked against the kernel rather than by reading the profile back —
-   see `tests/test_puct_sandbox.py`.
+   see `tests/test_puct_sandbox.py` and `tests/test_puct_appcontainer.py`.
 """
 
 from __future__ import annotations
@@ -62,6 +71,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import uuid
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -99,16 +109,21 @@ class SandboxUnavailable(RuntimeError):
 class SandboxCapability:
     """What the control plane's probe found, handed down with the run.
 
-    ``backend`` is ``"bwrap"``, ``"seatbelt"``, ``"direct"`` or ``None``. The
-    two flags are the container-specific corrections this repository learned
-    the hard way and that a bare ``which bwrap`` cannot see.
+    ``backend`` is ``"bwrap"``, ``"seatbelt"``, ``"appcontainer"``, ``"direct"``
+    or ``None``. The two flags are the container-specific corrections this
+    repository learned the hard way and that a bare ``which bwrap`` cannot see.
 
-    ``"direct"`` is Windows only. It is not isolation: the candidate runs with
-    the sidecar's own interpreter and the user's own file, network and
-    environment access. The control plane only sends it for an installation
-    that opted in, and it refuses a run whose goal does not carry the user's
-    confirmation — so this side can trust the backend it is told, the same way
-    it trusts the bwrap path.
+    ``"appcontainer"`` is Windows. ``sdbox_path`` names the launcher the control
+    plane probed, absolute, for the same reason ``bwrap_path`` is: a bare name
+    would be resolved again here, against a different PATH, and the launcher
+    that confines the candidate would not be the one that was tested.
+
+    ``"direct"`` is not isolation: the candidate runs with the sidecar's own
+    interpreter and the user's own file, network and environment access. The
+    control plane only sends it for an installation that opted in, and it
+    refuses a run whose goal does not carry the user's confirmation — so this
+    side can trust the backend it is told, the same way it trusts the bwrap
+    path.
     """
 
     backend: Optional[str] = None
@@ -118,10 +133,13 @@ class SandboxCapability:
     #: ``"proc"`` mounts a fresh procfs; ``"bind"`` is the fallback for hosts
     #: that refuse it.
     proc_mode: str = "proc"
+    #: The Windows AppContainer launcher (``sdbox.exe``), used by
+    #: ``backend="appcontainer"``.
+    sdbox_path: str = "sdbox.exe"
 
     @property
     def available(self) -> bool:
-        return self.backend in ("bwrap", "seatbelt", "direct")
+        return self.backend in ("bwrap", "seatbelt", "appcontainer", "direct")
 
 
 @lru_cache(maxsize=1)
@@ -228,8 +246,9 @@ def sandbox_command(
     if not capability.available:
         raise SandboxUnavailable(
             "no candidate isolation available: install Bubblewrap (bwrap) on Linux, "
-            "run on macOS where sandbox-exec ships with the system, or confirm direct "
-            "execution for this run on Windows"
+            "run on macOS where sandbox-exec ships with the system, or on Windows "
+            "repair the bundled AppContainer launcher (sdbox.exe) or confirm direct "
+            "execution for this run"
         )
 
     scratch = scratch.resolve()
@@ -246,6 +265,10 @@ def sandbox_command(
         if extra_env:
             direct_env.update(extra_env)
         return [sys.executable, "-I", *inner], direct_env
+
+    if capability.backend == "appcontainer":
+        return _appcontainer_command(scratch, inner, capability=capability, timeout=timeout,
+                                     extra_env=extra_env)
 
     env = dict(_THREAD_ENV)
     env["TMPDIR"] = str(scratch)
