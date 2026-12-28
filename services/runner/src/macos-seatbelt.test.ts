@@ -519,6 +519,33 @@ test("macOS Seatbelt reads the shim cache without opening or writing the temp di
   }
 });
 
+test("macOS Seatbelt does not label a read-only EPERM as a write denial", async () => {
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  try {
+    const read = await executeShell(config(), {
+      agentId: "main",
+      code: "ls /Applications",
+      executionId: "macos-seatbelt-read-denied",
+      permissionEpoch: epoch("macos-read-denied"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.notEqual(read.exitCode, 0);
+    assert.match(read.stderr, /Operation not permitted/u);
+    assert.notEqual(read.diagnostic?.code, "SANDBOX_WRITE_DENIED");
+    assert.equal(read.diagnostic?.code, "SANDBOX_PATH_DENIED");
+    assert.equal(read.diagnostic?.path, "/Applications");
+    assert.match(read.diagnostic?.instruction ?? "", /request_directory_access/u);
+  } finally {
+    await gateways.close();
+  }
+});
+
 test("macOS a user-site package survives the run_shell that installed it, and stays in its workspace", async () => {
   // D4 + F6 end to end. The unit tests pin the path arithmetic; this pins the
   // property the arithmetic exists for, through the real executor and a real

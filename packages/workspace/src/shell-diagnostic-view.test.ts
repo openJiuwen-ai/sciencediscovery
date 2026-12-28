@@ -43,6 +43,26 @@ for (const entry of ["synchronous", "managed immediate", "managed wait", "status
   });
 }
 
+test("Shell model view projects a neutral sandbox path denial through the same fields", async () => {
+  const pathDiagnostic = {
+    code: "SANDBOX_PATH_DENIED" as const,
+    path: "/Applications",
+    instruction: "The sandbox refused access to \"/Applications\" (Operation not permitted); call request_directory_access with the exact absolute path.",
+  };
+  const result = {
+    executionId: "probe", exitCode: 1, stdout: "", stderr: "ls: /Applications: Operation not permitted\n",
+    diagnostic: pathDiagnostic,
+  } as unknown as ShellExecutionResult;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    executeShell: async () => result,
+  });
+  const response = await tools.find(tool => tool.name === "run_shell")!.execute("call", { command: "ls /Applications" });
+  const metadata = JSON.parse(response.content[0]!.text.split("\n")[0]!);
+  assert.deepEqual(metadata.diagnostic, pathDiagnostic);
+  assert.match(response.content[0]!.text, /ls: \/Applications: Operation not permitted/);
+});
+
 test("Shell model view does not invent a diagnostic for an arbitrary exit 127", async () => {
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
