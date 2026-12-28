@@ -837,14 +837,24 @@ export function trajectoryEventLine(
   return JSON.stringify({ createdAt, event, sequence });
 }
 
-/** Seed one run's JSONL streams (main and any `subagent-*` / `tool-*` streams). */
-export function seedTrajectoryStreams(
+/** Seed one run's JSONL streams (main and any `subagent-*` / `tool-*` streams).
+ *
+ * Model replies are stored in the production shape: an `agent.record` event
+ * naming `model.completed` plus a CAS `AgentEventPayload` reference. Older
+ * inline `model.completed` events remain readable but carry no index preview
+ * or usage, so seeding them that way would test a format the product no
+ * longer writes. */
+export async function seedTrajectoryStreams(
   dataDir: string,
   sessionId: string,
   runId: string,
   streams: Record<string, string[]>,
   options: { createdAt?: string; prompt?: string; queueOrder?: number; status?: string } = {},
-): void {
+): Promise<void> {
+  const { VersionStore } = (await import(pathToFileURL(resolve(REPO_ROOT, "packages/cas/dist/index.js")).href)) as {
+    VersionStore: new (dataDir: string) => { putJsonRecord(kind: string, value: unknown): Promise<unknown> };
+  };
+  const versions = new VersionStore(dataDir);
   const runsDir = join(dataDir, "session-runs");
   mkdirSync(runsDir, { recursive: true });
   const runsPath = join(runsDir, `${sessionId}.json`);
@@ -871,7 +881,21 @@ export function seedTrajectoryStreams(
   const dir = join(dataDir, "run-events", sessionId, runId);
   mkdirSync(dir, { recursive: true });
   for (const [stream, lines] of Object.entries(streams)) {
-    writeFileSync(join(dir, `${stream}.jsonl`), lines.length === 0 ? "" : `${lines.join("\n")}\n`, "utf8");
+    const normalized: string[] = [];
+    for (const line of lines) {
+      const parsed = JSON.parse(line) as { createdAt: string; event: Record<string, unknown>; sequence: number };
+      if (parsed.event.type === "model.completed") {
+        const { type: _type, evidence, ...payload } = parsed.event;
+        const payloadRef = await versions.putJsonRecord("AgentEventPayload", payload);
+        normalized.push(JSON.stringify({
+          ...parsed,
+          event: { type: "agent.record", name: "model.completed", payloadRef, evidence },
+        }));
+      } else {
+        normalized.push(line);
+      }
+    }
+    writeFileSync(join(dir, `${stream}.jsonl`), normalized.length === 0 ? "" : `${normalized.join("\n")}\n`, "utf8");
   }
 }
 

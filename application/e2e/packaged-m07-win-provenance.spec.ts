@@ -741,28 +741,6 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           await store.appendMessage(sid, "user", "读取版本");
           await store.appendMessage(sid, "assistant", "版本如下。");
         }
-        const make = async (version, label, text, code, log) => {
-          const run = ${JSON.stringify(EXECUTION_RUN_SHAPE("__SID__", "run-race0000001", "turn-r", {
-            code: { hash: "", size: 0 }, envSnapshot: null, stderr: { hash: "", size: 0 }, stdout: { hash: "", size: 0 },
-          }))};
-          run.sessionId = s1;
-          run.id = "run-race000000" + version;
-          run.code = await cas.put(code);
-          run.stdout = await cas.put(log);
-          run.stderr = await cas.put("");
-          run.envSnapshot = await cas.put(JSON.stringify({ REV: String(version) }));
-          await store.appendExecutionRun(run);
-          return await store.createArtifactVersion({
-            content: await cas.put(text), executionRunIds: [run.id], kind: "dataset",
-            logicalName: label, mediaType: "text/csv", origin: "llm_declared", sessionId: s1,
-            turnId: "turn-r" + version,
-            ...(version === 1 ? {} : { artifactId: "__AID__", baseVersionId: "__PREV__" }),
-          });
-        };
-        const first = await store.createArtifactVersion({
-          content: await cas.put("样品,值\\nA,v1\\n"), kind: "dataset", logicalName: "结果.csv",
-          mediaType: "text/csv", origin: "llm_declared", sessionId: s1, turnId: "turn-r0",
-        });
         const mkRun = async (version, code, log) => {
           const run = ${JSON.stringify(EXECUTION_RUN_SHAPE("__SID__", "run-race0000001", "turn-r", {
             code: { hash: "", size: 0 }, envSnapshot: null, stderr: { hash: "", size: 0 }, stdout: { hash: "", size: 0 },
@@ -778,21 +756,20 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         };
         const r1 = await mkRun(1, "print('v1')", "wrote v1\\n");
         const v1 = await store.createArtifactVersion({
-          artifactId: first.artifact.id, baseVersionId: first.version.id, forceNewVersion: true,
           content: await cas.put("样品,值\\nA,v1\\n"), executionRunIds: [r1], kind: "dataset",
           logicalName: "结果.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: s1, turnId: "turn-r1",
         });
         const r2 = await mkRun(2, "print('v2')", "wrote v2\\n");
         const v2 = await store.createArtifactVersion({
-          artifactId: first.artifact.id, baseVersionId: v1.version.id,
+          artifactId: v1.artifact.id, baseVersionId: v1.version.id,
           content: await cas.put("样品,值\\nA,v2\\n"), executionRunIds: [r2], kind: "dataset",
           logicalName: "结果.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: s1, turnId: "turn-r2",
         });
         const r3 = await mkRun(3, "print('v3')", "wrote v3\\n");
         const v3 = await store.createArtifactVersion({
-          artifactId: first.artifact.id, baseVersionId: v2.version.id,
+          artifactId: v1.artifact.id, baseVersionId: v2.version.id,
           content: await cas.put("样品,值\\nA,v3\\n"), executionRunIds: [r3], kind: "dataset",
           logicalName: "结果.csv", mediaType: "text/csv", origin: "llm_declared",
           sessionId: s1, turnId: "turn-r3",
@@ -800,7 +777,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         const report = await store.createArtifactVersion({
           content: await cas.put("# 报告\\n\\n见 [artifact1]。\\n"), kind: "markdown",
           logicalName: "report.md", mediaType: "text/markdown", origin: "llm_declared",
-          sessionId: s1, references: [{ id: first.artifact.id, kind: "artifact", label: "artifact1", version: 1 }],
+          sessionId: s1, references: [{ id: v1.artifact.id, kind: "artifact", label: "artifact1", version: 1 }],
           turnId: "turn-b",
         });
         const reportS3 = await store.createArtifactVersion({
@@ -810,7 +787,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
         });
         return {
           projectP1: p1.id, projectP2: p2.id, sessionS1: s1, sessionS2: s2, sessionS3: s3,
-          artifactId: first.artifact.id, v1Id: v1.version.id, v2Id: v2.version.id, v3Id: v3.version.id,
+          artifactId: v1.artifact.id, v1Id: v1.version.id, v2Id: v2.version.id, v3Id: v3.version.id,
         };
       `);
 

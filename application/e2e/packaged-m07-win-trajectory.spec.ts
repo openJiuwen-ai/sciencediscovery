@@ -25,7 +25,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 
 import {
   allTrajectoryEntries,
@@ -372,6 +372,22 @@ async function collectRowSnapshot(page: Page): Promise<Array<{ key: string; kind
   return [...rows.values()].sort((left, right) => left.key.localeCompare(right.key));
 }
 
+/** A virtualized ledger only mounts rows near the viewport: bring the tail into view. */
+async function expectLedgerTail(board: Locator, text: string, timeout = 30_000): Promise<void> {
+  const list = board.locator(".trajectory-list");
+  await expect.poll(async () => {
+    await list.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    return await board.innerText();
+  }, { timeout }).toContain(text);
+  await list.evaluate((element) => {
+    element.scrollTop = 0;
+    element.dispatchEvent(new Event("scroll"));
+  });
+}
+
 async function collectRequestLabels(page: Page, rowSelector: string): Promise<string[]> {
   const list = page.locator(".trajectory-list");
   const labels = new Set<string>();
@@ -452,7 +468,10 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       const baseBoard = win.locator(".trajectory");
       await expect(baseBoard.locator(".trajectory-summary")).toHaveText(`1 轮 · ${visibleBase} 条记录 · 1 个 Agent`);
       await expect(baseBoard.locator(".trajectory-request-dot").first()).toHaveAttribute("aria-label", /请求 1/u);
-      await expect(baseBoard).toContainText("M07 WIN-11 BASE PROMPT");
+      // The installed HyperBot renders its recorded request envelope and
+      // system prompt; the user's raw prompt text is not part of that input.
+      await expect(baseBoard).toContainText("Use the supplied conversation and request.");
+      await expect(baseBoard).toContainText("【本次执行】");
       await expect(baseBoard).toContainText("M07_WIN_11_REPLY");
       const baseContextEntry = baseIndex.entries.find((entry) => entry.contextId !== undefined);
       if (baseContextEntry !== undefined) {
@@ -496,7 +515,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       expect(inputCalls[0]!.length).toBeGreaterThan(0);
       expect(inputCalls[0]!.length).toBeLessThanOrEqual(40);
       expect(new Set(inputCalls[0]).size).toBe(inputCalls[0]!.length);
-      await expect(board).toContainText("回答 45");
+      await expectLedgerTail(board, "回答 45");
       let gapLeft = await expectGap();
       expect(gapLeft).toBeGreaterThan(0);
 
@@ -1127,10 +1146,10 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       await win.waitForTimeout(100);
       await selectSession(win, "并发会话A");
       await openTrajectoryView(win);
-      await expect(win.locator(".trajectory")).toContainText("M07 WIN13 A PROMPT");
+      await expect(win.locator(".trajectory")).toContainText("M07_WIN_13_REPLY");
       bGate.resolve();
       await win.waitForTimeout(250);
-      await expect(win.locator(".trajectory")).toContainText("M07 WIN13 A PROMPT");
+      await expect(win.locator(".trajectory")).toContainText("M07_WIN_13_REPLY");
       await expect(win.locator(".trajectory")).not.toContainText("回答 B");
 
       // 4) Selected-row detail, result detail, previous detail and sub-agent
@@ -1410,14 +1429,14 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       await selectSession(win, "分页错误会话");
       await openTrajectoryView(win);
       const pagingBoard = win.locator(".trajectory");
-      await expect(pagingBoard).toContainText("回答 45", { timeout: 30_000 });
+      await expectLedgerTail(pagingBoard, "回答 45", 30_000);
       const beforeLabels = await collectRequestLabels(win, ".trajectory-row:not(.trajectory-sub-row)");
       const earlier = pagingBoard.locator(".trajectory-timeline-earlier");
       await expect(earlier).toBeVisible();
       await earlier.click();
       await expect(pagingBoard.locator(".trajectory-notice[role='alert']")).toContainText("读取新增内容失败：");
       await expect(pagingBoard.locator(".trajectory-notice[role='alert']")).toContainText("load-earlier-failure");
-      await expect(pagingBoard).toContainText("回答 45");
+      await expectLedgerTail(pagingBoard, "回答 45");
       expect(await collectRequestLabels(win, ".trajectory-row:not(.trajectory-sub-row)")).toEqual(beforeLabels);
       await earlier.click();
       await expect.poll(async () => (await collectRequestLabels(win, ".trajectory-row:not(.trajectory-sub-row)")).length)
@@ -1493,7 +1512,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       const authoring = (agentId: string, runId: string, agentRunId: string, requestExecutionId: string, recordedAt: string) => ({
         agentId, agentRunId, recordedAt, requestExecutionId, turn: 1,
       });
-      seedTrajectoryStreams(dataDir, seeded.session1, "run-s1", {
+      await seedTrajectoryStreams(dataDir, seeded.session1, "run-s1", {
         main: [
           trajectoryEventLine(1, TIME(1), {
             type: "tool.started",
@@ -1529,7 +1548,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
           }),
         ],
       });
-      seedTrajectoryStreams(dataDir, seeded.session2, "run-s2", {
+      await seedTrajectoryStreams(dataDir, seeded.session2, "run-s2", {
         main: [
           trajectoryEventLine(1, TIME(1), {
             type: "tool.started",
@@ -1853,7 +1872,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       const evid = (agentId: string, agentRunId: string, runId: string, time: string) => ({
         agentId, agentRunId, recordedAt: time, requestExecutionId: runId, turn: 1,
       });
-      seedTrajectoryStreams(dataDir, seeded.sessionId, "run-1", {
+      await seedTrajectoryStreams(dataDir, seeded.sessionId, "run-1", {
         main: [
           trajectoryEventLine(1, TIME(1), { type: "context.captured", evidence: evid(main, "agent-run-1", "run-1", TIME(1)) }),
           trajectoryEventLine(2, TIME(2), {
@@ -1885,7 +1904,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
           }),
         ],
       }, { queueOrder: 1, prompt: "RUN1-PROMPT" });
-      seedTrajectoryStreams(dataDir, seeded.sessionId, "run-2", {
+      await seedTrajectoryStreams(dataDir, seeded.sessionId, "run-2", {
         main: [
           trajectoryEventLine(1, TIME(10), { type: "context.captured", evidence: evid(main, "agent-run-2", "run-2", TIME(10)) }),
           trajectoryEventLine(2, TIME(11), {
@@ -1902,7 +1921,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
           }),
         ],
       }, { queueOrder: 2, prompt: "RUN2-PROMPT" });
-      seedTrajectoryStreams(dataDir, seeded.siblingId, "run-sibling", {
+      await seedTrajectoryStreams(dataDir, seeded.siblingId, "run-sibling", {
         main: [
           trajectoryEventLine(1, TIME(1), { type: "context.captured", evidence: evid(siblingMain, "agent-run-sib", "run-sibling", TIME(1)) }),
           trajectoryEventLine(2, TIME(2), {
@@ -1928,7 +1947,12 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       const run2 = entries.filter((entry) => entry.requestExecutionId === "run-2");
       expect(run1.length).toBeGreaterThan(0);
       expect(run2.length).toBeGreaterThan(0);
-      expect(entries.length).toBe(run1.length + run2.length);
+      // The child Agent's creation also records a non-event system step with
+      // no requestExecutionId; every Run event itself must carry its Run id.
+      const unattributed = entries.filter((entry) => entry.requestExecutionId === undefined);
+      expect(unattributed.every((entry) => entry.eventType === "subagent.step"),
+        `unexpected entries without a Run id: ${JSON.stringify(unattributed)}`).toBe(true);
+      expect(entries.filter((entry) => entry.requestExecutionId !== undefined).length).toBe(run1.length + run2.length);
       const ids = entries.map((entry) => entry.id);
       expect(new Set(ids).size).toBe(ids.length);
       expect(entries.some((entry) => JSON.stringify(entry).includes("SIBLING-ONLY"))).toBe(false);
@@ -2075,7 +2099,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       `);
       const main = `main:${seeded.sessionId}`;
       const evidence = { agentId: main, agentRunId: "agent-run-ro", recordedAt: TIME(1), requestExecutionId: "run-ro", turn: 1 };
-      seedTrajectoryStreams(dataDir, seeded.sessionId, "run-ro", {
+      await seedTrajectoryStreams(dataDir, seeded.sessionId, "run-ro", {
         main: [
           trajectoryEventLine(1, TIME(1), { type: "context.captured", evidence }),
           trajectoryEventLine(2, TIME(2), {
@@ -2309,7 +2333,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       await installRoutes(win);
       await openTrajectoryView(win);
       const board = win.locator(".trajectory");
-      await expect(board).toContainText("回答 45", { timeout: 30_000 });
+      await expectLedgerTail(board, "回答 45", 30_000);
       const loadedMain = () => new Set(batches.flat().filter((id) => id.startsWith("context:r")));
       const gapText = async () => {
         const missing = mainRequestIds.filter((id) => !loadedMain().has(id)).length;
@@ -2364,7 +2388,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       indexMode = "normal";
       replayIndex = undefined;
       await board.getByRole("button", { name: "刷新", exact: true }).click();
-      await expect(board).toContainText("回答 45");
+      await expectLedgerTail(board, "回答 45");
       for (let step = 0; step < 6 && await gapText() > 0; step += 1) {
         const before = batches.length;
         await board.locator(".trajectory-gap button").click();
@@ -2381,7 +2405,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       await expect(board.locator(".trajectory-state[role='alert']")).toContainText("trajectory-reconnect-lost");
       indexMode = "normal";
       await board.locator(".trajectory-state").getByRole("button", { name: "重试" }).click();
-      await expect(board).toContainText("回答 45", { timeout: 30_000 });
+      await expectLedgerTail(board, "回答 45", 30_000);
       await expect(board.locator(".trajectory-state[role='alert']")).toHaveCount(0);
       for (let step = 0; step < 6 && await gapText() > 0; step += 1) {
         const before = batches.length;
@@ -2435,7 +2459,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       await selectSession(win, "重连分页会话");
       await openTrajectoryView(win);
       const restartedBoard = win.locator(".trajectory");
-      await expect(restartedBoard).toContainText("回答 45", { timeout: 30_000 });
+      await expectLedgerTail(restartedBoard, "回答 45", 30_000);
       expect(await collectRequestLabels(win, ".trajectory-row:not(.trajectory-sub-row)")).toEqual(labelsBeforeRestart);
       expect(indexCalls).toBeGreaterThanOrEqual(1);
     } finally {
