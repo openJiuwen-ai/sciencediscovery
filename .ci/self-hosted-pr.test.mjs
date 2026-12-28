@@ -142,8 +142,8 @@ test('the architecture sampled by the policy job pins the PR pool, and its targe
     for (const key of ['ut_runner', 'light_runner']) {
       assert.deepEqual(JSON.parse(arm[key]), [...SELF_HOSTED_PR_ARM64_RUNNER], key);
     }
-    // The policy job samples the shared pool, so it never pins an architecture.
-    assert.deepEqual(evaluate(runsOf(ci.policy), { policy: arm }), [...SELF_HOSTED_PR_POLICY_RUNNER]);
+    // The policy job runs on ubuntu-latest to probe runner availability without hanging.
+    assert.match(ci.policy, /^    runs-on: ubuntu-latest$/m);
 
     process.env.CI_RUNNER_ARCH = 'X64';
     const x64 = policyFor('pull_request');
@@ -192,35 +192,16 @@ test('trustedPr never routes other events, and the merge queue keeps its own poo
   }
 });
 
-test('ci.yml routes trusted PR jobs to the PR pool after sampling the shared runner pool', () => {
+test('ci.yml routes trusted PR jobs to the PR pool after policy probes runner availability', () => {
   const trusted = policyFor('pull_request');
   const untrusted = policyFor('pull_request', { trusted: false });
   const pool = [...SELF_HOSTED_PR_RUNNER];
 
-  // Only a trusted PR can sample the shared runner pool.
-  const policyRuns = runsOf(ci.policy);
-  assert.deepEqual(evaluate(policyRuns, { policy: trusted }), [...SELF_HOSTED_PR_POLICY_RUNNER]);
-  assert.equal(evaluate(policyRuns, { policy: untrusted }), 'ubuntu-latest');
-  const evaluatePolicy = (eventPayload, actor) =>
-    runInNewContext(policyRuns, {
-      github: { event_name: 'pull_request', actor, event: eventPayload },
-      contains: (items, value) => items.includes(value),
-      vars: {},
-      matrix: {},
-      needs: { policy: { outputs: {} } },
-      fromJSON: JSON.parse,
-    }, { timeout: 100 });
-  const sameRepoPr = (association = 'MEMBER') => ({
-    pull_request: {
-      user: { login: 'alice' },
-      author_association: association,
-      head: { repo: { owner: { login: 'openJiuwen-ai' }, full_name: 'openJiuwen-ai/sciencediscovery' } },
-      base: { repo: { owner: { login: 'openJiuwen-ai' }, full_name: 'openJiuwen-ai/sciencediscovery' } },
-    },
-  });
-  assert.deepEqual(evaluatePolicy(sameRepoPr('MEMBER'), 'alice'), [...SELF_HOSTED_PR_POLICY_RUNNER]);
-  assert.equal(evaluatePolicy(sameRepoPr('MEMBER'), 'mallory'), 'ubuntu-latest');
-  assert.equal(evaluatePolicy(sameRepoPr('CONTRIBUTOR'), 'alice'), 'ubuntu-latest');
+  // policy always runs on ubuntu-latest so missing/offline self-hosted runners
+  // never strand the workflow in Queued.
+  assert.match(ci.policy, /^    runs-on: ubuntu-latest$/m);
+  assert.match(ci.policy, /CI_PROBE_SELF_HOSTED: 'true'/);
+  assert.match(ci.policy, /RUNNER_PROBE_TOKEN: \$\{\{ secrets\.RUNNER_PROBE_TOKEN \|\| github\.token \}\}/);
   assert.doesNotMatch(ci.policy, /CI_SELF_HOSTED_PR/);
   for (const output of ['self_hosted_pr', 'self_hosted', 'light_runner']) {
     assert.match(ci.policy, new RegExp(`${output}: \\$\\{\\{ steps\\.policy\\.outputs\\.${output} \\}\\}`), output);

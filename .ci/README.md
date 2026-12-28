@@ -335,17 +335,30 @@ secrets after planning.
 - If the Environment restricts branches and tags, allow the default branch,
   intended queue refs, version tags, and trusted dispatch refs.
 
+The `policy` job always runs on GitHub-hosted `ubuntu-latest` so missing or
+offline self-hosted runners never strand routing in `Queued`. It probes runner
+availability via the GitHub API using the `RUNNER_PROBE_TOKEN` secret (falling
+back to `github.token`), checking repo runners first and then org runners if
+any pool is uncovered. Without `RUNNER_PROBE_TOKEN` configured (or when the
+probe receives HTTP 403/errors or finds required pools offline), self-hosted
+routing fails open to `ubuntu-latest` with `self_hosted=false` so jobs never
+assume `/ci-cache` exists.
+
 An opt-in `CI_SELF_HOSTED_MERGE_QUEUE=true` routes merge-queue UT, ST, and
-Desktop mocked checks to the `sciencediscovery` pool. Credential-free
-policy, L1, coverage, gate, and real plan/accounting jobs use
-`sciencediscovery-light`. `CI_SELF_HOSTED_REAL_E2E=true` additionally routes
-credentialed L3 workers to `sciencediscovery` when both variables are enabled.
-`daily` and `release` profiles (`schedule`, tag `push`, `workflow_call`, and
-`workflow_dispatch`) route directly to the persistent `sciencediscovery` and
-`sciencediscovery-light` pools without requiring `CI_SELF_HOSTED_MANUAL`, and
-`external-st` routes `standard` and `sdk` shards to `sciencediscovery` while
-keeping `privileged` on `ubuntu-24.04`. The `nightly-research` Environment
-still supplies credentials. Distribution jobs use GitHub-hosted runners.
+Desktop mocked checks to the `sciencediscovery` pool when online. L1, coverage,
+gate, and real plan/accounting jobs remain credential-free and use
+`sciencediscovery-light` when online. `CI_SELF_HOSTED_REAL_E2E=true`
+additionally routes credentialed L3 workers in `real-e2e.yml` to
+`sciencediscovery` when both variables are enabled and `ci.yml`'s policy probe
+passes `allow-self-hosted: true`. `daily` and `release` profiles (`schedule`,
+tag `push`, `workflow_call`, and `workflow_dispatch`) prefer the persistent
+`sciencediscovery` and `sciencediscovery-light` pools when online without
+requiring `CI_SELF_HOSTED_MANUAL`, falling back to `ubuntu-latest` when
+unavailable. `external-st` also probes `sciencediscovery` (X64) on `ubuntu-latest` and
+falls back to `ubuntu-latest` for `standard` and `sdk` shards when unavailable
+while keeping `privileged` on `ubuntu-24.04`. The
+`nightly-research` Environment still supplies credentials. Distribution jobs
+use GitHub-hosted runners.
 
 Turn on merge-queue routing after the light and heavy runner pools are
 available and warm. The self-hosted jobs reuse the local `/ci-cache` and
@@ -358,16 +371,19 @@ temporary run data.
 
 #### Self-hosted routing for trusted pull requests
 
-The policy job samples the `sciencediscovery-pr` pool when the PR’s
-author has association `OWNER`, `MEMBER`, or `COLLABORATOR`, the head branch
-lives in either the author’s own fork or the base repository itself, and the
-triggering GitHub actor is that author.
-The policy log records the decision. Register PR runners only with the `sciencediscovery-pr` pool label and keep
-their `/ci-cache` and `/runner-state` mounts separate from the merge-queue
-pools. Use the job-completed hook to clear temporary state. Distribution jobs
-use GitHub-hosted runners. Keep fork approval configured in **Settings →
-Actions → General → Fork pull request workflows → Require approval for all
-external contributors**.
+The `policy` job runs on `ubuntu-latest` and routes a PR to the
+`sciencediscovery-pr` pool when the PR’s author has association `OWNER`,
+`MEMBER`, or `COLLABORATOR`, the head branch lives in either the author’s own
+fork or the base repository itself, the triggering GitHub actor is that author,
+and the runner availability probe finds an online `sciencediscovery-pr` runner.
+The policy log records both the probe result and the trust decision.
+`client-e2e.yml` stays credential-free and receives the resolved runner JSON
+from `ci.yml` via `workflow_call` inputs. Register PR runners only with the
+`sciencediscovery-pr` pool label and keep their `/ci-cache` and `/runner-state`
+mounts separate from the merge-queue pools. Use the job-completed hook to clear
+temporary state. Distribution jobs use GitHub-hosted runners. Keep fork
+approval configured in **Settings → Actions → General → Fork pull request
+workflows → Require approval for all external contributors**.
 
 ## Results and artifacts
 

@@ -459,6 +459,8 @@ test('the guard uses actions:read with the workflow token and no new secret', ()
     'GITCODE_TOKEN=GITCODE_TOKEN',
     'OBS_ACCESS_KEY_ID=OBS_ACCESS_KEY_ID',
     'OBS_SECRET_ACCESS_KEY=OBS_SECRET_ACCESS_KEY',
+    // read-only runner availability probe forwarded to external-st.yml
+    'RUNNER_PROBE_TOKEN=RUNNER_PROBE_TOKEN',
   ]);
   assert.doesNotMatch(withoutInherit.replace(/^ {6}[A-Z_]+: \$\{\{ secrets\.[A-Z_]+ \}\}$/gm, ''),
     /\$\{\{ secrets\./);

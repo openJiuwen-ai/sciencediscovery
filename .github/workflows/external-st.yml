@@ -16,6 +16,10 @@ name: Linux external ST
 
 on:
   workflow_call:
+    secrets:
+      RUNNER_PROBE_TOKEN:
+        description: "Optional read-only token used by the hosted probe job to query self-hosted runners"
+        required: false
 
 permissions:
   contents: read
@@ -25,13 +29,47 @@ defaults:
     shell: bash
 
 jobs:
+  probe:
+    name: Probe external ST runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.probe.outputs.runner }}
+      self_hosted: ${{ steps.probe.outputs.self_hosted }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .ci
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - id: probe
+        env:
+          RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN || github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { probeRunnerAvailability } from './.ci/runner-availability.mjs';
+
+          const availability = await probeRunnerAvailability();
+          const useSelfHosted = availability.heavy === 'X64';
+          const runner = useSelfHosted
+            ? ['self-hosted', 'Linux', 'X64', 'sciencediscovery']
+            : 'ubuntu-latest';
+          console.log(`external-st runner probe: heavy=${availability.heavy ?? 'none'} (${availability.reason}) -> ${JSON.stringify(runner)}`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `runner=${JSON.stringify(runner)}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `self_hosted=${useSelfHosted}\n`);
+          NODE
+
   st-external:
     name: Linux external ST (${{ matrix.fixture }})
+    needs: probe
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag') }}
     # Ubuntu 26.04's hosted image denies the OpenSSH preauth chroot inside
     # Bubblewrap. Keep the isolated SSH fixture on 24.04 without changing AppArmor;
-    # standard and sdk run on the self-hosted heavy pool.
-    runs-on: ${{ matrix.fixture == 'privileged' && 'ubuntu-24.04' || fromJSON('["self-hosted","Linux","X64","sciencediscovery"]') }}
+    # standard and sdk prefer the self-hosted heavy pool and fall back to ubuntu-latest.
+    runs-on: ${{ matrix.fixture == 'privileged' && 'ubuntu-24.04' || fromJSON(needs.probe.outputs.runner || '"ubuntu-latest"') }}
     timeout-minutes: 120
     env:
       SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
@@ -47,10 +85,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ matrix.fixture == 'privileged' && 'pnpm' || '' }}
+          cache: ${{ (matrix.fixture == 'privileged' || needs.probe.outputs.self_hosted != 'true') && 'pnpm' || '' }}
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: ${{ matrix.fixture == 'privileged' }}
+          enable-cache: ${{ matrix.fixture == 'privileged' || needs.probe.outputs.self_hosted != 'true' }}
       - uses: actions/setup-java@v4
         if: matrix.fixture == 'standard'
         with:
@@ -67,6 +105,10 @@ jobs:
             if ! bwrap --ro-bind / / --dev /dev true; then
               sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
             fi
+          elif ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
           fi
           bwrap --ro-bind / / --dev /dev true
           node scripts/fetch-managed-micromamba.mjs --arch x64 --output "$RUNNER_TEMP/st-micromamba"
@@ -92,12 +134,12 @@ jobs:
             echo "SCIENCE_ST_JAVA_HOME=$JAVA_HOME"
           } >> "$GITHUB_ENV"
       - name: Use local JiuwenSwarm cache
-        if: ${{ matrix.fixture == 'standard' }}
+        if: ${{ matrix.fixture == 'standard' && needs.probe.outputs.self_hosted == 'true' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
       - name: Cache the pinned Swarm SDK
-        if: ${{ matrix.fixture != 'standard' }}
+        if: ${{ matrix.fixture != 'standard' || needs.probe.outputs.self_hosted != 'true' }}
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/st-jiuwenswarm/src
@@ -108,7 +150,7 @@ jobs:
           JIUWENSWARM_SRC: ${{ env.JIUWENSWARM_SRC || format('{0}/st-jiuwenswarm/src', runner.temp) }}
           JIUWENSWARM_HOME: ${{ runner.temp }}/st-external-runtime/with-jiuwenswarm/home
         run: |
-          if [[ "${{ matrix.fixture }}" != standard ]]; then
+          if [[ "${{ matrix.fixture }}" != standard || "${{ needs.probe.outputs.self_hosted }}" != true ]]; then
             bash scripts/jiuwenswarm.sh setup
           fi
           echo "JIUWENSWARM_SRC=$JIUWENSWARM_SRC" >> "$GITHUB_ENV"

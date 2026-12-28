@@ -320,7 +320,7 @@ test('Nightly and Release call all external ST groups outside the PR and merge q
   assert.match(dispatch, /options: \[pr, merge, release\]/);
 
   const external = readWorkflow('external-st');
-  assert.match(external, /^on:\n  workflow_call:\n\n/m);
+  assert.match(external, /^on:\n  workflow_call:\n    secrets:\n      RUNNER_PROBE_TOKEN:\n/m);
   assert.match(external, /args=\(--category st --tier l2 --status external/);
   assert.match(external, /fixture: \[standard, sdk, privileged\]/);
   const worker = external.split('\n  st-external:\n')[1];
@@ -333,7 +333,7 @@ test('Nightly and Release call all external ST groups outside the PR and merge q
   const nightly = readWorkflow('nightly');
   const release = readWorkflow('release');
   for (const caller of [nightly, release]) {
-    assert.match(caller, /\n  st-external:\n[^]*?    uses: \.\/\.github\/workflows\/external-st\.yml\n/u);
+    assert.match(caller, /\n  st-external:\n[^]*?    uses: \.\/\.github\/workflows\/external-st\.yml\n    secrets:\n      RUNNER_PROBE_TOKEN: \$\{\{ secrets\.RUNNER_PROBE_TOKEN \}\}\n/u);
   }
   // Anchored on the report job, not on the file: the GitCode upload now also
   // declares `needs: [guard, stamp, gate, st-external]`, so a bare substring
@@ -437,7 +437,12 @@ test('every external ST matrix fixture still selects at least one external-ST so
 });
 
 test('policy does not depend on L1 and other checks retain their original L1 prerequisite', () => {
-  assert.doesNotMatch(jobs.policy, /^    needs:|pnpm ci:l1|secrets\./m);
+  assert.doesNotMatch(jobs.policy, /^    needs:|pnpm ci:l1/m);
+  assert.match(jobs.policy, /^    runs-on: ubuntu-latest$/m);
+  // Only the read-only runner availability probe token may be referenced by the
+  // hosted policy job; every other secret stays forbidden here.
+  const policySecrets = [...jobs.policy.matchAll(/\bsecrets\.([A-Za-z0-9_]+)/g)].map(match => match[1]);
+  assert.deepEqual(policySecrets, ['RUNNER_PROBE_TOKEN']);
   assert.match(jobs.policy, /run: node \.ci\/tier-policy.mjs/);
   assert.doesNotMatch(workflow, /needs\.l1\.outputs\./);
   for (const name of required) {

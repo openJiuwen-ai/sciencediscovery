@@ -5,6 +5,18 @@ on:
       profile:
         type: string
         default: daily
+      allow-self-hosted:
+        description: "Whether the caller confirmed self-hosted pools are online"
+        type: boolean
+        default: false
+      ut-runner:
+        description: "Optional runner JSON resolved by caller policy"
+        type: string
+        default: ""
+      light-runner:
+        description: "Optional light runner JSON resolved by caller policy"
+        type: string
+        default: ""
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,8 +24,10 @@ permissions:
 jobs:
   policy:
     name: Select CI policy
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && (github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login || (github.event.pull_request.head.repo.full_name == github.event.pull_request.base.repo.full_name && github.event.pull_request.head.repo.owner.login == github.event.pull_request.base.repo.owner.login)) && github.actor == github.event.pull_request.user.login && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'pr' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'merge' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || ((github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch') && (inputs.profile == 'daily' || inputs.profile == 'release') && '["self-hosted","Linux","sciencediscovery-light"]') || '"ubuntu-latest"') }}
-    timeout-minutes: 15
+    # Always run the router on a GitHub-hosted runner so deleting or taking
+    # self-hosted runners offline never strands the pipeline in Queued.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
       backend: ${{ steps.policy.outputs.backend }}
@@ -64,7 +78,7 @@ jobs:
   l1:
     name: Client static preflight
     needs: policy
-    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(inputs['light-runner'] || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -76,7 +90,7 @@ jobs:
     name: Desktop Stack Mock L2
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(inputs['ut-runner'] || '"ubuntu-latest"') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -86,7 +100,7 @@ jobs:
           node-version: 22.19.0
       - uses: astral-sh/setup-uv@v6
       - name: Use local JiuwenSwarm cache
-        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
+        if: ${{ inputs['allow-self-hosted'] == true }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
@@ -114,7 +128,7 @@ jobs:
         run: node .ci/check-playwright-collection.mjs apps/desktop/e2e-stack/playwright.config.ts
       - name: Install Playwright Chromium
         env:
-          SELF_HOSTED: ${{ needs.policy.outputs.self_hosted }}
+          SELF_HOSTED: ${{ inputs['allow-self-hosted'] == true }}
         run: |
           # Self-hosted runner images already carry Chromium's system libraries
           # and grant no sudo; they only need the pinned browser.
@@ -140,7 +154,7 @@ jobs:
     name: Client E2E result
     needs: [policy, l1, desktop-stack]
     if: always()
-    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(inputs['light-runner'] || '"ubuntu-latest"') }}
     steps:
       - name: Require every client suite
         env:

@@ -119,10 +119,10 @@ jobs:
   # Routing must survive a failing L1 check so L4/L5 can still collect real evidence.
   policy:
     name: Select CI policy
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) && (github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login || (github.event.pull_request.head.repo.full_name == github.event.pull_request.base.repo.full_name && github.event.pull_request.head.repo.owner.login == github.event.pull_request.base.repo.owner.login)) && github.actor == github.event.pull_request.user.login && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'pr' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-pr"]') || (github.event_name == 'workflow_dispatch' && inputs.profile == 'merge' && vars.CI_SELF_HOSTED_MANUAL == 'true' && '["self-hosted","Linux","sciencediscovery-light"]') || ((github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch') && (inputs.profile == 'daily' || inputs.profile == 'release') && '["self-hosted","Linux","sciencediscovery-light"]') || '"ubuntu-latest"') }}
-    # A cold self-hosted runner must download and cache the pinned Node runtime
-    # before policy can run; allow time for the release asset on either architecture.
-    timeout-minutes: 15
+    # Always run the router on a GitHub-hosted runner so deleting or taking
+    # self-hosted runners offline never strands the pipeline in Queued.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
       mocked: ${{ steps.policy.outputs.mocked }}
@@ -165,6 +165,8 @@ jobs:
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           CI_SELF_HOSTED_MANUAL: ${{ vars.CI_SELF_HOSTED_MANUAL }}
+          CI_PROBE_SELF_HOSTED: 'true'
+          RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN || github.token }}
           CI_RUNNER_ARCH: ${{ runner.arch }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
@@ -240,6 +242,7 @@ jobs:
       backend: ${{ needs.policy.outputs.backend }}
       e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 8)) }}
+      allow-self-hosted: ${{ needs.policy.outputs.self_hosted_merge_queue == 'true' }}
 
   real-scheduled:
     name: L4/L5 real E2E
@@ -254,6 +257,7 @@ jobs:
       backend: ${{ needs.policy.outputs.backend }}
       e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 8)) }}
+      allow-self-hosted: ${{ needs.policy.outputs.self_hosted_merge_queue == 'true' }}
 
   st-real:
     name: Real model ST
@@ -816,6 +820,9 @@ jobs:
       contents: read
     with:
       profile: ${{ needs.policy.outputs.profile }}
+      allow-self-hosted: ${{ needs.policy.outputs.self_hosted == 'true' }}
+      ut-runner: ${{ needs.policy.outputs.ut_runner }}
+      light-runner: ${{ needs.policy.outputs.light_runner }}
     secrets: inherit
 
   desktop-system:

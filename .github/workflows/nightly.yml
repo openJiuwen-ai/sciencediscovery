@@ -235,6 +235,8 @@ jobs:
     needs: [guard, stamp]
     if: needs.guard.outputs.run == 'true'
     uses: ./.github/workflows/external-st.yml
+    secrets:
+      RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
 
   # Every scheduled night mirrors its build; a dispatch does when it asked to.
   # It writes the release's own names, so a hand-run Package dispatch of the same
