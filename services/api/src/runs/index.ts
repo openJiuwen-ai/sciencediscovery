@@ -5028,6 +5028,18 @@ function steerBudgetError(refusal: SteerRefusal): ApiStatusError {
     : "This run's steer budget is full", "STEER_NOT_ACCEPTED", { reason: refusal });
 }
 
+/** Whether a running turn is parked on a decision that a steer must not answer. */
+function steerAwaitsDecision(
+  store: SessionStore,
+  sessionId: string,
+  run: Pick<SessionRun, "blockedReason" | "configurationWait" | "id">,
+): boolean {
+  if (run.configurationWait || run.blockedReason !== undefined) return true;
+  return store.listPermissionRequests(sessionId).some((request) =>
+    request.state === "pending"
+    && permissionEventOwners.get(permissionEventKey(sessionId, request.id))?.runId === run.id);
+}
+
 /**
  * Inject one advisory user message into a running turn.
  *
@@ -5061,10 +5073,7 @@ export async function steerSessionRun(
   if (run.status !== "running") {
     throw new ApiStatusError(409, "This run is not running", "STEER_NOT_ACCEPTED", { reason: "not_running" });
   }
-  const awaitingPermission = store.listPermissionRequests(sessionId).some((request) =>
-    request.state === "pending"
-    && permissionEventOwners.get(permissionEventKey(sessionId, request.id))?.runId === runId);
-  if (run.configurationWait || run.blockedReason !== undefined || awaitingPermission) {
+  if (steerAwaitsDecision(store, sessionId, run)) {
     throw new ApiStatusError(409, "This run is waiting for a decision", "STEER_NOT_ACCEPTED", { reason: "waiting" });
   }
   const inbox = getSteerInbox(runId);
@@ -5074,18 +5083,25 @@ export async function steerSessionRun(
   if (inbox.isClosed()) {
     throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
   }
-  const refusal = inbox.acceptance(content);
+  // The budget counts expanded reference notes, not just the short body: check
+  // that same model-facing text before persisting so an over-budget steer is
+  // refused without leaving a misleading attempt in the transcript.
+  const expandedPrompt = options.references?.length
+    ? messagePromptContent({ content, references: options.references })
+    : undefined;
+  const refusal = inbox.acceptance(content, expandedPrompt);
   if (refusal !== undefined) throw steerBudgetError(refusal);
   const persisted = await store.appendMessage(sessionId, "user", content, undefined,
     options.references, undefined, "steer", undefined, undefined, runId, options.messageId);
-  if (!inbox.push(persisted, options.references?.length ? messagePromptContent(persisted) : undefined)) {
+  const promptContent = options.references?.length ? messagePromptContent(persisted) : undefined;
+  if (!inbox.push(persisted, promptContent)) {
     // The run ended, or another steer took the last budget slot while this one
     // was being written. Keep it as the record of the attempt, but do not claim
-    // a model request carried it. Re-read the refusal so a live run reports the
-    // budget reason, not "ended".
+    // a model request carried it. Re-read the refusal with the same expanded
+    // model-facing text so a budget refusal is reported as such, not "ended".
     await store.markSteerRejected(sessionId, persisted.id);
     if (!inbox.isClosed()) {
-      const raced = inbox.acceptance(persisted.content);
+      const raced = inbox.acceptance(persisted.content, promptContent);
       if (raced !== undefined) throw steerBudgetError(raced);
     }
     throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
@@ -5140,11 +5156,22 @@ export async function deliverSessionRunBySteer(
       return target;
     }
     const runs = await store.listSessionRuns(sessionId);
-    const active = runs.find((run) => run.status === "running")
-      ?? runs.find((run) => run.status === "blocked");
-    if (!active) {
+    // A blocked turn is still alive and waiting on a decision, not a steer
+    // target: steerSessionRun always refuses it as `waiting`, so report that
+    // refusal before claiming/releasing the queued row. Only a genuinely
+    // running turn can accept a steer.
+    const active = runs.find((run) => run.status === "running");
+    if (active === undefined) {
+      if (runs.some((run) => run.status === "blocked")) {
+        throw new ApiStatusError(409, "This turn is waiting for a decision",
+          "DELIVER_NOT_ACCEPTED", { reason: "waiting" });
+      }
       throw new ApiStatusError(409, "No running turn can take this message",
         "DELIVER_NOT_ACCEPTED", { reason: "not_running" });
+    }
+    if (steerAwaitsDecision(store, sessionId, active)) {
+      throw new ApiStatusError(409, "This turn is waiting for a decision",
+        "DELIVER_NOT_ACCEPTED", { reason: "waiting" });
     }
     if (getSteerInbox(active.id) === undefined) {
       throw new ApiStatusError(409, "This backend cannot deliver or steer queued messages",
