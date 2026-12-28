@@ -110,7 +110,7 @@ async function exportTo(
   targetPath: string,
 ): Promise<void> {
   const beforeBytes = existsSync(targetPath) ? readFileSync(targetPath) : undefined;
-  const successToasts = win.locator(".toast.toast-info").filter({ hasText: /^已导出轨迹：/u });
+  const successToasts = win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u });
   const beforeToasts = await successToasts.count();
   await setSaveDialogPlan(client.app, [{ kind: "path", path: targetPath }]);
   await exportTrajectoryFrom(win, title);
@@ -312,7 +312,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       expect(String(pendingCalls.at(-1)!.defaultPath)).toContain("导出会话B_轨迹_");
       const targetB = join(exportDir, "pending-b.ndjson");
       await resolveSaveDialog(client.app, 0, { canceled: false, filePath: targetB });
-      await expect(win.locator(".toast.toast-info").filter({ hasText: /^已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
+      await expect(win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
       const exportedB = readFileSync(targetB);
       const parsedB = parseNdjson(exportedB);
       expect(parsedB.header.sessionId).toBe(idB);
@@ -408,7 +408,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
         const safe = !INVALID_FILENAME_CHARS.test(name) && !name.endsWith(".") && !name.endsWith(" ") && !isReservedOrUnsafeName(name);
         const target = join(exportDir, safe ? `${index}-${name}` : `invalid-title-${index}.ndjson`);
         await resolveSaveDialog(client!.app, 0, { canceled: false, filePath: target });
-        await expect(win.locator(".toast.toast-info").filter({ hasText: /^已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
+        await expect(win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
         return { defaultPath, name, safe, target };
       };
       const assertSuggestedName = (name: string, label: string) => {
@@ -481,10 +481,10 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       let sawPart = false;
       for (let attempt = 0; attempt < 400; attempt += 1) {
         if (partsIn(exportDir).length > 0) sawPart = true;
-        if (await win.locator(".toast.toast-info").filter({ hasText: /^已导出轨迹：/u }).last().isVisible().catch(() => false)) break;
+        if (await win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u }).last().isVisible().catch(() => false)) break;
         await win.waitForTimeout(15);
       }
-      await expect(win.locator(".toast.toast-info").filter({ hasText: /^已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
+      await expect(win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
       expect.soft(await partsIn(exportDir).length, "no .part file may remain after the export").toBe(0);
       if (!sawPart) info.annotations.push({ type: "NOTE", description: "WIN-17 large export completed between .part polls; final cleanup verified" });
       const bigBytes = readFileSync(bigPath);
@@ -639,7 +639,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       const targetA = join(exportDir, "concurrent-a.ndjson");
       const targetB = join(exportDir, "concurrent-b.ndjson");
       await resolveSaveDialog(client.app, 1, { canceled: false, filePath: targetB });
-      await expect(win.locator(".toast.toast-info").filter({ hasText: /^已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
+      await expect(win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
       await resolveSaveDialog(client.app, 0, { canceled: false, filePath: targetA });
       await expect.poll(async () => (await historyList(client!)).length).toBeGreaterThanOrEqual(2);
       const bytesA = readFileSync(targetA);
@@ -1139,7 +1139,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       const sessionId = seeded.sessions[title]!;
       const artifact = runStoreScript<{ artifactId: string; versionId: string }>(dataDir, `
         const created = await store.createArtifactVersion({
-          content: await cas.put("artifact,value\\n1,stable\\n"), kind: "table", logicalName: "stable.csv",
+          content: await cas.put("artifact,value\\n1,stable\\n"), kind: "dataset", logicalName: "stable.csv",
           mediaType: "text/csv", origin: "llm_declared", sessionId: ${JSON.stringify(sessionId)}, turnId: "turn-stable",
         });
         return { artifactId: created.artifact.id, versionId: created.version.id };
@@ -1566,7 +1566,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
         const target = join(exportDir, `${index}-${safeToTarget ? name : `fallback-${index}.ndjson`}`);
         await resolveSaveDialog(client.app, 0, { canceled: false, filePath: target });
         await expect.poll(() => existsSync(target), { timeout: 60_000 }).toBe(true);
-        await expect(win.locator(".toast.toast-info").filter({ hasText: /^已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
+        await expect(win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u }).last()).toBeVisible({ timeout: 60_000 });
         const bytes = readFileSync(target);
         expect(bytes.equals(apiBytes), `${label}: exported file must equal the API export`).toBe(true);
         expect(parseNdjson(bytes).header.sessionId).toBe(sessionId);
@@ -1663,7 +1663,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       await exportTrajectoryFrom(win, "中断导出会话");
       await requestStarted.promise;
       // No success toast yet and the target still holds its old bytes.
-      await expect(win.locator(".toast.toast-info").filter({ hasText: /^已导出轨迹：/u })).toHaveCount(0);
+      await expect(win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u })).toHaveCount(0);
       expect(readFileSync(target, "utf8")).toBe("old");
 
       // The user quits the client while the export is confirmed and in flight.

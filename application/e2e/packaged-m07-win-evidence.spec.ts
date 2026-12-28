@@ -62,7 +62,7 @@ import {
 import type { PackagedClientHandle } from "./support.ts";
 
 const tags = [...M07_WIN_TAGS];
-const PAPER_LINK = "https://europepmc.org/article/MED/290018";
+const PAPER_LINK = "https://europepmc.org/article/med/290018";
 const WEB_URL = "https://example.org/catalyst-page";
 const PNG_1X1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=", "base64");
 
@@ -1790,7 +1790,7 @@ test.describe("packaged-installed M07-02 Evidence (windows-amd64)", { tag: tags 
       `);
       writeWorkspace(dataDir, base.projectId, base.session1, { "data.csv": "s1,value\n1,one\n" });
       writeWorkspace(dataDir, base.projectId, base.session2, { "data.csv": "s2,value\n2,two\n" });
-      const PAPER_LINK_2 = "https://europepmc.org/article/MED/999999";
+      const PAPER_LINK_2 = "https://europepmc.org/article/med/999999";
       let launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info });
       client = launched.client;
       await waitForMemoryHealthy(client, info);

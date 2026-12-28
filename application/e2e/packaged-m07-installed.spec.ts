@@ -94,8 +94,8 @@ function runStoreScript<T>(dataDir: string, operation: string): T {
     operation,
     "} finally { await store.whenWritesSettle(); store.close(); }",
   ].join("\n");
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
-    cwd: repoRoot, encoding: "utf8", timeout: 90_000,
+  const result = spawnSync(process.execPath, ["--input-type=module"], {
+    cwd: repoRoot, encoding: "utf8", timeout: 90_000, input: source,
   });
   expect(result.status, `offline Store script failed: ${result.stderr}\n${result.stdout}`).toBe(0);
   const match = /__RESULT__(\{[\s\S]*\})__END__/.exec(result.stdout);
@@ -145,7 +145,8 @@ async function waitForMemoryHealthy(client: PackagedClientHandle, info: TestInfo
 }
 
 async function exportTrajectoryFrom(win: Page, title: string): Promise<void> {
-  const row = win.locator(".side-session").filter({ hasText: title }).first();
+  const row = win.locator(".side-row.side-sub").filter({ hasText: title }).first();
+  await expect(row).toBeVisible({ timeout: 30_000 });
   await row.hover();
   await row.getByRole("button", { name: "会话菜单", exact: true }).click();
   await win.getByRole("menuitem", { name: "导出", exact: true }).hover();
@@ -231,7 +232,7 @@ test.describe("packaged-installed M07 journeys (windows-amd64)", { tag: tags }, 
         if (response.status === 422) {
           // Some builds gate the SourceFile evidence branch; seed a Paper that
           // the same graph holds and cite it instead.
-          const paperLink = "https://europepmc.org/article/MED/290018";
+          const paperLink = "https://europepmc.org/article/med/290018";
           const tool = await sidecarCall(sidecarOrigin, sidecarToken, "/observe/tool-call", {
             task_id: `subtask-${randomUUID()}`, session_id: seeded.sessionId, turn_id: `turn-${randomUUID()}`,
             tool_name: "mcp__europe-pmc__search", tool_type: "search", source: "europe-pmc",

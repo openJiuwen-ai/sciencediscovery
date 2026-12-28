@@ -321,7 +321,8 @@ export async function openM07TrajectoryView(win: Page): Promise<void> {
 
 /** Export a Session's trajectory through the stubbed native save dialog. */
 export async function exportM07TrajectoryFrom(win: Page, title: string): Promise<void> {
-  const row = win.locator(".side-session").filter({ hasText: title }).first();
+  const row = win.locator(".side-row.side-sub").filter({ hasText: title }).first();
+  await expect(row).toBeVisible({ timeout: 30_000 });
   await row.hover();
   await row.getByRole("button", { name: "会话菜单", exact: true }).click();
   await win.getByRole("menuitem", { name: "导出", exact: true }).hover();
