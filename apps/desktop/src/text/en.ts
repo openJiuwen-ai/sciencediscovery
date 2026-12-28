@@ -1199,6 +1199,9 @@ export const EN: Text = {
      *  failed tool call (#2945). */
     toolExited: (name: string, code: number) => `${name} (exit ${code})`,
     toolExitCode: "Exit code",
+    toolBlockedHosts: "Blocked hosts",
+    /** Shown when a network-denied shell result has no permission guidance. */
+    toolNetworkDenied: "Sandbox network access blocked outbound hosts; the result may be incomplete.",
     inputTruncated: "The input was truncated by the retention policy.",
     outputTruncated: "The output was truncated by the retention policy.",
     authorized: "Approved",

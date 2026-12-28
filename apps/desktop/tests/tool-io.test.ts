@@ -17,7 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import type { ToolTrace } from "../src/api/types.js";
-import { formatToolInput, parseToolResultSections } from "../src/app/tool-io.js";
+import { formatToolInput, parseToolResultSections, shellCommandExitCode } from "../src/app/tool-io.js";
 import { TEXT } from "../src/text.js";
 import { mergePermissionSnapshot, permissionMatchingKey, pendingPermissions } from "../src/run-stream/permission.js";
 import type { PermissionRequest } from "../src/api/types.js";
@@ -146,6 +146,98 @@ test("a run_shell envelope with no streams still reports its exit code instead o
     id: "exit-code",
     label: TEXT.conversation.toolExitCode,
   }]);
+});
+
+test("a run_shell network-denied envelope projects blocked hosts and guidance without internals or tokens", () => {
+  const topLevelInstruction = "The command exited 0, but the sandbox refused at least one outbound host, so its output may be incomplete. Inspect networkDeniedHosts and networkPermission before trusting the result.";
+  const permissionInstruction = "Request the complete host set before a new execution";
+  const output = [
+    JSON.stringify({
+      executionId: "shell:net",
+      state: "completed",
+      outcome: "network-denied",
+      exitCode: 0,
+      networkPolicy: "domain-allowlist",
+      networkDeniedHosts: ["blocked.example:443", "pypi.org:443"],
+      networkPermission: {
+        state: "blocked",
+        hosts: ["blocked.example:443"],
+        blockedHosts: [{ host: "blocked.example:443", reason: "not approved" }],
+        authorizationId: "one-use-secret-token",
+        instruction: permissionInstruction,
+      },
+      writable_roots: ["/Users/alice/workspace"],
+      recovery: { schemaVersion: 1, capability: "unknown", reason: "NOT_REPORTED" },
+      instruction: topLevelInstruction,
+    }),
+    "stdout:",
+    "partial",
+    "stderr:",
+  ].join("\n");
+  const sections = parseToolResultSections(output, "failed", "run_shell");
+  const rendered = JSON.stringify(sections);
+  assert.equal(rendered.includes("blocked.example:443"), true);
+  assert.equal(rendered.includes("pypi.org:443"), true);
+  assert.equal(rendered.includes("not approved"), true);
+  assert.equal(rendered.includes(permissionInstruction), true);
+  assert.equal(rendered.includes("one-use-secret-token"), false);
+  assert.equal(rendered.includes("authorizationId"), false);
+  assert.equal(rendered.includes("writable_roots"), false);
+  assert.equal(rendered.includes("/Users/alice"), false);
+  assert.equal(rendered.includes("executionId"), false);
+  assert.equal(rendered.includes("NOT_REPORTED"), false);
+  assert.equal(rendered.includes("Inspect networkDeniedHosts"), false);
+  assert.deepEqual(sections.find((section) => section.id === "blocked-hosts"), {
+    content: "blocked.example:443 (not approved)\npypi.org:443",
+    id: "blocked-hosts",
+    label: TEXT.conversation.toolBlockedHosts,
+  });
+});
+
+test("a legacy network-denied outcome without permission details still explains itself", () => {
+  const topLevelInstruction = "The command exited 0, but the sandbox refused at least one outbound host, so its output may be incomplete. Inspect networkDeniedHosts and networkPermission before trusting the result.";
+  const output = [
+    JSON.stringify({
+      executionId: "shell:legacy-net",
+      state: "completed",
+      outcome: "network-denied",
+      exitCode: 0,
+      networkDeniedHosts: ["pypi.org:443"],
+      instruction: topLevelInstruction,
+    }),
+    "stderr:",
+    "connect failed",
+  ].join("\n");
+  const sections = parseToolResultSections(output, "failed", "run_shell");
+  const rendered = JSON.stringify(sections);
+  assert.equal(rendered.includes("pypi.org:443"), true);
+  assert.equal(rendered.includes(TEXT.conversation.toolNetworkDenied), true);
+  assert.equal(rendered.includes(topLevelInstruction), false);
+  assert.equal(rendered.includes("executionId"), false);
+});
+
+test("shell exit code falls back to the result envelope when trace details are absent", () => {
+  const output = `${JSON.stringify({ state: "completed", outcome: "command-failed", exitCode: 3 })}\nstderr:\nboom`;
+  assert.equal(shellCommandExitCode("run_shell", undefined, output), 3);
+  assert.equal(shellCommandExitCode("run_python", undefined, output), undefined);
+});
+
+test("a diagnostic code is shown when the envelope carries no diagnostic instruction", () => {
+  const output = [
+    JSON.stringify({
+      executionId: "probe",
+      state: "completed",
+      outcome: "command-failed",
+      exitCode: 6,
+      diagnostic: { code: "SANDBOX_NETWORK_DISABLED" },
+      instruction: "The command ran to completion and exited non-zero.",
+    }),
+    "stderr:",
+    "curl: (6) Could not resolve host: arxiv.org",
+  ].join("\n");
+  const rendered = JSON.stringify(parseToolResultSections(output, "completed", "run_shell"));
+  assert.equal(rendered.includes("SANDBOX_NETWORK_DISABLED"), true);
+  assert.equal(rendered.includes("The command ran to completion"), false);
 });
 
 test("run_shell keeps a policy diagnostic but not the top-level model instruction", () => {

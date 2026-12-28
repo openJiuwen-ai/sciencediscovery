@@ -324,6 +324,52 @@ describe("a run_shell command's card separates its exit from a tool failure", ()
     assert.doesNotMatch(html, /退出码/);
   });
 
+  it("shows network-denied hosts and guidance without leaking internals", () => {
+    setLanguage("en");
+    try {
+      const instruction = "Request the complete host set before a new execution";
+      const topLevelInstruction = "The command exited 0, but the sandbox refused at least one outbound host, so its output may be incomplete. Inspect networkDeniedHosts and networkPermission before trusting the result.";
+      const output = [
+        JSON.stringify({
+          executionId: "shell:net",
+          state: "completed",
+          outcome: "network-denied",
+          exitCode: 0,
+          networkPolicy: "domain-allowlist",
+          networkDeniedHosts: ["blocked.example:443"],
+          networkPermission: {
+            state: "blocked",
+            hosts: ["blocked.example:443"],
+            blockedHosts: [{ host: "blocked.example:443", reason: "not approved" }],
+            authorizationId: "one-use-secret-token",
+            instruction,
+          },
+          writable_roots: ["/Users/alice/workspace"],
+          recovery: { schemaVersion: 1, capability: "unknown", reason: "NOT_REPORTED" },
+          instruction: topLevelInstruction,
+        }),
+        "stdout:",
+        "partial",
+        "stderr:",
+      ].join("\n");
+      const html = card({
+        trace: trace({
+          name: "run_shell",
+          details: { outcome: "network-denied", exitCode: 0 },
+          output,
+          status: "failed",
+        }),
+      });
+      assert.match(html, /Blocked hosts/);
+      assert.match(html, /blocked\.example:443 \(not approved\)/);
+      assert.match(html, /Request the complete host set before a new execution/);
+      assert.match(html, /partial/);
+      assert.doesNotMatch(html, /one-use-secret-token|authorizationId|writable_roots|executionId|NOT_REPORTED|Inspect networkDeniedHosts|\/Users\/alice/);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+
   it("leaves another tool's JSON result exactly as it arrived", () => {
     setLanguage("en");
     try {
