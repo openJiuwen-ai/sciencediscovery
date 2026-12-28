@@ -835,6 +835,14 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           }
         });
       };
+      const waitHeld = async (): Promise<void> => {
+        await Promise.race([
+          holdGate!.held.promise,
+          new Promise<void>((_, reject) => setTimeout(
+            () => reject(new Error("held provenance request was never issued")), 15_000,
+          )),
+        ]);
+      };
       const releaseHeld = async (versionId: string) => {
         const gate = holdGate;
         gate?.release.resolve();
@@ -842,7 +850,10 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
           gate?.done.promise,
           new Promise((resolve) => setTimeout(resolve, 3_000)),
         ]);
-        await win.unroute(new RegExp(`/api/sessions/[^/]+/artifact-versions/${versionId}/provenance$`, "u"));
+        await Promise.race([
+          win.unroute(new RegExp(`/api/sessions/[^/]+/artifact-versions/${versionId}/provenance$`, "u")),
+          new Promise((resolve) => setTimeout(resolve, 2_000)),
+        ]);
         await new Promise((done) => setTimeout(done, 200));
         holdGate = undefined;
       };
@@ -863,7 +874,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       await picker.selectOption(seeded.v2Id);
       await expect(prov.locator(".memory-log-body")).toContainText("wrote v2");
       await picker.selectOption(seeded.v1Id);
-      await holdGate!.held.promise;
+      await waitHeld();
       await picker.selectOption(seeded.v2Id);
       await expect(prov.locator(".memory-log-body")).toContainText("wrote v2");
       await releaseHeld(seeded.v1Id);
@@ -874,7 +885,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       // 2) Rapid v1→v2→v1 with v2 held: the final v1 stays.
       await holdVersion(seeded.v2Id);
       await picker.selectOption(seeded.v2Id);
-      await holdGate!.held.promise;
+      await waitHeld();
       await picker.selectOption(seeded.v3Id);
       await picker.selectOption(seeded.v1Id);
       await expect(prov.locator(".memory-log-body")).toContainText("wrote v1");
@@ -887,7 +898,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       win.on("pageerror", (error) => pageErrors.push(error.message));
       await holdVersion(seeded.v3Id);
       await picker.selectOption(seeded.v3Id);
-      await holdGate!.held.promise;
+      await waitHeld();
       await win.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
       await releaseHeld(seeded.v3Id);
@@ -929,7 +940,7 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       await holdVersion(seeded.v1Id);
       await chip.click();
       await dialog.getByRole("button", { name: "溯源" }).click();
-      await holdGate!.held.promise;
+      await waitHeld();
       await win.keyboard.press("Escape");
       await selectSession(win, "跨项目S3");
       await openReport(win, "report-s3.md", "S3 报告");
