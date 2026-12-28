@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-type Native = { app: ElectronApplication; renderer: <T>(callback: () => T | Promise<T>) => Promise<T>; directory: string; userData: string; restart: () => Promise<void>; restartFromTray: () => Promise<void>; launchIndependent: () => Promise<ElectronApplication>; launchSecond: () => Promise<{ code: number | null; output: string }> };
+type Native = { app: ElectronApplication; renderer: <T>(callback: () => T | Promise<T>) => Promise<T>; directory: string; userData: string; stop: () => Promise<void>; restart: (beforeLaunch?: () => Promise<void>) => Promise<void>; restartFromTray: () => Promise<void>; launchIndependent: () => Promise<ElectronApplication>; launchSecond: () => Promise<{ code: number | null; output: string }> };
 type InitialWizardState = "done" | "fresh" | "model";
 export const test = productTest.extend<{ native: Native; nativeEnvironment: Record<string, string>; initialWizardState: InitialWizardState }>({
   nativeEnvironment: [{}, { option: true }],
@@ -94,8 +94,12 @@ export const test = productTest.extend<{ native: Native; nativeEnvironment: Reco
         });
         await expect.poll(() => { try { process.kill(electronPid, 0); return true; } catch { return false; } }, { timeout: 15_000 }).toBe(false);
         current = await launch(); native.app = current.app; native.renderer = current.renderer;
-      }, restart: async () => {
-        await stop(current.app); current = await launch(); native.app = current.app; native.renderer = current.renderer;
+      }, stop: async () => {
+        await stop(current.app);
+      }, restart: async (beforeLaunch?: () => Promise<void>) => {
+        await stop(current.app);
+        await beforeLaunch?.();
+        current = await launch(); native.app = current.app; native.renderer = current.renderer;
       } };
       await use(native);
     } finally {
