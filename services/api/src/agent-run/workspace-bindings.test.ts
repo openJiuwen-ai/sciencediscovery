@@ -1378,6 +1378,22 @@ test("NPU broker bindings omit observeNpuJob when the broker is disabled", () =>
   assert.equal(bindings.npuBroker, undefined);
 });
 
+test("an external workspace Project refuses direct host execution before consent", async () => {
+  let privileges = 0;
+  const bindings = createWorkspaceExecutionBindings({
+    rootRunId: "run", agentId: "main", executionId: "run", sessionId: "session",
+    workspaceRoot: "/Users/example/project", workspaceExternalRoot: "/Users/example/project",
+    permissionScopeLabel: "test",
+    permission: { requirePrivilege: async () => { privileges++; throw new Error("must not ask for consent"); } } as unknown as AgentPermissionRuntime,
+    provenanceRecorder: {} as ProvenanceRecorder,
+    runnerClient: {} as RunnerClient,
+    store: { assertSessionWritable() {}, assertSessionAllowsRunner() {}, getSessionRun: async () => ({ status: "running" }) } as unknown as SessionStore,
+  });
+  await assert.rejects(bindings.directExecution!.request({ command: "ls -1", cwd: "" }),
+    /Direct host execution is not available for an external workspace Project; run the command in the sandboxed workspace instead/);
+  assert.equal(privileges, 0, "no permission card is shown for the unavailable tool");
+});
+
 async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false, pinnedExternal = false, defaultExternal = false, managedExternal = false) {
   const root = await mkdtemp(resolve(tmpdir(), "direct-binding-"));
   t.after(() => rm(root, { recursive: true, force: true }));

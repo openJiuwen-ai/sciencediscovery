@@ -79,6 +79,54 @@ test("direct recovery tools describe reachable remote scope and forward consent 
   assert.deepEqual(calls[1], [{ authorizationId: approved.authorizationId, command: approved.command, cwd: approved.cwd, target: approved.target, account: approved.account }, controller.signal, "new-call"]);
 });
 
+test("external workspace Projects omit direct host execution tools while keeping sandbox and execution management", async () => {
+  let directCalls = 0;
+  const terminal = { id: "job", state: "completed", provenance: "committed" } as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => ({}) as PythonExecutionResult,
+    executeShell: async () => ({}) as ShellExecutionResult,
+    workspaceExternalRoot: "/Users/example/project",
+    directExecution: {
+      request: async () => { directCalls++; return {}; },
+      start: async () => { directCalls++; return {}; },
+    },
+    shellExecutions: {
+      start: async () => terminal, wait: async () => terminal, get: async () => terminal, list: () => [terminal],
+      logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }), cancel: async () => terminal,
+    },
+  });
+  assert.equal(tools.some((tool) => tool.name === "request_direct_execution"), false);
+  assert.equal(tools.some((tool) => tool.name === "run_direct_shell"), false);
+  assert.ok(tools.some((tool) => tool.name === "run_shell"));
+  assert.ok(tools.some((tool) => tool.name === "execution_status"));
+  assert.ok(tools.some((tool) => tool.name === "execution_cancel"));
+  assert.equal(directCalls, 0);
+});
+
+test("unknown execution model view keeps the underlying error code and short reason", async () => {
+  const execution = {
+    id: "execution-unknown", state: "unknown", provenance: "unconfirmed", finalization: "failed",
+    error: "Existing execution result could not be committed; retry uses the same result: disk full",
+    observation: { status: "blocked", failureCount: 5,
+      lastError: { code: "PROVENANCE_COMMIT_FAILED", cause: "EIO",
+        message: "Existing execution result could not be committed; retry uses the same result: disk full", retryable: false } },
+  } as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => ({}) as PythonExecutionResult,
+    shellExecutions: {
+      start: async () => execution, wait: async () => execution, get: async () => execution, list: () => [execution],
+      logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }), cancel: async () => execution,
+    },
+  });
+  const status = await tools.find((tool) => tool.name === "execution_status")!.execute("status", { execution_id: "execution-unknown", wait_ms: 0 });
+  const view = JSON.parse(status.content[0]!.text) as Record<string, unknown>;
+  assert.equal(view.state, "unknown");
+  assert.equal(view.errorCode, "PROVENANCE_COMMIT_FAILED");
+  assert.equal(view.errorCause, "EIO");
+  assert.match(String(view.error), /disk full/);
+  assert.match(String(view.instruction), /execution_cancel\(execution_id="execution-unknown"\)/);
+});
+
 test("run_shell describes PTC batches and the target-specific Windows shell contract", () => {
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => ({}) as PythonExecutionResult,
