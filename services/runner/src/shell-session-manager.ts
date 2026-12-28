@@ -571,13 +571,14 @@ export class ShellSessionManager {
     }
     const after = await workspaceSnapshot(workspaceRoot);
     const allPaths = [...after.keys()];
+    const relatedPaths = [...new Set([...before.keys(), ...allPaths])];
     const createdFiles = filterWorkspaceChangePaths(
-      allPaths.filter((path) => !before.has(path)).toSorted(), allPaths);
+      allPaths.filter((path) => !before.has(path)).toSorted(), relatedPaths);
     const modifiedFiles = filterWorkspaceChangePaths(
       [...after.entries()]
         .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
         .map(([path]) => path)
-        .toSorted(), allPaths);
+        .toSorted(), relatedPaths);
     return {
       cgroupMode: RESOURCE_LIMIT_MODE,
       ...(shellSession.launch.cpuAffinity !== undefined
