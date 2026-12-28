@@ -186,6 +186,52 @@ describe("saving the trajectory", () => {
     assert.equal(downloads, 0);
   });
 
+  it("refuses an empty 200 response in the browser save dialog without writing or closing", async () => {
+    const events: string[] = [];
+    let downloads = 0;
+    await assert.rejects(
+      saveTrajectoryExport({
+        bridge: null,
+        sessionTitle: "晶体结构分析",
+        fetchExport: async () => response(""),
+        browserTarget: async () => ({
+          abort: async () => {
+            events.push("abort");
+          },
+          close: async () => {
+            events.push("close");
+          },
+          write: async (blob) => {
+            events.push(`write:${await blob.text()}`);
+          },
+        }),
+        download: () => {
+          downloads += 1;
+        },
+      }),
+      /导出数据为空，未保存。/u,
+    );
+    assert.deepEqual(events, ["abort"]);
+    assert.equal(downloads, 0);
+  });
+
+  it("refuses an empty 200 response in the download fallback without downloading", async () => {
+    let downloads = 0;
+    await assert.rejects(
+      saveTrajectoryExport({
+        bridge: null,
+        sessionTitle: "晶体结构分析",
+        fetchExport: async () => response(""),
+        browserTarget: async () => "unavailable",
+        download: () => {
+          downloads += 1;
+        },
+      }),
+      /导出数据为空，未保存。/u,
+    );
+    assert.equal(downloads, 0);
+  });
+
   it("asks for a destination before it fetches, so a cancel costs no request", async () => {
     let fetched = 0;
     let downloads = 0;

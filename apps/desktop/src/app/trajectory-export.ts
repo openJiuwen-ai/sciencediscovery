@@ -104,6 +104,9 @@ export async function saveTrajectoryExport(options: TrajectoryExportOptions): Pr
   try {
     const response = await options.fetchExport(options.signal);
     const blob = await response.blob();
+    // An empty 200 is refused like the native stream sink: never write a
+    // zero-byte file or download, and let the catch abort an opened picker.
+    if (blob.size === 0) throw new Error("导出数据为空，未保存。");
     if (target === "unavailable") {
       // No picker on this platform: the download manager is the destination.
       (options.download ?? downloadBlob)(blob, filename);

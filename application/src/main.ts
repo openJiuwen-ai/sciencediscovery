@@ -33,7 +33,7 @@ import { installShellNavigation, openExternalUrl } from "./navigation-guard.ts";
 import { parseHttpUrl } from "./navigation-policy.ts";
 import { loadWindowState, saveWindowState } from "./window-state.ts";
 import { loadExportState, saveExportState } from "./export-state.ts";
-import { ExportSinks } from "./export-sink.ts";
+import { ExportSinks, requireExportBytes } from "./export-sink.ts";
 import { ExportDestinations } from "./export-tokens.ts";
 import { ExportHistoryStore } from "./export-history.ts";
 import {
@@ -2518,10 +2518,7 @@ ipcMain.handle("sd-shell:export-write", async (_event, args: unknown) => {
   // No token, or one this process never issued → refuse. There is no code path
   // where the renderer supplies a path.
   if (!destination) throw new Error("保存位置无效，请重新选择。");
-  let bytes: Uint8Array | null = null;
-  if (data instanceof Uint8Array) bytes = data;
-  else if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
-  if (!bytes) throw new Error("导出数据无效。");
+  const bytes = requireExportBytes(data);
   writeFileSync(destination.path, bytes);
   exportDestinations.markWritten(token as string);
   recordExportRow(token as string, destination.path, bytes.byteLength, meta);
