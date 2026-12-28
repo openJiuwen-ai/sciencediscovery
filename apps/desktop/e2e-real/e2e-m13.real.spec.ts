@@ -351,7 +351,7 @@ test("E2E-M13-45 a real Deep review reaches a terminal state, binds the version 
     goal: "Ask for a Deep review of a DOI-citing report and read the terminal verdict after reopening.",
     preconditions: ["Live execution enabled", "API and Runner healthy", "Desktop Vite entry can reach the stack"],
   });
-  await deepReviewJourney(page, journey, {
+  await deepReviewJourney(page, journey, info, {
     name: `M13 reviewer deep real ${Date.now()}`,
     onReview: async (review, _reportName, version) => {
       expect(review.smartStatus).toMatch(/^(completed|inconclusive)$/u);
@@ -369,7 +369,7 @@ test("E2E-M13-53 a real Deep review card shows per-source verification or explic
     goal: "Read a real Deep review card's per-source verification and explicit unverified gaps.",
     preconditions: ["Live execution enabled", "API and Runner healthy", "Desktop Vite entry can reach the stack"],
   });
-  await deepReviewJourney(page, journey, {
+  await deepReviewJourney(page, journey, info, {
     name: `M13 reviewer deep card real ${Date.now()}`,
     onCard: async (card, review, reportName) => {
       const section = card.locator(".review-artifact").filter({ hasText: reportName.split("/").at(-1)! }).last();
