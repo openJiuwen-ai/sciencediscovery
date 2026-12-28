@@ -2578,9 +2578,12 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
 
       // 4) Hold v2 content, switch to Session B, release: B's download carries
       // only B's bytes and the late A response never opens or overwrites B.
-      // Reopen fresh in A to arm the held request reliably.
+      // Reload to clear the per-client immutable document cache before holding
+      // v2's content again; then reopen fresh in A.
       await win.keyboard.press("Escape").catch(() => undefined);
       await expect(dialog).toHaveCount(0);
+      await win.reload({ waitUntil: "domcontentloaded" });
+      await expect(win.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
       await openSessionReport("下载竞态会话A", "report-a.md");
       holdContentV2 = { entered: deferred(), release: deferred() };
       await picker.selectOption(seeded.v2Id);
