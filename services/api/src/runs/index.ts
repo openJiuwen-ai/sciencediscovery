@@ -5042,6 +5042,7 @@ export async function steerSessionRun(
   sessionId: string,
   runId: string,
   message: unknown,
+  options: { references?: ComposerReference[] } = {},
 ): Promise<ChatMessage> {
   const content = typeof message === "string" ? message.trim() : "";
   if (content === "") throw new ApiStatusError(400, "Steer message is required", "STEER_INVALID");
@@ -5075,8 +5076,9 @@ export async function steerSessionRun(
   }
   const refusal = inbox.acceptance(content);
   if (refusal !== undefined) throw steerBudgetError(refusal);
-  const persisted = await store.appendMessage(sessionId, "user", content, undefined, undefined, undefined, "steer", undefined, undefined, runId);
-  if (!inbox.push(persisted)) {
+  const persisted = await store.appendMessage(sessionId, "user", content, undefined,
+    options.references, undefined, "steer", undefined, undefined, runId);
+  if (!inbox.push(persisted, options.references?.length ? messagePromptContent(persisted) : undefined)) {
     // The run ended, or another steer took the last budget slot while this one
     // was being written. Keep it as the record of the attempt, but do not claim
     // a model request carried it. Re-read the refusal so a live run reports the
@@ -5104,6 +5106,87 @@ export async function steerSessionRun(
     }
   }
   return persisted;
+}
+
+/**
+ * Deliver a queued message into the currently running turn by steering it.
+ *
+ * Some backends (Hyperbot's gateway route) support in-run steering but do not
+ * run the queued-delivery poll that hands a `sendNowRequestedAt` row over at a
+ * turn boundary. Leaving the press as a queued mark there made it wait for the
+ * active run to end and start as the next turn — the "send now" press looked
+ * effective while doing nothing to the turn on screen.
+ *
+ * The queued row becomes a steer message on the active run, and is recorded as
+ * consumed by that run so the scheduler cannot replay it after the active turn
+ * ends. The row's references travel with the persisted message and expand into
+ * the model-facing steer content the same way a normal queued delivery does.
+ */
+const queuedSteerDeliveries = new Map<string, Promise<SessionRun>>();
+
+export async function deliverSessionRunBySteer(
+  store: SessionStore,
+  sessionId: string,
+  runId: string,
+): Promise<SessionRun> {
+  const key = `${sessionId}\n${runId}`;
+  const inFlight = queuedSteerDeliveries.get(key);
+  if (inFlight !== undefined) return await inFlight;
+  const work = (async (): Promise<SessionRun> => {
+    if (!store.getSession(sessionId)) throw new ApiStatusError(404, "Session not found");
+    const target = await store.getSessionRun(sessionId, runId);
+    if (!target) throw new ApiStatusError(404, "Run not found");
+    if (target.status !== "queued" || target.userMessageId !== undefined || target.consumedByRunId !== undefined) {
+      return target;
+    }
+    const runs = await store.listSessionRuns(sessionId);
+    const active = runs.find((run) => run.status === "running")
+      ?? runs.find((run) => run.status === "blocked");
+    if (!active) {
+      throw new ApiStatusError(409, "No running turn can take this message",
+        "DELIVER_NOT_ACCEPTED", { reason: "not_running" });
+    }
+    if (getSteerInbox(active.id) === undefined) {
+      throw new ApiStatusError(409, "This backend cannot deliver or steer queued messages",
+        "DELIVER_NOT_ACCEPTED", { reason: "unsupported_backend" });
+    }
+    const references = target.references?.length ? target.references : undefined;
+    if (references) {
+      try {
+        const contextMounts = await localContextMountsFromReferences(references);
+        if (contextMounts.length) {
+          await store.extendSessionPermissionEpoch(sessionId, contextMounts, "Local context added to the Session");
+        }
+      } catch (error) {
+        if (error instanceof ApiStatusError) throw error;
+        throw new ApiStatusError(400, error instanceof Error ? error.message : "Local context could not be mounted",
+          "DELIVER_NOT_ACCEPTED", { reason: "local_context_invalid" });
+      }
+    }
+    let persisted: ChatMessage;
+    try {
+      persisted = await steerSessionRun(store, sessionId, active.id, target.prompt,
+        references ? { references } : {});
+    } catch (error) {
+      if (error instanceof ApiStatusError && error.code === "STEER_NOT_ACCEPTED") {
+        throw new ApiStatusError(error.statusCode, error.message, "DELIVER_NOT_ACCEPTED", error.details);
+      }
+      throw error;
+    }
+    await store.markSessionRunDelivered(sessionId, runId, persisted.id);
+    const consumed = await store.markSessionRunConsumed(sessionId, runId, active.id);
+    await publishRunEvent(store, sessionId, runId, {
+      reason: "Steered into the currently running turn",
+      run: consumed,
+      status: consumed.status,
+      type: "run.status",
+    });
+    return consumed;
+  })().finally(() => {
+    queuedSteerDeliveries.delete(key);
+  });
+  queuedSteerDeliveries.set(key, work);
+  return await work;
 }
 
 export async function createQueuedRun(
@@ -5408,9 +5491,39 @@ export async function rejectUndeliveredSteers(
   runId: string,
   entries: readonly SteerEntry[],
 ): Promise<void> {
+  if (entries.length === 0) return;
+  // A queued row delivered as a steer was consumed by this turn when the press
+  // was accepted. If the turn ends before any model request carried the steer,
+  // put that row back in the queue: its sentence is still waiting to be
+  // answered, and Stop must not silently drop a message the reader sent (#2622).
+  let consumedBefore: SessionRun[] = [];
+  try {
+    consumedBefore = await store.listSessionRuns(sessionId);
+  } catch (readError) {
+    runLog.warn("run_steer_rejection_runs_unreadable", {
+      errorMessage: shortErrorMessage(runFailureMessage(readError)),
+      runId,
+      sessionId,
+    });
+  }
   for (const entry of entries) {
     try {
       await store.markSteerRejected(sessionId, entry.message.id);
+      const queued = consumedBefore.find((run) => run.consumedByRunId === runId
+        && run.userMessageId === entry.message.id);
+      if (queued !== undefined) {
+        const requeued = await store.updateSessionRun(sessionId, queued.id, {
+          consumedByRunId: undefined,
+          finishedAt: undefined,
+          status: "queued",
+        });
+        await publishRunEvent(store, sessionId, queued.id, {
+          reason: "The steer was not consumed before the turn ended; the queued message runs next",
+          run: requeued,
+          status: requeued.status,
+          type: "run.status",
+        });
+      }
       await publishRunEvent(store, sessionId, runId, {
         content: entry.message.content,
         messageId: entry.message.id,

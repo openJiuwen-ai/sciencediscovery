@@ -666,8 +666,8 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
           ? { reviewFeedbackDelivered: this.options.reviewFeedbackDelivered } : {}),
         // JiuwenSwarm's own history cannot be written, so each task request
         // re-attaches every steer the user sent during this run.
-        steerHistory: () => (this.options.steer?.all() ?? []).map(({ message }) => ({
-          id: message.id, content: message.content,
+        steerHistory: () => (this.options.steer?.all() ?? []).map((entry) => ({
+          id: entry.message.id, content: entry.promptContent ?? entry.message.content,
         })),
         onSteerApplied: ids => this.options.steer?.applied(ids),
         // The queue's turn boundary on this backend. Withheld for the same
