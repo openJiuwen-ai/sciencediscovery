@@ -2525,23 +2525,21 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       expect(v3Download.bytes.toString("utf8")).toBe("样品,值\nA,v3\n");
       expect(contentHits).toBeGreaterThanOrEqual(1);
 
-      // 2) v1 provenance rendered; begin switching to v2 (held) and download the
-      // script: the saved code is still v1's click-time script.
+      // 2) v1 provenance rendered and its script downloads v1 bytes. While v2
+      // provenance is loading the stale v1 script action is withdrawn, so a
+      // click cannot save the wrong version; after release v2 becomes current.
       await picker.selectOption(seeded.v1Id);
       await dialog.getByRole("button", { name: "溯源" }).click();
       await expect(prov.locator(".memory-code-body")).toContainText("print('a-v1')");
-      holdProvV2 = { entered: deferred(), release: deferred() };
-      const switchToV2 = picker.selectOption(seeded.v2Id).catch(() => undefined);
-      await win.waitForTimeout(50);
       const v1Script = await collect(() => prov.getByRole("button", { name: "下载脚本" }).click());
       expect(v1Script.name).toBe("artifact-v1-run-req03-v1.py");
       expect(v1Script.bytes.toString("utf8")).toBe("print('a-v1')");
-      await switchToV2;
-      if (holdProvV2) {
-        await holdProvV2.entered.promise;
-        holdProvV2.release.resolve();
-        holdProvV2 = undefined;
-      }
+      holdProvV2 = { entered: deferred(), release: deferred() };
+      await picker.selectOption(seeded.v2Id);
+      await holdProvV2.entered.promise;
+      await expect(prov.getByRole("button", { name: "下载脚本" })).toHaveCount(0);
+      holdProvV2.release.resolve();
+      holdProvV2 = undefined;
       await expect(prov.locator(".memory-code-body")).toContainText("print('a-v2')");
       await expect(prov.locator(".memory-code-body")).not.toContainText("print('a-v3')");
       expect(provenanceHits).toBeGreaterThanOrEqual(1);

@@ -463,20 +463,21 @@ export function reportChip(win: Page, alias: string) {
 }
 
 export async function openTrajectoryView(win: Page): Promise<void> {
+  const trajectory = win.locator(".trajectory");
   const toggle = win.locator(".view-toggle").getByRole("button", { name: "轨迹", exact: true });
-  await expect(toggle).toBeVisible({ timeout: 30_000 });
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await trajectory.isVisible().catch(() => false)) return;
+    await expect(toggle).toBeVisible({ timeout: 30_000 });
     if (await toggle.getAttribute("aria-pressed").catch(() => null) === "true") break;
     try {
+      // The conversation can update and replace the toggle while clicking.
       await toggle.click({ timeout: 5_000 });
     } catch {
-      // A conversation update can replace the toggle between resolve and
-      // click; the locator re-resolves on the next attempt.
       await win.waitForTimeout(150);
     }
   }
-  await expect(toggle).toHaveAttribute("aria-pressed", "true", { timeout: 15_000 });
-  await expect(win.locator(".trajectory")).toBeVisible({ timeout: 30_000 });
+  // Opening the trajectory replaces the view toggle, so wait for the board.
+  await expect(trajectory).toBeVisible({ timeout: 30_000 });
 }
 
 export async function exportTrajectoryFrom(win: Page, title: string): Promise<void> {
