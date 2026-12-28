@@ -297,3 +297,32 @@ test('Nightly requires installed Windows L4 and L5 using the existing installer'
   assert.match(l5, /environment: nightly-research/);
   assert.match(l5, /run-packaged-smoke\.mjs --l5 --installer/);
 });
+
+test('every caller of ci.yml grants all job-level permissions requested by ci.yml', () => {
+  const read = file => readFileSync(new URL(file, workflowDirectory), 'utf8').replaceAll('\r\n', '\n');
+  const parsePermissions = block => {
+    const section = block.match(/^(?:    )?permissions:\n((?:[ ]{2,6}[\w-]+: [\w-]+\n)+)/m)?.[1] ?? '';
+    return new Map([...section.matchAll(/^\s+([\w-]+):\s*([\w-]+)$/gm)].map(([, scope, level]) => [scope, level]));
+  };
+  const rank = level => ({ none: 0, read: 1, write: 2 }[level] ?? 0);
+  const ci = read('ci.yml');
+  const required = parsePermissions(ci);
+  for (const jobBlock of ci.slice(ci.indexOf('\njobs:\n')).split(/\n(?=  [\w-]+:\n)/).slice(1)) {
+    const jobPerms = jobBlock.match(/^    permissions:\n((?:[ ]{6}[\w-]+: [\w-]+\n)+)/m)?.[1];
+    if (!jobPerms) continue;
+    for (const [, scope, level] of jobPerms.matchAll(/^      ([\w-]+):\s*([\w-]+)$/gm)) {
+      if (rank(level) > rank(required.get(scope))) required.set(scope, level);
+    }
+  }
+  assert.ok(required.get('pull-requests') === 'read', 'expected ci.yml to request pull-requests: read');
+  for (const callerFile of ['nightly.yml', 'release.yml', 'package.yml']) {
+    const caller = read(callerFile);
+    const gateBlock = caller.split('\n  gate:\n')[1]?.split(/\n  [\w-]+:/)[0] ?? '';
+    assert.match(gateBlock, /uses: \.\/\.github\/workflows\/ci\.yml/, `${callerFile} gate must call ci.yml`);
+    const granted = parsePermissions(gateBlock);
+    for (const [scope, level] of required) {
+      assert.ok(rank(granted.get(scope)) >= rank(level),
+        `${callerFile} gate job must grant ${scope}: ${level} (got ${granted.get(scope) ?? 'missing'})`);
+    }
+  }
+});

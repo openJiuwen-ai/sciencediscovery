@@ -278,7 +278,7 @@ mirror: nothing runs there.
 | --- | --- |
 | L1 | Every PR, including drafts, on open, update, reopen and ready for review: light static/catalog/document checks |
 | L2 / `pr` | Non-draft PR opened, updated, reopened or marked ready for review, after L1: hermetic UT/ST and Linux binary/Docker distribution gates and Desktop checks selected by changed paths |
-| L3 / `merge` | Reviewed PR enters merge queue: rerun L1/UT/ST on group SHA, Desktop browser checks, the basic real shard, and isolated Desktop smoke |
+| L3 / `merge` | Reviewed PR enters merge queue: rerun L1/UT on group SHA, run full main `st` unless a verified `st-pr-proof` matches the exact candidate tree, plus Desktop browser checks, the basic real shard, and isolated Desktop smoke |
 | L4 / `daily` | **Nightly** dispatched by the project schedule or manually: L3 plus Linux external ST, Linux binary, Windows desktop installer, macOS ARM64 DMG/ZIP, Docker distribution gates, and the full scheduled real plan. The project-scheduled run signs and notarizes macOS artifacts; manual runs opt in with `sign-macos` |
 | L5 / `release` | Version tag push or manual **Release** dispatch. Runs L4 gates plus the active public BiomniBench-DA cases, with no historical baseline gate |
 | `package` | Manual Package workflow: L1 and builds for `linux-windows`, `macos`, `macos-signed`, or `all`; the `package-gate` check covers the selected builds |

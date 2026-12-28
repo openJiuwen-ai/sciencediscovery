@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { backendName } from '../test/support/tagged/execution.mjs';
 import { changedPaths, documentationOnly } from './changed-paths.mjs';
 import { assessVersionChange, VERSION_FILE, versionOf } from './release-version.mjs';
+import { canSkipMergeGroupSt } from './merge-st-reuse.mjs';
 
 import { selectDesktopSt, selectLegacySt } from './st-selection.mjs';
 import inventory from '../test/st-case-registry/st-inventory.json' with { type: 'json' };
@@ -71,7 +72,7 @@ export function route(
   backend = 'hyperbot',
   paths = null,
   packagePlatform = 'linux-windows',
-  { selfHostedMergeQueue = false, trustedPr = false, selfHostedManual = false, desktopSpecFiles, signMacos = false } = {},
+  { selfHostedMergeQueue = false, trustedPr = false, selfHostedManual = false, desktopSpecFiles, signMacos = false, skipMergeSt = false } = {},
 ) {
   if (!['pr', 'merge', 'daily', 'release', 'package'].includes(requested)) throw new Error(`Unknown CI profile: ${requested}`);
   // A fork cannot obtain credentials by changing a profile input. Queue
@@ -105,6 +106,9 @@ export function route(
   const docs_only = !packaging && ['pull_request', 'push', 'merge_group'].includes(event) && documentationOnly(paths);
   const usesDiff = ['pull_request', 'merge_group'].includes(event) && paths !== null;
   const stPaths = packaging || docs_only ? [] : usesDiff ? paths : null;
+  // The main `st` job runs full ST on pull requests, and skips on merge_group
+  // only when policy proves the exact candidate tree already passed full ST.
+  const run_st = !packaging && !docs_only && !(event === 'merge_group' && skipMergeSt === true);
   const { mocked: desktop_specs, system } = selectDesktopSt(stPaths, desktopSpecFiles);
   const stSuites = selectLegacySt(stPaths, inventory.entries, assignments);
   const desktop_ui_st = !docs_only && ['merge', 'daily', 'release'].includes(profile);
@@ -123,7 +127,7 @@ export function route(
     ? packagePlatform === 'macos-signed' || packagePlatform === 'all'
     : signMacos === true && desktop;
   return {
-    profile, backend: selectedBackend, test_layers: !packaging,
+    profile, backend: selectedBackend, test_layers: !packaging, run_st,
     desktop_specs, desktop_ui_st,
     st_paths: JSON.stringify(stPaths), st_suites: JSON.stringify(stSuites), desktop_system: JSON.stringify(system),
     mocked: !packaging && (desktop_ui_st || desktop_specs !== 'none'), real: !packaging && profile !== 'pr',
@@ -228,8 +232,9 @@ export function gate(profile, needs) {
     }
     return problems;
   }
-  const required = ['policy', 'l1', 'ut', 'st'];
+  const required = ['policy', 'l1', 'ut'];
   const optional = new Map([
+    ['st', needs.policy?.outputs?.run_st !== 'false'],
     ['desktop-mocked', needs.policy?.outputs?.desktop_ui_st === 'true' || needs.policy?.outputs?.desktop_specs !== 'none'],
     ['st-legacy', needs.policy?.outputs?.st_suites !== '[]'],
     ['desktop-system', needs.policy?.outputs?.desktop_system !== '[]'],
@@ -281,13 +286,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(`release version OK: ${VERSION_FILE} at ${versionOf(readFileSync(VERSION_FILE, 'utf8'))}`);
     }
     const routing = routingOptions(process.env, event);
+    const mergeSt = process.env.GITHUB_EVENT_NAME === 'merge_group'
+      ? await canSkipMergeGroupSt({ eventName: process.env.GITHUB_EVENT_NAME, payload: event, paths })
+      : { skip: false, reason: 'not a merge_group event' };
+    if (process.env.GITHUB_EVENT_NAME === 'merge_group') {
+      console.log(`merge-group full ST reuse: ${mergeSt.skip ? 'SKIP ST' : 'RUN ST'} (${mergeSt.reason})`);
+    }
     const result = route(
       process.env.GITHUB_EVENT_NAME,
       process.env.CI_REQUESTED_PROFILE || 'pr',
       process.env.CI_REQUESTED_BACKEND || 'hyperbot',
       paths,
       process.env.CI_REQUESTED_PACKAGE_PLATFORM || undefined,
-      routing,
+      { ...routing, skipMergeSt: mergeSt.skip },
     );
     if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
       console.log(`self-hosted PR routing: ${result.self_hosted_pr ? 'ON' : 'OFF'} (${routing.trustReason})`);

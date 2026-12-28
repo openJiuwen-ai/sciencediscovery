@@ -12,7 +12,7 @@ plans. Distribution jobs build and validate the deliverable artifacts.
 | --- | --- |
 | L1 | Every PR, including drafts, runs architecture, catalog, metadata, and documentation checks. Documentation-only changes use the documentation fast path. |
 | L2 / `pr` | Non-draft PRs add hermetic UT/ST and Linux binary and Docker gates. Changed paths can also select Desktop browser checks and manifest-driven ST groups. |
-| L3 / `merge` | The merge queue reruns L1, UT, and ST on the group SHA and adds Desktop mocked checks, UI-ST, the basic real shard, and the isolated Desktop smoke. Changed paths also select applicable system ST. |
+| L3 / `merge` | The merge queue reruns L1 and UT on the group SHA, runs the full main `st` job unless policy reuses a verified `st-pr-proof` artifact for the exact candidate tree (`CI_MERGE_ST_REUSE_ENABLED=false` opts out), and adds Desktop mocked checks, UI-ST, the basic real shard, and the isolated Desktop smoke. Changed paths select applicable legacy and Desktop system ST. |
 | L4 / `daily` | Nightly runs when dispatched by the project schedule or manually and adds the full scheduled real plan, Linux binary, Windows installer, macOS ARM64 DMG/ZIP, and Docker gates. Nightly also requires native real ST and Linux external ST. |
 | L5 / `release` | Release adds the active public release benchmark cases and requires Linux external ST. A passing version-tag run prepares the draft Release and its assets for maintainer publication. |
 | `package` | Manual packaging runs L1 and the selected distribution builds. |
@@ -387,8 +387,9 @@ Uploads of hidden result directories set `include-hidden-files: true`.
 
 UT and ST collect coverage on the same execution that produced their summaries.
 CI uploads the manifests and data as `ut-coverage` and `st-coverage`.
-`pnpm coverage:report` merges those layers without executing tests. The
-report reflects the affected ST selection for PR and merge-queue runs.
+`pnpm coverage:report` merges those layers without executing tests. Pull
+requests run the full main `st` plan, and `merge_group` either reuses a
+verified PR proof (skipping `st`) or runs the full main `st` plan.
 Desktop browser evidence is reported separately from Node and Python coverage.
 
 ```bash
