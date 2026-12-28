@@ -743,18 +743,25 @@ function placeDeliveries(
     // not a sentence the answer below took in, so leave it in stored order.
     if (entry.message.kind === "steer" && entry.message.steerStatus === "rejected") continue;
     const delivered = consumedBy.get(entry.message.id);
+    // A steer aimed at the streaming run belongs at the foot even when the
+    // consuming run's own record is not in `runs`: the accepted queued row
+    // names the consumer, but an ordinary send/start may not have refreshed
+    // the listing yet. Checking the message's own `runId` keeps it below the
+    // streaming answer in both shapes, and keeps the queued row id for the
+    // echo check while the pressed bubble is still on screen.
+    if (entry.message.kind === "steer" && entry.message.steerStatus !== "rejected"
+      && liveRunId !== undefined && entry.message.runId === liveRunId) {
+      held.add(entry.index);
+      deferred.push({ entry, runId: delivered?.id ?? liveRunId });
+      continue;
+    }
     if (delivered === undefined) {
       // A persisted steer names the run it was sent to even when no queued
       // delivery row stands for it (an explicit steer, or a queued steer whose
-      // response has not reached the client yet). Keep it at the foot while
-      // that run streams, and after its answer once the answer exists.
+      // response has not reached the client yet). After that run's answer
+      // exists, place it under the answer it guided.
       if (entry.message.kind === "steer" && entry.message.steerStatus !== "rejected"
         && entry.message.runId !== undefined) {
-        if (entry.message.runId === liveRunId) {
-          held.add(entry.index);
-          deferred.push({ entry, runId: entry.message.runId });
-          continue;
-        }
         const consumer = byId.get(entry.message.runId);
         const anchor = consumer?.assistantMessageId === undefined
           ? -1

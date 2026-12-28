@@ -1281,11 +1281,12 @@ test("a sentence whose bubble is still on screen is left to the bubble", () => {
   assert.equal(markup.match(/DELIVERED-SENTENCE/gu)?.length, 1, "drawn once, by the bubble");
 });
 
-test("a live steer persisted for the streaming run waits under that answer, not above the question", () => {
+test("a live steer persisted for the streaming run waits under that answer without the live run record", () => {
   // The stored order places a mid-turn steer before the answer it guided. While
   // that answer is still streaming, the row belongs at the foot, where the
-  // accepted press bubble stood; otherwise it jumps above the answer and then
-  // jumps back again as a duplicate when the turn settles.
+  // accepted press bubble stood; the ordinary live-send path may not have the
+  // consuming run in `runs` yet, only the consumed queued row. Otherwise the
+  // steer jumps above the answer and then back again when the turn settles.
   const steered: ChatMessage = {
     ...message("steer-1", "user", "LIVE-STEER"),
     kind: "steer",
@@ -1297,7 +1298,6 @@ test("a live steer persisted for the streaming run waits under that answer, not 
       steered,
     ]),
     runs: [
-      runRecord({ id: "run-live", userMessageId: "question-a" }),
       runRecord({
         consumedByRunId: "run-live",
         id: "run-queued",
