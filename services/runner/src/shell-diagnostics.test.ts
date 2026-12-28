@@ -204,6 +204,17 @@ test("read-only Operation not permitted is a neutral path denial, not a sandbox 
     assert.equal(diagnostic?.path, path, path);
     assert.doesNotMatch(diagnostic?.instruction ?? "", /\.\/(?:probe\.sh|tool)/u, path);
   }
+  // A resolved redirection to another path or an fd duplication (`2>&1`) does
+  // not corroborate a write to the denied script path.
+  for (const command of ["bash /Applications/probe.sh > /tmp/log", "bash /Applications/probe.sh 2>&1"]) {
+    const diagnostic = shellFailureDiagnostic(1, "bash: /Applications/probe.sh: Operation not permitted\n", "seatbelt", {
+      command,
+      cwd: "/workspace",
+      writableRoots: ["/workspace"],
+    });
+    assert.equal(diagnostic?.code, "SANDBOX_PATH_DENIED", command);
+    assert.equal(diagnostic?.path, "/Applications/probe.sh", command);
+  }
 });
 
 test("positive write-intent evidence keeps SANDBOX_WRITE_DENIED", () => {
@@ -232,6 +243,40 @@ test("positive write-intent evidence keeps SANDBOX_WRITE_DENIED", () => {
     { command: "printf x > ./out.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
   );
   assert.equal(unrelatedRedirect?.code, "SANDBOX_PATH_DENIED");
+  // Attached redirections and fd-prefixed forms are parsed as targets too.
+  const attached = shellFailureDiagnostic(
+    1,
+    "bash: /Applications/out: Operation not permitted\n",
+    "seatbelt",
+    { command: "printf x>/Applications/out", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(attached?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(attached?.path, "/Applications/out");
+  const fdAttached = shellFailureDiagnostic(
+    1,
+    "bash: /Applications/err: Operation not permitted\n",
+    "seatbelt",
+    { command: "printf x 2>/Applications/err", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(fdAttached?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(fdAttached?.path, "/Applications/err");
+  // An unresolved redirection target may be the path bash named in stderr.
+  const tilde = shellFailureDiagnostic(
+    1,
+    "bash: /Users/me/notes.txt: Operation not permitted\n",
+    "seatbelt",
+    { command: "printf x > ~/notes.txt", cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(tilde?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(tilde?.path, "/Users/me/notes.txt");
+  const variable = shellFailureDiagnostic(
+    1,
+    "bash: /Applications/out: Operation not permitted\n",
+    "seatbelt",
+    { command: 'printf x > "$OUT"', cwd: "/workspace", writableRoots: ["/workspace"] },
+  );
+  assert.equal(variable?.code, "SANDBOX_WRITE_DENIED");
+  assert.equal(variable?.path, "/Applications/out");
   // macOS BSD cp/mv write-denial wording names the destination (or its rename
   // destination), and keeps the destination path even when the source is
   // quoted/absolute.
