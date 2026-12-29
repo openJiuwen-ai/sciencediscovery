@@ -37,6 +37,7 @@ export function runtimePluginDefinitions<M extends RuntimeMessage>(options: {
       analysisPreflightEnabled: options.workspace.analysisPreflightEnabled,
       workflowProfiles: options.workspace.workflowProfiles,
       projectArtifactReadTool: options.workspace.projectArtifactReadTool,
+      compactFixedPrompt: options.workspace.compactFixedPrompt,
     }),
     ...(options.planStore ? [planPlugin<M>(options.planStore, [options.scope])] : []),
     ...(options.evolve ? [{

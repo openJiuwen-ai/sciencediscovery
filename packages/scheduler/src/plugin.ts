@@ -13,7 +13,7 @@ export interface SchedulingPolicy { dispatch: SubagentExecutionPort }
 export function schedulerPlugin<M extends RuntimeMessage>(
   ports: Pick<
     WorkspaceToolOptions,
-    "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "listSubagentArtifacts" | "analysisPreflightEnabled" | "workflowProfiles" | "projectArtifactReadTool"
+    "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "listSubagentArtifacts" | "analysisPreflightEnabled" | "workflowProfiles" | "projectArtifactReadTool" | "compactFixedPrompt"
   >,
   policy?: SchedulingPolicy,
 ): PluginDefinition<RuntimeContribution<M>> {

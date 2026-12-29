@@ -510,8 +510,10 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         },
       },
     } : runtimeOptions;
+    const eagerToolNames = new Set(this.options.eagerToolNames ?? []);
+    if ((this.config.planning ?? "todo") === "update_plan") eagerToolNames.add("update_plan");
     const registry = createToolRegistry(registryOptions, plugins, durable, {
-      deferTool: toolDeferral(this.options.eagerToolNames),
+      deferTool: toolDeferral(eagerToolNames),
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
       ...(trajectory.enabled ? { recordResult: (input) => trajectory.observe(input as never) } : {}),
     });

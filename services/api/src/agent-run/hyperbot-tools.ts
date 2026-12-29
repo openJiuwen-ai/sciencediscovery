@@ -191,7 +191,8 @@ export async function prepareHyperbotTools(
   // registry. Share the set create_skill's guard reads with both the registry
   // and the skill plugin; mark a load only after its native pages are complete.
   const loadedSkillIds = options.loadedSkillIds ?? new Set<string>();
-  const plugins = await startPluginScope({ ...options, loadedSkillIds }, durable, signal);
+  const hyperbotOptions: NativeAgentOptions = { ...options, projectArtifactReadTool, compactFixedPrompt: true };
+  const plugins = await startPluginScope({ ...hyperbotOptions, loadedSkillIds }, durable, signal);
   /** One disposition per proposed model call for this run (#2468 A10-01). */
   const dispositions = new ToolDispositionLedger();
   /** Creation targets refused before dispatch, for a narrow later hint (#2468 A9-04). */
@@ -203,10 +204,10 @@ export async function prepareHyperbotTools(
     // Bot without native web_search (or a failed grant read) still submits the
     // product web_search the Session enabled.
     const registry = createToolRegistry({
-      ...options, projectArtifactReadTool, loadedSkillIds, restrictSkillPackageReads: true,
-      webSearch: nativeSearch ? undefined : options.webSearch, ...(nativePageReader && { webFetch: undefined }),
+      ...hyperbotOptions, loadedSkillIds, restrictSkillPackageReads: true,
+      webSearch: nativeSearch ? undefined : hyperbotOptions.webSearch, ...(nativePageReader && { webFetch: undefined }),
     }, plugins, durable, {
-      deferTool: toolDeferral(options.eagerToolNames),
+      deferTool: toolDeferral(hyperbotOptions.eagerToolNames),
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
     });
     // Hyperbot's agent-native-skills plugin already offers read_skill. Submitting
@@ -228,8 +229,9 @@ export async function prepareHyperbotTools(
         if (description !== tool.description) return { ...tool, description };
       }
       if (tool.name !== "task" || typeof tool.description !== "string") return tool;
-      // Keep specialistId's parameter description as the single specialist list;
-      // strip the duplicate "Available specialists: …" block from the tool prose.
+      // Non-compact task prose can carry an "Available specialists: …" block;
+      // compact mode keeps the specialist and workflow ids in the schema and
+      // loads the full catalog on demand through list_specialists.
       const description = tool.description.replace(
         /\s*Choose specialistId by semantic match against specialist descriptions\. Set specialistId so the specialist's instructions, skills, and connectors are applied\. Available specialists: [\s\S]*$/,
         " Choose specialistId from the specialistId parameter; that field lists each specialist's description, skills, and connectors.",
@@ -277,8 +279,7 @@ export async function prepareHyperbotTools(
     });
     const names = new Set(submittedCatalog.map(({ name }) => name));
     const { systemPrompt: workspacePrompt } = composeSystemPrompt(
-      { ...options, projectArtifactReadTool, compactFixedPrompt: !options.eagerToolNames?.size,
-        runContract: undefined, specialists: undefined, disclosedToolNames: eagerNames },
+      { ...hyperbotOptions, runContract: undefined, specialists: undefined, disclosedToolNames: eagerNames },
       names,
       [],
       promptSections,
