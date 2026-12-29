@@ -33,14 +33,14 @@ import {
 } from "./fixtures.js";
 
 export type BackgroundKind = "execution" | "evolve" | "idea" | string;
-export type BackgroundStatus = "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" | "interrupted" | string;
+export type BackgroundStatus = "queued" | "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" | "interrupted" | string;
 
 export interface BackgroundTaskRecord {
   id: string;
   kind: BackgroundKind;
   title: string;
   status: BackgroundStatus;
-  startedAt: string;
+  startedAt?: string;
   finishedAt?: string;
   summary: string;
   actions?: string[];
@@ -94,7 +94,7 @@ export interface BackgroundMock {
   updateTask: (keyOrId: string, patch: Partial<BackgroundTaskRecord>) => BackgroundTaskRecord | undefined;
   addTask: (task: BackgroundTaskRecord) => void;
   removeTask: (keyOrId: string) => boolean;
-  updateSessionBackground: (background?: { active: number; blocked: number; paused: number }) => void;
+  updateSessionBackground: (background?: { active: number; blocked: number; paused: number; queued?: number }) => void;
   dispose: () => Promise<void>;
 }
 
@@ -122,7 +122,7 @@ export function m14BackgroundSession(over: Partial<SessionRecord> = {}): Session
   });
 }
 
-const ACTIVE_STATUSES = new Set(["running", "paused", "blocked"]);
+const ACTIVE_STATUSES = new Set(["queued", "running", "paused", "blocked"]);
 
 export function isActiveBackgroundStatus(status: string): boolean {
   return ACTIVE_STATUSES.has(status);
@@ -312,7 +312,8 @@ export async function installBackgroundMock(page: Page, options: BackgroundMockO
       };
       tasks = tasks.map((task, currentIndex) => currentIndex === index ? stopped : task);
       const nextCounts = computeCounts(tasks);
-      mock.updateSessionBackground({ active: nextCounts.active, blocked: nextCounts.blocked, paused: nextCounts.paused });
+      const queued = tasks.filter((task) => task.status === "queued").length;
+      mock.updateSessionBackground({ active: nextCounts.active, blocked: nextCounts.blocked, paused: nextCounts.paused, queued });
       await json(route, 200, { task: stopped });
       return;
     }

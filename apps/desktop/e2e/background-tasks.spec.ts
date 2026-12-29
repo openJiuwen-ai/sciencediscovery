@@ -328,7 +328,10 @@ test("E2E-M14-49: 畸形与边界负载按源码归一化且空任务不显示�
     await expect(sparseExec.locator(".background-task-title")).toContainText("sparse-1");
     await expect(sparseExec).toContainText("运行中");
     const sparseEvolve = backgroundRow(popover, "evolve:sparse-2");
-    await expect(sparseEvolve).toHaveClass(/is-running/);
+    await expect(sparseEvolve).toHaveClass(/is-queued/);
+    await expect(sparseEvolve).toContainText("排队中");
+    await expect(sparseEvolve.locator(".background-task-elapsed")).toHaveCount(0);
+    await expect(sparseEvolve.locator(".background-task-stop")).toHaveCount(1);
     await expect(sparseEvolve.locator(".background-task-title")).toContainText("sparse-2");
 
     // Status aliases map to the normalized status classes.
