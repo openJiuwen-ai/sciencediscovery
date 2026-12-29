@@ -8,7 +8,9 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { chmod, cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -174,4 +176,99 @@ test("the CLI lock holder releases the lock when its stdin closes (shell parent 
   assert.equal(await exited, 0);
   const afterClose = await acquireDataDirLock(dataDir);
   await afterClose.release();
+});
+
+test("the CLI lock holder works when invoked through a symlinked checkout path", async (t) => {
+  const realRoot = await createLauncherFixture();
+  const linkParent = await mkdtemp(join(tmpdir(), "sd-data-lock-link-"));
+  const linkRoot = join(linkParent, "checkout");
+  await symlink(realRoot, linkRoot, "dir");
+  t.after(async () => {
+    await rm(linkParent, { recursive: true, force: true });
+    await rm(realRoot, { recursive: true, force: true });
+  });
+  const dataDir = join(realRoot, "data");
+  const holder = spawn(process.execPath, [join(linkRoot, "scripts", "lib", "data-dir-lock.mjs"), dataDir], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  t.after(() => { if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL"); });
+  let stdout = "";
+  let stderr = "";
+  holder.stdout.on("data", (chunk) => { stdout += String(chunk); });
+  holder.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  const exited = new Promise((resolveExit) => holder.once("exit", (code) => resolveExit(code)));
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && !stdout.includes("LOCKED ")) {
+    if (holder.exitCode !== null) break;
+    await delay(20);
+  }
+  assert.match(stdout, /^LOCKED /, `symlinked holder did not acquire the lock: ${stderr}`);
+  await assert.rejects(acquireDataDirLock(dataDir), /dataDir is already in use \(dataDir lock busy\)/i);
+  holder.stdin.end();
+  assert.equal(await exited, 0);
+  const afterClose = await acquireDataDirLock(dataDir);
+  await afterClose.release();
+});
+
+test("start-stack.sh acquires the dataDir lock through a symlinked checkout path", async (t) => {
+  const realRoot = await createLauncherFixture();
+  const linkParent = await mkdtemp(join(tmpdir(), "sd-data-lock-sh-link-"));
+  const linkRoot = join(linkParent, "checkout");
+  await symlink(realRoot, linkRoot, "dir");
+  t.after(async () => {
+    await rm(linkParent, { recursive: true, force: true });
+    await rm(realRoot, { recursive: true, force: true });
+  });
+  const dataDir = join(realRoot, ".data");
+  const fakeBin = join(realRoot, "bin");
+  await mkdir(fakeBin);
+  for (const name of ["pnpm", "python3", "uv", "curl"]) {
+    const path = join(fakeBin, name);
+    await writeFile(path, "#!/bin/sh\nexit 0\n");
+    await chmod(path, 0o755);
+  }
+  const runResult = run(
+    "bash",
+    [join(linkRoot, "scripts", "start-stack.sh"), "--mode", "local", "--no-build", "--no-jiuwenswarm"],
+    {
+      cwd: linkRoot,
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        SCIENCE_DISCOVERY_DATA_DIR: dataDir,
+        SCIENCE_DISCOVERY_IGNORE_DOTENV: "1",
+      },
+    },
+  );
+  const code = await runResult.exited;
+  assert.equal(code, 1, runResult.output());
+  assert.doesNotMatch(runResult.output(), /could not acquire the dataDir lock|Timed out acquiring the dataDir lock/i);
+  assert.match(runResult.output(), /gateway is missing/i);
+  const lock = await acquireDataDirLock(dataDir);
+  await lock.release();
+});
+
+test("releasing an owner does not unlink a concurrent contender's fresh lock socket", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-data-lock-release-race-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataDir = join(root, "data");
+  const first = await acquireDataDirLock(dataDir);
+  const client = createConnection({ path: first.lockPath, allowHalfOpen: true });
+  client.on("error", () => {});
+  t.after(() => client.destroy());
+  await once(client, "connect");
+  const ended = new Promise((resolveEnd) => client.once("end", resolveEnd));
+  await Promise.race([ended, delay(1_000)]);
+  const releasing = first.release();
+  const second = await acquireDataDirLock(dataDir);
+  try {
+    client.destroy();
+    await releasing;
+    let third;
+    try { third = await acquireDataDirLock(dataDir); } catch { third = undefined; }
+    if (third) await third.release();
+    assert.equal(third, undefined, "a third stack must not acquire the lock while the second owner is live");
+  } finally {
+    await second.release();
+  }
 });

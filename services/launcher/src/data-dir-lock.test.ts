@@ -16,7 +16,9 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,4 +77,29 @@ test("a second process on the same dataDir is refused and a killed holder releas
   await exited;
   const afterCrash = await acquireDataDirLock(dataDir);
   await afterCrash.release();
+});
+
+test("releasing an owner does not unlink a concurrent contender's fresh lock socket", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-data-dir-lock-release-race-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataDir = join(root, "data");
+  const first = await acquireDataDirLock(dataDir);
+  const client = createConnection({ path: first.lockPath, allowHalfOpen: true });
+  client.on("error", () => {});
+  t.after(() => client.destroy());
+  await once(client, "connect");
+  const ended = new Promise<void>((resolveEnd) => client.once("end", () => resolveEnd()));
+  await Promise.race([ended, delay(1_000)]);
+  const releasing = first.release();
+  const second = await acquireDataDirLock(dataDir);
+  try {
+    client.destroy();
+    await releasing;
+    let third: Awaited<ReturnType<typeof acquireDataDirLock>> | undefined;
+    try { third = await acquireDataDirLock(dataDir); } catch { third = undefined; }
+    if (third) await third.release();
+    assert.equal(third, undefined, "a third stack must not acquire the lock while the second owner is live");
+  } finally {
+    await second.release();
+  }
 });

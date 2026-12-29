@@ -18,7 +18,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync 
 import { createConnection, createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const LOCK_FILE_NAME = ".sciencediscovery-stack.lock";
 // sun_path is 108 bytes including the NUL terminator on macOS/Linux.
@@ -159,7 +159,11 @@ function releaseReclaimGuard(endpoint) {
 
 function lockedHandle(info, server) {
   let released = false;
-  const cleanupSocket = () => {
+  // Drop the pathname before closing the listener. Once unlinked, a contender
+  // can bind a fresh socket immediately; this owner's deferred close callback
+  // must never unlink that new socket. (Unlinking after awaiting close let the
+  // old owner delete the next owner's live socket and admit a third stack.)
+  const releaseSocketPath = () => {
     if (info.kind === "unix") {
       try { rmSync(info.endpoint, { force: true }); } catch { /* already gone */ }
     }
@@ -171,16 +175,16 @@ function lockedHandle(info, server) {
     async release() {
       if (released) return;
       released = true;
+      releaseSocketPath();
       await new Promise((resolveClose) => {
         try { server.close(() => resolveClose()); } catch { resolveClose(); }
       });
-      cleanupSocket();
     },
     releaseSync() {
       if (released) return;
       released = true;
+      releaseSocketPath();
       try { server.close(); } catch { /* already closed */ }
-      cleanupSocket();
     },
   };
 }
@@ -252,8 +256,20 @@ async function runHolder(dataDir) {
   process.on("SIGINT", () => { void stop(); });
 }
 
-const invokedDirectly = process.argv[1]
-  && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+function physicalPath(filePath) {
+  const absolute = resolve(filePath);
+  try {
+    return typeof realpathSync.native === "function" ? realpathSync.native(absolute) : realpathSync(absolute);
+  } catch {
+    return absolute;
+  }
+}
+
+// Node resolves import.meta.url through symlinks while process.argv[1] keeps
+// the symlinked checkout path; compare physical paths so start-stack.sh still
+// runs the CLI holder when invoked through a symlinked repository root.
+const invokedDirectly = Boolean(process.argv[1])
+  && physicalPath(fileURLToPath(import.meta.url)) === physicalPath(process.argv[1]);
 if (invokedDirectly) {
   const dataDir = process.argv[2];
   if (!dataDir) {

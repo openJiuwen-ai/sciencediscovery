@@ -183,7 +183,11 @@ function releaseReclaimGuard(endpoint: string): void {
 
 function lockedHandle(info: LockInfo, server: Server): DataDirLock {
   let released = false;
-  const cleanupSocket = () => {
+  // Drop the pathname before closing the listener. Once unlinked, a contender
+  // can bind a fresh socket immediately; this owner's deferred close callback
+  // must never unlink that new socket. (Unlinking after awaiting close let the
+  // old owner delete the next owner's live socket and admit a third stack.)
+  const releaseSocketPath = () => {
     if (info.kind === "unix") {
       try { rmSync(info.endpoint, { force: true }); } catch { /* already gone */ }
     }
@@ -195,16 +199,16 @@ function lockedHandle(info: LockInfo, server: Server): DataDirLock {
     async release() {
       if (released) return;
       released = true;
+      releaseSocketPath();
       await new Promise<void>((resolveClose) => {
         try { server.close(() => resolveClose()); } catch { resolveClose(); }
       });
-      cleanupSocket();
     },
     releaseSync() {
       if (released) return;
       released = true;
+      releaseSocketPath();
       try { server.close(); } catch { /* already closed */ }
-      cleanupSocket();
     },
   };
 }
