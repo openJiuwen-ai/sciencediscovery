@@ -231,3 +231,111 @@ test("clearing connection fields preserves secrets until removal is explicitly s
     assert.equal(removed.gatewayToken, null);
   } finally { await act(async () => view.unmount()); }
 });
+
+const savedCatalog: HyperbotConnectionStatus = {
+  ...unconfigured,
+  configured: true,
+  missing: [],
+  source: "file",
+  hasToken: true,
+  hasGatewayToken: false,
+  url: "https://hyperbot.example.test",
+  modelRoute: "science-text",
+  model: "fixture-model",
+  toolCatalog: { id: "science-tools", version: "1" },
+};
+
+async function clickSave(view: ReactTestRenderer, label: string): Promise<void> {
+  const button = view.root.findAllByType("button").find(node => node.children.includes(label));
+  assert.ok(button);
+  await act(async () => { handler(button, "onClick"); });
+  await act(async () => { for (let tick = 0; tick < 8; tick += 1) await Promise.resolve(); });
+}
+
+for (const scenario of [
+  { clear: "version", locale: "en" as const, name: "catalog version cleared" },
+  { clear: "id", locale: "zh-CN" as const, name: "catalog ID cleared" },
+] as const) {
+  test(`a half-filled tool catalog (${scenario.name}) blocks save and keeps the saved catalog`, async () => {
+    setLanguage(scenario.locale);
+    const client = new Client(() => savedCatalog);
+    const view = await mount(<HyperbotSettings client={client} />);
+    const text = TEXT.settings.system.hyperbot;
+    try {
+      const label = scenario.clear === "id" ? text.toolCatalogId : text.toolCatalogVersion;
+      await act(async () => {
+        handler(view.root.findByProps({ "aria-label": label }), "onChange", { target: { value: " " } });
+      });
+      await clickSave(view, text.save);
+
+      assert.equal(client.calls.filter(call => call.method === "PUT").length, 0, "no PUT may erase the saved catalog");
+      assert.equal(client.calls.filter(call => call.method === "GET").length, 1, "the saved status was not reloaded");
+      assert.ok(view.root.findAll(node => node.props.role === "alert").length > 0, "the form shows an inline alert");
+      assert.ok(markup(view).includes(text.toolCatalogIncomplete), "the alert explains both catalog fields are needed");
+      assert.ok(markup(view).includes(text.statusConnected), "the saved connection stays visible");
+      assert.equal(view.root.findByProps({ "aria-label": text.toolCatalogId }).props.value, scenario.clear === "id" ? " " : "science-tools");
+      assert.equal(view.root.findByProps({ "aria-label": text.toolCatalogVersion }).props.value, scenario.clear === "version" ? " " : "1");
+    } finally {
+      await act(async () => view.unmount());
+    }
+  });
+}
+
+test("saving without editing a saved complete tool catalog sends it unchanged", async () => {
+  setLanguage("en");
+  const client = new Client(call => call.method === "PUT" ? savedCatalog : savedCatalog);
+  const view = await mount(<HyperbotSettings client={client} />);
+  const text = TEXT.settings.system.hyperbot;
+  try {
+    await clickSave(view, text.save);
+    const put = client.calls.find(call => call.method === "PUT");
+    assert.ok(put);
+    assert.deepEqual((put.body as HyperbotConnectionPatch).toolCatalog, { id: "science-tools", version: "1" });
+    assert.ok(!markup(view).includes(text.toolCatalogIncomplete));
+  } finally {
+    await act(async () => view.unmount());
+  }
+});
+
+test("a complete tool catalog edited in the form is saved as an id and version pair", async () => {
+  setLanguage("en");
+  const updated = { ...savedCatalog, toolCatalog: { id: "science-tools-v2", version: "2" } };
+  const client = new Client(call => call.method === "PUT" ? updated : savedCatalog);
+  const view = await mount(<HyperbotSettings client={client} />);
+  const text = TEXT.settings.system.hyperbot;
+  try {
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": text.toolCatalogId }), "onChange", { target: { value: " science-tools-v2 " } });
+      handler(view.root.findByProps({ "aria-label": text.toolCatalogVersion }), "onChange", { target: { value: " 2 " } });
+    });
+    await clickSave(view, text.save);
+    const put = client.calls.find(call => call.method === "PUT");
+    assert.ok(put);
+    assert.deepEqual((put.body as HyperbotConnectionPatch).toolCatalog, { id: "science-tools-v2", version: "2" });
+    assert.ok(!markup(view).includes(text.toolCatalogIncomplete));
+  } finally {
+    await act(async () => view.unmount());
+  }
+});
+
+test("clearing both catalog fields intentionally removes the saved tool catalog", async () => {
+  setLanguage("en");
+  const cleared = { ...savedCatalog };
+  delete cleared.toolCatalog;
+  const client = new Client(call => call.method === "PUT" ? cleared : savedCatalog);
+  const view = await mount(<HyperbotSettings client={client} />);
+  const text = TEXT.settings.system.hyperbot;
+  try {
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": text.toolCatalogId }), "onChange", { target: { value: " " } });
+      handler(view.root.findByProps({ "aria-label": text.toolCatalogVersion }), "onChange", { target: { value: " " } });
+    });
+    await clickSave(view, text.save);
+    const put = client.calls.find(call => call.method === "PUT");
+    assert.ok(put);
+    assert.equal((put.body as HyperbotConnectionPatch).toolCatalog, null);
+    assert.ok(!markup(view).includes(text.toolCatalogIncomplete));
+  } finally {
+    await act(async () => view.unmount());
+  }
+});
