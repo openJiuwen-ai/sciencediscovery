@@ -155,11 +155,12 @@ export interface MockOptions {
     reason?: string;
     truncated?: boolean;
     chains?: Record<string, JsonRecord>;
-    /** Per-scope answers for POST /api/memory/query/by-node-type. A key is
-     *  `${sessionId ?? "unscoped"}|${label}` or `${sessionId ?? "unscoped"}`.
-     *  When a key matches, its hits/reason/truncated answer instead of the
-     *  single global list, so a spec can model a scoped miss followed by an
-     *  unscoped hit, a truncated page, or a per-session failure. */
+    /** Per-scope answers for POST /api/memory/query/by-node-type, keyed
+     *  `${sessionId ?? "unscoped"}|${label}` (where `label` is a requested
+     *  node type). When a key matches, its hits/reason/truncated answer
+     *  instead of the single global list, so a spec can model a scoped miss
+     *  followed by an unscoped hit, a truncated page, or a per-session
+     *  failure. */
     pages?: Record<string, { hits?: JsonRecord[]; reason?: string; truncated?: boolean }>;
   };
   /** 设置 › 科学记忆, and the `memoryGraph` the health probe reports. A write

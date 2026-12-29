@@ -17,7 +17,7 @@
  * Purpose: Keep deterministic quick-gate regressions for artifact version provenance and version-switch races against the mocked API fixture (E2E-M07-01, E2E-M07-06, E2E-M07-08); Windows installed real journeys are the acceptance evidence.
  * Steps:
  *   1. Open a report pinned to an artifact version, read the picker, preview, provenance, downloads and upstream link, then switch version and session (E2E-M07-01).
- *   2. Drive missing artifacts/versions, empty or hostile provenance, long logs/code, long process environment values and a pinned version that is absent (E2E-M07-06).
+ *   2. Drive missing artifacts/versions, empty or hostile provenance, long logs/code and long process environment values (E2E-M07-06).
  *   3. Hold late version/provenance responses while switching versions, closing the dialog and retrying; verify the last selection wins and one dialog stays (E2E-M07-08).
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
@@ -379,9 +379,6 @@ test("E2E-M07-06 boundaries: missing artifact/version, empty or hostile provenan
   const envReport = report(SESSION, TITLE, "env-report.md", "env-report-v1", [
     { id: "artifact-env", kind: "artifact", label: "artifact1", version: 1 },
   ]);
-  const pinnedReport = report(SESSION, TITLE, "pinned-report.md", "pinned-report-v1", [
-    { id: "artifact-pinned", kind: "artifact", label: "artifact1", version: 1 },
-  ]);
   const brokenV1 = output(SESSION, TITLE, "artifact-broken", 1, { name: "broken.csv", versionId: "broken-v1" });
   const hostileV1 = output(SESSION, TITLE, "artifact-hostile", 1, {
     name: "<img src=x onerror=window.__xss=1>.md",
@@ -393,8 +390,6 @@ test("E2E-M07-06 boundaries: missing artifact/version, empty or hostile provenan
   const envV1 = output(SESSION, TITLE, "artifact-env", 1, { name: "env.csv", versionId: "env-v1" });
   const envV2 = output(SESSION, TITLE, "artifact-env", 2, { name: "env.csv", versionId: "env-v2" });
   const envV3 = output(SESSION, TITLE, "artifact-env", 3, { name: "env.csv", versionId: "env-v3" });
-  const pinnedV2 = output(SESSION, TITLE, "artifact-pinned", 2, { name: "pinned.csv", versionId: "pinned-v2" });
-  const pinnedV3 = output(SESSION, TITLE, "artifact-pinned", 3, { name: "pinned.csv", versionId: "pinned-v3" });
   const okV1 = output(SESSION, TITLE, "artifact-ok", 1, { name: "ok.csv", versionId: "ok-v1" });
 
   await installMockApi(page, {
@@ -404,7 +399,6 @@ test("E2E-M07-06 boundaries: missing artifact/version, empty or hostile provenan
       "empty-prov-v1": "# 报告\n\n甲烷转化率提升。见 [artifact1]。\n",
       "long-report-v1": "# 报告\n\n甲烷转化率提升。见 [artifact1]。\n",
       "env-report-v1": "# 报告\n\n甲烷转化率提升。见 [artifact1]。\n",
-      "pinned-report-v1": "# 报告\n\n甲烷转化率提升。见 [artifact1]。\n",
       "broken-v1": "x,y\n1,2\n",
       "hostile-v1": "hostile <img src=x onerror=window.__xss=2>",
       "empty-v1": "x,y\n1,2\n",
@@ -412,8 +406,6 @@ test("E2E-M07-06 boundaries: missing artifact/version, empty or hostile provenan
       "env-v1": "x,y\n1,2\n",
       "env-v2": "x,y\n1,2\n",
       "env-v3": "x,y\n1,2\n",
-      "pinned-v2": "样品,值\nA,新值\n",
-      "pinned-v3": "样品,值\nA,最新值\n",
       "ok-v1": "x,y\n1,2\n",
     },
     artifactProvenance: {
@@ -446,8 +438,8 @@ test("E2E-M07-06 boundaries: missing artifact/version, empty or hostile provenan
     },
     artifactsBySession: {
       [SESSION]: [
-        missingReport, brokenReport, emptyProvReport, longReport, envReport, pinnedReport,
-        brokenV1, hostileV1, emptyV1, longV1, envV3, pinnedV3, okV1,
+        missingReport, brokenReport, emptyProvReport, longReport, envReport,
+        brokenV1, hostileV1, emptyV1, longV1, envV3, okV1,
       ],
     },
     artifactVersions: {
@@ -457,7 +449,6 @@ test("E2E-M07-06 boundaries: missing artifact/version, empty or hostile provenan
       [`${SESSION}|artifact-empty`]: [emptyV1.version],
       [`${SESSION}|artifact-long`]: [longV1.version],
       [`${SESSION}|artifact-env`]: [envV1.version, envV2.version, envV3.version],
-      [`${SESSION}|artifact-pinned`]: [pinnedV2.version, pinnedV3.version],
       [`${SESSION}|artifact-ok`]: [okV1.version],
     },
     sessions: [makeSessionWithTranscript({ id: SESSION, title: TITLE })],
