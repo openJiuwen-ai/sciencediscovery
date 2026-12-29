@@ -20,7 +20,10 @@
 //      after sdbox exits (review F10: the grant/revoke of the resolved target);
 //  10. a junction retargeted while the child runs still has its ACE revoked
 //      from the ORIGINAL target — the revoke uses the path recorded at grant
-//      time and never re-resolves the link (review F11).
+//      time and never re-resolves the link (review F11);
+//  11. a root list larger than the grant-record budget is rejected before any
+//      ACE is written, so no explicit container ACE can outlive the launch
+//      unrecorded (review P1).
 //
 // Check 8 is a regression guard. A process-creation mitigation policy that
 // was once enabled here (WIN32K_SYSTEM_CALL_DISABLE) made every extension
@@ -245,17 +248,28 @@ for k, v in out.items():
     ], { stdio: ["ignore", "pipe", "pipe"] });
     let retargeted = false;
     let sawStarted = false;
-    const timer = setTimeout(() => {
-      // Act only after the child is running so the grant has already happened.
+    let retargetDone = false;
+    // Review P2: retarget only AFTER the child prints `started` — a fixed
+    // timer can fire before the grant on a slow start, leaving the old
+    // target never granted and the assertion vacuously true.
+    const retargetNow = () => {
+      if (retargetDone) return;
+      retargetDone = true;
       spawnSync("cmd.exe", ["/c", "rmdir", f11Link], { encoding: "utf8", timeout: 30_000 });
       const relink = spawnSync("cmd.exe", ["/c", "mklink", "/J", f11Link, f11New], { encoding: "utf8", timeout: 30_000 });
       retargeted = relink.status === 0;
-    }, 1500);
+    };
+    let buffered = "";
     proc.stdout.on("data", (chunk) => {
-      if (String(chunk).includes("started")) sawStarted = true;
+      buffered += String(chunk);
+      if (!sawStarted && buffered.includes("started")) {
+        sawStarted = true;
+        retargetNow();
+      }
     });
     proc.on("close", () => {
-      clearTimeout(timer);
+      // No `started` signal at all (child never ran): the check must fail,
+      // never pass on a retarget that happened before the grant.
       resolveRetarget(retargeted && sawStarted);
     });
   });
@@ -264,6 +278,27 @@ for k, v in out.items():
     f11Mklink.status === 0 && f11Retargeted && f11OldAfter === f11OldBefore,
     `mklink=${f11Mklink.status} retargeted=${f11Retargeted} before=${f11OldBefore.slice(0, 120)} after=${f11OldAfter.slice(0, 120)}`);
   try { rmSync(f11Base, { recursive: true, force: true }); } catch { /* ignore */ }
+
+  // 11. Review P1: every ACE must fit the grant-record table. A root list
+  //     larger than the budget (each root can consume two records: resolved
+  //     target + link) must be rejected BEFORE any ACE is written, so no
+  //     explicit container ACE can be left unrecorded. Pass 129 --ro roots
+  //     (the limit is 128) and assert: nonzero usage exit, and the SDDL of a
+  //     granted dir is byte-identical before and after.
+  const budgetDir = join(tmpdir(), `sdbx-budget-${process.pid}`);
+  mkdirSync(budgetDir, { recursive: true });
+  const budgetBefore = pathSddl(budgetDir);
+  const budgetArgs = ["--profile", `${profile}-budget`, "--rw", work, "--cwd", work];
+  for (let k = 0; k < 129; k++) budgetArgs.push("--ro", budgetDir);
+  const budgetRun = spawnSync(sdbox, [...budgetArgs, "--", python.executable, "-c", "print('should-not-run')"], {
+    encoding: "utf8", timeout: 60_000,
+  });
+  const budgetAfter = pathSddl(budgetDir);
+  check("oversized root list is rejected before any ACE (P1)",
+    budgetRun.status !== 0 && !/should-not-run/.test(budgetRun.stdout || "")
+      && budgetBefore.length > 0 && budgetAfter === budgetBefore,
+    `status=${budgetRun.status} before=${budgetBefore.slice(0, 100)} after=${budgetAfter.slice(0, 100)} err=${(budgetRun.stderr || "").trim().slice(0, 120)}`);
+  try { rmSync(budgetDir, { recursive: true, force: true }); } catch { /* ignore */ }
 } finally {
   try { rmSync(work, { recursive: true, force: true }); } catch { /* Windows may hold the python file briefly */ }
   try { rmSync(other, { recursive: true, force: true }); } catch { /* ignore */ }

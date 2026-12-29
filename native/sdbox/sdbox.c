@@ -176,9 +176,16 @@ static void grant_record_free(GrantRecord *record) {
   record->path = NULL;
 }
 
+static void revoke_one(const wchar_t *path, PSID sid);
+
 /* Grant `path`, recording every concrete path that received an ACE in
- * `records` (up to `maxRecords`) and its count in `recordCount`. On failure
- * nothing is recorded for this path (the caller revokes the earlier records). */
+ * `records` (up to `maxRecords`) and its count in `recordCount`. Every ACE
+ * placed by this call must be recorded: the caller revokes exactly what the
+ * records name, so an unrecorded ACE would outlive the launch (review P1).
+ * Returns E_OUTOFMEMORY when a record path cannot be allocated or the budget
+ * is exhausted before any ACE was written; returns the grant HRESULT when
+ * the ACE itself failed. On failure the caller revokes the records already
+ * accumulated. */
 static HRESULT grant_path(const wchar_t *path, PSID sid, DWORD accessMask,
                           GrantRecord *records, int maxRecords, int *recordCount) {
   wchar_t *target = final_path(path);
@@ -186,14 +193,13 @@ static HRESULT grant_path(const wchar_t *path, PSID sid, DWORD accessMask,
   int count = 0;
   HRESULT hr;
   if (_wcsicmp(target, path) == 0) {
+    /* One record slot must be available BEFORE the ACE is written. */
+    if (maxRecords < 1) { free(target); return E_OUTOFMEMORY; }
     hr = grant_one(target, sid, accessMask);
     if (SUCCEEDED(hr)) {
-      /* target is the resolved path (identical to path up to case) */
-      if (count < maxRecords) {
-        records[count].path = target;
-        target = NULL;
-        count++;
-      }
+      records[count].path = target;
+      target = NULL;
+      count++;
     }
   } else {
     /* The grant has to reach the target tree behind a junction/symlink; the
@@ -201,33 +207,44 @@ static HRESULT grant_path(const wchar_t *path, PSID sid, DWORD accessMask,
      * before the reparse point is followed). Try the target first. If its
      * DACL is not writable by us (a system-managed install such as Program
      * Files, whose default ACL already lets an AppContainer read it), fall
-     * back to the link path so the grant still succeeds. */
+     * back to the link path so the grant still succeeds.
+     *
+     * Two record slots are reserved up front (target + link) so neither
+     * ACE can be written without a record to revoke it later. */
+    if (maxRecords < 2) { free(target); return E_OUTOFMEMORY; }
     hr = grant_one(target, sid, accessMask);
     if (SUCCEEDED(hr)) {
-      if (count < maxRecords) {
-        records[count].path = target;
-        target = NULL;
-        count++;
-      }
-      if (SUCCEEDED(grant_one(path, sid, accessMask)) && count < maxRecords) {
-        /* best effort; only record what was really written */
+      records[count].path = target;
+      target = NULL;
+      count++;
+      if (SUCCEEDED(grant_one(path, sid, accessMask))) {
         records[count].path = _wcsdup(path);
-        if (records[count].path) count++;
+        if (!records[count].path) {
+          /* ACE was written but its record could not be allocated: undo it
+           * here and report a hard failure (never leave it unrecorded). */
+          revoke_one(path, sid);
+          *recordCount = count;
+          return E_OUTOFMEMORY;
+        }
+        count++;
       }
     } else {
       hr = grant_one(path, sid, accessMask);
-      if (SUCCEEDED(hr) && count < maxRecords) {
+      if (SUCCEEDED(hr)) {
         records[count].path = _wcsdup(path);
-        if (records[count].path) count++;
+        if (!records[count].path) {
+          revoke_one(path, sid);
+          *recordCount = count;
+          return E_OUTOFMEMORY;
+        }
+        count++;
       }
     }
   }
   free(target);
-  if (SUCCEEDED(hr)) *recordCount = count;
+  *recordCount = count;
   return hr;
 }
-
-static void revoke_one(const wchar_t *path, PSID sid);
 
 static void revoke_grants_recorded(GrantRecord *records, int count, PSID sid) {
   for (int k = 0; k < count; k++) {
@@ -783,6 +800,15 @@ int wmain(int argc, wchar_t **argv) {
   if (o.commandCount == 0) { errln(L"missing command after --"); usage(); return SDBOX_EXIT_USAGE; }
   if (!o.cwd) {
     errln(L"--cwd is required");
+    return SDBOX_EXIT_USAGE;
+  }
+
+  /* Every ACE this launch writes must fit in the grant-record table (review
+   * P1): each root can consume two slots (resolved target + link itself), so
+   * reject an oversized root list before any ACE, profile or child exists. */
+  if ((long)o.roCount + (long)o.rwCount > SDBOX_MAX_GRANT_RECORDS / 2) {
+    errln(L"too many --ro/--rw roots (%d + %d); the grant record limit is %d roots",
+          o.roCount, o.rwCount, SDBOX_MAX_GRANT_RECORDS / 2);
     return SDBOX_EXIT_USAGE;
   }
 
