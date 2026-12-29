@@ -6592,7 +6592,7 @@ export class SessionStore {
     const now = new Date().toISOString();
     if (governance.specialistId) {
       const specialist = this.getSpecialist(governance.specialistId);
-      if (!specialist) throw new Error("Specialist not found");
+      if (!specialist) throw new SessionStoreHttpError("Specialist not found", 404, "SPECIALIST_NOT_FOUND");
       if (options.requireEnabledSpecialist && specialist.enabled === false) {
         throw new SessionStoreHttpError("Specialist is disabled", 409, "SPECIALIST_DISABLED");
       }
@@ -8779,7 +8779,7 @@ export class SessionStore {
         throw new SessionStoreHttpError("Invalid Runner recovery policy", 400);
       }
       if (reviewMode !== undefined && reviewMode !== "auto" && reviewMode !== "manual") throw new Error("Invalid review mode");
-      if (specialistId && !this.getSpecialist(specialistId)) throw new Error("Specialist not found");
+      if (specialistId && !this.getSpecialist(specialistId)) throw new SessionStoreHttpError("Specialist not found", 404, "SPECIALIST_NOT_FOUND");
       const runnerSelection = this.sessionRunnerSelectionPatch(session.projectId, { runnerIds, remoteRunnerHostIds });
       session.settingsOverrides = nextSettings;
       if (hasOwn(changes, "title")) this.refinedSessionTitles.delete(session);

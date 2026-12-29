@@ -17,7 +17,7 @@ type Reply = { status: number; body: { error?: string } & Record<string, unknown
 describe("the Specialist routes answer a rejected input as a client error", () => {
   const cleanups: Array<() => unknown> = [];
   let server: Server;
-  let request!: (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<Reply>;
+  let request!: (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown) => Promise<Reply>;
   after(async () => {
     const ordered = cleanups.reverse();
     await Promise.all(ordered.map((cleanup) => cleanup()));
@@ -258,6 +258,46 @@ describe("the Specialist routes answer a rejected input as a client error", () =
     assert.equal(refused.body.code, "SPECIALIST_DISABLED");
     assert.deepEqual((await request("GET", path)).body, before.body);
     assert.equal((await request("GET", `/api/sessions/${first.body.id}`)).body.specialistId, specialist.body.id);
+  });
+
+  test("session creation rejects a nonexistent Specialist with 404 and creates no session", async () => {
+    const project = await request("POST", "/api/projects", { name: "Missing specialist create workspace" });
+    assert.equal(project.status, 201);
+    const path = `/api/projects/${project.body.id}/sessions`;
+    const before = await request("GET", path);
+    assert.equal(before.status, 200);
+    const refused = await request("POST", path, { title: "Unbound session", specialistId: "missing-abc123" });
+    assert.equal(refused.status, 404);
+    assert.equal(refused.body.error, "Specialist not found");
+    assert.equal(refused.body.code, "SPECIALIST_NOT_FOUND");
+    assert.deepEqual((await request("GET", path)).body, before.body, "a refused create must not add a session");
+  });
+
+  test("PATCH /api/sessions/:id rejects a nonexistent Specialist with 404 and keeps the existing binding", async () => {
+    const specialist = await request("POST", "/api/specialists", { name: "PATCH binding subject", description: "d", instructions: "i" });
+    assert.equal(specialist.status, 201);
+    const project = await request("POST", "/api/projects", { name: "PATCH binding workspace" });
+    assert.equal(project.status, 201);
+    const sessionsPath = `/api/projects/${project.body.id}/sessions`;
+    const bound = await request("POST", sessionsPath, { title: "Bound session", specialistId: specialist.body.id });
+    assert.equal(bound.status, 201);
+    const unbound = await request("POST", sessionsPath, { title: "Unbound session" });
+    assert.equal(unbound.status, 201);
+    assert.equal(unbound.body.specialistId, undefined);
+
+    const boundPatch = await request("PATCH", `/api/sessions/${bound.body.id}`, { specialistId: "missing-abc123" });
+    assert.equal(boundPatch.status, 404);
+    assert.equal(boundPatch.body.error, "Specialist not found");
+    assert.equal(boundPatch.body.code, "SPECIALIST_NOT_FOUND");
+    assert.equal((await request("GET", `/api/sessions/${bound.body.id}`)).body.specialistId, specialist.body.id,
+      "the existing specialist binding must survive a rejected PATCH");
+
+    const unboundPatch = await request("PATCH", `/api/sessions/${unbound.body.id}`, { specialistId: "missing-abc123" });
+    assert.equal(unboundPatch.status, 404);
+    assert.equal(unboundPatch.body.error, "Specialist not found");
+    assert.equal(unboundPatch.body.code, "SPECIALIST_NOT_FOUND");
+    assert.equal((await request("GET", `/api/sessions/${unbound.body.id}`)).body.specialistId, undefined,
+      "a rejected PATCH must not bind a previously unbound session");
   });
 
   test("prompt examples round-trip through the API and invalid examples are client errors", async () => {
