@@ -22,12 +22,15 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { _electron as electron, errors, expect, type ElectronApplication, type Page, type TestInfo } from "@playwright/test";
 
 import type { ModelProfile } from "../../packages/schema/src/index.ts";
 import { healthUrlForPorts, portsForEpoch, uiUrlForPorts, type StackPorts } from "../src/ports.ts";
 import { portAvailability, portOccupant } from "../../scripts/lib/stack-platform.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 export function createPackagedTestDirectory(prefix: string): string {
   const configuredRoot = process.platform === "win32" ? process.env.SD_E2E_TEMP_ROOT?.trim() : undefined;
@@ -519,7 +522,53 @@ export interface RealLlmCredentials {
   token: string;
 }
 
+const REAL_LLM_ENV_KEYS = [
+  "CI_ALLOW_REAL",
+  "E2E_REAL",
+  "E2E_LLM_BASE_URL",
+  "E2E_LLM_MODEL",
+  "E2E_LLM_TOKEN",
+  "E2E_LLM_API_VARIANT",
+  "E2E_LLM_VARIANT",
+] as const;
+
+/**
+ * Fill missing real-model variables from the repository root `.env`.
+ *
+ * Values already set in the process environment win, so CI secrets are never
+ * shadowed. Credential values are only placed into `process.env`; nothing is
+ * logged, returned or attached to a test report.
+ */
+export function loadRealLlmEnvFromDotEnv(env: NodeJS.ProcessEnv = process.env): void {
+  const configured = env.SD_E2E_ENV_FILE?.trim();
+  const candidates = [configured, resolve(here, "../../.env")].filter((value): value is string => Boolean(value));
+  const file = candidates.find((candidate) => existsSync(candidate));
+  if (!file) return;
+  let contents: string;
+  try {
+    contents = readFileSync(file, "utf8");
+  } catch {
+    return;
+  }
+  const allowed = new Set<string>(REAL_LLM_ENV_KEYS);
+  for (const rawLine of contents.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const assignment = line.startsWith("export ") ? line.slice("export ".length).trim() : line;
+    const separator = assignment.indexOf("=");
+    if (separator <= 0) continue;
+    const key = assignment.slice(0, separator).trim();
+    if (!allowed.has(key) || env[key]?.trim()) continue;
+    let value = assignment.slice(separator + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (value) env[key] = value;
+  }
+}
+
 export function requireRealLlmCredentials(info: TestInfo): RealLlmCredentials {
+  loadRealLlmEnvFromDotEnv();
   const missing: string[] = [];
   if (process.env.CI_ALLOW_REAL !== "1" && process.env.E2E_REAL !== "1") {
     missing.push("CI_ALLOW_REAL=1");
