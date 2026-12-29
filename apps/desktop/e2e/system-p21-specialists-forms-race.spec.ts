@@ -24,10 +24,10 @@
  */
 import { randomUUID } from "node:crypto";
 import { expect, test } from "./installed-fixture.js";
-import { P0_TAGS, closeSettings, openSettingsTab, prepareDesktopPage } from "./system-p0-helpers.js";
+import { P0_TAGS, closeSettings, openSession, openSettingsTab, prepareDesktopPage } from "./system-p0-helpers.js";
 
 test.describe("P21 Specialists UI depth and high-frequency form Dim 4/5/6 hardening", { tag: [...P0_TAGS] }, () => {
-  test("E2E-P21-SPEC-01 Specialist UI form rejects empty name without dirty records", async ({ page, installedState }) => {
+  test("E2E-P21-SPEC-01 a whitespace-only specialist name disables Save and creates no record", async ({ page, installedState }) => {
     const { product } = installedState;
     const before = await product.api("/api/specialists") as Array<{ id: string }>;
     await prepareDesktopPage(page, product);
@@ -35,9 +35,14 @@ test.describe("P21 Specialists UI depth and high-frequency form Dim 4/5/6 harden
     try {
       await dialog.getByRole("button", { name: "新增专家", exact: true }).click();
       const form = dialog.getByRole("region", { name: "新增专家", exact: true });
-      await form.getByRole("textbox", { name: "专家名称", exact: true }).fill("   ");
-      const saveBtn = form.getByRole("button", { name: /保存|创建/ }).first();
-      if (await saveBtn.isEnabled().catch(() => false)) await saveBtn.click();
+      const name = form.getByRole("textbox", { name: "专家名称", exact: true });
+      await form.getByLabel("描述", { exact: true }).fill("Whitespace validation fixture.");
+      await form.getByLabel("指令", { exact: true }).fill("Summarize the observation.");
+      const saveBtn = form.getByRole("button", { name: "保存", exact: true });
+      await name.fill("Valid specialist name");
+      await expect(saveBtn).toBeEnabled();
+      await name.fill("   ");
+      await expect(saveBtn).toBeDisabled();
       const after = await product.api("/api/specialists") as Array<{ id: string }>;
       expect(after.length).toBe(before.length);
     } finally {
@@ -114,44 +119,69 @@ test.describe("P21 Specialists UI depth and high-frequency form Dim 4/5/6 harden
   test("E2E-P21-SPEC-04 editing specialist instructions persists across reload", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
+    const name = `P21-SpecEdit-${suffix}`;
     const created = await product.api("/api/specialists", {
-      name: `P21-SpecEdit-${suffix}`,
+      name,
       description: "v1",
       instructions: `V1_${suffix}`,
       runtime: { kind: "native" },
     }, "POST") as { id: string };
     try {
-      await product.api(`/api/specialists/${encodeURIComponent(created.id)}`, {
-        name: `P21-SpecEdit-${suffix}`,
-        description: "v2",
-        instructions: `V2_${suffix}`,
-        runtime: { kind: "native" },
-      }, "PUT");
       await prepareDesktopPage(page, product);
+      const openEditor = async () => {
+        const settings = await openSettingsTab(page, product, "专家");
+        await settings.getByRole("button", { name: `查看专家「${name}」`, exact: true }).click();
+        await settings.getByRole("region", { name: "专家详情" }).getByRole("button", { name: "编辑", exact: true }).click();
+        return settings.getByRole("region", { name: "编辑专家" });
+      };
+      const form = await openEditor();
+      await expect(form.getByRole("textbox", { name: "指令", exact: true })).toHaveValue(`V1_${suffix}`);
+      await form.getByRole("textbox", { name: "指令", exact: true }).fill(`V2_${suffix}`);
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      await expect(form).toHaveCount(0);
       await page.reload();
-      const list = await product.api("/api/specialists") as Array<{ id: string; instructions?: string }>;
-      expect(JSON.stringify(list.find((s) => s.id === created.id))).toContain(`V2_${suffix}`);
+      const reopened = await openEditor();
+      await expect(reopened.getByRole("textbox", { name: "指令", exact: true })).toHaveValue(`V2_${suffix}`);
+      await reopened.getByRole("button", { name: "取消", exact: true }).click();
+      await closeSettings(page, page.getByRole("dialog", { name: "设置", exact: true }));
     } finally {
       await product.api(`/api/specialists/${encodeURIComponent(created.id)}`, undefined, "DELETE").catch(() => {});
     }
   });
 
-  test("E2E-P21-SPEC-05 two sessions preserve distinct bound specialists independently", async ({ installedState }) => {
+  test("E2E-P21-SPEC-05 two sessions preserve distinct specialists selected in the composer", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
-    const sA = await product.api("/api/specialists", { name: `P21-SA-${suffix}`, description: "A", instructions: "A", runtime: { kind: "native" } }, "POST") as { id: string };
-    const sB = await product.api("/api/specialists", { name: `P21-SB-${suffix}`, description: "B", instructions: "B", runtime: { kind: "native" } }, "POST") as { id: string };
+    const sA = await product.api("/api/specialists", { name: `P21-SA-${suffix}`, description: "A", instructions: "A", runtime: { kind: "native" } }, "POST") as { id: string; name: string };
+    const sB = await product.api("/api/specialists", { name: `P21-SB-${suffix}`, description: "B", instructions: "B", runtime: { kind: "native" } }, "POST") as { id: string; name: string };
     const p1 = await product.api("/api/projects", { name: `P21-P1-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     const p2 = await product.api("/api/projects", { name: `P21-P2-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     try {
-      await Promise.all([
-        product.api(`/api/sessions/${p1.firstSession.id}`, { specialistId: sA.id }, "PATCH"),
-        product.api(`/api/sessions/${p2.firstSession.id}`, { specialistId: sB.id }, "PATCH"),
-      ]);
-      const d1 = await product.api(`/api/sessions/${p1.firstSession.id}`) as { specialistId?: string; session?: { specialistId?: string } };
-      const d2 = await product.api(`/api/sessions/${p2.firstSession.id}`) as { specialistId?: string; session?: { specialistId?: string } };
-      expect(d1.specialistId ?? d1.session?.specialistId).toBe(sA.id);
-      expect(d2.specialistId ?? d2.session?.specialistId).toBe(sB.id);
+      await prepareDesktopPage(page, product);
+      const sessions = [p1, p2].map((entry, index) => ({
+        id: entry.firstSession.id, projectId: entry.project.id, title: `P21-Binding-${suffix}-${index}`,
+      }));
+      const openExperts = async () => {
+        await page.getByRole("button", { name: "会话设置", exact: true }).click();
+        await page.locator(".session-menu").getByRole("button", { name: /^专家/u }).click();
+        return page.locator(".session-menu-flyout.is-experts");
+      };
+      const chooseExpert = async (session: typeof sessions[number], expert: typeof sA) => {
+        await product.api(`/api/sessions/${session.id}`, { title: session.title }, "PATCH");
+        await openSession(page, product, session);
+        const flyout = await openExperts();
+        await flyout.locator(".expert-row").filter({ hasText: expert.name }).click();
+        await expect.poll(async () => (await product.api(`/api/sessions/${session.id}`)).specialistId).toBe(expert.id);
+      };
+      await chooseExpert(sessions[0]!, sA);
+      await chooseExpert(sessions[1]!, sB);
+      await page.reload();
+      for (const [session, expert] of [[sessions[0]!, sA], [sessions[1]!, sB]] as const) {
+        await openSession(page, product, session);
+        const flyout = await openExperts();
+        await expect(flyout.locator(".expert-row[aria-current=true]")).toContainText(expert.name);
+        await page.keyboard.press("Escape");
+      }
     } finally {
       await product.api(`/api/projects/${p1.project.id}`, { confirmationId: p1.project.id }, "DELETE").catch(() => {});
       await product.api(`/api/projects/${p2.project.id}`, { confirmationId: p2.project.id }, "DELETE").catch(() => {});
@@ -171,8 +201,13 @@ test.describe("P21 Specialists UI depth and high-frequency form Dim 4/5/6 harden
     try {
       await prepareDesktopPage(page, product);
       const dialog = await openSettingsTab(page, product, "专家");
-      await dialog.getByRole("searchbox").first().fill(name);
-      const card = dialog.locator(".settings-card, article").filter({ hasText: name }).first();
+      const search = dialog.locator(".specialist-toolbar").getByRole("searchbox", { name: "搜索", exact: true });
+      const cards = dialog.locator(".specialist-card");
+      await search.fill(`no-match-${suffix}`);
+      await expect(cards).toHaveCount(0);
+      await search.fill(name);
+      await expect(cards).toHaveCount(1);
+      const card = cards.filter({ hasText: name });
       await expect(card).toBeVisible({ timeout: 15_000 });
       await card.getByRole("button", { name: new RegExp(`「${name}」的操作|操作`) }).click();
       await page.getByRole("menuitem", { name: /删除/ }).click();
@@ -185,6 +220,11 @@ test.describe("P21 Specialists UI depth and high-frequency form Dim 4/5/6 harden
       await expect(card).toHaveCount(0, { timeout: 15_000 });
       deleted = true;
       await closeSettings(page, dialog);
+      await page.reload();
+      const reopened = await openSettingsTab(page, product, "专家");
+      await reopened.locator(".specialist-toolbar").getByRole("searchbox", { name: "搜索", exact: true }).fill(name);
+      await expect(reopened.locator(".specialist-card")).toHaveCount(0);
+      await closeSettings(page, reopened);
     } finally {
       if (!deleted) await product.api(`/api/specialists/${created.id}`, undefined, "DELETE").catch(() => {});
     }
@@ -318,7 +358,7 @@ test.describe("P21 Specialists UI depth and high-frequency form Dim 4/5/6 harden
       expect(createdIds).toHaveLength(1);
       await closeSettings(page, dialog);
     } finally {
-      for (const id of createdIds) await product.api(`/api/jiuwenswarm/skills-by-id/${encodeURIComponent(id)}`, undefined, "DELETE").catch(() => {});
+      for (const id of createdIds) await product.api(`/api/skills/${encodeURIComponent(id)}`, undefined, "DELETE");
     }
   });
 
@@ -358,7 +398,7 @@ test.describe("P21 Specialists UI depth and high-frequency form Dim 4/5/6 harden
       await closeSettings(page, dialog);
     } finally {
       await page.unroute("**/api/skills").catch(() => {});
-      if (id) await product.api(`/api/jiuwenswarm/skills-by-id/${encodeURIComponent(id)}`, undefined, "DELETE").catch(() => {});
+      if (id) await product.api(`/api/skills/${encodeURIComponent(id)}`, undefined, "DELETE");
     }
   });
 });

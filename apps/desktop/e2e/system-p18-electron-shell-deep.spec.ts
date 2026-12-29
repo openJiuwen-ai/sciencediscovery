@@ -22,15 +22,13 @@
  * Credentials: None.
  * CostSideEffects: Uses isolated temporary userData/dataDir only.
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { pathToFileURL } from "node:url";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, prepareDesktopPage } from "./system-p0-helpers.js";
-
-function findExe(): string {
-  return process.env.SD_INSTALLED_EXE?.trim() || "D:\\software\\sd\\ScienceDiscovery\\ScienceDiscovery.exe";
-}
 
 test.describe("P18 deep Electron shell hardening", { tag: [...P0_TAGS] }, () => {
   test("E2E-P18-NAV-01 will-navigate to external origin does not hijack app window", async ({ page, installedState }) => {
@@ -64,33 +62,30 @@ test.describe("P18 deep Electron shell hardening", { tag: [...P0_TAGS] }, () => 
     const { product } = installedState;
     await prepareDesktopPage(page, product);
     const originalOrigin = new URL(page.url()).origin;
+    const deniedFile = pathToFileURL(join(installedState.directory, "not-an-external-document.txt")).href;
 
     // 1. file:// link click must NOT navigate the main Electron window away from loopback origin.
-    await page.evaluate(async () => {
+    await page.evaluate(async (href) => {
       const a = document.createElement("a");
-      a.href = "file:///C:/Windows/System32/drivers/etc/hosts";
+      a.href = href;
       a.textContent = "bad-file";
       document.body.appendChild(a);
       a.click();
       a.remove();
       await new Promise((r) => setTimeout(r, 400));
-    });
+    }, deniedFile);
     expect(new URL(page.url()).origin).toBe(originalOrigin);
 
     // 2. openExternal bridge must reject javascript: and file: schemes cleanly (returns false).
-    const bridgeResults = await page.evaluate(async () => {
+    const bridgeResults = await page.evaluate(async (href) => {
       const fn = (window as any).sdShell?.openExternal;
-      if (typeof fn !== "function") return { available: false, js: false, file: false };
+      if (typeof fn !== "function") throw new Error("Missing sdShell.openExternal");
       return {
-        available: true,
-        js: await fn("javascript:alert(1)"),
-        file: await fn("file:///C:/Windows/System32/drivers/etc/hosts"),
+        js: await fn("javascript:void(0)"),
+        file: await fn(href),
       };
-    });
-    if (bridgeResults.available) {
-      expect(bridgeResults.js).toBe(false);
-      expect(bridgeResults.file).toBe(false);
-    }
+    }, deniedFile);
+    expect(bridgeResults).toEqual({ js: false, file: false });
     const shellAlive = await page.evaluate(() => Boolean(document.querySelector(".app-shell")));
     expect(shellAlive).toBe(true);
   });
@@ -116,21 +111,36 @@ test.describe("P18 deep Electron shell hardening", { tag: [...P0_TAGS] }, () => 
   });
 
   test("E2E-P18-LOCK-01 second ScienceDiscovery.exe launch with same userData exits cleanly under single-instance lock", async ({ page, installedState }) => {
-    const { product, userData, dataDir } = installedState;
+    const { product, child, userData, dataDir, directory } = installedState;
     await prepareDesktopPage(page, product);
-    const second = spawn(findExe(), [`--user-data-dir=${userData}`], {
-      env: { ...process.env, SCIENCE_DISCOVERY_DATA_DIR: dataDir },
+    const pagesBefore = page.context().pages();
+    const second = spawn(child.spawnfile, [`--user-data-dir=${userData}`], {
+      env: {
+        ...process.env,
+        APPDATA: join(directory, "AppData"),
+        LOCALAPPDATA: join(directory, "LocalAppData"),
+        SCIENCE_DISCOVERY_DATA_DIR: dataDir,
+      },
       stdio: "ignore",
       windowsHide: true,
     });
 
-    const exitCode = await new Promise<number | null>((resolve) => {
-      const timer = setTimeout(() => { second.kill(); resolve(-999); }, 15_000);
-      second.once("exit", (code) => { clearTimeout(timer); resolve(code); });
-    });
-
-    // Single-instance lock causes the duplicate instance to exit immediately without replacing the live app.
-    expect(exitCode).not.toBe(-999);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Second instance did not exit")), 15_000);
+      });
+      expect(await Promise.race([once(second, "exit"), timeout])).toEqual([0, null]);
+    } finally {
+      clearTimeout(timer);
+      if (second.exitCode === null && second.signalCode === null) second.kill();
+    }
+    const childPids = execFileSync("powershell.exe", ["-NoProfile", "-Command",
+      `Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${second.pid}' -ErrorAction Stop | Select-Object -ExpandProperty ProcessId`,
+    ], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+    expect(childPids.trim()).toBe("");
+    expect(child.exitCode).toBeNull();
+    expect(page.context().pages()).toEqual(pagesBefore);
     expect((await fetch(`${product.desktop}/api/health`)).ok).toBe(true);
     const shellAlive = await page.evaluate(() => Boolean(document.querySelector(".app-shell")));
     expect(shellAlive).toBe(true);
