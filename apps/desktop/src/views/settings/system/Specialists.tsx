@@ -22,6 +22,13 @@ interface Props {
 interface Page { connectors: ConnectorManifest[]; skills: SkillDescriptor[]; specialists: Specialist[] }
 type View = { kind: "list" } | { kind: "create" } | { kind: "detail" | "edit"; specialist: Specialist };
 
+function specialistsInView(specialists: Specialist[], source: SpecialistSource, query: string): Specialist[] {
+  const term = query.trim().toLocaleLowerCase();
+  return specialists.filter(s =>
+    (source === "all" || Boolean(s.builtIn) === (source === "official"))
+    && `${s.name} ${s.description}`.toLocaleLowerCase().includes(term));
+}
+
 function Badges({ specialist }: { specialist: Specialist }) {
   const labels = TEXT.settings.system.specialists;
   // The stored mode decides what the run uses; an empty specific list therefore
@@ -90,10 +97,12 @@ export function SpecialistsSettings({ client, onConfirm, onSubpageChange, onTry 
       loaded.reload();
     } catch (reason) { report(reason); } finally { setBusy(false); }
   };
-  const setAll = async (next: boolean) => {
+  const setAll = async (next: boolean, targets: Specialist[]) => {
     if (!loaded.value) return;
+    const pending = targets.filter(specialist => (specialist.enabled !== false) !== next);
+    if (pending.length === 0) return;
     setBusy(true); setNotice(undefined);
-    try { for (const specialist of loaded.value.specialists) if ((specialist.enabled !== false) !== next) await updateSpecialist(client, specialist.id, { enabled: next }); }
+    try { for (const specialist of pending) await updateSpecialist(client, specialist.id, { enabled: next }); }
     catch (reason) { report(reason); } finally { loaded.reload(); setBusy(false); }
   };
   const remove = (specialist: Specialist) => onConfirm({ accept: TEXT.menu.delete, body: labels.deleteBody(specialist.name), eyebrow: labels.heading, title: labels.deleteTitle(specialist.name), onAccept: () => {
@@ -110,27 +119,32 @@ export function SpecialistsSettings({ client, onConfirm, onSubpageChange, onTry 
       onCancel={() => setView(view.kind === "edit" ? { kind: "detail", specialist: view.specialist } : { kind: "list" })}
       onSaved={saved => { setNotice({ error: false, message: view.kind === "create" ? labels.created : labels.updated }); setView({ kind: "detail", specialist: saved }); loaded.reload(); }} />
       : view.kind === "detail" ? <SpecialistDetail specialist={view.specialist} page={page} busy={busy} onBack={() => setView({ kind: "list" })} onEdit={() => setView({ kind: "edit", specialist: view.specialist })} onToggle={next => void toggle(view.specialist, next)} onDelete={() => remove(view.specialist)} onTry={prompt => void tryRole(view.specialist, prompt)} />
-        : <div className="specialist-page">
-          <header className="specialist-page-heading"><h2>{labels.heading}</h2><p>{labels.help}</p></header>
-          <div className="settings-catalog-toolbar specialist-toolbar">
-            <SpecialistSourceTabs value={source} onChange={setSource} panelId="specialist-list" counts={{ all: page.specialists.length, mine: page.specialists.filter(s => !s.builtIn).length, official: page.specialists.filter(s => s.builtIn).length }} />
-            <div className="settings-catalog-actions">
-              <BulkToggles busy={busy || page.specialists.length === 0} onAll={next => void setAll(next)} variant="toolbar" />
-              <CatalogSearch label={labels.search} value={query} onChange={setQuery} />
-              <button className="pill-button is-dark" disabled={busy} type="button" onClick={() => { setNotice(undefined); setView({ kind: "create" }); }}>{labels.add}</button>
+        : (() => {
+          const visibleSpecialists = specialistsInView(page.specialists, source, query);
+          const enableDisabled = !visibleSpecialists.some(specialist => specialist.enabled === false);
+          const disableDisabled = !visibleSpecialists.some(specialist => specialist.enabled !== false);
+          return <div className="specialist-page">
+            <header className="specialist-page-heading"><h2>{labels.heading}</h2><p>{labels.help}</p></header>
+            <div className="settings-catalog-toolbar specialist-toolbar">
+              <SpecialistSourceTabs value={source} onChange={setSource} panelId="specialist-list" counts={{ all: page.specialists.length, mine: page.specialists.filter(s => !s.builtIn).length, official: page.specialists.filter(s => s.builtIn).length }} />
+              <div className="settings-catalog-actions">
+                <BulkToggles busy={busy || page.specialists.length === 0} disableDisabled={disableDisabled} enableDisabled={enableDisabled} onAll={next => void setAll(next, visibleSpecialists)} variant="toolbar" />
+                <CatalogSearch label={labels.search} value={query} onChange={setQuery} />
+                <button className="pill-button is-dark" disabled={busy} type="button" onClick={() => { setNotice(undefined); setView({ kind: "create" }); }}>{labels.add}</button>
+              </div>
             </div>
-          </div>
-          <div aria-labelledby={`specialist-source-tab-${source}`} className="specialist-grid" id="specialist-list" role="tabpanel">
-            {page.specialists.filter(s => (source === "all" || Boolean(s.builtIn) === (source === "official")) && `${s.name} ${s.description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(specialist => <article className="specialist-card settings-card" key={specialist.id}>
-              <button className="specialist-card-open" type="button" aria-label={labels.view(specialist.name)} onClick={() => { setNotice(undefined); setView({ kind: "detail", specialist }); }}>
-                <span className="specialist-identity"><SpecialistMark name={specialist.name} /><span><strong>{specialist.name}</strong><Badges specialist={specialist} /></span></span><span className="specialist-card-description">{specialist.description}</span>
-              </button>
-              <div className="specialist-card-controls"><Switch disabled={busy} label={`${specialist.name} · ${labels.enabled}`} value={specialist.enabled !== false} onChange={next => void toggle(specialist, next)} /><SpecialistActions name={specialist.name} enabled={specialist.enabled !== false} canDelete={!specialist.builtIn} busy={busy} onTry={() => void tryRole(specialist)} onDelete={() => remove(specialist)} /></div>
-            </article>)}
-          </div>
-          {page.specialists.filter(s => (source === "all" || Boolean(s.builtIn) === (source === "official")) && `${s.name} ${s.description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).length === 0 ? <p className="specialist-empty">{labels.noResults}</p> : null}
-          <p className="specialist-reviewer-note" data-testid="built-in-reviewer">{TEXT.reviewer.title} · {labels.reviewerUse}</p>
-        </div>}
+            <div aria-labelledby={`specialist-source-tab-${source}`} className="specialist-grid" id="specialist-list" role="tabpanel">
+              {visibleSpecialists.map(specialist => <article className="specialist-card settings-card" key={specialist.id}>
+                <button className="specialist-card-open" type="button" aria-label={labels.view(specialist.name)} onClick={() => { setNotice(undefined); setView({ kind: "detail", specialist }); }}>
+                  <span className="specialist-identity"><SpecialistMark name={specialist.name} /><span><strong>{specialist.name}</strong><Badges specialist={specialist} /></span></span><span className="specialist-card-description">{specialist.description}</span>
+                </button>
+                <div className="specialist-card-controls"><Switch disabled={busy} label={`${specialist.name} · ${labels.enabled}`} value={specialist.enabled !== false} onChange={next => void toggle(specialist, next)} /><SpecialistActions name={specialist.name} enabled={specialist.enabled !== false} canDelete={!specialist.builtIn} busy={busy} onTry={() => void tryRole(specialist)} onDelete={() => remove(specialist)} /></div>
+              </article>)}
+            </div>
+            {visibleSpecialists.length === 0 ? <p className="specialist-empty">{labels.noResults}</p> : null}
+            <p className="specialist-reviewer-note" data-testid="built-in-reviewer">{TEXT.reviewer.title} · {labels.reviewerUse}</p>
+          </div>;
+        })()}
     {notice ? <div className={`specialist-notice${notice.error ? " is-error row-note" : " is-success"}`} role={notice.error ? "alert" : "status"}><span>{notice.message}</span><button type="button" aria-label={TEXT.settings.close} onClick={() => setNotice(undefined)}>×</button></div> : null}
   </>}</LoadGate>;
 }
