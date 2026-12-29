@@ -363,6 +363,18 @@ async function run() {
       return 2;
     }
 
+    if (!opts.installer && process.platform === "win32" && (opts.tier === "l5" || opts.m13)) {
+      const resourcesPath = join(dirname(exePath), "resources");
+      const versionPath = join(resourcesPath, "version.json");
+      if (!existsSync(versionPath)) {
+        throw new Error(`Windows packaged L5/M13 requires a HyperBot payload; missing ${versionPath}`);
+      }
+      const build = JSON.parse(readFileSync(versionPath, "utf8"));
+      if (build.agentBackend !== "hyperbot") {
+        throw new Error(`Windows packaged L5/M13 requires a HyperBot payload (agentBackend=${build.agentBackend ?? "unknown"})`);
+      }
+    }
+
     const reportPath = resolve(runDir, "playwright-results.json");
     const osTag = process.platform === "win32" ? "@os:windows" : "@os:macos";
     const tierTag = opts.m14 ? "@suite:m14" : opts.tier === "l5" ? "@tier:l5" : "@tier:l4";
@@ -431,14 +443,15 @@ async function run() {
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
     const m14Expected = 18;
     const m14Summary = opts.m14 && report ? summarizeReportTests(report) : undefined;
+    const m13Summary = opts.m13 && report ? summarizeReportTests(report) : undefined;
     const expected = opts.m13 ? 44
       : opts.m14 ? m14Expected
         : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m11State ? 2
           : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
             : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
               : process.platform === "win32" ? 19 : 2;
-    const m13Passed = Boolean(report && (report.stats?.expected ?? 0) + (report.stats?.skipped ?? 0) === expected
-      && report.stats?.unexpected === 0 && report.stats?.flaky === 0);
+    const m13Passed = Boolean(report && report.stats?.expected === expected && report.stats?.unexpected === 0
+      && report.stats?.skipped === 0 && report.stats?.flaky === 0);
     const passed = opts.m14
       ? pw.status === 0 && uninstallOk && installedProcessesStopped && m14Summary !== undefined
         && m14Summary.total === m14Expected && m14Summary.failed === 0 && m14Summary.flaky === 0
@@ -446,15 +459,33 @@ async function run() {
       : pw.status === 0 && uninstallOk && installedProcessesStopped && (opts.m13
         ? m13Passed
         : report?.stats?.expected === expected && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0);
+    const m13Blocked = Boolean(opts.m13 && !passed && pw.status === 0 && uninstallOk && installedProcessesStopped
+      && m13Summary !== undefined && m13Summary.total === expected && m13Summary.failed === 0 && m13Summary.flaky === 0
+      && m13Summary.unannotatedSkipped === 0 && m13Summary.blocked > 0);
     const allBlocked = opts.m14 && passed && m14Summary?.blocked === m14Expected;
-    const result = passed ? (opts.m14 && m14Summary.blocked > 0 ? (allBlocked ? "BLOCKED" : "PASS_WITH_BLOCKED") : "PASS") : "FAIL";
+    const result = opts.m14
+      ? (passed ? (m14Summary.blocked > 0 ? (allBlocked ? "BLOCKED" : "PASS_WITH_BLOCKED") : "PASS") : "FAIL")
+      : opts.m13
+        ? (passed ? "PASS" : m13Blocked ? "BLOCKED" : "FAIL")
+        : (passed ? "PASS" : "FAIL");
+    const exitCode = opts.m13 && !passed ? (m13Blocked ? 2 : 1) : passed ? 0 : 1;
+    const status = opts.m14
+      ? (allBlocked ? "blocked" : passed ? "passed" : "failed")
+      : opts.m13
+        ? (passed ? "passed" : m13Blocked ? "blocked" : "failed")
+        : (passed ? "passed" : "failed");
     writeSummary(resultsRoot, {
       mode: opts.m13 ? "packaged-m13" : "packaged",
       platform: process.platform,
       executable: exePath,
-      status: allBlocked ? "blocked" : passed ? "passed" : "failed",
+      status,
       result,
-      ...(opts.m13 ? { suite: "m13", blocked: report?.stats?.skipped ?? null, expectedTests: expected } : {}),
+      ...(opts.m13 ? {
+        suite: "m13",
+        blocked: m13Summary?.blocked ?? report?.stats?.skipped ?? null,
+        expectedTests: expected,
+        caseSummary: m13Summary,
+      } : {}),
       playwrightExitCode: pw.status,
       uninstallOk,
       installedProcessesStopped,
@@ -466,9 +497,9 @@ async function run() {
         ? { cleanupFailure: [uninstallFailure, processCleanupFailure].filter(Boolean).join("; ") }
         : {}),
       reportStats: report?.stats ?? null,
-      exitCode: passed ? 0 : 1,
+      exitCode,
     });
-    return passed ? 0 : 1;
+    return exitCode;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     primaryFailure = message;
