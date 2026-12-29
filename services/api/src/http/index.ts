@@ -332,7 +332,7 @@ import {
   isIdeaTreeExecutorSkill,
 } from "@sciencediscovery/idea-tree";
 
-import { isDeliveredRun, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
+import { isDeliveredRun, PROXY_SERVER_LIMIT_CODE, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { ExternalWorkspaceError } from "../store/external-workspace.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
@@ -6726,6 +6726,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       else if (code === "SKILL_VALIDATION") sendError(response, 400, message);
       else if (skillLibraryStatus !== undefined) sendError(response, skillLibraryStatus, message);
       else if (code === "INVALID_WEB_SETTINGS") sendError(response, 400, message);
+      // The 50-server proxy registry cap is a caller-visible limit; the store
+      // tags it so a wording change cannot turn it back into a generic 500.
+      else if (code === PROXY_SERVER_LIMIT_CODE) sendError(response, 400, message);
       // `normalizeSandboxNetworkSettings` tags every rejection with this code,
       // so the status follows the code rather than the prose of a message a
       // later edit could reword. Only the validation is tagged: a catalog write
