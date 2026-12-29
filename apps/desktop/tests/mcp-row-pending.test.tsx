@@ -492,19 +492,21 @@ test("the details sheet shows its row saving inline and stays closable", async (
 });
 
 test("Use by default waits for an Enable service save in the details sheet and works afterwards", async () => {
-  const api = fakeClient({ servers: [server("custom-a", "Alpha")] });
+  const api = fakeClient({ servers: [server("custom-a", "Alpha", { enabled: false })] });
   const renderer = await mount(api);
   try {
     await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Alpha") }).props.onClick(); await flush(); });
     const dialog = detailDialog(renderer.root);
     const service = switchByLabel(dialog, `Alpha · ${t.enableService}`);
-    assert.equal(service.props["aria-checked"], true);
+    assert.equal(service.props["aria-checked"], false, "the server starts disabled");
 
     await act(async () => { service.props.onClick(); await flush(); });
     assert.equal(api.gates.length, 1);
     assert.equal(api.gates[0]!.id, "custom-a");
+    assert.equal((api.calls.find((call) => call.method === "PUT" && call.path === "/api/mcp/servers/custom-a")!.body as { enabled: boolean }).enabled, true);
 
     const updated = detailDialog(renderer.root);
+    assert.equal(switchByLabel(updated, `Alpha · ${t.enableService}`).props["aria-checked"], true, "Enable service turns on immediately");
     const useByDefault = switchByLabel(updated, t.useByDefault);
     assert.equal(useByDefault.props["aria-checked"], false);
     assert.equal(useByDefault.props.disabled, true, "Use by default is disabled while Enable service saves");
@@ -515,6 +517,7 @@ test("Use by default waits for an Enable service save in the details sheet and w
 
     await act(async () => { api.gates[0]!.gate.resolve(); await flush(30); });
     const settled = detailDialog(renderer.root);
+    assert.equal(switchByLabel(settled, `Alpha · ${t.enableService}`).props["aria-checked"], true, "the server stays enabled after the save");
     const enabledDefault = switchByLabel(settled, t.useByDefault);
     assert.equal(enabledDefault.props.disabled, false, "Use by default re-enables once the save completes");
     assert.equal(enabledDefault.props["aria-checked"], false);
