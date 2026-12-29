@@ -51,6 +51,7 @@ from . import events
 from .acceptance import paired_evidence
 from .cancellation import (
     CAUSE_TEXT,
+    BaselineCancelled,
     cancelled_reason,
     cancelled_text,
     is_cancelled,
@@ -442,6 +443,13 @@ class PuctEngine:
                     max_seconds=_MAX_SECONDS,
                     **common,
                 )
+        except BaselineCancelled as cancelled:
+            # The baseline evaluation was stopped before any expansion. That is
+            # a user stop, not an initial-program failure, so finalize as
+            # stopped with the stop reason and no failed search record.
+            reporter._stop_reason = cancelled.reason or reporter._cancellation_reason()
+            reporter.finish("stopped")
+            return
         except RuntimeError as error:
             # `PuctTreeAggregator.seed` refuses a root that will not run, and the
             # engine surfaces it here. Every score in the search is relative to
@@ -919,10 +927,17 @@ class _Reporter:
                 f"the most common reason was: {common}",
             ))
 
-        best = self.tree.best()
+        if self._is_stopped() and not self._stop_reason:
+            # `finish` also runs on paths that never saw a framework outcome
+            # (for example a stop during baseline seeding); the gate knows why.
+            self._stop_reason = self._cancellation_reason()
+        # A cancelled baseline leaves the tree unseeded: there is no root to
+        # report or score, but the terminal event still has to close the run.
+        best = self.tree.best() if self.tree.nodes else None
         test_score: Optional[float] = None
         gate_evidence: Optional[Dict[str, Any]] = None
-        if status != "failed" and best.program.valid and self.domain.test_shards:
+        if (status != "failed" and best is not None and best.program.valid
+                and self.domain.test_shards):
             test_score, gate_evidence, stopped = self._final_held_out(best)
             if stopped:
                 # A stop that landed while the held-out evaluation was running.
@@ -932,7 +947,7 @@ class _Reporter:
                 # one fact that explains both the retry and the missing score.
                 status = "stopped"
                 self._stop_reason = stopped
-        elif status != "failed" and best.program.valid:
+        elif status != "failed" and best is not None and best.program.valid:
             # Said out loud rather than left to be inferred from a field that is
             # simply absent: a run that reserved no held-out cases cannot make a
             # claim about improvement, and that is different from a claim that
@@ -945,7 +960,9 @@ class _Reporter:
             ))
 
         self.emit(events.search_finished(
-            status, best.index if best.program.valid else None, len(self.tree.nodes),
+            status,
+            best.index if best is not None and best.program.valid else None,
+            len(self.tree.nodes),
             best_test_score=test_score,
             gate_evidence=gate_evidence,
             stop_reason=self._stop_reason,
@@ -957,8 +974,9 @@ class _Reporter:
             dropped_expansions=self.dropped_expansions,
             dropped_reasons=self.dropped_reasons,
         ))
-        log.info("run %s finished: status=%s nodes=%d best=%d",
-                 self.spec.search_id, status, len(self.tree.nodes), best.index)
+        log.info("run %s finished: status=%s nodes=%d best=%s",
+                 self.spec.search_id, status, len(self.tree.nodes),
+                 best.index if best is not None else None)
 
     def _final_held_out(
         self, best: Node,
