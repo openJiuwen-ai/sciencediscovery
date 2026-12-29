@@ -19,13 +19,13 @@
  *   1. Reject blank/whitespace key submissions and cancels without overwriting or sending requests.
  *   2. Save a Unicode/multiline key trimmed once and keep deletion confirmation side-effect free.
  *   3. Reject malformed settings payloads through the mocked settings API.
- *   4. Drive the product's own search-gateway handler in-process: missing/wrong bearer 401, invalid query/count 400
- *      and zero upstream provider calls, plus a legal boundary request.
- * Environment: Isolated Desktop Vite app with deterministic local API mocks; the search-gateway boundary runs the
- *   product's own HTTP handler in-process with a fake provider and counts upstream calls.
+ *   4. Exercise the loopback search-gateway contract fixture: missing/wrong bearer 401, invalid query/count 400
+ *      and zero provider calls, plus a legal boundary request.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks; the search-gateway boundary runs a
+ *   loopback contract fixture in-process and counts provider calls.
  * Type: mocked
  * LLM: none; deterministic fixture transcripts.
- * WebSearch: local mocked settings and an in-process fake search provider; no external network.
+ * WebSearch: local mocked settings and an in-process loopback search-gateway fixture; no external network.
  * PaperSources: none
  * MCP: none
  * OtherExternal: an ephemeral loopback HTTP server bound by this spec.
@@ -33,12 +33,11 @@
  * CostSideEffects: isolated browser state and in-process temporary server only.
  *
  * Final-case mapping: auxiliary E2E-M13-05 (realRequired=false). Windows acceptance for these boundaries lives in
- * E2E-M13-WIN-02 (packaged-m13-01-websearch-test.spec.ts). Native TTL/fetchProvider are API robustness assertions
- * only and are never asserted as HyperBot search requirements.
+ * E2E-M13-WIN-02 (packaged-m13-01-websearch-test.spec.ts); the real gateway handler is covered by services/api
+ * tests. Native TTL/fetchProvider are API robustness assertions only and are never asserted as HyperBot search
+ * requirements.
  */
 import { randomUUID } from "node:crypto";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 
 import { expect, test } from "@playwright/test";
 import {
@@ -51,8 +50,8 @@ import {
   expectRouteHit,
   installWebSettingsMock,
   openSettingsGroup,
+  startHyperbotSearchGatewayFixture,
 } from "./m13-fixtures.js";
-import { handleHyperbotSearchGateway } from "../../../services/api/src/http/hyperbot-search.ts";
 
 test.beforeEach(async ({ page }) => {
   test.setTimeout(120_000);
@@ -72,29 +71,8 @@ function row(dialog: import("@playwright/test").Locator, title: string) {
 test("E2E-M13-05 Hyperbot key form and search-gateway input boundaries are rejected without side effects", async ({ page }) => {
   await installMockApi(page, { sessions: [makeSession()] });
   const web = await installWebSettingsMock(page, { secrets: { deepseek: "m13-existing-secret" } });
-  const upstreamCalls: Array<{ provider: string }> = [];
   const gatewayToken = `m13-gateway-${randomUUID()}`;
-  const server: Server = createServer((request, response) => {
-    void handleHyperbotSearchGateway(request, response, new URL(request.url ?? "/", "http://localhost"), gatewayToken, {
-      getWebSettings: () => ({
-        deepseekEnabled: false,
-        fetchCacheTtlSeconds: 86_400,
-        fetchProvider: "jina",
-        freeSearchEngines: { "brave-html": false, bing: false, duckduckgo: true, keenable: false },
-        paidSearchProviders: [],
-        providers: [],
-        proxyPolicy: "inherit",
-        searchCacheTtlSeconds: 3_600,
-      }),
-      getWebProviderApiKey: () => undefined,
-      resolveProxy: () => ({ mode: "direct" }),
-    }, async (provider) => {
-      upstreamCalls.push({ provider: String(provider) });
-      return [{ content: "snippet", title: "Loopback", url: "https://example.test/loopback" }];
-    }).catch(() => { response.writeHead(500); response.end(); });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const gatewayUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/hyperbot-search/v1/tools/search`;
+  const gateway = await startHyperbotSearchGatewayFixture(gatewayToken);
   try {
     await page.goto("/");
     const dialog = await openSettingsGroup(page, "联网搜索");
@@ -157,7 +135,7 @@ test("E2E-M13-05 Hyperbot key form and search-gateway input boundaries are rejec
     expectRouteHit(web.calls, "web settings API");
 
     // Search gateway input boundary: auth and body validation reject before any provider call.
-    const callGateway = (body: unknown, token: string | undefined) => fetch(gatewayUrl, {
+    const callGateway = (body: unknown, token: string | undefined) => fetch(gateway.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -183,13 +161,13 @@ test("E2E-M13-05 Hyperbot key form and search-gateway input boundaries are rejec
       expect(rejectedInput.status, JSON.stringify(body).slice(0, 60)).toBe(400);
       await rejectedInput.body?.cancel();
     }
-    expect(upstreamCalls, "invalid requests must not invoke any upstream provider").toEqual([]);
+    expect(gateway.upstreamCalls, "invalid requests must not invoke any upstream provider").toEqual([]);
 
     const legal = await callGateway({ count: 1, query: "legal boundary" }, gatewayToken);
     expect(legal.status).toBe(200);
     const payload = await legal.json() as { results: Array<{ title: string }> };
     expect(payload.results[0]?.title).toBe("Loopback");
-    expect(upstreamCalls).toEqual([{ provider: "duckduckgo" }]);
+    expect(gateway.upstreamCalls).toEqual([{ provider: "duckduckgo" }]);
 
     // Native-only TTL/fetchProvider fields are exercised as API robustness, not HyperBot requirements.
     const nativeFields = await page.evaluate(async () => {
@@ -202,7 +180,7 @@ test("E2E-M13-05 Hyperbot key form and search-gateway input boundaries are rejec
     });
     expect(nativeFields).toBe(400);
   } finally {
-    await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
+    await gateway.close();
     await web.unroute();
   }
 });

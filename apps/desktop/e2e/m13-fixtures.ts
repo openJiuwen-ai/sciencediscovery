@@ -22,6 +22,9 @@
  * actually sent. Every route handler counts its own hits and the caller can
  * assert `calls.length >= 1` before `page.unroute`-ing.
  */
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { expect, type Page, type Route } from "@playwright/test";
 
 import { CREATED_AT, type JsonRecord } from "./fixtures.js";
@@ -415,4 +418,73 @@ export async function openSettingsGroup(
  *  cannot hide a page that never called the API it was supposed to test. */
 export function expectRouteHit(calls: ReadonlyArray<unknown>, label: string): void {
   expect(calls.length, `${label} must have hit its intercepted route at least once`).toBeGreaterThanOrEqual(1);
+}
+
+export interface HyperbotSearchGatewayFixture {
+  url: string;
+  upstreamCalls: Array<{ provider: string }>;
+  close: () => Promise<void>;
+}
+
+/**
+ * Loopback stand-in for the documented Hyperbot search-gateway input contract:
+ * missing/wrong bearer 401, invalid query/count 400 before any provider call,
+ * and a legal boundary request that invokes the fake provider once. The real
+ * gateway handler is covered by services/api tests and E2E-M13-WIN-02; keeping
+ * this auxiliary fixture in desktop/e2e avoids a cross-package source import
+ * and does not depend on server build output in the mocked E2E job.
+ */
+export async function startHyperbotSearchGatewayFixture(token: string): Promise<HyperbotSearchGatewayFixture> {
+  const upstreamCalls: Array<{ provider: string }> = [];
+  const server: Server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", "http://localhost");
+      const json = (status: number, body: unknown) => {
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(body));
+      };
+      if (url.pathname !== "/internal/hyperbot-search/v1/tools/search" || request.method !== "POST") {
+        json(404, { error: "Not found" });
+        return;
+      }
+      const authorization = request.headers.authorization;
+      const presented = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
+      if (presented !== token) {
+        json(401, { error: "Unauthorized" });
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      let body: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+        body = parsed as Record<string, unknown>;
+      } catch {
+        json(400, { error: "Invalid search request" });
+        return;
+      }
+      const { query, count } = body;
+      if (typeof query !== "string" || !query.trim() || query.length > 2000 ||
+          typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 20) {
+        json(400, { error: "Invalid search request" });
+        return;
+      }
+      upstreamCalls.push({ provider: "duckduckgo" });
+      json(200, { results: [{ title: "Loopback", url: "https://example.test/loopback", snippet: "snippet", date: "" }] });
+    })().catch(() => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}/internal/hyperbot-search/v1/tools/search`,
+    upstreamCalls,
+    close: () => new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    }),
+  };
 }
