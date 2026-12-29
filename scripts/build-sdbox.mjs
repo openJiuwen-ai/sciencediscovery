@@ -15,6 +15,7 @@
 // 0/1 without writing the executable.
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,4 +87,5 @@ if (!existsSync(output)) {
   console.error(`build-sdbox: expected output missing: ${output}`);
   process.exit(1);
 }
-console.log(`build-sdbox: wrote ${output}`);
+const builtSha256 = createHash("sha256").update(readFileSync(output)).digest("hex");
+console.log(`build-sdbox: wrote ${output} (sha256 ${builtSha256})`);

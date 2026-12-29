@@ -14,7 +14,13 @@
 //   5. --probe reports appcontainer=ok;
 //   6. --timeout-ms returns 124 and kills the child;
 //   7. a sandboxed process cannot read another --rw root it was not given;
-//   8. the interpreter's C-library extensions still load (ssl, ctypes, hashlib).
+//   8. the interpreter's C-library extensions still load (ssl, ctypes, hashlib);
+//   9. a --ro root that is a junction resolves to its target (the child reads
+//      through it) and no ACE is left behind on either the link or the target
+//      after sdbox exits (review F10: the grant/revoke of the resolved target);
+//  10. a junction retargeted while the child runs still has its ACE revoked
+//      from the ORIGINAL target — the revoke uses the path recorded at grant
+//      time and never re-resolves the link (review F11).
 //
 // Check 8 is a regression guard. A process-creation mitigation policy that
 // was once enabled here (WIN32K_SYSTEM_CALL_DISABLE) made every extension
@@ -26,7 +32,7 @@
 // Requires sdbox.exe (node scripts/build-sdbox.mjs) and a python executable
 // reachable on PATH (set SD_CHECK_PYTHON to override).
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -68,6 +74,20 @@ function check(name, ok, detail = "") {
 
 function sdboxRun(extra, args, timeout = 60_000) {
   return spawnSync(sdbox, [...extra, ...args], { encoding: "utf8", timeout });
+}
+
+/**
+ * The SDDL of a path's DACL, read by PowerShell's Get-Acl. A junction is read
+ * as the link itself (the .NET provider does not follow it for the security
+ * descriptor) so a leftover explicit ACE for the container SID on either the
+ * link or the target shows up here.
+ */
+function pathSddl(path) {
+  const result = spawnSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-Command",
+    `(Get-Acl -LiteralPath '${path.replaceAll("'", "''")}').Sddl`,
+  ], { encoding: "utf8", timeout: 30_000 });
+  return (result.stdout || "").trim();
 }
 
 try {
@@ -151,6 +171,99 @@ for k, v in out.items():
   check("ssl/ctypes/hashlib load", /ssl=OpenSSL/.test(extensionText),
     `${extensionText.trim()} ${extensionRun.stderr || ""}`.trim());
   check("hashlib digests", /sha256=2d7116/.test(extensionText), extensionText.trim());
+
+  // 9. A --ro root that is a junction: the grant must reach the target tree
+  //    behind the reparse point (the child reads through the link), and the
+  //    revoke must take the ACE back off both the link and the target — a
+  //    container SID left on the target tree would be a permanent hole.
+  const junctionBase = mkdtempSync(join(tmpdir(), "sdbx-junction-"));
+  const junctionTarget = join(junctionBase, "target");
+  const junctionLink = join(junctionBase, "link");
+  mkdirSync(junctionTarget);
+  writeFileSync(join(junctionTarget, "through.txt"), "through-junction");
+  const mklink = spawnSync("cmd.exe", ["/c", "mklink", "/J", junctionLink, junctionTarget], {
+    encoding: "utf8", timeout: 30_000,
+  });
+  const linkSddlBefore = pathSddl(junctionLink);
+  const targetSddlBefore = pathSddl(junctionTarget);
+  let junctionText = "";
+  let junctionStatus = undefined;
+  if (mklink.status === 0) {
+    const junctionRun = sdboxRun([
+      "--profile", `${profile}-junction`,
+      "--rw", work,
+      ...pythonRoots,
+      "--ro", junctionLink,
+      "--cwd", work,
+    ], ["--", python.executable, "-c",
+      `import sys; print(open(r"${join(junctionLink, "through.txt")}", "r").read())`]);
+    junctionText = junctionRun.stdout || "";
+    junctionStatus = junctionRun.status;
+  }
+  const linkSddlAfter = pathSddl(junctionLink);
+  const targetSddlAfter = pathSddl(junctionTarget);
+  check("junction --ro root is readable through the link", mklink.status === 0 && junctionStatus === 0
+    && /through-junction/.test(junctionText),
+    `mklink=${mklink.status} run=${junctionStatus} out=${junctionText.trim()} ${mklink.stderr || ""}`.trim());
+  // Exact SDDL equality before/after: the grant added an explicit ACE for the
+  // container SID and the revoke must have removed it again — on the link and
+  // on the resolved target alike.
+  check("junction link carries no ACE after exit", linkSddlBefore.length > 0 && linkSddlAfter === linkSddlBefore,
+    `before=${linkSddlBefore.slice(0, 120)} after=${linkSddlAfter.slice(0, 120)}`);
+  check("junction target carries no ACE after exit", targetSddlBefore.length > 0 && targetSddlAfter === targetSddlBefore,
+    `before=${targetSddlBefore.slice(0, 120)} after=${targetSddlAfter.slice(0, 120)}`);
+  try { rmSync(junctionBase, { recursive: true, force: true }); } catch { /* ignore */ }
+
+  // 10. Review F11: the revoke must use the target captured at grant time, not
+  //     re-resolve the link. Retarget the junction from the parent while the
+  //     container child sleeps inside the launch: a revoke that calls
+  //     final_path() again now sees the NEW target, removes the ACE there and
+  //     leaves the explicit container ACE on the old target (t1) forever.
+  //     Runs asynchronously because the parent has to act mid-launch.
+  const f11Base = mkdtempSync(join(tmpdir(), "sdbx-f11-"));
+  const f11Old = join(f11Base, "old-target");
+  const f11New = join(f11Base, "new-target");
+  const f11Link = join(f11Base, "link");
+  mkdirSync(f11Old);
+  mkdirSync(f11New);
+  writeFileSync(join(f11Old, "a.txt"), "old");
+  writeFileSync(join(f11New, "a.txt"), "new");
+  const f11Mklink = spawnSync("cmd.exe", ["/c", "mklink", "/J", f11Link, f11Old], {
+    encoding: "utf8", timeout: 30_000,
+  });
+  const f11OldBefore = pathSddl(f11Old);
+  const f11Child = join(work, "f11-child.py");
+  writeFileSync(f11Child, "import time\nprint('started', flush=True)\ntime.sleep(4)\nprint('done')\n");
+  const f11Retargeted = await new Promise((resolveRetarget) => {
+    const proc = spawn(sdbox, [
+      "--profile", `${profile}-f11`,
+      "--rw", work,
+      ...pythonRoots,
+      "--ro", f11Link,
+      "--cwd", work,
+      "--", python.executable, f11Child,
+    ], { stdio: ["ignore", "pipe", "pipe"] });
+    let retargeted = false;
+    let sawStarted = false;
+    const timer = setTimeout(() => {
+      // Act only after the child is running so the grant has already happened.
+      spawnSync("cmd.exe", ["/c", "rmdir", f11Link], { encoding: "utf8", timeout: 30_000 });
+      const relink = spawnSync("cmd.exe", ["/c", "mklink", "/J", f11Link, f11New], { encoding: "utf8", timeout: 30_000 });
+      retargeted = relink.status === 0;
+    }, 1500);
+    proc.stdout.on("data", (chunk) => {
+      if (String(chunk).includes("started")) sawStarted = true;
+    });
+    proc.on("close", () => {
+      clearTimeout(timer);
+      resolveRetarget(retargeted && sawStarted);
+    });
+  });
+  const f11OldAfter = pathSddl(f11Old);
+  check("retargeted junction child ran and left no ACE on the old target (F11)",
+    f11Mklink.status === 0 && f11Retargeted && f11OldAfter === f11OldBefore,
+    `mklink=${f11Mklink.status} retargeted=${f11Retargeted} before=${f11OldBefore.slice(0, 120)} after=${f11OldAfter.slice(0, 120)}`);
+  try { rmSync(f11Base, { recursive: true, force: true }); } catch { /* ignore */ }
 } finally {
   try { rmSync(work, { recursive: true, force: true }); } catch { /* Windows may hold the python file briefly */ }
   try { rmSync(other, { recursive: true, force: true }); } catch { /* ignore */ }

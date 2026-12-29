@@ -617,6 +617,7 @@ if (dialect.family === "darwin") {
 // before the installer is produced (the packaging script passes it); an
 // unflagged assemble only stages it when present, so a local staging build
 // without a C compiler still works. A darwin payload never carries it.
+let sdboxSha256;
 if (dialect.family === "darwin") {
   if (expectSdbox) {
     fail("--expect-sdbox was passed for a darwin payload: sdbox.exe is the Windows AppContainer launcher and is never staged for darwin — check the build script's platform gating");
@@ -625,7 +626,14 @@ if (dialect.family === "darwin") {
 } else if (existsSync(sdboxSource)) {
   await mkdir(dirname(sdboxPayload), { recursive: true });
   await copyFile(sdboxSource, sdboxPayload);
-  say(`staged Windows AppContainer launcher at ${relative(out, sdboxPayload)}`);
+  // Record the build-time SHA256 of the binary this installer ships (issue
+  // #2884 acceptance #2, review F12): the shipped sdbox.exe must be tie-able
+  // to the build that produced it, so the manifest carries its hash next to
+  // micromambaSha256. A later audit compares this against the installer's
+  // payload. Hash the staged copy, not the source, so the recorded value is
+  // exactly what the payload contains.
+  sdboxSha256 = createHash("sha256").update(await readFile(sdboxPayload)).digest("hex");
+  say(`staged Windows AppContainer launcher at ${relative(out, sdboxPayload)} (sha256 ${sdboxSha256})`);
 } else if (expectSdbox) {
   fail(`sdbox.exe is required for this package but ${relative(repo, sdboxSource)} is absent; run node scripts/build-sdbox.mjs first (it needs a C compiler such as zig)`);
 } else {
@@ -2158,6 +2166,10 @@ const manifest = {
   agentBackend,
   piecesMB: pieces,
   micromambaSha256: createHash("sha256").update(mmBuf).digest("hex"),
+  // Build-time SHA256 of the staged sdbox.exe (review F12, #2884 acceptance
+  // #2), or absent when no launcher was staged (darwin / unflagged build
+  // without a compiler). Matches the bytes the payload carries.
+  ...(sdboxSha256 ? { sdboxSha256 } : {}),
   // #897 §2 first half: record the precompiled set so bootstrap can verify the
   // COPY against what this build actually shipped. The counts come from the A6
   // walk above (no second traversal). byRegion is keyed by the payload's

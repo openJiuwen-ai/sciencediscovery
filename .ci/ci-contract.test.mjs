@@ -596,6 +596,14 @@ test("Windows distribution gate builds the native Electron installer", async () 
     "assemble-backend must honour SD_EXPECT_SDBOX so the packaging script can require the launcher");
   assert.match(assembleBackend, /join\(backendOut, "native", "sdbox", "sdbox\.exe"\)/,
     "the launcher must be staged where start-stack.mjs's bundledSdboxPath looks for it (native/sdbox/sdbox.exe under the backend)");
+  // Review F12 (#2884 acceptance #2): the shipped installer binary must be
+  // tie-able to the build that produced it. assemble records the staged
+  // sdbox.exe's SHA256 in version.json next to micromambaSha256. Pinned here
+  // so the hash cannot be dropped back out of the manifest.
+  assert.match(assembleBackend, /sdboxSha256 = createHash\("sha256"\)\.update\(await readFile\(sdboxPayload\)\)\.digest\("hex"\)/,
+    "assemble-backend must hash the staged sdbox.exe payload with SHA256");
+  assert.match(assembleBackend, /\.\.\.\(sdboxSha256 \? \{ sdboxSha256 \} : \{\}\)/,
+    "version.json must record sdboxSha256 when the launcher was staged");
 
   // ?. because an upload step may carry no `name:` — `archive: false` takes a
   // single file and names the artifact after it.

@@ -51,6 +51,10 @@
 #define SDBOX_EXIT_SPAWN 125
 #define SDBOX_EXIT_USAGE 2
 
+/* Upper bound on the ACE placements one launch can record: each --ro/--rw can
+ * contribute at most two (resolved target + link itself). */
+#define SDBOX_MAX_GRANT_RECORDS 256
+
 typedef struct {
   const wchar_t *profile;
   const wchar_t **ro;
@@ -157,28 +161,79 @@ static HRESULT grant_one(const wchar_t *path, PSID sid, DWORD accessMask) {
   return HRESULT_FROM_WIN32(err);
 }
 
-static HRESULT grant_path(const wchar_t *path, PSID sid, DWORD accessMask) {
+/* One ACE placement made by this launch: the path the ACE was actually
+ * written on, captured at grant time. Revoke applies it verbatim — it must
+ * never re-resolve a junction/symlink, because the link may have been
+ * retargeted or removed between grant and cleanup (review F11), and a second
+ * final_path() would then revoke the new target (or fall back to the link)
+ * and leave the explicit AppContainer ACE on the old target tree forever. */
+typedef struct {
+  wchar_t *path;
+} GrantRecord;
+
+static void grant_record_free(GrantRecord *record) {
+  free(record->path);
+  record->path = NULL;
+}
+
+/* Grant `path`, recording every concrete path that received an ACE in
+ * `records` (up to `maxRecords`) and its count in `recordCount`. On failure
+ * nothing is recorded for this path (the caller revokes the earlier records). */
+static HRESULT grant_path(const wchar_t *path, PSID sid, DWORD accessMask,
+                          GrantRecord *records, int maxRecords, int *recordCount) {
   wchar_t *target = final_path(path);
   if (!target) return E_OUTOFMEMORY;
+  int count = 0;
+  HRESULT hr;
   if (_wcsicmp(target, path) == 0) {
-    HRESULT hr = grant_one(target, sid, accessMask);
-    free(target);
-    return hr;
-  }
-  /* The grant has to reach the target tree behind a junction/symlink; the link
-   * itself may also need its own ACE (its directory listing is checked before
-   * the reparse point is followed). Try the target first. If its DACL is not
-   * writable by us (a system-managed install such as Program Files, whose
-   * default ACL already lets an AppContainer read it), fall back to the link
-   * path so the grant still succeeds. */
-  HRESULT hr = grant_one(target, sid, accessMask);
-  if (SUCCEEDED(hr)) {
-    (void)grant_one(path, sid, accessMask); /* best effort */
+    hr = grant_one(target, sid, accessMask);
+    if (SUCCEEDED(hr)) {
+      /* target is the resolved path (identical to path up to case) */
+      if (count < maxRecords) {
+        records[count].path = target;
+        target = NULL;
+        count++;
+      }
+    }
   } else {
-    hr = grant_one(path, sid, accessMask);
+    /* The grant has to reach the target tree behind a junction/symlink; the
+     * link itself may also need its own ACE (its directory listing is checked
+     * before the reparse point is followed). Try the target first. If its
+     * DACL is not writable by us (a system-managed install such as Program
+     * Files, whose default ACL already lets an AppContainer read it), fall
+     * back to the link path so the grant still succeeds. */
+    hr = grant_one(target, sid, accessMask);
+    if (SUCCEEDED(hr)) {
+      if (count < maxRecords) {
+        records[count].path = target;
+        target = NULL;
+        count++;
+      }
+      if (SUCCEEDED(grant_one(path, sid, accessMask)) && count < maxRecords) {
+        /* best effort; only record what was really written */
+        records[count].path = _wcsdup(path);
+        if (records[count].path) count++;
+      }
+    } else {
+      hr = grant_one(path, sid, accessMask);
+      if (SUCCEEDED(hr) && count < maxRecords) {
+        records[count].path = _wcsdup(path);
+        if (records[count].path) count++;
+      }
+    }
   }
   free(target);
+  if (SUCCEEDED(hr)) *recordCount = count;
   return hr;
+}
+
+static void revoke_one(const wchar_t *path, PSID sid);
+
+static void revoke_grants_recorded(GrantRecord *records, int count, PSID sid) {
+  for (int k = 0; k < count; k++) {
+    if (records[k].path) revoke_one(records[k].path, sid);
+    grant_record_free(&records[k]);
+  }
 }
 
 /* ---- AppContainer profile SID ------------------------------------------- */
@@ -207,16 +262,6 @@ static void revoke_one(const wchar_t *path, PSID sid) {
     LocalFree(newDacl);
   }
   LocalFree(sd);
-}
-
-static void revoke_path(const wchar_t *path, PSID sid) {
-  /* Mirror grant_path: undo the ACEs on the resolved target tree and on the
-   * link path itself (whichever of the two took the grant). */
-  wchar_t *target = final_path(path);
-  if (!target) return;
-  revoke_one(target, sid);
-  if (_wcsicmp(target, path) != 0) revoke_one(path, sid);
-  free(target);
 }
 
 static HRESULT ensure_profile(const wchar_t *name, PSID *outSid, int *created) {
@@ -615,7 +660,11 @@ static int run_probe(void) {  const wchar_t *probeName = L"sciencediscovery.sdbo
     FreeSid(sid);
     return 1;
   }
-  hr = grant_path(tempFile, sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
+  GrantRecord probeRecord;
+  ZeroMemory(&probeRecord, sizeof(probeRecord));
+  int probeRecordCount = 0;
+  hr = grant_path(tempFile, sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                  &probeRecord, 1, &probeRecordCount);
   if (FAILED(hr)) {
     wprintf(L"appcontainer=fail:acl-0x%08lx\n", (unsigned long)hr);
     DeleteFileW(tempFile);
@@ -652,6 +701,7 @@ static int run_probe(void) {  const wchar_t *probeName = L"sciencediscovery.sdbo
     wprintf(L"appcontainer=fail:%ls\n", why);
   }
   DeleteFileW(tempFile);
+  revoke_grants_recorded(&probeRecord, probeRecordCount, sid);
   if (job) CloseHandle(job);
   if (created) DeleteAppContainerProfile(probeName);
   FreeSid(sid);
@@ -677,11 +727,6 @@ static int parse_wcs(const wchar_t *s, Options *o) {
   if (wcscmp(s, L"--probe") == 0) return 9;
   if (wcscmp(s, L"--probe-child") == 0) return 10;
   return 0;
-}
-
-static void revoke_grants(const Options *o, PSID sid, int grantedRo, int grantedRw) {
-  for (int k = 0; k < grantedRo; k++) revoke_path(o->ro[k], sid);
-  for (int k = 0; k < grantedRw; k++) revoke_path(o->rw[k], sid);
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -757,28 +802,37 @@ int wmain(int argc, wchar_t **argv) {
     return SDBOX_EXIT_SPAWN;
   }
 
-  int grantedRo = 0, grantedRw = 0;
+  /* Every ACE written by this launch is recorded at grant time; cleanup
+   * revokes exactly those recorded paths (review F11) — never a re-resolved
+   * junction. */
+  GrantRecord grantRecords[SDBOX_MAX_GRANT_RECORDS];
+  ZeroMemory(grantRecords, sizeof(grantRecords));
+  int grantRecordCount = 0;
   for (int k = 0; k < o.roCount; k++) {
-    hr = grant_path(o.ro[k], sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
+    int added = 0;
+    hr = grant_path(o.ro[k], sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                    grantRecords + grantRecordCount, SDBOX_MAX_GRANT_RECORDS - grantRecordCount, &added);
+    grantRecordCount += added;
     if (FAILED(hr)) {
       errln(L"--ro %ls failed: 0x%08lx", o.ro[k], (unsigned long)hr);
-      revoke_grants(&o, sid, grantedRo, grantedRw);
+      revoke_grants_recorded(grantRecords, grantRecordCount, sid);
       if (created) DeleteAppContainerProfile(o.profile);
       FreeSid(sid);
       return SDBOX_EXIT_SPAWN;
     }
-    grantedRo = k + 1;
   }
   for (int k = 0; k < o.rwCount; k++) {
-    hr = grant_path(o.rw[k], sid, FILE_ALL_ACCESS);
+    int added = 0;
+    hr = grant_path(o.rw[k], sid, FILE_ALL_ACCESS,
+                    grantRecords + grantRecordCount, SDBOX_MAX_GRANT_RECORDS - grantRecordCount, &added);
+    grantRecordCount += added;
     if (FAILED(hr)) {
       errln(L"--rw %ls failed: 0x%08lx", o.rw[k], (unsigned long)hr);
-      revoke_grants(&o, sid, grantedRo, grantedRw);
+      revoke_grants_recorded(grantRecords, grantRecordCount, sid);
       if (created) DeleteAppContainerProfile(o.profile);
       FreeSid(sid);
       return SDBOX_EXIT_SPAWN;
     }
-    grantedRw = k + 1;
   }
 
   wchar_t *cmdline = build_command_line(o.command[0], o.command + 1, o.commandCount - 1);
@@ -788,7 +842,7 @@ int wmain(int argc, wchar_t **argv) {
      * Runner's environment (review F17). */
     errln(L"failed to build the sandbox environment block");
     free(cmdline);
-    revoke_grants(&o, sid, grantedRo, grantedRw);
+    revoke_grants_recorded(grantRecords, grantRecordCount, sid);
     if (created) DeleteAppContainerProfile(o.profile);
     FreeSid(sid);
     return SDBOX_EXIT_SPAWN;
@@ -798,7 +852,7 @@ int wmain(int argc, wchar_t **argv) {
   if (!job) {
     errln(L"CreateJobObjectW failed (%lu)", (unsigned long)GetLastError());
     free(cmdline); free(envBlock);
-    revoke_grants(&o, sid, grantedRo, grantedRw);
+    revoke_grants_recorded(grantRecords, grantRecordCount, sid);
     if (created) DeleteAppContainerProfile(o.profile);
     FreeSid(sid);
     return SDBOX_EXIT_SPAWN;
@@ -810,7 +864,7 @@ int wmain(int argc, wchar_t **argv) {
     errln(L"SetInformationJobObject failed (%lu)", (unsigned long)GetLastError());
     CloseHandle(job);
     free(cmdline); free(envBlock);
-    revoke_grants(&o, sid, grantedRo, grantedRw);
+    revoke_grants_recorded(grantRecords, grantRecordCount, sid);
     if (created) DeleteAppContainerProfile(o.profile);
     FreeSid(sid);
     return SDBOX_EXIT_SPAWN;
@@ -826,7 +880,7 @@ int wmain(int argc, wchar_t **argv) {
   if (FAILED(hr)) {
     errln(L"cannot start sandboxed process: %ls", why);
     CloseHandle(job);
-    revoke_grants(&o, sid, grantedRo, grantedRw);
+    revoke_grants_recorded(grantRecords, grantRecordCount, sid);
     if (created) DeleteAppContainerProfile(o.profile);
     FreeSid(sid);
     return SDBOX_EXIT_SPAWN;
@@ -844,7 +898,7 @@ int wmain(int argc, wchar_t **argv) {
   CloseHandle(job);
   /* Cleanup belongs to the launch: the child tree is gone (kill-on-close), so
    * the SID loses its ACEs and its profile disappears before sdbox exits. */
-  revoke_grants(&o, sid, grantedRo, grantedRw);
+  revoke_grants_recorded(grantRecords, grantRecordCount, sid);
   if (created) DeleteAppContainerProfile(o.profile);
   FreeSid(sid);
   return (int)code;
