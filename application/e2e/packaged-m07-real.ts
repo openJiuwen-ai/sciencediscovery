@@ -13,10 +13,10 @@
 // limitations under the License.
 
 /**
- * Helpers for the M07 real-model installed-client journeys
- * (`E2E-M07-RL-01`, `E2E-M07-RL-02`).
+ * Helpers for the M07 real-model installed-client journey
+ * (`E2E-M07-RL-01`).
  *
- * These journeys run against the Windows installed client, its embedded
+ * The journey runs against the Windows installed client, its embedded
  * HyperBot backend and real Runner with the operator's configured model. A
  * missing credential, runner or bundled memory-graph capability skips with a
  * BLOCKED annotation before the first external action; none of these helpers
@@ -78,12 +78,6 @@ export interface M07TrajectoryIndex {
   warnings?: string[];
 }
 
-export interface M07TrajectoryDetail {
-  context?: { input?: unknown };
-  entry: M07TrajectoryEntry;
-  value: Record<string, unknown>;
-}
-
 export interface M07MemorySettings {
   backend?: string;
   enabled: boolean;
@@ -114,10 +108,6 @@ export async function m07ApiText(
   const response = await fetch(`${client.apiOrigin}${path}`, { headers });
   expect(response.ok, `GET ${path}: HTTP ${response.status}`).toBe(true);
   return await response.text();
-}
-
-export function m07SessionJsonUrl(sessionUrl: URL, suffix: string): string {
-  return `${sessionUrl.href}${suffix}`;
 }
 
 /** Re-read the profile the first-run UI created and prove it points at `.env`'s endpoint, not a stub. */
@@ -256,19 +246,6 @@ export async function m07TrajectoryIndex(
   );
 }
 
-export async function m07TrajectoryDetail(
-  client: PackagedClientHandle,
-  headers: Record<string, string>,
-  sessionId: string,
-  entryId: string,
-): Promise<M07TrajectoryDetail> {
-  return await m07ApiJson<M07TrajectoryDetail>(
-    client,
-    headers,
-    `/api/sessions/${encodeURIComponent(sessionId)}/trajectory/detail?id=${encodeURIComponent(entryId)}`,
-  );
-}
-
 /** Every indexed entry, including the untimed records the export carries after timed rows. */
 export function m07AllTrajectoryEntries(index: M07TrajectoryIndex): M07TrajectoryEntry[] {
   return [...index.entries, ...(index.untimedEntries ?? index.historicalEntries ?? [])];
@@ -313,33 +290,6 @@ export async function openM07SessionAfterRestart(
 }
 
 /** Open the Session's trajectory view and wait for its ledger board. */
-export async function openM07TrajectoryView(win: Page): Promise<void> {
-  const toggle = win.locator(".view-toggle").getByRole("button", { name: "轨迹" });
-  await expect(toggle).toBeVisible({ timeout: 30_000 });
-  await toggle.click();
-  await expect(win.locator(".trajectory")).toBeVisible({ timeout: 30_000 });
-}
-
-/** Export a Session's trajectory through the stubbed native save dialog. */
-export async function exportM07TrajectoryFrom(win: Page, title: string): Promise<void> {
-  const row = win.locator(".side-row.side-sub").filter({ hasText: title }).first();
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  await row.hover();
-  await row.getByRole("button", { name: "会话菜单", exact: true }).click();
-  await win.getByRole("menuitem", { name: "导出", exact: true }).hover();
-  await win.getByRole("menuitem", { name: "导出轨迹" }).click();
-}
-
-export function parseM07TrajectoryNdjson(body: Buffer | string): {
-  entries: Record<string, unknown>[];
-  footer: Record<string, unknown>;
-  header: Record<string, unknown>;
-} {
-  const text = typeof body === "string" ? body : body.toString("utf8");
-  const lines = text.trimEnd().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { entries: lines.slice(1, -1), footer: lines.at(-1)!, header: lines[0]! };
-}
-
 /** Assert a page/API/export text never carries one of the operator's credentials. */
 export function assertNoCredentialLeak(texts: readonly string[], secrets: readonly string[]): void {
   for (const secret of secrets.map((value) => value.trim()).filter((value) => value.length > 0)) {
