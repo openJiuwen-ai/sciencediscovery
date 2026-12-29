@@ -38,7 +38,7 @@ import { nativeToolFingerprint, verifyNativeConfigurationToolAssembly } from "..
 import { nativeApprovedRunConnectorIds, nativeConfigurationChoiceRecord, nativeRunOverlay, recordNativeChoiceCheckpoint, recordNativeRunChoiceContext } from "../configuration/native-choices.js";
 import { configurationFramework } from "../configuration/framework.js";
 import { activateLiveConnector } from "../configuration/live-connector-activation.js";
-import { CONFIGURATION_CONNECTOR_DIRECT_INSTRUCTIONS, CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration/connector-directory.js";
+import { configurationConnectorInstructions } from "../configuration/connector-directory.js";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
@@ -1606,7 +1606,7 @@ async function executeAgentRun(
       engineerId: preflight.engineerId, reviewerId: preflight.reviewerId }] : [];
   }));
   const workflowInstructions = [
-    executor.name === "native" ? CONFIGURATION_CONNECTOR_DIRECT_INSTRUCTIONS : CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
+    configurationConnectorInstructions(executor.name),
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
     ...(workflowProfiles.length ? ["For a requested team workflow, select only its needed profiles with the first task.workflow dispatch; repeat the declaration in an initial parallel batch. Follow the package descriptions. Availability does not activate a workflow, and ordinary standalone tasks do not need a team. Stages persist across continuations.",
       ...(workflowActivation.selection ? [`Retained workflow stages: ${JSON.stringify(workflowActivation.selection)}`] : [])] : []),

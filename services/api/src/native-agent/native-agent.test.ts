@@ -37,6 +37,7 @@ import {
 } from "./index.js";
 import type { ModelTurn, WireToolSpec } from "@sciencediscovery/model";
 import { RunnerUnavailableError } from "@sciencediscovery/workspace";
+import { CONFIGURATION_CONNECTOR_DIRECT_INSTRUCTIONS, CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS, configurationConnectorInstructions } from "../configuration/connector-directory.js";
 
 for (const shouldWait of [false, true]) {
   test(`Runner failure leaves the loop decision to the model (wait=${shouldWait})`, async () => {
@@ -92,6 +93,7 @@ test("native eager tools never receive tool_search discovery guidance", async ()
   });
   const options = {
     ...base,
+    workflowInstructions: configurationConnectorInstructions("native"),
     sandboxNetwork: { request: unused },
     directoryAccess: { request: unused },
     shellExecutions: { start: unused, wait: unused, list: () => [], get: unused, logs: unused, cancel: unused },
@@ -130,11 +132,33 @@ test("native eager tools never receive tool_search discovery guidance", async ()
       assert.doesNotMatch(tool.description, /\btool_search\b/u,
         `native eager tool ${tool.name} must not be described as hidden behind tool_search`);
     }
+    assert.ok(calls[0]!.systemPrompt.includes(CONFIGURATION_CONNECTOR_DIRECT_INSTRUCTIONS));
     assert.doesNotMatch(calls[0]!.systemPrompt,
       /discover the sandbox-network or directory authorization tool with tool_search|discover the network or directory authorization tools with tool_search|discover the execution management tools with tool_search|discover the configuration capability with tool_search|discover the workspace editor/u);
   } finally {
     restore();
   }
+});
+
+test("executor configuration guidance uses direct wording for native and discovery for deferred executors", () => {
+  const direct = configurationConnectorInstructions("native");
+  assert.equal(direct, CONFIGURATION_CONNECTOR_DIRECT_INSTRUCTIONS);
+  assert.match(direct, /use the configuration tool/u);
+  assert.doesNotMatch(direct, /tool_search/u);
+  for (const executorName of ["jiuwenswarm", "hyperbot", "other"]) {
+    const discovery = configurationConnectorInstructions(executorName);
+    assert.equal(discovery, CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS, `${executorName} uses discovery wording`);
+    assert.match(discovery, /discover the configuration capability with tool_search/u);
+  }
+  const base = workspace();
+  const nativeOptions = { ...base, workflowInstructions: direct } as NativeAgentOptions;
+  const nativeNames = new Set(buildTools(nativeOptions).map(tool => tool.name));
+  const nativePrompt = composeSystemPrompt(nativeOptions, nativeNames, []).systemPrompt;
+  assert.ok(nativePrompt.includes(direct), "native prompt keeps the selected direct configuration guidance");
+  assert.doesNotMatch(nativePrompt, /discover the configuration capability with tool_search/u);
+  const deferredOptions = { ...base, workflowInstructions: configurationConnectorInstructions("jiuwenswarm") } as NativeAgentOptions;
+  const deferredPrompt = composeSystemPrompt(deferredOptions, nativeNames, []).systemPrompt;
+  assert.ok(deferredPrompt.includes(CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS), "deferred executor prompt keeps discovery guidance");
 });
 
 test("native external workspace hides direct tools and states the limit in the prompt", () => {

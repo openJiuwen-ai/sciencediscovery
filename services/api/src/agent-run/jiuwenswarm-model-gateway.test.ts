@@ -206,6 +206,65 @@ test("a compact task allowlist keeps list_specialists alongside task through gat
   } finally { await g.close(); }
 });
 
+test("gateway list_specialists policy follows the compact task catalog rule", async () => {
+  const offered = ["task", "list_specialists", "write_file"];
+  const cases: Array<{
+    name: string;
+    toolPolicy: NonNullable<ModelGatewayLifecycle["toolPolicy"]>;
+    keepTaskCatalogWithTask: boolean;
+    target: string;
+    visible: string[];
+    permitted: boolean;
+  }> = [
+    { name: "task allowlist keeps the catalog", toolPolicy: { allowed: ["task"] }, keepTaskCatalogWithTask: true,
+      target: "list_specialists", visible: ["list_specialists", "task"], permitted: true },
+    { name: "task allowlist without the catalog rule omits the catalog", toolPolicy: { allowed: ["task"] }, keepTaskCatalogWithTask: false,
+      target: "list_specialists", visible: ["task"], permitted: false },
+    { name: "unrestricted policy with catalog rule keeps all tools", toolPolicy: { allowed: null }, keepTaskCatalogWithTask: true,
+      target: "list_specialists", visible: ["list_specialists", "task", "write_file"], permitted: true },
+    { name: "unrestricted policy without catalog rule still permits listed catalog", toolPolicy: { allowed: null }, keepTaskCatalogWithTask: false,
+      target: "list_specialists", visible: ["list_specialists", "task", "write_file"], permitted: true },
+    { name: "empty allowlist keeps no tools", toolPolicy: { allowed: [] }, keepTaskCatalogWithTask: true,
+      target: "list_specialists", visible: [], permitted: false },
+    { name: "explicit catalog denylist removes it despite task", toolPolicy: { disallowed: ["list_specialists"] }, keepTaskCatalogWithTask: true,
+      target: "list_specialists", visible: ["task", "write_file"], permitted: false },
+    { name: "task denylist removes the catalog too", toolPolicy: { disallowed: ["task"] }, keepTaskCatalogWithTask: true,
+      target: "list_specialists", visible: ["write_file"], permitted: false },
+    { name: "write-only allowlist removes task and catalog", toolPolicy: { allowed: ["write_file"] }, keepTaskCatalogWithTask: true,
+      target: "list_specialists", visible: ["write_file"], permitted: false },
+  ];
+  for (const item of cases) {
+    const { calls, streamer } = fakeStreamer(answer({
+      assistantMessage: { role: "assistant", content: "",
+        tool_calls: [{ id: "catalog", type: "function", function: { name: item.target, arguments: "{}" } }] },
+      toolCalls: [{ id: "catalog", name: item.target, args: {} }],
+    }));
+    const batches: string[][] = [];
+    const controller = new AbortController();
+    const g = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, {
+      progress() {}, toolPolicy: item.toolPolicy, keepTaskCatalogWithTask: item.keepTaskCatalogWithTask,
+      onToolBatch(batch) { batches.push(batch.map(call => call.name)); },
+    });
+    try {
+      const response = await post(g, {
+        messages: [{ role: "user", content: item.name }],
+        tools: offered.map(name => ({ type: "function", function: { name, parameters: { type: "object" } } })),
+      });
+      assert.deepEqual(calls[0]?.tools.map(tool => (tool as { name: string }).name).sort(), item.visible,
+        `${item.name}: filtered model tools`);
+      const wire = await response.text();
+      if (item.permitted) {
+        assert.equal(response.status, 200, `${item.name}: request accepted`);
+        assert.deepEqual(batches, [[item.target]], `${item.name}: permitted call reaches the tool batch`);
+      } else {
+        assert.match(wire, /outside the execution policy/u, `${item.name}: call rejected`);
+        assert.doesNotMatch(wire, /"tool_calls"/u, `${item.name}: unoffered call withheld`);
+        assert.deepEqual(batches, [], `${item.name}: rejected call never published`);
+      }
+    } finally { await g.close(); }
+  }
+});
+
 test("a model cannot bypass an execution ceiling by returning an unoffered native tool call", async () => {
   for (const stream of [false, true]) {
     for (const toolPolicy of [{ allowed: ["mcp__signoff__deliverable_check"] }, { allowed: null, disallowed: ["run_shell"] }, { allowed: [] }]) {
