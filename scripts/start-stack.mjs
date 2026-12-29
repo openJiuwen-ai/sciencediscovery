@@ -32,6 +32,7 @@ import {
   loadDotEnv, portAvailability, portOccupant, probeTcp, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
 import { applyHyperbotConnectionEnv } from "./lib/hyperbot-connection.mjs";
+import { acquireDataDirLock } from "./lib/data-dir-lock.mjs";
 import {
   acquireLockfileMutex, lockfileMutexIsStale, releaseLockfileMutex,
 } from "./lib/stack-lockfile-mutex.mjs";
@@ -62,7 +63,13 @@ process.env.SCIENCE_AGENT_DESKTOP ??= "1";
 process.env.SCIENCE_AGENT_SKILL_SELECTION ??= "desktop";
 
 const say = message => process.stderr.write(`${message}\n`);
-const fail = message => { say(message); process.exit(1); };
+let dataDirLock = null;
+const fail = message => {
+  say(message);
+  dataDirLock?.releaseSync();
+  dataDirLock = null;
+  process.exit(1);
+};
 const stackStarted = Date.now();
 
 // [SD-PERF instrumentation] start-stack 进程内的统一毫秒打点。stderr 经
@@ -264,6 +271,15 @@ if (!process.env.SCIENCE_DISCOVERY_DATA_DIR) {
       }
     }
   }
+}
+
+// One stack per dataDir: acquire the OS lock before building or spawning any
+// child so a second stack sharing this dataDir fails fast with an explicit
+// lock/busy refusal instead of soft-failing into degraded/configured=false.
+try {
+  dataDirLock = await acquireDataDirLock(dataDir);
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
 }
 
 // Shared by the API and Hyperbot's host extension for per-skill switches.
@@ -542,6 +558,8 @@ function cleanupSync() {
   for (const child of children.splice(0)) killTree(child);
   restoreActiveLockfile();
   if (jwRunning) swarm.stopDetachedSync(swarm.jwConfig());
+  dataDirLock?.releaseSync();
+  dataDirLock = null;
 }
 
 async function shutdown(code) {
@@ -552,6 +570,10 @@ async function shutdown(code) {
   // W20: the detached jw group is off the children[] roster — stop it via
   // jw's official --stop path after the registered children have settled.
   if (jwRunning) swarm.stopDetachedSync(swarm.jwConfig());
+  if (dataDirLock) {
+    await dataDirLock.release();
+    dataDirLock = null;
+  }
   process.exit(code);
 }
 

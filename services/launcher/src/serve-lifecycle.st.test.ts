@@ -91,10 +91,15 @@ async function takePorts(t: TestContext, modes: Partial<Record<Service, Mode>>) 
   return { ports, release };
 }
 
-async function launch(t: TestContext, modes: Partial<Record<Service, Mode>> = {}, baseOverrides: NodeJS.ProcessEnv = {}) {
+async function launch(
+  t: TestContext,
+  modes: Partial<Record<Service, Mode>> = {},
+  baseOverrides: NodeJS.ProcessEnv = {},
+  options: { dataDir?: string } = {},
+) {
   const { ports, release } = await takePorts(t, modes);
   const root = await mkdtemp(resolve(tmpdir(), "sd-launcher-lifecycle-"));
-  const data = resolve(root, "data");
+  const data = options.dataDir ?? resolve(root, "data");
   let stop = async () => {};
   t.after(async () => { try { await stop(); } finally { await rm(root, { recursive: true, force: true }); } });
   for (const path of [manifest.app.apiEntry, manifest.node.path, manifest.python.path, "memory/site-packages/unused"]) {
@@ -174,6 +179,33 @@ async function launch(t: TestContext, modes: Partial<Record<Service, Mode>> = {}
   const markReady = async (name: Service) => assert.equal((await call(name, "/owned/health", "POST")).status, 204);
   return { log, data, child, ended, ready, health, awaitUnhealthyProbe, markReady, untilLog, env, terminate, gone, url };
 }
+
+test("a second launcher on the same dataDir is refused explicitly before starting children", { timeout: 60_000 }, async t => {
+  const first = await launch(t);
+  await first.ready();
+  const apiBefore = await first.health("api");
+  const apiPidBefore = await readFile(resolve(first.data, "api.pid"), "utf8");
+  const runnerPidBefore = await readFile(resolve(first.data, "runner.pid"), "utf8");
+
+  const second = await launch(t, {}, {}, { dataDir: first.data });
+  const [code] = await second.ended;
+  assert.equal(code, 1, second.log());
+  assert.match(second.log(), /dataDir is already in use \(dataDir lock busy\)/i, second.log());
+  assert.doesNotMatch(second.log(), /Starting the sandbox runner|Starting the control API|ScienceDiscovery Desktop client is available/i);
+  await assert.rejects(fetch(second.url("api"), { signal: AbortSignal.timeout(1_000) }));
+
+  // The first stack and its children are untouched and still healthy.
+  assert.deepEqual(await first.health("api"), apiBefore);
+  assert.equal(await readFile(resolve(first.data, "api.pid"), "utf8"), apiPidBefore);
+  assert.equal(await readFile(resolve(first.data, "runner.pid"), "utf8"), runnerPidBefore);
+
+  // Stopping the owner releases the OS lock for the next launcher.
+  first.child.kill("SIGTERM");
+  await first.ended;
+  const third = await launch(t, {}, {}, { dataDir: first.data });
+  await third.ready();
+  assert.equal((await third.health("api")).service, "api");
+});
 
 test("Launcher keeps the API and graph alive when its previously healthy Runner exits", { timeout: 60_000 }, async t => {
   const stack = await launch(t);
