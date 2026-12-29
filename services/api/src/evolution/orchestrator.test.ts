@@ -41,7 +41,12 @@ import { isEvolveRunActive, type EvolveEvent, type EvolveEventRecord, type Evolv
 import { EvolveUnavailableError } from "./availability.js";
 import { configureApiLogging } from "../logging.js";
 import { RunTokenRegistry } from "./llm-proxy.js";
-import { EvolveOrchestrator } from "./orchestrator.js";
+import {
+  BUDGET_STOP_TIMEOUT_FLOOR_MS,
+  BUDGET_STOP_TIMEOUT_MARGIN_MS,
+  EvolveOrchestrator,
+  budgetStopDeadlineMs,
+} from "./orchestrator.js";
 import type { EvolveSandboxCapability } from "./sandbox.js";
 import { EvolveSidecarClient } from "./sidecar.js";
 import { EvolutionStore } from "./store.js";
@@ -138,6 +143,9 @@ async function startFakeSidecar(options: {
   /** A stream that stays open after events even once `/stop` was accepted,
    *  never emitting a terminal event. */
   holdOpenAfterStop?: boolean;
+  /** Delay before `holdUntilStop` writes its terminal event, simulating a slow
+   *  bounded held-out finalization. */
+  stopTerminalDelayMs?: number;
   /** Spacing between ordinary event writes, for tests that need a stop to land
    *  between two records. */
   eventDelayMs?: number;
@@ -225,16 +233,25 @@ async function startFakeSidecar(options: {
     if (options.holdUntilStop) {
       // Wait for the stop, then close with a terminal event — exactly what the
       // real sidecar does when its engine sees the flag between expansions.
-      const timer = setInterval(() => {
-        if (!stopped) return;
-        clearInterval(timer);
+      let delayTimer: NodeJS.Timeout | undefined;
+      const finish = () => {
+        if (response.destroyed || response.writableEnded) return;
         sequence += 1;
         response.write(`${JSON.stringify({
           createdAt: new Date().toISOString(), event: FINISHED("stopped", 1), sequence,
         })}\n`);
         response.end();
+      };
+      const timer = setInterval(() => {
+        if (!stopped) return;
+        clearInterval(timer);
+        if (options.stopTerminalDelayMs) delayTimer = setTimeout(finish, options.stopTerminalDelayMs);
+        else finish();
       }, 5);
-      response.on("close", () => clearInterval(timer));
+      response.on("close", () => {
+        clearInterval(timer);
+        if (delayTimer) clearTimeout(delayTimer);
+      });
       return;
     }
     if (options.holdOpenAfterStop) return;
@@ -928,13 +945,19 @@ test("a budget stop converges within a bounded time when the sidecar never answe
   const sidecar = await startFakeSidecar({
     events: [
       { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
       { cents: 14, tokens: 1_460, type: "cost" },
     ],
     holdUntilStop: true,
     stopHangs: true,
   });
   cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
   const { orchestrator, store } = await harness(sidecar.url, "evolve-budget-stop-hangs", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
     stopTimeoutMs: 60,
     budgetStopTimeoutMs: 1_000,
   });
@@ -950,12 +973,19 @@ test("a budget stop converges within a bounded time when the sidecar never answe
   assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
   assert.ok(elapsed < 1_500, `the budget stop waited ${elapsed}ms for a stalled /stop`);
   assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+  assert.deepEqual(published, [], "a hung budget stop must not publish a winner");
+  const llm = sidecar.requests()[0]?.llm as { token?: string } | undefined;
+  assert.ok(llm?.token, "the run issued a model token");
+  assert.equal(tokens.resolve(run.id, llm.token), undefined, "the stalled stop path revoked model access");
+  assert.equal(tokens.size, 0, "no paid token outlived the stalled budget stop");
 });
 
 test("a budget stop with no terminal event falls back to budget_exhausted and aborts the stream", async () => {
   const sidecar = await startFakeSidecar({
     events: [
       { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
       { cents: 14, tokens: 1_460, type: "cost" },
     ],
     // `/stop` is accepted, but the stream stays open and never emits a
@@ -963,7 +993,11 @@ test("a budget stop with no terminal event falls back to budget_exhausted and ab
     holdOpenAfterStop: true,
   });
   cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
   const { orchestrator, store } = await harness(sidecar.url, "evolve-budget-stop-fallback", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
     stopTimeoutMs: 500,
     budgetStopTimeoutMs: 80,
   });
@@ -977,6 +1011,73 @@ test("a budget stop with no terminal event falls back to budget_exhausted and ab
   assert.equal(settled?.status, "budget_exhausted");
   assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
   assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+  assert.deepEqual(published, [], "the terminal fallback must not publish a winner");
+  const llm = sidecar.requests()[0]?.llm as { token?: string } | undefined;
+  assert.ok(llm?.token, "the run issued a model token");
+  assert.equal(tokens.resolve(run.id, llm.token), undefined, "the terminal fallback revoked model access");
+  assert.equal(tokens.size, 0, "no paid token outlived the budget-stop fallback");
+});
+
+test("the budget-stop fallback scales with candidate timeout instead of a 30s ceiling", () => {
+  // The sidecar may run one held-out evaluation plus one retry after a
+  // token/cost budget stop, each bounded by the run's candidateTimeoutSeconds.
+  // The old hardcoded 30s ceiling cut off a default 60s candidate finalization.
+  assert.equal(
+    budgetStopDeadlineMs(60),
+    2 * 60_000 + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "the default 60s candidate timeout gets two bounded attempts plus margin",
+  );
+  assert.ok(budgetStopDeadlineMs(60) > 30_000, "the old hardcoded 30s ceiling is gone");
+  assert.equal(
+    budgetStopDeadlineMs(300),
+    2 * 300_000 + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "test-gate runs with longer candidate timeouts scale up too",
+  );
+  assert.equal(
+    budgetStopDeadlineMs(1),
+    BUDGET_STOP_TIMEOUT_FLOOR_MS,
+    "very small candidate timeouts keep the safe minimum",
+  );
+  assert.equal(
+    budgetStopDeadlineMs(Number.NaN),
+    budgetStopDeadlineMs(60),
+    "an invalid timeout falls back to the sidecar's 60s default",
+  );
+});
+
+test("a budget stop accepts a slow legitimate finalization instead of aborting it early", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.5, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
+      { cents: 14, tokens: 1_460, type: "cost" },
+    ],
+    holdUntilStop: true,
+    // A healthy finalization that takes long enough to be visible in a test,
+    // well inside the derived deadline for candidateTimeoutSeconds=60.
+    stopTerminalDelayMs: 250,
+  });
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-budget-slow-finalization", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the delayed terminal");
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "budget_exhausted");
+  assert.equal(settled?.lastSeq, 5, "the delayed search_finished record was still applied");
+  assert.equal(settled?.bestNodeIndex, 1);
+  assert.equal(sidecar.disconnected(), false, "the healthy finalization was not aborted");
+  assert.deepEqual(published, [], "a budget-stopped run still publishes no winner");
+  assert.equal(tokens.size, 0, "the budget stop revoked model access");
 });
 
 test("a user stop accepted before a cost event stays stopped, not budget_exhausted", async () => {
