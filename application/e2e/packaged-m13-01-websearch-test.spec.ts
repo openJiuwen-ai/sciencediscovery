@@ -18,7 +18,7 @@
  *   consumption and one-mirror evidence, key/free-engine state transitions, input boundaries, concurrency, fault
  *   classification and write-only credential persistence across restarts.
  * Steps:
- *   1. Drive HyperBot native web_search/fetch_webpage through a scripted loopback model and loopback page server,
+ *   1. Drive HyperBot native web_search/fetch_webpage through a scripted loopback model and page endpoints,
  *      confirm configuration is consumed, one fetch mirrors one WebPage node, a removed Bot grant stops offering the
  *      native tool, and the flow repeats after a real app restart.
  *   2. Save/remove/re-add DeepSeek and Jina keys and toggle free engines through the real Settings UI and API.
@@ -29,10 +29,13 @@
  *   dataDir/userData and dedicated port epochs (12 deterministic, 13 real model).
  * Type: mocked
  * LLM: Local scripted loopback OpenAI-compatible model; no external model.
- * WebSearch: Loopback page server for fetch_webpage; the gateway provider fault branches call only when reachable.
+ * WebSearch: Loopback page server for the slow-fetch race; REQ-02/WIN-04/WIN-06 fetch JSON endpoints on
+ *   httpbin.org (and a missing URL on www.iana.org in WIN-04) to avoid the HTML parser defect tracked in #3061; the
+ *   gateway provider fault branches call only when reachable.
  * PaperSources: none
  * MCP: none
- * OtherExternal: Loopback HTTP services on 127.0.0.1 owned by the test process.
+ * OtherExternal: Loopback HTTP services on 127.0.0.1 owned by the test process, plus public httpbin.org and
+ *   www.iana.org endpoints in REQ-02/WIN-04/WIN-06.
  * Credentials: Synthetic per-test keys and the isolated bundled Hyperbot binding; values are never printed.
  * CostSideEffects: Isolated temporary directories removed in cleanup; no external fee is expected.
  */
