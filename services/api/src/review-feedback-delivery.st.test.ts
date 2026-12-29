@@ -55,8 +55,8 @@ test("R2-CAPI-015 live run receives completed review feedback on its next model 
   const firstPath = await f.upload(`live-${Date.now()}-a.md`, "# First live artifact\n");
   const secondPath = await f.upload(`live-${Date.now()}-b.md`, "# Second live artifact\n");
   f.planned.push(
-    { name: "declare_artifact", arguments: { path: firstPath, name: "live-first.md" } },
-    { name: "declare_artifact", arguments: { path: secondPath, name: "live-second.md" } },
+    { name: "declare_artifact", arguments: { path: firstPath, name: "live-first.md" }, discover: true },
+    { name: "declare_artifact", arguments: { path: secondPath, name: "live-second.md" }, discover: true },
   );
   f.control.holdAfterFirstDeclaration = true;
   try {
@@ -94,8 +94,8 @@ test("R2-CAPI-015 live feedback is not recorded as injected when the model reque
   const firstPath = await f.upload(`fail-${Date.now()}-a.md`, "# First live artifact\n");
   const secondPath = await f.upload(`fail-${Date.now()}-b.md`, "# Second live artifact\n");
   f.planned.push(
-    { name: "declare_artifact", arguments: { path: firstPath, name: "fail-first.md" } },
-    { name: "declare_artifact", arguments: { path: secondPath, name: "fail-second.md" } },
+    { name: "declare_artifact", arguments: { path: firstPath, name: "fail-first.md" }, discover: true },
+    { name: "declare_artifact", arguments: { path: secondPath, name: "fail-second.md" }, discover: true },
   );
   f.control.holdAfterFirstDeclaration = true;
   try {
@@ -155,8 +155,8 @@ test("R2-CAPI-015 live feedback delivery is finalized before the failed run beco
   const firstPath = await f.upload(`ordered-${Date.now()}-a.md`, "# First ordered artifact\n");
   const secondPath = await f.upload(`ordered-${Date.now()}-b.md`, "# Second ordered artifact\n");
   f.planned.push(
-    { name: "declare_artifact", arguments: { path: firstPath, name: "ordered-first.md" } },
-    { name: "declare_artifact", arguments: { path: secondPath, name: "ordered-second.md" } },
+    { name: "declare_artifact", arguments: { path: firstPath, name: "ordered-first.md" }, discover: true },
+    { name: "declare_artifact", arguments: { path: secondPath, name: "ordered-second.md" }, discover: true },
   );
   f.control.holdAfterFirstDeclaration = true;
   try {

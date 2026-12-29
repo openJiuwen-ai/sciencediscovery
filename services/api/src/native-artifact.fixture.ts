@@ -30,7 +30,7 @@ function currentPrompt(body: Record<string, unknown>): string {
 
 export async function nativeArtifactFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {},
   respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies,
-  { discoverDeferredTools = true, isolateBackgroundWakes = false,
+  { discoverDeferredTools = false, isolateBackgroundWakes = false,
     createSessionStore }: {
     discoverDeferredTools?: boolean;
     isolateBackgroundWakes?: boolean;
@@ -129,7 +129,7 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
     return (await response.json() as { uploaded: Array<{ path: string }> }).uploaded[0]!.path;
   };
   const declare = async (sourcePath: string, name: string, forceNewVersion = false) => {
-    planned.push({ name: "declare_artifact", arguments: { path: sourcePath, name, ...(forceNewVersion ? { force_new_version: true } : {}) } });
+    planned.push({ name: "declare_artifact", arguments: { path: sourcePath, name, ...(forceNewVersion ? { force_new_version: true } : {}) }, discover: true });
     const run = await start(`Publish the prepared owned file as ${name}.`);
     assert.equal((await settle(run)).status, "completed"); assert.equal(planned.length, 0);
     const artifacts = await (await api.request(`/api/sessions/${sessionId}/artifacts`)).json() as ScientificArtifact[];
