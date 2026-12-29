@@ -4,6 +4,7 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import type { RuntimeSettingsOverrides } from "@sciencediscovery/schema";
 
 export const CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS = "When a task needs configuration or an installed resource seems missing, discover the configuration capability with tool_search, then inspect readiness and propose a user choice. Query actual readiness and activation timing; never guess IDs, repeat declined changes, collect keys in chat or treat network errors as permission to weaken settings.";
+export const CONFIGURATION_CONNECTOR_DIRECT_INSTRUCTIONS = "When a task needs configuration or an installed resource seems missing, use the configuration tool to inspect readiness and propose a user choice. Query actual readiness and activation timing; never guess IDs, repeat declined changes, collect keys in chat or treat network errors as permission to weaken settings.";
 
 /** Registered server facts only; never accept these from Agent tool arguments. */
 export interface ConfigurationConnectorRegistration {
