@@ -34,7 +34,7 @@ const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> appli
 const ps1Path = join(here, "scripts", "perf-6-uninstall-residue-win.ps1");
 const ciPath = join(here, "..", ".github", "workflows", "ci.yml");
 
-const ps1 = readFileSync(ps1Path, "utf8");
+const ps1 = readFileSync(ps1Path, "utf8").replace(/\r\n/g, "\n");
 const ci = readFileSync(ciPath, "utf8");
 
 // The S6.3 (a) arm - the classic install-dir flow - from its log line to the
