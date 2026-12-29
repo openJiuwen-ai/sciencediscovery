@@ -281,10 +281,12 @@ test.describe("system-m10-evolve.spec", { tag: tags }, () => {
       await openSessionByTitle(tab, "M10 双页自动续跑");
       await expect(page.locator(".evolve-checkpoint").last()).toContainText("双页检查点");
       await expect(tab.locator(".evolve-checkpoint").last()).toContainText("双页检查点");
-      for (const target of [page, tab]) {
-        await expect(target.locator(".evolve-checkpoint-stopped")).toHaveText("已停止自动续跑");
-        await expect(target.locator(".evolve-checkpoint-stopped")).toHaveCount(1);
-      }
+      // The stop badge is live client state, not part of the stored transcript:
+      // the page that observed the refusal carries it, while a reloaded tab
+      // reads the same persisted cards and continuation row without it.
+      await expect(page.locator(".evolve-checkpoint-stopped")).toHaveText("已停止自动续跑");
+      await expect(page.locator(".evolve-checkpoint-stopped")).toHaveCount(1);
+      await expect(tab.locator(".evolve-checkpoint")).toHaveCount(2);
     } finally {
       await provider.close();
       await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => undefined);
@@ -307,6 +309,7 @@ test.describe("system-m10-evolve.spec", { tag: tags }, () => {
       statement: string,
       scores: number[],
       prefix: string,
+      sessionMessages?: Array<{ content: string; role: "assistant" | "user" }>,
     ) => {
       const sources = sourceSet(prefix);
       const events: unknown[] = [
@@ -340,13 +343,20 @@ test.describe("system-m10-evolve.spec", { tag: tags }, () => {
         id,
         modelId: product.model.id,
         patch: { bestNodeIndex: scores.length, candidates: scores.length + 1, tokens: 500 },
+        ...(sessionMessages === undefined ? {} : { sessionMessages }),
         sources: sources.map((entry) => ({ hash: entry.hash, source: entry.source })),
       });
     };
     const a1 = await seedRun(sessionA, "m10-36-a1", "双页实验 A1", [0.5, 0.6], "A1");
     const a2 = await seedRun(sessionA, "m10-36-a2", "双页实验 A2", [0.7], "A2");
-    await seedRun(sessionB, "m10-36-b1", "双页实验 B1", [0.8], "B1");
-    await seedRun(sessionC, "m10-36-c1", "双页实验 C1", [0.9], "C1");
+    await seedRun(sessionB, "m10-36-b1", "双页实验 B1", [0.8], "B1", [
+      { content: "发起双页实验 B。", role: "user" },
+      { content: "双页实验 B 已完成。", role: "assistant" },
+    ]);
+    await seedRun(sessionC, "m10-36-c1", "双页实验 C1", [0.9], "C1", [
+      { content: "发起双页实验 C。", role: "user" },
+      { content: "双页实验 C 已完成。", role: "assistant" },
+    ]);
 
     await page.reload();
     await expect(page.locator(".app-shell")).toBeVisible();

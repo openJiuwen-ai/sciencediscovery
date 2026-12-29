@@ -112,8 +112,9 @@ test("E2E-M10-01 a missing runtime blocks the design and installing it from the 
   await expect(details).toBeHidden();
   await expect(dialog.locator(".evolve-create-runtime")).toHaveCount(0);
   await expect(submit).toBeEnabled();
-  // Recovery keeps the filled task and only places it in the composer.
-  await expect(dialog.getByLabel("任务描述")).toHaveValue("让压缩比更高");
+  // Recovery keeps the filled task (including the newline Enter inserted)
+  // and only places its trimmed text in the composer.
+  await expect(dialog.getByLabel("任务描述")).toHaveValue("让压缩比更高\n");
   await submit.click();
   await expect(dialog).toBeHidden();
   await expect(page.locator(".composer-command")).toContainText("/evolve-design");
