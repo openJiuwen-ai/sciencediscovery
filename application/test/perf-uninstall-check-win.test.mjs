@@ -34,8 +34,17 @@ const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> appli
 const ps1Path = join(here, "scripts", "perf-6-uninstall-residue-win.ps1");
 const ciPath = join(here, "..", ".github", "workflows", "ci.yml");
 
-const ps1 = readFileSync(ps1Path, "utf8");
+const ps1Raw = readFileSync(ps1Path, "utf8");
 const ci = readFileSync(ciPath, "utf8");
+
+/** Collapse CRLF/CR line endings to LF so multi-line lookups written against
+ * `\n` behave the same on a Git for Windows checkout. Same precedent as
+ * mac-keychain-lock.test.ts and frozen-evaluator-support.test.ts. */
+function normalizeEol(text) {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+const ps1 = normalizeEol(ps1Raw);
 
 // The S6.3 (a) arm - the classic install-dir flow - from its log line to the
 // -PathsFrom wizard-state arm that follows it.
@@ -44,6 +53,19 @@ function footprintArm(src) {
   const end = src.indexOf("if ($DataDirRef) {", start);
   assert.ok(start > 0 && end > start, "S6.3 data-footprint arm not found in the checker");
   return src.slice(start, end);
+}
+
+/** The bounded re-check loop and the text after its closing brace. Input line
+ * endings are normalized here so a CRLF checkout parses identically; the
+ * terminator is asserted before slicing so a missing `}` line fails loudly
+ * instead of `slice(-1)` making the tail look non-empty. */
+function boundedRecheck(src) {
+  const text = normalizeEol(src);
+  const loopAt = text.indexOf("while ($round -le $S61_ROUNDS) {");
+  assert.ok(loopAt > 0, "the bounded re-check loop must exist");
+  const endAt = text.indexOf("\n}\n", loopAt);
+  assert.notEqual(endAt, -1, "the bounded re-check loop terminator must be findable");
+  return { loop: text.slice(loopAt), after: text.slice(endAt) };
 }
 
 // A `- name:` step of ci.yml, up to the next step of the same job.
@@ -122,14 +144,10 @@ test("win uninstall checker: the processes verdict is the last round of a bounde
   assert.match(ps1, /if \(\$round -lt \$S61_ROUNDS\) \{ Start-Sleep -Seconds \$S61_INTERVAL \}/,
     "the wait must sit between rounds, not after the deciding one");
 
-  const loopAt = ps1.indexOf("while ($round -le $S61_ROUNDS) {");
-  assert.ok(loopAt > 0, "the bounded re-check loop must exist");
-  const loop = ps1.slice(loopAt);
+  const { loop, after } = boundedRecheck(ps1);
   // A clean round ends the re-check instead of burning the whole bound.
   assert.match(loop, /S61_ROUNDS\}: clean[\s\S]*?break/, "a clean round must break out of the re-check");
 
-  const after = ps1.slice(ps1.indexOf("\n}\n", loopAt));
-  assert.ok(after.length > 0, "the loop terminator must be findable");
   // The verdict is the loop's own last reading: no fresh scan after it.
   assert.doesNotMatch(after, /Get-SweepHits/,
     "no post-loop rescan - the verdict must come from the final round's own reading");
@@ -137,6 +155,35 @@ test("win uninstall checker: the processes verdict is the last round of a bounde
     "the hang row must be decided by the loop's last hits");
   assert.match(after, /rows \+= @\{ component = "processes"; verdict = "ok" \}/,
     "the ok row must be the loop's clean reading");
+});
+
+test("win uninstall checker: the bounded re-check parses on a CRLF checkout", () => {
+  // Git for Windows checks out .ps1 files with CRLF, while the multi-line
+  // lookups are written against LF. Reproduce that checkout and require the
+  // same loop tail the LF copy gets, so dropping normalization makes this fail.
+  const crlf = normalizeEol(ps1Raw).replace(/\n/g, "\r\n");
+  assert.match(crlf, /while \(\$round -le \$S61_ROUNDS\) \{\r\n/,
+    "the fixture must be a real CRLF copy of the checker");
+  const { loop, after } = boundedRecheck(crlf);
+  assert.match(loop, /S61_ROUNDS\}: clean[\s\S]*?break/,
+    "a clean round must still break out of the re-check on a CRLF checkout");
+  assert.doesNotMatch(after, /Get-SweepHits/,
+    "no post-loop rescan - the verdict must come from the final round's own reading");
+  assert.match(after, /if \(\$procHits\.Count -gt 0\) \{[\s\S]*?rows \+= @\{ component = "processes"; verdict = "hang" \}/,
+    "the hang row must be decided by the loop's last hits on a CRLF checkout");
+  assert.match(after, /rows \+= @\{ component = "processes"; verdict = "ok" \}/,
+    "the ok row must be the loop's clean reading on a CRLF checkout");
+});
+
+test("win uninstall checker: a missing loop terminator fails explicitly", () => {
+  const text = normalizeEol(ps1Raw);
+  const loopAt = text.indexOf("while ($round -le $S61_ROUNDS) {");
+  const endAt = text.indexOf("\n}\n", loopAt);
+  assert.ok(loopAt > 0 && endAt > loopAt, "the real checker must contain the loop terminator");
+  // Truncate the loop's closing brace line so the tail lookup cannot match.
+  const truncated = text.slice(0, endAt);
+  assert.throws(() => boundedRecheck(truncated), /terminator must be findable/,
+    "a missing terminator must fail loudly, not let slice(-1) pass as a non-empty tail");
 });
 
 test("ci.yml: the verified installer is uploaded before D7 can fail the job", () => {
