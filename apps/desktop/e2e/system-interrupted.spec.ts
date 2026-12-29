@@ -28,10 +28,11 @@ test("R2-APPC-107 an offline migrated interrupted run retains its actual partial
     await page.locator(".composer textarea").fill("Keep this partial answer and its actual tool before interruption");
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect(page.locator(".message.assistant").filter({ hasNotText: "Owned existing conversation history." })).toContainText("Owned partial answer.");
-    await expect(page.locator(".tool-card.is-completed")).toHaveCount(1);
+    await expect(page.locator(".tool-card.is-completed")).toHaveCount(2);
     const run = (await product.api(`/api/sessions/${workspace.sessionId}/runs`)).at(-1);
     const before = await product.api(`/api/sessions/${workspace.sessionId}/runs/${run.id}/events?after=0`);
-    const tool = before.find((record: any) => record.event.type === "tool.completed").event.trace;
+    const tool = before.find((record: any) => record.event.type === "tool.completed"
+      && record.event.trace?.name === "declare_artifact").event.trace;
     await product.migrateOfflineStore(`const run = await store.updateSessionRunStatus(${JSON.stringify(workspace.sessionId)}, ${JSON.stringify(run.id)}, "interrupted", { error: undefined, blockedReason: undefined, finishedAt: new Date().toISOString() }); await store.appendSessionRunEvent(${JSON.stringify(workspace.sessionId)}, run.id, { type: "run.status", run, status: "interrupted" });`);
     product.protocol.release();
     const stored = (await product.api(`/api/sessions/${workspace.sessionId}/runs`)).find((entry: any) => entry.id === run.id);
@@ -40,7 +41,7 @@ test("R2-APPC-107 an offline migrated interrupted run retains its actual partial
     const check = async () => {
       await expect(page.locator(".status-divider").filter({ hasText: "Interrupted" })).toHaveCount(1);
       await expect(page.locator(".message.assistant").filter({ hasNotText: "Owned existing conversation history." }).filter({ hasText: "Owned partial answer." })).toHaveCount(1);
-      await expect(page.locator(".tool-card.is-completed")).toHaveCount(1);
+      await expect(page.locator(".tool-card.is-completed")).toHaveCount(2);
       await expect(page.locator(".composer textarea")).toBeEditable();
       await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
       const records = await product.api(`/api/sessions/${workspace.sessionId}/runs/${run.id}/events?after=0`);
@@ -55,7 +56,7 @@ test("R2-APPC-107 an offline migrated interrupted run retains its actual partial
     await expect.poll(async () => (await product.api(`/api/sessions/${workspace.sessionId}/runs`)).at(-1)?.status).toBe("completed");
     await expect(page.locator(".status-divider").filter({ hasText: "Interrupted" })).toHaveCount(1);
     await expect(page.locator(".message.assistant").filter({ hasNotText: "Owned existing conversation history." }).filter({ hasText: "Owned final answer." })).toHaveCount(1);
-    await expect(page.locator(".tool-card.is-completed")).toHaveCount(1);
+    await expect(page.locator(".tool-card.is-completed")).toHaveCount(2);
     expect((await product.api(`/api/sessions/${workspace.sessionId}/runs`)).find((entry: any) => entry.id === run.id).status).toBe("interrupted");
     await page.reload(); await expect(page.locator(".status-divider").filter({ hasText: "Interrupted" })).toHaveCount(1);
     await expect(page.locator(".message.assistant").filter({ hasNotText: "Owned existing conversation history." }).filter({ hasText: "Owned final answer." })).toHaveCount(1);
