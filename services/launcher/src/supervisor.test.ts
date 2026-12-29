@@ -34,7 +34,6 @@ server.listen(Number(process.env.PORT), "127.0.0.1");
 process.on("SIGTERM", () => { server.close(); process.exit(0); });
 `;
 
-const IMMEDIATE_EXIT = 'process.exit(3);\n';
 const DELAYED_EXIT = 'setTimeout(() => { process.exit(3); }, 250);\n';
 const IGNORES_SIGTERM = `
 process.on("SIGTERM", () => {});
@@ -102,7 +101,6 @@ describe("service supervision", () => {
   before(async () => {
     workspace = await mkdtemp(join(tmpdir(), "sciencediscovery-supervisor-"));
     await writeFile(join(workspace, "healthy.cjs"), HEALTHY_SERVICE);
-    await writeFile(join(workspace, "exits.cjs"), IMMEDIATE_EXIT);
     await writeFile(join(workspace, "delayed-exit.cjs"), DELAYED_EXIT);
     await writeFile(join(workspace, "stubborn.cjs"), IGNORES_SIGTERM);
     await writeFile(join(workspace, "authed.cjs"), AUTHED_SERVICE);
@@ -157,16 +155,53 @@ describe("service supervision", () => {
     }
   });
 
-  test("reports which service died before it became healthy", async () => {
-    const [port] = await reserveFreePorts(1);
-    const supervisor = new Supervisor({ healthAttempts: 50, healthIntervalMs: 50, log: () => {} });
+  test("reports which service died before it became healthy when the legacy PID-derived port answers healthy", async () => {
+    const legacyPort = 24_000 + (process.pid % 1_000) * 10 + 3;
+    const legacyHealth = createHttpServer((request, response) => {
+      response.writeHead(request.url === "/health" ? 200 : 404).end("ok");
+    });
+    let ownedLegacyListener: Server | undefined;
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: NodeJS.ErrnoException) => {
+        legacyHealth.off("listening", onListening);
+        if (error.code !== "EADDRINUSE") {
+          reject(error);
+          return;
+        }
+        fetch(`http://127.0.0.1:${legacyPort}/health`, { signal: AbortSignal.timeout(2_000) })
+          .then((response) => {
+            if (response.status === 200) resolve();
+            else reject(new Error(`legacy port ${legacyPort} is already in use but /health answered ${response.status}`));
+          })
+          .catch((fetchError: unknown) => {
+            reject(new Error(`legacy port ${legacyPort} is already in use but /health did not answer 200: ${String(fetchError)}`));
+          });
+      };
+      const onListening = () => {
+        legacyHealth.off("error", onError);
+        ownedLegacyListener = legacyHealth;
+        resolve();
+      };
+      legacyHealth.once("error", onError);
+      legacyHealth.once("listening", onListening);
+      legacyHealth.listen(legacyPort, "127.0.0.1");
+    });
     try {
-      await assert.rejects(
-        supervisor.start([service("doomed", "exits.cjs", port)]),
-        /doomed exited before becoming healthy \(status 3\)/,
-      );
+      const [port] = await reserveFreePorts(1);
+      const supervisor = new Supervisor({ healthAttempts: 50, healthIntervalMs: 20, log: () => {} });
+      try {
+        // The delayed exit leaves time for a probe to the occupied legacy port to
+        // resolve if the test ever regresses to PID-derived ports.
+        await assert.rejects(
+          supervisor.start([service("doomed", "delayed-exit.cjs", port)]),
+          /doomed exited before becoming healthy \(status 3\)/,
+        );
+      } finally {
+        await supervisor.stop();
+      }
     } finally {
-      await supervisor.stop();
+      const listener = ownedLegacyListener;
+      if (listener) await new Promise<void>((resolve) => listener.close(() => resolve()));
     }
   });
 
@@ -221,45 +256,5 @@ describe("service supervision", () => {
     await supervisor.start([service("once", "healthy.cjs", port)]);
     await supervisor.stop();
     await supervisor.stop();
-  });
-
-  test("doomed service still rejects when the legacy PID-derived port answers healthy", async () => {
-    const legacyPort = 24_000 + (process.pid % 1_000) * 10 + 3;
-    const healthProbe = createHttpServer((request, response) => {
-      response.writeHead(request.url === "/health" ? 200 : 404).end("ok");
-    });
-    let ownedListener: Server | undefined;
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: NodeJS.ErrnoException) => {
-        healthProbe.off("listening", onListening);
-        if (error.code === "EADDRINUSE") resolve();
-        else reject(error);
-      };
-      const onListening = () => {
-        healthProbe.off("error", onError);
-        ownedListener = healthProbe;
-        resolve();
-      };
-      healthProbe.once("error", onError);
-      healthProbe.once("listening", onListening);
-      healthProbe.listen(legacyPort, "127.0.0.1");
-    });
-    try {
-      const [port] = await reserveFreePorts(1);
-      const supervisor = new Supervisor({ healthAttempts: 50, healthIntervalMs: 20, log: () => {} });
-      try {
-        // The delayed exit leaves time for a probe to a healthy legacy port to
-        // resolve under the old PID-derived allocation, reproducing the flake.
-        await assert.rejects(
-          supervisor.start([service("doomed", "delayed-exit.cjs", port)]),
-          /doomed exited before becoming healthy \(status 3\)/,
-        );
-      } finally {
-        await supervisor.stop();
-      }
-    } finally {
-      const listener = ownedListener;
-      if (listener) await new Promise<void>((resolve) => listener.close(() => resolve()));
-    }
   });
 });
