@@ -129,6 +129,19 @@ export function filterTools<T extends { name: string }>(tools: readonly T[], pol
   return allowed.filter((tool) => !disallowed.has(tool.name));
 }
 
+/** Task and its compact on-demand specialist catalog travel together through policy filtering. */
+function filterToolsKeepingTaskCatalog<T extends { name: string }>(
+  tools: readonly T[], options: { toolPolicy?: ToolFilterPolicy; compactFixedPrompt?: boolean },
+): T[] {
+  const filtered = filterTools(tools, options.toolPolicy);
+  if (options.compactFixedPrompt !== true
+    || options.toolPolicy?.disallowed?.includes("list_specialists")
+    || !filtered.some(tool => tool.name === "task")
+    || filtered.some(tool => tool.name === "list_specialists")) return filtered;
+  const catalog = tools.find(tool => tool.name === "list_specialists");
+  return catalog ? [...filtered, catalog] : filtered;
+}
+
 const MAX_DECLARE_ARTIFACT_PATHS = 50;
 const MAX_DECLARE_CLAIMS_BATCH = 50;
 const SUBAGENT_RESULT_TEXT_LIMIT = 20_000;
@@ -1393,7 +1406,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
   };
 
   const readWorkspaceFile: AgentTool<typeof readFileParameters> = {
-    description: "Read a page of a text file from the current workspace. Reads start at the first line and return at most 2000 lines or 40 KB; pass offset (1-based line) and limit to page through a larger file. PDF and Office documents (DOCX, XLSX, PPTX) are read with Hyperbot's native attachment reader (the same parser as Hyperbot read_artifact) and returned as extracted text; a PDF may also attach its first-page preview for vision. PNG, JPEG, GIF, and WebP images are attached to the next model request so a vision model can inspect them. Other binary files are not read as text: the result reports the media type and size.",
+    description: options.compactFixedPrompt
+      ? "Read a page of a workspace text file (up to 2000 lines or 40 KB; use offset/limit). PDF and Office documents return extracted text with an optional first-page preview; images attach for vision; other binaries report media type and size."
+      : "Read a page of a text file from the current workspace. Reads start at the first line and return at most 2000 lines or 40 KB; pass offset (1-based line) and limit to page through a larger file. PDF and Office documents (DOCX, XLSX, PPTX) are read with Hyperbot's native attachment reader (the same parser as Hyperbot read_artifact) and returned as extracted text; a PDF may also attach its first-page preview for vision. PNG, JPEG, GIF, and WebP images are attached to the next model request so a vision model can inspect them. Other binary files are not read as text: the result reports the media type and size.",
     execute: async (_toolCallId, params, signal) => {
       const requested = normalizeMountedReadPath(params.path);
       if (requested.root === "skills" && options.restrictSkillPackageReads) {
@@ -1597,7 +1612,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       })),
     });
     const declareArtifact: AgentTool<typeof parameters> = {
-      description: "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT because the two documents come from different Sessions and may not be the same work or share the same sources: publish a separate Artifact with new_artifact=true first; continue the other Session's chain with artifact_id + base_version_id only when you are deliberately revising that Artifact. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling (or rename the file) first, and continue with artifact_id + base_version_id only when deliberately revising that Artifact. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version. When platform citations are enabled, missing or unresolved aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED before publication; fix the citation chain and retry. A failed publication preserves the file and pending references. Publication still succeeds, but report references that match neither a successfully read source nor registered evidence are returned as unverified_citations; fix them in a revision or state explicitly that they were not read.",
+      description: options.compactFixedPrompt
+        ? "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' inputs. New output: omit artifact_id and base_version_id and pass path or paths (1-50; batch errors are per item; default names preserve relative directories). Revision: pass artifact_id + base_version_id + path. Stale base returns ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session collision returns ARTIFACT_SESSION_CONFLICT (the two documents may not share the same work or sources): publish a separate Artifact with new_artifact=true, or continue the existing chain with artifact_id + base_version_id only when deliberately revising that Artifact. ARTIFACT_NAME_COLLISION rejects names differing only by case or Unicode spelling, including with new_artifact=true; use the returned spelling or revise the existing chain. Unchanged bytes reuse the latest version unless force_new_version=true for an annotation-only republish. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST; missing aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED and a failed publication preserves the file. Report references matching neither a read source nor registered evidence return unverified_citations; fix them or state they were not read."
+        : "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT because the two documents come from different Sessions and may not be the same work or share the same sources: publish a separate Artifact with new_artifact=true first; continue the other Session's chain with artifact_id + base_version_id only when you are deliberately revising that Artifact. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling (or rename the file) first, and continue with artifact_id + base_version_id only when deliberately revising that Artifact. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version. When platform citations are enabled, missing or unresolved aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED before publication; fix the citation chain and retry. A failed publication preserves the file and pending references. Publication still succeeds, but report references that match neither a successfully read source nor registered evidence are returned as unverified_citations; fix them in a revision or state explicitly that they were not read.",
       execute: async (_toolCallId, params) => {
         const pathGuidance = 'Use path for one file, paths for an array of file paths, or artifacts: [{path: "relative/file"}] with a nonempty artifacts[].path.';
         let paths = params.paths;
@@ -1715,8 +1732,10 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       description: "Further ordered replacements in the same file; all must succeed before writing. Batch known corrections here.",
     })),
   });
+  const editFileVisible = filterTools([{ name: "edit_file" }], options.toolPolicy).length > 0;
   const writeWorkspaceFile: AgentTool<typeof writeFileParameters> = {
-    description: "Create or overwrite a UTF-8 text file in the current writable workspace, creating parent directories if needed. Use write_file instead of run_shell (cat/echo/tee) to create scripts or text files; discover the workspace editor with tool_search for targeted changes to an existing file.",
+    description: "Create or overwrite a UTF-8 text file in the current writable workspace, creating parent directories if needed. Use write_file instead of run_shell (cat/echo/tee) to create scripts or text files; "
+      + (editFileVisible ? "use edit_file for targeted changes to an existing file." : "use run_shell transformations for targeted changes to an existing file."),
     execute: async (_toolCallId, params) => {
       const { fullPath, relativePath } = await resolveWritableWorkspacePath(workspaceRoot, params.path);
       await mkdir(dirname(fullPath), { recursive: true });
@@ -2931,7 +2950,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     tools.push(extractPdf);
   }
   tools.push(...(options.extraTools ?? []));
-  const allowedTools = filterTools(tools, options.toolPolicy);
+  const allowedTools = filterToolsKeepingTaskCatalog(tools, options);
   const projectArtifactReadTool = options.projectArtifactReadTool;
   return projectArtifactReadTool
     ? allowedTools.map(tool => tool.name === "read_artifact" ? { ...tool, name: projectArtifactReadTool } : tool)
@@ -3280,11 +3299,12 @@ const emptyCatalogParameters = Type.Object({});
 /** Default delegation preserves the established request/result and budget semantics. */
 export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "listSubagentArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "compactFixedPrompt" | "analysisPreflightEnabled" | "workflowProfiles">): AgentTool[] {
   const tools: AgentTool[] = [];
+  const compactCatalog = options.compactFixedPrompt === true;
+  const compactOnDemandCatalog = compactCatalog && !options.toolPolicy?.disallowed?.includes("list_specialists");
   if (options.runSubagent) {
-    const compactCatalog = options.compactFixedPrompt === true;
-    const specialistSummary = compactCatalog ? undefined : summarizeSpecialistsForTaskTool(options.specialists);
+    const specialistSummary = compactOnDemandCatalog ? undefined : summarizeSpecialistsForTaskTool(options.specialists);
     const specialistLiterals = options.specialists?.map((specialist) => Type.Literal(specialist.id)) ?? [];
-    const specialistIdSchema = compactCatalog && specialistLiterals.length
+    const specialistIdSchema = compactOnDemandCatalog && specialistLiterals.length
       ? Type.Union(
         specialistLiterals as [typeof specialistLiterals[number], ...typeof specialistLiterals],
         {
@@ -3333,7 +3353,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       ...(options.workflowProfiles?.length ? { workflow: Type.Optional(Type.Object({
         skillId: Type.String({ minLength: 1, maxLength: 128 }),
         profiles: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { minItems: 1, maxItems: 8, uniqueItems: true }),
-      }, { description: compactCatalog
+      }, { description: compactOnDemandCatalog
         ? `Declare workflow stages with the first dispatch; immutable. Available: ${options.workflowProfiles.map(workflow => `${workflow.skillId}: ${workflow.profiles.map(profile => profile.id).join(", ")}`).join("; ")}. Omit for ordinary tasks; repeat on each task in an initial batch. For profile descriptions, discover list_specialists with tool_search.`
         : `Declare workflow stages with the first dispatch; immutable. Available profiles: ${JSON.stringify(options.workflowProfiles)}. Omit for ordinary tasks; repeat on each task in an initial batch.` })) } : {}),
       ...(options.analysisPreflightEnabled ? analysisParameters : {}),
@@ -3398,7 +3418,9 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
     const projectArtifactReadTool = options.projectArtifactReadTool ?? "read_artifact";
     const task: AgentTool<typeof taskParameters> = {
       description: compactCatalog
-        ? "Run one focused subagent task and wait for its terminal result. If the user requests an available specialist, delegate to that specialistId before doing the work, even for a short answer; independent calls may run concurrently and nesting is disabled by default. The child workspace is isolated: deliver inputs via inputPaths. For long deliverables request artifact publication plus a concise handoff with artifact ID/version, findings and gaps; use tool_search to discover the Project artifact reader or workspace transfer tool when needed. Child paths are not parent-local and undeclared paths are not artifact references. Request full inline output only when the user needs it. Use inputSources for retained files from finished tasks; discover the subagent file tool with tool_search after interruption. For specialist descriptions, skills, connectors or workflow profile details, discover list_specialists with tool_search. Revisions deliver accepted data, code and summary together, not an earlier parent summary."
+        ? "Run one focused subagent task and wait for its terminal result. If the user requests an available specialist, delegate to that specialistId before doing the work, even for a short answer; independent calls may run concurrently and nesting is disabled by default. The child workspace is isolated: deliver inputs via inputPaths. For long deliverables request artifact publication plus a concise handoff with artifact ID/version, findings and gaps; use tool_search to discover the Project artifact reader or workspace transfer tool when needed. Child paths are not parent-local and undeclared paths are not artifact references. Request full inline output only when the user needs it. Use inputSources for retained files from finished tasks; discover the subagent file tool with tool_search after interruption. "
+          + (compactOnDemandCatalog ? "For specialist descriptions, skills, connectors or workflow profile details, discover list_specialists with tool_search. " : "")
+          + "Revisions deliver accepted data, code and summary together, not an earlier parent summary."
         : [
           "Run one focused subagent task and wait for its terminal result. If the user requests an available specialist, delegate to that specialistId before doing the work, even for a short answer; independent calls may run concurrently and nesting is disabled by default.",
           `The child workspace is isolated: deliver inputs via inputPaths. For long deliverables request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps (discover declare_artifact with tool_search first if it is not visible); read artifacts with ${projectArtifactReadTool} (discover it with tool_search if it is not visible) or copy with workspace_transfer (discover it if needed). Child paths are not parent-local and undeclared paths are not artifact references. Request full inline output only when the user needs it.`,
@@ -3472,7 +3494,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       requiredArguments: TASK_REQUIRED_ARGUMENTS,
     };
     tools.push(task);
-    if (compactCatalog && (options.specialists?.length || options.workflowProfiles?.length)) {
+    if (compactOnDemandCatalog) {
       const catalog = {
         specialists: (options.specialists ?? []).map(specialist => ({
           id: specialist.id, name: specialist.name, description: specialist.description,
@@ -3492,7 +3514,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       tools.push(listSpecialists);
     }
   }
-  return filterTools(tools, options.toolPolicy);
+  return filterToolsKeepingTaskCatalog(tools, options);
 }
 
 export function resolveWorkspaceFile(workspaceRoot: string, path: string): string {

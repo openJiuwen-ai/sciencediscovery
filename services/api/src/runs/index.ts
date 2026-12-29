@@ -2541,6 +2541,8 @@ async function executeAgentRun(
       ptc: {
         broker: mcpBroker,
         enabledSourceIds: settingsSnapshot.enabledConnectorIds,
+        allowedToolNames: sessionSpecialist?.allowedTools,
+        deniedToolNames: [],
         projectId: session.projectId,
         registry: mcpRegistry,
       },
@@ -3133,6 +3135,8 @@ async function executeAgentRun(
               ptc: {
                 broker: mcpBroker,
                 enabledSourceIds: subagentConnectorIds,
+                allowedToolNames: subagentProfile.toolPolicy.allowedToolNames,
+                deniedToolNames: subagentProfile.toolPolicy.deniedToolNames,
                 projectId: session.projectId,
                 registry: mcpRegistry,
               },

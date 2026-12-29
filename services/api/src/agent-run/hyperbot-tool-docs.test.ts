@@ -133,7 +133,8 @@ test("Hyperbot ownership docs match the product tools each Bot grant submits", a
   const options = fullOptions(root);
   const signal = new AbortController().signal;
   const native = await nativeNames(options, signal);
-  const product = new Set(native.catalog);
+  // list_specialists is a compact-Hyperbot task surface tool; it is still a product tool, not a renamed native one.
+  const product = new Set([...native.catalog, "list_specialists"]);
   const catalogs: Awaited<ReturnType<typeof hostCatalog>>[] = [];
   for (const { grants, web } of GRANT_MATRIX) {
     const catalog = await hostCatalog(options, signal, grants);
@@ -183,7 +184,8 @@ test("the builtin tool reference names only tools the product registry can produ
   const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-tool-reference-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const native = await nativeNames(fullOptions(root), new AbortController().signal);
-  const produced = new Set([...native.catalog, ...native.visible]);
+  const host = await hostCatalog(fullOptions(root), new AbortController().signal, []);
+  const produced = new Set([...native.catalog, ...native.visible, ...host.names]);
   const documented: Record<string, string[]> = {};
   for (const language of ["en", "zh"]) {
     const source = await readFile(new URL(`../../../../docs/${language}/reference/builtin-tools.md`, import.meta.url), "utf8");
