@@ -226,7 +226,7 @@ reviewer 据返回的 `broken` 派生 `decision`：`broken:false` → `ACCEPT_AN
 | `POST /api/memory/query/scope-expansion` | `getScopeExpansion` |
 | `POST /api/memory/query/group-expansion` | `getGroupExpansion` |
 | `POST /api/memory/trace/provenance` | `traceProvenance`（reviewer 真实性溯源；返回 `broken`/`truncated`/`reason`） |
-| `GET /api/memory/query/artifact-provenance` | `getMemoryArtifactProvenance` |
+| `GET /api/memory/query/artifact-provenance` | —（桌面端无调用；产物弹窗读取 `/api/sessions/:sid/artifact-versions/:vid/provenance`，其中会解析 `source_file` 依赖） |
 | `POST /api/memory/delete/node` | `deleteMemoryNode`（桌面卡片；仅 Evidence——404 未知节点、400 类型被拒、409 记忆未开启、502 sidecar 不可达） |
 | `GET /health`（含 `memoryGraph` 字段） | `getMemoryHealth` |
 

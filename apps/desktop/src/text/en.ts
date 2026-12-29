@@ -1484,6 +1484,8 @@ export const EN: Text = {
      *  code, execution log, and the managed environment of the run. */
     artifactProvenance: {
       dependencies: "upstream file",
+      unknownSourceFile: "source file",
+      sourceFileUnavailable: "unavailable (not in the artifact catalog)",
       code: "Code",
       downloadScript: "Download script",
       execution: "Execution log",

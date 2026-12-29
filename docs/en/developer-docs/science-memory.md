@@ -226,7 +226,7 @@ Browser is read-only, all reverse-proxied to the sidecar; feature off (client=nu
 | `POST /api/memory/query/scope-expansion` | `getScopeExpansion` |
 | `POST /api/memory/query/group-expansion` | `getGroupExpansion` |
 | `POST /api/memory/trace/provenance` | `traceProvenance` (reviewer provenance; returns `broken`/`truncated`/`reason`) |
-| `GET /api/memory/query/artifact-provenance` | `getMemoryArtifactProvenance` |
+| `GET /api/memory/query/artifact-provenance` | — (no desktop client caller; the artifact dialog reads `/api/sessions/:sid/artifact-versions/:vid/provenance`, which resolves `source_file` dependencies) |
 | `POST /api/memory/delete/node` | `deleteMemoryNode` (desktop card; Evidence only — 404 unknown node, 400 refused type, 409 memory off, 502 sidecar unreachable) |
 | `GET /health` (includes `memoryGraph` field) | `getMemoryHealth` |
 

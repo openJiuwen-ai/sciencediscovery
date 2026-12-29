@@ -153,6 +153,7 @@ function backend(
     attributed?: boolean;
     directoryEndpoint?: boolean;
     failUploadVersions?: boolean;
+    provenance?: Record<string, unknown>;
     secondSession?: boolean;
     uploadVersions?: ScientificArtifactVersion[];
   } = {},
@@ -207,6 +208,10 @@ function backend(
       calls.push({ method: init?.method, path });
       const url = new URL(path, "http://test.invalid");
       const sessionId = url.pathname.split("/")[3] ?? "";
+      const provenanceMatch = url.pathname.match(/^\/api\/sessions\/[^/]+\/artifact-versions\/([^/]+)\/provenance$/);
+      if (provenanceMatch) {
+        return options.provenance?.[decodeURIComponent(provenanceMatch[1]!)] ?? {};
+      }
       if (url.pathname.endsWith("/artifact-outputs")) return outputsBySession[sessionId] ?? [];
       if (url.pathname.endsWith("/artifact-directory")) {
         if (options.directoryEndpoint !== true) throw new ApiRequestError("Not found", 404);
@@ -395,34 +400,61 @@ test("a partial directory read keeps an already-listed upload through a refresh"
   }
 });
 
+function rendererText(node: ReactTestRenderer["root"] | ReturnType<ReactTestRenderer["root"]["findAllByType"]>[number]): string {
+  return node.children
+    .map((child) => (typeof child === "string" ? child : rendererText(child as never)))
+    .join("");
+}
+
 async function mountDialog(
   api: Backend,
   reference: ComposerReference,
+  options: { onOpenArtifact?: (output: SessionArtifactOutput) => void } = {},
 ): Promise<{
   close: () => Promise<void>;
+  hasButtonContaining: (text: string) => boolean;
   markup: () => string;
   pressButton: (label: string) => Promise<void>;
+  pressButtonContaining: (text: string) => Promise<void>;
 }> {
   const previousDocument = globals.document;
   globals.document = { addEventListener() {}, removeEventListener() {} };
   let view: ReactTestRenderer | undefined;
   await act(async () => {
-    view = create(<ArtifactDialog client={api.client} onClose={() => {}} reference={reference} sessionId="a" />);
+    view = create(
+      <ArtifactDialog
+        client={api.client}
+        onClose={() => {}}
+        onOpenArtifact={options.onOpenArtifact}
+        reference={reference}
+        sessionId="a"
+      />,
+    );
   });
   await flush();
   assert.ok(view, "the dialog mounted");
+  const buttonContaining = (text: string) => view!.root.findAllByType("button")
+    .find((node) => rendererText(node).includes(text));
   return {
     close: async () => {
       if (view !== undefined) await act(async () => { view!.unmount(); });
       if (previousDocument === undefined) delete globals.document;
       else globals.document = previousDocument;
     },
+    hasButtonContaining: (text: string) => buttonContaining(text) !== undefined,
     markup: () => JSON.stringify(view!.toJSON()),
     pressButton: async (label: string) => {
       const button = view!.root.findAllByType("button")
         .find((node) => node.children.includes(label));
       assert.ok(button, `expected a ${label} button`);
       await act(async () => { (button.props.onClick as () => void)(); });
+      await flush();
+    },
+    pressButtonContaining: async (text: string) => {
+      const button = buttonContaining(text);
+      assert.ok(button, `expected a button containing ${text}`);
+      const onClick = button.props.onClick as (() => void) | undefined;
+      if (onClick !== undefined) await act(async () => { onClick(); });
       await flush();
     },
   };
@@ -437,6 +469,59 @@ test("the dialog falls back to artifact-outputs when the version list is empty",
     assert.ok(markup.includes("Report"), "the turn output is named");
     assert.ok(markup.includes("report-v1"), "the version the output names is listed");
     assert.ok(!markup.includes(TEXT.memory.artifactMissing), "the output is not reported as missing");
+  } finally {
+    await dialog.close();
+  }
+});
+
+test("artifact provenance opens resolved source_file dependencies and explains unresolved ones", async () => {
+  const provenance = {
+    code: [],
+    dependencies: [
+      {
+        artifact: uploadArtifact(),
+        kind: "source_file",
+        version: uploadVersion(2),
+      },
+      {
+        fileId: "source_file:session:a:missing.csv",
+        kind: "source_file",
+        name: "missing.csv",
+        path: "data/missing.csv",
+        unavailableReason: "source_file_not_in_catalog",
+      },
+    ],
+    environments: [],
+    executionLog: [],
+    messages: [],
+    review: [],
+    version: runVersion(),
+  };
+  const api = backend({ provenance: { "report-v1": provenance } });
+  const opened: SessionArtifactOutput[] = [];
+  const dialog = await mountDialog(api, { id: "report-1", kind: "artifact", label: "report.md" }, {
+    onOpenArtifact: (output) => { opened.push(output); },
+  });
+  try {
+    await dialog.pressButton(TEXT.memory.provenanceTab);
+    const markup = dialog.markup();
+    assert.ok(markup.includes("measurements.csv"), "the resolved source file is named");
+    assert.ok(markup.includes(TEXT.memory.version(2)), "the resolved source file names its catalog version");
+    assert.ok(markup.includes("missing.csv"), "the unresolved source file stays visible");
+    assert.ok(
+      markup.includes(TEXT.memory.artifactProvenance.sourceFileUnavailable),
+      "the unresolved source file shows its explicit unavailable reason",
+    );
+    assert.ok(dialog.hasButtonContaining("measurements.csv"), "the resolved source file is an openable button");
+    assert.ok(dialog.hasButtonContaining("missing.csv"), "the unresolved source file is still a button");
+
+    await dialog.pressButtonContaining("measurements.csv");
+    assert.equal(opened.length, 1, "pressing the resolved source file opens it");
+    assert.equal(opened[0]?.artifact.id, "upload-1");
+    assert.equal(opened[0]?.version.id, "upload-v2");
+
+    await dialog.pressButtonContaining("missing.csv");
+    assert.equal(opened.length, 1, "the unavailable row does not navigate");
   } finally {
     await dialog.close();
   }

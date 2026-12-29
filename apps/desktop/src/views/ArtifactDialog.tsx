@@ -678,6 +678,7 @@ export function ArtifactDialog({
               ) : (
                 <ArtifactProvenanceView
                   onOpenDependency={(dependency) => {
+                    if (dependency.artifact === undefined || dependency.version === undefined) return;
                     if (onOpenArtifact === undefined) {
                       // No panel to open (the demo page): keep the old
                       // behaviour of switching this dialog in place.
@@ -824,14 +825,44 @@ function ArtifactProvenanceView({
         <section className="memory-provenance-block is-dependencies">
           <h4>{text.dependencies}</h4>
           <div className="memory-dependency-list">
-            {provenance.dependencies.map((dependency) => {
-              const { artifact, kind, version } = dependency;
+            {provenance.dependencies.map((dependency, index) => {
+              if (dependency.kind === "source_file") {
+                const name = dependency.artifact
+                  ? dependency.artifact.name || dependency.artifact.logicalName
+                  : dependency.name ?? dependency.path ?? dependency.fileId ?? text.unknownSourceFile;
+                const key = `${dependency.version?.id ?? dependency.fileId ?? name}:${index}`;
+                if (dependency.artifact !== undefined && dependency.version !== undefined) {
+                  return (
+                    <button
+                      className="memory-dependency is-file"
+                      key={key}
+                      onClick={() => onOpenDependency(dependency)}
+                      type="button"
+                    >
+                      {name} <span className="memory-dependency-version">{TEXT.memory.version(dependency.version.version)}</span>
+                    </button>
+                  );
+                }
+                const reason = dependency.unavailableReason === undefined
+                  || dependency.unavailableReason === "source_file_not_in_catalog"
+                  ? text.sourceFileUnavailable
+                  : dependency.unavailableReason;
+                return (
+                  <button
+                    aria-disabled="true"
+                    aria-label={`${name}: ${reason}`}
+                    className="memory-dependency is-file is-unavailable"
+                    key={key}
+                    title={reason}
+                    type="button"
+                  >
+                    {name} <span className="memory-dependency-unavailable">{reason}</span>
+                  </button>
+                );
+              }
+              const { artifact, version } = dependency;
               const name = artifact.name || artifact.logicalName;
-              // An uploaded source file has no artifact version to open; the
-              // name is the whole answer.
-              return kind === "source_file" ? (
-                <span className="memory-dependency is-file" key={version.id}>{name}</span>
-              ) : (
+              return (
                 <button
                   className="memory-dependency"
                   key={version.id}
