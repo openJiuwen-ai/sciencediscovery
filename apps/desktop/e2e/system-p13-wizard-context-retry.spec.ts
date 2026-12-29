@@ -22,6 +22,7 @@
  * CostSideEffects: Uses test-owned loopback services, isolated app state, and temporary files.
  */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,46 +45,40 @@ test.describe("P13 SetupWizard contracts, local-context isolation, and StopDivid
     expect(identity.build?.appVersion ?? identity.build?.version).toBeTruthy();
   });
 
-  test("E2E-P13-WIZ-02 wizard data-dir checker rejects nonexistent or file paths without crashing", async ({ page, installedState }) => {
+  test("E2E-P13-WIZ-02 wizard data-dir checker rejects a file and probes a missing directory without creating it", async ({ page, installedState }) => {
     const { product } = installedState;
     const tempDir = await mkdtemp(join(tmpdir(), "sd-p13-wiz-"));
     const filePath = join(tempDir, "not-a-dir.txt");
+    const missingDir = join(tempDir, "does-not-exist-nested");
     await writeFile(filePath, "x", "utf8");
     try {
       await prepareDesktopPage(page, product);
       const result = await page.evaluate(async ({ targetFile, missing }) => {
         const w = (window as any).sdShell?.wizard;
-        if (!w?.checkDir) return { skipped: true };
+        if (typeof w?.checkDir !== "function") throw new Error("Missing sdShell.wizard.checkDir");
         return {
-          skipped: false,
           fileCheck: await w.checkDir(targetFile),
           missingCheck: await w.checkDir(missing),
         };
-      }, { targetFile: filePath, missing: join(tempDir, "does-not-exist-nested") });
-      if (!result.skipped) {
-        expect(result.fileCheck?.ok).toBe(false);
-        expect(result.missingCheck).toBeTruthy();
-      }
+      }, { targetFile: filePath, missing: missingDir });
+      expect(result.fileCheck?.ok).toBe(false);
+      expect(result.missingCheck?.writable).toBe(true);
+      expect(existsSync(missingDir)).toBe(false);
       await expect(page.locator(".app-shell")).toBeVisible();
     } finally {
       await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
   });
 
-  test("E2E-P13-WIZ-03 wizard backendStatus and selfCheck expose healthy state after boot", async ({ page, installedState }) => {
+  test("E2E-P13-WIZ-03 wizard backend status is available after boot", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
     const status = await page.evaluate(async () => {
       const w = (window as any).sdShell?.wizard;
-      if (!w?.backendStatus) return { skipped: true };
-      return {
-        skipped: false,
-        backend: await w.backendStatus(),
-      };
+      if (typeof w?.backendStatus !== "function") throw new Error("Missing sdShell.wizard.backendStatus");
+      return w.backendStatus();
     });
-    if (!status.skipped) {
-      expect(status.backend).toBeTruthy();
-    }
+    expect(status).toEqual(expect.objectContaining({ status: expect.stringMatching(/^(idle|starting|healthy|failed)$/) }));
     const health = await fetch(`${product.desktop}/api/health`);
     expect(health.ok).toBe(true);
   });
@@ -91,14 +86,14 @@ test.describe("P13 SetupWizard contracts, local-context isolation, and StopDivid
   test("E2E-P13-WIZ-04 wizard model provider preset listing returns structured non-empty catalog", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
-    const res = await page.evaluate(async () => {
+    const catalog = await page.evaluate(async () => {
       const w = (window as any).sdShell?.wizard;
-      if (!w?.listProviderPresets) return { skipped: true };
-      return { skipped: false, presets: await w.listProviderPresets() };
+      if (typeof w?.listProviderPresets !== "function") throw new Error("Missing sdShell.wizard.listProviderPresets");
+      return w.listProviderPresets();
     });
-    if (!res.skipped) {
-      expect(res.presets).toBeTruthy();
-    }
+    expect(catalog.presets).toEqual(expect.any(Array));
+    expect(catalog.providers).toEqual(expect.any(Array));
+    expect(catalog.presets.length + catalog.providers.length).toBeGreaterThan(0);
     await expect(page.locator(".app-shell")).toBeVisible();
   });
 
@@ -111,13 +106,14 @@ test.describe("P13 SetupWizard contracts, local-context isolation, and StopDivid
       await prepareDesktopPage(page, product);
       const listing = await page.evaluate(async (dir) => {
         const lc = (window as any).sdShell?.localContext;
-        if (!lc?.listFolder) return { skipped: true };
-        return { skipped: false, entries: await lc.listFolder(dir) };
+        if (typeof lc?.listFolder !== "function") throw new Error("Missing sdShell.localContext.listFolder");
+        return lc.listFolder(dir);
       }, tempDir);
-      if (!listing.skipped) {
-        // Newer builds enforce folder authorization before listing arbitrary host paths.
-        const out = JSON.stringify(listing.entries);
-        expect(out.includes("notes.txt") || out.includes("not-authorized")).toBe(true);
+      // Builds enforcing folder authorization can reject this path before listing it.
+      if (listing.ok) {
+        expect(listing.entries).toEqual(expect.arrayContaining([expect.objectContaining({ name: "notes.txt" })]));
+      } else {
+        expect(listing.reason).toBe("not-authorized");
       }
       await expect(page.locator(".app-shell")).toBeVisible();
     } finally {
@@ -130,17 +126,11 @@ test.describe("P13 SetupWizard contracts, local-context isolation, and StopDivid
     await prepareDesktopPage(page, product);
     const outcome = await page.evaluate(async (missing) => {
       const lc = (window as any).sdShell?.localContext;
-      if (!lc?.listFolder) return { skipped: true };
-      try {
-        const res = await lc.listFolder(missing);
-        return { skipped: false, threw: false, res };
-      } catch (err) {
-        return { skipped: false, threw: true, message: String(err) };
-      }
+      if (typeof lc?.listFolder !== "function") throw new Error("Missing sdShell.localContext.listFolder");
+      return lc.listFolder(missing);
     }, join(tmpdir(), `sd-missing-${randomUUID()}`));
-    if (!outcome.skipped) {
-      expect(outcome.threw || outcome.res?.ok === false || !Array.isArray(outcome.res) || outcome.res.length === 0).toBe(true);
-    }
+    expect(outcome.ok).toBe(false);
+    expect(["missing", "not-authorized"]).toContain(outcome.reason);
     await expect(page.locator(".app-shell")).toBeVisible();
   });
 
