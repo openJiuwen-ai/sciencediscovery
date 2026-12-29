@@ -277,6 +277,21 @@ if (SEARCH_SCENARIOS.has(scenario)) {
   if (scenario === "search-artifact-hit-no-session") searchHit = { ...searchHit, sessionId: undefined };
 }
 
+/** An imported evidence snapshot with an empty transcript falls back to the
+ *  welcome page (#3075): the composer there must stay inert too. */
+if (scenario === "evidence-snapshot-landing") {
+  const evidence = newSession("inbox");
+  evidence.title = "Imported evidence";
+  evidence.researchSnapshot = {
+    createdAt: now,
+    operationId: "import-evidence",
+    packageChecksum: "sha256:evidence",
+    role: "imported_snapshot",
+    sessionIds: [evidence.id],
+    state: "ready",
+  };
+}
+
 /**
  * The retry scenario's two conversations: the client's own continuation failed
  * in one, the reader's typed question in the other. Both runs are finished, so
@@ -1232,6 +1247,23 @@ try {
         "the toast does not carry the server's reason",
       );
     }
+  } else if (scenario === "evidence-snapshot-landing") {
+    assertModel();
+    await waitFor(() => root().findAllByProps({ className: "landing" }).length === 1,
+      "the imported snapshot's empty transcript lands on the welcome page");
+    const field = root().findByProps({ id: "composer-textarea" });
+    assert.equal(field.props.disabled, true,
+      "an imported evidence snapshot must not draw an editable landing composer");
+    assert.equal(field.props.placeholder, TEXT.researchPackage.readOnly,
+      "the landing composer does not say why it takes no input");
+    const send = root().findAllByType("button").find(node => node.props["aria-label"] === TEXT.composer.send);
+    assert.ok(send, "the landing composer has no send control");
+    assert.equal(send.props.disabled, true, "the send control is offered as usable");
+    assert.equal(send.props.title, TEXT.researchPackage.readOnly,
+      "the send control does not say why it is disabled");
+    const resume = root().findAllByProps({ className: "research-package-resume" });
+    assert.equal(resume.length, 1, "the read-only snapshot lost its Continue chatting row");
+    assert.ok(text(resume[0]!).includes(TEXT.researchPackage.continue), "Continue chatting is not offered");
   } else if (scenario === "sidebar-and-panel") {
     assertModel();
     // #1634: the panel used to take the sidebar's place. Both columns are up on
