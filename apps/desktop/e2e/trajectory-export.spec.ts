@@ -135,10 +135,26 @@ async function exportTrajectoryFrom(page: import("@playwright/test").Page, sessi
   const row = sessionTitle === undefined
     ? page.locator(".side-row, .side-label-row").filter({ has: page.getByRole("button", { name: "会话菜单" }) }).first()
     : page.locator(".side-row").filter({ hasText: sessionTitle }).first();
-  await row.hover();
-  await row.getByRole("button", { name: "会话菜单", exact: true }).click();
-  await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
-  await page.getByRole("menuitem", { name: "导出轨迹" }).click();
+  const menu = page.getByRole("menu");
+  if (await menu.count() > 0) {
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+  }
+  if (sessionTitle === undefined) {
+    await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }).first());
+  } else {
+    const trigger = row.getByRole("button", { name: "会话菜单", exact: true });
+    await row.hover();
+    await trigger.click();
+  }
+  await expect(menu).toBeVisible({ timeout: 10_000 });
+  const exportItem = page.getByRole("menuitem", { name: "导出", exact: true });
+  await expect(exportItem).toBeVisible({ timeout: 10_000 });
+  await exportItem.hover();
+  const exportTrajectory = page.getByRole("menuitem", { name: "导出轨迹" });
+  await expect(exportTrajectory).toBeVisible({ timeout: 10_000 });
+  await exportTrajectory.click();
+  await expect(menu).toHaveCount(0, { timeout: 10_000 });
 }
 
 /** Parse the NDJSON the API streams and check its own internal counts. */
