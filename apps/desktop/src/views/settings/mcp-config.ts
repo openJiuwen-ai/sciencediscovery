@@ -233,7 +233,8 @@ function duplicateMcpServerKey(text: string): string | undefined {
     seen.add(property.key);
     cursor = skipJsonWhitespace(text, property.end);
     if (text[cursor] !== ":") return undefined;
-    cursor = skipJsonWhitespace(text, skipJsonValue(text, cursor + 1));
+    const valueStart = skipJsonWhitespace(text, cursor + 1);
+    cursor = skipJsonWhitespace(text, skipJsonValue(text, valueStart));
     if (text[cursor] === ",") {
       cursor = skipJsonWhitespace(text, cursor + 1);
       continue;
