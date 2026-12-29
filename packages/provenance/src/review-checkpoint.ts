@@ -182,6 +182,7 @@ const REPORT_MEDIA_TYPES_BY_EXTENSION: Readonly<Record<string, readonly string[]
   ".adoc": ["text/plain"],
   ".htm": ["text/html"],
   ".html": ["text/html"],
+  ".json": ["application/json"],
   ".markdown": ["text/markdown"],
   ".md": ["text/markdown"],
   ".mdx": ["text/markdown"],
@@ -193,6 +194,11 @@ const REPORT_MEDIA_TYPES_BY_EXTENSION: Readonly<Record<string, readonly string[]
 
 function normalizedMediaType(mediaType: string): string {
   return mediaType.split(";", 1)[0]?.trim().toLocaleLowerCase() ?? "";
+}
+
+/** Structured JSON is a deterministic Quick structure check, never Deep narrative review. */
+export function isStructuredJsonMediaType(mediaType: string): boolean {
+  return STRUCTURED_JSON_MEDIA_TYPES.has(normalizedMediaType(mediaType));
 }
 
 function extensionOf(path: string): string {
@@ -207,6 +213,12 @@ function extensionOf(path: string): string {
  * computational intermediates must never turn a platform-provenance gap into
  * an apparent revision request for a research report.
  *
+ * Declared report/deliverable JSON is the one structured format admitted: it
+ * gets the deterministic Quick JSON structure check and never enters Deep
+ * narrative review. Undeclared JSON (uploads, MCP downloads, server-generated
+ * outputs, legacy auto artifacts) stays excluded so dataset and intermediate
+ * JSON is not treated as a report.
+ *
  * PDF and Office documents stay excluded until a trusted text-extraction path
  * is supplied to the checkpoint; handing their binary bytes to citation
  * parsing would be misleading.
@@ -215,8 +227,11 @@ export function isReviewerReportCandidate(
   artifact: ScientificArtifact,
   version: ScientificArtifactVersion,
 ): boolean {
-  const allowedMediaTypes = REPORT_MEDIA_TYPES_BY_EXTENSION[extensionOf(version.sourcePath ?? artifact.logicalName)];
-  return Boolean(allowedMediaTypes?.includes(normalizedMediaType(version.mediaType)));
+  const extension = extensionOf(version.sourcePath ?? artifact.logicalName);
+  const allowedMediaTypes = REPORT_MEDIA_TYPES_BY_EXTENSION[extension];
+  if (!allowedMediaTypes?.includes(normalizedMediaType(version.mediaType))) return false;
+  if (extension === ".json") return artifact.origin === "llm_declared";
+  return true;
 }
 
 /** A transient gateway failure should not discard this reference's review. */
@@ -667,7 +682,7 @@ async function reviewArtifactQuick(checkpoint: ReviewCheckpoint,
   try {
     const mediaType = normalizedMediaType(version.mediaType);
     const narrativeReview = NARRATIVE_MEDIA_TYPES.has(mediaType);
-    const structureReview = STRUCTURED_JSON_MEDIA_TYPES.has(mediaType);
+    const structureReview = isStructuredJsonMediaType(mediaType);
     if (narrativeReview) reviewerLog.event(logContext, "quick.citation.started");
     else reviewerLog.event(logContext, "quick.citation.skipped", { reason: "non_narrative_artifact" });
     const citation = narrativeReview

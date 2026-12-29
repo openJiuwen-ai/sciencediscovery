@@ -95,6 +95,7 @@ test("report candidate policy requires an approved report extension and matching
     ["report.html", "text/html"],
     ["paper.tex", "application/x-tex"],
     ["methods.qmd", "text/markdown"],
+    ["report.json", "application/json"],
   ];
   for (const [name, mediaType] of reportFiles) {
     artifact.logicalName = name;
@@ -108,11 +109,19 @@ test("report candidate policy requires an approved report extension and matching
     ["g2m_enrichment_analysis.py", "text/x-python"],
     ["enrichment_results.csv", "text/csv"],
     ["summary.md", "text/plain"],
+    ["report.json", "text/markdown"],
   ];
   for (const [name, mediaType] of nonReportFiles) {
     artifact.logicalName = name;
     version.mediaType = mediaType;
     assert.equal(isReviewerReportCandidate(artifact, version), false, `${name} is not a report candidate`);
+  }
+  artifact.logicalName = "report.json";
+  version.mediaType = "application/json";
+  for (const origin of ["user_upload", "mcp_download", "server_generated", "legacy_auto"] as const) {
+    artifact.origin = origin;
+    assert.equal(isReviewerReportCandidate(artifact, version), false,
+      `${origin} JSON is not a declared report candidate`);
   }
 });
 
@@ -709,7 +718,7 @@ test("Deep checkpoint reuses an identical locked Artifact without rereading CAS 
   assert.equal(saved.length, 2);
 });
 
-test("Reviewer checkpoint ignores structured source Artifacts instead of treating them as reports", async () => {
+test("Declared JSON report Artifacts run the Quick structure check even at Deep level", async () => {
   const { artifact, cas, store, version } = fixture(JSON.stringify({
     claim: "TP53 mutation frequency was 39.7% [ev1].",
     references: ["[1] Study. arXiv:1706.03762"],
@@ -718,8 +727,6 @@ test("Reviewer checkpoint ignores structured source Artifacts instead of treatin
   version.mediaType = "application/json";
   version.references = [{ id: "evidence-1", kind: "evidence", label: "ev1" }];
   let executions = 0;
-  let evidenceTraces = 0;
-  let provenanceTraces = 0;
   const result = await runReviewerCheckpoint({
     cas,
     parentRunId: "run-1",
@@ -736,47 +743,165 @@ test("Reviewer checkpoint ignores structured source Artifacts instead of treatin
     },
     sessionId: "session-1",
     store,
-    traceArtifactProvenance: async () => {
-      provenanceTraces += 1;
-      return {
-        broken: false,
-        chain: [],
-        startNode: {
-          contentHash: version.content.hash,
-          excerpt: "sources.json",
-          id: "artifact-1#v1",
-          label: "Artifact",
-        },
-        truncated: false,
-      };
-    },
-    traceEvidenceReference: async () => {
-      evidenceTraces += 1;
-      return { evidenceFound: true, sourceLinked: true };
-    },
   });
 
-  assert.equal(executions, 0);
-  assert.equal(evidenceTraces, 0);
-  assert.equal(provenanceTraces, 0);
-  assert.deepEqual(result.reviews, []);
-  assert.deepEqual(result.checkpoint.reviewedArtifactVersionIds, []);
+  assert.equal(executions, 0, "a declared JSON report never spends a Deep model call");
+  assert.deepEqual(result.checkpoint.reviewedArtifactVersionIds, [version.id]);
+  assert.equal(result.reviews.length, 1);
+  const review = result.reviews[0]!;
+  assert.equal(review.artifactVersionId, version.id);
+  assert.equal(review.artifactLogicalName, "sources.json");
+  assert.equal(review.reviewLevel, "quick");
+  assert.deepEqual(review.checks, ["structure"]);
+  assert.equal(review.decision, "ACCEPT_AND_PROCEED");
+  assert.deepEqual(review.findings, []);
+  assert.equal(review.smartStatus, undefined);
 });
 
-test("Reviewer checkpoint ignores malformed JSON rather than reporting it as a report defect", async () => {
+test("Declared malformed JSON reports ARTIFACT_JSON_INVALID at Quick", async () => {
   const { artifact, cas, store, version } = fixture("{ not-json");
   artifact.logicalName = "sources.json";
   version.mediaType = "application/json";
+  let executions = 0;
   const result = await runReviewerCheckpoint({
     cas,
     parentRunId: "run-1",
     reason: "Quick source-list review",
+    reviewLevel: "deep",
+    semanticReview: {
+      citationSkillHash: "citation-v1",
+      computationSkillHash: "computation-v1",
+      execute: async () => {
+        executions += 1;
+        return JSON.stringify({});
+      },
+      modelIdentity: "model-1",
+    },
     sessionId: "session-1",
     store,
   });
 
-  assert.deepEqual(result.reviews, []);
-  assert.deepEqual(result.checkpoint.reviewedArtifactVersionIds, []);
+  assert.equal(executions, 0);
+  assert.deepEqual(result.checkpoint.reviewedArtifactVersionIds, [version.id]);
+  assert.equal(result.reviews.length, 1);
+  const review = result.reviews[0]!;
+  assert.equal(review.reviewLevel, "quick");
+  assert.deepEqual(review.checks, ["structure"]);
+  assert.equal(review.decision, "REVISE_AND_RETRY");
+  assert.equal(review.findings.length, 1);
+  assert.equal(review.findings[0]?.code, "ARTIFACT_JSON_INVALID");
+  assert.equal(review.findings[0]?.severity, "critical");
+});
+
+test("Mixed review keeps narrative Deep and declared JSON Quick with separate attribution", async () => {
+  const narrativeBody = Buffer.from("The intervention improved the endpoint [1].\n[1] Example et al. (2024). PMID: 12345678");
+  const jsonBody = Buffer.from(JSON.stringify({ summary: "ok", values: [1, 2] }));
+  const narrativeArtifact: ScientificArtifact = {
+    createdAt: "2026-08-03T00:00:00.000Z",
+    createdInSessionId: "session-1",
+    createdInSessionTitle: "Session 1",
+    currentVersion: 1,
+    id: "artifact-report",
+    kind: "markdown",
+    logicalName: "report.md",
+    name: "report.md",
+    origin: "llm_declared",
+    projectId: "project-1",
+    sessionId: "session-1",
+    updatedAt: "2026-08-03T00:00:00.000Z",
+  };
+  const jsonArtifact: ScientificArtifact = {
+    ...narrativeArtifact,
+    id: "artifact-json",
+    kind: "json",
+    logicalName: "results.json",
+    name: "results.json",
+  };
+  const narrativeVersion: ScientificArtifactVersion = {
+    artifactId: narrativeArtifact.id,
+    content: { hash: "hash-report", size: narrativeBody.length },
+    createdAt: "2026-08-03T00:00:00.000Z",
+    executionRunIds: [],
+    id: "version-report",
+    inputArtifactVersionIds: [],
+    mediaType: "text/markdown",
+    projectId: narrativeArtifact.projectId,
+    sessionId: narrativeArtifact.sessionId,
+    turnId: "run-1",
+    version: 1,
+  };
+  const jsonVersion: ScientificArtifactVersion = {
+    ...narrativeVersion,
+    artifactId: jsonArtifact.id,
+    content: { hash: "hash-json", size: jsonBody.length },
+    createdAt: "2026-08-03T00:00:01.000Z",
+    id: "version-json",
+    mediaType: "application/json",
+    sourcePath: "results.json",
+  };
+  const artifacts = [narrativeArtifact, jsonArtifact];
+  const versions = [narrativeVersion, jsonVersion];
+  const saved: ArtifactReviewRun[] = [];
+  const store = {
+    appendArtifactReview: async (review: ArtifactReviewRun) => { saved.push(review); },
+    getArtifact: (_sessionId: string, artifactId: string) => artifacts.find((item) => item.id === artifactId),
+    getArtifactVersion: (_sessionId: string, versionId: string) => versions.find((item) => item.id === versionId),
+    listArtifactReviews: async () => saved,
+    listArtifacts: () => artifacts,
+    listArtifactVersions: (_sessionId: string, artifactId: string) =>
+      versions.filter((item) => item.artifactId === artifactId),
+  } as unknown as SessionStore;
+  const cas = {
+    read: async (hash: string) => hash === narrativeVersion.content.hash ? narrativeBody : jsonBody,
+    verify: async () => true,
+  } as unknown as CasStore;
+  const requests: string[] = [];
+  const result = await runReviewerCheckpoint({
+    artifactVersionIds: [narrativeVersion.id, jsonVersion.id],
+    cas,
+    parentRunId: "run-1",
+    reason: "Mixed Deep review",
+    reviewLevel: "deep",
+    semanticReview: {
+      citationSkillHash: "citation-v2",
+      computationSkillHash: "computation-v2",
+      execute: async (request) => {
+        requests.push(`${request.stage}:${request.artifactLogicalName}`);
+        const locatorId = request.prompt.match(/locator:[a-f0-9]+/u)?.[0];
+        assert.ok(locatorId, "the model receives only issued source locators");
+        return JSON.stringify({ citation: {
+          assessment: "SUPPORTED",
+          findings: [],
+          locatorIds: [locatorId],
+          rationale: "The governed metadata identifies the cited record.",
+          status: "COMPLETED",
+        } });
+      },
+      modelIdentity: "model-1",
+      probeCitation: async () => ({
+        content: JSON.stringify({ abstract: "The intervention improved the endpoint.", identifier: "12345678", title: "Example study" }),
+        sourceId: "pmid:12345678",
+        sourceType: "abstract",
+        status: "available",
+      }),
+    },
+    sessionId: "session-1",
+    store,
+  });
+
+  const narrativeReview = result.reviews.find((review) => review.artifactVersionId === narrativeVersion.id);
+  const jsonReview = result.reviews.find((review) => review.artifactVersionId === jsonVersion.id);
+  assert.equal(narrativeReview?.artifactLogicalName, "report.md");
+  assert.equal(narrativeReview?.reviewLevel, "deep");
+  assert.equal(narrativeReview?.smartStatus, "completed");
+  assert.ok(narrativeReview?.completeness, "the narrative report carries the delivery verdict");
+  assert.equal(jsonReview?.artifactLogicalName, "results.json");
+  assert.equal(jsonReview?.reviewLevel, "quick");
+  assert.deepEqual(jsonReview?.checks, ["structure"]);
+  assert.equal(jsonReview?.smartStatus, undefined);
+  assert.equal(jsonReview?.completeness, undefined);
+  assert.deepEqual(requests, ["citation:report.md"], "Deep runs only for the narrative report");
+  assert.deepEqual(result.checkpoint.reviewedArtifactVersionIds, [narrativeVersion.id, jsonVersion.id]);
 });
 
 test("Deep review runs Computation for an Evidence-backed report without a bibliography", async () => {
@@ -2563,18 +2688,18 @@ test("Deep Citation starts one task per reference with no hidden total cap", asy
   assert.deepEqual(result.reviews[0]?.smartFindings, []);
 });
 
-test(".json is not a report candidate, so the structure check is not reachable", () => {
-  // Decision recorded for the ledger row: a JSON artifact is data, not a
-  // report. The automatic reviewer must not start treating datasets as
-  // deliverables; `quickJsonStructureReview` stays unreachable until a
-  // product decision adds .json to the report whitelist.
-  const artifact = {
-    id: "artifact-json", kind: "other", logicalName: "metrics.json",
+test("declared .json is a report candidate while undeclared dataset JSON stays excluded", () => {
+  const base = {
+    id: "artifact-json", kind: "json", logicalName: "metrics.json", name: "metrics.json",
   } as ScientificArtifact;
   const version = {
     id: "version-json", mediaType: "application/json", sourcePath: "metrics.json",
   } as ScientificArtifactVersion;
-  assert.equal(isReviewerReportCandidate(artifact, version), false);
+  assert.equal(isReviewerReportCandidate({ ...base, origin: "llm_declared" }, version), true);
+  for (const origin of ["user_upload", "mcp_download", "server_generated", "legacy_auto"] as const) {
+    assert.equal(isReviewerReportCandidate({ ...base, origin }, version), false,
+      `undeclared ${origin} JSON is not a report candidate`);
+  }
 });
 
 test("Deep Citation excludes local evidence from batches and probes only missing keys individually", async () => {
