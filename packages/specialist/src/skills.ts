@@ -1066,18 +1066,24 @@ function extractZip(bytes: Buffer): Map<string, Buffer> {
   inspectZip(bytes);
   const extracted = new Map<string, Buffer>();
   let extractedBytes = 0;
+  // fflate catches a throw from ondata and feeds it back as an ondata error,
+  // where the generic branch would wrap a limit refusal as SKILL_VALIDATION.
+  // Keep the first refusal, stop collecting output, and raise it once the
+  // synchronous unzip pass has unwound.
+  let failure: NodeJS.ErrnoException | undefined;
   const unzip = new Unzip((file) => {
+    if (failure) return;
     const path = file.name;
     const chunks: Buffer[] = [];
     let fileBytes = 0;
     file.ondata = (error, chunk, final) => {
+      if (failure) return;
       if (error) throw validationError(`Could not extract ${path}: ${error.message}`);
       if (chunk.length) {
         fileBytes += chunk.length;
         extractedBytes += chunk.length;
         if (fileBytes > SKILL_LIMITS.resourceBytes || extractedBytes > SKILL_LIMITS.extractedBytes) {
-          file.terminate();
-          throw fileBytes > SKILL_LIMITS.resourceBytes
+          failure = fileBytes > SKILL_LIMITS.resourceBytes
             ? payloadTooLarge(
               `Skill archive exceeds extracted byte limits`,
               { reason: "too-large", limit: "resource-bytes", actual: fileBytes, cap: SKILL_LIMITS.resourceBytes, path },
@@ -1086,6 +1092,8 @@ function extractZip(bytes: Buffer): Map<string, Buffer> {
               `Skill archive exceeds extracted byte limits`,
               { reason: "too-large", limit: "extracted-bytes", actual: extractedBytes, cap: SKILL_LIMITS.extractedBytes },
             );
+          file.terminate();
+          return;
         }
         chunks.push(Buffer.from(chunk));
       }
@@ -1098,7 +1106,20 @@ function extractZip(bytes: Buffer): Map<string, Buffer> {
     file.start();
   });
   unzip.register(UnzipInflate);
-  unzip.push(bytes, true);
+  try {
+    // Feed the archive in bounded chunks so a refusal stops before the rest of
+    // a deflate bomb is inflated, not just before it is recorded.
+    const chunkBytes = 64 * 1024;
+    for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
+      const end = Math.min(offset + chunkBytes, bytes.length);
+      unzip.push(bytes.subarray(offset, end), end === bytes.length);
+      if (failure) break;
+    }
+  } catch (error) {
+    if (failure) throw failure;
+    throw error;
+  }
+  if (failure) throw failure;
   return extracted;
 }
 

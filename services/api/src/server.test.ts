@@ -135,7 +135,7 @@ import {
 import { waitUntil } from "../../../test/helpers/wait-until.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "./agent-run/jiuwenswarm-agent.js";
-import { SkillCatalog } from "@sciencediscovery/specialist";
+import { SkillCatalog, SKILL_LIMITS } from "@sciencediscovery/specialist";
 import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type NativeAgentOptions } from "./native-agent/index.js";
 import { createPublicBiomedSources } from "@sciencediscovery/mcp-sources";
 import { SAMPLE_SESSION_MARKER } from "./sample-session/index.js";
@@ -5793,17 +5793,44 @@ test("skill lifecycle APIs author, import, edit, select, audit impact, and delet
   assert.ok(diff.body.lines.some((line) => line.kind === "added" && line.text === "Corrected value with units."));
 });
 
+/** A deflate ZIP with tiny declared uncompressed sizes in every local and
+ *  central header, so only the real inflated stream trips the limits. */
+function zipWithLiedSizes(files: Record<string, Uint8Array>, declaredSize = 16): Buffer {
+  const archive = Buffer.from(zipSync(files));
+  let offset = 0;
+  while (offset + 30 <= archive.length && archive.readUInt32LE(offset) === 0x04034b50) {
+    const compressedSize = archive.readUInt32LE(offset + 18);
+    const nameLength = archive.readUInt16LE(offset + 26);
+    const extraLength = archive.readUInt16LE(offset + 28);
+    archive.writeUInt32LE(declaredSize, offset + 22);
+    offset += 30 + nameLength + extraLength + compressedSize;
+  }
+  let eocd = archive.length - 22;
+  while (eocd >= 0 && archive.readUInt32LE(eocd) !== 0x06054b50) eocd -= 1;
+  assert.ok(eocd >= 0, "the ZIP has an end-of-central-directory record");
+  let central = archive.readUInt32LE(eocd + 16);
+  while (central + 46 <= archive.length && archive.readUInt32LE(central) === 0x02014b50) {
+    const nameLength = archive.readUInt16LE(central + 28);
+    const extraLength = archive.readUInt16LE(central + 30);
+    const commentLength = archive.readUInt16LE(central + 32);
+    archive.writeUInt32LE(declaredSize, central + 24);
+    central += 46 + nameLength + extraLength + commentLength;
+  }
+  return archive;
+}
+
 test("a refused upload answers with the count and the package shape, not just the cap", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `skill-refusal-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
   const { origin } = await startTestApi(context, tempRoot);
 
-  const upload = (files: Record<string, Uint8Array>): FormData => {
+  const uploadArchive = (archive: Buffer, filename: string): FormData => {
     const form = new FormData();
-    form.set("file", new Blob([Buffer.from(zipSync(files))], { type: "application/zip" }), "skills-main.zip");
+    form.set("file", new Blob([Uint8Array.from(archive)], { type: "application/zip" }), filename);
     return form;
   };
+  const upload = (files: Record<string, Uint8Array>): FormData => uploadArchive(Buffer.from(zipSync(files)), "skills-main.zip");
   const refusalOf = async (form: FormData): Promise<{
     code?: string;
     details?: { refusal?: unknown };
@@ -5837,6 +5864,43 @@ test("a refused upload answers with the count and the package shape, not just th
   assert.equal(shape.status, 400);
   assert.equal(shape.code, "SKILL_PACKAGE_REFUSED");
   assert.deepEqual(shape.details?.refusal, { reason: "missing-root" });
+
+  // A deflate entry whose headers lie about its size passes inspectZip() and
+  // overflows the real inflated stream: the 413 refusal facts must survive so
+  // the upload dialog can render the localized file-byte guidance.
+  const bomb = zipWithLiedSizes({
+    "bomb/SKILL.md": strToU8("---\nname: bomb\ndescription: Bomb.\n---\n\nBody.\n"),
+    "bomb/references/bomb.bin": new Uint8Array(SKILL_LIMITS.resourceBytes + 512 * 1024),
+  });
+  const bombRefusal = await refusalOf(uploadArchive(bomb, "bomb.zip"));
+  assert.equal(bombRefusal.status, 413);
+  assert.equal(bombRefusal.code, "SKILL_PACKAGE_REFUSED");
+  assert.match(bombRefusal.error ?? "", /extracted byte limits/u);
+  const bombDetails = bombRefusal.details?.refusal as {
+    actual?: number;
+    cap?: number;
+    limit?: string;
+    path?: string;
+    reason?: string;
+  } | undefined;
+  assert.equal(bombDetails?.reason, "too-large");
+  assert.equal(bombDetails?.limit, "resource-bytes");
+  assert.equal(bombDetails?.cap, SKILL_LIMITS.resourceBytes);
+  assert.equal(bombDetails?.path, "bomb/references/bomb.bin");
+  assert.ok((bombDetails?.actual ?? 0) > SKILL_LIMITS.resourceBytes, `actual ${bombDetails?.actual} exceeds the cap`);
+
+  // An ordinary malformed ZIP is still a 400 validation failure, not a 413.
+  const malformed = await refusalOf(uploadArchive(Buffer.from("not a zip archive"), "broken.zip"));
+  assert.equal(malformed.status, 400);
+  assert.equal(malformed.code, undefined);
+  assert.equal(malformed.details?.refusal, undefined);
+  assert.match(malformed.error ?? "", /missing an end-of-central-directory record/u);
+
+  // A valid archive still imports normally.
+  const validImport = await refusalOf(upload({
+    "valid-archive/SKILL.md": strToU8("---\nname: valid-archive\ndescription: Valid archive.\n---\n\nBody.\n"),
+  }));
+  assert.equal(validImport.status, 201);
 });
 
 test("ART-001 a missing artifact version answers 404 on provenance and diff like content", async (context) => {
