@@ -23,10 +23,12 @@
  *   node application/e2e/run-packaged-smoke.mjs --m08-path --exe <binary>
  *   node application/e2e/run-packaged-smoke.mjs --m08-path-local --exe <binary>
  *   node application/e2e/run-packaged-smoke.mjs --m11-state --exe <binary>
+ *   node application/e2e/run-packaged-smoke.mjs --m08-race-local --exe <binary>
  *
  * --m08-path runs the M08 PATH packaged suite (live model required);
- * --m08-path-local runs only PKG-POS-02 with the local deterministic model
- * through the real HyperBot tool loop and needs no live-model credentials.
+ * --m08-path-local runs only PKG-POS-02 and --m08-race-local runs only PKG-RACE-01,
+ * both with the local deterministic model through the real HyperBot tool loop
+ * and needing no live-model credentials.
  *
  * --m11-state runs the M11 STATE packaged suite (IDEA-LIFE-01 and IDEA-LIFE-03)
  * with the local deterministic model through the real HyperBot tool loop and
@@ -125,7 +127,7 @@ function summarizeReportTests(report) {
 function parseArgs(argv) {
   const opts = {
     installer: "", exe: "", tier: "l4", biomni: false, drb59: false, gaia: false,
-    m14: false, m08Path: false, m08PathLocal: false, m11State: false,
+    m14: false, m08Path: false, m08PathLocal: false, m11State: false, m08RaceLocal: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--installer" && argv[i + 1]) opts.installer = resolve(argv[++i]);
@@ -138,6 +140,7 @@ function parseArgs(argv) {
     else if (argv[i] === "--m08-path") { opts.m08Path = true; opts.tier = "l5"; }
     else if (argv[i] === "--m08-path-local") { opts.m08PathLocal = true; opts.tier = "l5"; }
     else if (argv[i] === "--m11-state") { opts.m11State = true; opts.tier = "l5"; }
+    else if (argv[i] === "--m08-race-local") { opts.m08RaceLocal = true; opts.tier = "l5"; }
   }
   return opts;
 }
@@ -206,8 +209,8 @@ function writeSummary(resultDir, payload) {
 async function run() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.tier === "l5") loadRealLlmEnvFromDotEnv();
-  if ([opts.biomni, opts.drb59, opts.gaia, opts.m08Path, opts.m08PathLocal, opts.m11State].filter(Boolean).length > 1) {
-    console.error("Choose at most one of --biomni, --drb59, --gaia, --m08-path, --m08-path-local and --m11-state.");
+  if ([opts.biomni, opts.drb59, opts.gaia, opts.m08Path, opts.m08PathLocal, opts.m11State, opts.m08RaceLocal].filter(Boolean).length > 1) {
+    console.error("Choose at most one of --biomni, --drb59, --gaia, --m08-path, --m08-path-local, --m11-state and --m08-race-local.");
     return 2;
   }
   const resultsRoot = resolve(process.env.CI_RESULTS_DIR || ".ci-results");
@@ -228,8 +231,8 @@ async function run() {
     return 2;
   }
 
-  if ((opts.m08Path || opts.m08PathLocal) && process.platform !== "win32") {
-    const reason = `M08 PATH packaged suite requires Windows (current: ${process.platform})`;
+  if ((opts.m08Path || opts.m08PathLocal || opts.m08RaceLocal) && process.platform !== "win32") {
+    const reason = `M08 PATH/RACE packaged suite requires Windows (current: ${process.platform})`;
     console.error(`BLOCKED: ${reason}`);
     writeSummary(resultsRoot, { mode: "packaged", status: "blocked", result: "BLOCKED", reason, exitCode: 2 });
     return 2;
@@ -242,7 +245,7 @@ async function run() {
     return 2;
   }
 
-  if (opts.tier === "l5" && !opts.m08PathLocal && !opts.m11State) {
+  if (opts.tier === "l5" && !opts.m08PathLocal && !opts.m11State && !opts.m08RaceLocal) {
     const missing = ["E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN"].filter((k) => !process.env[k]?.trim());
     if (opts.drb59 || opts.gaia) {
       if (process.platform !== "win32") missing.push("Windows host");
@@ -363,14 +366,25 @@ async function run() {
     const grepPattern = `^${gaiaFilter}(?=.*${osTag})(?=.*${tierTag})${selection}`;
     const suiteConfig = opts.m08Path || opts.m08PathLocal
       ? "application/e2e/research-package-path/playwright.config.ts"
-      : opts.m11State ? "application/e2e/idea-tree-state/playwright.config.ts" : "";
+      : opts.m11State
+        ? "application/e2e/idea-tree-state/playwright.config.ts"
+        : opts.m08RaceLocal
+          ? "application/e2e/research-package-race/playwright.config.ts"
+          : "";
     const config = resolve(suiteConfig || "application/e2e/playwright.config.ts");
     const grepArgs = opts.m08Path
       ? []
-      : opts.m08PathLocal ? ["--grep", "PKG-POS-02"] : opts.m11State ? [] : ["--grep", grepPattern];
+      : opts.m08PathLocal
+        ? ["--grep", "PKG-POS-02"]
+        : opts.m11State ? []
+          : opts.m08RaceLocal ? ["--grep", "PKG-RACE-01"] : ["--grep", grepPattern];
     const suiteLabel = opts.m08Path
       ? "M08 PATH"
-      : opts.m08PathLocal ? "M08 PATH local" : opts.m11State ? "M11 STATE local" : `${osTag} ${tierTag}`;
+      : opts.m08PathLocal
+        ? "M08 PATH local"
+        : opts.m11State
+          ? "M11 STATE local"
+          : opts.m08RaceLocal ? "M08 RACE local" : `${osTag} ${tierTag}`;
 
     console.log(`[packaged-smoke] Running Playwright Electron suite (${suiteLabel}) against ${exePath}`);
     const pw = spawnSync(
@@ -416,7 +430,7 @@ async function run() {
     const m14Expected = 18;
     const m14Summary = opts.m14 && report ? summarizeReportTests(report) : undefined;
     const expected = opts.m14 ? m14Expected
-      : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m11State ? 2
+      : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m11State ? 2 : opts.m08RaceLocal ? 1
         : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
           : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
             : process.platform === "win32" ? 19 : 2;
