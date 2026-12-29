@@ -1493,6 +1493,8 @@ export const ZH = {
       fileFailed: "文件预览读取失败。",
       downloadFile: (name: string) => `下载 ${name}`,
       unknownType: "未知类型",
+      snapshotNotice: "正在显示引用时的快照。",
+      latestNotice: "引用的快照不可用，当前显示最新内容（可能已变更）。",
     },
     openArtifactFailed: "打不开这条产物。",
     artifactMissing: "产物面板里找不到这条产物。",
