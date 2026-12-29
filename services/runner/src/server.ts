@@ -125,7 +125,7 @@ const MAX_BODY_BYTES = 2_000_000;
  * scripts, and 64 MiB of base64 is far past anything a Session should select.
  */
 const MAX_SKILL_BUNDLE_BYTES = 67_108_864;
-type RunnerInstallEnvironmentRequest = InstallEnvironmentRequest & { workspaceRoot?: string; runnerWorkspaceKey?: string; networkProxy?: import("@sciencediscovery/schema").ResolvedProxy };
+type RunnerInstallEnvironmentRequest = InstallEnvironmentRequest & { workspaceRoot?: string; workspaceExternalRoot?: string; runnerWorkspaceKey?: string; networkProxy?: import("@sciencediscovery/schema").ResolvedProxy };
 interface NpuJobSessionRequest {
   sessionId?: string;
 }
@@ -1130,9 +1130,26 @@ export function createRunnerServer(
         if (!environmentStore) throw new Error("Scientific environments are unavailable");
         const input = JSON.parse(await readBody(request)) as RunnerInstallEnvironmentRequest;
         const environmentId = decodeURIComponent(installMatch[1]!);
-        const workspaceRoot = input.runnerWorkspaceKey
-          ? await validatedWorkspace(config.dataDir, await remoteWorkspaceRoot(config.dataDir, input.runnerWorkspaceKey))
-          : input.workspaceRoot ? await validatedWorkspace(config.dataDir, input.workspaceRoot, config.extraWorkspaceRoots) : undefined;
+        let workspaceRoot: string | undefined;
+        try {
+          if (input.runnerWorkspaceKey) {
+            if (input.workspaceExternalRoot) throw new Error("An external workspace cannot be resolved through runnerWorkspaceKey");
+            workspaceRoot = await validatedWorkspace(config.dataDir, await remoteWorkspaceRoot(config.dataDir, input.runnerWorkspaceKey));
+          } else if (input.workspaceExternalRoot) {
+            await assertExternalWorkspaceGrant(config.dataDir, input.workspaceExternalRoot);
+            if (!input.workspaceRoot) throw new Error("workspaceRoot is required when workspaceExternalRoot is set");
+            workspaceRoot = await validatedWorkspace(config.dataDir, input.workspaceRoot, authorizedWorkspaceRoots(config, input));
+          } else {
+            workspaceRoot = input.workspaceRoot
+              ? await validatedWorkspace(config.dataDir, input.workspaceRoot, config.extraWorkspaceRoots)
+              : undefined;
+          }
+        } catch (error) {
+          throw new CodedEnvironmentError(
+            error instanceof Error ? error.message : String(error),
+            "ENVIRONMENT_WORKSPACE_INVALID",
+          );
+        }
         const previousRevisionId = environmentStore.getEnvironment(environmentId)?.currentRevisionId;
         const revision = await environmentStore.withNetworkProxy(input.networkProxy, () => environmentStore.install(
           environmentId,
