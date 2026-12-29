@@ -275,6 +275,114 @@ function hostedHistory(history: HistoryTurn[]): HistoryTurn[] {
   return turns.reverse();
 }
 
+/** Read message text without rejecting non-text parts while locating a turn boundary. */
+function historyContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => {
+    if (!part || typeof part !== "object") return "";
+    const record = part as JsonObject;
+    return record.type === "text" && typeof record.text === "string" ? record.text : "";
+  }).join("\n");
+}
+
+const hyperbotDispatchHeader = /^【本次执行】/u;
+const hyperbotRunContractOpen = "<run_contract>";
+const hyperbotRunContractMarker = "Runtime-preserved request/task contract";
+
+/** Hyperbot wraps submitted input in internal user messages; they are not conversation history. */
+function isHyperbotInternalWrapper(message: AgentHistoryMessage): boolean {
+  if (message.role !== "user") return false;
+  const text = historyContentText(message.content).trimStart();
+  return hyperbotDispatchHeader.test(text)
+    || text.startsWith(hyperbotRunContractOpen)
+    || (text.includes(hyperbotRunContractOpen) && text.includes(hyperbotRunContractMarker));
+}
+
+function sameHistoryMessage(left: AgentHistoryMessage, right: AgentHistoryMessage): boolean {
+  const signature = (message: AgentHistoryMessage) => {
+    const record = message as Record<string, unknown>;
+    return JSON.stringify({
+      role: record.role ?? null,
+      content: record.content ?? null,
+      ...(record.tool_call_id === undefined ? {} : { tool_call_id: record.tool_call_id }),
+      ...(record.name === undefined ? {} : { name: record.name }),
+      ...(record.tool_calls === undefined ? {} : { tool_calls: record.tool_calls }),
+    });
+  };
+  return signature(left) === signature(right);
+}
+
+/**
+ * Locate the first message of this run's turn inside the Hyperbot model request.
+ *
+ * Hyperbot replays the prior history prefix and then appends the current turn's
+ * internal dispatch/run-contract wrappers. Repeating the same user text makes a
+ * raw-text search match an older turn, so anchor on the prior-history prefix
+ * first and only fall back to wrapper or last raw-text positions when the host
+ * reformatted the replay.
+ */
+function currentTurnBoundary(
+  history: readonly AgentHistoryMessage[],
+  priorHistory: readonly AgentHistoryMessage[],
+  text: string,
+  submittedInput: string,
+): number {
+  if (!priorHistory.length) return 0;
+  if (history.length >= priorHistory.length
+    && priorHistory.every((message, index) => sameHistoryMessage(history[index]!, message))) {
+    return priorHistory.length;
+  }
+  // The host receives hosted turns, not the original tool transcript, so it
+  // may replay each prior turn as a flattened user/assistant pair.
+  const flattened = hostedHistory(readHistory([...priorHistory])).flatMap((turn) => [
+    { role: "user", content: turn.input } as AgentHistoryMessage,
+    { role: "assistant", content: turn.output } as AgentHistoryMessage,
+  ]);
+  if (flattened.length && history.length >= flattened.length
+    && flattened.every((message, index) => sameHistoryMessage(history[index]!, message))) {
+    return flattened.length;
+  }
+  let wrapperIndex = -1;
+  for (let index = 0; index < history.length; index += 1) {
+    if (isHyperbotInternalWrapper(history[index]!)) wrapperIndex = index;
+  }
+  if (wrapperIndex >= 0) {
+    while (wrapperIndex > 0 && isHyperbotInternalWrapper(history[wrapperIndex - 1]!)) wrapperIndex -= 1;
+    return wrapperIndex;
+  }
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const message = history[index]!;
+    if (message.role !== "user") continue;
+    const content = historyContentText(message.content);
+    if (content === text || content === submittedInput
+      || content.trim() === text.trim() || content.trim() === submittedInput.trim()) return index;
+  }
+  return -1;
+}
+
+/** Return only the current turn's non-wrapper transcript after its user boundary. */
+function currentTurnTranscript(
+  history: readonly AgentHistoryMessage[],
+  boundary: number,
+  text: string,
+  submittedInput: string,
+): AgentHistoryMessage[] {
+  const transcript = history.slice(boundary).filter((message) => !isHyperbotInternalWrapper(message));
+  while (transcript.length) {
+    const first = transcript[0]!;
+    if (first.role !== "user") break;
+    const content = historyContentText(first.content);
+    if (content === text || content === submittedInput
+      || content.trim() === text.trim() || content.trim() === submittedInput.trim()) {
+      transcript.shift();
+      continue;
+    }
+    break;
+  }
+  return transcript;
+}
+
 /** A bounded reconnect window, independent of the model and tool deadlines. */
 class HyperbotReconnect {
   private failedSince?: number;
@@ -837,9 +945,14 @@ class HyperbotAgent implements NativeAgentHandle {
               }
               if (thinking && call) this.emit({ type: "message_update",
                 assistantMessageEvent: { type: "thinking_delta", responseId: call.responseId, delta: thinking } });
-              const current = history.findLastIndex((message) => message.role === "user" && message.content === text);
-              if (!turn.truncated && !turn.toolCalls.length && current >= 0) {
-                this.lastModelMessages = [...priorHistory, ...history.slice(current), turn.assistantMessage];
+              const boundary = currentTurnBoundary(history, priorHistory, text, submittedInput);
+              if (!turn.truncated && !turn.toolCalls.length && boundary >= 0) {
+                this.lastModelMessages = [
+                  ...priorHistory,
+                  { role: "user", content: text },
+                  ...currentTurnTranscript(history, boundary, text, submittedInput),
+                  turn.assistantMessage,
+                ];
               }
               await trajectory.modelCompleted(turn, history, call);
             },
