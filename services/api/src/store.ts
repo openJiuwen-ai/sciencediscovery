@@ -8049,21 +8049,6 @@ export class SessionStore {
     return structuredClone(annotation);
   }
 
-  /** Return artifact annotations attached to a message id that was never
-   *  persisted (for example because the transcript write failed after the
-   *  attachment step) to their pending, unattached state. */
-  async releaseArtifactAnnotationsForMessage(sessionId: string, messageId: string): Promise<number> {
-    let released = 0;
-    for (const annotation of this.catalog.artifactAnnotations) {
-      if (annotation.sessionId !== sessionId || annotation.attachedMessageId !== messageId) continue;
-      delete annotation.attachedMessageId;
-      annotation.status = "pending";
-      released += 1;
-    }
-    if (released > 0) await this.saveCatalog();
-    return released;
-  }
-
   async attachArtifactAnnotations(sessionId: string, annotationIds: string[], messageId: string): Promise<ArtifactAnnotation[]> {
     if (annotationIds.length > 16) throw new Error("A message can attach at most 16 artifact annotations");
     const uniqueIds = [...new Set(annotationIds)];
@@ -8078,6 +8063,27 @@ export class SessionStore {
     }
     await this.saveCatalog();
     return structuredClone(annotations as ArtifactAnnotation[]);
+  }
+
+  /**
+   * Return annotations that were attached to a rejected message back to
+   * `pending`, clearing `attachedMessageId`, so the message that replaces it
+   * (a requeued row's fresh user message) can attach them again. Only
+   * annotations still attached to that exact message are released, and the
+   * rejected transcript message keeps its copy so the notice stays consistent.
+   */
+  async releaseArtifactAnnotations(sessionId: string, annotationIds: string[], messageId: string): Promise<void> {
+    if (annotationIds.length === 0) return;
+    const uniqueIds = new Set(annotationIds);
+    let changed = false;
+    for (const annotation of this.catalog.artifactAnnotations) {
+      if (annotation.sessionId !== sessionId || !uniqueIds.has(annotation.id)) continue;
+      if (annotation.status !== "attached" || annotation.attachedMessageId !== messageId) continue;
+      delete annotation.attachedMessageId;
+      annotation.status = "pending";
+      changed = true;
+    }
+    if (changed) await this.saveCatalog();
   }
 
   /** Which secrets exist for a machine; the values themselves never leave the API. */

@@ -376,7 +376,8 @@ async function run() {
     const m14Expected = 18;
     const m14Summary = opts.m14 && report ? summarizeReportTests(report) : undefined;
     const expected = opts.m14 ? m14Expected : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
-      : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6) : 2;
+      : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
+        : process.platform === "win32" ? 19 : 2;
     const passed = opts.m14
       ? pw.status === 0 && uninstallOk && installedProcessesStopped && m14Summary !== undefined
         && m14Summary.total === m14Expected && m14Summary.failed === 0 && m14Summary.flaky === 0
