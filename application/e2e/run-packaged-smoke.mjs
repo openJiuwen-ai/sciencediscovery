@@ -427,7 +427,7 @@ async function run() {
     }
 
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
-    const m14Expected = 18;
+    const m14Expected = 19;
     const m14Summary = opts.m14 && report ? summarizeReportTests(report) : undefined;
     const expected = opts.m14 ? m14Expected
       : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m11State ? 2 : opts.m08RaceLocal ? 1

@@ -22,7 +22,9 @@
  *   1. Launch the packaged Windows Electron + HyperBot client with isolated
  *      userData/dataDir and a local loopback model or real E2E_LLM_* endpoint.
  *   2. Drive the real Desktop UI, embedded API, SQLite catalog and Runner
- *      through the 18 remaining Windows-primary journeys from the final M14 plan (9 issue-linked journeys are archived in issue-tests-m14-final pending fix PRs).
+ *      through the 19 Windows-primary journeys from the final M14 plan (including
+ *      E2E-M14-WIN-08 restored with the Issue #2998 fix; the remaining 8
+ *      issue-linked journeys stay archived in issue-tests-m14-final pending fix PRs).
  *   3. Assert UI/API/SQLite/clipboard/process/restart consistency; record
  *      capability-gated subitems as BLOCKED annotations and missing whole-run
  *      capabilities as skipped BLOCKED results.
@@ -2394,13 +2396,14 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
     }
   });
 
+
   /**
    * E2E-META
-   * Purpose: Single-instance and multi-instance scheduler concurrency, in-flight pause/edit/delete, config version consistency and multi-instance dataDir isolation.
+   * Purpose: Single-instance and multi-instance scheduler concurrency, in-flight pause/edit/delete, config version consistency and explicit multi-instance dataDir lock refusal (Issue #2998 Option A).
    * Steps:
    *   1. Drive several due tasks at once and race pause/delete/edit against the real dispatcher; verify at most one delivery/run and new-config retention.
    *   2. Verify UI double-click actions send one effective request.
-   *   3. Launch a second packaged client on the same dataDir (or verify an explicit refusal) and check one delivery per due slot.
+   *   3. Attempt to launch a second packaged client on the same dataDir with a different port epoch and assert it is refused explicitly with a dataDir lock/busy startup diagnostic (not degraded/configured=false), while the first instance keeps delivering one occurrence per due slot.
    * Environment: Packaged Windows Electron + HyperBot with isolated userData/dataDir.
    * Type: mocked
    * LLM: Local deterministic loopback stub only.
@@ -2411,6 +2414,216 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
    * Credentials: Isolated dataDir token; stub model token.
    * CostSideEffects: Temporary dataDir/project/schedules removed.
    */
+  test("E2E-M14-WIN-08: concurrent ticks, in-flight pause/edit/delete, config versions and explicit dataDir lock refusal", async ({}, info) => {
+    test.setTimeout(1_800_000);
+    const setup = await setupStubClient(info, "WIN-08");
+    const { client, stub, replyText, suffix, modelProfileId, workRoot, dataDir, portEpoch } = setup;
+    let fixture: Awaited<ReturnType<typeof createM14ProjectSession>> | undefined;
+    let second: PackagedClientHandle | undefined;
+    let secondRoot: string | undefined;
+    const scheduleIds: string[] = [];
+    try {
+      await ensureHyperbot(client);
+      const win = client.window;
+      fixture = await createM14ProjectSession(client, modelProfileId, `M14-WIN-08 会话 ${suffix}`);
+      await seedAssistantTurn(client, fixture, modelProfileId, "Reply with READY.", replyText);
+      const sessionId = fixture.sessionId;
+      const create = (data: Record<string, unknown>) => createScheduleApi(client, sessionId, data);
+      const captured = captureWindowRequests(win);
+
+      // Several due tasks in one tick: each exactly once.
+      const batch: any[] = [];
+      for (let index = 0; index < 3; index += 1) {
+        const task = await create({ title: `批量并发-${index}-${suffix}`, prompt: `batch-${index}`, every_seconds: 60, target: "this_session" });
+        expect(task.status, task.text).toBe(201);
+        scheduleIds.push(task.body.id);
+        batch.push(task.body);
+      }
+      for (const task of batch) await moveNextAtDue(dataDir, task.id);
+      for (const task of batch) {
+        const delivered = await waitForDelivery(client, sessionId, task.id, 1, 90_000);
+        expect(delivered.history).toHaveLength(1);
+        expect(delivered.history[0]).toMatchObject({ state: "delivered", target: "this_session" });
+        expect(delivered.runs).toHaveLength(1);
+        expect(delivered.runs[0].status, delivered.runs[0].error).toBe("completed");
+        expect(Date.parse(delivered.task.nextAt)).toBeGreaterThan(Date.now());
+      }
+      await delay(3_000);
+      for (const task of batch) {
+        expect(await readHistory(client, sessionId, task.id)).toHaveLength(1);
+        expect((await readRuns(client, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === task.id)).toHaveLength(1);
+      }
+
+      // Immediate pause/delete before the dispatcher tick: zero delivery, coherent state.
+      for (let index = 0; index < 2; index += 1) {
+        const task = await create({ title: `在途暂停/删除-${index}-${suffix}`, prompt: "inflight", every_seconds: 60, target: "this_session" });
+        expect(task.status, task.text).toBe(201);
+        scheduleIds.push(task.body.id);
+        await moveNextAtDue(dataDir, task.body.id);
+        const action = index === 0
+          ? await packagedApi(client, schedulePath(sessionId, task.body.id), { method: "PATCH", data: { action: "pause", expectedUpdatedAt: task.body.updatedAt } })
+          : await packagedApi(client, `${schedulePath(sessionId, task.body.id)}?expectedUpdatedAt=${encodeURIComponent(task.body.updatedAt)}`, { method: "DELETE" });
+        expect(action.status, action.text).toBe(200);
+        await delay(3_500);
+        expect(await readHistory(client, sessionId, task.body.id).catch(() => [])).toHaveLength(0);
+        expect((await readRuns(client, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === task.body.id)).toHaveLength(0);
+        if (index === 0) {
+          const paused = await readSchedule(client, sessionId, task.body.id);
+          expect(paused.state).toBe("paused");
+          expect(paused.nextAt).toBeUndefined();
+        } else {
+          expect((await packagedApi(client, schedulePath(sessionId, task.body.id))).status).toBe(404);
+          expect(await scheduleRow(dataDir, task.body.id)).toBeUndefined();
+          expect(await deliveryRows(dataDir, task.body.id)).toHaveLength(0);
+        }
+        await delay(2_000);
+        expect((await readRuns(client, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === task.body.id)).toHaveLength(0);
+      }
+
+      // Delivery declared first, then pause/delete: at most one delivery/run, no duplicate state.
+      for (let index = 0; index < 2; index += 1) {
+        const task = await create({ title: `投递后暂停/删除-${index}-${suffix}`, prompt: "after-delivery", every_seconds: 60, target: "this_session" });
+        expect(task.status, task.text).toBe(201);
+        scheduleIds.push(task.body.id);
+        const due = await moveNextAtDue(dataDir, task.body.id);
+        const first = await waitForDelivery(client, sessionId, task.body.id, 1, 90_000);
+        expect(first.history[0]).toMatchObject({ state: "delivered", dueAt: due });
+        const current = await readSchedule(client, sessionId, task.body.id);
+        const action = index === 0
+          ? await packagedApi(client, schedulePath(sessionId, task.body.id), { method: "PATCH", data: { action: "pause", expectedUpdatedAt: current.updatedAt } })
+          : await packagedApi(client, `${schedulePath(sessionId, task.body.id)}?expectedUpdatedAt=${encodeURIComponent(current.updatedAt)}`, { method: "DELETE" });
+        expect(action.status, action.text).toBe(200);
+        await delay(2_500);
+        if (index === 0) {
+          const paused = await readSchedule(client, sessionId, task.body.id);
+          expect(paused.state).toBe("paused");
+          expect(paused.nextAt).toBeUndefined();
+          expect(await readHistory(client, sessionId, task.body.id)).toHaveLength(1);
+          expect((await readRuns(client, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === task.body.id)).toHaveLength(1);
+        } else {
+          expect((await packagedApi(client, schedulePath(sessionId, task.body.id))).status).toBe(404);
+          expect(await scheduleRow(dataDir, task.body.id)).toBeUndefined();
+          expect(await deliveryRows(dataDir, task.body.id)).toHaveLength(0);
+          expect((await readRuns(client, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === task.body.id)).toHaveLength(1);
+        }
+      }
+
+      // Critical edit race: a successful PATCH must remain the final version; old delivery must not rewrite it.
+      for (let round = 0; round < 3; round += 1) {
+        const oldPrompt = `OLD-PROMPT-${round}-${suffix}`;
+        const newPrompt = `NEW-PROMPT-${round}-${suffix}`;
+        const task = await create({ title: `版本并发-${round}-${suffix}`, prompt: oldPrompt, every_seconds: 60, target: "this_session" });
+        expect(task.status, task.text).toBe(201);
+        scheduleIds.push(task.body.id);
+        const due = await moveNextAtDue(dataDir, task.body.id);
+        const patchAt = Date.now();
+        const patched = await packagedApi(client, schedulePath(sessionId, task.body.id), {
+          method: "PATCH",
+          data: { prompt: newPrompt, every_seconds: 120, expectedUpdatedAt: task.body.updatedAt, action: "update" },
+        });
+        expect(patched.status, patched.text).toBe(200);
+        await delay(4_000);
+        const finalTask = await readSchedule(client, sessionId, task.body.id);
+        expect(finalTask.prompt).toBe(newPrompt);
+        expect(finalTask.timing).toMatchObject({ kind: "every", expression: "120", intervalSeconds: 120 });
+        expect(finalTask.updatedAt).toBe(patched.body.updatedAt);
+        expect(finalTask.nextAt).toBe(patched.body.nextAt);
+        const history = await readHistory(client, sessionId, task.body.id);
+        expect(history.length).toBeLessThanOrEqual(1);
+        const runs = (await readRuns(client, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === task.body.id);
+        expect(runs.length).toBeLessThanOrEqual(1);
+        for (const run of runs) {
+          if (run.createdAt && Date.parse(run.createdAt) > patchAt) expect(run.prompt).toBe(newPrompt);
+        }
+        if (history.length === 1) {
+          expect(history[0].dueAt).toBe(due);
+          const run = runs.find((entry) => entry.id === history[0].runId);
+          if (run?.createdAt && Date.parse(run.createdAt) > patchAt) expect(run.prompt).toBe(newPrompt);
+        }
+        if (round === 0) {
+          const beforeSecond = history.length;
+          const nextDue = await moveNextAtDue(dataDir, task.body.id);
+          await waitUntil(async () => (await readHistory(client, sessionId, task.body.id)).some((row) => row.dueAt === nextDue), Boolean, 90_000, 1_200);
+          const secondRunId = (await readHistory(client, sessionId, task.body.id)).find((row) => row.dueAt === nextDue).runId;
+          const secondRun = await waitForRunTerminal(client, sessionId, secondRunId, 90_000);
+          expect(secondRun.prompt).toBe(newPrompt);
+          expect((await readSchedule(client, sessionId, task.body.id)).timing).toMatchObject({ expression: "120", intervalSeconds: 120 });
+          expect((await readHistory(client, sessionId, task.body.id)).length).toBeGreaterThan(beforeSecond);
+        }
+      }
+
+      // UI double-click pause/resume/save/delete only one effective request.
+      const uiTask = await create({ title: `UI双击-${suffix}`, prompt: "ui", every_seconds: 3600, target: "this_session" });
+      expect(uiTask.status, uiTask.text).toBe(201);
+      scheduleIds.push(uiTask.body.id);
+      await openM14Session(client, fixture);
+      let uiPanel = await openSchedulePanelFromCard(win, uiTask.body.title);
+      const uiSaved = `UI双击保存-${suffix}`;
+      await uiPanel.locator('input[placeholder*="每 5 分钟"]').fill(uiSaved);
+      const uiPatchesBefore = scheduleRequestsFor(captured, sessionId).filter((r) => r.method === "PATCH" && r.pathname === schedulePath(sessionId, uiTask.body.id)).length;
+      await uiPanel.getByRole("button", { name: "保存修改" }).dblclick();
+      await expect.poll(async () => (await readSchedule(client, fixture!.sessionId, uiTask.body.id)).title).toBe(uiSaved);
+      await delay(400);
+      expect(scheduleRequestsFor(captured, sessionId).filter((r) => r.method === "PATCH" && r.pathname === schedulePath(sessionId, uiTask.body.id)).length).toBe(uiPatchesBefore + 1);
+      await uiPanel.getByRole("button", { name: "返回列表" }).click();
+      const uiCard = uiPanel.locator(".automation-card").filter({ hasText: uiSaved });
+      await uiCard.getByRole("button", { name: "暂停", exact: true }).dblclick();
+      await expect.poll(async () => (await readSchedule(client, fixture!.sessionId, uiTask.body.id)).state).toBe("paused");
+      await uiCard.getByRole("button", { name: "恢复", exact: true }).dblclick();
+      await expect.poll(async () => (await readSchedule(client, fixture!.sessionId, uiTask.body.id)).state).toBe("active");
+      await uiCard.getByRole("button", { name: "删除", exact: true }).click();
+      await uiCard.getByRole("button", { name: `再按一次删除「${uiSaved}」` }).dblclick();
+      await expect.poll(async () => (await packagedApi(client, schedulePath(fixture!.sessionId, uiTask.body.id))).status).toBe(404);
+      scheduleIds.splice(scheduleIds.indexOf(uiTask.body.id), 1);
+      expect(scheduleRequestsFor(captured, sessionId).filter((r) => r.method === "DELETE" && r.pathname === schedulePath(sessionId, uiTask.body.id)).length).toBe(1);
+
+      // Multi-instance on the same dataDir: Option A refuses the second stack
+      // explicitly with a dataDir lock/busy startup diagnostic before its
+      // API/Runner/embedded HyperBot start; the first stack keeps delivering.
+      const sharedTask = await create({ title: `共享数据目录-${suffix}`, prompt: `Reply with exactly SHARED-${suffix}`, every_seconds: 60, target: "this_session" });
+      expect(sharedTask.status, sharedTask.text).toBe(201);
+      scheduleIds.push(sharedTask.body.id);
+      const secondEpoch = await allocatePortEpoch();
+      if (secondEpoch === portEpoch) throw new Error("expected a second free port epoch for the multi-instance probe");
+      secondRoot = createPackagedTestDirectory("m14-win-08-b-");
+      let secondError: string | undefined;
+      try {
+        second = await launchPackagedClient({
+          skipWizard: true,
+          portEpoch: secondEpoch,
+          userDataDir: join(secondRoot, "userData"),
+          dataDir,
+          startupTimeoutMs: 240_000,
+        });
+      } catch (error) {
+        secondError = error instanceof Error ? error.message : String(error);
+      }
+      expect(second, "Option A: a second stack sharing dataDir must be refused").toBeUndefined();
+      expect(secondError ?? "", "a rejected second instance must report an explicit dataDir lock/busy refusal")
+        .toMatch(/data.?dir.*(?:lock(?:ed)?|busy|already in use|in use)|(?:lock(?:ed)?|busy|already in use|in use).*data.?dir/i);
+      expect(secondError ?? "", "the refusal must surface as a startup diagnostic, not a degraded health timeout")
+        .not.toMatch(/did not become healthy within|health\s*=\s*degraded|configured\s*=\s*false/i);
+      const sharedDue = await moveNextAtDue(dataDir, sharedTask.body.id);
+      const delivered = await waitForDelivery(client, sessionId, sharedTask.body.id, 1, 90_000);
+      expect(delivered.history.filter((row) => row.dueAt === sharedDue)).toHaveLength(1);
+      await delay(3_000);
+      expect(await deliveryRows(dataDir, sharedTask.body.id)).toHaveLength(1);
+      expect(await readHistory(client, sessionId, sharedTask.body.id)).toHaveLength(1);
+      expect((await readRuns(client, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === sharedTask.body.id)).toHaveLength(1);
+    } finally {
+      if (second) await closeM14Client(second);
+      if (secondRoot) {
+        try { rmSync(secondRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort */ }
+      }
+      if (fixture) {
+        for (const id of scheduleIds) await deleteM14Schedule(client, fixture.sessionId, id);
+        await deleteM14Project(client, fixture);
+      }
+      await closeM14Client(client, portEpoch);
+      await stub.stop().catch(() => undefined);
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+    }
+  });
 
   /**
    * E2E-META
