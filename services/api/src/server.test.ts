@@ -5839,6 +5839,69 @@ test("a refused upload answers with the count and the package shape, not just th
   assert.deepEqual(shape.details?.refusal, { reason: "missing-root" });
 });
 
+test("a skill ZIP with a truncated central directory answers 400 and creates no skill", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `skill-truncated-cd-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+
+  const archive = Buffer.from(zipSync({
+    "truncated-api-skill/SKILL.md": [
+      strToU8("---\nname: truncated-api-skill\ndescription: Truncated central directory.\n---\n\n# Truncated\n"),
+      { comment: "skill comment", extra: { 0x5455: Uint8Array.from([1, 0, 0, 0, 0]) } },
+    ],
+    "truncated-api-skill/references/guide.md": [
+      strToU8("# Guide\n"),
+      { comment: "guide comment", extra: { 0x000a: Uint8Array.from([7, 7, 7, 7]) } },
+    ],
+  }, { comment: "archive comment" }));
+  let eocd = -1;
+  for (let offset = Math.max(0, archive.length - 65_557); offset <= archive.length - 22; offset += 1) {
+    if (archive.readUInt32LE(offset) === 0x06054b50) eocd = offset;
+  }
+  assert.ok(eocd >= 0, "fixture must carry an EOCD record");
+  // Drop the last byte of the final entry's comment and move the EOCD left:
+  // the entry's declared variable region now overruns the EOCD record.
+  const truncated = Buffer.concat([archive.subarray(0, eocd - 1), archive.subarray(eocd)]);
+  const form = new FormData();
+  form.set("file", new Blob([truncated], { type: "application/zip" }), "truncated-api-skill.zip");
+  const refused = await fetch(`${origin}/api/skills/import`, { body: form, headers: authorization, method: "POST" });
+  assert.equal(refused.status, 400);
+  const body = await refused.json() as { error?: string };
+  assert.match(body.error ?? "", /central directory is malformed/i);
+  assert.equal((await fetch(`${origin}/api/skills/truncated-api-skill`, { headers: authorization })).status, 404);
+  const listed = await jsonRequest<SkillDescriptor[]>(`${origin}/api/skills`, { headers: authorization });
+  assert.equal(listed.body.some((skill) => skill.id === "truncated-api-skill"), false);
+});
+
+test("a valid multi-file skill ZIP with extra and comment fields imports through the API", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `skill-extra-comment-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+
+  const archive = Buffer.from(zipSync({
+    "metadata-api-skill/SKILL.md": [
+      strToU8("---\nname: metadata-api-skill\ndescription: Metadata-rich archive.\n---\n\n# Metadata\n"),
+      { comment: "skill comment", extra: { 0x5455: Uint8Array.from([1, 0, 0, 0, 0]) } },
+    ],
+    "metadata-api-skill/references/guide.md": [
+      strToU8("# Guide\n"),
+      { comment: "guide comment", extra: { 0x000a: Uint8Array.from([7, 7, 7, 7]) } },
+    ],
+  }, { comment: "archive comment" }));
+  const form = new FormData();
+  form.set("file", new Blob([archive], { type: "application/zip" }), "metadata-api-skill.zip");
+  const imported = await jsonRequest<SkillDetail>(`${origin}/api/skills/import`, {
+    body: form,
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(imported.response.status, 201);
+  assert.equal(imported.body.id, "metadata-api-skill");
+  assert.deepEqual(imported.body.resources.map((resource) => resource.path), ["references/guide.md"]);
+});
+
 test("ART-001 a missing artifact version answers 404 on provenance and diff like content", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `artifact-version-missing-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

@@ -162,6 +162,98 @@ test("several top-level directories are refused as several package roots", () =>
   assert.deepEqual(refusal.skillRefusal, { reason: "several-roots" });
 });
 
+/** One valid package entry whose CD entry carries non-empty filename, extra
+ *  and comment fields, so a test can locate each variable-length boundary. */
+function metadataZip(): Buffer {
+  return Buffer.from(zipSync({
+    "metadata-skill/SKILL.md": [
+      strToU8("---\nname: metadata-skill\ndescription: Metadata-rich archive.\n---\n\n# Metadata\n"),
+      { comment: "skill markdown comment", extra: { 0x5455: Uint8Array.from([1, 0, 0, 0, 0]) } },
+    ],
+  }, { comment: "archive comment" }));
+}
+
+function centralDirectoryBounds(bytes: Buffer): {
+  centralOffset: number;
+  commentEnd: number;
+  commentStart: number;
+  eocd: number;
+  extraStart: number;
+} {
+  let eocd = -1;
+  for (let offset = Math.max(0, bytes.length - 65_557); offset <= bytes.length - 22; offset += 1) {
+    if (bytes.readUInt32LE(offset) === 0x06054b50) eocd = offset;
+  }
+  assert.ok(eocd >= 0, "fixture must carry an EOCD record");
+  const centralOffset = bytes.readUInt32LE(eocd + 16);
+  const nameLength = bytes.readUInt16LE(centralOffset + 28);
+  const extraLength = bytes.readUInt16LE(centralOffset + 30);
+  const commentLength = bytes.readUInt16LE(centralOffset + 32);
+  const extraStart = centralOffset + 46 + nameLength;
+  const commentStart = extraStart + extraLength;
+  return { centralOffset, commentEnd: commentStart + commentLength, commentStart, eocd, extraStart };
+}
+
+function assertMalformedCentralDirectory(bytes: Buffer): void {
+  assert.throws(() => packageFromUpload("truncated.zip", bytes), (error: unknown) => {
+    assert.ok(error instanceof SkillCatalogError);
+    assert.equal(error.code, "SKILL_VALIDATION");
+    assert.match(error.message, /central directory is malformed/u);
+    return true;
+  });
+}
+
+test("a valid multi-file skill ZIP with extra and comment fields still imports", () => {
+  const archive = Buffer.from(zipSync({
+    "metadata-skill/SKILL.md": [
+      strToU8("---\nname: metadata-skill\ndescription: Metadata-rich archive.\n---\n\n# Metadata\n"),
+      { comment: "skill markdown comment", extra: { 0x5455: Uint8Array.from([1, 0, 0, 0, 0]) } },
+    ],
+    "metadata-skill/references/guide.md": [
+      strToU8("# Guide\n"),
+      { comment: "reference comment", extra: { 0x000a: Uint8Array.from([7, 7, 7, 7]) } },
+    ],
+  }, { comment: "archive comment" }));
+  const loaded = packageFromUpload("metadata-skill.zip", archive);
+  assert.equal(loaded.detail.id, "metadata-skill");
+  assert.deepEqual(loaded.detail.resources.map((resource) => resource.path), ["references/guide.md"]);
+});
+
+for (const region of ["filename", "extra", "comment"] as const) {
+  test(`a skill ZIP whose central directory ${region} is truncated is refused`, () => {
+    const bytes = metadataZip();
+    const bounds = centralDirectoryBounds(bytes);
+    const regionEnd = region === "filename"
+      ? bounds.extraStart
+      : region === "extra"
+        ? bounds.commentStart
+        : bounds.commentEnd;
+    // Removing the last byte moves the EOCD left while the entry still declares
+    // the original variable region lengths, so the entry overruns the EOCD.
+    const truncated = Buffer.concat([bytes.subarray(0, regionEnd - 1), bytes.subarray(regionEnd)]);
+    assertMalformedCentralDirectory(truncated);
+  });
+}
+
+test("a skill ZIP with a fixed CD header truncated before EOCD is refused", () => {
+  const bytes = metadataZip();
+  const bounds = centralDirectoryBounds(bytes);
+  const truncated = Buffer.concat([
+    bytes.subarray(0, bounds.centralOffset),
+    bytes.subarray(bounds.centralOffset, bounds.centralOffset + 45),
+    bytes.subarray(bounds.eocd),
+  ]);
+  assertMalformedCentralDirectory(truncated);
+});
+
+test("a skill ZIP whose central directory starts after EOCD is refused", () => {
+  const bytes = metadataZip();
+  const bounds = centralDirectoryBounds(bytes);
+  const malformed = Buffer.from(bytes);
+  malformed.writeUInt32LE(bounds.eocd + 1, bounds.eocd + 16);
+  assertMalformedCentralDirectory(malformed);
+});
+
 /** The SKILL.md of a package as the Skill hub serves one. */
 function hubMarkdown(name: string, body = "Follow the upstream guide."): string {
   return `---\nname: ${name}\ndescription: Use when a task needs ${name}.\nmetadata:\n  version: 1.0.0\n---\n\n# ${name}\n\n${body}\n`;
