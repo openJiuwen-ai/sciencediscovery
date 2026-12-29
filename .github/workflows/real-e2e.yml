@@ -257,7 +257,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: real-e2e-evidence-${{ matrix.shard }}
+          # One artifact per attempt so a rerun never overwrites failed evidence.
+          name: real-e2e-evidence-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           overwrite: true
           path: .ci-results
           include-hidden-files: true

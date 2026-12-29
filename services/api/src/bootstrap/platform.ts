@@ -377,7 +377,7 @@ export function createPlatformServices(
     // the sidecar is loopback-only anyway.
     {
       apiOrigin: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`,
-      onRunSettled: (runId, status) => { notifyEvolveSettled(evolutionStore, store, runId, status); },
+      onRunSettled: (runId, status) => notifyEvolveSettled(evolutionStore, store, runId, status),
       cas: evolveCas,
       workspacePath: (sessionId: string) => store.workspacePath(sessionId),
       workspaceVersions: new VersionStore(store.dataDir),
@@ -608,9 +608,16 @@ export function createPlatformServices(
       }
       const summary = summariseRun(run, await evolutionStore.readEvents(run.id));
       if (!isEvolveRunActive(run.status)) {
-        // The Agent is reading the terminal result itself. Do not wake it again
-        // after this turn to report the same completion.
-        store.notifications.markRead({ sessionId: run.sessionId, agentId: "main" }, "background", run.id);
+        // Reading a terminal result never consumes the background completion
+        // notice. Settlement is inserted asynchronously, so consuming here could
+        // either race the insert or suppress the automatic wake a wrapping turn
+        // still owes the Session; the idle dispatcher owns that delivery.
+        apiLog.info("evolve_get_run_terminal_read", {
+          noticeConsumed: false,
+          runId: run.id,
+          sessionId: run.sessionId,
+          status: run.status,
+        });
       }
       if (!summary.bestCodeHash) return summary;
       // Hand the winner over with the numbers. Without it the reader had scores
@@ -696,16 +703,30 @@ export function createPlatformServices(
   };
 }
 
-export function notifyEvolveSettled(evolutionStore: EvolutionStore, store: SessionStore, runId: string, status: string): void {
+export async function notifyEvolveSettled(evolutionStore: EvolutionStore, store: SessionStore, runId: string, status: string): Promise<void> {
   // A user stop is not a completion and must not wake the Agent.
-  if (status === "stopped") return;
-  void evolutionStore.readRun(runId).then((run) => {
-    if (!run) return;
+  if (status === "stopped") {
+    apiLog.info("evolve_settle_notification_skipped", { reason: "status_stopped", runId, status });
+    return;
+  }
+  apiLog.info("evolve_settle_notification_requested", { runId, status });
+  try {
+    const run = await evolutionStore.readRun(runId);
+    if (!run) {
+      apiLog.warn("evolve_settle_notification_skipped", { reason: "run_not_found", runId, status });
+      return;
+    }
     store.notifications.background({ sessionId: run.sessionId, agentId: "main" }, runId,
       `Background task evolve run ${runId} finished with status ${status}. Read it with get_evolve_run and report to the user.`);
-  }).catch((error: unknown) => {
-    apiLog.warn("evolve_settle_notification_failed", { reason: error instanceof Error ? error.message : String(error), runId });
-  });
+    apiLog.info("evolve_settle_notification_recorded", {
+      agentId: "main",
+      runId,
+      sessionId: run.sessionId,
+      status,
+    });
+  } catch (error: unknown) {
+    apiLog.warn("evolve_settle_notification_failed", { reason: error instanceof Error ? error.message : String(error), runId, status });
+  }
 }
 
 export type PlatformServices = ReturnType<typeof createPlatformServices>;

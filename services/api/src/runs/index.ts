@@ -205,7 +205,7 @@ import {
   buildArtifactVersionPreview,
 } from "../artifact-dashboard.js";
 import { inferDomain, MemoryGraphClient, MemoryGraphSink, mgLog } from "@sciencediscovery/memory";
-import { runLog } from "../logging.js";
+import { apiLog, runLog } from "../logging.js";
 import { sdPerfApi, sdPerfApiMark } from "../agent-run/sd-perf.js";
 import { createPromptManifest } from "../prompt-manifest.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
@@ -5404,8 +5404,32 @@ async function createQueuedRunInner(
   const resumingConfiguration = (await store.listSessionRuns(sessionId)).some((candidate) =>
     !isTerminalRunStatus(candidate.status) && (candidate.configurationWait || candidate.configurationResume));
   if (!pendingConfiguration && !resumingConfiguration && !queueHeld) store.notifications.resume(sessionId, wakeGeneration);
-  const unread = store.notifications.prepareDelivery({ sessionId, agentId: "main" });
-  if (unread) run = await store.updateSessionRun(sessionId, run.id, { notificationDelivery: unread });
+  // Only a real user turn rides unread execution/timer notices. Automatic
+  // client continuations and the idle auto-continue turn must not consume a
+  // background completion notice, which belongs to the automatic wake run.
+  const unread = queuedOrigin === undefined
+    ? store.notifications.prepareDelivery({ sessionId, agentId: "main" }, undefined, { excludeKinds: ["background"] })
+    : undefined;
+  if (unread) {
+    run = await store.updateSessionRun(sessionId, run.id, { notificationDelivery: unread });
+    apiLog.info("run_notification_delivery_attached", {
+      clientOrigin: queuedOrigin ?? null,
+      notificationKinds: unread.notifications.map((notice) => notice.kind),
+      runId: run.id,
+      sessionId,
+      sourceIds: unread.notifications.map((notice) => notice.sourceId),
+    });
+  }
+  const deferred = store.notifications.unread({ sessionId, agentId: "main" });
+  if (deferred.length > 0 && (queuedOrigin !== undefined || deferred.some((notice) => notice.kind === "background"))) {
+    apiLog.info("run_notification_delivery_deferred", {
+      clientOrigin: queuedOrigin ?? null,
+      reason: queuedOrigin !== undefined ? "client_auto_continuation" : "background_notice_reserved_for_wake",
+      runId: run.id,
+      sessionId,
+      notices: deferred.map((notice) => ({ kind: notice.kind, sourceId: notice.sourceId })),
+    });
+  }
   const renamedSession = await applyInitialSessionTitle(store, run);
   if (renamedSession) await publishRunEvent(store, sessionId, run.id, {
     session: renamedSession,
@@ -5539,7 +5563,16 @@ export async function createNotificationRun(store: SessionStore, skillLibraryCat
   } catch (error) {
     // Keep the inbox unread until the user repairs the model selection. Other
     // owners must still receive their notices during this tick.
-    if (error instanceof ApiStatusError && error.code === "SESSION_MODEL_UNAVAILABLE") return undefined;
+    if (error instanceof ApiStatusError && error.code === "SESSION_MODEL_UNAVAILABLE") {
+      apiLog.warn("notification_wake_not_enqueued", {
+        agentId: batch.agentId,
+        notificationKinds: batch.notifications.map((notice) => notice.kind),
+        reason: "session_model_unavailable",
+        sessionId: batch.sessionId,
+        sourceIds: batch.notifications.map((notice) => notice.sourceId),
+      });
+      return undefined;
+    }
     throw error;
   }
   const skillLibraryRefs = await skillLibraryCatalog.resolveEnabledRefs(settingsSnapshot.enabledSkillLibraries);
@@ -5550,10 +5583,18 @@ export async function createNotificationRun(store: SessionStore, skillLibraryCat
   // turn to reporting the interruption instead of replaying the unfinished task.
   const latest = batch.agentId === "main" ? (await store.listSessionRuns(batch.sessionId)).at(-1) : undefined;
   const resume = interruptionResume(store, batch.sessionId, latest);
-  return store.createSessionRun({ sessionId: batch.sessionId, prompt: notificationPrompt(batch, resume),
+  const run = await store.createSessionRun({ sessionId: batch.sessionId, prompt: notificationPrompt(batch, resume),
     settingsSnapshot, skillLibraryRefs, notificationDelivery: batch, automaticWake: true,
     ...(latest?.uiLocale ? { uiLocale: latest.uiLocale } : {}),
     ...(resume ? { wakeAttempt: resume.attempt, wakeAfterRunId: resume.runId } : {}) });
+  apiLog.info("notification_wake_enqueued", {
+    agentId: batch.agentId,
+    notificationKinds: batch.notifications.map((notice) => notice.kind),
+    runId: run.id,
+    sessionId: batch.sessionId,
+    sourceIds: batch.notifications.map((notice) => notice.sourceId),
+  });
+  return run;
 }
 
 /**
@@ -5837,7 +5878,16 @@ export function scheduleSessionRuns(
             continue;
           }
           // Context was persisted with the queued run; Stop can still abort the active controller.
-          if (delivery) store.notifications.acknowledge(delivery);
+          if (delivery) {
+            const acknowledged = store.notifications.acknowledge(delivery);
+            apiLog.info("run_notification_delivery_acknowledged", {
+              acknowledged,
+              notificationKinds: delivery.notifications.map((notice) => notice.kind),
+              runId: next.id,
+              sessionId,
+              sourceIds: delivery.notifications.map((notice) => notice.sourceId),
+            });
+          }
           const resume = next.automaticWake && next.wakeAfterRunId && next.wakeAttempt
             ? { attempt: next.wakeAttempt, runId: next.wakeAfterRunId }
             : undefined;

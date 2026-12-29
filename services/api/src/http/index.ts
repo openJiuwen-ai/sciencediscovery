@@ -6270,7 +6270,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const transfers = owners.flatMap((owner) => store.transfers.list(owner));
         const timers = owners.flatMap((owner) => store.notifications.timers(owner));
         if (!activityMatch[2] && request.method === "GET") {
-          sendJson(response, 200, { executions, transfers, timers, agents: owners.map((owner) => ({ ...owner, stopped: !store.notifications.canWakeAgent(owner) })) });
+          const notifications = owners.flatMap((owner) => store.notifications.unread(owner));
+          sendJson(response, 200, {
+            executions,
+            transfers,
+            timers,
+            agents: owners.map((owner) => ({ ...owner, stopped: !store.notifications.canWakeAgent(owner) })),
+            notifications,
+            wakeGate: {
+              canWake: store.notifications.canWake(sessionId),
+              generation: store.notifications.generation(sessionId),
+              sessionId,
+              stopped: !store.notifications.canWake(sessionId),
+            },
+          });
           return;
         }
         const kind = activityMatch[2]; const id = decodePathParam(activityMatch[3] ?? "", "id"); const operation = activityMatch[4];
