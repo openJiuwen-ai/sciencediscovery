@@ -328,6 +328,10 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
   const readOnly = isEvidenceSessionReadOnly(activeDetail);
   const canContinue = activeDetail?.researchSnapshot?.role === "imported_snapshot" && activeDetail.researchSnapshot.state === "ready" && activeDetail.researchSnapshot.continuationAvailable === true;
   const branch = activeDetail?.conversationBranch;
+  // The component stays mounted across Session switches, so a continuation poll
+  // that settles later must compare against the Session open right now (#3102).
+  const activeSessionIdRef = useRef(activeDetail?.id);
+  activeSessionIdRef.current = activeDetail?.id;
   const [sourceTitle, setSourceTitle] = useState<string>();
   useEffect(() => {
     if (!branch?.sourceSessionId) { setSourceTitle(undefined); return; }
@@ -662,7 +666,9 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
       failures = step.failures; setCopy(step.copy);
       if (!step.terminate) { timer = setTimeout(poll, 1000); return; }
       requestId.current = crypto.randomUUID(); await onRefresh();
-      if (next.state === "ready" && next.entrySessionId) onOpen(next.entrySessionId);
+      // The list refresh always lands, but a late poll only opens the copy when
+      // the reader is still on the snapshot that started it (#3102).
+      if (next.state === "ready" && next.entrySessionId && activeSessionIdRef.current === copy.sourceSessionId) onOpen(next.entrySessionId);
     }).catch(reason => {
       if (!active) return;
       const step = copyPollStep(copy, failures, { ok: false, reason }, t);
