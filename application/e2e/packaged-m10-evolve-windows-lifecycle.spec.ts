@@ -457,7 +457,7 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
       const crashRuns = await waitForEvolveRuns(client, sessionId,
         (runs) => runs.some((entry) => !runsBeforeCrash.has(entry.id)), 240_000);
       const run2 = crashRuns.find((entry) => !runsBeforeCrash.has(entry.id));
-      if (!run2) return;
+      if (!run2) throw new Error("the crash design created no new evolve run");
       const crashEvents = await waitForEvents(client, run2.id, (events) =>
         events.some((record) => record.event?.type === "expanded" && typeof record.event?.codeHash === "string"), 180_000);
       const crashExpanded = crashEvents.find((record) => record.event?.type === "expanded")!.event;
