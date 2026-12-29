@@ -23,7 +23,11 @@
 //      time and never re-resolves the link (review F11);
 //  11. a root list larger than the grant-record budget is rejected before any
 //      ACE is written, so no explicit container ACE can outlive the launch
-//      unrecorded (review P1).
+//      unrecorded (review P1);
+//  12. --probe succeeds with TEMP/TMP pointed at a junction (a temp path that
+//      resolves to a different final path, like the hosted runner's 8.3 path)
+//      and leaves no ACE on the link or target and no temp file behind
+//      (review F14: the probe reserves both grant-record slots).
 //
 // Check 8 is a regression guard. A process-creation mitigation policy that
 // was once enabled here (WIN32K_SYSTEM_CALL_DISABLE) made every extension
@@ -36,7 +40,7 @@
 // reachable on PATH (set SD_CHECK_PYTHON to override).
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -299,6 +303,44 @@ for k, v in out.items():
       && budgetBefore.length > 0 && budgetAfter === budgetBefore,
     `status=${budgetRun.status} before=${budgetBefore.slice(0, 100)} after=${budgetAfter.slice(0, 100)} err=${(budgetRun.stderr || "").trim().slice(0, 120)}`);
   try { rmSync(budgetDir, { recursive: true, force: true }); } catch { /* ignore */ }
+
+  // 12. Review F14: the probe's own temp file must be granted and revoked even
+  //     when TEMP/TMP resolves to a different final path. On the hosted
+  //     Windows runner GetTempPathW() returns the 8.3 spelling
+  //     (C:\Users\RUNNER~1\...) while final_path() expands it to the long
+  //     path, and a junction TEMP does the same; grant_path() then reserves
+  //     two record slots (resolved target + link) and a one-slot probe fails
+  //     with appcontainer=fail:acl-0x8007000e before granting anything.
+  //     Run --probe with TEMP and TMP pointed at a junction and assert: exit
+  //     0 with appcontainer=ok, no residual container ACE on the link or the
+  //     target, and the probe's temp file cleaned up again.
+  const f14Base = mkdtempSync(join(tmpdir(), "sdbx-probe-junction-"));
+  const f14Target = join(f14Base, "target");
+  const f14Link = join(f14Base, "link");
+  mkdirSync(f14Target);
+  const f14Mklink = spawnSync("cmd.exe", ["/c", "mklink", "/J", f14Link, f14Target], {
+    encoding: "utf8", timeout: 30_000,
+  });
+  const f14LinkBefore = pathSddl(f14Link);
+  const f14TargetBefore = pathSddl(f14Target);
+  const f14Probe = spawnSync(sdbox, ["--probe"], {
+    encoding: "utf8", timeout: 60_000,
+    env: { ...process.env, TEMP: f14Link, TMP: f14Link },
+  });
+  const f14LinkAfter = pathSddl(f14Link);
+  const f14TargetAfter = pathSddl(f14Target);
+  let f14Leftovers = [];
+  try { f14Leftovers = readdirSync(f14Target); } catch { /* ignore */ }
+  check("probe succeeds with a junction TEMP path (F14)",
+    f14Mklink.status === 0 && f14Probe.status === 0 && /appcontainer=ok/.test(f14Probe.stdout || ""),
+    `mklink=${f14Mklink.status} status=${f14Probe.status} out=${(f14Probe.stdout || "").trim()} ${f14Mklink.stderr || ""}`.trim());
+  check("junction TEMP probe leaves no ACE on the link or target (F14)",
+    f14LinkBefore.length > 0 && f14TargetBefore.length > 0
+      && f14LinkAfter === f14LinkBefore && f14TargetAfter === f14TargetBefore,
+    `link before=${f14LinkBefore.slice(0, 100)} after=${f14LinkAfter.slice(0, 100)} target before=${f14TargetBefore.slice(0, 100)} after=${f14TargetAfter.slice(0, 100)}`);
+  check("junction TEMP probe cleans up its temp file (F14)",
+    f14Leftovers.length === 0, `leftover=${f14Leftovers.join(",")}`);
+  try { rmSync(f14Base, { recursive: true, force: true }); } catch { /* ignore */ }
 } finally {
   try { rmSync(work, { recursive: true, force: true }); } catch { /* Windows may hold the python file briefly */ }
   try { rmSync(other, { recursive: true, force: true }); } catch { /* ignore */ }

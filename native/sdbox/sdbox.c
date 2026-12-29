@@ -677,11 +677,18 @@ static int run_probe(void) {  const wchar_t *probeName = L"sciencediscovery.sdbo
     FreeSid(sid);
     return 1;
   }
-  GrantRecord probeRecord;
-  ZeroMemory(&probeRecord, sizeof(probeRecord));
+  /* Review F14: the probe's temp file can resolve to a different final path —
+   * on the hosted Windows runner GetTempPathW() returns the 8.3 spelling
+   * (C:\Users\RUNNER~1\...) while final_path() expands it to the long path —
+   * and a junction TEMP does the same. grant_path() reserves two record slots
+   * for exactly that case (resolved target + link) before writing any ACE, so
+   * a one-slot call would fail with E_OUTOFMEMORY before granting. Reserve
+   * two slots and revoke every recorded entry. */
+  GrantRecord probeRecords[2];
+  ZeroMemory(probeRecords, sizeof(probeRecords));
   int probeRecordCount = 0;
   hr = grant_path(tempFile, sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
-                  &probeRecord, 1, &probeRecordCount);
+                  probeRecords, 2, &probeRecordCount);
   if (FAILED(hr)) {
     wprintf(L"appcontainer=fail:acl-0x%08lx\n", (unsigned long)hr);
     DeleteFileW(tempFile);
@@ -718,7 +725,7 @@ static int run_probe(void) {  const wchar_t *probeName = L"sciencediscovery.sdbo
     wprintf(L"appcontainer=fail:%ls\n", why);
   }
   DeleteFileW(tempFile);
-  revoke_grants_recorded(&probeRecord, probeRecordCount, sid);
+  revoke_grants_recorded(probeRecords, probeRecordCount, sid);
   if (job) CloseHandle(job);
   if (created) DeleteAppContainerProfile(probeName);
   FreeSid(sid);
