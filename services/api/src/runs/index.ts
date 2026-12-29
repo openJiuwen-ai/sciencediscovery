@@ -704,6 +704,16 @@ function mergeSkillLibraryRefs(...groups: Array<readonly PromptSkillLibraryRef[]
   return [...merged.values()].toSorted((left, right) => `${left.libraryId}/${left.versionId}`.localeCompare(`${right.libraryId}/${right.versionId}`));
 }
 
+/** True when every skill-library ref the row carries is one the running turn already has. */
+function isSubsetOfSkillLibraryRefs(
+  rowRefs: readonly PromptSkillLibraryRef[] | undefined,
+  activeRefs: readonly PromptSkillLibraryRef[] | undefined,
+): boolean {
+  if (!rowRefs?.length) return true;
+  const held = new Set((activeRefs ?? []).map((ref) => `${ref.libraryId}\0${ref.versionId}`));
+  return rowRefs.every((ref) => held.has(`${ref.libraryId}\0${ref.versionId}`));
+}
+
 async function recallSkillLibrarySkills(
   skillLibraryCatalog: SkillLibraryCatalog,
   settingsSnapshot: EffectiveRuntimeSettings,
@@ -5162,6 +5172,11 @@ export async function steerSessionRun(
     // a model request carried it. Re-read the refusal with the same expanded
     // model-facing text so a budget refusal is reported as such, not "ended".
     await store.markSteerRejected(sessionId, persisted.id);
+    // appendMessage attached the queued row's annotations to this persisted
+    // message. The row is put back in the queue by the caller and will write a
+    // fresh message when it runs, so hand the annotations back before a second
+    // attach sees them as already taken.
+    if (annotationIds) await store.releaseArtifactAnnotations(sessionId, annotationIds, persisted.id);
     if (!inbox.isClosed()) {
       const raced = inbox.acceptance(persisted.content, promptContent);
       if (raced !== undefined) throw steerBudgetError(raced);
@@ -5245,7 +5260,13 @@ export async function deliverSessionRunBySteer(
     // and has no way to apply them, so a row carrying either keeps its place
     // in the queue and runs normally after the active turn ends. Converting it
     // would silently discard the request the reader sent.
-    if (target.skillLibraryRefs?.length || target.webForceRefresh === true) {
+    //
+    // Every row in a Session with an enabled skill library carries that
+    // library's configured refs, and the active turn already has the same
+    // ones — comparing against them means only per-message refs the running
+    // turn does not have keep the row queued (otherwise every /deliver in such
+    // a Session would be refused).
+    if (target.webForceRefresh === true || !isSubsetOfSkillLibraryRefs(target.skillLibraryRefs, active.skillLibraryRefs)) {
       throw new ApiStatusError(409,
         "This queued message carries skill-library or web-refresh settings that only a new turn can apply; it stays queued",
         "DELIVER_NOT_ACCEPTED", { reason: "queued_fields_required" });
@@ -5647,6 +5668,21 @@ export async function rejectUndeliveredSteers(
       const queued = consumedBefore.find((run) => run.consumedByRunId === runId
         && run.userMessageId === entry.message.id);
       if (queued !== undefined) {
+        // The rejected steer message still lists the queued row's annotations,
+        // but the row is about to run and attach them to a fresh message. Give
+        // them back to `pending` so that attach does not fail as already taken.
+        if (queued.annotationIds?.length) {
+          try {
+            await store.releaseArtifactAnnotations(sessionId, queued.annotationIds, entry.message.id);
+          } catch (releaseError) {
+            runLog.warn("run_steer_annotation_release_failed", {
+              errorMessage: shortErrorMessage(runFailureMessage(releaseError)),
+              messageId: entry.message.id,
+              runId,
+              sessionId,
+            });
+          }
+        }
         const requeued = await store.updateSessionRun(sessionId, queued.id, {
           consumedByRunId: undefined,
           deliveryMessageId: undefined,
@@ -6185,6 +6221,25 @@ async function recoverUnappliedSteerDeliveries(store: SessionStore, sessionId: s
       status: "queued",
       userMessageId: undefined,
     });
+    // A rejected steer that had attached the row's annotations must hand them
+    // back before the row's own run writes its fresh message and attaches them.
+    if (target.annotationIds?.length) {
+      const rejectedMessageId = message?.kind === "steer" && message.steerStatus === "rejected"
+        ? message.id
+        : undefined;
+      if (rejectedMessageId !== undefined) {
+        try {
+          await store.releaseArtifactAnnotations(sessionId, target.annotationIds, rejectedMessageId);
+        } catch (releaseError) {
+          runLog.warn("run_steer_annotation_release_failed", {
+            errorMessage: shortErrorMessage(runFailureMessage(releaseError)),
+            messageId: rejectedMessageId,
+            runId: target.consumedByRunId,
+            sessionId,
+          });
+        }
+      }
+    }
     await publishRunEvent(store, sessionId, target.id, {
       reason: "The steer was not carried before the process exited; the queued message runs next",
       run: requeued,

@@ -13,11 +13,12 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
+import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
@@ -968,5 +969,179 @@ test("a steer refuses an annotation that is already attached instead of failing 
     assert.equal(appended.length, 0, "nothing is written for an unavailable annotation");
   } finally {
     releaseSteerInbox("run-1");
+  }
+});
+
+/** A real store with one figure artifact and a pending annotation the queued
+ *  row can carry, on top of the active/queued runs from steerRecoveryFixture. */
+async function annotatedQueuedRowFixture(
+  context: import("node:test").TestContext,
+  label: string,
+  options: { queuedSkillLibraryRefs?: SessionRun["skillLibraryRefs"]; webForceRefresh?: boolean } = {},
+) {
+  const root = await mkdtemp(join(tmpdir(), `steer-annotation-${label}-`));
+  context.after(() => rm(root, { force: true, recursive: true }).catch(() => undefined));
+  const store = new SessionStore(root);
+  await store.load();
+  store.setAvailableSkillIds([]);
+  const project = await store.createProject("Steer annotation");
+  const model = await store.createModel({ apiToken: "test", baseUrl: "https://models.example.test/v1", model: "test", name: "Test" });
+  const session = await store.createSession(project.id, "Steer annotation", { modelId: model.id });
+  const workspaceRoot = store.workspacePath(session.id);
+  await mkdir(workspaceRoot, { recursive: true });
+  await writeFile(join(workspaceRoot, "plot.svg"), "<svg><text>v1</text></svg>");
+  const recorder = new ProvenanceRecorder(root, store);
+  const registered = await recorder.registerWorkspaceArtifact({ path: "plot.svg", sessionId: session.id, workspaceRoot });
+  const annotation = await store.createArtifactAnnotation(session.id, registered.version.id, { note: "Increase label contrast", x: 0.4, y: 0.65 });
+  const settingsSnapshot = store.resolveRuntimeSettings(session.id).effective;
+  const active = await store.createSessionRun({ prompt: "Active turn", sessionId: session.id, settingsSnapshot });
+  await store.updateSessionRunStatus(session.id, active.id, "running", { startedAt: new Date().toISOString() });
+  const target = await store.createSessionRun({
+    annotationIds: [annotation.id],
+    prompt: "Queued annotated question",
+    sessionId: session.id,
+    settingsSnapshot,
+    ...(options.queuedSkillLibraryRefs ? { skillLibraryRefs: options.queuedSkillLibraryRefs } : {}),
+    ...(options.webForceRefresh ? { webForceRefresh: true } : {}),
+  });
+  return { root, store, session, active, target, annotation, workspaceRoot };
+}
+
+test("deliverSessionRunBySteer carries the queued row's annotation onto the steer and its expanded text", async (context) => {
+  const fixture = await annotatedQueuedRowFixture(context, "carry-through-deliver");
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  try {
+    const delivered = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id);
+    assert.equal(delivered.status, "cancelled");
+    assert.equal(delivered.consumedByRunId, fixture.active.id);
+    const messages = await fixture.store.readMessages(fixture.session.id);
+    const steer = messages.find((entry) => entry.id === delivered.userMessageId);
+    assert.equal(steer?.kind, "steer", "the queued row became a steer message");
+    assert.deepEqual(steer?.annotations?.map((entry) => entry.id), [fixture.annotation.id],
+      "the steer message carries the row's annotation");
+    assert.match(inbox.all()[0]?.promptContent ?? "", /Figure annotation on plot\.svg/u,
+      "the model-facing steer text includes the annotation note");
+    const stored = fixture.store.listArtifactAnnotations(fixture.session.id)[0];
+    assert.equal(stored?.status, "attached");
+    assert.equal(stored?.attachedMessageId, steer?.id, "the annotation is attached to the steer message");
+  } finally {
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
+
+test("a steered row refused by a closing turn hands its annotation back and its own run attaches it", async (context) => {
+  const fixture = await annotatedQueuedRowFixture(context, "refused-requeue-rerun");
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  try {
+    // The inbox closes between the write and the push, so steerSessionRun's
+    // push refusal path rejects the steer and deliverSessionRunBySteer puts
+    // the row back in the queue.
+    const originalAppend = fixture.store.appendMessage.bind(fixture.store);
+    fixture.store.appendMessage = async (...args: Parameters<SessionStore["appendMessage"]>) => {
+      const written = await originalAppend(...args);
+      if (args[6] === "steer") releaseSteerInbox(fixture.active.id);
+      return written;
+    };
+    const failure = await refusal(deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id));
+    assert.equal(failure.code, "DELIVER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "not_deliverable");
+    const requeued = await fixture.store.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(requeued?.status, "queued", "the refused row goes back to the queue");
+    assert.deepEqual(requeued?.annotationIds, [fixture.annotation.id], "the row keeps its annotation ids");
+    const afterRefusal = fixture.store.listArtifactAnnotations(fixture.session.id)[0];
+    assert.equal(afterRefusal?.status, "pending", "the rejected steer handed the annotation back");
+    assert.equal(afterRefusal?.attachedMessageId, undefined);
+
+    // The requeued row now runs on its own: its fresh user message attaches
+    // the same annotation without hitting "already attached".
+    const fresh = await fixture.store.appendMessage(fixture.session.id, "user", "Queued annotated question",
+      undefined, undefined, requeued!.annotationIds);
+    assert.deepEqual(fresh.annotations?.map((entry) => entry.id), [fixture.annotation.id],
+      "the row's own message attaches the annotation again");
+    const attached = fixture.store.listArtifactAnnotations(fixture.session.id)[0];
+    assert.equal(attached?.status, "attached");
+    assert.equal(attached?.attachedMessageId, fresh.id);
+  } finally {
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
+
+test("teardown requeue releases the annotation a rejected steer had attached so the row's run can attach it", async (context) => {
+  const fixture = await annotatedQueuedRowFixture(context, "teardown-requeue");
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  try {
+    const delivered = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id);
+    assert.equal(delivered.status, "cancelled");
+    assert.equal(fixture.store.listArtifactAnnotations(fixture.session.id)[0]?.status, "attached");
+    // The turn ends before any model request carried the steer: teardown
+    // rejects it and requeues the row.
+    await rejectUndeliveredSteers(fixture.store, fixture.session.id, fixture.active.id, releaseSteerInbox(fixture.active.id));
+    const requeued = await fixture.store.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(requeued?.status, "queued");
+    assert.deepEqual(requeued?.annotationIds, [fixture.annotation.id]);
+    const released = fixture.store.listArtifactAnnotations(fixture.session.id)[0];
+    assert.equal(released?.status, "pending", "teardown handed the annotation back");
+    assert.equal(released?.attachedMessageId, undefined);
+    const messages = await fixture.store.readMessages(fixture.session.id);
+    const rejectedNotice = messages.find((entry) => entry.kind === "steer");
+    assert.equal(rejectedNotice?.steerStatus, "rejected");
+    assert.deepEqual(rejectedNotice?.annotations?.map((entry) => entry.id), [fixture.annotation.id],
+      "the rejected notice keeps its annotation snapshot for the transcript");
+    const fresh = await fixture.store.appendMessage(fixture.session.id, "user", "Queued annotated question",
+      undefined, undefined, requeued!.annotationIds);
+    assert.deepEqual(fresh.annotations?.map((entry) => entry.id), [fixture.annotation.id],
+      "the row's own run attaches the annotation to its fresh message");
+  } finally {
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
+
+test("a queued row with webForceRefresh stays queued; a configured skill-library ref the active turn already has does not", async (context) => {
+  const sharedRef = [{ contentHash: "hash-1", libraryId: "lib-1", versionId: "v1" }] as unknown as SessionRun["skillLibraryRefs"];
+  const flagged = await annotatedQueuedRowFixture(context, "web-force-refresh", { webForceRefresh: true });
+  registerSteerInbox(flagged.active.id, new SteerInbox(() => {}));
+  try {
+    const failure = await refusal(deliverSessionRunBySteer(flagged.store, flagged.session.id, flagged.target.id));
+    assert.equal(failure.code, "DELIVER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "queued_fields_required",
+      "a force-refresh row is refused instead of losing the flag");
+    assert.equal((await flagged.store.getSessionRun(flagged.session.id, flagged.target.id))?.status, "queued");
+  } finally {
+    releaseSteerInbox(flagged.active.id);
+    flagged.store.close();
+  }
+
+  // A Session with an enabled skill library stamps the same configured refs
+  // on every row, the active turn included. Only a ref the active turn does
+  // not have may hold the row back.
+  const configured = await annotatedQueuedRowFixture(context, "configured-refs-shared", { queuedSkillLibraryRefs: sharedRef });
+  await configured.store.updateSessionRun(configured.session.id, configured.active.id, { skillLibraryRefs: sharedRef });
+  registerSteerInbox(configured.active.id, new SteerInbox(() => {}));
+  try {
+    const delivered = await deliverSessionRunBySteer(configured.store, configured.session.id, configured.target.id);
+    assert.equal(delivered.status, "cancelled", "the shared configured ref does not block the steer");
+    assert.equal(delivered.consumedByRunId, configured.active.id);
+  } finally {
+    releaseSteerInbox(configured.active.id);
+    configured.store.close();
+  }
+
+  const perMessage = await annotatedQueuedRowFixture(context, "configured-refs-extra", { queuedSkillLibraryRefs: sharedRef });
+  registerSteerInbox(perMessage.active.id, new SteerInbox(() => {}));
+  try {
+    const failure = await refusal(deliverSessionRunBySteer(perMessage.store, perMessage.session.id, perMessage.target.id));
+    assert.equal(failure.code, "DELIVER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "queued_fields_required",
+      "a per-message ref the active turn lacks keeps the row queued");
+    assert.equal((await perMessage.store.getSessionRun(perMessage.session.id, perMessage.target.id))?.status, "queued");
+  } finally {
+    releaseSteerInbox(perMessage.active.id);
+    perMessage.store.close();
   }
 });
