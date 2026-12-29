@@ -117,6 +117,8 @@ class Harness:
         cancel_cause: str = "budget",
         cancel_reason: str = "token budget reached (600000)",
         cancel_during_evaluation: bool = False,
+        cancel_during_baseline: bool = False,
+        fail_baseline: str = "",
         cancel_on_test_shards: bool = False,
         fail_then_stop_at: Optional[int] = None,
         test_shard_failure: str = "",
@@ -138,6 +140,12 @@ class Harness:
         #: Trip the gate from inside a candidate evaluation instead of a model
         #: call — the other place a stop cuts work short.
         self.cancel_during_evaluation = cancel_during_evaluation
+        #: Trip the gate from inside the initial baseline evaluation instead of
+        #: a model call or an expansion.
+        self.cancel_during_baseline = cancel_during_baseline
+        #: Make the initial baseline evaluation fail genuinely, without a
+        #: cancellation marker, to guard the non-cancelled seed path.
+        self.fail_baseline = fail_baseline
         #: Trip the gate from inside the *held-out* evaluation — the window
         #: between `finish()`'s own stop check and the final measurement.
         self.cancel_on_test_shards = cancel_on_test_shards
@@ -222,6 +230,16 @@ class Harness:
             if (self.raise_on_test_shards_at is not None
                     and self._test_calls == self.raise_on_test_shards_at):
                 raise RuntimeError("the evaluator could not report a result")
+            is_baseline = "0.0" in code and "1.0" not in code
+            if self.fail_baseline and is_baseline:
+                return False, {"score": float("-inf")}, self.fail_baseline
+            if (self.cancel_during_baseline and not self._evaluation_cancelled
+                    and is_baseline):
+                self._evaluation_cancelled = True
+                self.stop()
+                reason = self.gate.reason if self.gate is not None else "a stop request"
+                return False, {"score": float("-inf"), "cancelled": True,
+                               "cancelReason": reason}, reason
             if (self.cancel_on_test_shards and not self._test_cancel and on_test_shards):
                 self._test_cancel = True
                 self.stop()
@@ -539,6 +557,40 @@ def test_a_candidate_cancelled_while_being_evaluated_is_unevaluated_not_failed()
     merged = harness.of("merged")
     assert merged[0]["category"] == "cancelled"
     assert all(event["category"] != "candidate-failed" for event in merged)
+
+
+@pytest.mark.parametrize("mode", ["serial", "async"])
+def test_a_user_stop_during_baseline_evaluation_is_stopped_not_failed(mode: str) -> None:
+    """A stop before the first `expanded` is a user stop, not a search failure.
+
+    The domain marks the cancelled baseline evaluation; the aggregator used to
+    ignore that marker and raise "the initial program failed to run", which the
+    engine and API recorded as failed/search_failed (#3088).
+    """
+    harness = Harness(cancel_during_baseline=True, cancel_cause="user",
+                      cancel_reason="user pressed stop")
+    harness.run(spec(expansions=2, options={"mode": mode}))
+
+    finished = harness.of("search_finished")
+    assert len(finished) == 1
+    assert finished[0]["status"] == "stopped"
+    assert finished[0]["stopReason"] == "user pressed stop"
+    assert finished[0]["bestNodeIndex"] is None
+    assert harness.of("expanded") == []
+    assert harness.of("seeded") == []
+    logs = _logs(harness)
+    assert "initial program failed to run" not in logs
+    assert all(event.get("status") != "failed" for event in finished)
+
+
+def test_a_genuine_baseline_failure_is_still_a_failed_search() -> None:
+    harness = Harness(fail_baseline="SyntaxError: the initial program does not import")
+    harness.run(spec(expansions=1, options={"mode": "serial"}))
+
+    finished = harness.of("search_finished")[0]
+    assert finished["status"] == "failed"
+    assert "the initial program failed to run" in _logs(harness)
+    assert "SyntaxError" in _logs(harness)
 
 
 def test_a_token_budget_stop_still_scores_the_winner_on_the_held_out_shards() -> None:
