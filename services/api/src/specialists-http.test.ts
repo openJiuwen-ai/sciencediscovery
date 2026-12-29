@@ -300,6 +300,64 @@ describe("the Specialist routes answer a rejected input as a client error", () =
       "a rejected PATCH must not bind a previously unbound session");
   });
 
+  test("session update rejects a disabled Specialist without persisting the binding", async () => {
+    const specialist = await request("POST", "/api/specialists", { name: "Session update disabled subject", description: "d", instructions: "i" });
+    assert.equal(specialist.status, 201);
+    assert.equal((await request("PUT", `/api/specialists/${specialist.body.id}`, { enabled: false })).status, 200);
+    const project = await request("POST", "/api/projects", { name: "Session update disabled workspace" });
+    assert.equal(project.status, 201);
+    const created = await request("POST", `/api/projects/${project.body.id}/sessions`, { title: "Unbound session" });
+    assert.equal(created.status, 201);
+    const path = `/api/sessions/${created.body.id}`;
+    const before = await request("GET", path);
+    assert.equal(before.body.specialistId, undefined);
+    const refused = await request("PATCH", path, { specialistId: specialist.body.id });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.code, "SPECIALIST_DISABLED");
+    const after = await request("GET", path);
+    assert.equal(after.body.specialistId, undefined, "the refused binding is not persisted");
+    assert.equal(after.body.updatedAt, before.body.updatedAt, "a refused binding does not mutate the session");
+  });
+
+  test("session update clears a binding and keeps unrelated edits on an already-bound disabled Specialist", async () => {
+    const specialist = await request("POST", "/api/specialists", { name: "Session update bound subject", description: "d", instructions: "i" });
+    assert.equal(specialist.status, 201);
+    const project = await request("POST", "/api/projects", { name: "Session update bound workspace" });
+    assert.equal(project.status, 201);
+    const created = await request("POST", `/api/projects/${project.body.id}/sessions`, {
+      title: "Bound session", specialistId: specialist.body.id,
+    });
+    assert.equal(created.status, 201);
+    assert.equal((await request("PUT", `/api/specialists/${specialist.body.id}`, { enabled: false })).status, 200);
+    const path = `/api/sessions/${created.body.id}`;
+    const renamed = await request("PATCH", path, { title: "Renamed after disable" });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.body.title, "Renamed after disable");
+    assert.equal(renamed.body.specialistId, specialist.body.id, "an unrelated edit keeps the existing binding");
+    const resent = await request("PATCH", path, { specialistId: specialist.body.id });
+    assert.equal(resent.status, 200, "resending the unchanged binding is not a new binding");
+    assert.equal(resent.body.specialistId, specialist.body.id);
+    const cleared = await request("PATCH", path, { specialistId: null });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.specialistId, undefined, "null clears the binding");
+    assert.equal((await request("GET", path)).body.specialistId, undefined);
+  });
+
+  test("session update binds an enabled Specialist", async () => {
+    const specialist = await request("POST", "/api/specialists", { name: "Session update enabled subject", description: "d", instructions: "i" });
+    assert.equal(specialist.status, 201);
+    assert.equal((await request("PUT", `/api/specialists/${specialist.body.id}`, { enabled: true })).status, 200);
+    const project = await request("POST", "/api/projects", { name: "Session update enabled workspace" });
+    assert.equal(project.status, 201);
+    const created = await request("POST", `/api/projects/${project.body.id}/sessions`, { title: "Unbound enabled session" });
+    assert.equal(created.status, 201);
+    const path = `/api/sessions/${created.body.id}`;
+    const bound = await request("PATCH", path, { specialistId: specialist.body.id });
+    assert.equal(bound.status, 200);
+    assert.equal(bound.body.specialistId, specialist.body.id);
+    assert.equal((await request("GET", path)).body.specialistId, specialist.body.id);
+  });
+
   test("prompt examples round-trip through the API and invalid examples are client errors", async () => {
     const created = await request("POST", "/api/specialists", { name: "Example HTTP author", description: "d", instructions: "i", promptExamples: ["Check a dataset"] });
     assert.equal(created.status, 201);
