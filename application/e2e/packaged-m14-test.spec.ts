@@ -1588,7 +1588,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         { title: `每3天-${suffix}`, timing: { every_seconds: 259200 }, target: "new_once", state: "active" },
         { title: `每天-${suffix}`, timing: { cron: "30 8 * * *", timezone: "Asia/Shanghai" }, target: "new", state: "active" },
         { title: `每周-${suffix}`, timing: { cron: "30 8 * * 1", timezone: "UTC" }, target: "this_session", state: "paused" },
-        { title: `Cron-${suffix}`, timing: { cron: "*/5 * * * *", timezone: "America/New_York" }, target: "new_once", state: "active" },
+        { title: `Cron-${suffix}`, timing: { cron: "0 0 29 2 *", timezone: "America/New_York" }, target: "new_once", state: "active" },
       ];
       const created: any[] = [];
       for (const definition of definitions) {
