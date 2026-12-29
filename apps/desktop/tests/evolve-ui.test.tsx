@@ -749,6 +749,41 @@ test("a real PUCT log gets the honest winding-down line, not an invented candida
   await act(async () => { detail.unmount(); });
 });
 
+test("replaying a failed run cannot reopen it into running state or show the stop button", async () => {
+  // #3089: a failed run settled without search_finished still has a
+  // search_started record in its log. Opening the detail attaches the persisted
+  // failed status first, then replays that record; the replay must not flip the
+  // panel back to running while the record is terminally failed.
+  const stream = controlledStream();
+  let detail!: ReturnType<typeof create>;
+  try {
+    await act(async () => {
+      detail = create(<EvolveDetail
+        client={stream.client}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run({ error: "sidecar exited", status: "failed" })}
+      />);
+    });
+
+    await act(async () => {
+      stream.send(1, { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" });
+    });
+    await settle();
+
+    assert.ok(stopButton(detail) === undefined, "a terminal failed run offers no stop button");
+    assert.ok(stopBar(detail) === undefined, "no winding-down bar is shown either");
+    assert.equal(
+      detail.root.findAll((node) => node.props.className === "evolve-dot is-live").length,
+      0,
+      "no live indicator is rendered for the failed run",
+    );
+    assert.match(nodeText(detail.root), /搜索或评估失败/);
+  } finally {
+    await act(async () => { detail.unmount(); });
+  }
+});
+
 test("a refused stop puts the button back and reports why", async () => {
   const errors: string[] = [];
   const refused = {
