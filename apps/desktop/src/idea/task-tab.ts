@@ -15,11 +15,13 @@
 /**
  * Whether 任务 still has something to show.
  *
- * The tab is where a search's detail and an Idea Tree research's tree live. It used
- * to be kept only while the Session had a search, so opening a research's card set
- * the tab and the same render bounced it to 产物 — the panel never appeared. The
- * tab is a tab of the panel, not of Evolve, so anything the tab can draw keeps it.
+ * The tab is where a search's detail, an Idea Tree research's tree and a legacy
+ * session's read-only tree live. It used to be kept only while the Session had a
+ * search, so opening a research's card set the tab and the same render bounced it
+ * to 产物 — the panel never appeared. The same thing happened to a legacy tree
+ * card, whose open state kept the panel's content but not the tab. The tab is a
+ * tab of the panel, not of Evolve, so anything the tab can draw keeps it.
  */
-export function taskTabKept(evolveRunCount: number, selectedResearch: boolean): boolean {
-  return evolveRunCount > 0 || selectedResearch;
+export function taskTabKept(evolveRunCount: number, selectedResearch: boolean, legacyTreeOpen = false): boolean {
+  return evolveRunCount > 0 || selectedResearch || legacyTreeOpen;
 }
