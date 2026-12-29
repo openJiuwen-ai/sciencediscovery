@@ -5,7 +5,7 @@
  * Purpose: Executable P2 API-level contract and UI verification checks for approvalMode persistence, permission-request error handling,
  *   multi-turn follow-up continuity, and specialist runtime configs (native, codex, claude-code, acp) plus capability isolation.
  *   Note: interactive allow-once approval card (E2E-PERM-03-01) and ask_user tool prompt (E2E-PERM-03-03) are not yet covered here.
- * Cases: E2E-PERM-03-01, E2E-PERM-03-02, E2E-PERM-03-03, E2E-SPEC-05-02, E2E-SPEC-05-03, E2E-SPEC-05-04, E2E-SPEC-05-05, E2E-SPEC-06-01.
+ * Cases: E2E-PERM-03-02, E2E-SPEC-05-02, E2E-SPEC-05-03, E2E-SPEC-05-04, E2E-SPEC-05-05, E2E-SPEC-06-01.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
  *   2. Execute the user-facing scenario and assert UI state and backend persistence.
@@ -25,14 +25,15 @@ import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, closeSettings, createBoundSession, openSession, openSettingsTab, prepareDesktopPage, sendAndWaitForRun } from "./system-p0-helpers.js";
 
 test.describe("P2 permission approval flows and specialist runtime configs", { tag: [...P0_TAGS] }, () => {
-  test("E2E-PERM-03-01 ask_for_dangerous approval mode persists and normal chat turn completes", async ({ page, installedState }) => {
+  test("ask_for_dangerous approval mode persists and normal chat turn completes", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
-    const stub = await scriptedModel([[{ text: `PERM_ALLOW_ONCE_${suffix}` }]]);
+    const reply = `PERM_CHAT_OK_${suffix}`;
+    const stub = await scriptedModel([[{ text: reply }]]);
     let projectId: string | undefined;
 
     try {
-      const bound = await createBoundSession(product, stub, `perm-allow-${suffix}`, { approvalMode: "ask_for_dangerous", forceStub: true });
+      const bound = await createBoundSession(product, stub, `perm-mode-${suffix}`, { approvalMode: "ask_for_dangerous", forceStub: true });
       projectId = bound.session.projectId;
       await prepareDesktopPage(page, product);
       await openSession(page, product, bound.session);
@@ -40,9 +41,9 @@ test.describe("P2 permission approval flows and specialist runtime configs", { t
       const session = await product.api(`/api/sessions/${encodeURIComponent(bound.session.id)}`) as { approvalMode?: string };
       expect(session.approvalMode).toBe("ask_for_dangerous");
 
-      const run = await sendAndWaitForRun(page, product, bound.session.id, "Confirm single approved reply.");
+      const run = await sendAndWaitForRun(page, product, bound.session.id, "Send a plain-text reply.");
       expect(["completed", "succeeded"]).toContain(run.status);
-      await expect(page.locator(".message.assistant").last()).toContainText(`PERM_ALLOW_ONCE_${suffix}`, { timeout: 20_000 });
+      await expect(page.locator(".message.assistant").last()).toContainText(reply, { timeout: 20_000 });
     } finally {
       if (projectId) await product.api(`/api/projects/${encodeURIComponent(projectId)}`, undefined, "DELETE").catch(() => {});
       await stub.stop().catch(() => {});
@@ -86,7 +87,7 @@ test.describe("P2 permission approval flows and specialist runtime configs", { t
     }
   });
 
-  test("E2E-PERM-03-03 multi-turn follow-up reply stays in chat cleanly", async ({ page, installedState }) => {
+  test("plain-text follow-up reply stays in the same session", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const stub = await scriptedModel([
@@ -96,7 +97,7 @@ test.describe("P2 permission approval flows and specialist runtime configs", { t
     let projectId: string | undefined;
 
     try {
-      const bound = await createBoundSession(product, stub, `ask-user-${suffix}`, { forceStub: true });
+      const bound = await createBoundSession(product, stub, `follow-up-${suffix}`, { forceStub: true });
       projectId = bound.session.projectId;
       await prepareDesktopPage(page, product);
       await openSession(page, product, bound.session);

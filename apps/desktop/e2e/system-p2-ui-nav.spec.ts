@@ -17,6 +17,7 @@
  * Credentials: Generated test credentials only (optional E2E_LLM_* secrets in CI).
  * CostSideEffects: Uses test-owned loopback services, isolated app state, and temporary files.
  */
+import { errors } from "@playwright/test";
 import { GUIDE_STORAGE_KEY } from "../src/state/storage.js";
 import { scriptedModel } from "../../../test/helpers/journeys.ts";
 import { expect, test } from "./installed-fixture.js";
@@ -55,7 +56,7 @@ test.describe("P2 UI navigation, onboarding, feedback, turn actions, and traject
     await expect(dialog).toHaveCount(0, { timeout: 10_000 });
   });
 
-  test("E2E-ONBOARD-01-01 clearing guide storage key re-enables first-run guide without blocking app", async ({ page, installedState }) => {
+  test("E2E-ONBOARD-01-01 first-run guide reappears after clearing its flag and stays dismissed after reload", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
     await page.evaluate((key) => {
@@ -64,16 +65,16 @@ test.describe("P2 UI navigation, onboarding, feedback, turn actions, and traject
     await page.reload();
     await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
 
-    // Assert first-run guide overlay appears after clearing storage key, then dismiss it and confirm it stays hidden once key is restored
     const tourOverlay = page.locator(".tour-overlay");
     await expect(tourOverlay).toBeVisible({ timeout: 10_000 });
     await tourOverlay.getByRole("button", { name: /跳过|完成|知道了/ }).first().click();
     await expect(tourOverlay).toHaveCount(0, { timeout: 10_000 });
-    await page.evaluate((key) => {
-      window.localStorage.setItem(key, "1");
-    }, GUIDE_STORAGE_KEY);
+    expect(await page.evaluate((key) => window.localStorage.getItem(key), GUIDE_STORAGE_KEY)).toBe("1");
+
     await page.reload();
-    await expect(page.locator(".tour-overlay")).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
+    // The first-run guide opens 400 ms after boot is ready.
+    await expect(tourOverlay.waitFor({ state: "attached", timeout: 1_000 })).rejects.toThrow(errors.TimeoutError);
   });
 
   test("E2E-TURN-01-01 & E2E-TRAJ-01-01 copy/menu actions and trajectory view toggle render on completed turn", async ({ page, installedState }) => {
