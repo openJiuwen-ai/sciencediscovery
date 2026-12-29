@@ -90,6 +90,17 @@ const queuedExecution = task({
   title: "Execution q1",
 });
 
+const stoppedPreStart = task({
+  actions: [],
+  finishedAt: "2026-01-01T09:00:05.000Z",
+  id: "s1",
+  kind: "execution",
+  startedAt: undefined,
+  status: "stopped",
+  summary: "state cancelled · outcome cancelled",
+  title: "Execution s1",
+});
+
 const pausedIdea = task({
   actions: ["stop"],
   elapsedMs: 65_000,
@@ -303,6 +314,24 @@ test("a queued task renders as queued without a running spinner or elapsed timer
     assert.ok(runningRow.findAll((node) => String(node.props.className ?? "").includes("background-task-elapsed")).length > 0);
   } finally {
     await act(async () => { mixed.unmount(); });
+  }
+});
+
+test("a stopped pre-start task renders without a fabricated start or elapsed timer", async () => {
+  const view = await mountBar([stoppedPreStart]);
+  try {
+    await openPopover(view);
+    const row = rowByKey(view, "execution:s1");
+    assert.ok(String(row.props.className).includes("is-stopped"));
+    assert.equal(row.findAll((node) => String(node.props.className ?? "").includes("background-task-elapsed")).length, 0);
+    const expand = row.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("background-task-expand"))[0]!;
+    await click(expand);
+    const expanded = rowByKey(view, "execution:s1");
+    assert.ok(text(expanded).includes("state cancelled · outcome cancelled"));
+    assert.equal(expanded.findAll((node) => String(node.props.className ?? "").includes("background-task-elapsed")).length, 0);
+    assert.equal(expanded.findAll((node) => String(node.props.className ?? "").includes("background-task-detail-meta")).length, 0);
+  } finally {
+    await act(async () => { view.unmount(); });
   }
 });
 

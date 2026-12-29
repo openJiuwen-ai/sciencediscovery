@@ -214,14 +214,12 @@ function shellName(command: string | undefined): string | undefined {
 export function executionTaskView(execution: AgentShellExecution, options: ViewOptions = {}): BackgroundTaskView {
   const now = options.now ?? Date.now();
   const status = executionTaskStatus(execution.state);
-  // A queued execution has not started yet: never invent an execution start
-  // from enqueue time, and do not grow an elapsed timer before the first
-  // workspace lease admits it. Running and terminal records keep the legacy
-  // queuedAt fallback for sparse older data.
-  const startedAt = status === "queued"
-    ? toIso(execution.startedAt)
-    : toIso(execution.startedAt ?? execution.queuedAt) ?? EPOCH_ISO;
-  const finishedAt = status === "queued" ? undefined : toIso(execution.finishedAt);
+  // Only an actual execution start is evidence of start time: never fabricate
+  // one from enqueue time for queued or pre-start terminal records. When the
+  // Runner never recorded a start, omit startedAt and elapsedMs; a recorded
+  // finishedAt is still retained.
+  const startedAt = toIso(execution.startedAt);
+  const finishedAt = toIso(execution.finishedAt);
   const outcome = execution.outcome ?? executionOutcome(execution.state, execution.result);
   const summary = [
     `state ${execution.state}`,

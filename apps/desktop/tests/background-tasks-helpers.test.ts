@@ -118,6 +118,17 @@ test("elapsed, progress and labels come from the shared task record", () => {
     undefined,
     "a queued task never shows a growing running elapsed time",
   );
+  assert.equal(
+    taskElapsedMs(task({
+      id: "s-pre",
+      kind: "execution",
+      status: "stopped",
+      startedAt: undefined,
+      finishedAt: "2026-01-01T00:01:00.000Z",
+    })),
+    undefined,
+    "a task stopped before start has no fabricated elapsed time",
+  );
   assert.equal(formatTaskDuration(0), TEXT.backgroundTasks.duration(0, 0, 0));
   assert.equal(formatTaskDuration(65_000), TEXT.backgroundTasks.duration(0, 1, 5));
   assert.equal(formatTaskDuration(3_665_000), TEXT.backgroundTasks.duration(1, 1, 5));
@@ -137,6 +148,23 @@ test("elapsed, progress and labels come from the shared task record", () => {
   assert.equal(taskTargetText(task({ id: "t1", kind: "evolve", target: { kind: "evolve_run", id: "r1", title: "目标" } })), "目标");
   assert.equal(taskTargetText(task({ id: "t2", kind: "evolve" })), "");
   assert.equal(backgroundTaskKey(task({ id: "x", kind: "idea" })), "idea:x");
+});
+
+test("a stopped pre-start task copies without a fabricated start or elapsed time", () => {
+  const preStart = task({
+    actions: [],
+    finishedAt: "2026-01-01T00:01:00.000Z",
+    id: "s-pre",
+    kind: "execution",
+    startedAt: undefined,
+    status: "stopped",
+    summary: "state cancelled · outcome cancelled",
+  });
+  const copy = taskDetailCopyText(preStart);
+  assert.ok(copy.includes(`${TEXT.backgroundTasks.detail.startedAt}: ${TEXT.backgroundTasks.detail.valueMissing}`));
+  assert.ok(copy.includes(TEXT.backgroundTasks.detail.finishedAt));
+  assert.ok(!copy.includes(TEXT.backgroundTasks.detail.elapsed));
+  assert.ok(copy.includes(TEXT.backgroundTasks.status.stopped));
 });
 
 test("the copied detail carries title, status, timing, target, summary and progress", () => {

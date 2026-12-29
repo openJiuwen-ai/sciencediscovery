@@ -114,6 +114,43 @@ test("queued executions are distinct, active, stoppable and carry no queuedAt ti
   assert.equal(started.elapsedMs, 10 * 60_000, "elapsed time starts at the actual execution start, not queuedAt");
 });
 
+test("pre-start terminal executions omit fabricated start/elapsed and keep finishedAt", () => {
+  for (const [state, expected] of [
+    ["cancelled", "stopped"],
+    ["failed", "failed"],
+    ["completed", "completed"],
+  ] as const) {
+    const view = executionTaskView(execution({
+      state,
+      queuedAt: "2026-01-01T00:30:00.000Z",
+      startedAt: undefined,
+      finishedAt: "2026-01-01T00:32:00.000Z",
+    }), { now: NOW });
+    assert.equal(view.status, expected, state);
+    assert.equal(view.startedAt, undefined, `${state}: queuedAt is not an execution start`);
+    assert.equal(view.elapsedMs, undefined, `${state}: no elapsed without an actual start`);
+    assert.equal(view.finishedAt, "2026-01-01T00:32:00.000Z", `${state}: recorded finish time is retained`);
+    assert.deepEqual(view.actions, []);
+  }
+
+  const sparseRunning = executionTaskView(execution({
+    state: "running", queuedAt: "2026-01-01T00:30:00.000Z", startedAt: undefined,
+  }), { now: NOW });
+  assert.equal(sparseRunning.status, "running");
+  assert.equal(sparseRunning.startedAt, undefined, "legacy sparse running records do not use queuedAt as start");
+  assert.equal(sparseRunning.elapsedMs, undefined, "legacy sparse running records do not grow elapsed from queuedAt");
+
+  const built = buildBackgroundTasks({
+    executions: [execution({
+      id: "pre-start-stop", state: "cancelled", queuedAt: "2026-01-01T00:30:00.000Z",
+      startedAt: undefined, finishedAt: "2026-01-01T00:32:00.000Z",
+    })],
+  }, { now: NOW });
+  assert.equal(built.tasks[0]?.id, "pre-start-stop");
+  assert.equal(built.tasks[0]?.startedAt, undefined);
+  assert.equal(built.tasks[0]?.elapsedMs, undefined);
+});
+
 test("actions are stop only while a task is active, and never pause or resume", () => {
   for (const status of ["running", "paused", "blocked"] as const) {
     assert.deepEqual(ideaTaskView(idea({ status: status as IdeaResearchState["status"] }), { now: NOW }).actions, ["stop"], status);

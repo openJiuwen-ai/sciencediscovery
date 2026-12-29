@@ -187,6 +187,27 @@ test("queued tasks stay distinct, are active, and carry no invented start time o
   assert.deepEqual(list.counts, { active: 3, blocked: 0, paused: 0, completed: 0 });
 });
 
+test("a stopped pre-start task keeps finishedAt without an invented start or elapsed time", () => {
+  const list = normalizeBackgroundTaskListResponse({
+    tasks: [{
+      actions: [],
+      detailRef: { kind: "execution", id: "s-pre" },
+      finishedAt: "2026-01-01T00:00:05.000Z",
+      id: "s-pre",
+      kind: "execution",
+      status: "stopped",
+      summary: "state cancelled · outcome cancelled",
+      title: "echo queued",
+    }],
+  });
+  const stopped = list.tasks[0]!;
+  assert.equal(stopped.status, "stopped");
+  assert.equal(stopped.startedAt, undefined);
+  assert.equal(stopped.elapsedMs, undefined);
+  assert.equal(stopped.finishedAt, "2026-01-01T00:00:05.000Z");
+  assert.deepEqual(list.counts, { active: 0, blocked: 0, paused: 0, completed: 1 });
+});
+
 test("server counts are authoritative, while missing fields are derived", () => {
   const withCounts = normalizeBackgroundTaskListResponse({
     counts: { active: 2, blocked: 1, paused: 0, completed: 4 },

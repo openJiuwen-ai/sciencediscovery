@@ -23,6 +23,7 @@ const NOW = "2026-01-01T00:00:00.000Z";
 const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
 const backgroundExecutionId = "exec-active";
 const queuedBackgroundExecutionId = "exec-queued";
+const stoppedBeforeStartExecutionId = "exec-stopped-before-start";
 const foregroundExecutionId = "exec-foreground";
 
 function testConfig(dataDir: string, evolveUrl: string): ServerConfig {
@@ -167,6 +168,13 @@ async function startFixture(context: TestContext, options: { ideaUnavailable?: b
   }));
   db.prepare("INSERT INTO shell_execution_leases VALUES (?, ?, ?)")
     .run(queuedBackgroundExecutionId, "test-writer", Date.now() + 300_000);
+  // A queued background command stopped before it ever started has no
+  // startedAt; its finishedAt must remain visible without a fabricated start.
+  insert.run(stoppedBeforeStartExecutionId, session.id, "main", JSON.stringify({
+    sessionId: session.id, agentId: "main", id: stoppedBeforeStartExecutionId, runnerId: "local", workspaceId: "ws", turnId: "turn-1",
+    state: "cancelled", queuedAt: NOW, finishedAt: "2026-01-01T00:00:05.000Z", accepted: true, background: true,
+    provenance: "committed", outcome: "cancelled", command: "echo stopped before start",
+  }));
   db.close();
 
   const api: Server = createApiServer(testConfig(dataDir, engineOrigin), { mcpTransport: offlineMcpTransport });
@@ -233,7 +241,7 @@ test("background task list aggregates evolve, idea and background execution and 
   const body = await response.json() as {
     tasks: Array<{
       id: string; kind: string; status: string; actions: string[]; title: string;
-      startedAt?: string; elapsedMs?: number; summary: string; detailRef: { kind: string; id: string };
+      startedAt?: string; finishedAt?: string; elapsedMs?: number; summary: string; detailRef: { kind: string; id: string };
     }>;
     counts: { active: number; blocked: number; paused: number; completed: number };
   };
@@ -267,12 +275,18 @@ test("background task list aggregates evolve, idea and background execution and 
   assert.equal(queuedExecution.startedAt, undefined, "queuedAt is not exposed as execution start");
   assert.equal(queuedExecution.elapsedMs, undefined, "a queued task has no growing elapsed time");
   assert.deepEqual(queuedExecution.actions, ["stop"], "a queued execution can still be stopped");
+  const stoppedBeforeStart = body.tasks.find((task) => task.id === stoppedBeforeStartExecutionId)!;
+  assert.equal(stoppedBeforeStart.status, "stopped");
+  assert.equal(stoppedBeforeStart.startedAt, undefined, "stopping before start must not fabricate startedAt from queuedAt");
+  assert.equal(stoppedBeforeStart.elapsedMs, undefined, "stopping before start must not fabricate elapsed from queuedAt");
+  assert.equal(stoppedBeforeStart.finishedAt, "2026-01-01T00:00:05.000Z", "the recorded finish time stays visible");
+  assert.deepEqual(stoppedBeforeStart.actions, []);
   const terminal = body.tasks.find((task) => task.id === f.terminalEvolveRunId)!;
   assert.equal(terminal.status, "completed");
   assert.deepEqual(terminal.actions, []);
-  assert.deepEqual(body.counts, { active: 4, blocked: 0, paused: 0, completed: 1 });
+  assert.deepEqual(body.counts, { active: 4, blocked: 0, paused: 0, completed: 2 });
   for (const task of body.tasks) {
-    if (task.status === "queued") continue;
+    if (task.status === "queued" || task.id === stoppedBeforeStartExecutionId) continue;
     assert.ok(!Number.isNaN(Date.parse(task.startedAt ?? "")), `${task.kind} has ISO startedAt`);
   }
 
@@ -370,7 +384,7 @@ test("an unavailable Idea Tree engine hides only its own tasks and keeps local s
   assert.equal(body.tasks.some((task) => task.id === f.evolveRunId), true);
   assert.equal(body.tasks.some((task) => task.id === backgroundExecutionId), true);
   assert.equal(body.tasks.some((task) => task.id === f.terminalEvolveRunId), true);
-  assert.deepEqual(body.counts, { active: 3, blocked: 0, paused: 0, completed: 1 });
+  assert.deepEqual(body.counts, { active: 3, blocked: 0, paused: 0, completed: 2 });
 
   const listed = await fetch(`${f.origin}/api/projects/${f.projectId}/sessions?state=all`, { headers });
   assert.equal(listed.status, 200);
