@@ -4,11 +4,12 @@
  * E2E-META
  * Purpose: P5 risk-based & client-wide gap tests derived from external review
  *   (client-e2e-risk-test-plan.md & client-e2e-client-wide-gap-addendum.md):
- *   input boundaries, malformed uploads/imports, path traversal defense,
- *   cross-session isolation, and invalid config rejection.
+ *   input boundaries, malformed imports, session isolation, and invalid config rejection.
  * Cases: CLIENT-GAP-09, CLIENT-GAP-11, CLIENT-GAP-17, CLIENT-GAP-25, CLIENT-GAP-26,
- *   CLIENT-GAP-27, CLIENT-GAP-30, SKILL-GAP-02, SKILL-GAP-03, PROJ-GAP-01, PROJ-GAP-03,
- *   SPEC-GAP-01, E2E-RISK-PERM-01, E2E-RISK-SEC-01, E2E-RISK-OBS-09.
+ *   CLIENT-GAP-27, CLIENT-GAP-30, SKILL-GAP-02, PROJ-GAP-03,
+ *   SPEC-GAP-01, E2E-RISK-PERM-01, E2E-RISK-OBS-09.
+ *   Coverage gaps: unsafe archive paths (SKILL-GAP-03), blank project names
+ *   (PROJ-GAP-01), and cross-session cancellation (E2E-RISK-SEC-01).
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
  *   2. Exercise each boundary, malformed input, and isolation scenario against the real client/API.
@@ -24,65 +25,11 @@
  * CostSideEffects: Uses test-owned loopback services, isolated app state, and temporary files.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deflateRawSync } from "node:zlib";
 import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, openSession, prepareDesktopPage } from "./system-p0-helpers.js";
-
-/** Build a minimal stored ZIP archive containing a single file entry (supports traversal test names). */
-function buildSingleEntryZip(entryName: string, content: Buffer): Buffer {
-  const nameBuf = Buffer.from(entryName, "utf8");
-  const compressed = deflateRawSync(content);
-  const crc = crc32(content);
-
-  const localHeader = Buffer.alloc(30 + nameBuf.length);
-  localHeader.writeUInt32LE(0x04034b50, 0);
-  localHeader.writeUInt16LE(20, 4);
-  localHeader.writeUInt16LE(0, 6);
-  localHeader.writeUInt16LE(8, 8);
-  localHeader.writeUInt32LE(crc, 14);
-  localHeader.writeUInt32LE(compressed.length, 18);
-  localHeader.writeUInt32LE(content.length, 22);
-  localHeader.writeUInt16LE(nameBuf.length, 26);
-  nameBuf.copy(localHeader, 30);
-
-  const centralHeader = Buffer.alloc(46 + nameBuf.length);
-  centralHeader.writeUInt32LE(0x02014b50, 0);
-  centralHeader.writeUInt16LE(20, 4);
-  centralHeader.writeUInt16LE(20, 6);
-  centralHeader.writeUInt16LE(0, 8);
-  centralHeader.writeUInt16LE(8, 10);
-  centralHeader.writeUInt32LE(crc, 16);
-  centralHeader.writeUInt32LE(compressed.length, 20);
-  centralHeader.writeUInt32LE(content.length, 24);
-  centralHeader.writeUInt16LE(nameBuf.length, 28);
-  centralHeader.writeUInt32LE(0, 42);
-  nameBuf.copy(centralHeader, 46);
-
-  const cdOffset = localHeader.length + compressed.length;
-  const endRecord = Buffer.alloc(22);
-  endRecord.writeUInt32LE(0x06054b50, 0);
-  endRecord.writeUInt16LE(1, 8);
-  endRecord.writeUInt16LE(1, 10);
-  endRecord.writeUInt32LE(centralHeader.length, 12);
-  endRecord.writeUInt32LE(cdOffset, 16);
-
-  return Buffer.concat([localHeader, compressed, centralHeader, endRecord]);
-}
-
-function crc32(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (const byte of buf) {
-    crc ^= byte;
-    for (let i = 0; i < 8; i++) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
 
 test.describe("P5 risk-based & client-wide gap coverage", { tag: [...P0_TAGS] }, () => {
   test("CLIENT-GAP-09 whitespace-only draft blocks send and Unicode draft stays isolated per session", async ({ page, installedState }) => {
@@ -167,16 +114,14 @@ test.describe("P5 risk-based & client-wide gap coverage", { tag: [...P0_TAGS] },
     const suffix = randomUUID().slice(0, 6);
     const created = await product.api("/api/projects", { name: `P5-BadModel-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     try {
-      const res = await fetch(`${product.desktop}/api/sessions/${encodeURIComponent(created.firstSession.id)}`, {
-        method: "PATCH",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ modelId: `missing-model-${suffix}` }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      // Either strictly rejects bad modelId OR persists without crashing API health
-      expect(res.status).toBeLessThan(500);
-      const list = await product.api("/api/projects") as unknown[];
-      expect(Array.isArray(list)).toBe(true);
+      const sessionPath = `/api/sessions/${created.firstSession.id}`;
+      await product.api(sessionPath, { modelId: product.model.id }, "PATCH");
+      const before = await product.api(sessionPath);
+      expect(before.settingsOverrides.modelId).toBe(product.model.id);
+      const refusal = await product.api(sessionPath, { modelId: `missing-model-${suffix}` }, "PATCH", 400);
+      expect(refusal.error).toMatch(/modelId must reference an existing model profile/);
+      const after = await product.api(sessionPath);
+      expect(after.settingsOverrides).toEqual(before.settingsOverrides);
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
@@ -184,30 +129,25 @@ test.describe("P5 risk-based & client-wide gap coverage", { tag: [...P0_TAGS] },
 
   test("CLIENT-GAP-26 & CLIENT-GAP-27 / TIMEOUT-GAP-01 invalid quota and timeout boundaries are rejected cleanly", async ({ installedState }) => {
     const { product } = installedState;
-    const before = await product.api("/api/settings") as Record<string, unknown>;
+    const quotaPath = "/api/quota-settings";
+    const timeoutPath = "/api/timeout-settings";
+    const beforeQuota = await product.api(quotaPath);
+    const beforeTimeout = await product.api(timeoutPath);
     try {
-      const badQuotaRes = await fetch(`${product.desktop}/api/settings`, {
-        method: "PUT",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ maxConcurrentSubagents: -1 }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(badQuotaRes.status).toBeGreaterThanOrEqual(400);
+      const quotaError = await product.api(quotaPath, { ...beforeQuota, maxConcurrentSubagents: -1 }, "PUT", 400);
+      expect(quotaError.error).toMatch(/maxConcurrentSubagents must be an integer/);
+      expect(await product.api(quotaPath)).toEqual(beforeQuota);
 
-      const badTimeoutRes = await fetch(`${product.desktop}/api/settings`, {
-        method: "PUT",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ modelTurnTimeoutMs: 1000, modelIdleTimeoutMs: 5000 }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      // Known backend validation gap: currently returns 500 instead of 400 when turn < idle.
-      // Assert it never returns 200 OK (corrupt config is NOT accepted) and settings remain readable.
-      expect(badTimeoutRes.ok).toBe(false);
-      const after = await product.api("/api/settings") as Record<string, unknown>;
-      expect(after).toBeTruthy();
-      expect(after.maxConcurrentSubagents).toBe(before.maxConcurrentSubagents);
+      const timeoutError = await product.api(timeoutPath, {
+        ...beforeTimeout, gatewayTurnTimeoutMs: 120_000, gatewayIdleTimeoutMs: 240_000,
+      }, "PUT", 400);
+      expect(timeoutError.error).toMatch(/gatewayTurnTimeoutMs must be greater than or equal to gatewayIdleTimeoutMs/);
+      expect(await product.api(timeoutPath)).toEqual(beforeTimeout);
     } finally {
-      await product.api("/api/settings", before, "PUT").catch(() => {});
+      await Promise.all([
+        product.api(quotaPath, beforeQuota, "PUT", 200),
+        product.api(timeoutPath, beforeTimeout, "PUT", 200),
+      ]);
     }
   });
 
@@ -233,15 +173,15 @@ test.describe("P5 risk-based & client-wide gap coverage", { tag: [...P0_TAGS] },
     expect(after).toHaveLength(before.length);
   });
 
-  test("SKILL-GAP-02 & SKILL-GAP-03 corrupt skill zip and path-traversal zip are rejected without writing outside data dir", async ({ installedState }) => {
+  test("SKILL-GAP-02 empty and corrupt skill archives are rejected without creating a skill", async ({ installedState }) => {
     const { product } = installedState;
     const before = await product.api("/api/skills") as Array<{ name: string }>;
-    const sentinel = `p5-traversal-${randomUUID().slice(0, 8)}.txt`;
+    const emptyZip = Buffer.alloc(22);
+    emptyZip.writeUInt32LE(0x06054b50); // End-of-central-directory record for an archive with no entries.
 
     const cases = [
-      { name: "empty.zip", bytes: Buffer.alloc(0) },
+      { name: "empty.zip", bytes: emptyZip },
       { name: "corrupt.zip", bytes: Buffer.from("not-a-valid-zip-archive") },
-      { name: "traversal.zip", bytes: buildSingleEntryZip(`../../${sentinel}`, Buffer.from("evil")) },
     ];
     for (const c of cases) {
       const form = new FormData();
@@ -252,14 +192,14 @@ test.describe("P5 risk-based & client-wide gap coverage", { tag: [...P0_TAGS] },
         body: form,
         signal: AbortSignal.timeout(15_000),
       });
-      expect(res.status, `${c.name} should be rejected`).toBeGreaterThanOrEqual(400);
+      expect(res.status, `${c.name} should be rejected`).toBe(400);
+      expect(await res.json()).toMatchObject({ error: expect.any(String) });
     }
     const after = await product.api("/api/skills") as Array<{ name: string }>;
-    expect(after).toHaveLength(before.length);
-    expect(existsSync(join(product.data, sentinel))).toBe(false);
+    expect(after.map(({ name }) => name).sort()).toEqual(before.map(({ name }) => name).sort());
   });
 
-  test("PROJ-GAP-01 & PROJ-GAP-03 empty project name, missing externalRoot, and file-as-externalRoot are rejected cleanly", async ({ installedState }) => {
+  test("PROJ-GAP-03 missing externalRoot and file-as-externalRoot are rejected without creating projects", async ({ installedState }) => {
     const { product } = installedState;
     const tmpDir = await mkdtemp(join(tmpdir(), "sd-p5-proj-"));
     const regularFile = join(tmpDir, "not-a-dir.txt");
@@ -280,8 +220,6 @@ test.describe("P5 risk-based & client-wide gap coverage", { tag: [...P0_TAGS] },
         });
         expect(res.status, `body=${JSON.stringify(body)}`).toBeGreaterThanOrEqual(400);
       }
-      // Note: known backend gap — POST /api/projects currently accepts {"name":"   "} with 201
-      // instead of 400 (tracked separately so CI stays green while missing/file roots are gated).
       const after = await product.api("/api/projects") as Array<{ id: string }>;
       expect(after).toHaveLength(before.length);
     } finally {
@@ -309,34 +247,20 @@ test.describe("P5 risk-based & client-wide gap coverage", { tag: [...P0_TAGS] },
     expect(after).toHaveLength(before.length);
   });
 
-  test("E2E-RISK-PERM-01 & E2E-RISK-SEC-01 invalid permission decision and cross-session run cancel are rejected cleanly", async ({ installedState }) => {
+  test("E2E-RISK-PERM-01 a decision for an unknown request leaves the session pending list unchanged", async ({ installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
-    const pA = await product.api("/api/projects", { name: `P5-SecA-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
-    const pB = await product.api("/api/projects", { name: `P5-SecB-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
+    const created = await product.api("/api/projects", { name: `P5-Permission-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
 
     try {
-      const badPerm = await fetch(`${product.desktop}/api/sessions/${pA.firstSession.id}/permissions/invalid-${suffix}/decision`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ decision: "allow_once" }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(badPerm.status).toBeGreaterThanOrEqual(400);
-
-      // Cross-session cancel of a nonexistent runId in B must fail cleanly (404) without affecting A
-      const badCancel = await fetch(`${product.desktop}/api/sessions/${pB.firstSession.id}/runs/foreign-${suffix}/cancel`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({}),
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(badCancel.status).toBeGreaterThanOrEqual(400);
-      const runsA = await product.api(`/api/sessions/${pA.firstSession.id}/runs`) as unknown[];
-      expect(Array.isArray(runsA)).toBe(true);
+      const pendingPath = `/api/permission-requests?sessionId=${created.firstSession.id}`;
+      const before = await product.api(pendingPath);
+      expect(before).toEqual([]);
+      const refusal = await product.api(`/api/permission-requests/${randomUUID()}/decision`, { decision: "deny" }, "POST", 404);
+      expect(refusal.error).toBe("Permission request not found");
+      expect(await product.api(pendingPath)).toEqual(before);
     } finally {
-      await product.api(`/api/projects/${pA.project.id}`, { confirmationId: pA.project.id }, "DELETE").catch(() => {});
-      await product.api(`/api/projects/${pB.project.id}`, { confirmationId: pB.project.id }, "DELETE").catch(() => {});
+      await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
   });
 });

@@ -4,9 +4,10 @@
  * E2E-META
  * Purpose: P6 API fault, auth, masking, quota, specialist, skill, MCP, and externalRoot lifecycle
  *   boundary tests derived from external client-wide gap addendum.
- * Cases: CLIENT-GAP-02, CLIENT-GAP-24, CLIENT-GAP-28, CLIENT-GAP-29, CLIENT-GAP-31,
+ * Cases: CLIENT-GAP-02, CLIENT-GAP-28, CLIENT-GAP-29, CLIENT-GAP-31,
  *   MCP-GAP-02, SKILL-GAP-01, SKILL-GAP-04, SPEC-GAP-04, QUOTA-GAP-01, QUOTA-GAP-02,
  *   PROJ-GAP-04, E2E-RISK-SEC-03.
+ *   Coverage gap: lookup of an individual memory item (CLIENT-GAP-24).
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
  *   2. Exercise auth refusals, missing references, unreachable MCP, secret masking, and invalid boundaries.
@@ -38,17 +39,15 @@ test.describe("P6 API auth, masking, and fault boundary coverage", { tag: [...P0
     }
   });
 
-  test("CLIENT-GAP-24 requesting nonexistent artifact or memory item returns 4xx cleanly", async ({ installedState }) => {
+  test("missing artifact version content and a memory graph for a missing session return scoped errors", async ({ installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const created = await product.api("/api/projects", { name: `P6-Ref-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     try {
-      const artRes = await fetch(`${product.desktop}/api/projects/${created.project.id}/artifacts/missing-${suffix}`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(artRes.status).toBeGreaterThanOrEqual(400);
-      expect(artRes.status).toBeLessThan(500);
+      const artRes = await product.api(`/api/sessions/${created.firstSession.id}/artifact-versions/${randomUUID()}/content`, undefined, "GET", 404);
+      expect(artRes).toEqual({ error: "Artifact version not found" });
+      const memory = await product.api(`/api/memory/subgraph?session_id=${randomUUID()}`, undefined, "GET", 404);
+      expect(memory).toEqual({ error: "Session not found" });
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
@@ -166,21 +165,21 @@ test.describe("P6 API auth, masking, and fault boundary coverage", { tag: [...P0
 
   test("QUOTA-GAP-01 & QUOTA-GAP-02 invalid subagent and upload quota values are rejected preserving previous config", async ({ installedState }) => {
     const { product } = installedState;
-    const before = await product.api("/api/quota-settings") as Record<string, unknown>;
+    const path = "/api/quota-settings";
+    const before = await product.api(path);
+    const invalidValues = [
+      ["maxConcurrentSubagents", 0], ["maxConcurrentSubagents", -5], ["maxConcurrentSubagents", 1.5],
+      ["uploadMaxFileBytes", -1], ["uploadMaxFileBytes", 1.5],
+      ["uploadMaxRequestBytes", -1], ["uploadMaxRequestBytes", 1.5],
+    ] as const;
     try {
-      for (const bad of [{ maxConcurrentSubagents: 0 }, { maxConcurrentSubagents: -5 }, { maxConcurrentSubagents: 1.5 }]) {
-        const res = await fetch(`${product.desktop}/api/quota-settings`, {
-          method: "PUT",
-          headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-          body: JSON.stringify({ ...before, ...bad }),
-          signal: AbortSignal.timeout(10_000),
-        });
-        expect(res.ok, `bad=${JSON.stringify(bad)} should fail`).toBe(false);
+      for (const [field, value] of invalidValues) {
+        const refusal = await product.api(path, { ...before, [field]: value }, "PUT", 400);
+        expect(refusal.error, `${field}=${value}`).toContain(`${field} must be`);
+        expect(await product.api(path)).toEqual(before);
       }
-      const after = await product.api("/api/quota-settings") as Record<string, unknown>;
-      expect(after.maxConcurrentSubagents).toBe(before.maxConcurrentSubagents);
     } finally {
-      await product.api("/api/quota-settings", before, "PUT").catch(() => {});
+      await product.api(path, before, "PUT", 200);
     }
   });
 

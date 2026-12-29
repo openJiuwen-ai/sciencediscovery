@@ -23,35 +23,38 @@
  * Credentials: Generated test credentials only.
  * CostSideEffects: Uses test-owned loopback services, isolated app state, and temporary files.
  */
+import { errors } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { LOCALE_STORAGE_KEY } from "../src/state/storage.js";
 import { expect, test } from "./installed-fixture.js";
-import { P0_TAGS, openSession, prepareDesktopPage } from "./system-p0-helpers.js";
+import { P0_TAGS, openSession, prepareDesktopPage, sendAndWaitForRun } from "./system-p0-helpers.js";
 
 test.describe("P6 client-wide UI boundaries and async guards", { tag: [...P0_TAGS] }, () => {
   test("CLIENT-GAP-08 switching locale between zh-CN and en preserves session and draft across reload", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const created = await product.api("/api/projects", { name: `P6-Locale-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
+    const session = { id: created.firstSession.id, projectId: created.project.id, title: `P6-Locale-${suffix}` };
     const draft = `LOCALE_DRAFT_${suffix}`;
 
     try {
-      await product.api(`/api/sessions/${created.firstSession.id}`, { title: `P6-Locale-${suffix}` }, "PATCH");
+      await product.api(`/api/sessions/${session.id}`, { title: session.title }, "PATCH");
       await prepareDesktopPage(page, product);
-      await openSession(page, product, { id: created.firstSession.id, projectId: created.project.id, title: `P6-Locale-${suffix}` });
+      await openSession(page, product, session);
       await page.locator("#composer-textarea").fill(draft);
 
       // Switch to English and reload
       await page.evaluate((key) => window.localStorage.setItem(key, "en"), LOCALE_STORAGE_KEY);
       await page.reload();
-      await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
-      const enText = await page.locator("nav, .rail").first().innerText();
-      expect(enText.length).toBeGreaterThan(0);
+      await openSession(page, product, session);
+      await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+      await expect(page.locator("#composer-textarea")).toHaveValue(draft);
 
       // Switch back to zh-CN and confirm UI & draft restore cleanly
       await page.evaluate((key) => window.localStorage.setItem(key, "zh-CN"), LOCALE_STORAGE_KEY);
       await page.reload();
-      await openSession(page, product, { id: created.firstSession.id, projectId: created.project.id, title: `P6-Locale-${suffix}` });
+      await openSession(page, product, session);
+      await expect(page.getByRole("button", { name: "设置", exact: true })).toBeVisible();
       await expect(page.locator("#composer-textarea")).toHaveValue(draft);
     } finally {
       await page.evaluate((key) => window.localStorage.setItem(key, "zh-CN"), LOCALE_STORAGE_KEY).catch(() => {});
@@ -98,13 +101,21 @@ test.describe("P6 client-wide UI boundaries and async guards", { tag: [...P0_TAG
       await prepareDesktopPage(page, product);
       await openSession(page, product, { id: created.firstSession.id, projectId: created.project.id, title: `P6-Panel-${suffix}` });
 
-      const panelBtn = page.getByRole("button", { name: /工作区面板/ }).first();
-      if (await panelBtn.isVisible().catch(() => false)) {
-        await panelBtn.click();
-        await page.waitForTimeout(250);
-        await panelBtn.click();
-      }
-      await expect(page.locator("main.main-area")).toHaveAttribute("data-session-id", created.firstSession.id);
+      const run = await sendAndWaitForRun(page, product, created.firstSession.id, "Start a conversation before opening the workspace panel.");
+      expect(run.status).toBe("completed");
+
+      const shell = page.locator(".app-shell");
+      const main = page.locator("main.main-area");
+      const openPanel = page.getByRole("button", { name: "工作区面板", exact: true });
+      const closePanel = page.getByRole("button", { name: "收起面板", exact: true });
+      if (await closePanel.isVisible()) await closePanel.click();
+      await expect(shell).toHaveClass(/\bworkspace-hidden\b/);
+      await openPanel.click();
+      await expect(shell).toHaveClass(/\bpanel-open\b/);
+      await expect(main).toHaveAttribute("data-session-id", created.firstSession.id);
+      await closePanel.click();
+      await expect(shell).toHaveClass(/\bworkspace-hidden\b/);
+      await expect(main).toHaveAttribute("data-session-id", created.firstSession.id);
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
@@ -128,26 +139,28 @@ test.describe("P6 client-wide UI boundaries and async guards", { tag: [...P0_TAG
     const created = await product.api("/api/projects", { name: `P6-Upload-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     const sessionId = created.firstSession.id;
 
+    const upload = async (name: string, buffer: Buffer) => {
+      const response = await page.request.post(`${product.desktop}/api/sessions/${sessionId}/workspace/upload?conflict=rename`, {
+        headers: { authorization: `Bearer ${product.token}` },
+        multipart: { files: { name, buffer, mimeType: "text/plain" } },
+      });
+      expect(response.status()).toBe(201);
+      return await response.json() as { uploaded: Array<{ path: string; size: number; status: string }> };
+    };
     try {
-      // 0-byte file
-      const zeroRes = await page.request.post(`${product.desktop}/api/sessions/${sessionId}/workspace/upload`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        multipart: { files: { name: `empty-${suffix}.txt`, buffer: Buffer.alloc(0), mimeType: "text/plain" } },
-      });
-      expect(zeroRes.status()).toBeLessThan(500);
+      const emptyName = `empty-${suffix}.txt`;
+      expect((await upload(emptyName, Buffer.alloc(0))).uploaded).toMatchObject([{ path: emptyName, size: 0, status: "created" }]);
 
-      // Normal file uploaded twice (duplicate name policy must be deterministic, never 500)
       const fileName = `dup-${suffix}.txt`;
-      const up1 = await page.request.post(`${product.desktop}/api/sessions/${sessionId}/workspace/upload`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        multipart: { files: { name: fileName, buffer: Buffer.from("v1"), mimeType: "text/plain" } },
-      });
-      expect(up1.ok()).toBe(true);
-      const up2 = await page.request.post(`${product.desktop}/api/sessions/${sessionId}/workspace/upload`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        multipart: { files: { name: fileName, buffer: Buffer.from("v2"), mimeType: "text/plain" } },
-      });
-      expect(up2.status()).toBeLessThan(500);
+      const renamedPath = `dup-${suffix}-1.txt`;
+      expect((await upload(fileName, Buffer.from("v1"))).uploaded).toMatchObject([{ path: fileName, status: "created" }]);
+      expect((await upload(fileName, Buffer.from("version two"))).uploaded).toMatchObject([{ path: renamedPath, status: "renamed" }]);
+      const files = await product.api(`/api/sessions/${sessionId}/files`);
+      expect(files).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: emptyName, size: 0 }),
+        expect.objectContaining({ path: fileName, size: 2 }),
+        expect.objectContaining({ path: renamedPath, size: 11 }),
+      ]));
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
@@ -160,19 +173,13 @@ test.describe("P6 client-wide UI boundaries and async guards", { tag: [...P0_TAG
     const tokenB = `BETA_SEARCH_${suffix}`;
     const pA = await product.api("/api/projects", { name: tokenA }) as { project: { id: string } };
     const pB = await product.api("/api/projects", { name: tokenB }) as { project: { id: string } };
-    let releaseA!: () => void;
-    const gateA = new Promise<void>((done) => { releaseA = done; });
+    const releaseA = Promise.withResolvers<void>();
+    const searchPath = "**/api/search?**";
+    const isQueryA = (url: string) => new URL(url).searchParams.get("q") === tokenA;
 
     try {
-      await page.route("**/api/search**", async (route) => {
-        const url = new URL(route.request().url());
-        const q = url.searchParams.get("q") ?? "";
-        if (q.includes("ALPHA_SEARCH")) {
-          const resp = await route.fetch();
-          await gateA;
-          await route.fulfill({ response: resp }).catch(() => {});
-          return;
-        }
+      await page.route(searchPath, async (route) => {
+        if (isQueryA(route.request().url())) await releaseA.promise;
         await route.continue();
       });
 
@@ -180,19 +187,25 @@ test.describe("P6 client-wide UI boundaries and async guards", { tag: [...P0_TAG
       await page.keyboard.press("Control+k");
       const dialog = page.getByRole("dialog").last();
       const input = dialog.locator('input[type="search"], input[placeholder*="搜索"]').first();
+      const sentA = page.waitForRequest((request) => isQueryA(request.url()));
       await input.fill(tokenA);
-      await page.waitForTimeout(200);
+      await sentA;
       await input.fill(tokenB);
-      await expect(dialog).toContainText(tokenB, { timeout: 15_000 });
+      const resultA = dialog.getByRole("option", { name: tokenA, exact: true });
+      const resultB = dialog.getByRole("option", { name: tokenB, exact: true });
+      await expect(resultB).toBeVisible({ timeout: 15_000 });
 
-      // Release stale response for A and confirm B remains displayed
-      releaseA();
-      await page.waitForTimeout(400);
-      await expect(dialog).toContainText(tokenB);
+      const responseA = page.waitForResponse((response) => isQueryA(response.url()));
+      releaseA.resolve();
+      const stale = await responseA;
+      expect(stale.status()).toBe(200);
+      expect(await stale.text()).toContain(tokenA);
+      await expect(resultA.waitFor({ state: "visible", timeout: 600 })).rejects.toThrow(errors.TimeoutError);
+      await expect(resultB).toBeVisible();
       await page.keyboard.press("Escape");
     } finally {
-      releaseA?.();
-      await page.unroute("**/api/search**").catch(() => {});
+      releaseA.resolve();
+      await page.unroute(searchPath);
       await product.api(`/api/projects/${pA.project.id}`, { confirmationId: pA.project.id }, "DELETE").catch(() => {});
       await product.api(`/api/projects/${pB.project.id}`, { confirmationId: pB.project.id }, "DELETE").catch(() => {});
     }
@@ -209,27 +222,16 @@ test.describe("P6 client-wide UI boundaries and async guards", { tag: [...P0_TAG
       const firstArch = await product.api(`/api/sessions/${sessionId}`) as { archivedAt?: string | null };
       expect(firstArch.archivedAt).toBeTruthy();
 
-      // Second archive must not crash or corrupt state
-      const secondArchRes = await fetch(`${product.desktop}/api/sessions/${sessionId}/archive`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(secondArchRes.status).toBeLessThan(500);
+      const secondArchive = await product.api(`/api/sessions/${sessionId}/archive`, {}, "POST", 200);
+      expect(secondArchive.archivedAt).toBe(firstArch.archivedAt);
 
-      // Unarchive / restore cleanly
-      const restoreRes = await fetch(`${product.desktop}/api/sessions/${sessionId}/unarchive`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (restoreRes.status === 404) {
-        await product.api(`/api/sessions/${sessionId}/restore`, {}, "POST");
+      for (let i = 0; i < 2; i++) {
+        const restored = await product.api(`/api/sessions/${sessionId}/restore`, {}, "POST", 200);
+        expect(restored.archivedAt).toBeFalsy();
       }
-      const restored = await product.api(`/api/sessions/${sessionId}`) as { archivedAt?: string | null };
-      expect(restored.archivedAt).toBeFalsy();
+      const title = `P6 Restored ${suffix}`;
+      await product.api(`/api/sessions/${sessionId}`, { title }, "PATCH", 200);
+      expect(await product.api(`/api/sessions/${sessionId}`)).toMatchObject({ title });
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
@@ -255,14 +257,14 @@ test.describe("P6 client-wide UI boundaries and async guards", { tag: [...P0_TAG
     const suffix = randomUUID().slice(0, 6);
     const created = await product.api("/api/projects", { name: `P6-Branch-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     try {
-      const res = await fetch(`${product.desktop}/api/sessions/${created.firstSession.id}/branch`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ messageId: `missing-msg-${suffix}` }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(res.status).toBeLessThan(500);
+      const projectSessionsPath = `/api/projects/${created.project.id}/sessions?state=all`;
+      const before = (await product.api(projectSessionsPath) as Array<{ id: string }>).map(({ id }) => id);
+      expect(before).toContain(created.firstSession.id);
+      const refusal = await product.api(`/api/sessions/${created.firstSession.id}/conversation-branches`, {
+        messageId: randomUUID(), requestId: randomUUID(),
+      }, "POST", 409);
+      expect(refusal.error).toBe("只能从已完成的正式回复创建分支。");
+      expect((await product.api(projectSessionsPath) as Array<{ id: string }>).map(({ id }) => id)).toEqual(before);
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
