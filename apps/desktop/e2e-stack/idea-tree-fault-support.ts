@@ -518,7 +518,7 @@ export async function waitForResearchCard(page: Page, status: string, count = 1)
 /** Open an existing research card; the newest matching card is used by default. */
 export async function openResearchPanel(page: Page, status: string, index?: number): Promise<Locator> {
   const cards = await waitForResearchCard(page, status);
-  const card = index === undefined ? cards.last() : cards.nth(index);
+  const card = index === undefined ? cards.first() : cards.nth(index);
   await card.locator(".idea-run-open").click({ timeout: DESKTOP_UI_TIMEOUT });
   const panel = page.locator("section.idea-panel");
   await expect(panel).toHaveCount(1, { timeout: DESKTOP_UI_TIMEOUT });
@@ -572,7 +572,7 @@ export async function confirmPanelEnd(page: Page): Promise<void> {
 
 export async function clickCardRetry(page: Page, status = "interrupted"): Promise<void> {
   const cards = await waitForResearchCard(page, status);
-  await cards.last().locator(".idea-run-retry-link").click({ timeout: DESKTOP_UI_TIMEOUT });
+  await cards.first().locator(".idea-run-retry-link").click({ timeout: DESKTOP_UI_TIMEOUT });
 }
 
 export async function waitForStackHealthy(page: Page, timeout = 120_000): Promise<StackProbe> {
