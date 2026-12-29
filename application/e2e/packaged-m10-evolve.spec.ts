@@ -24,9 +24,10 @@
  *     --config application/e2e/playwright.config.ts \
  *     application/e2e/packaged-m10-evolve.spec.ts
  *
- * The seeded-run cases follow the Stage 3 confirmed contract: the installed UI
- * displays terminal historical runs seeded into the isolated dataDir, while
- * live search execution is covered by the Linux real-stack and system ST cases.
+ * The seeded-run cases assert the historical-run display contract: the
+ * installed UI renders terminal runs seeded into the isolated dataDir from
+ * their persisted records, while live search execution is covered by the Linux
+ * real-stack and system ST cases.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -274,7 +275,7 @@ async function openSeededSession(win: Page, title: string): Promise<void> {
 test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
   /**
    * E2E-META
-   * Purpose: Verify the installed Windows client reports a ready direct runtime with canInitialize false and shows the no-sandbox notice in the create dialog (ready/direct disclosure, no duplicate init/message/run, no credential leak; the exact status key set is auxiliary until product confirmation).
+   * Purpose: Verify the installed Windows client reports a ready direct runtime with canInitialize false and shows the no-sandbox notice in the create dialog (ready/direct disclosure, no duplicate init/message/run, no credential leak; the exact status key set is auxiliary).
    * Steps:
    *   1. Launch the packaged client with isolated dirs and read GET /api/evolve/status with auth (no token printed).
    *   2. Open a Session and the program evolution dialog; assert the runtime banner is absent, the red no-sandbox notice is present and submit enables with a task.
@@ -320,8 +321,8 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
       const status = statusResponse.body as Record<string, unknown>;
       expect(status).toMatchObject({ state: "ready", sandbox: "direct", canInitialize: false });
       expect(status.error).toBeUndefined();
-      // Key set is an auxiliary contract (product confirmation #5); the
-      // requirement is that readiness/direct are explicit and no credential leaks.
+      // Key set is an auxiliary contract; the requirement is that
+      // readiness/direct are explicit and no credential leaks.
       expect(typeof status.canInitialize).toBe("boolean");
       for (const secret of [client.apiToken, "internalToken", "controlToken", "apiToken"]) {
         expect(statusResponse.text).not.toContain(secret);
@@ -558,7 +559,7 @@ test.describe("packaged-m10-evolve (windows-amd64)", { tag: tags }, () => {
       // The confirmation affects only this step: the answered card cannot be
       // confirmed again, and while the delayed reply holds the next card no
       // cascade approval or second POST appears. Folding timing is auxiliary
-      // UI detail (product confirmation #6), so accept folded or non-actionable.
+      // UI detail, so accept folded or non-actionable.
       await expect.poll(async () => {
         const buttons = firstCard.locator(".evolve-checkpoint-confirm");
         if (await buttons.count() === 0) return true;

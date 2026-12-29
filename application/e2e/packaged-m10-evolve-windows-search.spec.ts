@@ -25,7 +25,6 @@ import { dirname, join } from "node:path";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 import {
-  annotateBlocked,
   annotateNote,
   api,
   apiOk,
@@ -150,7 +149,6 @@ async function runDeterministicSearchTest(
     const sessionId = await createUiSession(win, client, profileId, title);
     await sendDesignViaDialog(win, { confirm: false, task: `${options.marker} 确定性搜索任务` });
     const run = await waitForLiveRunOrBlock(client, sessionId, info, `${options.caseId} real search`, 240_000);
-    if (!run) return;
     const terminal = await waitForRunTerminal(client, sessionId, run.id, 360_000);
     expect(["succeeded", "budget_exhausted"]).toContain(terminal.status);
     const runs = await listEvolveRuns(client, sessionId);
@@ -380,7 +378,6 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
       const sessionId = await createUiSession(win, client, profileId, title);
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-08 混合评估状态任务" });
       const run = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-08 mixed state run", 300_000);
-      if (!run) return;
       const card = win.locator(".evolve-run-card").filter({ hasText: "M10 REQ-08" }).first();
       await expect(card).toBeVisible({ timeout: 60_000 });
       await card.locator(".evolve-run-open").click();
@@ -567,7 +564,6 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
       const sessionA = await createUiSession(win, client, profileId, title);
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-09 动态最佳值任务" });
       const runA1 = await waitForLiveRunOrBlock(client, sessionA, info, "REQ-09 dynamic run", 240_000);
-      if (!runA1) return;
       const cardA1 = win.locator(".evolve-run-card").filter({ hasText: "M10 REQ-09" }).first();
       await expect(cardA1).toBeVisible({ timeout: 60_000 });
       await cardA1.locator(".evolve-run-open").click();
@@ -664,7 +660,7 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
       const sessionB = await createUiSession(win, client, profileId, titleB);
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-09 会话 B 任务" });
       const runB = await waitForLiveRunOrBlock(client, sessionB, info, "REQ-09 Session B run", 240_000);
-      if (runB) await waitForRunTerminal(client, sessionB, runB.id, 240_000);
+      await waitForRunTerminal(client, sessionB, runB.id, 240_000);
       await openSeededSession(win, title);
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-09 第二次实验" });
       const runsA = await waitForEvolveRuns(client, sessionA, (list) => list.length >= 2, 240_000);

@@ -652,7 +652,7 @@ function assertNoConfiguredToken(
   surfaces: Array<{ label: string; text: string }>,
 ): void {
   for (const surface of surfaces) {
-    expect(redact(surface.text, token), `${surface.label} must not contain the configured model token`).not.toContain(token);
+    expect(surface.text.includes(token), `${surface.label} must not contain the configured model token`).toBe(false);
   }
   for (const root of [join(client.userDataDir, "logs"), join(client.dataDir, "logs"), client.userDataDir]) {
     for (const file of collectLogFiles(root)) {
@@ -662,7 +662,7 @@ function assertNoConfiguredToken(
       } catch {
         continue;
       }
-      expect(redact(text, token), `log file ${file} must not contain the configured model token`).not.toContain(token);
+      expect(text.includes(token), `log file ${file} must not contain the configured model token`).toBe(false);
     }
   }
 }
