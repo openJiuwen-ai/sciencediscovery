@@ -22,6 +22,7 @@
 import {
   ACTIVE_BACKGROUND_STATUSES,
   type BackgroundTaskAction,
+  type BackgroundTaskCounts,
   type BackgroundTaskKind,
   type BackgroundTaskStatus,
   type BackgroundTaskView,
@@ -41,6 +42,22 @@ export function isActiveBackgroundTask(task: Pick<BackgroundTaskView, "status">)
 
 export function backgroundTaskKey(task: Pick<BackgroundTaskView, "kind" | "id">): string {
   return `${task.kind}:${task.id}`;
+}
+
+/**
+ * The signature the sidebar refresh effect watches.
+ *
+ * The server counts active as running + paused + blocked + queued, so a queued
+ * task that starts running keeps active/blocked/paused unchanged. Derive the
+ * queued count from the actual task list as well so queued -> running and
+ * running -> queued transitions still refresh the session summary.
+ */
+export function backgroundRefreshSignature(background: {
+  counts: Pick<BackgroundTaskCounts, "active" | "blocked" | "paused">;
+  tasks: readonly Pick<BackgroundTaskView, "status">[];
+}): string {
+  const queued = background.tasks.filter((task) => task.status === "queued").length;
+  return `${background.counts.active}:${background.counts.blocked}:${background.counts.paused}:${queued}`;
 }
 
 export interface BackgroundTaskGroups {

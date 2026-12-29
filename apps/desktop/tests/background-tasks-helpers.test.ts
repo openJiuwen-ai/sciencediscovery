@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import type { BackgroundTaskKind, BackgroundTaskView } from "../src/api/background-tasks.js";
 import {
   availableTaskActions,
+  backgroundRefreshSignature,
   backgroundTaskKey,
   formatTaskDuration,
   formatTaskTime,
@@ -61,6 +62,34 @@ test("task grouping keeps active rows in server order and ended rows after them"
   const groups = splitBackgroundTasks([completed, running, failed, queued, paused, blocked]);
   assert.deepEqual(groups.active.map((row) => row.id), ["e1", "q1", "i1", "x3"]);
   assert.deepEqual(groups.ended.map((row) => row.id), ["x1", "x2"]);
+});
+
+test("the sidebar refresh signature detects queued-to-running transitions while active stays 1", () => {
+  const counts = { active: 1, blocked: 0, paused: 0, completed: 0 };
+  const queued = backgroundRefreshSignature({
+    counts,
+    tasks: [task({ id: "q1", kind: "execution", status: "queued", startedAt: undefined })],
+  });
+  const running = backgroundRefreshSignature({
+    counts,
+    tasks: [task({ id: "q1", kind: "execution", status: "running" })],
+  });
+  assert.equal(counts.active, 1);
+  assert.notEqual(queued, running, "a queued task starting must refresh the session list even when active is unchanged");
+  assert.notEqual(running, queued, "a running task becoming queued must also refresh the session list");
+  assert.equal(
+    backgroundRefreshSignature({
+      counts,
+      tasks: [task({ id: "q1", kind: "execution", status: "running" }), task({ id: "done", kind: "evolve", status: "completed" })],
+    }),
+    running,
+    "terminal rows do not churn the refresh signature",
+  );
+  assert.notEqual(
+    backgroundRefreshSignature({ counts: { active: 2, blocked: 0, paused: 0, completed: 0 }, tasks: [] }),
+    backgroundRefreshSignature({ counts: { active: 1, blocked: 0, paused: 0, completed: 0 }, tasks: [] }),
+    "the existing active/blocked/paused dimensions stay in the signature",
+  );
 });
 
 test("the sidebar background state prefers blocked, then running, then queued, then paused", () => {
