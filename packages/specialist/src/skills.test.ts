@@ -232,6 +232,30 @@ test("a lied-header deflate archive keeps the extracted-byte refusal across entr
   assert.ok((detail.actual ?? 0) > SKILL_LIMITS.extractedBytes, `actual ${detail.actual} exceeds the cap`);
 });
 
+/** Deterministic pseudo-random bytes that deflate cannot shrink below the
+ *  64 KiB archive feed chunk. */
+function incompressibleBytes(length: number): Uint8Array {
+  const bytes = new Uint8Array(length);
+  let state = 0x12345678;
+  for (let index = 0; index < length; index += 1) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    bytes[index] = state >>> 24;
+  }
+  return bytes;
+}
+
+test("a valid archive larger than the extraction feed chunk imports with its exact bytes", () => {
+  const resource = incompressibleBytes(200 * 1024);
+  const archive = Buffer.from(zipSync({
+    "valid-large/SKILL.md": strToU8("---\nname: valid-large\ndescription: Valid large archive.\n---\n\nBody.\n"),
+    "valid-large/references/large.bin": resource,
+  }));
+  assert.ok(archive.length > 64 * 1024, `compressed archive ${archive.length} spans extraction chunks`);
+  const loaded = packageFromUpload("valid-large.zip", archive);
+  assert.equal(loaded.files.size, 2);
+  assert.deepEqual(loaded.files.get("references/large.bin"), Buffer.from(resource));
+});
+
 /** The SKILL.md of a package as the Skill hub serves one. */
 function hubMarkdown(name: string, body = "Follow the upstream guide."): string {
   return `---\nname: ${name}\ndescription: Use when a task needs ${name}.\nmetadata:\n  version: 1.0.0\n---\n\n# ${name}\n\n${body}\n`;
