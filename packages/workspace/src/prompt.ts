@@ -52,6 +52,7 @@ const CITATION_CHAIN_TOOL_GUIDANCE = "Citation workflow (silent bookkeeping): be
 const RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE = "run_shell without environment_id uses an active external Session selection or global-default external environment on the local Runner, and otherwise uses the system Shell sandbox (a Managed Session selection on the local Runner resolves to no environment id, i.e., the system Shell sandbox).";
 const LOCAL_ENVIRONMENT_PRECEDENCE_GUIDANCE = "on the local Runner, an active external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id";
 const EXTERNAL_WORKSPACE_DIRECT_EXECUTION_GUIDANCE = "This Project uses an external host workspace folder. Direct host execution (request_direct_execution / run_direct_shell) is not available for an external workspace Project; run commands in the sandboxed workspace with run_shell instead, and do not request direct execution.";
+const EXTERNAL_WORKSPACE_DIRECT_EXECUTION_NO_SHELL_GUIDANCE = "This Project uses an external host workspace folder. Direct host execution (request_direct_execution / run_direct_shell) is not available for an external workspace Project; do not request direct execution.";
 const DIRECT_EXECUTION_TOOL_NAMES: ReadonlySet<string> = new Set(["request_direct_execution", "run_direct_shell"]);
 
 /** Platform rules shared by the default agent and selected Specialists. */
@@ -361,18 +362,27 @@ function ruleAvailableForWorkspace(rule: (typeof WORKSPACE_RULES)[number], gover
 function basePrompt(governance?: WorkspacePromptGovernance): string {
   if (governance?.compactFixedPrompt) {
     const has = (name: string): boolean => governance.disclosedToolNames?.has(name) === true;
+    const hasRunShell = has("run_shell");
     return [
       ...(governance.specialist ? [] : ["You are a local science analysis agent. Inspect data before analyzing it, use a scientific execution tool to save useful tables or figures in the workspace."]),
       "Use only registered workspace tools; state what you actually ran and never claim unread sources.",
       "Prefer paged reads (offset/limit) and incremental cursors; avoid re-reading large artifacts or pasting large stdout into later turns when a short excerpt or file path is enough.",
       ...(has("edit_file") && has("write_file")
-        ? ["Prefer write_file for creating longer scripts and text files and edit_file for targeted edits. Batch known replacements with additional_edits; use run_shell transformations when simpler than many edits."]
+        ? [hasRunShell
+          ? "Prefer write_file for creating longer scripts and text files and edit_file for targeted edits. Batch known replacements with additional_edits; use run_shell transformations when simpler than many edits."
+          : "Prefer write_file for creating longer scripts and text files and edit_file for targeted edits. Batch known replacements with additional_edits."]
         : has("edit_file")
-        ? ["Use edit_file for targeted file edits. Batch known replacements with additional_edits; use run_shell transformations when simpler than many edits."]
+        ? [hasRunShell
+          ? "Use edit_file for targeted file edits. Batch known replacements with additional_edits; use run_shell transformations when simpler than many edits."
+          : "Use edit_file for targeted file edits. Batch known replacements with additional_edits."]
         : has("write_file")
-        ? ["Prefer write_file for creating longer scripts and text files; use run_shell transformations when simpler than many edits."]
-        : ["Use workspace read/write tools for files and run_shell for scripts or computation."]),
-      ...(has("run_shell") ? [
+        ? [hasRunShell
+          ? "Prefer write_file for creating longer scripts and text files; use run_shell transformations when simpler than many edits."
+          : "Prefer write_file for creating longer scripts and text files."]
+        : [hasRunShell
+          ? "Use workspace read/write tools for files and run_shell for scripts or computation."
+          : "Use the available workspace tools for files and computation."]),
+      ...(hasRunShell ? [
         "Before full-data computation, validate unfamiliar APIs, array orientation and thread limits on a small representative input; reuse one durable base dataset, keep cross-call logs and baselines in workspace-relative paths, and preserve the script exit status before inspecting its log.",
         "Run Python, R and other commands through run_shell (no run_python or run_r tool); pass exact environment_id only when a specific environment is needed, and keep managed prefixes read-only. Do not install packages into ad-hoc workspace target directories; use managed environments or an ignored workspace .venv.",
         "Foreground wait_ms only limits how long you wait; it never kills the command. Same-workspace shell calls serialize: use foreground wait_ms unless independent non-shell work overlaps with background=true. Never poll with sleep/tail/sed; read logs with read_file or the discovered execution-log tool, and discover the execution-status tool with tool_search when managing a running command. Unknown execution outcomes must be inspected before retrying; cancellation does not replay work.",
@@ -432,9 +442,13 @@ function buildWorkspacePromptValues(
   governance?: WorkspacePromptGovernance,
 ): string[] {
   const projectArtifactReadTool = governance?.projectArtifactReadTool ?? "read_artifact";
+  const runShellVisible = governance?.compactFixedPrompt !== true
+    || governance?.disclosedToolNames?.has("run_shell") === true;
   return [
     `${basePrompt(governance).replace(/\bread_artifact\b/g, projectArtifactReadTool)}${
-      governance?.workspaceExternalRoot ? ` ${EXTERNAL_WORKSPACE_DIRECT_EXECUTION_GUIDANCE}` : ""
+      governance?.workspaceExternalRoot
+        ? ` ${governance.compactFixedPrompt && !runShellVisible ? EXTERNAL_WORKSPACE_DIRECT_EXECUTION_NO_SHELL_GUIDANCE : EXTERNAL_WORKSPACE_DIRECT_EXECUTION_GUIDANCE}`
+        : ""
     }${
       governance?.subagent === undefined
         ? ` ${governance?.compactFixedPrompt
@@ -447,12 +461,12 @@ function buildWorkspacePromptValues(
       : 'Runner local: sandbox on this machine and this Agent workspace. Execute Shell/Python/R only through Runner tools. Independent SSH/SLURM jobs are not supported.',
     scientificEnvsAvailable
       ? governance?.compactFixedPrompt
-        ? `\nScientific environments belong to their Runner. Discover the environment tools with tool_search when you need the catalog, setup status or dependency changes; copy an exact environment ID from the discovered catalog and never guess one (${LOCAL_ENVIRONMENT_PRECEDENCE_GUIDANCE}). ${RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE} Every Shell call starts fresh without retained cd/export or interpreter memory. Managed prefixes are read-only in the sandbox; use environment tools for installs and report missing managed or remote readiness instead of editing a managed prefix through raw shell.${governance?.managedEnvironmentsAvailable === false ? " The managed base is not installed on this Runner; external environment installs remain read-only unless the user authorized them." : ""}`
+        ? `\nScientific environments belong to their Runner. Discover the environment tools with tool_search when you need the catalog, setup status or dependency changes; copy an exact environment ID from the discovered catalog and never guess one (${LOCAL_ENVIRONMENT_PRECEDENCE_GUIDANCE}).${runShellVisible ? ` ${RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE} Every Shell call starts fresh without retained cd/export or interpreter memory. Managed prefixes are read-only in the sandbox; use environment tools for installs and report missing managed or remote readiness instead of editing a managed prefix through raw shell.` : ""}${governance?.managedEnvironmentsAvailable === false ? " The managed base is not installed on this Runner; external environment installs remain read-only unless the user authorized them." : ""}`
         : governance?.managedEnvironmentsAvailable === false
         ? `\nExternal scientific environments are available from environment_list. To run in one, pass run_shell an environment ID copied from that list (${LOCAL_ENVIRONMENT_PRECEDENCE_GUIDANCE}); the call then uses that environment's latest state and revisions are audit-only. When the user has authorized installs for one, environment_install with manager=pip writes into it; otherwise it is read-only reuse. The managed base is not installed on this Runner, so environment_create and environment_uninstall are unavailable; environment_setup reports its state. ${RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE} Every Shell call starts fresh without retained cd/export or interpreter memory. External prefixes are read-only in the sandbox.`
         : `\nManaged scientific environments can contain Python, R, and other tools. Use environment_list/environment_create/environment_delete/environment_install/environment_uninstall for managed environments. The list also includes external environments; when the user has authorized installs for one, environment_install with manager=pip writes into it, otherwise it is read-only reuse. To run in a specific managed or external environment, pass run_shell an environment ID copied from environment_list (${LOCAL_ENVIRONMENT_PRECEDENCE_GUIDANCE}); the call then uses that environment's latest state and revisions are audit-only. ${RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE} Every Shell call starts fresh without retained cd/export or interpreter memory. Managed prefixes are read-only in the sandbox; use environment_create/install/uninstall/delete for dependency changes. environment_install accepts conda, pip, CRAN and Bioconductor; pip supports package specs or explicitly staged local wheel files. Its optional HTTPS indexUrl overrides the configured package source for that installation. Create a named environment to customize dependencies; the shared base is read-only. Inspect base versions from environment_list/environment_install output and omit unnecessary exact == pins from memory unless a specific legacy release is required (older pins often break on the Python 3.12 / NumPy 2 / SciPy 1.14+ base); when an API or ABI mismatch happens, upgrade or align packages with environment_install instead of writing monkeypatch shims.`
       : governance?.compactFixedPrompt
-        ? `\nNo managed or external scientific environments are reported available. ${RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE} Discover environment setup or status tools with tool_search if the task requires them; local readiness does not determine remote readiness.`
+        ? `\nNo managed or external scientific environments are reported available.${runShellVisible ? ` ${RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE}` : ""} Discover environment setup or status tools with tool_search if the task requires them; local readiness does not determine remote readiness.`
         : `\nLocal managed environments are unavailable. ${RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE} Check environment_setup on the selected Runner; local readiness does not determine remote readiness.`,
     governance?.remoteRunners?.length
       ? governance?.compactFixedPrompt
