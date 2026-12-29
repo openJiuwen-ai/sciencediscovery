@@ -6,8 +6,9 @@
  *   cross-session lifecycle, usage deduplication, and diagnostic isolation specs
  *   derived from client-e2e-risk-test-plan.md.
  * Cases: E2E-RISK-RUN-03, E2E-RISK-RUN-04, E2E-RISK-RUN-05, E2E-RISK-RUN-06,
- *   E2E-RISK-IO-01, E2E-RISK-IO-02, E2E-RISK-LIFE-05, E2E-RISK-CFG-04,
+ *   E2E-RISK-IO-01, E2E-RISK-IO-02, E2E-RISK-CFG-04,
  *   E2E-RISK-OBS-03, E2E-RISK-OBS-06.
+ *   Coverage gap: cross-project access isolation (E2E-RISK-LIFE-05).
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
  *   2. Inject controlled stream delays, model 500s, upload delays, and cross-session switches.
@@ -23,6 +24,9 @@
  * CostSideEffects: Uses test-owned loopback services, isolated app state, and temporary files.
  */
 import { randomUUID } from "node:crypto";
+import { appendFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { SessionUsageSummary, WorkspaceFile } from "@sciencediscovery/schema";
 import { scriptedModel } from "../../../test/helpers/journeys.ts";
 import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, createBoundSession, openSession, prepareDesktopPage, sendAndWaitForRun } from "./system-p0-helpers.js";
@@ -100,8 +104,10 @@ test.describe("P7 risk-based stream replay, races, fault injection, and usage de
   test("E2E-RISK-RUN-05 stopping a completed or active run keeps a single terminal state and allows next turn", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
+    const releaseRun = Promise.withResolvers<void>();
     const stub = await scriptedModel([
       [{ text: `FIRST_DONE_${suffix}` }],
+      [{ text: `HELD_RUN_${suffix}`, waitFor: releaseRun.promise }],
       [{ text: `NEXT_TURN_OK_${suffix}` }],
     ]);
     let projectId: string | undefined;
@@ -115,21 +121,33 @@ test.describe("P7 risk-based stream replay, races, fault injection, and usage de
       const first = await sendAndWaitForRun(page, product, bound.session.id, "Run first turn.");
       expect(["completed", "succeeded"]).toContain(first.status);
 
-      // Late cancel against an already-completed run must not erase or revive it
-      await fetch(`${product.desktop}/api/sessions/${bound.session.id}/runs/${first.id}/cancel`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(10_000),
-      }).catch(() => {});
+      const runsPath = `/api/sessions/${bound.session.id}/runs`;
+      const listRuns = () => product.api(runsPath) as Promise<Array<{ id: string; status: string }>>;
+      const lateCancel = await product.api(`${runsPath}/${first.id}/cancel`, {}, "POST", 200);
+      expect(lateCancel).toMatchObject({ id: first.id, status: first.status });
 
-      const runsAfter = await product.api(`/api/sessions/${bound.session.id}/runs`) as Array<{ id: string; status: string }>;
-      expect(["completed", "succeeded"]).toContain(runsAfter.find((r) => r.id === first.id)?.status);
+      await page.locator("#composer-textarea").fill("Start a turn to cancel.");
+      await page.getByRole("button", { name: "发送", exact: true }).click();
+      // The second model call must have reached the held response before cancellation.
+      await expect.poll(() => stub.calls.length, { timeout: 30_000 }).toBe(2);
+      const active = (await listRuns()).find((run) => run.id !== first.id);
+      expect(active?.status).toBe("running");
+      const activeId = active!.id;
+      const cancel = await product.api(`${runsPath}/${activeId}/cancel`, {}, "POST", 202);
+      expect(cancel.id).toBe(activeId);
+      await expect.poll(async () => (await listRuns()).find((run) => run.id === activeId)?.status).toBe("cancelled");
+      releaseRun.resolve();
 
-      // Follow-up turn executes cleanly
-      const second = await sendAndWaitForRun(page, product, bound.session.id, "Run second turn.");
-      expect(["completed", "succeeded"]).toContain(second.status);
+      const next = await sendAndWaitForRun(page, product, bound.session.id, "Run a turn after cancellation.");
+      expect(["completed", "succeeded"]).toContain(next.status);
+      await expect(page.locator(".message.assistant").last()).toContainText(`NEXT_TURN_OK_${suffix}`);
+      const terminalRuns = (await listRuns()).map(({ id, status }) => ({ id, status }));
+      expect(terminalRuns).toEqual(expect.arrayContaining([
+        { id: first.id, status: first.status }, { id: activeId, status: "cancelled" }, { id: next.id, status: next.status },
+      ]));
+      expect(terminalRuns).toHaveLength(3);
     } finally {
+      releaseRun.resolve();
       if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
       await stub.stop().catch(() => {});
     }
@@ -173,6 +191,10 @@ test.describe("P7 risk-based stream replay, races, fault injection, and usage de
     const pA = await product.api("/api/projects", { name: `P7-IoA-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     const pB = await product.api("/api/projects", { name: `P7-IoB-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     const draftB = `KEEP_DRAFT_B_${suffix}`;
+    const file = `late-a-${suffix}.txt`;
+    const uploadPath = `/api/sessions/${pA.firstSession.id}/workspace/upload`;
+    const uploadRoute = `**${uploadPath}*`;
+    const releaseUpload = Promise.withResolvers<void>();
 
     try {
       await product.api(`/api/sessions/${pA.firstSession.id}`, { title: `P7-IoA-${suffix}` }, "PATCH");
@@ -180,17 +202,33 @@ test.describe("P7 risk-based stream replay, races, fault injection, and usage de
       await prepareDesktopPage(page, product);
       await openSession(page, product, { id: pB.firstSession.id, projectId: pB.project.id, title: `P7-IoB-${suffix}` });
       await page.locator("#composer-textarea").fill(draftB);
+      await openSession(page, product, { id: pA.firstSession.id, projectId: pA.project.id, title: `P7-IoA-${suffix}` });
+      await expect(page.locator(".side-session").filter({ hasText: `P7-IoB-${suffix}` })).toBeVisible();
 
-      // Concurrent upload directly targeting session A while user is typing in session B
-      const upA = await page.request.post(`${product.desktop}/api/sessions/${pA.firstSession.id}/workspace/upload`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        multipart: { files: { name: `late-a-${suffix}.txt`, buffer: Buffer.from(`DATA_A_${suffix}`), mimeType: "text/plain" } },
+      await page.route(uploadRoute, async (route) => {
+        await releaseUpload.promise;
+        await route.continue();
       });
-      expect(upA.ok()).toBe(true);
+      const isUpload = (url: string) => new URL(url).pathname === uploadPath;
+      const uploadStarted = page.waitForRequest((request) => request.method() === "POST" && isUpload(request.url()));
+      await page.locator(".composer-file-input").setInputFiles({ name: file, buffer: Buffer.from("Session A upload"), mimeType: "text/plain" });
+      await uploadStarted;
+      await expect(page.locator(".attach-card.is-uploading")).toContainText(file);
 
-      // Session B draft remains untouched
+      await openSession(page, product, { id: pB.firstSession.id, projectId: pB.project.id, title: `P7-IoB-${suffix}` });
+      const finished = page.waitForResponse((response) => response.request().method() === "POST" && isUpload(response.url()));
+      releaseUpload.resolve();
+      const uploaded = await finished;
+      expect(uploaded.status()).toBe(201);
+      expect(await uploaded.json()).toMatchObject({ uploaded: [{ path: file, status: "created" }] });
+
+      expect(await product.api(`/api/sessions/${pA.firstSession.id}/files`)).toContainEqual(expect.objectContaining({ path: file }));
+      expect(await product.api(`/api/sessions/${pB.firstSession.id}/files`)).not.toContainEqual(expect.objectContaining({ path: file }));
       await expect(page.locator("#composer-textarea")).toHaveValue(draftB);
+      await expect(page.locator(".attach-card")).toHaveCount(0);
     } finally {
+      releaseUpload.resolve();
+      await page.unroute(uploadRoute);
       await product.api(`/api/projects/${pA.project.id}`, { confirmationId: pA.project.id }, "DELETE").catch(() => {});
       await product.api(`/api/projects/${pB.project.id}`, { confirmationId: pB.project.id }, "DELETE").catch(() => {});
     }
@@ -201,44 +239,50 @@ test.describe("P7 risk-based stream replay, races, fault injection, and usage de
     const suffix = randomUUID().slice(0, 6);
     const created = await product.api("/api/projects", { name: `P7-QuotaIo-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     const sessionId = created.firstSession.id;
-    const beforeQuota = await product.api("/api/quota-settings") as Record<string, unknown>;
+    const quotaPath = "/api/quota-settings";
+    const beforeQuota = await product.api(quotaPath);
+    const files = () => product.api(`/api/sessions/${sessionId}/files`) as Promise<WorkspaceFile[]>;
+    const upload = async (name: string, buffer: Buffer) => {
+      const response = await page.request.post(`${product.desktop}/api/sessions/${sessionId}/workspace/upload`, {
+        headers: { authorization: `Bearer ${product.token}` },
+        multipart: { files: { name, buffer, mimeType: "text/plain" } },
+      });
+      expect(response.status()).toBe(201);
+      return await response.json();
+    };
 
     try {
-      // Upload valid baseline file first
       const goodName = `keep-${suffix}.txt`;
-      const up1 = await page.request.post(`${product.desktop}/api/sessions/${sessionId}/workspace/upload`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        multipart: { files: { name: goodName, buffer: Buffer.from("KEEP_OK"), mimeType: "text/plain" } },
-      });
-      expect(up1.ok()).toBe(true);
+      expect(await upload(goodName, Buffer.from("KEEP_OK"))).toMatchObject({ uploaded: [{ path: goodName, status: "created" }] });
+      const baseline = (await files()).find(({ path }) => path === goodName);
+      expect(baseline?.size).toBe(7);
 
-      // Temporarily tighten single-file limit and confirm oversized upload is rejected (4xx or rejected item)
-      await product.api("/api/quota-settings", { ...beforeQuota, uploadMaxFileBytes: 64 }, "PUT");
+      await product.api(quotaPath, { ...beforeQuota, uploadMaxFileBytes: 64 }, "PUT", 200);
       const bigName = `big-${suffix}.txt`;
-      const overRes = await page.request.post(`${product.desktop}/api/sessions/${sessionId}/workspace/upload`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        multipart: { files: { name: bigName, buffer: Buffer.alloc(512, 65), mimeType: "text/plain" } },
-      });
-      const files = await product.api(`/api/sessions/${sessionId}/files`) as Array<{ path: string }>;
-      expect(files.some((f) => f.path.endsWith(goodName))).toBe(true);
-      if (overRes.ok()) {
-        const body = await overRes.json() as { uploaded?: Array<{ name?: string; status?: string }>; skipped?: unknown[] };
-        const acceptedBig = (body.uploaded ?? []).some((u) => u.status === "created");
-        expect(acceptedBig).toBe(false);
-      } else {
-        expect(overRes.status()).toBeGreaterThanOrEqual(400);
-      }
+      const payload = Buffer.alloc(512, 65);
+      expect(await upload(bigName, payload)).toMatchObject({ uploaded: [{ originalName: bigName, status: "failed", error: expect.stringContaining("64") }] });
+      const afterRefusal = await files();
+      expect(afterRefusal.find(({ path }) => path === goodName)).toEqual(baseline);
+      expect(afterRefusal.some(({ path }) => path === bigName)).toBe(false);
+
+      await product.api(quotaPath, beforeQuota, "PUT", 200);
+      expect(await upload(bigName, payload)).toMatchObject({ uploaded: [{ path: bigName, size: payload.length, status: "created" }] });
+      const recovered = await files();
+      expect(recovered.find(({ path }) => path === goodName)).toEqual(baseline);
+      expect(recovered).toContainEqual(expect.objectContaining({ path: bigName, size: payload.length }));
     } finally {
-      await product.api("/api/quota-settings", beforeQuota, "PUT").catch(() => {});
-      await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
+      try {
+        await product.api(quotaPath, beforeQuota, "PUT", 200);
+      } finally {
+        await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE");
+      }
     }
   });
 
-  test("E2E-RISK-LIFE-05 deleting session A keeps project-scoped isolation while cross-project C gets 404", async ({ installedState }) => {
+  test("deleted session and its run list return 404 while the sibling session remains readable", async ({ installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const p1 = await product.api("/api/projects", { name: `P7-LifeP1-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
-    const p2 = await product.api("/api/projects", { name: `P7-LifeP2-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
 
     try {
       const sessB = await product.api(`/api/projects/${p1.project.id}/sessions`, { title: `P7-SibB-${suffix}` }) as { id: string };
@@ -249,26 +293,16 @@ test.describe("P7 risk-based stream replay, races, fault injection, and usage de
       const fetchedB = await product.api(`/api/sessions/${sessB.id}`) as { id: string };
       expect(fetchedB.id).toBe(sessB.id);
 
-      // Deleted session A returns 404
-      const deletedRes = await fetch(`${product.desktop}/api/sessions/${p1.firstSession.id}`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(deletedRes.status).toBe(404);
-
-      // Cross-project P2 cannot access P1 session A runs
-      const crossRes = await fetch(`${product.desktop}/api/sessions/${p1.firstSession.id}/runs`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(crossRes.status).toBe(404);
+      for (const path of ["", "/runs"]) {
+        const refusal = await product.api(`/api/sessions/${p1.firstSession.id}${path}`, undefined, "GET", 404);
+        expect(refusal.error).toBe("Session not found");
+      }
     } finally {
       await product.api(`/api/projects/${p1.project.id}`, { confirmationId: p1.project.id }, "DELETE").catch(() => {});
-      await product.api(`/api/projects/${p2.project.id}`, { confirmationId: p2.project.id }, "DELETE").catch(() => {});
     }
   });
 
-  test("E2E-RISK-CFG-04 disabling a custom skill persists disabled state cleanly without deleting history", async ({ installedState }) => {
+  test("E2E-RISK-CFG-04 disabling a custom skill persists without deleting its catalog entry", async ({ installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const skillName = `p7-cfg-${suffix}`;
@@ -279,10 +313,17 @@ test.describe("P7 risk-based stream replay, races, fault injection, and usage de
       instructions: `CFG04_${suffix}`,
     });
     try {
-      await product.api(`/api/jiuwenswarm/skills-by-id/${encodeURIComponent(skillName)}`, { enabled: false }, "PUT").catch(async () => {
-        await product.api(`/api/jiuwenswarm/skills/${encodeURIComponent(skillName)}`, { enabled: false }, "PUT");
-      });
-      const detail = await product.api(`/api/skills/${encodeURIComponent(skillName)}`) as { name: string; enabled?: boolean };
+      const path = "/api/jiuwenswarm/skills";
+      const getSkill = async () => {
+        const { skills } = await product.api(path) as { skills: Array<{ name: string; enabled: boolean }> };
+        return skills.find(({ name }) => name === skillName);
+      };
+      const skillPath = `${path}/${encodeURIComponent(skillName)}`;
+      expect(await product.api(skillPath, { enabled: true }, "PUT", 200)).toMatchObject({ name: skillName, enabled: true });
+      expect(await getSkill()).toMatchObject({ enabled: true });
+      expect(await product.api(skillPath, { enabled: false }, "PUT", 200)).toMatchObject({ name: skillName, enabled: false });
+      expect(await getSkill()).toMatchObject({ enabled: false });
+      const detail = await product.api(`/api/skills/${encodeURIComponent(skillName)}`) as { name: string };
       expect(detail.name).toBe(skillName);
     } finally {
       await product.api(`/api/skills/${encodeURIComponent(skillName)}`, undefined, "DELETE").catch(() => {});
@@ -304,33 +345,76 @@ test.describe("P7 risk-based stream replay, races, fault injection, and usage de
       const run = await sendAndWaitForRun(page, product, bound.session.id, "Check usage dedupe.");
       expect(["completed", "succeeded"]).toContain(run.status);
 
-      const beforeReload = await product.api(`/api/sessions/${bound.session.id}/usage`) as { totals?: { totalTokens?: number | null }; byRun?: Array<{ key: string; totalTokens?: number | null }> };
-      const beforeVal = beforeReload.byRun?.find((r) => r.key === run.id)?.totalTokens ?? beforeReload.totals?.totalTokens;
+      const usage = () => product.api(`/api/sessions/${bound.session.id}/usage`) as Promise<SessionUsageSummary>;
+      const runUsage = (summary: SessionUsageSummary) => summary.byRun.find(({ key }) => key === run.id);
+      await expect.poll(async () => runUsage(await usage())?.totalTokens).toBeGreaterThan(0);
+      const before = await usage();
+      const beforeRun = runUsage(before)!;
+      const usageButton = page.locator(".turn-usage-trigger");
+      await expect(usageButton).toContainText(`${beforeRun.totalTokens} tok`);
 
       await page.reload();
       await openSession(page, product, bound.session);
       await page.reload();
       await openSession(page, product, bound.session);
 
-      const afterReload = await product.api(`/api/sessions/${bound.session.id}/usage`) as { totals?: { totalTokens?: number | null }; byRun?: Array<{ key: string; totalTokens?: number | null }> };
-      const afterVal = afterReload.byRun?.find((r) => r.key === run.id)?.totalTokens ?? afterReload.totals?.totalTokens;
-
-      expect(afterVal).toBe(beforeVal);
+      await expect(usageButton).toContainText(`${beforeRun.totalTokens} tok`);
+      const after = await usage();
+      expect(runUsage(after)).toEqual(beforeRun);
+      expect(after.totals).toEqual(before.totals);
+      expect(after.invocations.map(({ id }) => id).sort()).toEqual(before.invocations.map(({ id }) => id).sort());
     } finally {
       if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
       await stub.stop().catch(() => {});
     }
   });
 
-  test("E2E-RISK-OBS-06 error diagnostics query scopes safely by runId and sessionId without leaking secrets", async ({ installedState }) => {
+  test("E2E-RISK-OBS-06 error diagnostics return correlated metadata without private log fields", async ({ page, installedState }) => {
     const { product } = installedState;
-    const suffix = randomUUID().slice(0, 6);
-    const res = await fetch(`${product.desktop}/api/diagnostics/errors?sessionId=missing-${suffix}&runId=missing-run-${suffix}`, {
-      headers: { authorization: `Bearer ${product.token}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-    expect([200, 404]).toContain(res.status);
-    const body = await res.text();
-    expect(body).not.toContain(product.token);
+    const stub = await scriptedModel([[{ text: "Diagnostic fixture run finished." }]]);
+    let projectId: string | undefined;
+    try {
+      const { session } = await createBoundSession(product, stub, "p7-diagnostics", { forceStub: true });
+      projectId = session.projectId;
+      await prepareDesktopPage(page, product);
+      await openSession(page, product, session);
+      const run = await sendAndWaitForRun(page, product, session.id, "Complete the diagnostic fixture turn.");
+      expect(run.status).toBe("completed");
+      const canary = `private-diagnostic-${randomUUID()}`;
+      const requestId = randomUUID();
+      const event = "p7_diagnostic_fixture";
+      const otherRequest = randomUUID();
+      const otherRun = randomUUID();
+      const otherSession = randomUUID();
+      const prefix = `${new Date().toISOString()} WARN [runner]`;
+      // Seed controlled rows in the test profile to make filtering and redaction observable.
+      await appendFile(join(product.data, "logs", "runner.log"), [
+        "",
+        `${prefix} event=${event} requestId=${requestId} runId=${run.id} sessionId=${session.id} statusCode=500 errorMessage=${canary}`,
+        `${prefix} event=${event} requestId=${otherRequest} runId=${otherRun} sessionId=${session.id}`,
+        `${prefix} event=${event} requestId=${randomUUID()} runId=${randomUUID()} sessionId=${otherSession}`,
+        "",
+      ].join("\n"));
+      const snapshot = (ids: Record<string, string>) => product.api(`/api/error-diagnostics?${new URLSearchParams(ids)}`, undefined, "GET", 200) as Promise<{ logs: string[]; logStatus: string }>;
+      const byRequest = await snapshot({ requestId, runId: run.id, sessionId: session.id });
+      expect(byRequest.logStatus).toBe("available");
+      expect(byRequest.logs).toHaveLength(1);
+      expect(byRequest.logs[0]).toContain(`event=${event} requestId=${requestId} runId=${run.id} sessionId=${session.id} statusCode=500`);
+
+      const byRun = await snapshot({ runId: run.id, sessionId: session.id });
+      expect(byRun.logStatus).toBe("available");
+      expect(byRun.logs.filter((line) => line.includes(`event=${event}`))).toEqual(byRequest.logs);
+      const bySession = await snapshot({ sessionId: session.id });
+      expect(bySession.logStatus).toBe("available");
+      expect(bySession.logs.filter((line) => line.includes(`event=${event}`)).join("\n")).toContain(`requestId=${otherRequest}`);
+      expect(bySession.logs.join("\n")).not.toContain(otherSession);
+      for (const result of [byRequest, byRun, bySession]) {
+        const raw = JSON.stringify(result);
+        expect(raw.includes(canary) || raw.includes(product.token)).toBe(false);
+      }
+    } finally {
+      if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
+      await stub.stop();
+    }
   });
 });
