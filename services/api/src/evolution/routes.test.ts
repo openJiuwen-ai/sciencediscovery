@@ -37,7 +37,7 @@ const cleanup = (fn: () => unknown) => { cleanups.push(fn); };
 after(async () => { for (const fn of cleanups.splice(0).reverse()) await fn(); });
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 
@@ -353,6 +353,34 @@ test("retrying a failed run re-creates it from the persisted goal", async () => 
     headers: { ...auth, accept: "text/event-stream" },
   })).text();
   assert.equal((await store.readRun(created.id))?.status, "succeeded");
+});
+
+test("retry rejects a corrupt persisted goal without creating a replacement run", async () => {
+  const { origin, store } = await startApi();
+  const original = await store.createRun({ goal: goal(), sessionId: "s-corrupt" });
+  await store.finishRun(original.id, "failed", {
+    code: "service_restart",
+    message: "the control plane restarted",
+  });
+  // Simulate a corrupt or incomplete run.json: still valid JSON, but the
+  // persisted goal no longer carries the scorecard criteria retry depends on.
+  const runFile = resolve(store.runDirectory(original.id), "run.json");
+  const record = JSON.parse(await readFile(runFile, "utf8")) as EvolveRun;
+  delete (record.goal.scorecard as { criteria?: unknown }).criteria;
+  await writeFile(runFile, `${JSON.stringify(record)}\n`, "utf8");
+
+  const response = await fetch(`${origin}/api/evolve/runs/${original.id}/retry`, {
+    headers: auth,
+    method: "POST",
+  });
+  assert.ok(response.status >= 400 && response.status < 500,
+    `expected a 4xx validation error, got ${response.status}`);
+  assert.equal(response.status, 422);
+  const body = await response.text();
+  assert.match(body, /goal\.scorecard\.criteria/,
+    "the refusal names the malformed persisted field");
+  assert.equal((await store.listRuns("s-corrupt")).length, 1,
+    "no replacement run was created for a corrupt record");
 });
 
 test("retry refuses a run that did not fail, or a session that is already busy", async () => {

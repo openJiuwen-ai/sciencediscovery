@@ -53,7 +53,7 @@ import type { MemoryGraphSink } from "@sciencediscovery/memory";
 
 import { DatasetStagingError, casHash, needsData, stageDataset, type DatasetSource } from "./dataset.js";
 import type { RunTokenRegistry } from "./llm-proxy.js";
-import { isolationIssues } from "./preflight.js";
+import { isolationIssues, persistedGoalIssue } from "./preflight.js";
 import { probeEvolveSandbox, toSidecarCapability, type EvolveSandboxCapability } from "./sandbox.js";
 import { EvolveSidecarError, type EvolveSidecarClient, type EvolveStopReason } from "./sidecar.js";
 import type { EvolutionStore } from "./store.js";
@@ -616,6 +616,10 @@ export class EvolveOrchestrator {
     try {
       const run = await this.store.readRun(attempt.id);
       if (!run) throw new Error(`Unknown evolve run: ${attempt.id}`);
+      const malformed = persistedGoalIssue(run.goal);
+      if (malformed) {
+        return { refusedBecause: `Corrupt evolve run record ${run.id}: ${malformed}` };
+      }
       if (run.status !== "failed") {
         return { refusedBecause: `Only a failed search can be retried; this one is ${run.status}.` };
       }

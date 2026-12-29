@@ -672,6 +672,26 @@ test("a retry stops the search it replaces before starting the next one", async 
   }, "the new run to settle");
 });
 
+test("a retry refuses a corrupt persisted goal before stopping or starting a search", async () => {
+  const sidecar = await startFakeSidecar({ events: [] });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-retry-corrupt", {
+    sandbox: async () => ({ backend: "bwrap", bwrapPath: "bwrap", disableUserns: false, procMode: "proc" }),
+  });
+  const original = await store.createRun({ goal: goal(), sessionId: "s1" });
+  await store.patchRun(original.id, { status: "failed" });
+  const runFile = resolve(store.runDirectory(original.id), "run.json");
+  const record = JSON.parse(await readFile(runFile, "utf8")) as EvolveRun;
+  delete (record.goal.scorecard as { criteria?: unknown }).criteria;
+  await writeFile(runFile, JSON.stringify(record));
+
+  const result = await orchestrator.retry({ id: original.id, sessionId: "s1" });
+  assert.ok("refusedBecause" in result, "the retry started despite a corrupt persisted goal");
+  assert.match(result.refusedBecause, /goal\.scorecard\.criteria/);
+  assert.equal(sidecar.calls().length, 0, "the sidecar was touched for a corrupt record");
+  assert.equal((await store.listRuns("s1")).length, 1, "no replacement run was created");
+});
+
 test("an adopted run whose stop the sidecar refuses is settled and says so", async () => {
   // `stop` answers false for a refused stop too, so the record settles either
   // way; what must not happen is a retry later starting beside a search nobody
