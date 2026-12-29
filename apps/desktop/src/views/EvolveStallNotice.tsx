@@ -56,6 +56,7 @@ export function EvolveStallNotice({ busy, notice, onSend }: {
   if (notice === undefined) return null;
   const text = TEXT.evolve.stall;
   const confirm = notice.reason === "confirm";
+  const limit = notice.reason === "limit";
   // A numbered checkpoint sends the card's own confirm sentence; a generic one
   // knows no step, so it sends a constant instead. One reply, drawn and sent
   // from the same value: the code block and the button cannot disagree.
@@ -68,10 +69,10 @@ export function EvolveStallNotice({ busy, notice, onSend }: {
     ? notice.step === undefined
       ? text.confirmGenericDetail
       : text.confirmDetail(notice.step, askedCheckpoints(notice.total))
-    : notice.reason === "stopped" ? text.stopped : text.unstarted;
+    : limit ? text.limit : notice.reason === "stopped" ? text.stopped : text.unstarted;
   return (
     <section className="evolve-stall" data-reason={notice.reason} role="status">
-      <p className="evolve-stall-title">{confirm ? text.confirmTitle : text.title}</p>
+      <p className="evolve-stall-title">{confirm ? text.confirmTitle : limit ? text.limitTitle : text.title}</p>
       <p className="evolve-stall-detail">
         {detail}
       </p>
