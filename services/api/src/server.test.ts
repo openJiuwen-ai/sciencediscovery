@@ -1709,6 +1709,70 @@ test("authenticated proxy REST returns complete settings URLs and manages MCP po
   assert.match((await referencedDelete.json() as { error: string }).error, /referenced/);
 });
 
+test("proxy server create and custom_url conversion reject a missing URL as client input without partial writes", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `proxy-missing-url-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const settings = () => jsonRequest<ProxySettingsDetails>(`${origin}/api/proxy/settings`, { headers: authorization });
+
+  const beforeCreate = await settings();
+  const missingUrl = await jsonRequest<{ error: string }>(`${origin}/api/proxy/servers`, {
+    body: JSON.stringify({ kind: "custom_url", name: "Missing URL" }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(missingUrl.response.status, 400);
+  assert.match(missingUrl.body.error, /custom_url.*proxy URL|proxy URL.*custom_url/i);
+  assert.deepEqual((await settings()).body.servers, beforeCreate.body.servers);
+
+  for (const kind of ["environment", "system"] as const) {
+    const created = await jsonRequest<ProxySettingsDetails["servers"][number]>(`${origin}/api/proxy/servers`, {
+      body: JSON.stringify({ kind, name: `Original ${kind}` }),
+      headers: authorization,
+      method: "POST",
+    });
+    assert.equal(created.response.status, 201);
+    const beforeRefusal = await settings();
+    const refused = await jsonRequest<{ error: string }>(`${origin}/api/proxy/servers/${created.body.id}`, {
+      body: JSON.stringify({ kind: "custom_url", name: "Uncommitted rename" }),
+      headers: authorization,
+      method: "PUT",
+    });
+    assert.equal(refused.response.status, 400);
+    assert.match(refused.body.error, /custom_url.*proxy URL|proxy URL.*custom_url/i);
+    assert.deepEqual((await settings()).body.servers, beforeRefusal.body.servers);
+
+    const converted = await jsonRequest<ProxySettingsDetails["servers"][number]>(
+      `${origin}/api/proxy/servers/${created.body.id}`,
+      {
+        body: JSON.stringify({ kind: "custom_url", url: "http://127.0.0.1:3128" }),
+        headers: authorization,
+        method: "PUT",
+      },
+    );
+    assert.equal(converted.response.status, 200);
+    assert.equal(converted.body.kind, "custom_url");
+    assert.equal(converted.body.hasUrl, true);
+    assert.equal(converted.body.url, "http://127.0.0.1:3128/");
+  }
+
+  const environment = await jsonRequest<ProxySettingsDetails["servers"][number]>(`${origin}/api/proxy/servers`, {
+    body: JSON.stringify({ kind: "environment", name: "Keep kind" }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(environment.response.status, 201);
+  const renamed = await jsonRequest<ProxySettingsDetails["servers"][number]>(
+    `${origin}/api/proxy/servers/${environment.body.id}`,
+    { body: JSON.stringify({ name: "Kept environment" }), headers: authorization, method: "PUT" },
+  );
+  assert.equal(renamed.response.status, 200);
+  assert.equal(renamed.body.kind, "environment");
+  assert.equal(renamed.body.name, "Kept environment");
+  assert.equal(renamed.body.hasUrl, false);
+});
+
 test("the environment route refuses a change while a run is active", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `session-environment-active-${Date.now()}-${process.pid}`);
   await mkdir(resolve(root, "session-runs"), { recursive: true });
