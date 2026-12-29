@@ -148,6 +148,10 @@ export interface WorkspaceExecutionBindingOptions {
   ptc?: {
     broker: Pick<McpGovernanceBroker, "invoke">;
     enabledSourceIds: readonly string[];
+    /** Exact MCP tool allowlist matching the run's toolPolicy ceiling; null/undefined allows all, [] allows none. */
+    allowedToolNames?: readonly string[] | null;
+    /** Exact MCP tool denylist matching the run's toolPolicy ceiling. */
+    deniedToolNames?: readonly string[];
     projectId: string;
     registry: McpSourceRegistry;
   };
@@ -538,14 +542,24 @@ export function createWorkspaceExecutionBindings(
       throw new Error("PTC_UNSUPPORTED: Programmatic Tool Calling is not enabled on this runtime");
     }
     const enabledSet = new Set(options.ptc.enabledSourceIds);
-    const selectedSources = [...new Set(requestedPtcSources)].filter((sourceId) => enabledSet.has(sourceId));
-    const allowedTools = listPtcAllowedTools(options.ptc.registry, selectedSources);
+    const requestedEnabled = [...new Set(requestedPtcSources)].filter((sourceId) => enabledSet.has(sourceId));
+    const mcpToolName = (sourceId: string, toolId: string) =>
+      `mcp__${sourceId.replace(/[^A-Za-z0-9_-]/g, "_")}__${toolId.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+    const policyAllows = (sourceId: string, toolId: string): boolean => {
+      const name = mcpToolName(sourceId, toolId);
+      if (options.ptc!.allowedToolNames !== undefined && options.ptc!.allowedToolNames !== null
+        && !options.ptc!.allowedToolNames.includes(name)) return false;
+      return !(options.ptc!.deniedToolNames ?? []).includes(name);
+    };
+    const allowedTools = listPtcAllowedTools(options.ptc.registry, requestedEnabled)
+      .filter((tool) => policyAllows(tool.sourceId, tool.toolId));
     if (allowedTools.length === 0) {
       throw new Error(
         `PTC_TOOL_NOT_ALLOWED: No enabled built-in read-only PTC tools match requested sources (${requestedPtcSources.join(", ")}). `
         + "Custom MCP connectors and artifact-plan/download tools are excluded from PTC.",
       );
     }
+    const selectedSources = [...new Set(allowedTools.map((tool) => tool.sourceId))];
     const grantedToolKeys = allowedTools.map((tool) => ptcToolKey(tool.sourceId, tool.toolId));
     const targetSandbox = await sandboxKindFor(runnerId, signal);
     signal?.throwIfAborted();

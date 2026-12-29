@@ -111,26 +111,39 @@ test("the JiuwenSwarm adapter receives the platform base and the selected Specia
 
 test("JiuwenSwarm non-compact prompt avoids unoffered deferred tools without discovery cues", async () => {
   const unused = async (): Promise<never> => { throw new Error("fixture callback unused"); };
-  const adapter = await fakeAdapter((_request, response) => {
+  let modelTools: Array<{ name: string; description?: string }> = [];
+  const adapter = await fakeAdapter(async ({ body }, response) => {
     response.writeHead(200);
+    const gateway = await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
+      body: JSON.stringify({ messages: [{ role: "user", content: "go" }],
+        tools: (body.tools ?? []).map((tool: { name: string; description: string; inputSchema: unknown }) =>
+          ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } })) }),
+    });
+    assert.equal(gateway.status, 200);
+    await gateway.text();
     response.end(line({ done: { finalText: "Checked." } }));
   });
   try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan",
+      modelStreamer: async (_endpoint, systemPrompt, _history, tools) => {
+        modelTools = tools as Array<{ name: string; description?: string }>;
+        return { assistantMessage: { role: "assistant", content: "Checked." }, toolCalls: [] };
+      } })(options({
       memoryGraphEnabled: true, queryGraph: unused, declareEvidence: unused, declareClaim: unused,
       readArtifact: unused, listArtifacts: unused, declareArtifact: unused, materializeArtifact: unused,
       runSubagent: unused,
       planStore: { latest: async () => undefined, update: async () => ({ id: "p", steps: [] }) as never },
     })).execute("Plan and check.");
     const body = adapter.requests[0]?.body;
-    const visible = new Set((body.tools ?? []).map((tool: { name: string }) => tool.name));
-    // Prompt-named eager tools stay on the first turn in the non-compact Jiuwen prompt.
+    const visible = new Set(modelTools.map(tool => tool.name));
+    // Prompt-named eager tools stay in the gateway's first-turn model-visible set, not only the adapter registry.
     for (const name of ["task", "run_shell", "read_tool_output", "edit_file", "list_files", "read_file", "write_file", "update_plan"]) {
-      assert.equal(visible.has(name), true, `${name} stays visible for JiuwenSwarm without an eager override`);
+      assert.equal(visible.has(name), true, `${name} stays model-visible for JiuwenSwarm without an eager override`);
     }
     // Deferred tools that still appear in the non-compact prompt carry a discovery cue.
     assert.match(body.systemPrompt, /read the Artifact with read_artifact \(discover it with tool_search if it is not already visible\)/u);
-    const taskSpec = (body.tools ?? []).find((tool: { name: string }) => tool.name === "task");
+    const taskSpec = modelTools.find(tool => tool.name === "task");
     assert.match(taskSpec?.description ?? "", /discover declare_artifact with tool_search first if it is not visible/u);
     assert.match(taskSpec?.description ?? "", /discover it with tool_search if it is not visible/u);
     assert.match(taskSpec?.description ?? "", /discover subagent_files with tool_search/u);

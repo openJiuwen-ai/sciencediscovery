@@ -92,6 +92,7 @@ import {
   buildWorkspacePromptParts,
   buildWorkspaceSystemPrompt,
   createWorkspaceTools,
+  filterTools,
   normalizeLegacyEnvironmentToolName,
   type WorkspaceAgentOptions,
   type RuntimeSkill,
@@ -1380,6 +1381,8 @@ function toolOutputStoreFor(options: NativeAgentOptions): ToolOutputStore {
 }
 
 export function buildTools(options: NativeAgentOptions): AgentTool[] {
+  const ptcSourcesEnabled = options.mcpTools?.some(tool => tool.ptcEligible === true
+    && filterTools([tool], options.toolPolicy).length > 0) ?? false;
   return createWorkspaceTools(options.workspaceRoot, {
     analysisPreflightEnabled: options.analysisPreflightEnabled,
     workflowProfiles: options.workflowProfiles,
@@ -1393,7 +1396,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     },
     enabledConnectorIds: options.enabledConnectorIds,
     ...(options.extraTools?.length ? { extraTools: options.extraTools } : {}),
-    ...(options.mcpTools?.some(tool => tool.ptcEligible === true) ? { ptcSourcesEnabled: true } : {}),
+    ...(ptcSourcesEnabled ? { ptcSourcesEnabled: true } : {}),
     ...(options.environments ? { environments: options.environments } : {}),
     ...(options.environmentManagement ? { environmentManagement: options.environmentManagement } : {}),
     executePython: options.executePython,

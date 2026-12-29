@@ -7,9 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ConservativeTokenEstimator, DurableContextStore, estimateModelInputTokens } from "@sciencediscovery/context";
-import { CITATION_CHAIN_TOOL_NAMES } from "@sciencediscovery/workspace";
+import { CITATION_CHAIN_TOOL_NAMES, createWorkspaceTools } from "@sciencediscovery/workspace";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
+import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration/connector-directory.js";
 import { measureModelInput } from "./capability-observations.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
 import { buildTools, createToolRegistry } from "../native-agent/index.js";
@@ -18,6 +19,12 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 
 const unused = async (): Promise<never> => { throw new Error("fixture callback unused"); };
 const refuse = (): never => { throw new Error("fixture callback unused"); };
+
+/** Representative production workflow instructions from runs/index.ts. */
+const workflowInstructions = [
+  CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
+  "For a requested team workflow, select only its needed profiles with the first task.workflow dispatch; repeat the declaration in an initial parallel batch. Follow the package descriptions. Availability does not activate a workflow, and ordinary standalone tasks do not need a team. Stages persist across continuations.",
+].join("\n\n");
 
 /** Native tools Hyperbot supplies alongside the product host catalog. */
 const nativeModelTools = [
@@ -65,7 +72,7 @@ test("Hyperbot fresh-session gateway context stays under the Phase 1 ratchet", a
   const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-context-budget-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const arxiv = (toolId: string, description: string) => ({
-    name: `mcp__arxiv__${toolId}`, displayName: "arXiv", description, sourceId: "arxiv", toolId,
+    name: `mcp__arxiv__${toolId}`, displayName: "arXiv", description, sourceId: "arxiv", toolId, ptcEligible: true,
     inputSchema: { type: "object", properties: { query: { type: "string" }, id: { type: "string" }, limit: { type: "integer" } }, required: [] },
     routing: { keywords: ["arxiv"], mode: "prefer" as const, priority: 90 }, execute: unused,
   });
@@ -116,6 +123,7 @@ test("Hyperbot fresh-session gateway context stays under the Phase 1 ratchet", a
     }],
     memoryGraphEnabled: true,
     localRunnerAllowed: true,
+    workflowInstructions,
     runContract,
   }, new AbortController().signal, () => {}, undefined, new Set(["web_search", "fetch_webpage"]));
 
@@ -137,13 +145,24 @@ test("Hyperbot fresh-session gateway context stays under the Phase 1 ratchet", a
       "product catalog and native host tools must not expose duplicate tool names");
 
     // Prompt-named eager tools and the minimal workspace file surface stay first-turn visible.
-    for (const name of ["task", "run_shell", "read_tool_output", "list_files", "read_file", "write_file"]) {
+    for (const name of ["task", "run_shell", "read_tool_output", "list_files", "read_file", "write_file", "edit_file"]) {
       assert.equal(discover.get(name), false, `${name} stays first-turn eager`);
     }
+    assert.doesNotMatch(tools.systemPrompt, /discover the workspace editor with tool_search/u,
+      "eager edit_file must not be described as a discovery step");
+    assert.match(tools.catalog.find(tool => tool.name === "write_file")?.description ?? "",
+      /use edit_file for targeted changes/u, "write_file points directly to the eager workspace editor");
+    assert.ok(tools.systemPrompt.includes(CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS),
+      "the fresh-session fixture includes production workflow instructions");
     // Non-core connectors and heavyweight helpers move behind tool_search.
     for (const name of ["mcp__arxiv__search", "declare_artifact", "read_project_artifact", "update_plan"]) {
       assert.equal(discover.get(name), true, `${name} stays behind tool_search`);
     }
+    const runShell = tools.catalog.find(tool => tool.name === "run_shell");
+    assert.ok(runShell);
+    assert.ok("ptc_sources" in ((runShell.parameters as { properties?: Record<string, unknown> }).properties ?? {}),
+      "fresh fixture includes the PTC-enabled run_shell schema");
+    assert.match(runShell.description, /ptc_sources/u);
     const task = tools.catalog.find(tool => tool.name === "task");
     assert.ok(task, "task tool is offered in the fresh-session fixture");
     assert.doesNotMatch(task.description, /Available specialists:/u);
@@ -208,13 +227,16 @@ test("Hyperbot compact report-writer stays inside the prompt and schema ratchet"
   }, new AbortController().signal, () => {});
   try {
     const visible = tools.catalog.filter(tool => tool.discover !== true);
-    const metrics = measureModelInput(tools.systemPrompt, visible, tools.deferredNames(), 0, "report-budget");
+    const combinedVisible = [...visible, ...nativeModelTools];
+    const metrics = measureModelInput(tools.systemPrompt, combinedVisible, tools.deferredNames(), 0, "report-budget");
     assert.ok(metrics.systemPromptBytes <= 16_000,
       `report-writer systemPromptBytes ${metrics.systemPromptBytes} exceeds the 16,000 byte CI ceiling`);
     assert.ok(metrics.toolsSchemaBytes <= 18_000,
-      `report-writer toolsSchemaBytes ${metrics.toolsSchemaBytes} exceeds the 18,000 byte CI ceiling`);
+      `report-writer combined product+native toolsSchemaBytes ${metrics.toolsSchemaBytes} exceeds the 18,000 byte CI ceiling`);
     assert.doesNotMatch(tools.systemPrompt, /Citation chain —/u, "report-writer uses the compact citation cue");
     assert.match(tools.systemPrompt, /For sourced reports/u);
+    assertDeferredToolMentionsDiscoverable(tools.systemPrompt, tools.deferredNames(), "report-writer prompt");
+    assertDeferredToolMentionsDiscoverable(JSON.stringify(visible), tools.deferredNames(), "report-writer visible catalog");
     for (const name of CITATION_CHAIN_TOOL_NAMES) {
       assert.equal(tools.catalog.find(tool => tool.name === name)?.discover, undefined,
         `${name} remains on the report-writer's first turn`);
@@ -253,6 +275,26 @@ test("PTC schema eligibility follows mounted MCP tools through buildTools, regis
   assert.ok(plainShell);
   assert.equal("ptc_sources" in shellSchema(plainShell), false, "ptc_sources stays absent without an eligible source");
   assert.doesNotMatch(plainShell.description, /ptc_sources/u);
+  const restrictedBuilt = buildTools({ ...baseOptions, toolPolicy: { allowed: ["run_shell"] }, mcpTools: [mcpTool(true)] });
+  const restrictedShell = restrictedBuilt.find(tool => tool.name === "run_shell");
+  assert.ok(restrictedShell);
+  assert.equal("ptc_sources" in shellSchema(restrictedShell), false,
+    "an allowlist that excludes the mounted MCP tool removes PTC from run_shell");
+  assert.doesNotMatch(restrictedShell.description, /ptc_sources/u);
+  const deniedBuilt = buildTools({
+    ...baseOptions, toolPolicy: { allowed: ["run_shell", "mcp__arxiv__search"], disallowed: ["mcp__arxiv__search"] },
+    mcpTools: [mcpTool(true)],
+  });
+  const deniedShell = deniedBuilt.find(tool => tool.name === "run_shell");
+  assert.ok(deniedShell);
+  assert.equal("ptc_sources" in shellSchema(deniedShell), false,
+    "a denylist that excludes the mounted MCP tool removes PTC from run_shell");
+  const allowedBuilt = buildTools({
+    ...baseOptions, toolPolicy: { allowed: ["run_shell", "mcp__arxiv__search"] }, mcpTools: [mcpTool(true)],
+  });
+  const allowedShell = allowedBuilt.find(tool => tool.name === "run_shell");
+  assert.ok(allowedShell);
+  assert.ok("ptc_sources" in shellSchema(allowedShell), "an allowlist that includes the mounted MCP tool keeps PTC");
 
   const registry = createToolRegistry(
     { ...baseOptions, mcpTools: [mcpTool(true)] },
@@ -283,4 +325,36 @@ test("PTC schema eligibility follows mounted MCP tools through buildTools, regis
   } finally {
     await plainHyperbot.dispose();
   }
+});
+
+test("compact task catalog stays available with task through allowlists and empty specialist lists", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-specialist-policy-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const compactTools = (extra: Record<string, unknown> = {}) => createWorkspaceTools(root, {
+    enabledConnectorIds: [], executePython: unused, executeShell: unused,
+    runSubagent: unused as never, compactFixedPrompt: true,
+    ...extra,
+  });
+  const plain = compactTools();
+  assert.ok(plain.find(tool => tool.name === "task"));
+  assert.equal(plain.find(tool => tool.name === "list_specialists")?.deferred, true,
+    "compact task always has its on-demand catalog tool, even without specialists");
+  assert.match(plain.find(tool => tool.name === "write_file")?.description ?? "", /use edit_file for targeted changes/u,
+    "compact write_file points directly to the eager edit_file");
+  const writeOnly = compactTools({ toolPolicy: { allowed: ["write_file"] } });
+  assert.match(writeOnly.find(tool => tool.name === "write_file")?.description ?? "", /use run_shell transformations/u,
+    "write_file does not point to an edit_file hidden by its allowlist");
+  const allowedTask = compactTools({ toolPolicy: { allowed: ["task"] } });
+  assert.ok(allowedTask.find(tool => tool.name === "task"));
+  assert.ok(allowedTask.find(tool => tool.name === "list_specialists"),
+    "the catalog tool stays alongside task when an allowlist permits task");
+  const deniedTask = compactTools({ toolPolicy: { allowed: ["run_shell"] } });
+  assert.equal(deniedTask.some(tool => tool.name === "task"), false);
+  assert.equal(deniedTask.some(tool => tool.name === "list_specialists"), false,
+    "the catalog tool is not offered when task is filtered out");
+  const disallowedCatalog = compactTools({ toolPolicy: { disallowed: ["list_specialists"] } });
+  assert.ok(disallowedCatalog.find(tool => tool.name === "task"));
+  assert.equal(disallowedCatalog.some(tool => tool.name === "list_specialists"), false);
+  assert.doesNotMatch(disallowedCatalog.find(tool => tool.name === "task")?.description ?? "", /list_specialists/u,
+    "task drops the catalog hint when the catalog tool is explicitly disallowed");
 });

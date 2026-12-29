@@ -44,6 +44,7 @@
 | 工具 | 出现条件 | 参数要点 |
 |---|---|---|
 | `update_plan` | native 或 Hyperbot Agent run，或设置 `SCIENCE_AGENT_JIUWENSWARM_PLANNING=update_plan` 的 JiuwenSwarm run | 完整替换的 `plan` 快照（0–20 项，每项包含 `step` 与状态），以及可选 `explanation`；空列表表示清空计划 |
+| `list_specialists` | Hyperbot 紧凑 `task`（延迟工具，白名单放行 `task` 时一同保留） | 无参数；通过 `tool_search` 按需返回已启用专家 ID、名称、描述、技能、连接器、工具上限与 workflow 配置 |
 | `task` | 主运行注入（子 Agent 内不可再派生） | `description`（≤80 字符）、`prompt`（≤20000）、可选 `brief`（Brief v1 契约，见 [subagent-orchestration.md](../developer-docs/subagent-orchestration.md#41-subagent-brief-v1-契约)）、`inputPaths`（≤50）、`max_turns`（≤300）、`timeout_seconds`（≤3600）、`specialistId`、`tools`（白名单，≤32）；同轮多次调用可并行 |
 | `query_graph` | 在 **设置 → 科学记忆** 中启用科学记忆 | `query`：跨会话记忆图的大小写不敏感子串搜索，返回 `{hits, total, truncated}` |
 

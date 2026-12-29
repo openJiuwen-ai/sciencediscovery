@@ -39,7 +39,7 @@ import type { ToolFilterPolicy, WorkspaceToolOptions } from "./workspace.js";
 // results) survive replay; the prompt layer only forwards them to the runtime.
 type AgentHistoryMessage = Record<string, unknown> & { role?: string };
 
-export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.12";
+export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.9.13";
 // Bump when the workspace prompt contract changes, including subagent orchestration or skill disclosure rules.
 /** How a declaration says what the file holds. Shared by every agent: a
  *  subagent's artifacts are read in the parent, and a report-writer answers
@@ -365,7 +365,13 @@ function basePrompt(governance?: WorkspacePromptGovernance): string {
       ...(governance.specialist ? [] : ["You are a local science analysis agent. Inspect data before analyzing it, use a scientific execution tool to save useful tables or figures in the workspace."]),
       "Use only registered workspace tools; state what you actually ran and never claim unread sources.",
       "Prefer paged reads (offset/limit) and incremental cursors; avoid re-reading large artifacts or pasting large stdout into later turns when a short excerpt or file path is enough.",
-      ...(has("write_file") || has("edit_file") ? ["Prefer write_file for creating longer scripts and text files; discover the workspace editor with tool_search for targeted edits. Batch known replacements with additional_edits; use run_shell transformations when simpler than many edits."] : ["Use workspace read/write tools for files and run_shell for scripts or computation."]),
+      ...(has("edit_file") && has("write_file")
+        ? ["Prefer write_file for creating longer scripts and text files and edit_file for targeted edits. Batch known replacements with additional_edits; use run_shell transformations when simpler than many edits."]
+        : has("edit_file")
+        ? ["Use edit_file for targeted file edits. Batch known replacements with additional_edits; use run_shell transformations when simpler than many edits."]
+        : has("write_file")
+        ? ["Prefer write_file for creating longer scripts and text files; use run_shell transformations when simpler than many edits."]
+        : ["Use workspace read/write tools for files and run_shell for scripts or computation."]),
       ...(has("run_shell") ? [
         "Before full-data computation, validate unfamiliar APIs, array orientation and thread limits on a small representative input; reuse one durable base dataset, keep cross-call logs and baselines in workspace-relative paths, and preserve the script exit status before inspecting its log.",
         "Run Python, R and other commands through run_shell (no run_python or run_r tool); pass exact environment_id only when a specific environment is needed, and keep managed prefixes read-only. Do not install packages into ad-hoc workspace target directories; use managed environments or an ignored workspace .venv.",

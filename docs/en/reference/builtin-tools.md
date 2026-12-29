@@ -45,6 +45,7 @@ When these product tools are selected, Node performs permission, CAS, and `WebIn
 | Tool | Condition | Key parameters |
 |---|---|---|
 | `update_plan` | Native or Hyperbot Agent run, or JiuwenSwarm with `SCIENCE_AGENT_JIUWENSWARM_PLANNING=update_plan` | complete replacement `plan` snapshot (0–20 items with `step` and status), plus optional `explanation`; an empty list clears it |
+| `list_specialists` | Hyperbot compact `task` (deferred, kept with `task` under allowlists) | none; returns enabled specialist IDs, names, descriptions, skills, connectors, tool ceilings, and workflow profiles on demand via `tool_search` |
 | `task` | main run; unavailable inside subagents | `description` ≤80, `prompt` ≤20000, optional Brief v1, up to 50 `inputPaths`, `max_turns` ≤300, `timeout_seconds` ≤3600, `specialistId`, and up to 32 whitelisted `tools`; same-turn calls may run in parallel |
 | `query_graph` | ScienceMemory enabled | case-insensitive cross-Session substring `query`; returns `{hits,total,truncated}` |
 
