@@ -30,7 +30,7 @@ function currentPrompt(body: Record<string, unknown>): string {
 
 export async function nativeArtifactFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {},
   respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies,
-  { discoverDeferredTools = false, isolateBackgroundWakes = false,
+  { discoverDeferredTools = true, isolateBackgroundWakes = false,
     createSessionStore }: {
     discoverDeferredTools?: boolean;
     isolateBackgroundWakes?: boolean;
@@ -44,7 +44,8 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
   const modelAuthorizations: Array<string | undefined> = [];
   const wireReplies = new Map<number, { text: string; finishReason?: string; status?: number }>();
   const pending: Array<() => void> = [];
-  const control = { fail: false, hold: false, holdAt: 0 };
+  const control = { fail: false, hold: false, holdAt: 0, holdAfterFirstDeclaration: false };
+  let declarationsSent = 0;
   const model = await ownedHttp(async (request, response) => {
     request.setEncoding("utf8");
     let input = ""; for await (const chunk of request) input += chunk;
@@ -96,8 +97,15 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
           function: { name: tool.name, arguments: tool.rawArguments ?? JSON.stringify(tool.arguments) },
         })) }
       : { role: "assistant", content: reply?.text ?? "The owned task is complete." };
-    const finish = () => send(delta, reply?.finishReason ?? (tools.length ? "tool_calls" : "stop"));
-    if (control.hold || (control.holdAt > 0 && modelRequests.length >= control.holdAt)) pending.push(finish); else finish();
+    const sendsDeclaration = tools.some(tool => tool.name === "declare_artifact");
+    const finish = () => {
+      if (sendsDeclaration) declarationsSent += 1;
+      send(delta, reply?.finishReason ?? (tools.length ? "tool_calls" : "stop"));
+    };
+    const shouldHold = control.hold
+      || (control.holdAt > 0 && modelRequests.length >= control.holdAt)
+      || (control.holdAfterFirstDeclaration && declarationsSent > 0 && sendsDeclaration);
+    if (shouldHold) pending.push(finish); else finish();
   }); context.after(model.close);
   const api = await apiFixture(context, overrides, dependencies, { createSessionStore });
   const profile = await api.json("/api/models", { name: "owned native artifact", model: "owned-native", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-native-token", baseUrl: `${model.url}/v1` }, "POST");
