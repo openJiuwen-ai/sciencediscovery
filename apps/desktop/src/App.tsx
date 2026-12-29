@@ -71,6 +71,7 @@ import { useBackgroundTasks } from "./app/use-background-tasks.js";
 import { useJiuwenReadiness, jwReadyFromBridge, reportUiPainted, wizardIntroHandled } from "./app/shell-bridge.js";
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
+import { openSubagentActivity, resolveOpenSubagent } from "./app/open-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
 import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
@@ -802,6 +803,14 @@ export function App({ initialToken }: Props) {
   /** Set when the record has stopped being refreshed — a run of failed polls.
    *  The held copy stands, but the panel says it may be behind. */
   const [subagentStale, setSubagentStale] = useState(false);
+  const catalogSubagent = subagentCatalog?.id === openSubagentId ? subagentCatalog : undefined;
+  // A cached replay may still call the child running after the catalog settled;
+  // its terminal record is authoritative for the panel and for polling/follow.
+  const resolvedSubagent = useMemo(
+    () => resolveOpenSubagent({ catalog: catalogSubagent, last: lastSubagent.current, openSubagentId, snapshot: foundSubagent }),
+    [catalogSubagent, foundSubagent, openSubagentId],
+  );
+  const { followRunId: followedRunId, pollCatalog } = openSubagentActivity(resolvedSubagent);
   useEffect(() => {
     if (openSubagentId === undefined || state.sessionId === undefined) {
       setSubagentCatalog(undefined);
@@ -812,9 +821,9 @@ export function App({ initialToken }: Props) {
     // While the child runs this is the only source for a continuation the
     // wake run published, and the run loop keeps flushing it, so a read at
     // open would be a still image: poll it until the child settles. Once it
-    // settles the effect runs again — `foundSubagent.status` changed — and
+    // settles the effect runs again — the resolved status changed — and
     // reads the complete record one last time.
-    const polling = foundSubagent?.status === "running";
+    const polling = pollCatalog;
     let cancelled = false;
     setSubagentLoading(true);
     setSubagentStale(false);
@@ -854,12 +863,7 @@ export function App({ initialToken }: Props) {
       poll.stop();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [client, foundSubagent?.parentTurnId, foundSubagent?.status, openSubagentId, state.sessionId]);
-
-  const catalogSubagent = subagentCatalog?.id === openSubagentId ? subagentCatalog : undefined;
-  const resolvedSubagent = foundSubagent
-    ?? catalogSubagent
-    ?? (lastSubagent.current?.id === openSubagentId ? lastSubagent.current : undefined);
+  }, [client, openSubagentId, pollCatalog, resolvedSubagent?.parentTurnId, resolvedSubagent?.status, state.sessionId]);
 
   /** The child's steps, read from its own stream while it is still working.
    *
@@ -873,9 +877,6 @@ export function App({ initialToken }: Props) {
    *  snapshot outlives the selection that asked for it by one render, so it
    *  carries its own id: another child's steps are never drawn under this one. */
   const [followed, setFollowed] = useState<{ runId: string; steps: SubagentStep[]; subagentId: string }>();
-  const followedRunId = resolvedSubagent?.status === "running" && resolvedSubagent.parentTurnId
-    ? resolvedSubagent.parentTurnId
-    : undefined;
   useEffect(() => {
     if (openSubagentId === undefined || state.sessionId === undefined || followedRunId === undefined) return;
     const subagentId = openSubagentId;

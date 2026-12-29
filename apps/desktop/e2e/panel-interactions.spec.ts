@@ -634,6 +634,7 @@ test.describe("子代理的运行记录", () => {
     options.subagentsBySession = {
       [SESSION]: [{
         ...catalog,
+        status: "running",
         steps: [
           { content: "先看三组候选结构。", createdAt: CREATED_AT, id: "step-1", kind: "assistant", status: "completed" },
           { content: "续跑：第二轮又核对了剩下的结构。", createdAt: CREATED_AT, id: "step-wake", kind: "assistant", status: "completed" },
@@ -733,6 +734,64 @@ test.describe("子代理的运行记录", () => {
     const panel = page.locator(".workspace-panel");
     await panel.locator("summary", { hasText: "执行详情" }).click();
     await expect(panel.getByText("这个 subagent 还没有留下可展示的执行记录。")).toBeVisible();
+  });
+
+  test("returning to a session shows the completed catalog over a cached running replay snapshot", async ({ page }) => {
+    const options = recorded();
+    const events = options.runsBySession![SESSION]![0]!.events;
+    const updated = events.find((event) => event.type === "subagent.updated")!;
+    updated.subagent = { ...(updated.subagent as JsonRecord), status: "running", steps: [] };
+    // The run replay carries the one step emitted before the reader leaves the
+    // Session. Returning reuses this cached replay, whose snapshot still says
+    // the child is running.
+    events.splice(events.findIndex((event) => event.type === "run.completed"), 0, {
+      step: { content: "先看三组候选结构。", createdAt: CREATED_AT, id: "step-1", kind: "tool", status: "completed", toolName: "read_file" },
+      subagentId: CHILD,
+      type: "subagent.step",
+    });
+    const catalog = options.subagentsBySession![SESSION]![0]!;
+    const runningCatalog = {
+      ...catalog,
+      status: "running",
+      steps: [
+        { content: "先看三组候选结构。", createdAt: CREATED_AT, id: "step-1", kind: "tool", status: "completed", toolName: "read_file" },
+      ],
+    };
+    options.subagentsBySession = { [SESSION]: [runningCatalog] };
+    options.sessions = [...options.sessions, makeSessionWithTranscript({ id: OTHER_SESSION, title: "轨道分析" })];
+
+    await installMockApi(page, options);
+    await page.goto("/");
+    await page.locator(".run-fold summary").click();
+    await page.getByRole("button", { name: `Subagent ${DESCRIPTION}` }).click();
+    const panel = page.locator(".workspace-panel");
+    await expect(panel.locator(".subagent-status.is-running")).toBeVisible();
+
+    // While the reader is in another Session the child settles in the catalog,
+    // including the final answer and a step id the replay already carries.
+    options.subagentsBySession = {
+      [SESSION]: [{
+        ...runningCatalog,
+        status: "completed",
+        stopReason: "completed",
+        finishedAt: CREATED_AT,
+        steps: [
+          { content: "先看三组候选结构。", createdAt: CREATED_AT, id: "step-1", kind: "tool", status: "completed", toolName: "read_file" },
+          { content: ANSWER, createdAt: CREATED_AT, id: "step-2", kind: "assistant", status: "completed" },
+        ],
+      }],
+    };
+    await page.locator(".side-session-name", { hasText: "轨道分析" }).click();
+    await expect(page.locator(".side-session-name", { hasText: SESSION_TITLE })).toBeVisible();
+    await page.locator(".side-session-name", { hasText: SESSION_TITLE }).click();
+    await page.locator(".run-fold summary").click();
+    await page.getByRole("button", { name: `Subagent ${DESCRIPTION}` }).click();
+
+    await expect(panel.locator(".subagent-status.is-completed")).toBeVisible();
+    await expect(panel.locator(".subagent-status")).not.toContainText("执行中");
+    await expect(panel.locator(".subagent-output")).toContainText(ANSWER);
+    await panel.locator("summary", { hasText: "执行详情" }).click();
+    await expect(panel.locator(".subagent-step.is-tool")).toHaveCount(1);
   });
 });
 
