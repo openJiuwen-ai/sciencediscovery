@@ -22,6 +22,7 @@ import type {
   SkillDescriptor,
   SkillDetail,
 } from "../src/api/types.js";
+import { saveSkillPackage } from "../src/app/skill-export.js";
 import { SkillDetailView } from "../src/views/settings/SkillDetailView.js";
 import { SkillGitImportView } from "../src/views/settings/SkillGitImportView.js";
 import { fileTree } from "../src/views/settings/skill-files.js";
@@ -1411,6 +1412,7 @@ test("导出 reads the package route and hands the ZIP to the save dialog", asyn
     await settle();
 
     assert.equal(stub.calls[2]?.path, "/api/skills/review/package");
+    assert.equal(dialogs[0]?.[0], "review.zip");
     // A Skill is a ZIP; the save dialog must not offer the research package's
     // .sdresearch filter when a Skill is what is being written.
     assert.deepEqual(dialogs[0]?.[1], {
@@ -1423,5 +1425,111 @@ test("导出 reads the package route and hands the ZIP to the save dialog", asyn
   } finally {
     await act(async () => { view.unmount(); });
     Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previous });
+  }
+});
+
+test("Skill ZIP export sanitizes Windows-unsafe package names before .zip", async () => {
+  const cases = [
+    ["CON.txt", "_CON.txt.zip"],
+    ["PRN.log", "_PRN.log.zip"],
+    ["AUX", "_AUX.zip"],
+    ["COM1", "_COM1.zip"],
+    ["LPT9", "_LPT9.zip"],
+    ["尾点.   ", "尾点.zip"],
+    ["零\u200b宽\u202e向标题", "零宽向标题.zip"],
+    ["控制\u0001\u0007\t标题", "控制标题.zip"],
+    ["...", "skill.zip"],
+  ] as const;
+  const previous = (globalThis as { window?: unknown }).window;
+  try {
+    for (const [name, expected] of cases) {
+      const stub = new StubClient()
+        .reply([{ ...skill, id: "pkg", name }])
+        .reply({ backend: "jiuwenswarm", skills: [] })
+        .stream("PK\u0003\u0004package");
+      const dialogs: string[] = [];
+      Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {
+        sdShell: {
+          exportFile: {
+            downloadsDir: async () => "/tmp",
+            saveDialog: async (suggestedName: string) => {
+              dialogs.push(suggestedName);
+              return { canceled: true, token: null };
+            },
+            showInFolder: async () => ({ ok: true }),
+            write: async () => ({ ok: true }),
+          },
+        },
+      } });
+      const view = await mount(<SkillsSettings client={stub.asClient()} />);
+      try {
+        await openRowMenu(view, name);
+        await act(async () => { menuItem(view, TEXT.settings.skills.rowMenu.export).props.onClick(); });
+        await settle();
+        assert.equal(dialogs[0], expected, name);
+      } finally {
+        await act(async () => { view.unmount(); });
+      }
+    }
+  } finally {
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previous });
+  }
+});
+
+test("saveSkillPackage keeps the sanitized .zip name on the picker and download paths", async () => {
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  const previousDocument = (globalThis as { document?: unknown }).document;
+  const previousTimeout = globalThis.setTimeout;
+  const previousCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const previousRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+  try {
+    // File System Access picker
+    let picked = "";
+    let written = 0;
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {
+      showSaveFilePicker: async (options: { suggestedName?: string }) => {
+        picked = options.suggestedName ?? "";
+        return {
+          createWritable: async () => ({
+            close: async () => undefined,
+            write: async (blob: Blob) => { written = blob.size; },
+          }),
+        };
+      },
+    } });
+    assert.equal(await saveSkillPackage("CON.txt", new Uint8Array([1, 2]).buffer), true);
+    assert.equal(picked, "_CON.txt.zip");
+    assert.equal(written, 2);
+    assert.equal(await saveSkillPackage("...", new Uint8Array([1]).buffer), true);
+    assert.equal(picked, "skill.zip");
+
+    // Download anchor fallback
+    let downloaded = "";
+    const anchor = {
+      click() { /* recorded through download below */ },
+      download: "",
+      href: "",
+      remove() { /* detached */ },
+    };
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {} });
+    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: {
+      createElement: () => anchor,
+      body: { append: () => undefined },
+    } });
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, writable: true, value: () => "blob:skill" });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, writable: true, value: () => undefined });
+    (globalThis as { setTimeout: typeof setTimeout }).setTimeout = ((fn: () => void) => { fn(); return 0; }) as unknown as typeof setTimeout;
+    const click = anchor.click.bind(anchor);
+    anchor.click = () => { downloaded = anchor.download; click(); };
+    assert.equal(await saveSkillPackage("零\u200b宽\u202e向标题.", new Uint8Array([3]).buffer), true);
+    assert.equal(downloaded, "零宽向标题.zip");
+  } finally {
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previousWindow });
+    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: previousDocument });
+    (globalThis as { setTimeout: typeof setTimeout }).setTimeout = previousTimeout;
+    if (previousCreate) Object.defineProperty(URL, "createObjectURL", previousCreate);
+    else Reflect.deleteProperty(URL, "createObjectURL");
+    if (previousRevoke) Object.defineProperty(URL, "revokeObjectURL", previousRevoke);
+    else Reflect.deleteProperty(URL, "revokeObjectURL");
   }
 });

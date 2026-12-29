@@ -132,6 +132,15 @@ test("a titled export keeps the illegal-character scrub, the whitespace collapse
   assert.doesNotMatch(long, /[\\/:*?"<>|]/u, "the filename carries no character Windows rejects");
 });
 
+test("a reserved or unsafe Windows title is scrubbed before the research-package suffix", () => {
+  setLanguage("en");
+  assert.match(suggestedExportName(detail("CON.txt")), /^_CON\.txt_\d{8}_\d{4}\.sdresearch$/u);
+  assert.match(suggestedExportName(detail("PRN.log")), /^_PRN\.log_\d{8}_\d{4}\.sdresearch$/u);
+  assert.match(suggestedExportName(detail("尾点.   ")), /^尾点_\d{8}_\d{4}\.sdresearch$/u);
+  assert.match(suggestedExportName(detail("控\u0001制\u200b\u202e标题")), /^控制标题_\d{8}_\d{4}\.sdresearch$/u);
+  assert.match(suggestedExportName(detail("正常标题")), /^正常标题_\d{8}_\d{4}\.sdresearch$/u);
+});
+
 test("a failed save shows the dictionary sentence and keeps the transport wording in the details", () => {
   setLanguage("en");
   const transport = new TypeError("Failed to fetch");
