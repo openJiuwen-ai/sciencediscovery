@@ -680,12 +680,12 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                   status={server.authorization && server.authorization.state !== "authorized"
                     ? server.authorization.state === "expired" ? TEXT.settings.system.mcp.authorizationExpired : TEXT.settings.system.mcp.unauthorized
                     : statusLabel(server.status)} tone={server.authorization && server.authorization.state !== "authorized" ? "warn" : STATUS_TONE[server.status]} tools={server.tools.length}
-                  selected={enabledIntent[server.id] ?? server.enabled} saving={saving.has(server.id)} busy={rowPending.has(server.id) || saving.has(server.id) || batchPending} switchDisabled={rowPending.has(server.id)} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!(enabledIntent[server.id] ?? server.enabled) || !onTry}
+                  selected={enabledIntent[server.id] ?? server.enabled} saving={saving.has(server.id)} busy={rowPending.has(server.id) || saving.has(server.id) || batchPending} switchDisabled={rowPending.has(server.id) || batchPending} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!(enabledIntent[server.id] ?? server.enabled) || !onTry}
                   onOpen={() => openDetails(server.id)} onEdit={() => openEdit(server)} onDelete={() => removeServer(server)} onTest={() => testServer(server)} />)}
                 {visibleBuiltins.map((source) => <McpServerCard key={source.manifest.id}
                   name={source.manifest.displayName || source.manifest.id} description={source.manifest.description || ""} builtin
                   status={statusLabel(source.status.status)} tone={catalogTone(source.status.status)} tools={Object.keys(source.manifest.tools ?? {}).length}
-                  selected={selectionIntent[source.manifest.id] ?? isSelected(source.manifest.id)} saving={saving.has(source.manifest.id)} busy={rowPending.has(source.manifest.id) || saving.has(source.manifest.id) || batchPending} switchDisabled={rowPending.has(source.manifest.id) || source.status.status === "waiting"} onSelect={() => void toggleDefaultUse(source.manifest.id)}
+                  selected={selectionIntent[source.manifest.id] ?? isSelected(source.manifest.id)} saving={saving.has(source.manifest.id)} busy={rowPending.has(source.manifest.id) || saving.has(source.manifest.id) || batchPending} switchDisabled={rowPending.has(source.manifest.id) || source.status.status === "waiting" || batchPending} onSelect={() => void toggleDefaultUse(source.manifest.id)}
                   onOpen={() => openDetails(source.manifest.id)} onTry={() => void tryServer(source.manifest.id)} tryDisabled={source.status.status !== "ready" || !onTry} />)}
 
               </div>
