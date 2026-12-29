@@ -6265,6 +6265,23 @@
       ]
     },
     {
+      "source": "services/api/src/reviewer-specialist/review-model.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/reviewer-specialist/review-model.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        },
+        {
+          "source": "services/api/src/reviewer-specialist/deep-review.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/run-file-diff.ts",
       "risk": "P1",
       "owner": "api",
