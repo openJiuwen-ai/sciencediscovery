@@ -34,6 +34,7 @@ server.listen(Number(process.env.PORT), "127.0.0.1");
 process.on("SIGTERM", () => { server.close(); process.exit(0); });
 `;
 
+const IMMEDIATE_EXIT = 'process.exit(3);\n';
 const DELAYED_EXIT = 'setTimeout(() => { process.exit(3); }, 250);\n';
 const IGNORES_SIGTERM = `
 process.on("SIGTERM", () => {});
@@ -95,12 +96,29 @@ async function reserveFreePorts(count: number): Promise<number[]> {
   throw new Error("could not reserve distinct free loopback ports");
 }
 
+/** Prove a reserved loopback port is still free by binding and releasing a probe socket. */
+async function assertFreeLoopbackPort(port: number): Promise<void> {
+  const probe = createNetServer();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen(port, "127.0.0.1", () => {
+        probe.off("error", reject);
+        resolve();
+      });
+    });
+  } finally {
+    if (probe.listening) await new Promise<void>((resolve) => probe.close(() => resolve()));
+  }
+}
+
 describe("service supervision", () => {
   let workspace = "";
 
   before(async () => {
     workspace = await mkdtemp(join(tmpdir(), "sciencediscovery-supervisor-"));
     await writeFile(join(workspace, "healthy.cjs"), HEALTHY_SERVICE);
+    await writeFile(join(workspace, "exits.cjs"), IMMEDIATE_EXIT);
     await writeFile(join(workspace, "delayed-exit.cjs"), DELAYED_EXIT);
     await writeFile(join(workspace, "stubborn.cjs"), IGNORES_SIGTERM);
     await writeFile(join(workspace, "authed.cjs"), AUTHED_SERVICE);
@@ -155,9 +173,24 @@ describe("service supervision", () => {
     }
   });
 
-  test("reports which service died before it became healthy when the legacy PID-derived port answers healthy", async () => {
+  test("reports which service died before it became healthy", async () => {
+    const [port] = await reserveFreePorts(1);
+    const supervisor = new Supervisor({ healthAttempts: 50, healthIntervalMs: 50, log: () => {} });
+    try {
+      await assert.rejects(
+        supervisor.start([service("doomed", "exits.cjs", port)]),
+        /doomed exited before becoming healthy \(status 3\)/,
+      );
+    } finally {
+      await supervisor.stop();
+    }
+  });
+
+  test("does not probe a healthy listener on the legacy PID-derived doomed port", async () => {
     const legacyPort = 24_000 + (process.pid % 1_000) * 10 + 3;
+    let legacyProbeCount = 0;
     const legacyHealth = createHttpServer((request, response) => {
+      legacyProbeCount += 1;
       response.writeHead(request.url === "/health" ? 200 : 404).end("ok");
     });
     let ownedLegacyListener: Server | undefined;
@@ -169,12 +202,16 @@ describe("service supervision", () => {
           return;
         }
         fetch(`http://127.0.0.1:${legacyPort}/health`, { signal: AbortSignal.timeout(2_000) })
-          .then((response) => {
-            if (response.status === 200) resolve();
-            else reject(new Error(`legacy port ${legacyPort} is already in use but /health answered ${response.status}`));
+          .then(async (response) => {
+            if (response.status !== 200) {
+              reject(new Error(`legacy port ${legacyPort} is occupied but /health answered ${response.status}`));
+              return;
+            }
+            await response.text();
+            resolve();
           })
           .catch((fetchError: unknown) => {
-            reject(new Error(`legacy port ${legacyPort} is already in use but /health did not answer 200: ${String(fetchError)}`));
+            reject(new Error(`legacy port ${legacyPort} is occupied but /health could not be verified: ${String(fetchError)}`));
           });
       };
       const onListening = () => {
@@ -187,15 +224,27 @@ describe("service supervision", () => {
       legacyHealth.listen(legacyPort, "127.0.0.1");
     });
     try {
+      // Verify the decoy is actually healthy, then reset the counter so only
+      // probes made after this point are attributed to the supervisor.
+      const decoyHealth = await fetch(`http://127.0.0.1:${legacyPort}/health`, { signal: AbortSignal.timeout(2_000) });
+      assert.equal(decoyHealth.status, 200);
+      await decoyHealth.text();
+      legacyProbeCount = 0;
+
       const [port] = await reserveFreePorts(1);
+      assert.ok(port !== undefined, "expected one reserved free port");
+      assert.notEqual(port, legacyPort, "fresh port must differ from the occupied legacy port");
+      await assertFreeLoopbackPort(port);
+
       const supervisor = new Supervisor({ healthAttempts: 50, healthIntervalMs: 20, log: () => {} });
       try {
-        // The delayed exit leaves time for a probe to the occupied legacy port to
-        // resolve if the test ever regresses to PID-derived ports.
+        // The legacy listener is a decoy that must never be probed; the delayed
+        // exit gives any stray probe time to make the doomed service look healthy.
         await assert.rejects(
           supervisor.start([service("doomed", "delayed-exit.cjs", port)]),
           /doomed exited before becoming healthy \(status 3\)/,
         );
+        assert.equal(legacyProbeCount, 0, "Supervisor probed the legacy PID-derived port");
       } finally {
         await supervisor.stop();
       }
