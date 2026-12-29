@@ -2136,7 +2136,13 @@ export function App({ initialToken }: Props) {
     // transcript *and* in the middle of the welcome page, and an archived
     // Session with an empty transcript takes the second path. Passing the reason
     // only where the transcript is non-empty left that Session looking writable.
-    readOnlyReason: state.detail?.archivedAt !== undefined ? TEXT.errors.archivedComposer : undefined,
+    // An imported evidence snapshot is read-only too (#3075). An empty
+    // transcript lands on the welcome page, where a composer that looked
+    // writable would only refuse the send after the fact. Archived wins,
+    // matching sessionReadOnly's own order.
+    readOnlyReason: readOnly === "archived"
+      ? TEXT.errors.archivedComposer
+      : readOnly === "evidence" ? TEXT.researchPackage.readOnly : undefined,
     onApprovalMode: (mode) => {
     // The choice is remembered before it is applied: a new conversation started
     // from this instance inherits it, and the selector on the landing page has
