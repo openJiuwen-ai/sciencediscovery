@@ -87,7 +87,45 @@ static void usage(void) {
 
 /* ---- ACL grants --------------------------------------------------------- */
 
-static HRESULT grant_path(const wchar_t *path, PSID sid, DWORD accessMask) {
+/* Resolve a path through junction/symlink reparse points to its final target.
+ * SetNamedSecurityInfoW on a junction sets the DACL on the link itself, not on
+ * the target tree, so a granted root that is a junction (uv's managed Python
+ * installs link cpython-3.12-windows-x86_64-none -> cpython-3.12.16-...) leaves
+ * every file behind the link inaccessible inside the container: the interpreter
+ * dies with STATUS_DLL_NOT_FOUND (0xC0000135) loading python312.dll. The grant
+ * and its revoke therefore apply to the resolved target. Returns a copy of the
+ * input when the path cannot be opened; the grant then fails on its own. */
+static wchar_t *final_path(const wchar_t *path) {
+  HANDLE h = CreateFileW(path, 0,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (h == INVALID_HANDLE_VALUE) return _wcsdup(path);
+  DWORD need = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (need == 0) { CloseHandle(h); return _wcsdup(path); }
+  wchar_t *buf = (wchar_t *)malloc(((size_t)need + 1) * sizeof(wchar_t));
+  if (!buf) { CloseHandle(h); return NULL; }
+  DWORD got = GetFinalPathNameByHandleW(h, buf, need + 1, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  CloseHandle(h);
+  if (got == 0 || got > need) { free(buf); return _wcsdup(path); }
+  /* Strip the \\?\ prefix GetFinalPathNameByHandle adds; a UNC target keeps
+   * its \\server\share form instead of the \\?\UNC\ spelling. */
+  const wchar_t *out = buf;
+  wchar_t *result;
+  if (wcsncmp(buf, L"\\\\?\\UNC\\", 8) == 0) {
+    size_t rest = wcslen(buf + 8);
+    result = (wchar_t *)malloc((rest + 3) * sizeof(wchar_t));
+    if (!result) { free(buf); return NULL; }
+    result[0] = L'\\'; result[1] = L'\\';
+    memcpy(result + 2, buf + 8, (rest + 1) * sizeof(wchar_t));
+  } else {
+    if (wcsncmp(buf, L"\\\\?\\", 4) == 0) out += 4;
+    result = _wcsdup(out);
+  }
+  free(buf);
+  return result;
+}
+
+static HRESULT grant_one(const wchar_t *path, PSID sid, DWORD accessMask) {
   PACL oldDacl = NULL;
   PSECURITY_DESCRIPTOR sd = NULL;
   DWORD err = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
@@ -119,13 +157,37 @@ static HRESULT grant_path(const wchar_t *path, PSID sid, DWORD accessMask) {
   return HRESULT_FROM_WIN32(err);
 }
 
+static HRESULT grant_path(const wchar_t *path, PSID sid, DWORD accessMask) {
+  wchar_t *target = final_path(path);
+  if (!target) return E_OUTOFMEMORY;
+  if (_wcsicmp(target, path) == 0) {
+    HRESULT hr = grant_one(target, sid, accessMask);
+    free(target);
+    return hr;
+  }
+  /* The grant has to reach the target tree behind a junction/symlink; the link
+   * itself may also need its own ACE (its directory listing is checked before
+   * the reparse point is followed). Try the target first. If its DACL is not
+   * writable by us (a system-managed install such as Program Files, whose
+   * default ACL already lets an AppContainer read it), fall back to the link
+   * path so the grant still succeeds. */
+  HRESULT hr = grant_one(target, sid, accessMask);
+  if (SUCCEEDED(hr)) {
+    (void)grant_one(path, sid, accessMask); /* best effort */
+  } else {
+    hr = grant_one(path, sid, accessMask);
+  }
+  free(target);
+  return hr;
+}
+
 /* ---- AppContainer profile SID ------------------------------------------- */
 
 /* Remove every explicit ACE this SID holds on the path. Applies to the exact
  * path only: an ACE placed on the root with inheritance is propagated away by
  * Windows when the explicit root ACE is removed, so the whole subtree loses
  * the grant. Best effort: a path that disappeared before cleanup is fine. */
-static void revoke_path(const wchar_t *path, PSID sid) {
+static void revoke_one(const wchar_t *path, PSID sid) {
   PACL oldDacl = NULL;
   PSECURITY_DESCRIPTOR sd = NULL;
   DWORD err = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
@@ -145,6 +207,16 @@ static void revoke_path(const wchar_t *path, PSID sid) {
     LocalFree(newDacl);
   }
   LocalFree(sd);
+}
+
+static void revoke_path(const wchar_t *path, PSID sid) {
+  /* Mirror grant_path: undo the ACEs on the resolved target tree and on the
+   * link path itself (whichever of the two took the grant). */
+  wchar_t *target = final_path(path);
+  if (!target) return;
+  revoke_one(target, sid);
+  if (_wcsicmp(target, path) != 0) revoke_one(path, sid);
+  free(target);
 }
 
 static HRESULT ensure_profile(const wchar_t *name, PSID *outSid, int *created) {
