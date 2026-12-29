@@ -347,8 +347,25 @@ test.describe("Idea Tree race conditions", () => {
   test.describe.configure({ mode: "serial" });
   test.use({ locale: "en-US" });
 
+  /**
+   * E2E-META
+   * Purpose: Verify double Confirm/Send starts one Idea Tree research and one user run, double Pause/Continue issue single controls, simultaneous pause+end settles one terminal state without deadlock, and a late Continue response cannot revive an ended research.
+   * Steps:
+   *   1. Gate the isolated Linux R stack (agentExecutor=hyperbot, configured Bot/tool catalog, skills backend, ready Runner), start the local deterministic model stub and create a Project and Session with a stub-backed model.
+   *   2. Send an Idea Tree prompt from the composer and double-submit Confirm/Send; verify exactly one research and one user run, then double Pause and double Continue and verify one control request per action and the same research resumes.
+   *   3. Trigger pause and end simultaneously and verify one terminal state without deadlock; deliver a late Continue response after end and verify the research remains terminal with unchanged persisted state and recorded evidence.
+   * Environment: R layer: Linux real service stack with Hyperbot executor, Bot binding/tool catalog, skills backend and ready Runner, plus a local deterministic OpenAI-compatible model stub on 127.0.0.1; Desktop Vite entry on 4176.
+   * Type: mocked
+   * LLM: Local deterministic OpenAI-compatible HTTP stub; no external model or API key.
+   * WebSearch: none requested
+   * PaperSources: none requested
+   * MCP: none requested
+   * OtherExternal: Local API, Runner, HyperBot executor, research engine, sandbox and browser only.
+   * Credentials: E2E_API_TOKEN for the isolated stack; no external model credentials.
+   * CostSideEffects: No billable model calls; temporary Projects, Sessions, models and Idea Tree research are stopped and removed in finally.
+   */
   test("IDEA-RACE-01: double submits start once; pause+end settles once; late continue cannot revive", {
-    tag: ["@mocked", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@fixture:research"],
+    tag: ["@mocked", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap", "@fixture:research"],
   }, async ({ page }, testInfo) => {
     test.setTimeout(1_200_000);
     const headers = await requireStack(page, testInfo);
@@ -545,8 +562,9 @@ test.describe("Idea Tree race conditions", () => {
         stub!.releaseDesignAll();
         let finalView: IdeaResearchView | undefined;
         await expect.poll(async () => {
-          finalView = await getIdeaResearchView(page.request, fixture.session.id, firstId);
-          return finalView.research.status;
+          const view = await getIdeaResearchView(page.request, fixture.session.id, firstId);
+          finalView = view;
+          return view.research.status;
         }, { message: "simultaneous pause+end should settle to one terminal state", timeout: 90_000 }).toMatch(/^(paused|ended)$/u);
         expect(finalView!.research.pendingStop, "no pending stop remains after settlement").toBeFalsy();
         const settledStatus = finalView!.research.status;
@@ -694,8 +712,25 @@ test.describe("Idea Tree race conditions", () => {
     }
   });
 
+  /**
+   * E2E-META
+   * Purpose: Verify delayed Idea Tree list, panel and SSE responses from Session A cannot render in or overwrite Session B after switching, and duplicate terminal SSE frames for B are de-duplicated with stable counts.
+   * Steps:
+   *   1. Gate the isolated Linux R stack (agentExecutor=hyperbot, configured Bot/tool catalog, skills backend, ready Runner), start the local deterministic model stub and create two Projects/Sessions A and B with stub-backed models.
+   *   2. Start one held research in each Session and verify isolated lists and cards; hold A's list response while switching to B and verify only B renders, then hold A's panel get while switching to B and verify B's panel is not overwritten.
+   *   3. Hold A's SSE stream across the switch to B and release it; verify no A event renders in B, send duplicate terminal SSE frames for B and verify de-duplication and stable counts, then clean up and record evidence.
+   * Environment: R layer: Linux real service stack with Hyperbot executor, Bot binding/tool catalog, skills backend and ready Runner, plus a local deterministic OpenAI-compatible model stub on 127.0.0.1; Desktop Vite entry on 4176.
+   * Type: mocked
+   * LLM: Local deterministic OpenAI-compatible HTTP stub; no external model or API key.
+   * WebSearch: none requested
+   * PaperSources: none requested
+   * MCP: none requested
+   * OtherExternal: Local API, Runner, HyperBot executor, research engine, sandbox and browser only.
+   * Credentials: E2E_API_TOKEN for the isolated stack; no external model credentials.
+   * CostSideEffects: No billable model calls; temporary Projects, Sessions, models and Idea Tree research are stopped and removed in finally.
+   */
   test("IDEA-RACE-02: late list, panel and SSE responses stay in their Session; duplicate terminal frames are de-duplicated", {
-    tag: ["@mocked", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap", "@fixture:research"],
+    tag: ["@mocked", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@sandbox:bubblewrap", "@fixture:research"],
   }, async ({ page }, testInfo) => {
     test.setTimeout(1_200_000);
     const headers = await requireStack(page, testInfo);
