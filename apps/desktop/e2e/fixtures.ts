@@ -155,6 +155,13 @@ export interface MockOptions {
     reason?: string;
     truncated?: boolean;
     chains?: Record<string, JsonRecord>;
+    /** Per-scope answers for POST /api/memory/query/by-node-type, keyed
+     *  `${sessionId ?? "unscoped"}|${label}` (where `label` is a requested
+     *  node type). When a key matches, its hits/reason/truncated answer
+     *  instead of the single global list, so a spec can model a scoped miss
+     *  followed by an unscoped hit, a truncated page, or a per-session
+     *  failure. */
+    pages?: Record<string, { hits?: JsonRecord[]; reason?: string; truncated?: boolean }>;
   };
   /** 设置 › 科学记忆, and the `memoryGraph` the health probe reports. A write
    *  replaces only the fields it names, like the real route. */
@@ -184,6 +191,12 @@ export interface MockOptions {
    *  A spec uses this to watch the board pick up records while a run is live;
    *  a Session with no entry answers the one static fixture. */
   trajectoryFramesBySession?: Record<string, unknown[]>;
+  /** Per-Session trajectory detail records, keyed by entry id. Falls back to
+   *  `trajectoryFixture(sessionId)` when a Session or entry is absent. */
+  trajectoryDetailsBySession?: Record<string, Record<string, unknown>>;
+  /** Per-Session `GET .../trajectory/input-rows` request rows. Falls back to
+   *  `trajectoryFixture(sessionId)` when a Session is absent. */
+  trajectoryRequestsBySession?: Record<string, JsonRecord[]>;
   /** The catalog behind `GET .../subagents`, keyed by Session id. It is the only
    *  place a replayed child's steps live, so a spec that opens one needs both
    *  the snapshot in the run's log and the row here. */
@@ -220,6 +233,9 @@ export interface MockOptions {
    *  with no entry reads as the fixture's small CSV. A string is served as
    *  `text/plain`; `FileContent` carries bytes of its own type. */
   fileContents?: Record<string, FileContent | string>;
+  /** Workspace file reads that answer an HTTP error instead of bytes, keyed by
+   *  path. Defaults to 404 when the value is 404. */
+  fileStatusByPath?: Record<string, number>;
   /** External environments offered to the settings pane and the Session row. */
   externalEnvironments?: JsonRecord[];
   /** The Session's environment override: absent follows the global default,
@@ -1167,10 +1183,32 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       if (trajectoryExport && method === "GET") {
         const session = state.sessions.find((entry) => entry.id === trajectoryExport[1]);
         if (!session) return json(route, 404, { error: "Session not found" });
-        // The shape the API streams: a trajectory line, entries, a complete
-        // line. One of each is enough for a spec that checks the file's ends.
+        // The shape the API streams: a trajectory line, one entry line per
+        // indexed record and a complete line whose count matches the entries.
+        const frames = options.trajectoryFramesBySession?.[session.id];
+        const lastRead = Math.max(0, (trajectoryReads.get(session.id) ?? 1) - 1);
+        const frame = frames !== undefined && frames.length > 0 ? frames[Math.min(lastRead, frames.length - 1)] : undefined;
+        const exportFixture = trajectoryFixture(session.id);
+        const index = (frame ?? exportFixture.index) as {
+          capturedAt?: string;
+          entries?: JsonRecord[];
+          untimedEntries?: JsonRecord[];
+          historicalEntries?: JsonRecord[];
+          [key: string]: unknown;
+        };
+        const details = options.trajectoryDetailsBySession?.[session.id] ?? exportFixture.details;
+        const entries = [...(index.entries ?? []), ...(index.untimedEntries ?? index.historicalEntries ?? [])];
+        const records = entries.map((entry) => ({
+          type: "entry",
+          ...(details[String(entry.id)] ?? { entry, value: null }),
+        }));
+        const lines = [
+          JSON.stringify({ type: "trajectory", ...index }),
+          ...records.map((record) => JSON.stringify(record)),
+          JSON.stringify({ type: "complete", entries: records.length, capturedAt: index.capturedAt ?? CREATED_AT }),
+        ];
         return route.fulfill({
-          body: `${JSON.stringify({ type: "trajectory", schemaVersion: 1, sessionId: session.id, capturedAt: CREATED_AT, agents: [], entries: [], warnings: [] })}\n${JSON.stringify({ type: "complete", entries: 0, capturedAt: CREATED_AT })}\n`,
+          body: `${lines.join("\n")}\n`,
           headers: {
             "content-disposition": "attachment; filename=trajectory.ndjson",
             "content-type": "application/x-ndjson",
@@ -1194,7 +1232,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       const trajectoryDetail = /^\/api\/sessions\/([^/]+)\/trajectory\/detail$/.exec(path);
       if (trajectoryDetail && method === "GET") {
         const id = new URL(route.request().url()).searchParams.get("id") ?? "";
-        const detail = trajectoryFixture(trajectoryDetail[1]!).details[id];
+        const sessionId = trajectoryDetail[1]!;
+        const detail = options.trajectoryDetailsBySession?.[sessionId]?.[id]
+          ?? trajectoryFixture(sessionId).details[id];
         return detail === undefined
           ? json(route, 404, { error: "Trajectory entry not found" })
           : json(route, 200, detail);
@@ -1202,10 +1242,12 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       const trajectoryInputs = /^\/api\/sessions\/([^/]+)\/trajectory\/input-rows$/.exec(path);
       if (trajectoryInputs && method === "GET") {
         const ids = new Set(new URL(route.request().url()).searchParams.getAll("ids").flatMap((value) => value.split(",")));
-        const fixture = trajectoryFixture(trajectoryInputs[1]!);
+        const sessionId = trajectoryInputs[1]!;
+        const requests = options.trajectoryRequestsBySession?.[sessionId]
+          ?? trajectoryFixture(sessionId).requests;
         return json(route, 200, {
-          schemaVersion: 1, sessionId: trajectoryInputs[1],
-          requests: fixture.requests.filter((request) => ids.has(request.id)),
+          schemaVersion: 1, sessionId,
+          requests: requests.filter((request) => ids.has(String(request.id))),
         });
       }
 
@@ -1491,6 +1533,26 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       }
 
       if (path === "/api/memory/query/by-node-type" && method === "POST") {
+        const request = JSON.parse(body ?? "{}") as { node_types?: string[]; session_id?: string };
+        if (!state.memorySettings.enabled) {
+          return json(route, 200, { hits: [], total: 0, truncated: false, reason: "memory_graph_disabled" });
+        }
+        const scope = request.session_id ?? "unscoped";
+        const labels = request.node_types ?? [];
+        const keys = labels.map((label) => `${scope}|${label}`);
+        const matched = keys.filter((key) => options.memory?.pages?.[key] !== undefined);
+        if (matched.length > 0) {
+          const pages = matched.map((key) => options.memory!.pages![key]!);
+          const hits = pages.flatMap((page) => page.hits ?? []);
+          const failure = pages.find((page) => page.reason !== undefined);
+          const truncated = pages.some((page) => page.truncated === true);
+          return json(route, 200, {
+            hits,
+            total: hits.length,
+            truncated,
+            ...(failure?.reason === undefined ? {} : { reason: failure.reason }),
+          });
+        }
         const hits = state.memoryHits;
         return json(route, 200, {
           hits,
@@ -1509,16 +1571,29 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         if (input.node_type !== "Evidence" || typeof input.node_id !== "string") {
           return json(route, 400, { code: "node_type_not_deletable", error: "node_type must be Evidence" });
         }
+        if (!state.memorySettings.enabled) {
+          return json(route, 409, { code: "memory_graph_disabled", error: "Scientific memory is not enabled" });
+        }
         const index = state.memoryHits.findIndex((hit) => hit.label === "Evidence"
           && hit.id === input.node_id
           && (input.session_id === undefined || hit.sessionId === input.session_id));
         if (index < 0) return json(route, 404, { code: "node_not_found", error: "Memory node not found" });
         state.memoryHits.splice(index, 1);
+        for (const page of Object.values(options.memory?.pages ?? {})) {
+          const pageHits = page.hits ?? [];
+          const pageIndex = pageHits.findIndex((hit) => hit.label === "Evidence"
+            && hit.id === input.node_id
+            && (input.session_id === undefined || hit.sessionId === input.session_id));
+          if (pageIndex >= 0) pageHits.splice(pageIndex, 1);
+        }
         return json(route, 200, { status: "healthy", deleted: 1 });
       }
 
       if (path === "/api/memory/query/chain" && method === "POST") {
         const input = JSON.parse(body ?? "{}") as { kind?: string; node_id?: string };
+        if (!state.memorySettings.enabled) {
+          return json(route, 200, { edges: [], nodes: [], total: 0, truncated: false, reason: "memory_graph_disabled" });
+        }
         const answer = options.memory?.chains?.[`${input.node_id ?? ""}|${input.kind ?? ""}`] ?? {};
         // The real chain always includes its source node; a fixture that wants
         // one says so, and the surface filters it out again by id.
@@ -1628,6 +1703,10 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       const file = /^\/api\/sessions\/([^/]+)\/file$/.exec(path);
       if (file && method === "GET") {
         const wanted = url.searchParams.get("path") ?? "";
+        const forced = options.fileStatusByPath?.[wanted];
+        if (forced !== undefined) {
+          return json(route, forced, { error: forced === 404 ? "Workspace file not found" : "Workspace file read failed" });
+        }
         const entry = options.fileContents?.[wanted];
         const body = typeof entry === "string" ? entry : entry?.body ?? "a,b\n1,2\n";
         const contentType = typeof entry === "string" ? "text/plain" : entry?.contentType ?? "text/plain";

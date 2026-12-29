@@ -12,26 +12,29 @@
 // limitations under the License.
 
 /**
- * Helpers restored for the archived M07 Windows installed-client provenance
- * case (`E2E-M07-REQ-01`).
+ * Shared helpers for the M07 Windows installed-client + HyperBot journeys
+ * (`E2E-M07-WIN-01`..`WIN-21`, `E2E-M07-14`, `E2E-M07-25`, `E2E-M07-35`).
  *
- * Only the helpers the restored case needs are kept here. They launch the
- * installed client with isolated userData/dataDir directories, seed the
- * production Store/CAS while the client is stopped and talk to the bundled
- * memory-graph sidecar. Nothing here masks a product failure as a mock pass.
+ * Everything here is test infrastructure: it launches the installed client
+ * with isolated userData/dataDir directories, seeds the installed dataDir with
+ * the production Store/CAS while the client is stopped, talks to the bundled
+ * memory-graph sidecar, stubs the native save dialog in the main process and
+ * scans test output/logs for credentials without printing them.
  */
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { expect, type Page, type TestInfo } from "@playwright/test";
+import { expect, type ElectronApplication, type Page, type TestInfo } from "@playwright/test";
 
 import {
   configureModelThroughFirstRunUi,
   createPackagedTestDirectory,
+  ensureModelSelectedInWindow,
   launchPackagedClient,
+  openNewSessionThroughUi,
   readConfiguredModelProfileId,
   resolvePackagedExecutable,
   skipBlocked,
@@ -39,6 +42,8 @@ import {
   type LocalOpenAiStub,
   type PackagedClientHandle,
 } from "./support.ts";
+
+export { skipBlocked } from "./support.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(here, "../..");
@@ -395,11 +400,78 @@ export async function sidecarUploadFile(
   expect(response.status, `observe/upload-file: ${response.text}`).toBe(200);
 }
 
+export async function sidecarSeedEvidence(
+  origin: string,
+  info: TestInfo,
+  body: Record<string, unknown>,
+): Promise<string> {
+  const response = await memorySidecar(origin, info, "/persist/evidence", body);
+  expect(response.status, `persist/evidence: ${response.text}`).toBe(200);
+  const result = response.json as { evidence_id?: string };
+  expect(result.evidence_id, response.text).toMatch(/^[0-9a-f-]{36}$/u);
+  return result.evidence_id!;
+}
+
 export async function selectSession(win: Page, title: string): Promise<void> {
   const row = win.locator(".side-row.side-sub").filter({ hasText: title }).first();
   await expect(row, `Session row ${title} must be visible`).toBeVisible({ timeout: 60_000 });
   await row.locator(".side-session").click();
   await expect(win.locator(".task-head-title")).toHaveText(title, { timeout: 30_000 });
+}
+
+export async function ensureSelectedModel(
+  client: PackagedClientHandle,
+  win: Page,
+  stub: LocalOpenAiStub,
+): Promise<string> {
+  const modelProfileId = await readConfiguredModelProfileId(client, stub.model);
+  await ensureModelSelectedInWindow(win, modelProfileId);
+  return modelProfileId;
+}
+
+export async function openNewSession(win: Page): Promise<string> {
+  await openNewSessionThroughUi(win);
+  const sessionId = await win.locator("main[data-session-id]").getAttribute("data-session-id");
+  expect(sessionId).toBeTruthy();
+  return sessionId!;
+}
+
+export async function sendTurn(win: Page, prompt: string, expectedReply?: string): Promise<void> {
+  const composer = win.locator("#composer-textarea");
+  await expect(composer).toBeEnabled({ timeout: 30_000 });
+  await composer.fill(prompt);
+  await composer.press("Enter");
+  if (expectedReply !== undefined) {
+    await expect(win.getByText(expectedReply, { exact: true }).first()).toBeVisible({ timeout: 90_000 });
+  }
+}
+
+export async function runsOf(client: PackagedClientHandle, sessionId: string): Promise<Array<{
+  id: string;
+  prompt?: string;
+  status: string;
+}>> {
+  return apiJson<Array<{ id: string; prompt?: string; status: string }>>(
+    client,
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs`,
+  );
+}
+
+export async function waitForRunStatus(
+  client: PackagedClientHandle,
+  sessionId: string,
+  expected: string | readonly string[],
+  timeoutMs = 90_000,
+): Promise<Array<{ id: string; prompt?: string; status: string }>> {
+  const wanted = Array.isArray(expected) ? expected : [expected];
+  const deadline = Date.now() + timeoutMs;
+  let last: Array<{ id: string; prompt?: string; status: string }> = [];
+  while (Date.now() < deadline) {
+    last = await runsOf(client, sessionId);
+    if (last.length > 0 && last.some((run) => wanted.includes(run.status))) return last;
+    await new Promise((done) => setTimeout(done, 1_000));
+  }
+  throw new Error(`Run for ${sessionId} did not reach ${wanted.join("/")}; last=${JSON.stringify(last.map((run) => run.status))}`);
 }
 
 export async function openWorkspacePanel(win: Page): Promise<void> {
@@ -423,6 +495,33 @@ export async function openReport(win: Page, reportName: string, expectedText?: s
 
 export function reportChip(win: Page, alias: string) {
   return win.locator(".workspace-panel .graph-chip").filter({ hasText: alias }).first();
+}
+
+export async function openTrajectoryView(win: Page): Promise<void> {
+  const trajectory = win.locator(".trajectory");
+  const toggle = win.locator(".view-toggle").getByRole("button", { name: "轨迹", exact: true });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await trajectory.isVisible().catch(() => false)) return;
+    await expect(toggle).toBeVisible({ timeout: 30_000 });
+    if (await toggle.getAttribute("aria-pressed").catch(() => null) === "true") break;
+    try {
+      // The conversation can update and replace the toggle while clicking.
+      await toggle.click({ timeout: 5_000 });
+    } catch {
+      await win.waitForTimeout(150);
+    }
+  }
+  // Opening the trajectory replaces the view toggle, so wait for the board.
+  await expect(trajectory).toBeVisible({ timeout: 30_000 });
+}
+
+export async function exportTrajectoryFrom(win: Page, title: string): Promise<void> {
+  const row = win.locator(".side-row.side-sub").filter({ hasText: title }).first();
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.hover();
+  await row.getByRole("button", { name: "会话菜单", exact: true }).click();
+  await win.getByRole("menuitem", { name: "导出", exact: true }).hover();
+  await win.getByRole("menuitem", { name: "导出轨迹" }).click();
 }
 
 /**
@@ -484,6 +583,257 @@ export async function collectUiDownload(win: Page, action: () => Promise<void>):
   }
 }
 
+export function parseNdjson(body: string | Buffer): {
+  entries: Record<string, unknown>[];
+  footer: Record<string, unknown>;
+  header: Record<string, unknown>;
+} {
+  const text = typeof body === "string" ? body : body.toString("utf8");
+  const lines = text.trimEnd().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+  return { entries: lines.slice(1, -1), footer: lines.at(-1)!, header: lines[0]! };
+}
+
+export async function apiExport(client: PackagedClientHandle, sessionId: string): Promise<Buffer> {
+  const response = await apiResponse(client, `/api/sessions/${encodeURIComponent(sessionId)}/trajectory/export`);
+  expect(response.status, `export ${sessionId}: ${response.text}`).toBe(200);
+  return response.bytes;
+}
+
+export function partsIn(directory: string): string[] {
+  try {
+    return readdirSync(directory).filter((name) => name.endsWith(".part"));
+  } catch {
+    return [];
+  }
+}
+
+export interface SaveDialogCall {
+  buttonLabel?: string;
+  defaultPath?: string;
+  filters?: Array<{ extensions: string[]; name: string }>;
+  properties?: string[];
+  title?: string;
+}
+
+export type SaveDialogStep =
+  | { kind: "cancel" }
+  | { kind: "path"; path: string }
+  | { kind: "pending" };
+
+interface SaveDialogState {
+  calls: SaveDialogCall[];
+  pending: Array<{ options: SaveDialogCall; resolve: (value: { canceled: boolean; filePath?: string }) => void }>;
+  plan: SaveDialogStep[];
+  revealed: string[];
+}
+
+/** Install the main-process save dialog + shell reveal stubs once per app launch. */
+export async function installExportDialogStubs(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ dialog, shell }) => {
+    const store = globalThis as typeof globalThis & {
+      __m07WinDialog?: {
+        calls: Array<Record<string, unknown>>;
+        pending: Array<{ options: Record<string, unknown>; resolve: (value: { canceled: boolean; filePath?: string }) => void }>;
+        plan: Array<Record<string, unknown>>;
+        revealed: string[];
+      };
+    };
+    store.__m07WinDialog = { calls: [], pending: [], plan: [], revealed: [] };
+    dialog.showSaveDialog = async (_window: unknown, options: unknown) => {
+      const state = store.__m07WinDialog!;
+      state.calls.push((options ?? {}) as Record<string, unknown>);
+      const step = state.plan.shift() ?? { kind: "cancel" };
+      if (step.kind === "cancel") return { canceled: true, filePath: "" };
+      if (step.kind === "pending") {
+        return await new Promise<{ canceled: boolean; filePath?: string }>((resolve) => {
+          state.pending.push({ options: (options ?? {}) as Record<string, unknown>, resolve });
+        });
+      }
+      return { canceled: false, filePath: String(step.path ?? "") };
+    };
+    shell.showItemInFolder = (target: string) => {
+      store.__m07WinDialog!.revealed.push(target);
+    };
+  });
+}
+
+export async function setSaveDialogPlan(app: ElectronApplication, steps: SaveDialogStep[]): Promise<void> {
+  await app.evaluate((_electron, plan) => {
+    (globalThis as { __m07WinDialog?: { plan: unknown[] } }).__m07WinDialog!.plan = plan as unknown[];
+  }, steps);
+}
+
+export async function saveDialogCalls(app: ElectronApplication): Promise<SaveDialogCall[]> {
+  return app.evaluate(() => (globalThis as { __m07WinDialog?: { calls: SaveDialogCall[] } }).__m07WinDialog?.calls ?? []);
+}
+
+export async function pendingSaveDialogs(app: ElectronApplication): Promise<number> {
+  return app.evaluate(() => (globalThis as { __m07WinDialog?: { pending: unknown[] } }).__m07WinDialog?.pending.length ?? 0);
+}
+
+export async function resolveSaveDialog(
+  app: ElectronApplication,
+  index: number,
+  result: { canceled: boolean; filePath?: string },
+): Promise<void> {
+  await app.evaluate((_electron, args) => {
+    const state = (globalThis as {
+      __m07WinDialog?: { pending: Array<{ resolve: (value: { canceled: boolean; filePath?: string }) => void }> };
+    }).__m07WinDialog!;
+    state.pending[args.index]?.resolve(args.result);
+  }, { index, result });
+}
+
+export async function revealedPaths(app: ElectronApplication): Promise<string[]> {
+  return app.evaluate(() => (globalThis as { __m07WinDialog?: { revealed: string[] } }).__m07WinDialog?.revealed ?? []);
+}
+
+export interface ExportHistoryRow {
+  bytes: number;
+  directory: string;
+  exists: boolean;
+  filename: string;
+  id: string;
+  level?: string;
+  projectId?: string;
+  savedAt: string;
+  sessionId?: string;
+  sessionTitle?: string;
+  token: string;
+}
+
+export async function exportHistory(app: ElectronApplication): Promise<ExportHistoryRow[]> {
+  return app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
+      "window.sdShell.exportHistory.list()",
+    )) as Promise<ExportHistoryRow[]>;
+}
+
+export async function openExportHistorySettings(win: Page): Promise<ReturnType<Page["locator"]>> {
+  await win.getByRole("button", { name: "设置", exact: true }).click();
+  const settings = win.getByRole("dialog", { name: "设置" });
+  await settings.getByRole("button", { name: "导出记录" }).click();
+  const pane = settings.locator(".export-history-settings");
+  await expect(pane).toBeVisible();
+  return pane;
+}
+
+/** Seed a Session run's `session-runs` record and `run-events` JSONL streams offline. */
+export function seedTrajectoryRun(
+  dataDir: string,
+  sessionId: string,
+  runId: string,
+  records: Array<{ event: unknown; sequence?: number; createdAt?: string } | string>,
+  options: { prompt?: string; status?: string; streams?: Record<string, string[]> } = {},
+): void {
+  const runsDir = join(dataDir, "session-runs");
+  mkdirSync(runsDir, { recursive: true });
+  const runsPath = join(runsDir, `${sessionId}.json`);
+  let runs: Array<Record<string, unknown>> = [];
+  if (existsSync(runsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(runsPath, "utf8")) as unknown;
+      if (Array.isArray(parsed)) runs = parsed.filter((entry) => (entry as { id?: string }).id !== runId) as Array<Record<string, unknown>>;
+    } catch {
+      runs = [];
+    }
+  }
+  runs.push({
+    createdAt: "2026-12-01T10:00:00.000Z",
+    id: runId,
+    prompt: options.prompt ?? "Owned seeded trajectory run",
+    queueOrder: runs.length + 1,
+    sessionId,
+    settingsSnapshot: {},
+    status: options.status ?? "completed",
+  });
+  writeFileSync(runsPath, JSON.stringify(runs), "utf8");
+  const dir = join(dataDir, "run-events", sessionId, runId);
+  mkdirSync(dir, { recursive: true });
+  const lines = records.map((record, index) => {
+    if (typeof record === "string") return record;
+    return JSON.stringify({
+      createdAt: record.createdAt ?? "2026-12-01T10:00:01.000Z",
+      event: record.event,
+      sequence: record.sequence ?? index + 1,
+    });
+  });
+  writeFileSync(join(dir, "main.jsonl"), `${lines.join("\n")}\n`, "utf8");
+  for (const [stream, items] of Object.entries(options.streams ?? {})) {
+    writeFileSync(join(dir, `${stream}.jsonl`), `${items.join("\n")}\n`, "utf8");
+  }
+}
+
+export function workspacePathOf(dataDir: string, projectId: string, sessionId: string): string {
+  return join(dataDir, "projects", projectId, "sessions", sessionId, "workspace");
+}
+
+/** Replay a local memory-graph JSONL store into its live nodes/edges. */
+export function replayLocalMemoryGraph(dataDir: string): {
+  edges: Map<string, { dst: string; props: Record<string, unknown>; src: string; type: string }>;
+  files: { edges: string; nodes: string };
+  nodes: Map<string, { labels: string[]; props: Record<string, unknown> }>;
+} {
+  const dir = join(dataDir, "memory-graph");
+  const files = { edges: join(dir, "edges.jsonl"), nodes: join(dir, "nodes.jsonl") };
+  const nodes = new Map<string, { labels: string[]; props: Record<string, unknown> }>();
+  const edges = new Map<string, { dst: string; props: Record<string, unknown>; src: string; type: string }>();
+  const replay = (path: string, callback: (record: Record<string, unknown>) => void) => {
+    if (!existsSync(path)) return;
+    for (const raw of readFileSync(path, "utf8").split(/\r?\n/u)) {
+      if (!raw.trim()) continue;
+      let record: Record<string, unknown>;
+      try { record = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
+      if (typeof record.id !== "string") continue;
+      callback(record);
+    }
+  };
+  replay(files.nodes, (record) => {
+    if (record.deleted === true) nodes.delete(record.id as string);
+    else if (Array.isArray(record.labels)) nodes.set(record.id as string, {
+      labels: (record.labels as string[]).slice(),
+      props: (record.props ?? {}) as Record<string, unknown>,
+    });
+  });
+  replay(files.edges, (record) => {
+    if (record.deleted === true) edges.delete(record.id as string);
+    else if (typeof record.src === "string" && typeof record.dst === "string") edges.set(record.id as string, {
+      dst: record.dst, props: (record.props ?? {}) as Record<string, unknown>,
+      src: record.src, type: String(record.type ?? ""),
+    });
+  });
+  return { edges, files, nodes };
+}
+
+const TEXT_EXTENSIONS = new Set([".log", ".jsonl", ".json", ".txt", ".ndjson"]);
+
+/** Recursively scan text/log files for secrets; returns relative names only, never contents. */
+export function scanFilesForSecrets(root: string, secrets: readonly string[]): string[] {
+  const needles = secrets.map((value) => value.trim()).filter((value) => value.length > 0);
+  if (needles.length === 0) return [];
+  const hits: string[] = [];
+  const walk = (dir: string) => {
+    let entries: string[];
+    try { entries = readdirSync(dir); } catch { return; }
+    for (const name of entries) {
+      if (name === "auth-token" || name === "secrets" || name === "node_modules" || name === "Local Storage" || name === "Session Storage" || name === "IndexedDB" || name === "Cache" || name === "Code Cache" || name === "GPUCache") continue;
+      const path = join(dir, name);
+      let info;
+      try { info = statSync(path); } catch { continue; }
+      if (info.isDirectory()) { walk(path); continue; }
+      if (!info.isFile() || info.size > 8 * 1024 * 1024) continue;
+      if (!TEXT_EXTENSIONS.has(extname(name).toLowerCase()) && !name.endsWith(".log")) continue;
+      let text: string;
+      try { text = readFileSync(path, "utf8"); } catch { continue; }
+      if (needles.some((needle) => text.includes(needle))) {
+        hits.push(relative(root, path).replaceAll("\\", "/"));
+      }
+    }
+  };
+  walk(root);
+  return hits;
+}
+
 /** Assert no configured credential appears in the given texts. */
 export function assertNoSecretText(texts: readonly string[], secrets: readonly string[]): void {
   for (const secret of secrets.map((value) => value.trim()).filter((value) => value.length > 0)) {
@@ -501,4 +851,172 @@ export async function createStub(options: {
   streamDelayMs?: number;
 } = {}): Promise<LocalOpenAiStub> {
   return await startLocalOpenAiStub(options);
+}
+
+export function memoryHitIds(response: unknown): string[] {
+  return ((response as { hits?: Array<{ id: string }> })?.hits ?? []).map((hit) => hit.id);
+}
+
+export async function queryMemory(
+  client: PackagedClientHandle,
+  nodeTypes: string[],
+  sessionId?: string,
+): Promise<{ hits: Array<Record<string, unknown>>; reason?: string; truncated?: boolean }> {
+  return apiJson<{ hits: Array<Record<string, unknown>>; reason?: string; truncated?: boolean }>(
+    client,
+    "/api/memory/query/by-node-type",
+    { body: { ...(sessionId === undefined ? {} : { session_id: sessionId }), node_types: nodeTypes } },
+  );
+}
+
+export function note(info: TestInfo, description: string): void {
+  info.annotations.push({ type: "NOTE", description });
+}
+
+/* ── Trajectory / export helpers shared by the M07 Windows journeys ─────── */
+
+export interface M07WinTrajectoryEntry {
+  agentId: string;
+  callId?: string;
+  contextId?: string;
+  endTime?: string;
+  eventType?: string;
+  id: string;
+  kind: string;
+  label: string;
+  preview?: string;
+  requestExecutionId?: string;
+  resultPreview?: string;
+  runId?: string;
+  sequence?: number;
+  streamId?: string;
+  timestamp: string | null;
+  turn?: number;
+  usage?: { input?: number; output?: number; reasoning?: number };
+}
+
+export interface M07WinTrajectoryIndex {
+  agents: Array<{ id: string; label: string; parentId?: string; parentRunId?: string }>;
+  capturedAt: string;
+  entries: M07WinTrajectoryEntry[];
+  historicalEntries?: M07WinTrajectoryEntry[];
+  schemaVersion: 1;
+  sessionId: string;
+  untimedEntries?: M07WinTrajectoryEntry[];
+  warnings: string[];
+}
+
+export interface M07WinTrajectoryDetail {
+  context?: { input?: unknown };
+  entry: M07WinTrajectoryEntry;
+  value: Record<string, unknown>;
+}
+
+export async function trajectoryIndex(client: PackagedClientHandle, sessionId: string): Promise<M07WinTrajectoryIndex> {
+  return apiJson<M07WinTrajectoryIndex>(client, `/api/sessions/${encodeURIComponent(sessionId)}/trajectory`);
+}
+
+export async function trajectoryDetail(
+  client: PackagedClientHandle,
+  sessionId: string,
+  entryId: string,
+): Promise<M07WinTrajectoryDetail> {
+  return apiJson<M07WinTrajectoryDetail>(
+    client,
+    `/api/sessions/${encodeURIComponent(sessionId)}/trajectory/detail?id=${encodeURIComponent(entryId)}`,
+  );
+}
+
+export function allTrajectoryEntries(index: M07WinTrajectoryIndex): M07WinTrajectoryEntry[] {
+  return [...index.entries, ...(index.untimedEntries ?? index.historicalEntries ?? [])];
+}
+
+/** One line of a run's JSONL stream (main/subagent/tool) for offline seeding. */
+export function trajectoryEventLine(
+  sequence: number,
+  createdAt: string,
+  event: Record<string, unknown>,
+): string {
+  return JSON.stringify({ createdAt, event, sequence });
+}
+
+/** Seed one run's JSONL streams (main and any `subagent-*` / `tool-*` streams).
+ *
+ * Model replies are stored in the production shape: an `agent.record` event
+ * naming `model.completed` plus a CAS `AgentEventPayload` reference. Older
+ * inline `model.completed` events remain readable but carry no index preview
+ * or usage, so seeding them that way would test a format the product no
+ * longer writes. */
+export async function seedTrajectoryStreams(
+  dataDir: string,
+  sessionId: string,
+  runId: string,
+  streams: Record<string, string[]>,
+  options: { createdAt?: string; prompt?: string; queueOrder?: number; status?: string } = {},
+): Promise<void> {
+  const { VersionStore } = (await import(pathToFileURL(resolve(REPO_ROOT, "packages/cas/dist/index.js")).href)) as {
+    VersionStore: new (dataDir: string) => { putJsonRecord(kind: string, value: unknown): Promise<unknown> };
+  };
+  const versions = new VersionStore(dataDir);
+  const runsDir = join(dataDir, "session-runs");
+  mkdirSync(runsDir, { recursive: true });
+  const runsPath = join(runsDir, `${sessionId}.json`);
+  let runs: Array<Record<string, unknown>> = [];
+  if (existsSync(runsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(runsPath, "utf8")) as unknown;
+      if (Array.isArray(parsed)) runs = parsed.filter((entry) => (entry as { id?: string }).id !== runId) as Array<Record<string, unknown>>;
+    } catch {
+      runs = [];
+    }
+  }
+  runs.push({
+    createdAt: options.createdAt ?? "2026-12-01T10:00:00.000Z",
+    id: runId,
+    prompt: options.prompt ?? "Owned seeded trajectory run",
+    queueOrder: options.queueOrder ?? runs.length + 1,
+    sessionId,
+    settingsSnapshot: {},
+    status: options.status ?? "completed",
+  });
+  runs.sort((left, right) => Number(left.queueOrder) - Number(right.queueOrder));
+  writeFileSync(runsPath, JSON.stringify(runs), "utf8");
+  const dir = join(dataDir, "run-events", sessionId, runId);
+  mkdirSync(dir, { recursive: true });
+  for (const [stream, lines] of Object.entries(streams)) {
+    const normalized: string[] = [];
+    for (const line of lines) {
+      const parsed = JSON.parse(line) as { createdAt: string; event: Record<string, unknown>; sequence: number };
+      if (parsed.event.type === "model.completed") {
+        const { type: _type, evidence, ...payload } = parsed.event;
+        const payloadRef = await versions.putJsonRecord("AgentEventPayload", payload);
+        normalized.push(JSON.stringify({
+          ...parsed,
+          event: { type: "agent.record", name: "model.completed", payloadRef, evidence },
+        }));
+      } else {
+        normalized.push(line);
+      }
+    }
+    writeFileSync(join(dir, `${stream}.jsonl`), normalized.length === 0 ? "" : `${normalized.join("\n")}\n`, "utf8");
+  }
+}
+
+/** Read the bytes a blob: URL in the renderer points at (for SourceFile previews). */
+export async function blobUrlBytes(win: Page, url: string): Promise<Buffer> {
+  const bytes = await win.evaluate(async (target) => {
+    const response = await fetch(target);
+    return Array.from(new Uint8Array(await response.arrayBuffer()));
+  }, url);
+  return Buffer.from(bytes);
+}
+
+/** A secret scan limited to the given log-like roots (never the seeded dataDir itself). */
+export function scanLogDirsForSecrets(roots: readonly string[], secrets: readonly string[]): string[] {
+  return roots.flatMap((root) => (existsSync(root) ? scanFilesForSecrets(root, secrets) : []));
+}
+
+export function jsonlLines(text: string): Record<string, unknown>[] {
+  return text.trimEnd().split("\n").filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
