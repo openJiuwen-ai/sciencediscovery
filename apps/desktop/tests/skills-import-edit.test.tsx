@@ -284,6 +284,60 @@ test("a Git inspection pins the commit and never overwrites without the revision
   } finally { await act(async () => { view.unmount(); }); }
 });
 
+test("https, ssh and scp-style remotes pass the local check and reach inspection", async () => {
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+  const urls = [
+    "https://git.example.test/org/skills.git",
+    "ssh://git.example.test/org/skills.git",
+    "git@github.com:org/skills.git",
+  ];
+  for (const url of urls) {
+    const stub = new StubClient().reply({ candidates: [], commit, repositoryUrl: url });
+    const view = await mount(
+      <SkillGitImportView client={stub.asClient()} onCancel={() => {}} onStart={async () => {}} />,
+    );
+    try {
+      const input = view.root.findAllByType("input")
+        .find((node) => node.props["aria-label"] === TEXT.settings.skills.git.url);
+      assert.ok(input);
+      await act(async () => { input.props.onChange({ target: { value: url } }); });
+      await act(async () => { buttonWithText(view, TEXT.settings.skills.git.inspect).props.onClick(); });
+      await settle();
+
+      assert.equal(stub.calls.length, 1, `${url} was refused locally`);
+      assert.equal(stub.calls[0]?.path, "/api/skills/import-git/inspect");
+      assert.equal((json(requestAt(stub, 0)) as { repositoryUrl?: string }).repositoryUrl, url);
+    } finally { await act(async () => { view.unmount(); }); }
+  }
+});
+
+test("http, malformed, hostless and credentialed URLs are refused locally with an actionable message", async () => {
+  const cases: Array<[string, string]> = [
+    ["http://git.example.test/org/skills.git", TEXT.settings.skills.gitDialog.unsupportedProtocol],
+    ["ftp://git.example.test/org/skills.git", TEXT.settings.skills.gitDialog.unsupportedProtocol],
+    ["not a repository", TEXT.settings.skills.gitDialog.invalidUrl],
+    ["ssh:///org/skills.git", TEXT.settings.skills.gitDialog.missingHost],
+    ["https://token@example.org/private.git", TEXT.settings.skills.gitDialog.credentialsInUrl],
+  ];
+  for (const [url, expected] of cases) {
+    const stub = new StubClient();
+    const view = await mount(
+      <SkillGitImportView client={stub.asClient()} onCancel={() => {}} onStart={async () => {}} />,
+    );
+    try {
+      const input = view.root.findAllByType("input")
+        .find((node) => node.props["aria-label"] === TEXT.settings.skills.git.url);
+      assert.ok(input);
+      await act(async () => { input.props.onChange({ target: { value: url } }); });
+      await act(async () => { buttonWithText(view, TEXT.settings.skills.git.inspect).props.onClick(); });
+      await settle();
+
+      assert.equal(stub.calls.length, 0, `${url} was sent to inspection`);
+      assert.ok(JSON.stringify(view.toJSON()).includes(expected), `${url} did not show its refusal message`);
+    } finally { await act(async () => { view.unmount(); }); }
+  }
+});
+
 const gitRows = (from: number, to: number) => Array.from({ length: to - from }, (_, offset) => ({
   description: `Skill ${from + offset}`,
   diagnostics: [],
