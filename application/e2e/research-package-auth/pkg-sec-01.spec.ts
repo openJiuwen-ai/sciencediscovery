@@ -126,8 +126,21 @@ test("PKG-SEC-01 malicious research packages are rejected without writing outsid
   const dataDir = join(isolatedRoot, "data");
   const sentinelPath = join(isolatedRoot, sentinelName);
   const driveRoot = parse(isolatedRoot).root;
-  const posixRootSentinel = join(driveRoot, absoluteSentinelName);
-  const windowsRootSentinel = join(driveRoot, windowsSentinelName);
+  // A leading `/` resolves against the drive of the process that handles the
+  // tar entry, while `SD_E2E_TEMP_ROOT` may live on another drive (the L5
+  // workflow maps it to S:). Cover every drive root the client, the runner
+  // or the isolated test directory can resolve an absolute entry against.
+  const rootDirectories = [...new Set([
+    driveRoot,
+    parse(process.cwd()).root,
+    parse(environment.executable).root,
+  ])];
+  const rootSentinelPaths = (name: string): string[] => rootDirectories.map(root => join(root, name));
+  const posixRootSentinels = rootSentinelPaths(absoluteSentinelName);
+  const windowsRootSentinels = rootSentinelPaths(windowsSentinelName);
+  const posixRootSentinel = posixRootSentinels[0] ?? join(driveRoot, absoluteSentinelName);
+  const windowsRootSentinel = windowsRootSentinels[0] ?? join(driveRoot, windowsSentinelName);
+  const windowsAbsoluteEntryPath = `${driveRoot.replaceAll("\\", "/")}${windowsSentinelName}`;
 
   try {
     mkdirSync(isolatedRoot, { recursive: true });
@@ -157,12 +170,13 @@ test("PKG-SEC-01 malicious research packages are rejected without writing outsid
       userDataDir,
       dataDir,
       sentinelPath,
-      posixRootSentinel,
-      windowsRootSentinel,
+      rootDirectories,
+      posixRootSentinels,
+      windowsRootSentinels,
     });
 
-    expect(existsSync(posixRootSentinel), "drive-root POSIX sentinel must not exist before the test").toBe(false);
-    expect(existsSync(windowsRootSentinel), "drive-root Windows sentinel must not exist before the test").toBe(false);
+    expect(posixRootSentinels.filter(path => existsSync(path)), "drive-root POSIX sentinels must not exist before the test").toEqual([]);
+    expect(windowsRootSentinels.filter(path => existsSync(path)), "drive-root Windows sentinels must not exist before the test").toEqual([]);
 
     const modelName = `PKG-SEC-01 local ${stamp}`;
     const model = await registerModel(client, { apiToken: stub.apiToken, baseUrl: stub.baseUrl, model: stub.model, name: modelName });
@@ -245,7 +259,7 @@ test("PKG-SEC-01 malicious research packages are rejected without writing outsid
         name: "absolute-windows",
         attack: "tar entry path uses a Windows drive-absolute path",
         mutation: {
-          path: `C:/${windowsSentinelName}`,
+          path: windowsAbsoluteEntryPath,
           type: "0",
           content: Buffer.from(`malicious windows absolute payload ${stamp}\n`, "utf8"),
         },
@@ -342,8 +356,8 @@ test("PKG-SEC-01 malicious research packages are rejected without writing outsid
       expect(suspiciousNewFiles, `${variant.name}: rejected package must not create files in the target data directory`).toEqual([]);
       expect(readFileSync(sentinelPath, "utf8"), `${variant.name}: outside sentinel must not be overwritten`).toBe(sentinelBefore);
       expect(sha256File(sentinelPath), `${variant.name}: outside sentinel hash must not change`).toBe(sentinelShaBefore);
-      expect(existsSync(posixRootSentinel), `${variant.name}: POSIX absolute target must not be written`).toBe(false);
-      expect(existsSync(windowsRootSentinel), `${variant.name}: Windows absolute target must not be written`).toBe(false);
+      expect(posixRootSentinels.filter(path => existsSync(path)), `${variant.name}: POSIX absolute target must not be written`).toEqual([]);
+      expect(windowsRootSentinels.filter(path => existsSync(path)), `${variant.name}: Windows absolute target must not be written`).toEqual([]);
       const namedInIsolatedRoot = findNamedEntries(isolatedRoot, name => /pkg-sec-01/iu.test(name), new Set(["userData"]));
       expect(namedInIsolatedRoot, `${variant.name}: only the pre-created outside sentinel may carry the attack name`).toEqual([sentinelName]);
       expect(readdirSync(isolatedRoot).sort(), `${variant.name}: isolated root must keep its top-level entries`).toEqual(topLevelBefore);
@@ -362,7 +376,10 @@ test("PKG-SEC-01 malicious research packages are rejected without writing outsid
           unchanged: true,
           sha256: sha256File(sentinelPath),
         },
-        rootSentinelsAbsent: { posix: !existsSync(posixRootSentinel), windows: !existsSync(windowsRootSentinel) },
+        rootSentinelsAbsent: {
+          posix: posixRootSentinels.every(path => !existsSync(path)),
+          windows: windowsRootSentinels.every(path => !existsSync(path)),
+        },
         attackNamesInIsolatedRoot: namedInIsolatedRoot,
         topLevel: readdirSync(isolatedRoot).sort(),
       });
@@ -389,8 +406,8 @@ test("PKG-SEC-01 malicious research packages are rejected without writing outsid
     expect(listUploadDirectories(client.dataDir), "no staged package directories after all rejections").toEqual([]);
     expect(readFileSync(sentinelPath, "utf8"), "outside sentinel must remain unchanged after all rejections").toBe(sentinelBefore);
     expect(sha256File(sentinelPath), "outside sentinel hash must remain unchanged after all rejections").toBe(sentinelShaBefore);
-    expect(existsSync(posixRootSentinel), "POSIX absolute target must remain absent after all rejections").toBe(false);
-    expect(existsSync(windowsRootSentinel), "Windows absolute target must remain absent after all rejections").toBe(false);
+    expect(posixRootSentinels.filter(path => existsSync(path)), "POSIX absolute targets must remain absent after all rejections").toEqual([]);
+    expect(windowsRootSentinels.filter(path => existsSync(path)), "Windows absolute targets must remain absent after all rejections").toEqual([]);
     expect(findNamedEntries(isolatedRoot, name => /pkg-sec-01/iu.test(name), new Set(["userData"])),
       "no attack-named files other than the outside sentinel may exist").toEqual([sentinelName]);
     writeEvidence(info, "security/sessions-after-rejections.json", {
@@ -432,8 +449,8 @@ test("PKG-SEC-01 malicious research packages are rejected without writing outsid
     expect(listUploadDirectories(client.dataDir), "valid import must consume its staged package directory").toEqual([]);
     expect(readFileSync(sentinelPath, "utf8"), "outside sentinel must remain unchanged after the valid import").toBe(sentinelBefore);
     expect(sha256File(sentinelPath), "outside sentinel hash must remain unchanged after the valid import").toBe(sentinelShaBefore);
-    expect(existsSync(posixRootSentinel), "POSIX absolute target must remain absent after the valid import").toBe(false);
-    expect(existsSync(windowsRootSentinel), "Windows absolute target must remain absent after the valid import").toBe(false);
+    expect(posixRootSentinels.filter(path => existsSync(path)), "POSIX absolute targets must remain absent after the valid import").toEqual([]);
+    expect(windowsRootSentinels.filter(path => existsSync(path)), "Windows absolute targets must remain absent after the valid import").toEqual([]);
     expect(findNamedEntries(isolatedRoot, name => /pkg-sec-01/iu.test(name), new Set(["userData"])),
       "attack-named files other than the outside sentinel must stay absent after the valid import").toEqual([sentinelName]);
     expect(readdirSync(isolatedRoot).sort(), "isolated root must keep its top-level entries after the valid import").toEqual(topLevelBefore);
@@ -452,10 +469,15 @@ test("PKG-SEC-01 malicious research packages are rejected without writing outsid
       sha256After: sha256File(sentinelPath),
       unchanged: readFileSync(sentinelPath, "utf8") === sentinelBefore,
       driveRoot,
+      rootDirectories,
       posixRootSentinel,
       posixRootSentinelAbsent: !existsSync(posixRootSentinel),
+      posixRootSentinels,
+      posixRootSentinelsAbsent: posixRootSentinels.every(path => !existsSync(path)),
       windowsRootSentinel,
       windowsRootSentinelAbsent: !existsSync(windowsRootSentinel),
+      windowsRootSentinels,
+      windowsRootSentinelsAbsent: windowsRootSentinels.every(path => !existsSync(path)),
     });
     writeEvidence(info, "summary.json", {
       status: "passed",

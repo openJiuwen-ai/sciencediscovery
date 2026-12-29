@@ -433,8 +433,10 @@ async function run() {
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
     const m14Expected = 18;
     const m14Summary = opts.m14 && report ? summarizeReportTests(report) : undefined;
+    const m08AuthExpected = 1;
+    const m08AuthSummary = opts.m08Auth && report ? summarizeReportTests(report) : undefined;
     const expected = opts.m14 ? m14Expected
-      : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m08Auth ? 1 : opts.m11State ? 2 : opts.m08RaceLocal ? 1
+      : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m08Auth ? m08AuthExpected : opts.m11State ? 2 : opts.m08RaceLocal ? 1
         : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
           : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
             : process.platform === "win32" ? 24 : 2;
@@ -442,10 +444,17 @@ async function run() {
       ? pw.status === 0 && uninstallOk && installedProcessesStopped && m14Summary !== undefined
         && m14Summary.total === m14Expected && m14Summary.failed === 0 && m14Summary.flaky === 0
         && m14Summary.unannotatedSkipped === 0 && m14Summary.passed + m14Summary.blocked === m14Expected
-      : pw.status === 0 && uninstallOk && installedProcessesStopped && report?.stats?.expected === expected
-        && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0;
-    const allBlocked = opts.m14 && passed && m14Summary?.blocked === m14Expected;
-    const result = passed ? (opts.m14 && m14Summary.blocked > 0 ? (allBlocked ? "BLOCKED" : "PASS_WITH_BLOCKED") : "PASS") : "FAIL";
+      : opts.m08Auth
+        ? pw.status === 0 && uninstallOk && installedProcessesStopped && m08AuthSummary !== undefined
+          && m08AuthSummary.total === m08AuthExpected && m08AuthSummary.failed === 0 && m08AuthSummary.flaky === 0
+          && m08AuthSummary.unannotatedSkipped === 0 && m08AuthSummary.passed + m08AuthSummary.blocked === m08AuthExpected
+        : pw.status === 0 && uninstallOk && installedProcessesStopped && report?.stats?.expected === expected
+          && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0;
+    const allBlocked = (opts.m14 && passed && m14Summary?.blocked === m14Expected)
+      || (opts.m08Auth && passed && m08AuthSummary?.blocked === m08AuthExpected);
+    const partialBlocked = (opts.m14 && passed && m14Summary.blocked > 0)
+      || (opts.m08Auth && passed && m08AuthSummary.blocked > 0);
+    const result = passed ? (partialBlocked ? (allBlocked ? "BLOCKED" : "PASS_WITH_BLOCKED") : "PASS") : "FAIL";
     writeSummary(resultsRoot, {
       mode: "packaged",
       platform: process.platform,
@@ -455,7 +464,7 @@ async function run() {
       playwrightExitCode: pw.status,
       uninstallOk,
       installedProcessesStopped,
-      ...(opts.m08Auth ? { suite: "m08-auth", expectedCases: 1 } : {}),
+      ...(opts.m08Auth ? { suite: "m08-auth", expectedCases: m08AuthExpected, caseSummary: m08AuthSummary } : {}),
       ...(opts.m14 ? {
         expectedCases: m14Expected,
         caseSummary: m14Summary,
