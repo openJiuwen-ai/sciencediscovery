@@ -9891,26 +9891,30 @@ export class SessionStore {
   /** Fail a still-queued run before execution with a recorded reason.
    *
    *  Used when dispatch can no longer perform the turn (for example the evolve
-   *  runtime is not ready). The prompt and the rest of the queued request stay
-   *  on the failed record so the message remains recoverable; only the
-   *  delivery press marks are spent, because a failed row no longer waits in
-   *  the queue. The failed record carries the `userMessageId` its question will
-   *  be persisted under — reusing an existing delivery/steer message id when
-   *  one was already claimed — so the caller can append that message with the
-   *  same idempotent identity before publishing terminal events. Returns
-   *  undefined when the run already left the queue, so racing refusal paths
-   *  cannot write a second copy or terminal event. */
-  async failQueuedSessionRun(sessionId: string, runId: string, error: string): Promise<SessionRun | undefined> {
+   *  runtime is not ready). The caller persists the question first under a
+   *  deterministic/claimed id, then this single atomic queued->failed
+   *  transition makes the failed record and its `userMessageId` observable
+   *  together: `userMessageId` is the matching anchor when the message exists
+   *  and removed when persistence failed, so no reader can observe a failed
+   *  row pointing at a missing message. Returns undefined when the run already
+   *  left the queue (cancel/start), letting the caller clean up its just-written
+   *  message/annotations. */
+  async failQueuedSessionRun(
+    sessionId: string,
+    runId: string,
+    error: string,
+    userMessageId?: string,
+  ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
     const failed = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
       const index = runs.findIndex((entry) => entry.id === runId);
       if (index < 0) throw new SessionStoreHttpError("Run not found", 404);
       const run = runs[index]!;
       if (run.status !== "queued") return undefined;
-      const messageId = run.userMessageId ?? run.deliveryMessageId ?? randomUUID();
       delete run.sendNowRequestedAt;
       delete run.deliveryMessageId;
-      run.userMessageId = messageId;
+      if (userMessageId === undefined) delete run.userMessageId;
+      else run.userMessageId = userMessageId;
       run.error = error;
       run.finishedAt = new Date().toISOString();
       run.status = "failed";
@@ -9920,25 +9924,17 @@ export class SessionStore {
     return failed;
   }
 
-  /** Clear the message anchor left on a failed queue row when its user
-   *  message could not be persisted. Only the exact failed claim's
-   *  `userMessageId` is removed; status, error, finishedAt and prompt stay as
-   *  the failure record. */
-  async clearFailedQueuedRunUserMessage(
-    sessionId: string,
-    runId: string,
-    messageId: string,
-  ): Promise<SessionRun | undefined> {
+  /** Remove a queued user message written by a refusal path that lost its
+   *  queue race (the run was cancelled or started before the transition), so
+   *  no orphan transcript row remains behind. */
+  async removeQueuedFailureMessage(sessionId: string, messageId: string): Promise<boolean> {
     if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
-    const repaired = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
-      const run = runs.find((entry) => entry.id === runId);
-      if (!run) throw new SessionStoreHttpError("Run not found", 404);
-      if (run.status !== "failed" || run.userMessageId !== messageId) return undefined;
-      delete run.userMessageId;
-      return structuredClone(run);
+    return await this.mutateArray<ChatMessage, boolean>(this.messagesPath(sessionId), (messages) => {
+      const index = messages.findIndex((message) => message.id === messageId && message.role === "user");
+      if (index < 0) return false;
+      messages.splice(index, 1);
+      return true;
     });
-    if (repaired !== undefined) this.indexActiveRun(sessionId, repaired);
-    return repaired;
   }
 
   /** The queue row's ↑ key. Marks a still-queued run as wanted now.
