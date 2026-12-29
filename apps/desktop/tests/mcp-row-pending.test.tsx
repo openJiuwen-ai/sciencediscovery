@@ -434,7 +434,7 @@ test("a refused built-in select does not resurrect itself in the next write", as
   } finally { await act(async () => renderer.unmount()); }
 });
 
-test("a batch disables Add, form submit and row actions without greying row switches", async () => {
+test("a batch disables Add, form submit, row actions and row switches", async () => {
   const api = fakeClient({ servers: [server("custom-a", "Alpha"), server("custom-b", "Beta")] });
   const renderer = await mount(api);
   try {
@@ -448,15 +448,68 @@ test("a batch disables Add, form submit and row actions without greying row swit
     assert.equal(button(renderer.root, t.addServer).props.disabled, true, "Add is genuinely disabled");
     assert.equal(submit.props.disabled, true, "form submit is genuinely disabled");
     assert.equal(button(renderer.root, TEXT.settings.cancel).props.disabled, false, "the form can still be closed");
-    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, false, "a row switch is not greyed by a batch");
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, true, "the active row switch waits for the batch");
+    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, true, "every row switch waits for the batch");
     assert.equal(button(renderer.root, t.test).props.disabled, true, "row actions wait for the batch");
     assert.equal(menuTrigger(renderer.root, "Beta").props.disabled, true);
 
     await act(async () => { button(renderer.root, TEXT.settings.cancel).props.onClick(); await flush(); });
     await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
     assert.equal(api.gates.length, 2);
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, true, "row switches stay disabled while the batch continues");
     await act(async () => { api.gates[1]!.gate.resolve(); await flush(); });
     assert.equal(button(renderer.root, t.addServer).props.disabled, false);
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, false, "row switches recover after the batch");
+    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, false, "row switches recover after the batch");
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a batch disables custom and built-in card switches, ignores presses, and restores them", async () => {
+  const api = fakeClient({
+    servers: [server("custom-a", "Alpha"), server("custom-b", "Beta")],
+    sources: [builtin("web", "Web"), builtin("arxiv", "arXiv")],
+    settings: ["web"],
+  });
+  const renderer = await mount(api);
+  try {
+    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, false);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props.disabled, false);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { button(renderer.root, TEXT.settings.disableAll).props.onClick(); await flush(); });
+    assert.equal(api.gates.length, 1);
+    for (const [name, label] of [["Alpha", t.enableService], ["Beta", t.enableService], ["Web", t.useByDefault], ["arXiv", t.useByDefault]] as const) {
+      assert.equal(rowSwitch(renderer.root, name, label).props.disabled, true, `${name} switch waits for the batch`);
+    }
+
+    const writesBefore = api.calls.filter((call) => call.method === "PUT").length;
+    await act(async () => {
+      rowSwitch(renderer.root, "Alpha").props.onClick();
+      rowSwitch(renderer.root, "Beta").props.onClick();
+      rowSwitch(renderer.root, "Web", t.useByDefault).props.onClick();
+      rowSwitch(renderer.root, "arXiv", t.useByDefault).props.onClick();
+      await flush();
+    });
+    assert.equal(api.gates.length, 1, "no extra server write starts during the batch");
+    assert.equal(api.settingsGates.length, 0, "no built-in default write starts during the batch");
+    assert.equal(api.calls.filter((call) => call.method === "PUT").length, writesBefore);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true, "the ignored built-in press did not move the intent");
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
+    assert.equal(api.gates.length, 2);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props.disabled, true, "built-in switches stay disabled while the batch continues");
+    await act(async () => { api.gates[1]!.gate.resolve(); await flush(); });
+
+    for (const [name, label] of [["Alpha", t.enableService], ["Beta", t.enableService], ["Web", t.useByDefault], ["arXiv", t.useByDefault]] as const) {
+      assert.equal(rowSwitch(renderer.root, name, label).props.disabled, false, `${name} switch recovers after the batch`);
+    }
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false);
+    assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], false);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { rowSwitch(renderer.root, "Web", t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1, "a built-in switch is usable again after the batch");
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(); });
   } finally { await act(async () => renderer.unmount()); }
 });
 
