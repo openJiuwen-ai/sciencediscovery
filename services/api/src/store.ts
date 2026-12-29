@@ -4719,7 +4719,7 @@ export class SessionStore {
     const id = randomUUID();
     let hasUrl = false;
     if (input.kind === "custom_url") {
-      if (typeof input.url !== "string") throw new Error("A custom_url proxy server requires a proxy URL");
+      if (typeof input.url !== "string") throw new Error("A custom_url proxy server must include a proxy URL");
       const url = normalizeProxyUrl(input.url);
       this.database.prepare(
         "INSERT INTO proxy_server_secrets (server_id, encrypted_url) VALUES (?, ?) ON CONFLICT(server_id) DO UPDATE SET encrypted_url = excluded.encrypted_url",
@@ -4754,7 +4754,7 @@ export class SessionStore {
       throw new Error("Proxy server kind must be custom_url, environment, or system");
     }
     if (nextKind === "custom_url" && server.kind !== "custom_url" && input.url === undefined) {
-      throw new Error("Changing to custom_url requires a proxy URL");
+      throw new Error("Changing to custom_url must provide a proxy URL");
     }
     const nextUrl = input.url === undefined ? undefined : normalizeProxyUrl(input.url);
     if (input.url !== undefined) {
