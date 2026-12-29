@@ -185,16 +185,34 @@ function mergedOptions(
 
 const STUB_ENGINE = "stub";
 
+/** Minimum budget-stop fallback, even for a run with a tiny candidate timeout. */
+export const BUDGET_STOP_TIMEOUT_FLOOR_MS = 30_000;
+
+/** Margin after the sidecar's bounded finalization attempts for transport and
+ *  terminal-event flush before the orchestrator treats the run as wedged. */
+export const BUDGET_STOP_TIMEOUT_MARGIN_MS = 15_000;
+
 /** How long a budget stop waits for the sidecar's terminal event before the
  *  orchestrator aborts the stream and settles the run itself.
  *
- *  A budget trip must always drive the run to `budget_exhausted`. The sidecar
- *  answers `/stop` immediately and may still run one bounded held-out
- *  evaluation before emitting `search_finished`; this is the backstop for the
- *  path where that terminal event never arrives (a wedged process, a dropped
- *  connection that never closes the response). It is separate from the
- *  sidecar's own bounded `/stop` request timeout. */
-export const BUDGET_STOP_TIMEOUT_MS = 30_000;
+ *  A budget trip must always drive the run to `budget_exhausted`, but it must
+ *  not cut off a healthy sidecar's finalization. After a token/cost budget
+ *  stop the sidecar may run one bounded held-out evaluation plus one bounded
+ *  retry, each bounded by the run's `candidateTimeoutSeconds` (see
+ *  `services/evolve/.../puct_engine.py` `_final_held_out` and
+ *  `openevolve_engine.py` `_final_held_out`). This backstop therefore covers
+ *  two candidate-timeout windows plus a margin, with a safe floor for very
+ *  small configurations. It is separate from the sidecar's own bounded
+ *  `/stop` request timeout. */
+export function budgetStopDeadlineMs(candidateTimeoutSeconds: number): number {
+  const candidateSeconds = Number.isFinite(candidateTimeoutSeconds) && candidateTimeoutSeconds > 0
+    ? candidateTimeoutSeconds
+    : 60; // same default the sidecar applies when the field is absent
+  return Math.max(
+    BUDGET_STOP_TIMEOUT_FLOOR_MS,
+    Math.ceil(candidateSeconds * 2 * 1000 + BUDGET_STOP_TIMEOUT_MARGIN_MS),
+  );
+}
 
 export interface EvolveOrchestratorOptions {
   /** Absolute origin the sidecar reaches this process at, for the model proxy.
@@ -235,8 +253,8 @@ export interface EvolveOrchestratorOptions {
   /** How long a budget-stopped run may wait for the sidecar's terminal event
    *  after `/stop` was accepted before the orchestrator aborts the stream and
    *  settles the run as `budget_exhausted`. Defaults to
-   *  `BUDGET_STOP_TIMEOUT_MS`; tests lower it so a hung sidecar converges
-   *  quickly. */
+   *  `budgetStopDeadlineMs(run.goal.budget.candidateTimeoutSeconds)`; tests
+   *  lower it so a hung sidecar converges quickly. */
   budgetStopTimeoutMs?: number;
 }
 
@@ -900,7 +918,12 @@ export class EvolveOrchestrator {
       // time, so the sidecar must abort promptly instead of spending more of it on
       // a held-out finalization. Only a token/cost budget that ran out may
       // finalize; conflating the two is what the cause channel is for.
-      void this.tripBudget(run.id, `wall-clock budget reached (${seconds}s)`, "wall_clock");
+      void this.tripBudget(
+        run.id,
+        `wall-clock budget reached (${seconds}s)`,
+        run.goal.budget.candidateTimeoutSeconds,
+        "wall_clock",
+      );
     }, seconds * 1000);
   }
 
@@ -911,7 +934,10 @@ export class EvolveOrchestrator {
    *  token or cost budget that ran out may still run one bounded held-out
    *  evaluation, a wall-clock limit may not. */
   private async tripBudget(
-    runId: string, gate: string, cause: EvolveStopReason["cause"] = "budget",
+    runId: string,
+    gate: string,
+    candidateTimeoutSeconds: number,
+    cause: EvolveStopReason["cause"] = "budget",
   ): Promise<void> {
     const entry = this.inFlight.get(runId);
     if (!entry || entry.budgetGate || entry.stopping) return;
@@ -920,14 +946,16 @@ export class EvolveOrchestrator {
     // Arm the fallback before awaiting `/stop`: a stalled sidecar must not
     // leave the run `running` at the cost watermark. The timer is cleared in
     // `drive`'s finally once the run settles.
-    this.armBudgetStopDeadline(runId, entry);
+    this.armBudgetStopDeadline(runId, entry, candidateTimeoutSeconds);
     await this.stop(runId, { cause, reason: gate });
   }
 
   /** Bound how long a budget-stopped run may wait for a terminal event. */
-  private armBudgetStopDeadline(runId: string, entry: InFlight): void {
+  private armBudgetStopDeadline(
+    runId: string, entry: InFlight, candidateTimeoutSeconds: number,
+  ): void {
     if (entry.budgetStopTimer) return;
-    const timeoutMs = this.options.budgetStopTimeoutMs ?? BUDGET_STOP_TIMEOUT_MS;
+    const timeoutMs = this.options.budgetStopTimeoutMs ?? budgetStopDeadlineMs(candidateTimeoutSeconds);
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
     entry.budgetStopTimer = setTimeout(() => {
       void this.convergeBudgetStop(runId, entry);
@@ -962,11 +990,11 @@ export class EvolveOrchestrator {
   /** Check the spend gates after a cost event. */
   private async checkSpendBudget(runId: string, budget: EvolveBudget, tokens: number, cents: number): Promise<void> {
     if (budget.maxTokens > 0 && tokens >= budget.maxTokens) {
-      await this.tripBudget(runId, `token budget reached (${budget.maxTokens})`);
+      await this.tripBudget(runId, `token budget reached (${budget.maxTokens})`, budget.candidateTimeoutSeconds);
       return;
     }
     if (budget.maxCostCents > 0 && cents >= budget.maxCostCents) {
-      await this.tripBudget(runId, `cost budget reached (${budget.maxCostCents} cents)`);
+      await this.tripBudget(runId, `cost budget reached (${budget.maxCostCents} cents)`, budget.candidateTimeoutSeconds);
     }
   }
 
