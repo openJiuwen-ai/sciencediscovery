@@ -54,6 +54,7 @@ import {
   type Mock,
   type MockOptions,
 } from "./fixtures.js";
+import { processEnvironmentOuterSummary } from "../../../test/helpers/artifact-provenance.ts";
 
 const SESSION = "session-1";
 
@@ -549,6 +550,51 @@ test("a report's artifact chip opens the artifact itself, in a dialog over the r
   await page.keyboard.press("Escape");
   await expect(page.locator(".artifact-dialog")).toHaveCount(0);
   await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("report.md");
+});
+
+test("a long process-environment value keeps the outer disclosure summary targetable", async ({ page }) => {
+  const longValue = `C:\\Users\\runner\\AppData\\Local\\Temp\\${"sd-packaged-smoke-".repeat(10)}\\value`;
+  const longProvenance: JsonRecord = {
+    ...INPUT_PROVENANCE,
+    executionLog: [{
+      ...(INPUT_PROVENANCE.executionLog as JsonRecord[])[0],
+      processEnvironment: { LONG_ENV_VALUE: longValue, OMP_NUM_THREADS: "4" },
+    }],
+  };
+  await installMockApi(page, {
+    artifactContents: {
+      "input-version-1": "样品,强度\nA,12.5\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactProvenance: { "input-version-1": longProvenance },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
+    artifactVersions: { [`${SESSION}|artifact-input`]: [INPUT_OUTPUT.version] },
+    memory: MEMORY,
+    sessions: [makeSessionWithTranscript()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+
+  await panel.locator(".graph-chip").nth(1).click();
+  const dialog = page.locator(".artifact-dialog");
+  await expect(dialog.locator("h2")).toHaveText("previous.csv");
+  await dialog.getByRole("button", { name: "溯源" }).click();
+  const provenance = dialog.locator(".memory-artifact-provenance");
+  await expect(provenance).toBeVisible();
+  const environment = provenance.locator(".memory-execution").first().locator(".memory-process-environment");
+  await expect(environment).toBeVisible();
+
+  // Values over 160 characters render a nested <details><summary>; the outer
+  // summary must still be the only element the shared locator resolves to.
+  const longRow = environment.locator(".memory-process-environment-row").filter({ hasText: "LONG_ENV_VALUE" });
+  await expect(longRow.locator("summary")).toHaveCount(1);
+  const summary = processEnvironmentOuterSummary(environment);
+  await expect(summary).toHaveText("进程环境（2 个变量）");
+  await summary.click();
+  await expect(environment.locator(".memory-process-environment-row")).toHaveCount(2);
+  await expect(longRow.locator("summary")).toContainText(longValue.slice(0, 160));
+  await longRow.locator("summary").click();
+  await expect(longRow.locator("pre")).toHaveText(longValue);
 });
 
 test("Escape closes the card opened over a report's dialog, not the dialog under it", async ({ page }) => {
