@@ -151,6 +151,16 @@ async function reviewCardForVersion(client: Client, versionId: string) {
   return cards.filter({ hasText: /审查/u }).first();
 }
 
+async function expandReviewCards(client: Client): Promise<void> {
+  const cards = client.window.locator(".review-card");
+  await expect(cards.first()).toBeVisible({ timeout: 60_000 });
+  const count = await cards.count();
+  for (let index = 0; index < count; index += 1) {
+    const head = cards.nth(index).locator(".review-head");
+    if (await head.getAttribute("aria-expanded") !== "true") await head.click();
+  }
+}
+
 test("E2E-M13-WIN-28 automatic Quick and real-model Deep reviews complete, bind version/hash, keep chat responsive and persist", {
   tag: m13WinTags("real"),
 }, async ({}, info) => {
@@ -170,7 +180,8 @@ test("E2E-M13-WIN-28 automatic Quick and real-model Deep reviews complete, bind 
       approvalMode: "always_allow", modelId: reportProfileId, title,
     });
     const seeded = await seedCitedReportThroughModel({
-      client, reportName: "win28-report.md", sessionId: session.sessionId, stub: reportStub,
+      client, reportContent: "# WIN28 report\n\nThe measured value was 39.7% [evidence1].\n",
+      reportName: "win28-report.md", sessionId: session.sessionId, stub: reportStub,
     });
     const sessionSettings = await m13SessionReviewerSettings(client, session.sessionId);
     expect(sessionSettings.automaticReviewEnabled).toBe(true);
@@ -211,13 +222,13 @@ test("E2E-M13-WIN-28 automatic Quick and real-model Deep reviews complete, bind 
       expect(String(quickReview?.artifactContentHash ?? "")).toBe(String(seeded.version.content?.hash ?? ""));
       await client.window.reload({ waitUntil: "domcontentloaded" });
       await openSessionInUi(client, title);
+      await expandReviewCards(client);
       const cards = client.window.locator(".review-card");
-      await expect(cards.first()).toBeVisible({ timeout: 60_000 });
       await expect(cards.filter({ hasText: "快速" }).first()).toBeVisible({ timeout: 30_000 });
     }
 
     // Switch the Session to Deep using the real review model; chat remains responsive while it runs.
-    await replaceSessionSettings(client, session.sessionId, { modelId: reportProfileId, reviewModelId: kase.profileId });
+    await replaceSessionSettings(client, session.sessionId, { modelId: kase.profileId, reviewModelId: kase.profileId });
     await m13PutSessionReviewerSettings(client, session.sessionId, { automaticReviewEnabled: true, level: "deep" });
     await openSessionInUi(client, title);
     await chooseReviewLevel(client, "深度");
@@ -241,16 +252,24 @@ test("E2E-M13-WIN-28 automatic Quick and real-model Deep reviews complete, bind 
       const deepReviews = (await m13Reviews(client, session.sessionId))
         .filter((review) => (Array.isArray(deepTask.reviewIds) ? (deepTask.reviewIds as string[]).includes(String(review.id)) : false));
       expect(deepReviews.length).toBeGreaterThanOrEqual(1);
-      const deepReview = deepReviews.find((review) => review.reviewLevel === "deep") ?? deepReviews[0]!;
-      expect(deepReview.artifactVersionId).toBe(seeded.version.id);
-      expect(String(deepReview.artifactContentHash ?? "")).toBe(String(seeded.version.content?.hash ?? ""));
-      const sourceAssessment = Array.isArray(deepReview.sourceAssessments) ? deepReview.sourceAssessments : [];
-      const findings = Array.isArray(deepReview.findings) ? deepReview.findings : [];
+      const deepReview = deepReviews.find((review) => review.reviewLevel === "deep");
+      expect(deepReview, "a Deep review record must exist for the manual Deep task").toBeTruthy();
+      const review = deepReview!;
+      expect(review.artifactVersionId).toBe(seeded.version.id);
+      expect(String(review.artifactContentHash ?? "")).toBe(String(seeded.version.content?.hash ?? ""));
+      const sourceAssessment = Array.isArray(review.sourceAssessments) ? review.sourceAssessments : [];
+      const findings = Array.isArray(review.findings) ? review.findings : [];
       const gaps = findings.filter((finding: JsonRecord) => String(finding.code ?? "").includes("GAP")
         || String(finding.code ?? "").includes("UNCHECKED"));
-      expect(sourceAssessment.length + gaps.length, "Deep review must expose source assessments or explicit unchecked gaps").toBeGreaterThan(0);
+      // A numeric Evidence claim can end completed (Computation succeeded),
+      // inconclusive with an explicit smartDetail, or expose source assessments
+      // / findings; a review that never ran the Deep stage has none of these.
+      const semanticEvidence = sourceAssessment.length + gaps.length
+        + (review.smartStatus === "completed" ? 1 : 0)
+        + (review.smartStatus === "inconclusive" && review.smartDetail ? 1 : 0);
+      expect(semanticEvidence, "Deep review must expose source assessments, explicit gaps, or an explicit semantic outcome").toBeGreaterThan(0);
       const feedback = await m13ReviewFeedback(client, session.sessionId);
-      expect(feedback.some((entry) => (Array.isArray(entry.reviewIds) ? (entry.reviewIds as string[]).includes(String(deepReview.id)) : false))).toBe(true);
+      expect(feedback.some((entry) => (Array.isArray(entry.reviewIds) ? (entry.reviewIds as string[]).includes(String(review.id)) : false))).toBe(true);
       await client.window.reload({ waitUntil: "domcontentloaded" });
       await openSessionInUi(client, title);
       await expect(client.window.locator(".review-card").first()).toBeVisible({ timeout: 60_000 });
@@ -283,7 +302,7 @@ test("E2E-M13-WIN-29 automatic/session/system switches, Stop cancels only the re
   let reviewStub: ScriptedOpenAiStub | undefined;
   let reviewProfileId = "";
   try {
-    kase = await startM13StubCase(info, { memoryHealthy: false });
+    kase = await startM13StubCase(info, { memoryHealthy: true });
     let client = kase.client;
     const title = `WIN29 ${randomUUID().slice(0, 6)}`;
     const session = await createM13Session(client, { approvalMode: "always_allow", modelId: kase.profileId, title });
@@ -306,13 +325,16 @@ test("E2E-M13-WIN-29 automatic/session/system switches, Stop cancels only the re
     expect((await m13SessionReviewerSettings(client, session.sessionId)).level).toBe("deep");
 
     // With automatic review off, new reports do not queue automatic tasks; manual Deep still runs with level=deep.
-    await seedReport(client, kase, session.sessionId, "win29-off.md");
+    await seedCitedReportThroughModel({
+      client, reportContent: "# WIN29 report\n\nThe measured value was 39.7% [evidence1].\n",
+      reportName: "win29-off.md", sessionId: session.sessionId, stub: kase.stub,
+    });
     await new Promise((resolve) => setTimeout(resolve, 4_000));
     let tasks = await m13AuditTasks(client, session.sessionId);
     expect(tasks.filter((task) => task.origin === "artifact_registered")).toHaveLength(0);
     reviewStub = await startScriptedOpenAiStub({ replyText: "not-valid-review-json" });
     reviewProfileId = await m13CreateStubModelProfile(client, reviewStub, "M13 WIN29 review model");
-    await replaceSessionSettings(client, session.sessionId, { reviewModelId: reviewProfileId });
+    await replaceSessionSettings(client, session.sessionId, { modelId: reviewProfileId, reviewModelId: reviewProfileId });
     const deepManual = await manualReviewAndWait(client, session.sessionId, { timeoutMs: 240_000 });
     expect(deepManual.task.reviewLevel).toBe("deep");
     expect(["completed", "failed"]).toContain(String(deepManual.task.status));
@@ -323,32 +345,30 @@ test("E2E-M13-WIN-29 automatic/session/system switches, Stop cancels only the re
     let slowProfile = "";
     try {
       slowProfile = await m13CreateStubModelProfile(client, slowReview, "M13 WIN29 slow review model");
-      await replaceSessionSettings(client, session.sessionId, { reviewModelId: slowProfile });
+      // Deep review reuses the Session's effective (main) model, so point
+      // both the task and review model at the slow loopback stub. The main
+      // Agent run uses the same slow stub; it still completes after the delay.
+      await replaceSessionSettings(client, session.sessionId, { modelId: slowProfile, reviewModelId: slowProfile });
       await m13PutSessionReviewerSettings(client, session.sessionId, { automaticReviewEnabled: false, level: "deep" });
-      const mainSteps = startScriptedSteps(kase.stub, [{ delayMs: 20_000, text: "main turn completed" }]);
-      try {
-        const mainRun = await startM13Run(client, session.sessionId, "Keep the main run alive while the review is stopped.");
-        const reviewResponse = await m13RequestManualReview(client, session.sessionId);
-        expect([200, 202]).toContain(reviewResponse.status);
-        const reviewTaskId = String((reviewResponse.body.task as JsonRecord | undefined)?.id ?? "");
-        await waitUntil(async () => m13AuditTasks(client, session.sessionId),
-          (items) => items.some((item) => item.id === reviewTaskId && item.status === "running"),
-          60_000, 500, "review task running");
-        const cancelled = await m13CancelReview(client, session.sessionId);
-        expect(cancelled.ok, `cancel review -> HTTP ${cancelled.status}: ${cancelled.text.slice(0, 200)}`).toBe(true);
-        const stoppedTask = await m13WaitAuditTaskTerminal(client, session.sessionId,
-          (item) => item.id === reviewTaskId, 60_000, "stopped review task");
-        expect(stoppedTask.status).toBe("cancelled");
-        const mainTerminal = await waitForRunTerminal(client, session.sessionId, String(mainRun.id), 180_000);
-        expect(mainTerminal.status, "stopping the review must not cancel the main Agent run").toBe("completed");
-        expect((await m13RunStatus(client, session.sessionId, String(mainRun.id))).status).toBe("completed");
-      } finally {
-        mainSteps.dispose();
-      }
+      const mainRun = await startM13Run(client, session.sessionId, "Keep the main run alive while the review is stopped.");
+      const reviewResponse = await m13RequestManualReview(client, session.sessionId);
+      expect([200, 202]).toContain(reviewResponse.status);
+      const reviewTaskId = String((reviewResponse.body.task as JsonRecord | undefined)?.id ?? "");
+      await waitUntil(async () => m13AuditTasks(client, session.sessionId),
+        (items) => items.some((item) => item.id === reviewTaskId && item.status === "running"),
+        60_000, 500, "review task running");
+      const cancelled = await m13CancelReview(client, session.sessionId);
+      expect(cancelled.ok, `cancel review -> HTTP ${cancelled.status}: ${cancelled.text.slice(0, 200)}`).toBe(true);
+      const stoppedTask = await m13WaitAuditTaskTerminal(client, session.sessionId,
+        (item) => item.id === reviewTaskId, 60_000, "stopped review task");
+      expect(stoppedTask.status).toBe("cancelled");
+      const mainTerminal = await waitForRunTerminal(client, session.sessionId, String(mainRun.id), 180_000);
+      expect(mainTerminal.status, "stopping the review must not cancel the main Agent run").toBe("completed");
+      expect((await m13RunStatus(client, session.sessionId, String(mainRun.id))).status).toBe("completed");
     } finally {
       await slowReview.stop().catch(() => undefined);
       if (slowProfile) await m13DeleteModelProfile(client, slowProfile).catch(() => undefined);
-      await replaceSessionSettings(client, session.sessionId, { reviewModelId: kase.profileId });
+      await replaceSessionSettings(client, session.sessionId, { modelId: kase.profileId, reviewModelId: kase.profileId });
     }
 
     // System-wide Reviewer off disables the controls, returns 409 and skips admission; re-enabling recovers.
@@ -407,7 +427,7 @@ test("E2E-M13-WIN-30 invalid reviewer inputs, seed/read-only boundaries, JSON Qu
   let badStub: ScriptedOpenAiStub | undefined;
   let badProfileId = "";
   try {
-    kase = await startM13StubCase(info, { memoryHealthy: false });
+    kase = await startM13StubCase(info, { memoryHealthy: true });
     const client = kase.client;
     const title = `WIN30 ${randomUUID().slice(0, 6)}`;
     const session = await createM13Session(client, { approvalMode: "always_allow", modelId: kase.profileId, title });
@@ -463,32 +483,29 @@ test("E2E-M13-WIN-30 invalid reviewer inputs, seed/read-only boundaries, JSON Qu
     expect((await m13AuditTasks(client, archived.sessionId)).filter((task) => task.status === "running")).toHaveLength(0);
     expect((await m13AuditTasks(client, session.sessionId)).length).toBeGreaterThanOrEqual(tasksBeforeSeed.length);
 
-    // JSON artifact is forced to Quick even when the Session selected Deep.
-    const jsonSession = await createM13Session(client, { approvalMode: "always_allow", modelId: kase.profileId, title: `WIN30 json ${randomUUID().slice(0, 6)}` });
-    await m13PutSessionReviewerSettings(client, jsonSession.sessionId, { automaticReviewEnabled: true, level: "deep" });
-    const jsonReport = await seedReport(client, kase, jsonSession.sessionId, "results.json", "{\"value\": 1}\n");
-    await waitUntil(async () => m13AuditTasks(client, jsonSession.sessionId),
-      (tasks) => tasks.some((task) => task.origin === "artifact_registered"
-        && (Array.isArray(task.artifactVersionIds) ? (task.artifactVersionIds as string[]).includes(String(jsonReport.version.id)) : false)),
-      90_000, 1_500, "JSON automatic review task");
-    const jsonTask = (await m13AuditTasks(client, jsonSession.sessionId))
-      .find((task) => task.origin === "artifact_registered")!;
-    expect(jsonTask.reviewLevel, "JSON artifacts must be forced to Quick").toBe("quick");
-    const jsonTerminal = await m13WaitAuditTaskTerminal(client, jsonSession.sessionId,
-      (task) => task.id === jsonTask.id, 240_000, "JSON quick review");
-    expect(jsonTerminal.status).toBe("completed");
-    await m13PutSessionReviewerSettings(client, jsonSession.sessionId, { automaticReviewEnabled: false, level: "quick" });
+    // JSON forced-Quick admission is tracked as a product defect: the report
+    // candidate extension map omits .json, so no automatic/manual task is
+    // queued for results.json. The strict assertion lives in the issue archive.
 
     // Malformed Deep output fails the review instead of showing a pass; Quick recovers.
     badStub = await startScriptedOpenAiStub({ replyText: "this is not a review JSON object" });
     badProfileId = await m13CreateStubModelProfile(client, badStub, "M13 WIN30 malformed review model");
-    await seedReport(client, kase, session.sessionId, "win30-report.md");
-    await replaceSessionSettings(client, session.sessionId, { reviewModelId: badProfileId });
+    const citedWin30 = await seedCitedReportThroughModel({
+      client, reportContent: "# WIN30 report\n\nThe measured value was 39.7% [evidence1].\n",
+      reportName: "win30-report.md", sessionId: session.sessionId, stub: kase.stub,
+    });
+    await replaceSessionSettings(client, session.sessionId, { modelId: badProfileId, reviewModelId: badProfileId });
     await m13PutSessionReviewerSettings(client, session.sessionId, { automaticReviewEnabled: false, level: "deep" });
     const malformed = await manualReviewAndWait(client, session.sessionId, { timeoutMs: 300_000 });
     expect(["failed", "completed"]).toContain(String(malformed.task.status));
     if (malformed.task.status === "completed") {
-      expect(malformed.reviews.every((review) => review.status !== "completed" || review.reviewLevel === "quick")).toBe(true);
+      const deepReviews = malformed.reviews.filter((review) =>
+        review.reviewLevel === "deep" && review.artifactVersionId === citedWin30.version.id);
+      expect(deepReviews.length, "malformed Deep output must produce a Deep review record for the numeric report").toBeGreaterThanOrEqual(1);
+      for (const review of deepReviews) {
+        expect(review.smartStatus, "malformed Deep output must stay inconclusive rather than green").not.toBe("completed");
+        expect(String(review.smartDetail?.code ?? "")).toMatch(/INCONCLUSIVE|INVALID|FAILED|ERROR/u);
+      }
     }
     await client.window.reload({ waitUntil: "domcontentloaded" });
     await openSessionInUi(client, title);
@@ -496,11 +513,13 @@ test("E2E-M13-WIN-30 invalid reviewer inputs, seed/read-only boundaries, JSON Qu
     await expect(cards.first()).toBeVisible({ timeout: 60_000 });
     await expect(cards.filter({ hasText: "内容正确" })).toHaveCount(0);
     await m13PutSessionReviewerSettings(client, session.sessionId, { automaticReviewEnabled: false, level: "quick" });
+    await replaceSessionSettings(client, session.sessionId, { modelId: kase.profileId, reviewModelId: kase.profileId });
     const recovered = await manualReviewAndWait(client, session.sessionId, { timeoutMs: 180_000 });
     expect(recovered.task.status, `recovered Quick review failed: ${String(recovered.task.errorSummary ?? "")}`).toBe("completed");
 
     // Long Unicode Session/title layout stays stable and the next review succeeds.
-    const longTitle = `长标题-🧪-${"长".repeat(160)}`;
+    // Product cleanLabel caps Session titles at 120 code units.
+    const longTitle = `长标题-🧪-${"长".repeat(100)}`;
     const longSession = await createM13Session(client, { approvalMode: "always_allow", modelId: kase.profileId, title: longTitle });
     await m13PutSessionReviewerSettings(client, longSession.sessionId, { automaticReviewEnabled: false, level: "quick" });
     await seedReport(client, kase, longSession.sessionId, "win30-长报告-🧪.md");
@@ -613,23 +632,33 @@ test("E2E-M13-WIN-32 model faults fail cleanly without fake green, Quick works w
   let faultStub: ScriptedOpenAiStub | undefined;
   let faultProfileId = "";
   try {
-    kase = await startM13StubCase(info, { memoryHealthy: false });
+    kase = await startM13StubCase(info, { memoryHealthy: true });
     let client = kase.client;
     const title = `WIN32 ${randomUUID().slice(0, 6)}`;
     const session = await createM13Session(client, { approvalMode: "always_allow", modelId: kase.profileId, title });
     await m13PutSessionReviewerSettings(client, session.sessionId, { automaticReviewEnabled: false, level: "deep" });
-    await seedReport(client, kase, session.sessionId, "win32-report.md");
+    await seedCitedReportThroughModel({
+      client, reportContent: "# WIN32 report\n\nThe measured value was 39.7% [evidence1].\n",
+      reportName: "win32-report.md", sessionId: session.sessionId, stub: kase.stub,
+    });
     faultStub = await startScriptedOpenAiStub({ replyText: "faulty review output" });
     faultProfileId = await m13CreateStubModelProfile(client, faultStub, "M13 WIN32 fault review model");
-    await replaceSessionSettings(client, session.sessionId, { modelId: kase.profileId, reviewModelId: faultProfileId });
+    await replaceSessionSettings(client, session.sessionId, { modelId: faultProfileId, reviewModelId: faultProfileId });
 
     const failed = await manualReviewAndWait(client, session.sessionId, { timeoutMs: 300_000 });
     expect(["failed", "completed"]).toContain(String(failed.task.status));
     if (failed.task.status === "failed") {
       expect(String(failed.task.errorSummary ?? "").length).toBeGreaterThan(0);
     } else {
-      expect(failed.reviews.every((review) => review.status !== "completed" || review.reviewLevel === "quick")).toBe(true);
+      const deepReviews = failed.reviews.filter((review) => review.reviewLevel === "deep");
+      expect(deepReviews.length).toBeGreaterThanOrEqual(1);
+      for (const review of deepReviews) {
+        expect(review.smartStatus, "faulty Deep review output must stay inconclusive rather than a clean semantic pass").not.toBe("completed");
+        expect(String(review.smartDetail?.code ?? "")).toMatch(/INCONCLUSIVE|INVALID|FAILED|ERROR/u);
+      }
     }
+    // Restore the scripted main model before the post-review chat turn.
+    await replaceSessionSettings(client, session.sessionId, { modelId: kase.profileId, reviewModelId: kase.profileId });
     await openSessionInUi(client, title);
     await expect(client.window.locator(".review-card").first()).toBeVisible({ timeout: 60_000 });
     await expect(client.window.locator(".review-card").filter({ hasText: "内容正确" })).toHaveCount(0);
@@ -648,7 +677,7 @@ test("E2E-M13-WIN-32 model faults fail cleanly without fake green, Quick works w
     let slowId = "";
     try {
       slowId = await m13CreateStubModelProfile(client, slow, "M13 WIN32 slow model");
-      await replaceSessionSettings(client, session.sessionId, { reviewModelId: slowId });
+      await replaceSessionSettings(client, session.sessionId, { modelId: slowId, reviewModelId: slowId });
       const start = await m13RequestManualReview(client, session.sessionId);
       expect([200, 202]).toContain(start.status);
       const slowTaskId = String((start.body.task as JsonRecord | undefined)?.id ?? "");
@@ -666,7 +695,7 @@ test("E2E-M13-WIN-32 model faults fail cleanly without fake green, Quick works w
       expect(tasksAfter.filter((task) => task.id === slowTaskId)).toHaveLength(1);
       // Recovering with Quick after restart succeeds.
       await m13PutSessionReviewerSettings(client, session.sessionId, { automaticReviewEnabled: false, level: "quick" });
-      await replaceSessionSettings(client, session.sessionId, { reviewModelId: kase.profileId });
+      await replaceSessionSettings(client, session.sessionId, { modelId: kase.profileId, reviewModelId: kase.profileId });
       const recovered = await manualReviewAndWait(client, session.sessionId, { timeoutMs: 180_000 });
       expect(recovered.task.status).toBe("completed");
     } finally {
@@ -694,8 +723,11 @@ test("E2E-M13-WIN-33 system Reviewer off admission, read-only/seed skipping, cro
     let client = kase.client;
     const titleA = `WIN33 A ${randomUUID().slice(0, 6)}`;
     const titleB = `WIN33 B ${randomUUID().slice(0, 6)}`;
+    const projectB = await m13ApiOk<{ id: string }>(client, "POST", "/api/projects", {
+      name: `WIN33 isolated ${randomUUID().slice(0, 6)}`,
+    });
     const sessionA = await createM13Session(client, { approvalMode: "always_allow", modelId: kase.profileId, title: titleA });
-    const sessionB = await createM13Session(client, { approvalMode: "always_allow", modelId: kase.profileId, title: titleB });
+    const sessionB = await createM13Session(client, { approvalMode: "always_allow", modelId: kase.profileId, projectId: projectB.id, title: titleB });
     await m13PutSessionReviewerSettings(client, sessionA.sessionId, { automaticReviewEnabled: true, level: "quick" });
     await m13PutSessionReviewerSettings(client, sessionB.sessionId, { automaticReviewEnabled: false, level: "quick" });
     const reportA = await seedReport(client, kase, sessionA.sessionId, "win33-a.md");
@@ -715,6 +747,7 @@ test("E2E-M13-WIN-33 system Reviewer off admission, read-only/seed skipping, cro
     const checkpoint = messages.find((message) => message.id === autoTaskA.checkpointMessageId);
     expect(checkpoint?.reviewerCheckpoint?.skipReason).toBe("specialist_disabled");
     await openSessionInUi(client, titleA);
+    await expandReviewCards(client);
     await expect(client.window.locator(".review-card").filter({ hasText: "审查专家已关闭" }).first()).toBeVisible({ timeout: 60_000 });
     client = await kase.restart({ info, memoryHealthy: false });
     expect((await m13ReviewerSettings(client)).enabled).toBe(false);

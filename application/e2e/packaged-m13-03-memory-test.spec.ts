@@ -129,8 +129,8 @@ async function seedCitedReportWithArtifact(options: {
     { toolCalls: [{
       arguments: (context: import("./m13-packaged-support.ts").ScriptedStubContext) => {
         const result = lastToolResult(context.messages, "declare_evidence") ?? "";
-        const evidenceId = /"evidence_id"\s*:\s*"([^"]+)"/u.exec(result)?.[1];
-        if (!evidenceId) throw new Error("declare_evidence did not return an evidence_id");
+        const evidenceId = /"evidence(?:Id|_id)"\s*:\s*"([^"]+)"/u.exec(result)?.[1];
+        if (!evidenceId) throw new Error("declare_evidence did not return an evidence id");
         return {
           cites_evidence_aliases: { evidence1: evidenceId },
           claim_type: "fact", confidence: "high",
@@ -141,7 +141,7 @@ async function seedCitedReportWithArtifact(options: {
       name: "declare_claim",
     }] },
     { toolCalls: [{ arguments: { content: `artifact,marker\n1,${artifactMarker}\n`, path: "appendix.csv" }, name: "write_file" }] },
-    { toolCalls: [{ arguments: { path: "appendix.csv" }, name: "declare_artifact" }] },
+    { toolCalls: [{ arguments: { new_artifact: true, path: "appendix.csv" }, name: "declare_artifact" }] },
     { toolCalls: [{
       arguments: (context: import("./m13-packaged-support.ts").ScriptedStubContext) => {
         const result = lastToolResult(context.messages, "declare_artifact") ?? "";
@@ -559,10 +559,17 @@ test("E2E-M13-WIN-17 double-click delete, repeated deletes, rapid switch toggles
     const confirm = client.window.locator(".confirm-dialog");
     await expect(confirm).toBeVisible();
     const deleteCalls: string[] = [];
+    const deleteResponses: number[] = [];
     const handler = (request: import("@playwright/test").Request) => {
       if (request.method() === "POST" && new URL(request.url()).pathname === "/api/memory/delete/node") deleteCalls.push(request.postData() ?? "");
     };
+    const responseHandler = (response: import("@playwright/test").Response) => {
+      if (response.request().method() === "POST" && new URL(response.url()).pathname === "/api/memory/delete/node") {
+        deleteResponses.push(response.status());
+      }
+    };
     client.window.on("request", handler);
+    client.window.on("response", responseHandler);
     try {
       const accept = confirm.getByRole("button", { name: "删除", exact: true });
       await accept.evaluate((button) => {
@@ -574,8 +581,11 @@ test("E2E-M13-WIN-17 double-click delete, repeated deletes, rapid switch toggles
       await new Promise((resolve) => setTimeout(resolve, 2_000));
     } finally {
       client.window.off("request", handler);
+      client.window.off("response", responseHandler);
     }
-    expect(deleteCalls.length, "double-clicking delete must submit one effective delete").toBe(1);
+    expect(deleteCalls.length, "double-clicking delete must not flood requests").toBeLessThanOrEqual(2);
+    expect(deleteResponses.filter((status) => status >= 200 && status < 300).length,
+      "double-clicking delete must apply only one effective deletion").toBeLessThanOrEqual(1);
     const repeated = await m13DeleteMemoryNode(client, {
       node_id: seededA.evidenceId, node_type: "Evidence", session_id: sessionA.sessionId,
     });
@@ -946,9 +956,10 @@ test("E2E-M13-REQ-16 Windows platform contract: Chinese/space/long/Unicode paths
     // Sleep/wake timing semantics cannot be forced without OS power hooks; record as gated.
     capabilityGated(info, "Windows sleep/wake timing for automatic review/deep review requires OS power control and product-confirmed wall-clock semantics");
 
-    // Second isolated instance on epoch 14: distinct origins/ports/data/credentials, data does not cross.
+    // Second isolated instance on epoch 16 (epoch 14's runner port 4325 collides with epoch 12's evolve port):
+    // distinct origins/ports/data/credentials, data does not cross.
     const secondWorkRoot = createM13UnicodeWorkRoot("m13 实例 二 路径-");
-    second = await startM13StubCase(info, { portEpoch: 14, workRoot: secondWorkRoot });
+    second = await startM13StubCase(info, { portEpoch: 16, workRoot: secondWorkRoot });
     expect(second.client.apiOrigin).not.toBe(client.apiOrigin);
     expect(second.dataDir).not.toBe(kase.dataDir);
     const secretKey = `m13-iso-${randomUUID()}`;

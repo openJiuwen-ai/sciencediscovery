@@ -18,7 +18,7 @@
  * is changed, no secret is printed, and every missing capability is reported
  * as a BLOCKED annotation instead of a fabricated pass.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -298,6 +298,8 @@ export async function launchM13Client(options: M13LaunchOptions): Promise<M13Cli
     memoryHealthy: options.memoryHealthy,
     memoryTimeoutMs: options.memoryTimeoutMs,
   });
+  const directProxy = await packagedApi(client, "/api/proxy/settings", { method: "PUT", data: { defaultPolicy: "none" } });
+  expect(directProxy.status, directProxy.text).toBe(200);
   return { client, dataDir, portEpoch: options.portEpoch, userDataDir, workRoot };
 }
 
@@ -332,6 +334,8 @@ export async function restartM13Client(
     windowSize: { width: 1_440, height: 960 },
   });
   await waitForPackagedReady(next, { info: options.info, memoryHealthy: options.memoryHealthy });
+  const directProxy = await packagedApi(next, "/api/proxy/settings", { method: "PUT", data: { defaultPolicy: "none" } });
+  expect(directProxy.status, directProxy.text).toBe(200);
   return next;
 }
 
@@ -642,9 +646,7 @@ export async function waitForReportArtifact(
   await waitUntil(async () => {
     const response = await listArtifacts(client, sessionId);
     const rows = Array.isArray(response.body) ? response.body : [];
-    artifact = rows.find((entry) => entry.logicalName === name || entry.name === name)
-      ?? rows.find((entry) => String(entry.kind ?? "").toLowerCase().includes("markdown"))
-      ?? rows[0];
+    artifact = rows.find((entry) => entry.logicalName === name || entry.name === name);
     return artifact;
   }, (value) => Boolean(value?.id), timeoutMs, 1_500, `report artifact ${name} was not declared`);
   const versions = await listArtifactVersions(client, sessionId, String(artifact!.id));
@@ -1219,7 +1221,7 @@ export async function startLoopbackPageServer(options: { marker?: string } = {})
   };
 }
 
-export type LoopbackMcpMode = "ok" | "empty" | "malformed" | "rpc-error" | "credential-error" | "http429" | "http503" | "http406" | "timeout";
+export type LoopbackMcpMode = "ok" | "empty" | "malformed" | "handshake-malformed" | "rpc-error" | "credential-error" | "http429" | "http503" | "http406" | "timeout";
 
 export interface LoopbackMcpServer {
   calls: Array<{ arguments: JsonRecord; name: string; tool: string }>;
@@ -1247,6 +1249,11 @@ export async function startLoopbackMcpServer(options: {
     for await (const chunk of request) raw += String(chunk);
     const rpc = raw ? JSON.parse(raw) as { id?: unknown; method?: string; params?: JsonRecord } : {};
     if (rpc.id === undefined) { response.writeHead(202); response.end(); return; }
+    if (mode === "handshake-malformed") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{not-json");
+      return;
+    }
     const send = (result: unknown, headers: Record<string, string> = {}) => {
       if (response.destroyed) return;
       response.writeHead(200, { "content-type": "application/json", "mcp-session-id": "m13-loopback-session", ...headers });
@@ -1546,6 +1553,7 @@ export async function seedCitedReportThroughModel(options: {
   evidenceMarker?: string;
   info?: TestInfo;
   memoryHealthyRequired?: boolean;
+  reportContent?: string;
   reportName?: string;
   sessionId: string;
   stub: ScriptedOpenAiStub;
@@ -1565,7 +1573,7 @@ export async function seedCitedReportThroughModel(options: {
     (node) => node.label === "SourceFile" && (node.id === fileId || JSON.stringify(node).includes(fileId)),
     `uploaded SourceFile ${pdfName}`, 90_000);
 
-  const reportContent = [
+  const reportContent = options.reportContent ?? [
     `# M13 Windows report`,
     ``,
     `The fixture evidence ${evidenceMarker} supports this statement [evidence1].`,
@@ -1589,8 +1597,8 @@ export async function seedCitedReportThroughModel(options: {
       toolCalls: [{
         arguments: (context) => {
           const result = lastToolResult(context.messages, "declare_evidence") ?? "";
-          const evidenceId = /"evidence_id"\s*:\s*"([^"]+)"/u.exec(result)?.[1];
-          if (!evidenceId) throw new Error("declare_evidence did not return an evidence_id");
+          const evidenceId = /"evidence(?:Id|_id)"\s*:\s*"([^"]+)"/u.exec(result)?.[1];
+          if (!evidenceId) throw new Error("declare_evidence did not return an evidence id");
           return {
             cites_evidence_aliases: { evidence1: evidenceId },
             claim_type: "fact",
@@ -1680,8 +1688,18 @@ export async function restoreWebSettings(
 
 export async function openSettingsPage(client: PackagedClientHandle, group: string): Promise<void> {
   const win = client.window;
-  await win.getByRole("button", { name: "设置", exact: true }).click();
   const dialog = win.getByRole("dialog", { name: "设置", exact: true });
+  if (group === "MCP 服务器") {
+    // MCP is a first-class rail capability page, not an entry inside the settings directory.
+    if (await dialog.isVisible().catch(() => false)) {
+      await win.keyboard.press("Escape");
+      await expect(dialog).toBeHidden({ timeout: 10_000 });
+    }
+    await win.getByRole("button", { name: "MCP", exact: true }).click();
+    await expect(dialog).toBeVisible({ timeout: 20_000 });
+    return;
+  }
+  await win.getByRole("button", { name: "设置", exact: true }).click();
   await expect(dialog).toBeVisible({ timeout: 20_000 });
   await dialog.getByRole("button", { name: group, exact: true }).click();
 }
@@ -1856,6 +1874,39 @@ export async function m13WaitPendingPermission(
     return found;
   }, (value) => Boolean(value), timeoutMs, 1_000, `${label} was not observed`);
   return found!;
+}
+
+/** Approve every pending tool-permission request for the given Sessions until disposed. */
+export function startM13PermissionAutoApproval(
+  client: PackagedClientHandle,
+  sessionIds: () => readonly string[],
+  decision: "allow_matching" | "allow_once" = "allow_once",
+): { readonly approved: number; dispose(): Promise<void> } {
+  let running = true;
+  let approved = 0;
+  const decided = new Set<string>();
+  const loop = (async () => {
+    while (running) {
+      for (const sessionId of sessionIds()) {
+        let requests: JsonRecord[] = [];
+        try { requests = await m13PermissionRequests(client, sessionId); } catch { continue; }
+        for (const request of requests) {
+          const id = String(request.id ?? "");
+          if (!id || request.state !== "pending" || decided.has(id)) continue;
+          decided.add(id);
+          try {
+            const result = await m13DecidePermission(client, id, decision);
+            if (result.ok) approved += 1;
+          } catch { /* the request may have been withdrawn with its run */ }
+        }
+      }
+      await sleep(250);
+    }
+  })();
+  return {
+    get approved() { return approved; },
+    dispose: async () => { running = false; await loop; },
+  };
 }
 
 export async function m13WaitNoPendingPermissions(
@@ -2195,11 +2246,17 @@ export function m13CustomMcpInput(options: {
   };
 }
 
+function customMcpLocalToolId(name: string): string {
+  return `${name.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 27)}_${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;
+}
+
 export function m13CustomMcpToolEntry(server: JsonRecord, preferred?: string): { id: string; name: string } {
   const tools = Array.isArray(server.tools) ? server.tools as JsonRecord[] : [];
   const tool = tools.find((entry) => entry.name === preferred) ?? tools[0];
-  if (!tool?.id) throw new Error("custom MCP server has no discovered tool id yet");
-  return { id: String(tool.id), name: String(tool.name ?? preferred ?? "lookup") };
+  if (!tool) throw new Error("custom MCP server has no discovered tools yet");
+  const name = String(tool.name ?? preferred ?? "lookup");
+  const id = typeof tool.id === "string" && tool.id ? tool.id : customMcpLocalToolId(name);
+  return { id, name };
 }
 
 export function m13CustomMcpToolName(serverId: string, toolId: string): string {
@@ -2346,7 +2403,7 @@ export async function requireM13HyperbotMemory(
       data: { enabled: true },
       method: "PUT",
       path: `/v1/bots/${encodeURIComponent(String(status.botId))}/memory-capture`,
-      token: "app",
+      token: "owner",
     });
     if (!updated.ok) skipBlocked(info, `Bot memory capture is off and could not be enabled (HTTP ${updated.status})`);
   }
@@ -2409,11 +2466,13 @@ export async function m13HyperbotSetMemoryCapture(
   context: M13HyperbotContext,
   enabled: boolean,
 ): Promise<ApiResult<JsonRecord>> {
+  // memory-capture is a human-owner setting (HyperBot returns 403 human_required
+  // for the app credential); the desktop UI acts with the owner credential.
   return m13HyperbotRequest(client, context, {
     data: { enabled },
     method: "PUT",
     path: `/v1/bots/${encodeURIComponent(String(context.status.botId))}/memory-capture`,
-    token: "app",
+    token: "owner",
   });
 }
 
@@ -2470,6 +2529,7 @@ export async function seedPlainReportThroughModel(options: {
   client: PackagedClientHandle;
   content?: string;
   info?: TestInfo;
+  newArtifact?: boolean;
   reportName?: string;
   sessionId: string;
   stub: ScriptedOpenAiStub;
@@ -2480,7 +2540,7 @@ export async function seedPlainReportThroughModel(options: {
   const content = options.content ?? `# M13 Windows report\n\nMarker ${marker}.\n`;
   const steps: ScriptedOpenAiStep[] = [
     { toolCalls: [{ arguments: { content, path: reportName }, name: "write_file" }] },
-    { toolCalls: [{ arguments: { path: reportName }, name: "declare_artifact" }] },
+    { toolCalls: [{ arguments: { ...(options.newArtifact ? { new_artifact: true } : {}), path: reportName }, name: "declare_artifact" }] },
     { text: "Report declared." },
   ];
   const scripted = startScriptedSteps(stub, steps);
@@ -2659,6 +2719,8 @@ function buildM13Case(context: M13ClientContext, profileId: string): M13MutableC
       state.client = next;
       closed = false;
       await waitForPackagedReady(next, { info: options.info, memoryHealthy: options.memoryHealthy });
+      const directProxy = await packagedApi(next, "/api/proxy/settings", { method: "PUT", data: { defaultPolicy: "none" } });
+      expect(directProxy.status, directProxy.text).toBe(200);
       return next;
     },
   };
@@ -2688,7 +2750,7 @@ export async function startM13StubCase(
       workRoot,
     });
     const profileId = await configureM13StubClient(context.client, stub);
-    const state = buildM13Case(context, profileId);
+    const state = Object.assign(buildM13Case(context, profileId), { stub });
     state.servers.push(stub);
     return state as unknown as M13StubCase;
   } catch (error) {

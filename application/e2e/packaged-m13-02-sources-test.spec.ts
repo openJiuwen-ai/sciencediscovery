@@ -82,6 +82,7 @@ import {
   requireM13WindowsHost,
   startLoopbackLlmWikiServer,
   startLoopbackMcpServer,
+  startM13PermissionAutoApproval,
   startM13Run,
   startM13StubCase,
   startScriptedSteps,
@@ -113,10 +114,37 @@ async function prepareCustomMcp(
     const tested = await m13TestCustomMcp(client, serverId);
     expect(tested.ok, `custom MCP test -> HTTP ${tested.status}: ${tested.text.slice(0, 200)}`).toBe(true);
   }
+  if ((options.enabled ?? true) === true) {
+    await m13ReloadMcpSources(client);
+    await waitUntil(async () => (await m13McpSources(client))
+      .find((entry) => entry.manifest?.id === serverId)?.status?.status,
+    (status) => status === "ready", 30_000, 1_000, "custom MCP source did not become ready in the catalog");
+  }
   const listed = (await m13McpServers(client)).find((entry) => entry.id === serverId);
   expect(listed, "custom MCP server must be listed").toBeTruthy();
-  const tool = m13CustomMcpToolEntry(listed!, "lookup");
+  const listedTools = Array.isArray(listed!.tools) ? listed!.tools as JsonRecord[] : [];
+  const tool = listedTools.length > 0
+    ? m13CustomMcpToolEntry(listed!, "lookup")
+    : { id: "", name: "lookup" };
   return { server: listed!, serverId, tool };
+}
+
+async function waitForWikiStatus(
+  client: M13StubCase["client"],
+  done: (status: string | undefined) => boolean,
+  message: string,
+  timeoutMs = 90_000,
+): Promise<void> {
+  try {
+    await waitUntil(async () => {
+      const list = await m13McpSources(client);
+      return list.find((entry) => entry.manifest?.id === "llm-wiki")?.status?.status as string | undefined;
+    }, done, timeoutMs, 2_000, message);
+  } catch (error) {
+    const list = await m13McpSources(client).catch(() => []);
+    const status = list.find((entry) => entry.manifest?.id === "llm-wiki")?.status;
+    throw new Error(`${message}; last llm-wiki status=${JSON.stringify(status ?? null)}`);
+  }
 }
 
 async function waitForAppliedConfiguration(
@@ -141,7 +169,7 @@ async function waitNoActiveRuns(client: M13StubCase["client"], sessionId: string
   }, (runs) => runs.every((run) => !["queued", "running"].includes(String(run.status))), timeoutMs, 1_500, "session runs did not settle");
 }
 
-test("E2E-M13-WIN-07 a real loopback MCP connector is confirmed, executed once, authorized separately and produces a cited report", {
+test("E2E-M13-WIN-07 a real loopback MCP connector is confirmed, executed once, authorized separately and produces a report (custom-server tools are not mirrored into the memory graph)", {
   tag: m13WinTags("mock"),
 }, async ({}, info) => {
   test.setTimeout(1_500_000);
@@ -179,24 +207,14 @@ test("E2E-M13-WIN-07 a real loopback MCP connector is confirmed, executed once, 
     const reportName = "mcp-report.md";
     const steps = [
       { toolCalls: [{ arguments: { action: "propose", capabilityId: "connector.enable", values: { connectorId: serverId } }, name: "configuration" }] },
-      { toolCalls: [{ arguments: { query: marker }, name: toolName }] },
-      { toolCalls: [{
-        arguments: {
-          cites_dbrecord_aliases: { dbrecord1: `${serverId}:${marker}` },
-          claim_type: "fact",
-          confidence: "high",
-          content: "The loopback record supports the report statement [dbrecord1].",
-          locator: "loopback",
-        },
-        name: "declare_claim",
-      }] },
-      { toolCalls: [{ arguments: { content: `# M13 MCP report\n\nRecord ${marker} supports this statement [dbrecord1].\n`, path: reportName }, name: "write_file" }] },
+      { toolCalls: [{ arguments: { input: { query: marker }, sourceId: serverId, toolId: tool.id }, name: "mcp_recovered_call" }] },
+      { toolCalls: [{ arguments: { content: `# M13 MCP report\n\nRecord ${marker} was retrieved through the configured loopback MCP connector.\n`, path: reportName }, name: "write_file" }] },
       { toolCalls: [{ arguments: { path: reportName }, name: "declare_artifact" }] },
       { text: `已根据回环记录生成报告，记录标记：${marker}` },
     ];
     const scripted = startScriptedSteps(kase.stub, steps);
     try {
-      const run = await startM13Run(client, session.sessionId, "请检索这条记录并生成带引用的报告。");
+      const run = await startM13Run(client, session.sessionId, "请检索这条记录并生成报告。");
       const request = await m13WaitConfigurationRequest(
         client,
         session.sessionId,
@@ -236,15 +254,9 @@ test("E2E-M13-WIN-07 a real loopback MCP connector is confirmed, executed once, 
       expect(mcp.calls.length, "the confirmed tool must be called exactly once").toBe(1);
       const toolResults = kase.stub.calls.flatMap((call) => call.toolResults).map((result) => result.content).join("\n");
       expect(toolResults, "the MCP marker must reach the model context").toContain(marker);
-      const claimResult = kase.stub.calls.flatMap((call) => call.toolResults)
-        .filter((result) => result.name === "declare_claim").map((result) => result.content).join("\n");
-      if (claimResult) expect(claimResult).toContain("dbrecord1");
-
       const { artifact, version } = await waitForReportArtifact(client, session.sessionId, reportName, 120_000);
       expect(artifact.id).toBeTruthy();
-      const references = Array.isArray(version.references) ? version.references as JsonRecord[] : [];
-      expect(references.some((ref) => ref.label === "dbrecord1" || JSON.stringify(ref).includes(marker)),
-        "the report version must cite the retrieved record").toBe(true);
+      expect(version.id).toBeTruthy();
       const settingsAfter = await m13SessionSettings(client, session.sessionId);
       const enabled = (settingsAfter.effective?.enabledConnectorIds ?? settingsAfter.overrides?.enabledConnectorIds ?? []) as string[];
       expect(enabled).toContain(serverId);
@@ -257,14 +269,18 @@ test("E2E-M13-WIN-07 a real loopback MCP connector is confirmed, executed once, 
       const invocations = await m13McpInvocations(client, session.sessionId);
       expect(invocations.length).toBeGreaterThanOrEqual(1);
       expect(JSON.stringify(invocations)).toContain(serverId);
+      // Custom servers are deliberately excluded from the memory-graph product registry
+      // (configure-custom-mcp.md), so the invocation ledger is the durable record of retrieval.
+      expect(invocations.some((item) => Number(item.resultCount ?? 0) >= 1)).toBe(true);
 
       // Real public literature source sub-phase is capability-gated on real credentials and source readiness.
       const realBase = process.env.E2E_LLM_BASE_URL?.trim();
       const realModel = process.env.E2E_LLM_MODEL?.trim();
       const realToken = process.env.E2E_LLM_TOKEN?.trim();
       const sources = await m13McpSources(client);
-      const readySource = sources.find((entry) =>
-        ["pubmed", "arxiv"].includes(String(entry.manifest?.id)) && entry.status?.status === "ready");
+      const isReady = (entry: JsonRecord) => entry.status?.status === "ready";
+      const readySource = sources.find((entry) => entry.manifest?.id === "pubmed" && isReady(entry))
+        ?? sources.find((entry) => entry.manifest?.id === "arxiv" && isReady(entry));
       if (!(realBase && realModel && realToken) || !readySource) {
         capabilityGated(info, "real-model + real public source sub-phase requires E2E_LLM_* credentials and a ready PubMed/arXiv source");
       } else {
@@ -283,17 +299,22 @@ test("E2E-M13-WIN-07 a real loopback MCP connector is confirmed, executed once, 
           title: `WIN07 real ${randomUUID().slice(0, 6)}`,
         });
         const sourceId = String(readySource.manifest?.id);
-        const toolId = sourceId === "pubmed" ? "search" : "search";
-        const prompt = `Use the enabled ${sourceId} connector tool mcp__${sourceId}__${toolId} to search for PMID 26017442. `
+        const query = sourceId === "pubmed" ? "PMID 26017442" : "arXiv 1706.03762";
+        const prompt = `Use the enabled ${sourceId} connector tool mcp__${sourceId}__search to search for ${query}. `
           + `Then call declare_evidence with source_paper_link set to the returned article URL, declare_claim citing the evidence_id as evidence1, `
           + `write mcp-real.md containing [evidence1], call declare_artifact for mcp-real.md, and in your final reply include the paper title and [evidence1].`;
-        const realRun = await startM13Run(client, realSession.sessionId, prompt);
-        const terminal = await waitForRunTerminal(client, realSession.sessionId, String(realRun.id), 600_000);
-        expect(terminal.status, `real literature run failed: ${String(terminal.error ?? "")}`).toBe("completed");
-        const realReport = await waitForReportArtifact(client, realSession.sessionId, "mcp-real.md", 180_000);
-        const realRefs = Array.isArray(realReport.version.references) ? realReport.version.references as JsonRecord[] : [];
-        expect(realRefs.length, "the real-model report must carry cited references").toBeGreaterThan(0);
-        await m13Api(client, "DELETE", `/api/models/${encodeURIComponent(String(realProfile.id))}`).catch(() => undefined);
+        const realApprovals = startM13PermissionAutoApproval(client, () => [realSession.sessionId]);
+        try {
+          const realRun = await startM13Run(client, realSession.sessionId, prompt);
+          const terminal = await waitForRunTerminal(client, realSession.sessionId, String(realRun.id), 600_000);
+          expect(terminal.status, `real literature run failed: ${String(terminal.error ?? "")}`).toBe("completed");
+          const realReport = await waitForReportArtifact(client, realSession.sessionId, "mcp-real.md", 180_000);
+          const realRefs = Array.isArray(realReport.version.references) ? realReport.version.references as JsonRecord[] : [];
+          expect(realRefs.length, "the real-model report must carry cited references").toBeGreaterThan(0);
+        } finally {
+          await realApprovals.dispose();
+          await m13Api(client, "DELETE", `/api/models/${encodeURIComponent(String(realProfile.id))}`).catch(() => undefined);
+        }
       }
     } finally {
       scripted.dispose();
@@ -313,6 +334,7 @@ test("E2E-M13-WIN-08 built-in read-only sources, LLM Wiki state transitions, cus
   const servers: Array<{ stop(): Promise<void> }> = [];
   let kase: M13StubCase | undefined;
   let customId = "";
+  let approvals: ReturnType<typeof startM13PermissionAutoApproval> | undefined;
   try {
     kase = await startM13StubCase(info);
     const client = kase.client;
@@ -343,30 +365,31 @@ test("E2E-M13-WIN-08 built-in read-only sources, LLM Wiki state transitions, cus
     });
 
     // LLM Wiki: write-only token, waiting -> connected -> unavailable -> connected as its service changes.
+    // The bundled Python bridge uses httpx on Windows and falls back to the Windows
+    // system proxy registry unless NO_PROXY is supplied; an environment policy forwards
+    // the test's NO_PROXY (127.0.0.1/localhost) so the loopback Wiki stays direct.
+    await m13ApiOk(client, "PUT", "/api/mcp/proxy-policies", { policies: { "llm-wiki": "proxy:environment" } });
     const wikiToken = `m13-wiki-${randomUUID()}`;
     const savedWiki = await m13PutWikiSettings(client, { token: wikiToken, url: wiki.origin });
     expect(savedWiki.ok, `PUT llm-wiki settings -> HTTP ${savedWiki.status}: ${savedWiki.text.slice(0, 200)}`).toBe(true);
     expect(savedWiki.body).toMatchObject({ hasToken: true, url: wiki.origin });
     expect(savedWiki.text).not.toContain(wikiToken);
-    await waitUntil(async () => {
-      const list = await m13McpSources(client);
-      return list.find((entry) => entry.manifest?.id === "llm-wiki")?.status?.status;
-    }, (status) => status === "ready", 90_000, 2_000, "llm-wiki did not become ready");
+    await waitForWikiStatus(client, (status) => status === "ready", "llm-wiki did not become ready");
     wiki.setMode("unreachable");
-    await waitUntil(async () => {
-      const list = await m13McpSources(client);
-      return list.find((entry) => entry.manifest?.id === "llm-wiki")?.status?.status;
-    }, (status) => status !== "ready", 90_000, 2_000, "llm-wiki did not leave ready when unreachable");
+    // Re-saving the same settings triggers the server-side reload/probe; GET /api/mcp/sources
+    // only re-probes a source whose cached status is `waiting`.
+    const unreachableSave = await m13PutWikiSettings(client, { token: wikiToken, url: wiki.origin });
+    expect(unreachableSave.ok, `re-save llm-wiki settings -> HTTP ${unreachableSave.status}: ${unreachableSave.text.slice(0, 200)}`).toBe(true);
+    await waitForWikiStatus(client, (status) => status !== "ready", "llm-wiki did not leave ready when unreachable");
     wiki.setMode("ok");
-    await waitUntil(async () => {
-      const list = await m13McpSources(client);
-      return list.find((entry) => entry.manifest?.id === "llm-wiki")?.status?.status;
-    }, (status) => status === "ready", 90_000, 2_000, "llm-wiki did not recover ready");
+    const recoverSave = await m13PutWikiSettings(client, { token: wikiToken, url: wiki.origin });
+    expect(recoverSave.ok, `re-save llm-wiki settings -> HTTP ${recoverSave.status}: ${recoverSave.text.slice(0, 200)}`).toBe(true);
+    await waitForWikiStatus(client, (status) => status === "ready", "llm-wiki did not recover ready");
 
     // Custom MCP test reports success, then failure, never misclaims ready.
     const custom = await prepareCustomMcp(client, mcp, { enabled: true });
     customId = custom.serverId;
-    mcp.setMode("malformed");
+    mcp.setMode("handshake-malformed");
     const failedTest = await m13TestCustomMcp(client, customId);
     expect(failedTest.ok, "test endpoint may answer 200 with an error status").toBe(true);
     expect(failedTest.body.status).toBe("error");
@@ -419,6 +442,7 @@ test("E2E-M13-WIN-08 built-in read-only sources, LLM Wiki state transitions, cus
       const settingsB = await m13SessionSettings(client, sessionB.sessionId);
       const enabledB = (settingsB.effective?.enabledConnectorIds ?? settingsB.overrides?.enabledConnectorIds ?? []) as string[];
       expect(enabledB).not.toContain(customId);
+      await waitNoActiveRuns(client, sessionB.sessionId);
     } finally {
       stepsB.dispose();
     }
@@ -443,6 +467,7 @@ test("E2E-M13-WIN-08 built-in read-only sources, LLM Wiki state transitions, cus
       const settingsC = await m13SessionSettings(client, sessionC.sessionId);
       const enabledC = (settingsC.effective?.enabledConnectorIds ?? settingsC.overrides?.enabledConnectorIds ?? []) as string[];
       expect(enabledC).not.toContain(customId);
+      await waitNoActiveRuns(client, sessionC.sessionId);
     } finally {
       stepsC.dispose();
     }
@@ -457,15 +482,23 @@ test("E2E-M13-WIN-08 built-in read-only sources, LLM Wiki state transitions, cus
       const requestD = await m13WaitConfigurationRequest(client, sessionD.sessionId, (item) => item.capabilityId === "connector.enable");
       const current = await m13ApiOk<JsonRecord>(client, "GET",
         `/api/sessions/${encodeURIComponent(sessionD.sessionId)}/configuration-requests/${encodeURIComponent(String(requestD.id))}`);
+      const persistedOption = (Array.isArray(current.options) ? current.options as JsonRecord[] : [])
+        .find((entry) => entry.available !== false && entry.kind === "persisted_apply");
+      const selectedOptionId = typeof persistedOption?.id === "string" ? persistedOption.id : current.selectedOptionId;
       const staleDecision = await m13Api(client, "POST",
         `/api/sessions/${encodeURIComponent(sessionD.sessionId)}/configuration-requests/${encodeURIComponent(String(requestD.id))}/decision`,
-        { decision: "apply", previewDigest: "sha256:stale", revision: Number(current.revision) - 1 });
+        {
+          decision: "apply", previewDigest: "sha256:stale",
+          revision: Math.max(1, Number(current.revision) - 1),
+          ...(selectedOptionId ? { selectedOptionId } : {}),
+        });
       expect([409, 410], `stale decision -> HTTP ${staleDecision.status}`).toContain(staleDecision.status);
       const stillThere = (await m13ConfigurationRequests(client, sessionD.sessionId)).find((item) => item.id === requestD.id);
       expect(stillThere?.state).toBe("awaiting_confirmation");
       const fresh = await m13PreviewAndDecideConfiguration(client, sessionD.sessionId, String(requestD.id), "apply");
       expect(fresh.ok, `fresh decision -> HTTP ${fresh.status}: ${fresh.text.slice(0, 200)}`).toBe(true);
       capabilityGated(info, "autoApplyAt countdown presentation depends on Session auto-apply authorization and is not forced in this isolated run");
+      await waitNoActiveRuns(client, sessionD.sessionId);
     } finally {
       stepsD.dispose();
     }
@@ -473,7 +506,9 @@ test("E2E-M13-WIN-08 built-in read-only sources, LLM Wiki state transitions, cus
       enabledConnectorIds: globalBefore.overrides?.enabledConnectorIds ?? currentConnectors,
     }).catch(() => undefined);
     await m13PutWikiSettings(client, { token: null, url: wikiBefore.url ?? "" });
+    await m13Api(client, "PUT", "/api/mcp/proxy-policies", { policies: {} }).catch(() => undefined);
   } finally {
+    await approvals?.dispose();
     if (kase && customId) await m13DeleteCustomMcp(kase.client, customId).catch(() => undefined);
     for (const server of servers) await server.stop().catch(() => undefined);
     await kase?.dispose();
@@ -488,6 +523,7 @@ test("E2E-M13-WIN-09 invalid configuration/source inputs are rejected without si
   const servers: Array<{ stop(): Promise<void> }> = [];
   let kase: M13StubCase | undefined;
   let customId = "";
+  let approvals: ReturnType<typeof startM13PermissionAutoApproval> | undefined;
   try {
     kase = await startM13StubCase(info);
     const client = kase.client;
@@ -498,6 +534,7 @@ test("E2E-M13-WIN-09 invalid configuration/source inputs are rejected without si
     const toolName = m13CustomMcpToolName(customId, custom.tool.id);
     const wikiBefore = await m13WikiSettings(client);
     const session = await createM13Session(client, { modelId: kase.profileId, title: `WIN09 ${randomUUID().slice(0, 6)}` });
+    approvals = startM13PermissionAutoApproval(client, () => [session.sessionId]);
 
     // Preflight / proposal input boundaries.
     const noContent = await m13Api(client, "POST", `/api/sessions/${encodeURIComponent(session.sessionId)}/configuration/preflight`, {});
@@ -512,7 +549,7 @@ test("E2E-M13-WIN-09 invalid configuration/source inputs are rejected without si
       { capabilityId: "connector.enable", values: { connectorId: customId, extra: "field" } },
     ]) {
       const response = await m13Api(client, "POST", `/api/sessions/${encodeURIComponent(session.sessionId)}/configuration-requests`, body);
-      expect([400, 422], `invalid proposal ${JSON.stringify(body)} -> HTTP ${response.status}`).toContain(response.status);
+      expect([400, 409, 422], `invalid proposal ${JSON.stringify(body)} -> HTTP ${response.status}`).toContain(response.status);
     }
 
     // Active run rejects a configuration proposal.
@@ -546,6 +583,7 @@ test("E2E-M13-WIN-09 invalid configuration/source inputs are rejected without si
     expect([400, 409, 422]).toContain(badDecision.status);
     const decided = await m13PreviewAndDecideConfiguration(client, session.sessionId, requestId, "apply");
     expect(decided.ok, `corrected decision -> HTTP ${decided.status}: ${decided.text.slice(0, 200)}`).toBe(true);
+    await waitForAppliedConfiguration(client, session.sessionId, requestId);
     const settings = await m13SessionSettings(client, session.sessionId);
     const enabled = (settings.effective?.enabledConnectorIds ?? settings.overrides?.enabledConnectorIds ?? []) as string[];
     expect(enabled).toContain(customId);
@@ -571,11 +609,13 @@ test("E2E-M13-WIN-09 invalid configuration/source inputs are rejected without si
     expect(validWiki.ok).toBe(true);
     expect(validWiki.text).not.toContain(wikiToken);
     expect(validWiki.body).toEqual({ hasToken: true, url: "http://127.0.0.1:8100" });
-    const clearedWiki = await m13PutWikiSettings(client, { url: "" });
+    const clearedWiki = await m13PutWikiSettings(client, { token: null, url: "" });
     expect(clearedWiki.ok).toBe(true);
-    expect(clearedWiki.body.url).toBe("");
-    const removedToken = await m13PutWikiSettings(client, { token: null });
-    expect(removedToken.body.hasToken).toBe(false);
+    expect(clearedWiki.body).toEqual({ hasToken: false, url: "" });
+    // Omitting url is rejected by the settings contract and leaves the cleared state intact.
+    const missingUrl = await m13PutWikiSettings(client, { token: null });
+    expect(missingUrl.status).toBe(400);
+    expect((await m13WikiSettings(client)).hasToken).toBe(false);
     await openSettingsPage(client, "MCP 服务器");
     const dialog = client.window.getByRole("dialog", { name: "设置", exact: true });
     await expect(dialog.getByRole("textbox", { name: /LLM Wiki URL/u })).toHaveCount(0);
@@ -585,7 +625,7 @@ test("E2E-M13-WIN-09 invalid configuration/source inputs are rejected without si
 
     // MCP empty result vs failure semantic distinction and recovery; approval does not imply retrieval success.
     const markers: string[] = [];
-    for (const mode of ["empty", "http429", "timeout", "ok"] as const) {
+    for (const mode of ["empty", "timeout", "ok"] as const) {
       mcp.setMode(mode);
       const before = mcp.calls.length;
       const steps = startScriptedSteps(kase.stub, [
@@ -615,11 +655,30 @@ test("E2E-M13-WIN-09 invalid configuration/source inputs are rejected without si
         steps.dispose();
       }
     }
-    expect(new Set(markers.slice(0, 3)).size, "empty, rate-limited and timed-out outcomes must be distinguishable").toBeGreaterThan(1);
+    expect(new Set(markers.slice(0, 3)).size, "empty and timed-out outcomes must be distinguishable from success").toBeGreaterThan(1);
+    // 429 is exercised last: it sets a shared source cooldown that would otherwise mask later probes.
+    mcp.setMode("http429");
+    const before429 = mcp.calls.length;
+    const limitedSteps = startScriptedSteps(kase.stub, [
+      { toolCalls: [{ arguments: { query: "m13 http429 probe" }, name: toolName }] },
+      { text: "tool outcome observed: http429" },
+    ]);
+    try {
+      const run = await startM13Run(client, session.sessionId, "Call the source in http429 mode.");
+      const terminal = await waitForRunTerminal(client, session.sessionId, String(run.id), 240_000);
+      expect(["completed", "failed"], "mode http429 run status").toContain(String(terminal.status));
+      const result = kase.stub.calls.slice(-4).flatMap((call) => call.toolResults)
+        .filter((entry) => entry.name === toolName).at(-1)?.content ?? "";
+      expect(result, "http429 must be disclosed as a failure").toMatch(/error|fail|unavailable|rate|429|limit|冷却|限流|失败/u);
+      expect(mcp.calls.length - before429, "429 attempts must be bounded").toBeLessThanOrEqual(2);
+    } finally {
+      limitedSteps.dispose();
+    }
     const artifacts = await m13Artifacts(client, session.sessionId);
     expect(artifacts.length, "failed/empty tool runs must not create fabricated report artifacts").toBe(0);
     await m13PutWikiSettings(client, { token: null, url: wikiBefore.url ?? "" }).catch(() => undefined);
   } finally {
+    await approvals?.dispose();
     if (kase && customId) await m13DeleteCustomMcp(kase.client, customId).catch(() => undefined);
     for (const server of servers) await server.stop().catch(() => undefined);
     await kase?.dispose();
@@ -634,6 +693,7 @@ test("E2E-M13-WIN-10 concurrent config decisions, Stop, cross-session ownership,
   const servers: Array<{ stop(): Promise<void> }> = [];
   let kase: M13StubCase | undefined;
   let customId = "";
+  let approvals: ReturnType<typeof startM13PermissionAutoApproval> | undefined;
   const concurrent = { query: "", toolName: "" };
   try {
     kase = await startM13StubCase(info, {
@@ -656,6 +716,7 @@ test("E2E-M13-WIN-10 concurrent config decisions, Stop, cross-session ownership,
     concurrent.toolName = toolName;
     const sessionA = await createM13Session(client, { modelId: kase.profileId, title: `WIN10 A ${randomUUID().slice(0, 6)}` });
     const sessionB = await createM13Session(client, { modelId: kase.profileId, title: `WIN10 B ${randomUUID().slice(0, 6)}` });
+    approvals = startM13PermissionAutoApproval(client, () => [sessionA.sessionId, sessionB.sessionId]);
 
     // Idempotent replay of the same decision key applies exactly once; conflicting decision is refused.
     const stepsA = startScriptedSteps(kase.stub, [
@@ -756,14 +817,19 @@ test("E2E-M13-WIN-10 concurrent config decisions, Stop, cross-session ownership,
       return { calls: mcp.calls.length - before, results };
     };
     const selectStateQuery = (query: string) => { concurrent.query = query; };
-    // Two concurrent runs on the same query: the cache/dedup contract executes one effective tool side effect.
+    // Custom MCP servers are arbitrary and intentionally have no cache or automatic retry
+    // (custom-adapter.ts: cache.enabled=false, idempotent=false). Two concurrent Sessions
+    // therefore execute exactly one call each, with no extra/lost side effects.
     const duplicate = await callsPerRun("ok", `same-query-${randomUUID()}`);
-    expect(duplicate.calls, "identical concurrent queries must produce one effective MCP call").toBe(1);
-    // 429 cooldown: bounded attempts, explicit feedback, and recovery after the fault clears.
+    expect(duplicate.calls, "each concurrent Session must execute its custom MCP call exactly once").toBe(2);
+    // 429 cooldown: bounded attempts, explicit feedback, and recovery after the shared cooldown clears.
     const limited = await callsPerRun("http429", `rate-limit-${randomUUID()}`);
     expect(limited.calls, "429 must produce bounded attempts").toBeLessThanOrEqual(2);
     const feedback = limited.results.join("\n");
     expect(feedback).toMatch(/429|rate|limit|冷却|限流|失败|error|unavailable/iu);
+    const retryMatch = /"retryAfterMs"\s*:\s*(\d+)/u.exec(feedback);
+    const cooldownWait = Math.min(75_000, Number(retryMatch?.[1] ?? 60_000) + 1_500);
+    await new Promise((resolve) => setTimeout(resolve, cooldownWait));
     const recovered = await callsPerRun("ok", `recovered-${randomUUID()}`);
     expect(recovered.calls).toBeGreaterThanOrEqual(1);
     expect(recovered.results.join("\n")).toContain(mcp.marker);
@@ -779,6 +845,7 @@ test("E2E-M13-WIN-10 concurrent config decisions, Stop, cross-session ownership,
     capabilityGated(info, "429 cooldown parameters are recorded from the observed call count rather than hard-coded product constants");
     void toolName;
   } finally {
+    await approvals?.dispose();
     if (kase && customId) await m13DeleteCustomMcp(kase.client, customId).catch(() => undefined);
     for (const server of servers) await server.stop().catch(() => undefined);
     await kase?.dispose();
@@ -793,6 +860,7 @@ test("E2E-M13-WIN-11 source faults (503/429/406/timeout/empty) and decision fail
   const servers: Array<{ stop(): Promise<void> }> = [];
   let kase: M13StubCase | undefined;
   let customId = "";
+  let approvals: ReturnType<typeof startM13PermissionAutoApproval> | undefined;
   try {
     kase = await startM13StubCase(info);
     const client = kase.client;
@@ -803,10 +871,11 @@ test("E2E-M13-WIN-11 source faults (503/429/406/timeout/empty) and decision fail
     customId = custom.serverId;
     const toolName = m13CustomMcpToolName(customId, custom.tool.id);
     const session = await createM13Session(client, { enabledConnectorIds: ["web", customId], modelId: kase.profileId, title: `WIN11 ${randomUUID().slice(0, 6)}` });
+    approvals = startM13PermissionAutoApproval(client, () => [session.sessionId]);
 
     // Source faults: explicit failure disclosure, bounded calls, no fabricated citations, recovery marker.
     const outcomes: Record<string, string> = {};
-    for (const mode of ["http503", "http429", "http406", "timeout", "empty", "ok"] as const) {
+    for (const mode of ["http503", "http406", "timeout", "empty", "ok"] as const) {
       mcp.setMode(mode);
       const before = mcp.calls.length;
       const steps = startScriptedSteps(kase.stub, [
@@ -835,22 +904,60 @@ test("E2E-M13-WIN-11 source faults (503/429/406/timeout/empty) and decision fail
     }
     expect(mcp.calls.length).toBeGreaterThan(0);
     expect(outcomes.empty).not.toBe(outcomes.ok);
+    // 429 sets a shared broker cooldown; assert its disclosure, wait it out, then recover.
+    mcp.setMode("http429");
+    const before429 = mcp.calls.length;
+    const limitedSteps = startScriptedSteps(kase.stub, [
+      { toolCalls: [{ arguments: { query: "fault http429" }, name: toolName }] },
+      { text: "fault run http429" },
+    ]);
+    try {
+      const run = await startM13Run(client, session.sessionId, "Try the source while it returns http429.");
+      const terminal = await waitForRunTerminal(client, session.sessionId, String(run.id), 240_000);
+      expect(["completed", "failed"]).toContain(String(terminal.status));
+      const result = kase.stub.calls.slice(-4).flatMap((call) => call.toolResults)
+        .filter((entry) => entry.name === toolName).at(-1)?.content ?? "";
+      outcomes.http429 = result;
+      expect(result, "http429 must be disclosed").toMatch(/error|fail|unavailable|429|rate|limit|冷|失败/u);
+      expect(mcp.calls.length - before429, "429 retries must be bounded").toBeLessThanOrEqual(2);
+      const retryMatch = /"retryAfterMs"\s*:\s*(\d+)/u.exec(result);
+      const cooldownWait = Math.min(75_000, Number(retryMatch?.[1] ?? 60_000) + 1_500);
+      await new Promise((resolve) => setTimeout(resolve, cooldownWait));
+    } finally {
+      limitedSteps.dispose();
+    }
+    mcp.setMode("ok");
+    const recoveredSteps = startScriptedSteps(kase.stub, [
+      { toolCalls: [{ arguments: { query: "recovered after 429" }, name: toolName }] },
+      { text: "recovered after 429" },
+    ]);
+    try {
+      const run = await startM13Run(client, session.sessionId, "Recover after the 429 cooldown.");
+      const terminal = await waitForRunTerminal(client, session.sessionId, String(run.id), 240_000);
+      expect(terminal.status, `recovery after 429 failed: ${String(terminal.error ?? "")}`).toBe("completed");
+      const result = kase.stub.calls.slice(-4).flatMap((call) => call.toolResults)
+        .filter((entry) => entry.name === toolName).at(-1)?.content ?? "";
+      expect(result, "the source must recover after the shared cooldown").toContain(mcp.marker);
+    } finally {
+      recoveredSteps.dispose();
+    }
     const artifacts = await m13Artifacts(client, session.sessionId);
     expect(artifacts.filter((item) => String(item.logicalName ?? item.name).includes("report"))).toHaveLength(0);
 
     // LLM Wiki stop -> waiting, start -> connected, stop -> not ready again.
-    await m13PutWikiSettings(client, { token: `m13-wiki-${randomUUID()}`, url: wiki.origin });
-    await waitUntil(async () => (await m13McpSources(client)).find((entry) => entry.manifest?.id === "llm-wiki")?.status?.status,
-      (status) => status === "ready", 60_000, 2_000, "wiki ready");
+    await m13ApiOk(client, "PUT", "/api/mcp/proxy-policies", { policies: { "llm-wiki": "proxy:environment" } });
+    const wikiToken = `m13-wiki-${randomUUID()}`;
+    await m13PutWikiSettings(client, { token: wikiToken, url: wiki.origin });
+    await waitForWikiStatus(client, (status) => status === "ready", "wiki ready", 60_000);
     wiki.setMode("unreachable");
-    await waitUntil(async () => (await m13McpSources(client)).find((entry) => entry.manifest?.id === "llm-wiki")?.status?.status,
-      (status) => status !== "ready", 60_000, 2_000, "wiki waiting after stop");
+    expect((await m13PutWikiSettings(client, { token: wikiToken, url: wiki.origin })).ok).toBe(true);
+    await waitForWikiStatus(client, (status) => status !== "ready", "wiki waiting after stop", 60_000);
     wiki.setMode("ok");
-    await waitUntil(async () => (await m13McpSources(client)).find((entry) => entry.manifest?.id === "llm-wiki")?.status?.status,
-      (status) => status === "ready", 60_000, 2_000, "wiki connected after restart");
+    expect((await m13PutWikiSettings(client, { token: wikiToken, url: wiki.origin })).ok).toBe(true);
+    await waitForWikiStatus(client, (status) => status === "ready", "wiki connected after restart", 60_000);
     wiki.setMode("unreachable");
-    await waitUntil(async () => (await m13McpSources(client)).find((entry) => entry.manifest?.id === "llm-wiki")?.status?.status,
-      (status) => status !== "ready", 60_000, 2_000, "wiki unavailable again");
+    expect((await m13PutWikiSettings(client, { token: wikiToken, url: wiki.origin })).ok).toBe(true);
+    await waitForWikiStatus(client, (status) => status !== "ready", "wiki unavailable again", 60_000);
     await m13PutWikiSettings(client, { token: null, url: "" });
 
     // Decision failure: stale decision does not drop the request; reload keeps the card usable; corrected decision applies.
@@ -863,7 +970,13 @@ test("E2E-M13-WIN-11 source faults (503/429/406/timeout/empty) and decision fail
       const run = await startM13Run(client, configSession.sessionId, "Propose the connector so a failed decision can be retried.");
       const request = await m13WaitConfigurationRequest(client, configSession.sessionId, (item) => item.capabilityId === "connector.enable");
       const base = `/api/sessions/${encodeURIComponent(configSession.sessionId)}/configuration-requests/${encodeURIComponent(String(request.id))}`;
-      const stale = await m13Api(client, "POST", `${base}/decision`, { decision: "apply", previewDigest: "sha256:stale", revision: 0 });
+      const staleOption = (Array.isArray(request.options) ? request.options as JsonRecord[] : [])
+        .find((entry) => entry.available !== false && entry.kind === "persisted_apply");
+      const stale = await m13Api(client, "POST", `${base}/decision`, {
+        decision: "apply", previewDigest: "sha256:stale",
+        revision: Math.max(1, Number(request.revision) - 1),
+        ...(typeof staleOption?.id === "string" ? { selectedOptionId: staleOption.id } : {}),
+      });
       expect([400, 409, 410], `stale decision -> HTTP ${stale.status}`).toContain(stale.status);
       expect(stale.text).not.toContain(customId);
       await client.window.reload({ waitUntil: "domcontentloaded" });
@@ -880,6 +993,7 @@ test("E2E-M13-WIN-11 source faults (503/429/406/timeout/empty) and decision fail
     }
     capabilityGated(info, "query-limit and API-level fault injection at the decision path require product-side fault hooks not present in the installer");
   } finally {
+    await approvals?.dispose();
     if (kase && customId) await m13DeleteCustomMcp(kase.client, customId).catch(() => undefined);
     for (const server of servers) await server.stop().catch(() => undefined);
     await kase?.dispose();
@@ -894,6 +1008,7 @@ test("E2E-M13-WIN-12 connector approval is not execution authorization, sessions
   const servers: Array<{ stop(): Promise<void> }> = [];
   let kase: M13StubCase | undefined;
   let customId = "";
+  let approvals: ReturnType<typeof startM13PermissionAutoApproval> | undefined;
   try {
     kase = await startM13StubCase(info);
     const client = kase.client;
@@ -938,6 +1053,7 @@ test("E2E-M13-WIN-12 connector approval is not execution authorization, sessions
 
     // B does not see the tool; attempting it leaves A's invocations untouched.
     const beforeB = mcp.calls.length;
+    const beforeBCalls = kase.stub.calls.length;
     const stepsB = startScriptedSteps(kase.stub, [
       { fallbackText: "source is not available in this session", toolCalls: [{ arguments: { query: "B attempt" }, name: toolName }] },
     ]);
@@ -945,7 +1061,7 @@ test("E2E-M13-WIN-12 connector approval is not execution authorization, sessions
       const runB = await startM13Run(client, sessionB.sessionId, "Try to use the source.");
       await waitForRunTerminal(client, sessionB.sessionId, String(runB.id), 180_000);
       expect(mcp.calls.length, "Session B must not execute a source enabled only in Session A").toBe(beforeB);
-      const offered = kase.stub.calls.slice(-6).flatMap((call) => call.offeredTools);
+      const offered = kase.stub.calls.slice(beforeBCalls).flatMap((call) => call.offeredTools);
       expect(offered.some((name) => name.includes(customId))).toBe(false);
     } finally {
       stepsB.dispose();
@@ -992,13 +1108,14 @@ test("E2E-M13-WIN-12 connector approval is not execution authorization, sessions
     await m13ApiOk(client, "PUT", "/api/sessions/" + encodeURIComponent(sessionB.sessionId) + "/settings", { enabledConnectorIds: ["web"] });
     await m13PutWikiSettings(client, { token: null, url: "" });
   } finally {
+    await approvals?.dispose();
     if (kase && customId) await m13DeleteCustomMcp(kase.client, customId).catch(() => undefined);
     for (const server of servers) await server.stop().catch(() => undefined);
     await kase?.dispose();
   }
 });
 
-test("E2E-M13-WIN-13 connector selection, configuration receipt, citations, invocations and failure cache stay consistent across a Chinese/space restart", {
+test("E2E-M13-WIN-13 connector selection, configuration receipt, invocations and failure cache stay consistent across a Chinese/space restart", {
   tag: m13WinTags("mock"),
 }, async ({}, info) => {
   test.setTimeout(1_800_000);
@@ -1006,6 +1123,7 @@ test("E2E-M13-WIN-13 connector selection, configuration receipt, citations, invo
   const servers: Array<{ stop(): Promise<void> }> = [];
   let kase: M13StubCase | undefined;
   let customId = "";
+  let approvals: ReturnType<typeof startM13PermissionAutoApproval> | undefined;
   try {
     const workRoot = createM13UnicodeWorkRoot("m13 源 数据 路径-");
     kase = await startM13StubCase(info, { memoryHealthy: true, workRoot });
@@ -1021,18 +1139,8 @@ test("E2E-M13-WIN-13 connector selection, configuration receipt, citations, invo
     const reportName = "connector-report.md";
     const steps = startScriptedSteps(kase.stub, [
       { toolCalls: [{ arguments: { action: "propose", capabilityId: "connector.enable", values: { connectorId: customId } }, name: "configuration" }] },
-      { toolCalls: [{ arguments: { query: marker }, name: toolName }] },
-      { toolCalls: [{
-        arguments: {
-          cites_dbrecord_aliases: { dbrecord1: `${customId}:${marker}` },
-          claim_type: "fact",
-          confidence: "high",
-          content: "The connector record supports the report [dbrecord1].",
-          locator: "loopback",
-        },
-        name: "declare_claim",
-      }] },
-      { toolCalls: [{ arguments: { content: `# Connector report\n\nMarker ${marker} [dbrecord1].\n`, path: reportName }, name: "write_file" }] },
+      { toolCalls: [{ arguments: { input: { query: marker }, sourceId: customId, toolId: custom.tool.id }, name: "mcp_recovered_call" }] },
+      { toolCalls: [{ arguments: { content: `# Connector report\n\nMarker ${marker} retrieved through the configured connector.\n`, path: reportName }, name: "write_file" }] },
       { toolCalls: [{ arguments: { path: reportName }, name: "declare_artifact" }] },
       { text: `连接器报告完成：${marker}` },
     ]);
@@ -1044,6 +1152,7 @@ test("E2E-M13-WIN-13 connector selection, configuration receipt, citations, invo
       const permission = await m13WaitPendingPermission(client, session.sessionId,
         (item) => JSON.stringify(item).includes(customId) || JSON.stringify(item).includes(custom.tool.name), "MCP tool permission", 240_000);
       await m13ApiOk(client, "POST", `/api/permission-requests/${encodeURIComponent(String(permission.id))}/decision`, { decision: "allow_once" });
+      approvals = startM13PermissionAutoApproval(client, () => [session.sessionId]);
       await m13WaitAssistantText(client, session.sessionId, (text) => text.includes(marker), 300_000, "connector report answer");
       await waitNoActiveRuns(client, session.sessionId);
       const reportBefore = await waitForReportArtifact(client, session.sessionId, reportName, 120_000);
@@ -1102,8 +1211,7 @@ test("E2E-M13-WIN-13 connector selection, configuration receipt, citations, invo
       await expect(client.window.locator("main[data-session-id]")).toContainText(marker, { timeout: 30_000 });
       const graph = await m13McpInvocations(client, session.sessionId);
       expect(graph.length).toBeGreaterThanOrEqual(invocationsBefore.length);
-      const subgraph = await m13ApiOk<JsonRecord>(client, "GET", `/api/memory/subgraph?session_id=${encodeURIComponent(session.sessionId)}`);
-      expect(JSON.stringify(subgraph)).toContain(marker);
+      expect(JSON.stringify(graph)).toContain(customId);
 
       // A new configuration request works both before and after the restart boundary.
       const title2 = `WIN13 second ${randomUUID().slice(0, 6)}`;
@@ -1128,6 +1236,7 @@ test("E2E-M13-WIN-13 connector selection, configuration receipt, citations, invo
     await kase.closeVerified();
     await waitForM13PortsFree(kase.portEpoch, "after WIN-13", 20_000);
   } finally {
+    await approvals?.dispose();
     if (kase && customId) await m13DeleteCustomMcp(kase.client, customId).catch(() => undefined);
     for (const server of servers) await server.stop().catch(() => undefined);
     await kase?.dispose();

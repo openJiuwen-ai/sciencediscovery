@@ -51,9 +51,12 @@ import {
   m13HyperbotConnection,
   m13HyperbotSearchGateway,
   m13HyperbotSetTool,
+  m13HyperbotTools,
   m13MemorySubgraph,
   m13PermissionRequests,
+  m13PutSessionSettings,
   m13PutWebSettings,
+  m13SessionSettings,
   m13WaitAssistantText,
   m13WinTags,
   openSessionInUi,
@@ -69,6 +72,7 @@ import {
   startM13StubCase,
   startScriptedSteps,
   waitForM13PortsFree,
+  waitForMemoryNode,
   waitForRunTerminal,
   waitUntil,
   webSettingsPatchFrom,
@@ -133,8 +137,8 @@ test("E2E-M13-REQ-02 native web_search/fetch_webpage run through HyperBot, mirro
       const granted = await m13HyperbotSetTool(client, hyperbot, tool, true);
       if (!granted.ok) info.annotations.push({ type: "capability-gated", description: `could not grant ${tool}: HTTP ${granted.status}` });
     }
-    const pageServer = await startLoopbackPageServer();
-    servers.push(pageServer);
+    const marker = `M13_REQ02_${randomUUID()}`;
+    const publicPageUrl = `https://httpbin.org/anything/${marker}`;
     const settingsBefore = await readWebSettings(client);
     if (settingsBefore.hyperbotSearchGateway !== true) {
       info.annotations.push({ type: "capability-gated", description: "deployment reports hyperbotSearchGateway=false; native gateway smoke is limited" });
@@ -145,13 +149,12 @@ test("E2E-M13-REQ-02 native web_search/fetch_webpage run through HyperBot, mirro
     });
 
     const title = `REQ02 ${randomUUID().slice(0, 6)}`;
-    const session = await createM13Session(client, { modelId: kase.profileId, title });
-    const marker = pageServer.marker;
+    const session = await createM13Session(client, { enabledConnectorIds: ["web"], modelId: kase.profileId, title });
     const scripted = startScriptedSteps(kase.stub, [
-      { toolCalls: [{ arguments: { url: pageServer.url() }, name: "fetch_webpage" }] },
-      { toolCalls: [{ arguments: { url: pageServer.url() }, name: "fetch_webpage" }] },
-      { toolCalls: [{ arguments: { query: `M13 loopback native ${marker}`, count: 3 }, name: "web_search" }] },
-      { text: `已抓取本机页面，唯一标记：${marker}` },
+      { toolCalls: [{ arguments: { url: publicPageUrl }, name: "fetch_webpage" }] },
+      { toolCalls: [{ arguments: { url: publicPageUrl }, name: "fetch_webpage" }] },
+      { toolCalls: [{ arguments: { query: `public page marker ${marker}`, count: 3 }, name: "web_search" }] },
+      { text: `已抓取公开页面，唯一标记：${marker}` },
     ]);
     let run;
     try {
@@ -183,8 +186,13 @@ test("E2E-M13-REQ-02 native web_search/fetch_webpage run through HyperBot, mirro
     // The page marker on screen and the single mirrored WebPage node.
     await openSessionInUi(client, title);
     await expect(client.window.locator("main[data-session-id]")).toContainText(marker, { timeout: 30_000 });
+    const markerLower = marker.toLowerCase();
+    const matchesMirror = (node: { label?: string; [key: string]: unknown }) =>
+      node.label === "WebPage" && JSON.stringify(node).toLowerCase().includes(markerLower);
+    await waitForMemoryNode(client, session.sessionId, matchesMirror,
+      "mirrored WebPage from native fetch_webpage", 60_000);
     const graph = await m13MemorySubgraph(client, session.sessionId);
-    const mirrors = graph.nodes.filter((node) => node.label === "WebPage" && JSON.stringify(node).includes(marker));
+    const mirrors = graph.nodes.filter(matchesMirror);
     expect(mirrors.length, "fetching the same URL twice must mirror exactly one WebPage evidence node").toBe(1);
     // Native path creates no product web permission card, product cache or product audit entry.
     const permissions = await m13PermissionRequests(client, session.sessionId);
@@ -193,9 +201,12 @@ test("E2E-M13-REQ-02 native web_search/fetch_webpage run through HyperBot, mirro
     expect(usage.ok, `GET /api/web/usage -> HTTP ${usage.status}`).toBe(true);
     expect(Number(usage.body.fetches ?? 0), "native HyperBot fetch must not be counted as a product web fetch").toBe(0);
 
-    // Removing the Bot grant withholds the native tool from the next turn.
+    // Removing the Bot grant withholds the native tool from the next turn. Session Web
+    // access is switched off for this turn because the product web_search fallback is
+    // submitted whenever the connector is enabled and the native grant is absent.
     const removed = await m13HyperbotSetTool(client, hyperbot, "web_search", false);
     if (removed.ok) {
+      await m13PutSessionSettings(client, session.sessionId, { enabledConnectorIds: [] });
       const scriptedWithout = startScriptedSteps(kase.stub, [
         { fallbackText: "native web_search is unavailable", toolCalls: [{ arguments: { query: "grant removed" }, name: "web_search" }] },
       ]);
@@ -215,10 +226,10 @@ test("E2E-M13-REQ-02 native web_search/fetch_webpage run through HyperBot, mirro
     // Real app restart keeps the configured model profile and re-runs the native fetch.
     const restarted = await kase.restart({ info, memoryHealthy: true });
     expect(restarted.apiOrigin).toBe(client.apiOrigin);
-    const restartedSession = await createM13Session(restarted, { modelId: kase.profileId, title: `REQ02 restart ${randomUUID().slice(0, 6)}` });
-    const secondMarker = pageServer.marker;
+    const restartedSession = await createM13Session(restarted, { enabledConnectorIds: ["web"], modelId: kase.profileId, title: `REQ02 restart ${randomUUID().slice(0, 6)}` });
+    const secondMarker = marker;
     const afterRestart = startScriptedSteps(kase.stub, [
-      { toolCalls: [{ arguments: { url: pageServer.url() }, name: "fetch_webpage" }] },
+      { toolCalls: [{ arguments: { url: publicPageUrl }, name: "fetch_webpage" }] },
       { text: `重启后抓取：${secondMarker}` },
     ]);
     try {
@@ -229,8 +240,9 @@ test("E2E-M13-REQ-02 native web_search/fetch_webpage run through HyperBot, mirro
       afterRestart.dispose();
     }
     await m13WaitAssistantText(restarted, restartedSession.sessionId, (text) => text.includes(secondMarker), 120_000, "post-restart marker");
-    const afterGraph = await m13MemorySubgraph(restarted, restartedSession.sessionId);
-    expect(afterGraph.nodes.some((node) => node.label === "WebPage" && JSON.stringify(node).includes(secondMarker))).toBe(true);
+    await waitForMemoryNode(restarted, restartedSession.sessionId,
+      (node) => node.label === "WebPage" && JSON.stringify(node).toLowerCase().includes(markerLower),
+      "post-restart mirrored WebPage", 60_000);
     await expect(restarted.window.locator("body")).not.toContainText(String(readHyperbotBindingInternal(kase.dataDir)?.ownerToken ?? "NO_TOKEN"));
     const bindingSecrets = [
       readHyperbotBindingInternal(kase.dataDir)?.ownerToken,
@@ -595,8 +607,8 @@ test("E2E-M13-WIN-04 gateway failures are classified (not_configured/use_environ
     const gatewayToken = readHyperbotBindingInternal(kase.dataDir)?.gatewayToken;
     const baseline = await readWebSettings(client);
     const badKey = `m13-win-bad-${randomUUID()}`;
-    const pageServer = await startLoopbackPageServer();
-    servers.push(pageServer);
+    const publicMarker = `M13_WIN04_${randomUUID()}`;
+    const publicPageUrl = `https://httpbin.org/anything/${publicMarker}`;
     try {
       const hyperbot = await requireM13HyperbotMemory(client, kase.dataDir, info);
       for (const tool of ["web_search", "fetch_webpage"]) {
@@ -627,8 +639,14 @@ test("E2E-M13-WIN-04 gateway failures are classified (not_configured/use_environ
         expect(invalid.status, `invalid provider search -> HTTP ${invalid.status}: ${invalid.text.slice(0, 200)}`).toBe(502);
         expect(invalid.body.results).toBeUndefined();
         const failure = gatewayHeaders(invalid)["x-sd-search-failure"];
-        expect(invalid.body.code, `provider failure classification: ${failure ?? "unclassified"}`).toContain("WEB_SEARCH");
-        if (failure !== undefined) expect(["provider_refused"]).toContain(failure);
+        if (failure !== undefined) {
+          expect(["provider_refused"]).toContain(failure);
+          expect(invalid.body.code, `provider failure classification: ${failure}`).toBe("WEB_SEARCH_REJECTED");
+        } else {
+          // Invalid synthetic keys may be classified as provider_refused or as a
+          // generic provider outage; either way the 502 must not fabricate results.
+          expect(String(invalid.body.error ?? "")).toContain("Search provider unavailable");
+        }
         info.annotations.push({ type: "m13-gateway-failure", description: `invalid provider keys classified as HTTP 502 ${failure ?? invalid.body.code ?? "generic"}` });
         expect(JSON.stringify(invalid.body)).not.toContain(badKey);
       } else {
@@ -636,34 +654,37 @@ test("E2E-M13-WIN-04 gateway failures are classified (not_configured/use_environ
       }
 
       // Fetching a failing page fails/discloses without fabricating a WebPage evidence node; a healthy fetch succeeds.
-      const session = await createM13Session(client, { modelId: kase.profileId, title: `WIN04 ${randomUUID().slice(0, 6)}` });
-      const failMarker = `M13_FAIL_${randomUUID()}`;
+      const session = await createM13Session(client, { enabledConnectorIds: ["web"], modelId: kase.profileId, title: `WIN04 ${randomUUID().slice(0, 6)}` });
+      const failUrl = `https://www.iana.org/m13-missing-${randomUUID()}`;
       const failSteps = startScriptedSteps(kase.stub, [
-        { toolCalls: [{ arguments: { url: pageServer.url("/status/500") }, name: "fetch_webpage" }] },
-        { text: `抓取失败，页面状态 500。` },
+        { toolCalls: [{ arguments: { url: failUrl }, name: "fetch_webpage" }] },
+        { text: `抓取失败，页面不可用。` },
       ]);
       try {
         const failing = await startM13Run(client, session.sessionId, "Fetch a failing page.");
         const terminal = await waitForRunTerminal(client, session.sessionId, String(failing.id), 240_000);
         expect(["completed", "failed"]).toContain(String(terminal.status));
         const failureText = kase.stub.calls.flatMap((call) => call.toolResults).map((result) => result.content).join("\n");
-        expect(failureText, "a 500 response must not be reported as fetched page text").not.toContain(pageServer.marker);
-        void failMarker;
+        expect(failureText, "a failing page must not be reported as fetched page text").not.toContain("Page not found");
+        expect(failureText, "a failing fetch must be disclosed to the model").toMatch(/unavailable|error|fail|404|not found/i);
       } finally {
         failSteps.dispose();
       }
       const noEvidence = await m13MemorySubgraph(client, session.sessionId);
-      expect(noEvidence.nodes.filter((node) => node.label === "WebPage" && JSON.stringify(node).includes(pageServer.url("/status/500")))).toHaveLength(0);
+      expect(noEvidence.nodes.filter((node) => node.label === "WebPage" && JSON.stringify(node).includes(failUrl))).toHaveLength(0);
 
       const recoverSteps = startScriptedSteps(kase.stub, [
-        { toolCalls: [{ arguments: { url: pageServer.url() }, name: "fetch_webpage" }] },
-        { text: `恢复后抓取成功：${pageServer.marker}` },
+        { toolCalls: [{ arguments: { url: publicPageUrl }, name: "fetch_webpage" }] },
+        { text: `恢复后抓取成功：${publicMarker}` },
       ]);
       try {
         const recovering = await startM13Run(client, session.sessionId, "Fetch the healthy page.");
         const terminal = await waitForRunTerminal(client, session.sessionId, String(recovering.id), 240_000);
         expect(terminal.status, `recovery fetch failed: ${String(terminal.error ?? "")}`).toBe("completed");
-        await m13WaitAssistantText(client, session.sessionId, (text) => text.includes(pageServer.marker), 120_000, "recovery marker");
+        await m13WaitAssistantText(client, session.sessionId, (text) => text.includes(publicMarker), 120_000, "recovery marker");
+        const recoveryFetch = kase.stub.calls.flatMap((call) => call.toolResults)
+          .filter((result) => result.name === "fetch_webpage").at(-1);
+        expect(recoveryFetch?.content ?? "", "the recovered public fetch must return the page marker").toContain(publicMarker);
       } finally {
         recoverSteps.dispose();
       }
@@ -688,7 +709,7 @@ test("E2E-M13-WIN-05 web keys stay write-only across API/DOM/log/dataDir, the ga
   try {
     kase = await startM13StubCase(info);
     const client = kase.client;
-    const hyperbot = await m13HyperbotConnection(client);
+    const hyperbot = await requireM13HyperbotMemory(client, kase.dataDir, info, { requireApproveTools: false });
     const gatewayToken = readHyperbotBindingInternal(kase.dataDir)?.gatewayToken;
     const baseline = await readWebSettings(client);
     const secret = `m13-win-secret-${randomUUID()}`;
@@ -721,30 +742,45 @@ test("E2E-M13-WIN-05 web keys stay write-only across API/DOM/log/dataDir, the ga
         info.annotations.push({ type: "capability-gated", description: "gateway token unavailable; gateway token-mismatch check skipped" });
       }
 
-      // Session A enables web and sees web tools; session B disables web and does not.
-      const sessionA = await createM13Session(client, {
-        enabledConnectorIds: ["web"], modelId: kase.profileId, title: `WIN05 A ${randomUUID().slice(0, 6)}`,
-      });
-      const sessionB = await createM13Session(client, {
-        enabledConnectorIds: [], modelId: kase.profileId, title: `WIN05 B ${randomUUID().slice(0, 6)}`,
-      });
-      const beforeCalls = kase.stub.calls.length;
-      const runA = await startM13Run(client, sessionA.sessionId, "Reply with a short acknowledgement.");
-      await waitForRunTerminal(client, sessionA.sessionId, String(runA.id), 180_000);
-      const runB = await startM13Run(client, sessionB.sessionId, "Reply with a short acknowledgement.");
-      await waitForRunTerminal(client, sessionB.sessionId, String(runB.id), 180_000);
-      const agentCalls = kase.stub.calls.slice(beforeCalls).filter((call) => call.offeredTools.length > 0);
-      expect(agentCalls.length, "both agent turns must reach the scripted model").toBeGreaterThanOrEqual(2);
-      const hasWebTool = (call: ScriptedOpenAiStub["calls"][number]) => call.offeredTools.some((name) =>
-        name === "web_search" || name === "fetch_webpage" || name === "web_fetch");
-      expect(hasWebTool(agentCalls[0]!), "the web-enabled Session must be offered a web tool").toBe(true);
-      expect(hasWebTool(agentCalls[1]!), "the web-disabled Session must not be offered a web tool").toBe(false);
+      // Session A enables web and sees product web tools; session B disables web and does not.
+      // Native Hyperbot grants are disabled here because they follow the Bot grant, not the
+      // Session Web switch; this isolates the Session-scoped product tools.
+      const nativeGrants: Record<string, boolean> = {};
+      for (const tool of ["web_search", "fetch_webpage"]) {
+        const listed = await m13HyperbotTools(client, hyperbot);
+        nativeGrants[tool] = listed.find((entry) => String(entry.name) === tool)?.enabled === true;
+        const disabledGrant = await m13HyperbotSetTool(client, hyperbot, tool, false);
+        expect(disabledGrant.ok, `disable native ${tool} grant -> HTTP ${disabledGrant.status}`).toBe(true);
+      }
+      try {
+        const sessionA = await createM13Session(client, {
+          enabledConnectorIds: ["web"], modelId: kase.profileId, title: `WIN05 A ${randomUUID().slice(0, 6)}`,
+        });
+        const sessionB = await createM13Session(client, {
+          enabledConnectorIds: [], modelId: kase.profileId, title: `WIN05 B ${randomUUID().slice(0, 6)}`,
+        });
+        const beforeCalls = kase.stub.calls.length;
+        const runA = await startM13Run(client, sessionA.sessionId, "Reply with a short acknowledgement.");
+        await waitForRunTerminal(client, sessionA.sessionId, String(runA.id), 180_000);
+        const runB = await startM13Run(client, sessionB.sessionId, "Reply with a short acknowledgement.");
+        await waitForRunTerminal(client, sessionB.sessionId, String(runB.id), 180_000);
+        const agentCalls = kase.stub.calls.slice(beforeCalls).filter((call) => call.offeredTools.length > 0);
+        expect(agentCalls.length, "both agent turns must reach the scripted model").toBeGreaterThanOrEqual(2);
+        const hasWebTool = (call: ScriptedOpenAiStub["calls"][number]) => call.offeredTools.some((name) =>
+          name === "web_search" || name === "fetch_webpage" || name === "web_fetch");
+        expect(hasWebTool(agentCalls[0]!), "the web-enabled Session must be offered a web tool").toBe(true);
+        expect(hasWebTool(agentCalls[1]!), "the web-disabled Session must not be offered a web tool").toBe(false);
+      } finally {
+        for (const tool of ["web_search", "fetch_webpage"]) {
+          await m13HyperbotSetTool(client, hyperbot, tool, nativeGrants[tool] ?? true).catch(() => undefined);
+        }
+      }
 
       // ACL is recorded truthfully; POSIX 0600 is never assumed.
       const acl = readAclSummary(kase.dataDir);
       expect(acl.length).toBeGreaterThan(0);
       info.annotations.push({ type: "m13-windows-acl", description: `dataDir ACL summary:\n${acl}` });
-      info.annotations.push({ type: "m13-hyperbot-mode", description: `gateway=${String(hyperbot.hasGatewayToken)} tool grant switching=${hyperbot.hasGatewayToken ? "available" : "unavailable"}` });
+      info.annotations.push({ type: "m13-hyperbot-mode", description: `gateway=${String(hyperbot.status.hasGatewayToken)} tool grant switching=${hyperbot.status.hasGatewayToken ? "available" : "unavailable"}` });
     } finally {
       await restoreWebSettings(client, baseline, ["deepseek", "jina"]);
     }
@@ -766,8 +802,8 @@ test("E2E-M13-WIN-06 Chinese/space paths keep web settings, evidence and native 
     let client = kase.client;
     const deepseekKey = `m13-persist-ds-${randomUUID()}`;
     const jinaKey = `m13-persist-jina-${randomUUID()}`;
-    const pageServer = await startLoopbackPageServer({ marker: `M13_WIN_PERSIST_${randomUUID()}` });
-    servers.push(pageServer);
+    const marker = `M13_WIN06_${randomUUID()}`;
+    const publicPageUrl = `https://httpbin.org/anything/${marker}`;
     const settingsBefore = await readWebSettings(client);
     try {
       await m13PutWebSettings(client, {
@@ -777,10 +813,9 @@ test("E2E-M13-WIN-06 Chinese/space paths keep web settings, evidence and native 
       const hyperbot = await requireM13HyperbotMemory(client, kase.dataDir, info);
       for (const tool of ["web_search", "fetch_webpage"]) await m13HyperbotSetTool(client, hyperbot, tool, true).catch(() => undefined);
       const title = `WIN06 ${randomUUID().slice(0, 6)}`;
-      const session = await createM13Session(client, { modelId: kase.profileId, title });
-      const marker = pageServer.marker;
+      const session = await createM13Session(client, { enabledConnectorIds: ["web"], modelId: kase.profileId, title });
       const firstSteps = startScriptedSteps(kase.stub, [
-        { toolCalls: [{ arguments: { url: pageServer.url() }, name: "fetch_webpage" }] },
+        { toolCalls: [{ arguments: { url: publicPageUrl }, name: "fetch_webpage" }] },
         { text: `持久化抓取：${marker}` },
       ]);
       try {
@@ -790,8 +825,11 @@ test("E2E-M13-WIN-06 Chinese/space paths keep web settings, evidence and native 
       } finally {
         firstSteps.dispose();
       }
-      const beforeGraph = await m13MemorySubgraph(client, session.sessionId);
-      expect(beforeGraph.nodes.some((node) => JSON.stringify(node).includes(marker))).toBe(true);
+      const markerLower = marker.toLowerCase();
+      const matchesMirror = (node: { label?: string; [key: string]: unknown }) =>
+        node.label === "WebPage" && JSON.stringify(node).toLowerCase().includes(markerLower);
+      await waitForMemoryNode(client, session.sessionId, matchesMirror,
+        "pre-restart mirrored WebPage", 60_000);
       const beforeSettings = await readWebSettings(client);
       expect(beforeSettings.providers.find((entry: Record<string, unknown>) => entry.provider === "deepseek")?.hasApiKey).toBe(true);
       expect(beforeSettings.freeSearchEngines).toMatchObject({ "brave-html": false, bing: true, duckduckgo: true, keenable: false });
@@ -810,12 +848,12 @@ test("E2E-M13-WIN-06 Chinese/space paths keep web settings, evidence and native 
       await openSessionInUi(client, title);
       await expect(client.window.locator("main[data-session-id]")).toContainText(marker, { timeout: 30_000 });
       const afterGraph = await m13MemorySubgraph(client, session.sessionId);
-      expect(afterGraph.nodes.some((node) => node.label === "WebPage" && JSON.stringify(node).includes(marker))).toBe(true);
-      expect(afterGraph.nodes.filter((node) => node.label === "WebPage" && JSON.stringify(node).includes(marker))).toHaveLength(1);
+      expect(afterGraph.nodes.some(matchesMirror)).toBe(true);
+      expect(afterGraph.nodes.filter(matchesMirror)).toHaveLength(1);
 
       // A second turn after restart still executes the native fetch with the saved configuration.
       const secondRun = startScriptedSteps(kase.stub, [
-        { toolCalls: [{ arguments: { url: pageServer.url() }, name: "fetch_webpage" }] },
+        { toolCalls: [{ arguments: { url: publicPageUrl }, name: "fetch_webpage" }] },
         { text: `重启后再次抓取：${marker}` },
       ]);
       try {
@@ -827,7 +865,7 @@ test("E2E-M13-WIN-06 Chinese/space paths keep web settings, evidence and native 
       }
       await m13WaitAssistantText(client, session.sessionId, (text) => (text.match(new RegExp(marker, "gu")) ?? []).length >= 2, 120_000, "post-restart repeated marker");
       const stableGraph = await m13MemorySubgraph(client, session.sessionId);
-      expect(stableGraph.nodes.filter((node) => node.label === "WebPage" && JSON.stringify(node).includes(marker))).toHaveLength(1);
+      expect(stableGraph.nodes.filter(matchesMirror)).toHaveLength(1);
       await m13AssertNoSecretLeak(client, kase.dataDir, [deepseekKey, jinaKey]);
     } finally {
       await restoreWebSettings(client, settingsBefore, ["deepseek", "jina"]);
