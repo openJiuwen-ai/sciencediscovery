@@ -41,6 +41,33 @@ test("duplicate mcpServers keys are rejected before JSON.parse can overwrite an 
   assert.deepEqual(validEscaped.drafts.map((draft) => draft.name), ["Dup"]);
 });
 
+test("pretty-printed duplicate mcpServers keys are rejected across legal JSON whitespace", () => {
+  const pretty = [
+    "{",
+    '  "mcpServers" : {',
+    '    "Dup" : { "command" : "node", "args" : ["first.mjs"] },',
+    '    "Dup" :',
+    '      { "command" : "node", "args" : ["second.mjs"] }',
+    "  }",
+    "}",
+  ].join("\r\n");
+  const parsed = parseMcpDrafts(pretty);
+  assert.equal(parsed.error, TEXT.settings.system.mcp.importDuplicateServer("Dup"));
+  assert.deepEqual(parsed.drafts, []);
+
+  const validPretty = [
+    "{",
+    '  "mcpServers" : {',
+    '    "Only" :',
+    '      { "command" : "node" }',
+    "  }",
+    "}",
+  ].join("\n");
+  const valid = parseMcpDrafts(validPretty);
+  assert.equal(valid.error, undefined);
+  assert.deepEqual(valid.drafts.map((draft) => draft.name), ["Only"]);
+});
+
 test("valid JSON with nested objects and maps keeps importing without duplicate-key errors", () => {
   const nested = '{"meta":{"repeated":1,"repeated":2},"mcpServers":{"A":{"command":"node","env":{"TOKEN":"a","OTHER":"x"},"nested":{"mcpServers":{"Ignored":{"command":"node"}}}},"B":{"type":"http","url":"https://example.test/mcp","headers":{"Authorization":"Bearer fixture"}}}}';
   const parsed = parseMcpDrafts(nested);
