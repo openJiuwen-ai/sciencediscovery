@@ -706,7 +706,11 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     try { await perform(async () => {
       const operation = await startCopy(client, source.id, requestId.current, id); setCopy(operation);
       if (operation.state !== "copying") requestId.current = crypto.randomUUID();
-      if (operation.state === "ready" && operation.entrySessionId) { await onRefresh(); onOpen(operation.entrySessionId); }
+      if (operation.state === "ready" && operation.entrySessionId) {
+        await onRefresh();
+        // Starting the copy can also finish after the reader switches Sessions (#3102).
+        if (activeSessionIdRef.current === source.id) onOpen(operation.entrySessionId);
+      }
       if (operation.state !== "failed") setDialog(undefined);
       else throw new Error(operation.error ?? t.failed);
     }); } finally { copying.current = false; }

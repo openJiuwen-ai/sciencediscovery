@@ -72,18 +72,25 @@ function importedSnapshot(id: string): SessionDetail {
 }
 
 /** Answers the continuation start and its poll; `read` decides when the poll
- *  sees the copy as ready. */
-function copyClient(sourceId: string, read: { state: "copying" | "ready" }) {
+ *  sees the copy as ready, and `options` can make the start itself finish ready
+ *  or block on a gate. */
+function copyClient(
+  sourceId: string,
+  read: { state: "copying" | "ready" },
+  options: { startReady?: boolean; startGate?: Promise<void> } = {},
+) {
   const calls: string[] = [];
   const client = {
     request: async (path: string, init?: { method?: string }) => {
       calls.push(`${init?.method ?? "GET"} ${path}`);
       if (init?.method === "POST" && path === `/api/sessions/${sourceId}/research-continuations`) {
+        if (options.startGate) await options.startGate;
         return {
           createdAt: "2026-01-01T00:00:00.000Z",
+          ...(options.startReady ? { entrySessionId: "entry-1" } : {}),
           id: "op-1",
           sourceSessionId: sourceId,
-          state: "copying",
+          state: options.startReady ? "ready" : "copying",
         };
       }
       if (path === `/api/sessions/${sourceId}/research-continuations/op-1`) {
@@ -183,5 +190,69 @@ test("a continuation poll still opens the copy when the reader stays on the impo
     act(() => { view?.unmount(); });
     restoreDocument();
     context.mock.timers.reset();
+  }
+});
+
+test("a continuation start that finishes ready after a session switch refreshes the list without navigating", async () => {
+  const restoreDocument = stubDocument();
+  let releaseStart!: () => void;
+  const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
+  const { calls, client } = copyClient("source-1", { state: "copying" }, { startGate, startReady: true });
+  const opened: string[] = [];
+  let refreshed = 0;
+  let view!: ReturnType<typeof create>;
+  const element = (current: SessionDetail) => React.createElement(ResearchPackage, {
+    client,
+    detail: current,
+    onOpen: (id: string) => { opened.push(id); },
+    onRefresh: async () => { refreshed += 1; },
+    projects: [],
+  });
+  try {
+    await act(async () => { view = create(element(importedSnapshot("source-1"))); });
+    await flushPromises();
+    await startContinuation(view);
+
+    // The user opens another Session while the continuation start is in flight.
+    await act(async () => { view.update(element(detail("opened-1"))); });
+    await flushPromises();
+
+    await act(async () => { releaseStart(); });
+    await flushPromises(20);
+
+    assert.ok(calls.includes("POST /api/sessions/source-1/research-continuations"), "the start request was made");
+    assert.equal(refreshed, 1, "the finished start still refreshes the session list");
+    assert.deepEqual(opened, [], "the late start completion must not navigate away from the Session the user opened");
+  } finally {
+    act(() => { view?.unmount(); });
+    restoreDocument();
+  }
+});
+
+test("a continuation start that finishes ready for the reader still on the snapshot opens the copy", async () => {
+  const restoreDocument = stubDocument();
+  const { calls, client } = copyClient("source-1", { state: "copying" }, { startReady: true });
+  const opened: string[] = [];
+  let refreshed = 0;
+  let view!: ReturnType<typeof create>;
+  const element = React.createElement(ResearchPackage, {
+    client,
+    detail: importedSnapshot("source-1"),
+    onOpen: (id: string) => { opened.push(id); },
+    onRefresh: async () => { refreshed += 1; },
+    projects: [],
+  });
+  try {
+    await act(async () => { view = create(element); });
+    await flushPromises();
+    await startContinuation(view);
+    await flushPromises(20);
+
+    assert.ok(calls.includes("POST /api/sessions/source-1/research-continuations"), "the start request was made");
+    assert.equal(refreshed, 1, "the finished start refreshes the session list");
+    assert.deepEqual(opened, ["entry-1"], "the finished start opens its copy for the reader still on the snapshot");
+  } finally {
+    act(() => { view?.unmount(); });
+    restoreDocument();
   }
 });
