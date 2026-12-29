@@ -264,8 +264,10 @@ import {
 } from "@sciencediscovery/provenance";
 import {
   cancelReviewerCheckpoints,
+  isNarrativeReviewMediaType,
   reviewerCheckpointPromptContent,
   runReviewerCheckpoint,
+  selectReviewCheckpointVersions,
 } from "@sciencediscovery/provenance";
 import { createReviewAgentOptions } from "../reviewer-specialist/review-agent-executor.js";
 import { reviewCheckpointInput } from "../reviewer-specialist/required-deliverables.js";
@@ -2675,7 +2677,22 @@ async function executeAgentRun(
         });
         let semanticReview: ReturnType<typeof createReviewAgentOptions> | undefined;
         try {
-          if (reviewerSpecialistSupportsLevel(sessionReviewerSpecialistSettings.level, "deep")) {
+          const checkpointInput = reviewCheckpointInput(store, {
+            artifactVersionIds: input.artifactVersionIds,
+            sessionId,
+            toolCallId: checkpointToolCallId,
+          });
+          const checkpointVersions = selectReviewCheckpointVersions({
+            artifactVersionIds: checkpointInput.artifactVersionIds,
+            parentRunId: runId,
+            sessionId,
+            store,
+          });
+          // Structured JSON checkpoints stay Quick even in a Deep Session, so
+          // only narrative artifacts require the Deep review model/token.
+          const needsDeepReview = reviewerSpecialistSupportsLevel(sessionReviewerSpecialistSettings.level, "deep")
+            && checkpointVersions.some((version) => isNarrativeReviewMediaType(version.mediaType));
+          if (needsDeepReview) {
             const reviewModel = store.getModel(resolveReviewModelId(settingsSnapshot));
             const reviewToken = reviewModel ? store.getModelApiToken(reviewModel.id) : undefined;
             if (!reviewModel || !reviewToken) throw new Error("The Session review model is unavailable");
@@ -2710,11 +2727,7 @@ async function executeAgentRun(
             });
           }
           const result = await runReviewerCheckpoint({
-            ...reviewCheckpointInput(store, {
-              artifactVersionIds: input.artifactVersionIds,
-              sessionId,
-              toolCallId: checkpointToolCallId,
-            }),
+            ...checkpointInput,
             cas: provenanceRecorder.cas,
             // This checkpoint belongs to the main Agent's own run, so its id is used
             // as-is; the per-version resolver still judges a merged batch per run.

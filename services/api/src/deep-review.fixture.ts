@@ -8,7 +8,7 @@ import type { PaperAcquisition, ReviewerAuditTask, ArtifactReviewRun } from "@sc
 import { SessionStore } from "./store.js";
 import { apiFixture, ownedHttp } from "./http.fixture.js";
 
-export async function deepReviewFixture(context: { after(fn: () => Promise<unknown>): void }, options: { graph?: boolean; assessment?: "SUPPORTED" | "INCONCLUSIVE"; forgedLocator?: boolean; completeDeliverables?: boolean; paperIdentifier?: string; mutateLiveText?: string } = {}) {
+export async function deepReviewFixture(context: { after(fn: () => Promise<unknown>): void }, options: { graph?: boolean; assessment?: "SUPPORTED" | "INCONCLUSIVE"; forgedLocator?: boolean; completeDeliverables?: boolean; declaredJsonOnly?: boolean; paperIdentifier?: string; mutateLiveText?: string } = {}) {
   const modelControl = { status: 200, holdSemantic: false, holdSemanticVersionId: "", holdLead: false, holdLeadAfterTools: false, abortedSemantic: 0,
     leadTools: [] as Array<{ prompt: string; name: string; arguments: Record<string, unknown> }> };
   const pending: Array<{ semantic: boolean; response: ServerResponse; finish(): void }> = [];
@@ -87,9 +87,23 @@ export async function deepReviewFixture(context: { after(fn: () => Promise<unkno
     await store.updateSubagent({ ...subagent, status: "completed", finishedAt: new Date().toISOString() });
   }
   const versions = [];
-  for (const name of ["report-a.md", "report-b.md"]) {
-    for (const revision of [1, 2]) versions.push(await store.createArtifactVersion({ sessionId: session.id, logicalName: name, sourcePath: name, ...(parentRunId ? { turnId: parentRunId } : {}), mediaType: "text/markdown", kind: "markdown", origin: "llm_declared", content: await new CasStore(api.root).put(`# ${name}\nThe study assessed feasibility of prospective enrollment [1].\n\n[1] Owned study. PMID: 12345678\n\nRevision ${revision}.\n`) }));
-    const latest = versions.at(-1)!; provenance.set(latest.artifact.id, { hash: latest.version.content.hash, version: latest.version.version });
+  if (options.declaredJsonOnly) {
+    const created = await store.createArtifactVersion({
+      sessionId: session.id,
+      logicalName: "deliverable.json",
+      sourcePath: "deliverable.json",
+      mediaType: "application/json",
+      kind: "json",
+      origin: "llm_declared",
+      content: await new CasStore(api.root).put(JSON.stringify({ summary: "ready", rows: [1, 2] })),
+    });
+    versions.push(created);
+    provenance.set(created.artifact.id, { hash: created.version.content.hash, version: created.version.version });
+  } else {
+    for (const name of ["report-a.md", "report-b.md"]) {
+      for (const revision of [1, 2]) versions.push(await store.createArtifactVersion({ sessionId: session.id, logicalName: name, sourcePath: name, ...(parentRunId ? { turnId: parentRunId } : {}), mediaType: "text/markdown", kind: "markdown", origin: "llm_declared", content: await new CasStore(api.root).put(`# ${name}\nThe study assessed feasibility of prospective enrollment [1].\n\n[1] Owned study. PMID: 12345678\n\nRevision ${revision}.\n`) }));
+      const latest = versions.at(-1)!; provenance.set(latest.artifact.id, { hash: latest.version.content.hash, version: latest.version.version });
+    }
   }
   store.close(); await api.start();
   const tasks = async () => (await (await api.request(`/api/sessions/${session.id}/reviewer-audit-tasks`)).json()) as ReviewerAuditTask[];
@@ -104,5 +118,5 @@ export async function deepReviewFixture(context: { after(fn: () => Promise<unkno
     while (Date.now() < deadline) { const current = (await tasks()).find(row => row.id === task.id); if (current && !["queued", "running"].includes(current.status)) { return current; } await new Promise(done => setTimeout(done, 30)); }
     throw new Error(`Deep review did not settle: ${JSON.stringify(await tasks())}`);
   };
-  return { api, project, session, profile, versions, modelCalls, modelControl, pending, release(semantic: boolean) { for (const item of pending.filter(row => row.semantic === semantic)) item.finish(); }, tasks, reviews, review, settle, acquisition, source };
+  return { api, project, session, profile, versions, modelCalls, modelControl, pending, release(semantic: boolean) { for (const item of pending.filter(row => row.semantic === semantic)) item.finish(); }, tasks, reviews, review, settle, acquisition, source, modelUrl: model.url };
 }

@@ -22,12 +22,13 @@ import type {
   SessionRun,
 } from "@sciencediscovery/schema";
 import type { NativeWebProviderClient } from "@sciencediscovery/data-source";
-import { reviewerLog } from "@sciencediscovery/provenance";
+import { isReviewerReportCandidate, reviewerLog } from "@sciencediscovery/provenance";
 import { createApiServer, closeApiServer } from "../http/index.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "../agent-run/jiuwenswarm-agent.js";
 import type { NativeAgentOptions } from "../native-agent/index.js";
+import { deepReviewFixture } from "../deep-review.fixture.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock"],
@@ -556,6 +557,64 @@ test("R-ST-04 manual Deep review falls back to the main Agent model when reviewM
     .find((item) => item.artifactVersionId === f.version.id);
   assert.equal(stored?.reviewLevel, "deep");
   assert.equal(stored?.smartStatus, "completed");
+});
+
+test("R-ST-05 main-run review_checkpoint keeps a JSON-only Deep Session at Quick without Deep review credentials", async (context) => {
+  const f = await deepReviewFixture(context, { declaredJsonOnly: true });
+  const created = await f.api.json("/api/models", {
+    name: "Owned tokenless review model",
+    model: "owned-review-model-no-token",
+    apiProtocol: "openai-chat-completions",
+    apiVariant: "openai",
+    baseUrl: f.modelUrl,
+  }, "POST");
+  assert.equal(created.status, 201, await created.clone().text());
+  const tokenless = await created.json() as { id: string };
+  const settings = await f.api.json(`/api/sessions/${f.session.id}/settings`, {
+    modelId: f.profile.id,
+    reviewModelId: tokenless.id,
+  }, "PUT");
+  assert.equal(settings.status, 200, await settings.clone().text());
+
+  const jsonArtifact = f.versions[0]!;
+  f.modelControl.leadTools.push({
+    prompt: "Use the Reviewer Specialist",
+    name: "review_checkpoint",
+    arguments: {
+      artifactVersionIds: [jsonArtifact.version.id],
+      reason: "Check the declared JSON report without reading Deep credentials.",
+    },
+  });
+  const started = await f.api.json(`/api/sessions/${f.session.id}/runs`, {
+    content: "Use the Reviewer Specialist to review the declared JSON report.",
+  }, "POST");
+  assert.equal(started.status, 201, await started.clone().text());
+  const run = await started.json() as SessionRun;
+  const deadline = Date.now() + 30_000;
+  let terminal: SessionRun | undefined;
+  while (Date.now() < deadline) {
+    terminal = await (await f.api.request(`/api/sessions/${f.session.id}/runs/${run.id}`)).json() as SessionRun;
+    if (!["queued", "running"].includes(terminal.status)) break;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  assert.equal(terminal?.status, "completed", JSON.stringify(terminal));
+
+  const detail = await (await f.api.request(`/api/sessions/${f.session.id}`)).json() as SessionDetail;
+  const card = detail.messages.find((message) => message.kind === "reviewer_checkpoint");
+  assert.ok(card, "the main run must publish a Reviewer checkpoint card");
+  assert.equal(card.reviewerCheckpoint?.status, "completed", JSON.stringify(card.reviewerCheckpoint));
+  assert.doesNotMatch(String(card.reviewerCheckpoint?.error ?? card.content), /The Session review model is unavailable/u);
+
+  const persisted = (await f.reviews()).filter((review) => review.artifactVersionId === jsonArtifact.version.id);
+  if (isReviewerReportCandidate(jsonArtifact.artifact, jsonArtifact.version)) {
+    assert.equal(persisted.length, 1);
+    assert.equal(persisted[0]?.reviewLevel, "quick");
+    assert.ok(persisted[0]?.checks?.includes("structure"));
+    assert.ok(!persisted[0]?.checks?.includes("citation"));
+    assert.equal(persisted[0]?.decision, "ACCEPT_AND_PROCEED");
+  } else {
+    assert.equal(persisted.length, 0);
+  }
 });
 
 test("manual Deep reviewer workspace carries disabled selected custom MCP sources", async (context) => {
