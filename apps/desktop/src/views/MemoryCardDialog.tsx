@@ -52,6 +52,7 @@ import type {
   ComposerReference,
   MemoryGraphHit,
   MemoryGraphNode,
+  ScientificArtifactVersion,
 } from "../api/types.js";
 import {
   evidenceSources,
@@ -719,18 +720,57 @@ function EvidenceSources({ client, nodes, sessionId }: {
 
 /* ── source file preview ────────────────────────────────────────────────── */
 
+type PreviewSource = "latest" | "snapshot";
+
 type FileState =
   | { status: "loading" }
   | { message: string; status: "error" }
   | { name: string; status: "missing" }
-  | { mediaType: string; name: string; status: "ready"; url: string };
+  | { mediaType: string; name: string; source: PreviewSource; status: "ready"; url: string };
+
+/** The graph and the catalog may spell the same CAS hash with or without the
+ *  `sha256:` algorithm prefix (and in either case); compare the digest itself. */
+function normalizedContentHash(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim().replace(/^sha256:/iu, "");
+  return trimmed === "" ? undefined : trimmed.toLowerCase();
+}
+
+function contentHashesEqual(left: unknown, right: string | undefined): boolean {
+  if (right === undefined) return false;
+  const normalized = normalizedContentHash(left);
+  return normalized !== undefined && normalized === right;
+}
+
+async function contentSha256(bytes: Uint8Array): Promise<string | undefined> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle === undefined) return undefined;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await subtle.digest("SHA-256", copy);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function artifactMatchesSourceFile(
+  artifact: { logicalName?: string; name?: string },
+  name: string,
+  path: string | undefined,
+): boolean {
+  return artifact.logicalName === name || artifact.name === name
+    || (path !== undefined && (artifact.logicalName === path || artifact.name === path));
+}
 
 /**
- * The file a piece of evidence was extracted from, shown the way the old UI
- * showed it: the uploaded artifact's latest version when the catalog has one,
- * otherwise the workspace file the SourceFile node points at. PDFs render in a
- * frame, images inline, and text as a download link — a CSV can be tens of
- * megabytes, so the right surface is a link, not a rendered blob.
+ * The file a piece of evidence was extracted from. The preview is
+ * snapshot-first: it resolves the SourceFile's recorded `content_hash` against
+ * a matching artifact version, or against workspace bytes whose SHA-256 matches
+ * that hash, and shows the cited snapshot even if the workspace file was edited
+ * or a newer artifact version was published. When no cited snapshot can be
+ * resolved it falls back to the latest artifact version or current workspace
+ * file and labels that view as latest/drifted — it never silently substitutes
+ * changed bytes for the cited ones. PDFs render in a frame, images inline, and
+ * text as a download link — a CSV can be tens of megabytes, so the right
+ * surface is a link, not a rendered blob.
  */
 function SourceFilePreview({ client, fileNode, sessionId }: {
   client: ApiClient;
@@ -740,47 +780,103 @@ function SourceFilePreview({ client, fileNode, sessionId }: {
   const [state, setState] = useState<FileState>({ status: "loading" });
   const name = fileNameOf(fileNode);
   const path = typeof fileNode.extra?.path === "string" ? fileNode.extra.path : undefined;
+  const citedHash = normalizedContentHash(fileNode.extra?.content_hash);
 
   useEffect(() => {
     let alive = true;
     let objectUrl: string | undefined;
     setState({ status: "loading" });
     const read = async (): Promise<void> => {
-      let document: DocumentBytes | undefined;
-      let mediaType = "";
+      let snapshotDocument: DocumentBytes | undefined;
+      let snapshotMediaType = "";
+      let latestDocument: DocumentBytes | undefined;
+      let latestMediaType = "";
+      let workspaceDocument: DocumentBytes | undefined;
+      let workspaceFailure: unknown;
+
       if (sessionId !== undefined) {
         // Route 1: the artifact catalog. Uploads register a user_upload
-        // artifact whose logical name is the file's path.
+        // artifact whose logical name is the file's path; its versions keep
+        // the immutable CAS hash the SourceFile recorded when cited.
         const artifacts = await listArtifacts(client, sessionId);
         if (!alive) return;
-        const artifact = artifacts.find((item) => item.logicalName === name || item.name === name);
+        const artifact = artifacts.find((item) => artifactMatchesSourceFile(item, name, path));
+        let versions: ScientificArtifactVersion[] = [];
         if (artifact !== undefined) {
-          const versions = await listArtifactVersions(client, sessionId, artifact.id);
+          versions = await listArtifactVersions(client, sessionId, artifact.id);
           if (!alive) return;
-          const latest = versions.at(-1);
-          if (latest !== undefined) {
-            document = await readArtifactVersion(client, sessionId, latest.id);
-            mediaType = latest.mediaType || artifact.kind;
+          if (citedHash !== undefined) {
+            const matching = [...versions].reverse()
+              .find((candidate) => contentHashesEqual(candidate.content.hash, citedHash));
+            if (matching !== undefined) {
+              try {
+                snapshotDocument = await readArtifactVersion(client, sessionId, matching.id);
+                if (!alive) return;
+                snapshotMediaType = matching.mediaType || artifact.kind;
+              } catch {
+                if (!alive) return;
+                snapshotDocument = undefined;
+              }
+            }
           }
         }
         // Route 2: the workspace file itself. Paper uploads are mirrored as
-        // SourceFile nodes but never register a catalog artifact.
-        if (document === undefined && path !== undefined) {
-          document = await readWorkspaceFile(client, sessionId, path);
-          mediaType = document.mediaType;
+        // SourceFile nodes but never register a catalog artifact. It is a
+        // cited snapshot only when its bytes still hash to content_hash.
+        if (snapshotDocument === undefined && path !== undefined) {
+          try {
+            workspaceDocument = await readWorkspaceFile(client, sessionId, path);
+          } catch (failure) {
+            if (!alive) return;
+            workspaceFailure = failure;
+          }
+          if (!alive) return;
+          if (workspaceDocument !== undefined && citedHash !== undefined) {
+            const digest = await contentSha256(workspaceDocument.bytes);
+            if (!alive) return;
+            if (contentHashesEqual(digest, citedHash)) {
+              snapshotDocument = workspaceDocument;
+              snapshotMediaType = workspaceDocument.mediaType;
+            }
+          }
+        }
+        // No cited snapshot resolved: read the catalog's latest version (the
+        // old fallback) and label it as latest below.
+        if (snapshotDocument === undefined && artifact !== undefined) {
+          const latestVersion = versions.at(-1);
+          if (latestVersion !== undefined) {
+            latestDocument = await readArtifactVersion(client, sessionId, latestVersion.id);
+            if (!alive) return;
+            latestMediaType = latestVersion.mediaType || artifact.kind;
+          }
+        }
+        if (snapshotDocument === undefined && latestDocument === undefined && workspaceDocument !== undefined) {
+          latestDocument = workspaceDocument;
+          latestMediaType = workspaceDocument.mediaType;
+        }
+        if (snapshotDocument === undefined && latestDocument === undefined && workspaceFailure !== undefined) {
+          if (workspaceFailure instanceof ApiRequestError && workspaceFailure.status === 404) {
+            setState({ name, status: "missing" });
+            return;
+          }
+          throw workspaceFailure;
         }
       }
       if (!alive) return;
+      const document = snapshotDocument ?? latestDocument;
       if (document === undefined) {
         setState({ name, status: "missing" });
         return;
       }
+      const source: PreviewSource = snapshotDocument !== undefined ? "snapshot" : "latest";
+      const mediaType = snapshotDocument !== undefined ? snapshotMediaType : latestMediaType;
       objectUrl = URL.createObjectURL(
         new Blob([document.bytes as BlobPart], { type: mediaType || "application/octet-stream" }),
       );
       setState({
         mediaType: mediaType === "" ? TEXT.memory.evidenceSource.unknownType : mediaType,
         name,
+        source,
         status: "ready",
         url: objectUrl,
       });
@@ -797,7 +893,7 @@ function SourceFilePreview({ client, fileNode, sessionId }: {
       alive = false;
       if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl);
     };
-  }, [client, name, path, sessionId]);
+  }, [citedHash, client, name, path, sessionId]);
 
   if (state.status === "loading") {
     return <p className="memory-trace-empty">{TEXT.memory.evidenceSource.loadingFile}</p>;
@@ -808,24 +904,33 @@ function SourceFilePreview({ client, fileNode, sessionId }: {
   if (state.status === "missing") {
     return <p className="memory-trace-empty">{TEXT.memory.evidenceSource.fileMissing(state.name)}</p>;
   }
-  if (state.mediaType === "application/pdf") {
-    return (
-      <iframe
-        className="evidence-source-frame"
-        src={state.url}
-        title={state.name}
-      />
-    );
-  }
-  if (state.mediaType.startsWith("image/")) {
-    return <img alt={state.name} className="evidence-source-image" src={state.url} />;
-  }
+  const notice = state.source === "snapshot"
+    ? TEXT.memory.evidenceSource.snapshotNotice
+    : TEXT.memory.evidenceSource.latestNotice;
   return (
-    <p className="evidence-source-paper-abstract">
-      <a className="evidence-source-paper-link" download={state.name} href={state.url}>
-        {TEXT.memory.evidenceSource.downloadFile(state.name)}
-      </a>
-      <span> ({state.mediaType})</span>
-    </p>
+    <>
+      <p
+        className={`evidence-source-notice is-${state.source}`}
+        data-source-state={state.source}
+      >
+        {notice}
+      </p>
+      {state.mediaType === "application/pdf" ? (
+        <iframe
+          className="evidence-source-frame"
+          src={state.url}
+          title={state.name}
+        />
+      ) : state.mediaType.startsWith("image/") ? (
+        <img alt={state.name} className="evidence-source-image" src={state.url} />
+      ) : (
+        <p className="evidence-source-paper-abstract">
+          <a className="evidence-source-paper-link" download={state.name} href={state.url}>
+            {TEXT.memory.evidenceSource.downloadFile(state.name)}
+          </a>
+          <span> ({state.mediaType})</span>
+        </p>
+      )}
+    </>
   );
 }
