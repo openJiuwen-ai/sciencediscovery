@@ -457,6 +457,7 @@ export function composeSystemPrompt(
     projectArtifactReadTool: options.projectArtifactReadTool,
     ...(visibleToolNames ? { visibleToolNames } : {}),
     ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
+    ...(options.compactFixedPrompt ? { compactFixedPrompt: true } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
     ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
     ...(options.managedEnvironmentsAvailable !== undefined
@@ -1383,6 +1384,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     analysisPreflightEnabled: options.analysisPreflightEnabled,
     workflowProfiles: options.workflowProfiles,
     projectArtifactReadTool: options.projectArtifactReadTool,
+    ...(options.compactFixedPrompt ? { compactFixedPrompt: true } : {}),
     // An oversized child result is stored where `read_tool_output` can serve it,
     // so the handoff can publish a ref instead of only a cut body (#1107).
     saveSubagentResult: async (text) => {

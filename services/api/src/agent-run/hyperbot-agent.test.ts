@@ -638,7 +638,7 @@ test("run_contract is a systemPromptTail, not part of the stable systemPrompt", 
   }
 });
 
-test("a mounted connector stays first-turn visible while an unauthorized one is a discoverable placeholder", async () => {
+test("mounted connectors follow discovery while an unauthorized one is a discoverable placeholder", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-connector-visibility-"));
   const unused = async () => { throw new Error("this test only assembles tools"); };
   const routing = { keywords: [], mode: "off" as const, priority: 0 };
@@ -665,8 +665,8 @@ test("a mounted connector stays first-turn visible while an unauthorized one is 
     }, new AbortController().signal, () => {});
     try {
       const byName = Object.fromEntries(tools.catalog.map(tool => [tool.name, tool.discover]));
-      // The user mounted arXiv, so hiding its tools behind tool_search buys nothing.
-      assert.equal(byName.mcp__arxiv__search, undefined, "a mounted connector is first-turn visible");
+      // Mounted connectors follow the shared discovery policy to keep first-turn schemas small.
+      assert.equal(byName.mcp__arxiv__search, true, "a mounted connector stays discoverable via tool_search");
       // PubMed is enabled but unauthorized: searchable, never eager, never runnable.
       assert.equal(byName.mcp__pubmed__search, true, "an unauthorized connector stays discoverable");
       const placeholder = tools.catalog.find(tool => tool.name === "mcp__pubmed__search");
@@ -680,8 +680,8 @@ test("a mounted connector stays first-turn visible while an unauthorized one is 
       const mounted = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "mcp__arxiv__search", parameters: {} });
       assert.equal(mounted.ok, true);
       assert.ok(tools.deferredNames().has("mcp__pubmed__search"));
-      assert.ok(!tools.deferredNames().has("mcp__arxiv__search"));
-      assert.deepEqual([...tools.deferredNames()].sort(), ["mcp__pubmed__search", "mcp_readiness", "mcp_recovered_call"]);
+      assert.ok(tools.deferredNames().has("mcp__arxiv__search"));
+      assert.deepEqual([...tools.deferredNames()].sort(), ["edit_file", "mcp__arxiv__search", "mcp__pubmed__search", "mcp_readiness", "mcp_recovered_call"]);
       assert.match(tools.systemPrompt, /list:all/, "Hyperbot provides the names when the model browses the catalog");
       assert.doesNotMatch(tools.systemPrompt, /mcp__pubmed__search/, "the product prompt does not duplicate the catalog");
     } finally {
@@ -1343,7 +1343,7 @@ test("projects native tool replies when the model gateway and tool status arrive
     for (const input of inputs) {
       if (input.type !== "model_input") continue;
       assert.equal(input.metrics.visibleToolCount, 1);
-      assert.equal(input.metrics.deferredToolCount, 0, "read_tool_output is eager now, so nothing stays hidden");
+      assert.equal(input.metrics.deferredToolCount, 1, "read_tool_output is eager; only the deferred workspace editor stays hidden");
       assert.equal(input.metrics.disclosedToolCount, 0, "this run never disclosed a schema");
       assert.ok(input.metrics.toolsSchemaBytes > 0);
       assert.ok(input.metrics.systemPromptBytes > 0);
@@ -1588,9 +1588,9 @@ test("a deferred tool the model calls unoffered is disclosed once, then runs on 
     const inputs = observed.flatMap(event => event.type === "model_input" ? [event.metrics] : []);
     assert.equal(inputs.length, 3, "one gateway model call per attempt");
     assert.equal(inputs[0]!.visibleToolCount, 1);
-    assert.equal(inputs[0]!.deferredToolCount, 1);
+    assert.equal(inputs[0]!.deferredToolCount, 2, "the probe and the deferred workspace editor stay hidden");
     assert.equal(inputs[0]!.disclosedToolCount, 0);
-    assert.equal(inputs[1]!.deferredToolCount, 0, "a disclosed tool leaves the hidden count");
+    assert.equal(inputs[1]!.deferredToolCount, 1, "a disclosed tool leaves the hidden count");
     assert.equal(inputs[1]!.disclosedToolCount, 1);
     assert.equal(inputs[2]!.disclosedToolCount, 1, "the disclosure survives the run");
 

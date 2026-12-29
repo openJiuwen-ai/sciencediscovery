@@ -390,7 +390,7 @@ test("plugin-contributed tools (update_plan) are offered to the adapter and run 
     response.end(line({ done: { finalText: "planned" } }));
   });
   try {
-    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never }));
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never, eagerToolNames: new Set(["update_plan"]) }));
     const events = collect(agent);
     await agent.execute("plan it");
     assert.ok(offered.includes("update_plan"), `offered: ${offered.join(", ")}`);
@@ -1669,7 +1669,7 @@ test("two update_plan calls in one response: the earlier one is superseded, as i
   // update_plan is a core tool here, so no discovery turn precedes the two calls.
   const adapter = await respondWithTwoCalls([{ name: "update_plan", args: first }, { name: "update_plan", args: second }]);
   try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never })).execute("plan");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never, eagerToolNames: new Set(["update_plan"]) })).execute("plan");
     assert.deepEqual(updates, [{ plan: [{ status: "pending", step: "second" }] }]);
   } finally {
     await adapter.close();
@@ -3406,10 +3406,10 @@ test("gateway keeps detailed tools deferred and exposes planning immediately, pr
 });
 
 test("core tools are visible immediately, unknown SDK tools require discovery, and promotion is run scoped", async () => {
-  const workspaceCore = ["update_plan", "list_artifacts", "read_artifact", "declare_artifact"];
+  const workspaceCore = ["list_artifacts"];
   const deferred = ["get_file_provenance", "materialize_artifact",
     "workspace_transfer", "artifact_download", "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
-    "read_skill", "read_skill_resource", "create_skill"];
+    "read_skill", "read_skill_resource", "create_skill", "update_plan", "read_artifact", "declare_artifact"];
   // The system prompt names these two, so they must never sit behind discovery.
   const eagerNamed = ["task", "read_tool_output"];
   const nativeDeferred = ["write_memory", "edit_memory", "future_sdk_tool"];
