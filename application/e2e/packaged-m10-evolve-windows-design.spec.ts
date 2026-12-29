@@ -66,6 +66,7 @@ import {
   waitForEpochFree,
   waitForEvolveRuns,
   waitForLiveRunOrBlock,
+  waitForRunExpanded,
   waitForRelaunchedShell,
   waitForRunTerminal,
   waitForShell,
@@ -283,6 +284,7 @@ test.describe("packaged-m10-evolve-windows-design (windows-amd64)", { tag: tags 
         expect(postsA).toHaveLength(1);
         return;
       }
+      await waitForRunExpanded(client, runA.id, 180_000);
       await stopRunIfActive(client, sessionA, runA.id, 180_000);
       const terminalA = await waitForRunTerminal(client, sessionA, runA.id, 240_000);
       expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminalA.status);
@@ -324,6 +326,7 @@ test.describe("packaged-m10-evolve-windows-design (windows-amd64)", { tag: tags 
         expect(postsB).toHaveLength(1);
         return;
       }
+      await waitForRunExpanded(client, runB.id, 240_000);
       await stopRunIfActive(client, sessionB, runB.id, 180_000);
       const terminalB = await waitForRunTerminal(client, sessionB, runB.id, 240_000);
       expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminalB.status);
@@ -851,11 +854,12 @@ test.describe("packaged-m10-evolve-windows-design (windows-amd64)", { tag: tags 
       await expect(dialog.getByLabel("blob", { exact: true })).toBeVisible();
       await expect(submit).toBeEnabled();
 
-      // Clearing the selection is the file-picker cancel path and changes nothing.
+      // Clearing the selection is the file-picker cancel path and changes
+      // nothing: the previous rows and the over-limit error stay as they were.
       const rowsBeforeCancel = await dialog.locator(".evolve-json-row").count();
       await dialog.getByLabel("上传 JSON").setInputFiles([]);
       await expect(dialog.locator(".evolve-json-row")).toHaveCount(rowsBeforeCancel);
-      await expect(alert).toHaveCount(0);
+      await expect(alert).toBeVisible();
       annotateNote(info, "The native picker cancel path is exercised by clearing the file input selection; the Electron runner does not expose the OS dialog itself.");
 
       await dialog.getByRole("button", { name: "取消", exact: true }).click();

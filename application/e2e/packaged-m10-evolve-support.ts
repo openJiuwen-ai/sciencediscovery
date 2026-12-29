@@ -199,11 +199,15 @@ export async function startScriptedStub(
     const raw = Buffer.concat(chunks).toString("utf8");
     let body: Record<string, any> = {};
     try { body = raw ? JSON.parse(raw) as Record<string, any> : {}; } catch { body = {}; }
-    calls += 1;
-    const callIndex = calls;
+    const messages = Array.isArray(body.messages) ? body.messages as StubMessage[] : [];
+    // Product background notifications wake the agent after an evolve run
+    // settles. They are unrelated to the scripted design/search call counts
+    // these cases assert, and the stub answers them without starting a run.
+    const wakeNotice = lastUserText(messages).includes("[Execution notifications]");
+    if (!wakeNotice) calls += 1;
+    const callIndex = requests.length + 1;
     const record: StubRequest = { body, method: request.method ?? "POST", path };
     requests.push(record);
-    const messages = Array.isArray(body.messages) ? body.messages as StubMessage[] : [];
     let result: StubReply;
     try {
       result = await responder(messages, record, callIndex);
@@ -464,6 +468,8 @@ export function liveAgentReply(
 ): StubReply | undefined {
   const messages = Array.isArray(body.messages) ? body.messages as StubMessage[] : [];
   if (isDraftRequest(messages)) return undefined;
+  const last = lastUserText(messages);
+  if (last.includes("[Execution notifications]")) return "收到。";
   const tools = Array.isArray(body.tools) ? body.tools as Array<{ function?: { name?: string } }> : [];
   if (tools.length === 0) {
     return { content: options.mutationSource ?? LIVE_MUTATION_SOURCE, delayMs: options.mutationDelayMs ?? 0 };
@@ -478,7 +484,6 @@ export function liveAgentReply(
     const result = messages.find((message) => message.role === "tool" && message.tool_call_id === createId);
     if (result) return options.finalText ?? "搜索已创建并开始运行。";
   }
-  const last = lastUserText(messages);
   const designTurn = last.includes("/evolve-design") || messages.some((message) => message.role === "user"
     && typeof message.content === "string" && message.content.includes("/evolve-design"));
   if (!designTurn) return "收到。";
@@ -508,6 +513,38 @@ export function liveAgentResponder(options: {
     if (isDraftRequest(messages)) return options.draft ?? '{"baseline":{"x":1},"editable":["x"]}';
     return liveAgentReply(request.body, options) ?? "收到。";
   };
+}
+
+/** Wait until a run's event log reports its first expanded candidate. */
+export async function waitForRunExpanded(
+  client: PackagedClientHandle,
+  runId: string,
+  timeoutMs = 180_000,
+): Promise<void> {
+  await waitForEvents(client, runId, (events) => events.some((record) =>
+    record.event?.type === "expanded" && typeof record.event?.codeHash === "string"), timeoutMs);
+}
+
+/** Wait until the latest chat turn of a Session reaches a terminal status. */
+export async function waitForSessionTurnTerminal(
+  client: PackagedClientHandle,
+  sessionId: string,
+  timeoutMs = 120_000,
+): Promise<void> {
+  await expect.poll(async () => {
+    const runs = await listSessionRuns(client, sessionId);
+    const latest = runs.at(-1);
+    return Boolean(latest && ["completed", "failed", "cancelled", "interrupted"].includes(String(latest.status)));
+  }, { timeout: timeoutMs, message: "the latest Session turn settles" }).toBe(true);
+}
+
+/** Wait until no Electron process for this isolated userDataDir remains. */
+export async function waitForElectronUserDataProcessesGone(userDataDir: string, timeoutMs = 30_000): Promise<void> {
+  if (process.platform !== "win32") return;
+  const escaped = userDataDir.replace(/'/gu, "''");
+  await waitUntil(() => queryWindowsProcesses(
+    `$_.Name -eq 'ScienceDiscovery.exe' -and $_.CommandLine -and $_.CommandLine -like '*${escaped}*'`,
+  ).length === 0, timeoutMs, 500);
 }
 
 /** Wait until `check` returns a truthy value. Returns the last truthy value
@@ -656,6 +693,12 @@ export async function ensureShell(client: PackagedClientHandle, stub: ScriptedSt
   const settings = await apiOk(client, "/api/settings") as { overrides?: Record<string, unknown> };
   await apiOk(client, "/api/settings", {
     body: { ...(settings.overrides ?? {}), modelId: profile.id },
+    method: "PUT",
+  });
+  // Scripted M10 sessions assert exact model-call counts; the product's
+  // default automatic reviewer would add its own model calls after a turn.
+  await apiOk(client, "/api/reviewer-specialist/settings", {
+    body: { enabled: false },
     method: "PUT",
   });
   const win = client.window;
@@ -1307,6 +1350,12 @@ export async function createUiSession(
     const detail = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId!)}`) as { modelId?: string };
     return detail.modelId;
   }, { timeout: 30_000, message: "the selected model is bound to the new Session" }).toBe(profileId);
+  // The shell keeps the new Session in its untitled sentinel until the first
+  // message or a fresh listing names it; reload so the next 新建会话 does not
+  // reuse this Session as an untouched draft and the title row is visible.
+  await win.reload({ waitUntil: "domcontentloaded" });
+  await waitForShell(win);
+  await openSeededSession(win, title);
   return sessionId!;
 }
 
