@@ -49,7 +49,7 @@ async function upload(api: Api, sessionId: string, name: string, text: string) {
 
 async function declare(agent: Agent, arguments_: Record<string, unknown>) {
   const id = `dashboard-declaration-${agent.modelRequests.length}`;
-  agent.planned.push({ name: "declare_artifact", arguments: arguments_, id });
+  agent.planned.push({ name: "declare_artifact", arguments: arguments_, id, discover: true });
   const run = await agent.settle(await agent.start(`Publish the owned artifact: ${id}.`));
   assert.equal(run.status, "completed", run.error ?? "The artifact run did not complete");
   const messages = agent.modelRequests.at(-1)?.messages as { role: string; tool_call_id?: string; content: string }[];
