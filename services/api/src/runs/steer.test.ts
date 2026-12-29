@@ -22,7 +22,7 @@ import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
 import { isRunnableQueuedRun, SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
-import { deliverSessionRunBySteer, isSteerReplayable, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
+import { deliverSessionRunBySteer, isSteerReplayable, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns, rejectUndeliveredSteers, replayableMessages, steerManifestMessages, steerSessionRun } from "./index.js";
 import { getSteerInbox, MAX_STEER_CHARS_PER_RUN, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -67,6 +67,7 @@ test("releasing an inbox stops accepting it and returns the undelivered steers",
 });
 
 function fakeStore(run: Partial<SessionRun>, options: {
+  annotations?: Array<{ artifactLogicalName: string; artifactVersionId: string; createdAt: string; id: string; note: string; sessionId: string; status: "attached" | "pending"; x: number; y: number }>;
   archived?: boolean;
   appendGate?: { at: number; entered: () => void; release: Promise<void> };
   closeInboxOnAppend?: boolean;
@@ -100,11 +101,17 @@ function fakeStore(run: Partial<SessionRun>, options: {
       }
       if (options.closeInboxOnAppend) releaseSteerInbox("run-1");
       const references = Array.isArray(args[4]) ? args[4] as ChatMessage["references"] : undefined;
+      const annotationIds = Array.isArray(args[5]) ? args[5] as string[] : undefined;
+      const attached = annotationIds?.length
+        ? (options.annotations ?? []).filter((annotation) => annotationIds.includes(annotation.id))
+          .map((annotation) => ({ ...annotation, status: "attached" as const }))
+        : undefined;
       return {
         content: String(args[2]),
         createdAt: new Date().toISOString(),
         id: `steer-message-${appended.length}`,
         kind: args[6] as ChatMessage["kind"],
+        ...(attached?.length ? { annotations: attached } : {}),
         ...(references?.length ? { references: structuredClone(references) } : {}),
         role: "user",
         runId: args[9] as string | undefined,
@@ -119,6 +126,7 @@ function fakeStore(run: Partial<SessionRun>, options: {
       if (options.markRejects) throw new Error("message store unavailable");
       rejected.push(messageId);
     },
+    listArtifactAnnotations: () => structuredClone(options.annotations ?? []),
     listSessionRuns: async () => options.runs ?? [],
     updateSessionRun: async (_sessionId: string, runId: string, changes: Partial<SessionRun>) => {
       const current = (options.runs ?? []).find((entry) => entry.id === runId);
@@ -863,5 +871,102 @@ test("deliverSessionRunBySteer refuses a queued reference-heavy steer with too_l
   } finally {
     releaseSteerInbox(fixture.active.id);
     fixture.store.close();
+  }
+});
+
+test("steerManifestMessages records the model-facing steer text, not the bare body", () => {
+  const entries: SteerEntry[] = [
+    {
+      deliveredAt: "2026-12-28T00:00:01.000Z",
+      message: message("applied"),
+      promptContent: "correct direction\n\nStructured context references:\n- Attached skill: A (id: skill-a)",
+    },
+    { deliveredAt: "2026-12-28T00:00:02.000Z", message: { ...message("plain"), content: "plain body" } },
+    { message: message("pending") },
+  ];
+  const manifest = steerManifestMessages(entries);
+  assert.deepEqual(manifest.map((entry) => entry.id), ["applied", "plain"],
+    "only delivered steers enter the manifest");
+  assert.equal(manifest[0]?.content,
+    "correct direction\n\nStructured context references:\n- Attached skill: A (id: skill-a)",
+    "a reference-carrying steer records its expanded prompt content");
+  assert.equal(manifest[1]?.content, "plain body",
+    "a steer without expanded text keeps its stored body");
+});
+
+test("a steer carries the queued row's artifact annotation ids onto its message and budget", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const annotation = {
+    artifactLogicalName: "plot.svg", artifactVersionId: "version-1", createdAt: "2026-12-28T00:00:00.000Z", id: "annotation-1",
+    note: "Increase label contrast", sessionId: "session-1", status: "pending" as const, x: 0.4, y: 0.65,
+  };
+  const { store, appended } = fakeStore({}, { annotations: [annotation] });
+  try {
+    await steerSessionRun(store, "session-1", "run-1", "short", { annotationIds: [annotation.id] });
+    assert.deepEqual((appended[0] as unknown[])[5], [annotation.id],
+      "the annotation ids reach appendMessage so the message carries them");
+    assert.match(inbox.all()[0]?.promptContent ?? "", /Figure annotation on plot\.svg/u,
+      "the annotation text is part of the model-facing steer content");
+  } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+test("a queued row carrying skill-library refs or web-refresh stays queued instead of becoming a steer", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "queued-fields-required");
+  const skillRef = [{ contentHash: "hash-1", libraryId: "lib-1", versionId: "v1" }] as unknown as SessionRun["skillLibraryRefs"];
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, { skillLibraryRefs: skillRef });
+  registerSteerInbox(fixture.active.id, new SteerInbox(() => {}));
+  try {
+    const failure = await refusal(deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id));
+    assert.equal(failure.code, "DELIVER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "queued_fields_required");
+    const target = await fixture.store.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(target?.status, "queued", "the row keeps its place in the queue");
+    assert.equal(target?.consumedByRunId, undefined);
+    assert.equal((await fixture.store.readMessages(fixture.session.id)).length, 0,
+      "no steer message was written");
+  } finally {
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
+
+test("a steer's expanded annotation text counts against the budget and is refused before writing", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const longNote = "n".repeat(MAX_STEER_CHARS_PER_RUN + 1);
+  const annotation = {
+    artifactLogicalName: "plot.svg", artifactVersionId: "version-1", createdAt: "2026-12-28T00:00:00.000Z", id: "annotation-big",
+    note: longNote, sessionId: "session-1", status: "pending" as const, x: 0.4, y: 0.65,
+  };
+  const { store, appended } = fakeStore({}, { annotations: [annotation] });
+  try {
+    const failure = await refusal(steerSessionRun(store, "session-1", "run-1", "short", { annotationIds: [annotation.id] }));
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "too_large");
+    assert.equal(appended.length, 0, "an over-budget steer is refused before the message is persisted");
+    assert.equal(inbox.all().length, 0);
+  } finally {
+    releaseSteerInbox("run-1");
+  }
+});
+
+test("a steer refuses an annotation that is already attached instead of failing after the claim", async () => {
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox("run-1", inbox);
+  const annotation = {
+    artifactLogicalName: "plot.svg", artifactVersionId: "version-1", createdAt: "2026-12-28T00:00:00.000Z",
+    id: "annotation-attached", note: "already on a message", sessionId: "session-1", status: "attached" as const, x: 0.4, y: 0.65,
+  };
+  const { store, appended } = fakeStore({}, { annotations: [annotation] });
+  try {
+    const failure = await refusal(steerSessionRun(store, "session-1", "run-1", "short", { annotationIds: [annotation.id] }));
+    assert.equal(failure.code, "STEER_NOT_ACCEPTED");
+    assert.equal((failure.details as { reason?: string } | undefined)?.reason, "annotation_unavailable");
+    assert.equal(appended.length, 0, "nothing is written for an unavailable annotation");
+  } finally {
+    releaseSteerInbox("run-1");
   }
 });
