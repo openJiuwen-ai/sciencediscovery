@@ -25,6 +25,30 @@ test("JSON prefilling preserves argument boundaries, secret values and protocol 
   assert.equal(events.oauth.clientSecret, "fixture");
 });
 
+test("duplicate mcpServers keys are rejected before JSON.parse can overwrite an earlier entry", () => {
+  const duplicate = '{"mcpServers":{"Dup":{"command":"node","args":["first.mjs"]},"Dup":{"command":"node","args":["second.mjs"]}}}';
+  const parsed = parseMcpDrafts(duplicate);
+  assert.equal(parsed.error, TEXT.settings.system.mcp.importDuplicateServer("Dup"));
+  assert.deepEqual(parsed.drafts, []);
+
+  const escaped = "\uFEFF" + '{"mcpServers":{"Dup":{"command":"node"},"\\u0044up":{"command":"node","args":["second.mjs"]}}}';
+  const escapedParsed = parseMcpDrafts(escaped);
+  assert.equal(escapedParsed.error, TEXT.settings.system.mcp.importDuplicateServer("Dup"));
+  assert.deepEqual(escapedParsed.drafts, []);
+
+  const validEscaped = parseMcpDrafts('{"mcpServers":{"\\u0044up":{"command":"node"}}}');
+  assert.equal(validEscaped.error, undefined);
+  assert.deepEqual(validEscaped.drafts.map((draft) => draft.name), ["Dup"]);
+});
+
+test("valid JSON with nested objects and maps keeps importing without duplicate-key errors", () => {
+  const nested = '{"meta":{"repeated":1,"repeated":2},"mcpServers":{"A":{"command":"node","env":{"TOKEN":"a","OTHER":"x"},"nested":{"mcpServers":{"Ignored":{"command":"node"}}}},"B":{"type":"http","url":"https://example.test/mcp","headers":{"Authorization":"Bearer fixture"}}}}';
+  const parsed = parseMcpDrafts(nested);
+  assert.equal(parsed.error, undefined);
+  assert.deepEqual(parsed.drafts.map((draft) => draft.name), ["A", "B"]);
+  assert.deepEqual(inputOf(parsed.drafts[1]!).headers, { Authorization: "Bearer fixture" });
+});
+
 test("invalid JSON structure and typed fields never become silently truncated drafts", () => {
   for (const value of [null, [], {}, { mcpServers: [] }, { mcpServers: { invalid: null } },
     { mcpServers: { bad: { command: "node", args: [1] } } },
