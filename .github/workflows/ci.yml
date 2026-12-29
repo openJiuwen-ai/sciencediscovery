@@ -1679,12 +1679,14 @@ jobs:
           $sha256 = 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158'
           $name = "zig-windows-x86_64-$version"
           $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
-          $home = Join-Path $env:RUNNER_TEMP "zig-$version"
+          # Not $home: PowerShell's $HOME is a read-only automatic variable and
+          # assigning it aborts the step ("Cannot overwrite variable HOME").
+          $zigHome = Join-Path $env:RUNNER_TEMP "zig-$version"
           Invoke-WebRequest -Uri "https://ziglang.org/download/$version/$name.zip" -OutFile $zip
           $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
           if ($actual -ne $sha256) { throw "zig $version sha256 mismatch: expected $sha256, got $actual" }
-          Expand-Archive -LiteralPath $zip -DestinationPath $home
-          $zig = Join-Path $home $name
+          Expand-Archive -LiteralPath $zip -DestinationPath $zigHome
+          $zig = Join-Path $zigHome $name
           if (-not (Test-Path (Join-Path $zig 'zig.exe'))) { throw "zig.exe not found under $zig" }
           "$zig" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & (Join-Path $zig 'zig.exe') version
