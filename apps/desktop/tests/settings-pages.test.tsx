@@ -1635,9 +1635,12 @@ describe("the specialists page reads the stored capability mode", () => {
 
   it("shows a removed connector as unavailable and keeps available connector names", async () => {
     const { renderer, restore } = await paint(
-      role({ connectorIds: ["missing-mcp", "mcp-a"] }),
+      role({ connectorIds: ["missing-mcp", "mcp-a", "mcp-id-only"] }),
       {
-        connectors: [{ displayName: "检索 MCP", id: "mcp-a" } as ConnectorManifest],
+        connectors: [
+          { displayName: "检索 MCP", id: "mcp-a" } as ConnectorManifest,
+          { id: "mcp-id-only" } as ConnectorManifest,
+        ],
       },
     );
     try {
@@ -1651,6 +1654,11 @@ describe("the specialists page reads the stored capability mode", () => {
       assert.ok(!detail.includes('"missing-mcp"'), "the removed connector id still renders as a bare label");
       assert.ok(detail.includes("检索 MCP"), "an available connector lost its display name");
       assert.ok(!detail.includes(copy.unavailableCapability("mcp-a")), "an available connector is labelled unavailable");
+      assert.ok(detail.includes('"mcp-id-only"'), "an available connector without displayName did not fall back to its id");
+      assert.ok(
+        !detail.includes(copy.unavailableCapability("mcp-id-only")),
+        "an available connector without displayName is mislabelled unavailable",
+      );
     } finally {
       await act(async () => renderer.unmount());
       restore();
