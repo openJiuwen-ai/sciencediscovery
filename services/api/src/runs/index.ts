@@ -167,6 +167,7 @@ import {
   lookupModelCatalog,
   MODEL_THINKING_EFFORTS,
   resolveModelFacts,
+  roleThinking,
   SKILL_PACKAGES_PORTABLE_ROOT,
   THINKING_CONTROL_VARIANTS,
   THINKING_EFFORT_VARIANTS,
@@ -268,6 +269,7 @@ import {
 } from "@sciencediscovery/provenance";
 import { createReviewAgentOptions } from "../reviewer-specialist/review-agent-executor.js";
 import { reviewCheckpointInput } from "../reviewer-specialist/required-deliverables.js";
+import { resolveReviewModelId } from "../reviewer-specialist/review-model.js";
 
 import {
   aggregateToolText,
@@ -2671,15 +2673,42 @@ async function executeAgentRun(
           suppressMemoryGraphMirror: true,
           turnId: toolCallId ?? runId,
         });
-        const semanticReview = reviewerSpecialistSupportsLevel(sessionReviewerSpecialistSettings.level, "deep")
-          ? createReviewAgentOptions({
-              modelIdentity: `${selectedModel.id}:${selectedModel.model}`,
+        let semanticReview: ReturnType<typeof createReviewAgentOptions> | undefined;
+        try {
+          if (reviewerSpecialistSupportsLevel(sessionReviewerSpecialistSettings.level, "deep")) {
+            const reviewModel = store.getModel(resolveReviewModelId(settingsSnapshot));
+            const reviewToken = reviewModel ? store.getModelApiToken(reviewModel.id) : undefined;
+            if (!reviewModel || !reviewToken) throw new Error("The Session review model is unavailable");
+            const reviewProvider = store.getProvider(reviewModel.providerId);
+            const reviewFacts = resolveRunModelFacts(reviewModel, reviewProvider?.presetId);
+            const reviewConfig: AgentConfig = {
+              apiToken: reviewToken,
+              apiProtocol: reviewModel.apiProtocol,
+              apiVariant: reviewModel.apiVariant,
+              baseUrl: reviewModel.baseUrl,
+              ...(reviewFacts.contextWindow ? { contextWindow: reviewFacts.contextWindow } : {}),
+              dataDir: store.dataDir,
+              model: reviewModel.model,
+              ...(roleThinking(reviewModel, store.listProviders(), settingsSnapshot.reviewThinkingEffort)
+                ?? { thinkingEffort: reviewModel.thinkingEffort, thinkingMode: reviewModel.thinkingMode }),
+              proxy: resolveProxyForUrl(store.resolveProxy(reviewModel.proxyPolicy), reviewModel.baseUrl),
+            };
+            const reviewerWorkspace: CreditBackedWorkspaceOptions = {
+              ...agentOptions,
+              config: reviewConfig,
+              resolveModelToken: () => store.getModelApiToken(reviewModel.id),
+              ...(store.isManagedCreditsModel(reviewModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
+              mcpTools: reviewerMcpTools.mcpTools,
+              mcpReadiness: reviewerMcpTools.mcpReadiness,
+            };
+            if (store.isManagedCreditsModel(reviewModel.id)) delete reviewerWorkspace.modelTokenRenewalWaitMs;
+            semanticReview = createReviewAgentOptions({
+              modelIdentity: `${reviewModel.id}:${reviewModel.model}`,
               runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
               skills: pluginEnabled(settingsSnapshot.plugins, "skill") ? skillCatalog.resolve(["citation-reviewer", "computation-reviewer", "literature-searcher"]) : [],
-              workspace: { ...agentOptions, mcpTools: reviewerMcpTools.mcpTools, mcpReadiness: reviewerMcpTools.mcpReadiness },
-            })
-          : undefined;
-        try {
+              workspace: reviewerWorkspace,
+            });
+          }
           const result = await runReviewerCheckpoint({
             ...reviewCheckpointInput(store, {
               artifactVersionIds: input.artifactVersionIds,

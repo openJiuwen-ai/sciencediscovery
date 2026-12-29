@@ -7,7 +7,7 @@
 每个配置包含显示名、base URL（如 `https://api.openai.com/v1`）、模型 ID、可选 **Vision capable** 标志，以及外部模型 API Key。
 
 - **任务模型** — 用于聊天与 agent 运行
-- **证据评审模型** — 可选的独立语义评审模型
+- **证据评审模型** — 可选的独立语义评审模型；未设置或为空时，Deep 评审回退到任务模型
 - 提供方 API Key 静态加密存储（数据目录中的 `model-secrets.key`，AES-256-GCM，仅属主可读）。API **从不**返回原始密钥（只返回是否已存储）。
 - 数据目录须与密钥文件一并保护与备份。这不是 OS 钥匙串。
 
@@ -27,7 +27,7 @@
 
 会话的思考设置（在输入框中选择，或用 `run --thinking` / `--effort` 设置）作用于主 Agent。Reviewer 可以改用自己的力度。它默认是继承，也就是保持这个设置出现之前的行为：使用模型配置自身的思考设置。
 
-- **Reviewer**：运行时设置 `reviewThinkingEffort`，与任务模型一样按 Global、Project、Session 依次解析（`PUT /api/settings`、`PUT /api/projects/:projectId/settings`、`PATCH /api/sessions/:sessionId`）。它作用于 Deep（语义）评审，该评审使用 Session 的任务模型。
+- **Reviewer**：运行时设置 `reviewThinkingEffort`，与任务模型一样按 Global、Project、Session 依次解析（`PUT /api/settings`、`PUT /api/projects/:projectId/settings`、`PATCH /api/sessions/:sessionId`）。它作用于 Deep（语义）评审，该评审在配置了 Session 生效的证据评审模型（`reviewModelId`）时使用该模型，未设置或为空时回退到任务模型。
 
 Idea Tree 的各阶段没有单独的力度设置：`ideate`、`design`、每个评估者、`aggregate` 与 `propagate` 都跟随研究模型自身的思考档位。旧版本存下的表在加载设置时被丢弃，客户端仍然发送它也不会生效。
 

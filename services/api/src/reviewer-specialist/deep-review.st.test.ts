@@ -51,10 +51,23 @@ const REPORT = [
   `[1] Smith J, Doe A, et al. A precise scientific title. Journal of Results. 2024;12(3):34-56. doi:${DOI}`,
   "",
 ].join("\n");
+const NUMERIC_EVIDENCE_REPORT = [
+  "# Deep review routing fixture",
+  "",
+  "The intervention eased symptoms in the study [1].",
+  "",
+  "The intervention reduced symptom burden by 42% [evidence1].",
+  "",
+  "## References",
+  "",
+  `[1] Smith J, Doe A, et al. A precise scientific title. Journal of Results. 2024;12(3):34-56. doi:${DOI}`,
+  "",
+].join("\n");
 
 type WireMessage = { role?: string; content?: unknown; tool_call_id?: string };
 type WireRequest = {
   messages?: WireMessage[];
+  model?: string;
   stream?: boolean;
   tools?: Array<{ function?: { name?: string } }>;
 };
@@ -160,7 +173,7 @@ function scriptedProvider(input: WireRequest, state: {
   return { text: "Fixture title" };
 }
 
-async function fixture(context: TestContext, options: { executor?: "native" | "jiuwenswarm" } = {}) {
+async function fixture(context: TestContext, options: { executor?: "native" | "jiuwenswarm"; report?: string } = {}) {
   const tmp = resolve(process.cwd(), ".tmp");
   await mkdir(tmp, { recursive: true });
   const root = await mkdtemp(resolve(tmp, "reviewer-deep-st-"));
@@ -171,10 +184,12 @@ async function fixture(context: TestContext, options: { executor?: "native" | "j
   else delete process.env.SCIENCE_AGENT_ADAPTER_URL;
 
   const state = { reportVersionId: "", reviewPrompts: [] as string[] };
-  const requests: WireRequest[] = [];
-  const provider = createServer(async (request, response) => {
+  const modelRequests: Record<"A" | "B", WireRequest[]> = { A: [], B: [] };
+  const modelAuthorizations: Record<"A" | "B", string[]> = { A: [], B: [] };
+  const makeProvider = (slot: "A" | "B", replyModel: string) => createServer(async (request, response) => {
     const input = await readRequest(request);
-    requests.push(input);
+    modelRequests[slot].push(input);
+    modelAuthorizations[slot].push(request.headers.authorization ?? "");
     const result = scriptedProvider(input, state);
     if (!input.stream) {
       response.writeHead(200, { "content-type": "application/json" });
@@ -211,7 +226,7 @@ async function fixture(context: TestContext, options: { executor?: "native" | "j
       id: `fixture-${result.tool?.id ?? "final"}`,
       object: "chat.completion.chunk",
       created: 1,
-      model: "reviewer-deep-fixture",
+      model: replyModel,
       choices: [{ index: 0, delta: value, finish_reason: finish }],
     });
     response.writeHead(200, { "content-type": "text/event-stream" });
@@ -219,7 +234,10 @@ async function fixture(context: TestContext, options: { executor?: "native" | "j
     response.write(`data: ${JSON.stringify(chunk({}, result.tool ? "tool_calls" : "stop"))}\n\n`);
     response.end("data: [DONE]\n\n");
   });
+  const provider = makeProvider("A", "reviewer-deep-fixture");
+  const reviewProvider = makeProvider("B", "reviewer-deep-fixture-b");
   const providerOrigin = await listen(provider);
+  const reviewProviderOrigin = await listen(reviewProvider);
 
   // Deep Citation needs one governed source snapshot. The broker keeps its
   // permission check, caching and audit; only the search engine is replaced.
@@ -278,6 +296,7 @@ async function fixture(context: TestContext, options: { executor?: "native" | "j
       if (api) await closeApiServer(api);
     } finally {
       await close(provider);
+      await close(reviewProvider);
       await close(runner);
       if (oldExecutor === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR;
       else process.env.SCIENCE_AGENT_EXECUTOR = oldExecutor;
@@ -321,6 +340,16 @@ async function fixture(context: TestContext, options: { executor?: "native" | "j
     thinkingMode: "disabled",
     thinkingEffort: "low",
   });
+  const reviewModel = await ok<ModelProfile>("/api/models", {
+    name: "Reviewer Deep secondary wire fixture",
+    model: "reviewer-deep-fixture-b",
+    baseUrl: `${reviewProviderOrigin}/v1`,
+    apiToken: "fixture-token-b",
+    apiProtocol: "openai-chat-completions",
+    apiVariant: "deepseek",
+    thinkingMode: "disabled",
+    thinkingEffort: "low",
+  });
   // Web search supplies the governed source snapshot through the real broker.
   await ok("/api/settings", {
     modelId: model.id,
@@ -343,7 +372,7 @@ async function fixture(context: TestContext, options: { executor?: "native" | "j
     level: "deep",
   }, "PUT", 200);
 
-  await ok(`${sessionPath}/files`, { path: "reports/deep-review.md", content: REPORT });
+  await ok(`${sessionPath}/files`, { path: "reports/deep-review.md", content: options.report ?? REPORT });
   const artifact = (await ok<ScientificArtifact[]>(`${sessionPath}/artifacts`))
     .find((item) => item.logicalName.endsWith("deep-review.md"));
   assert.ok(artifact, "The uploaded report must become a reviewable Artifact");
@@ -365,7 +394,30 @@ async function fixture(context: TestContext, options: { executor?: "native" | "j
     throw new Error(`Reviewer Deep run timed out: ${latest?.status}`);
   }
 
-  return { ok, path: sessionPath, model, requests, reviewPrompts: state.reviewPrompts, version, waitRun };
+  async function waitTask(id: string): Promise<ReviewerAuditTask> {
+    let latest: ReviewerAuditTask | undefined;
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
+      latest = (await ok<ReviewerAuditTask[]>(`${sessionPath}/reviewer-audit-tasks`)).find((task) => task.id === id);
+      if (latest && ["cancelled", "completed", "failed", "skipped", "superseded"].includes(latest.status)) return latest;
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    throw new Error(`Reviewer Deep task timed out: ${latest?.status}`);
+  }
+
+  return {
+    ok,
+    path: sessionPath,
+    model,
+    reviewModel,
+    requests: modelRequests.A,
+    modelRequests,
+    modelAuthorizations,
+    reviewPrompts: state.reviewPrompts,
+    version,
+    waitRun,
+    waitTask,
+  };
 }
 
 test("R-ST-01 Deep review runs through the real sub-agent loop and lands in the checkpoint, card and feedback", async (context) => {
@@ -432,6 +484,78 @@ test("R-ST-01 Deep review runs through the real sub-agent loop and lands in the 
   assert.match(card.content, /level: deep, deep status: completed/u);
   assert.ok(card.content.includes(SCRIPTED_FINDING));
   assert.ok(card.content.includes(SCRIPTED_RATIONALE), "The card must carry the sourced contradiction note");
+});
+
+test("R-ST-02 Deep review inside the main Agent run routes Reviewer calls to the configured reviewModelId", async (context) => {
+  const f = await fixture(context, { report: NUMERIC_EVIDENCE_REPORT });
+  await f.ok(`${f.path}/settings`, { modelId: f.model.id, reviewModelId: f.reviewModel.id }, "PUT", 200);
+  const run = await f.ok<SessionRun>(`${f.path}/runs`, {
+    content: "Use the Reviewer Specialist to run a Deep review of the fixed report. Work in the main Agent.",
+  });
+  await f.waitRun(run.id);
+
+  assert.ok(f.modelRequests.A.length > 0, "main chat must call modelId A");
+  assert.ok(f.modelRequests.B.length > 0, "Deep review must call reviewModelId B");
+  assert.ok(f.modelRequests.A.every((request) => request.model === "reviewer-deep-fixture"));
+  assert.ok(f.modelRequests.A.every((request) => !transcriptOf(request).includes('<reviewer-skill id="citation-reviewer"')),
+    "main chat must stay on the main Agent model");
+  assert.ok(f.modelRequests.B.every((request) => request.model === "reviewer-deep-fixture-b"));
+  assert.ok(f.modelRequests.B.every((request) => transcriptOf(request).includes('<reviewer-skill id="citation-reviewer"')));
+  assert.ok(f.modelRequests.B.some((request) => transcriptOf(request).includes("eased symptoms in the study")));
+  assert.deepEqual(new Set(f.modelAuthorizations.A), new Set(["Bearer fixture-token"]));
+  assert.deepEqual(new Set(f.modelAuthorizations.B), new Set(["Bearer fixture-token-b"]));
+  const stored = (await f.ok<ArtifactReviewRun[]>(`${f.path}/artifact-reviews`))
+    .find((item) => item.artifactVersionId === f.version.id);
+  assert.equal(stored?.reviewLevel, "deep");
+  assert.equal(stored?.smartStatus, "completed");
+  assert.ok(stored?.findings.some((finding) => finding.message === SCRIPTED_FINDING));
+});
+
+test("R-ST-03 manual Deep review routes model calls to reviewModelId for a report with a numeric Evidence claim", async (context) => {
+  const f = await fixture(context, { report: NUMERIC_EVIDENCE_REPORT });
+  const put = await f.ok<{ effective: { modelId?: string; reviewModelId?: string }; sources: { reviewModelId?: string } }>(`${f.path}/settings`, { modelId: f.model.id, reviewModelId: f.reviewModel.id }, "PUT", 200);
+  assert.equal(put.effective.reviewModelId, f.reviewModel.id, JSON.stringify(put));
+  const queued = await f.ok<{ task: ReviewerAuditTask }>(
+    `${f.path}/reviewer-specialist/review`, { messageId: randomUUID() }, "POST", 202,
+  );
+  const task = await f.waitTask(queued.task.id);
+  assert.equal(task.status, "completed", JSON.stringify(task));
+
+  assert.equal(f.modelRequests.A.length, 0, "manual Deep review must not call the main Agent model");
+  assert.ok(f.modelRequests.B.length > 0, "manual Deep review must call the configured review model");
+  assert.ok(f.modelRequests.B.every((request) => request.model === "reviewer-deep-fixture-b"));
+  assert.ok(f.modelRequests.B.every((request) => transcriptOf(request).includes('<reviewer-skill id="citation-reviewer"')));
+  assert.ok(f.modelRequests.B.some((request) => transcriptOf(request).includes("eased symptoms in the study")));
+  assert.ok(f.modelAuthorizations.B.every((authorization) => authorization === "Bearer fixture-token-b"));
+  const stored = (await f.ok<ArtifactReviewRun[]>(`${f.path}/artifact-reviews`))
+    .find((item) => item.artifactVersionId === f.version.id);
+  assert.equal(stored?.reviewLevel, "deep");
+  assert.equal(stored?.smartStatus, "completed");
+  assert.ok(stored?.findings.some((finding) => finding.code === "CITATION_EVIDENCE_ALIAS_UNRESOLVED"),
+    "Deep review must still evaluate the report's numeric Evidence claim");
+});
+
+test("R-ST-04 manual Deep review falls back to the main Agent model when reviewModelId is unset", async (context) => {
+  const f = await fixture(context, { report: NUMERIC_EVIDENCE_REPORT });
+  const settings = await f.ok<{ effective: { modelId?: string; reviewModelId?: string } }>(`${f.path}/settings`);
+  assert.equal(settings.effective.modelId, f.model.id);
+  assert.equal(settings.effective.reviewModelId, undefined);
+
+  const queued = await f.ok<{ task: ReviewerAuditTask }>(
+    `${f.path}/reviewer-specialist/review`, { messageId: randomUUID() }, "POST", 202,
+  );
+  const task = await f.waitTask(queued.task.id);
+  assert.equal(task.status, "completed", JSON.stringify(task));
+
+  assert.equal(f.modelRequests.B.length, 0, "an unset reviewModelId must not call the unused profile");
+  assert.ok(f.modelRequests.A.length > 0, "Deep review must fall back to modelId A");
+  assert.ok(f.modelRequests.A.every((request) => request.model === "reviewer-deep-fixture"));
+  assert.ok(f.modelRequests.A.some((request) => transcriptOf(request).includes('<reviewer-skill id="citation-reviewer"')));
+  assert.ok(f.modelAuthorizations.A.every((authorization) => authorization === "Bearer fixture-token"));
+  const stored = (await f.ok<ArtifactReviewRun[]>(`${f.path}/artifact-reviews`))
+    .find((item) => item.artifactVersionId === f.version.id);
+  assert.equal(stored?.reviewLevel, "deep");
+  assert.equal(stored?.smartStatus, "completed");
 });
 
 test("manual Deep reviewer workspace carries disabled selected custom MCP sources", async (context) => {
