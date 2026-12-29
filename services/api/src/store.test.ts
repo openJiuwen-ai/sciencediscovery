@@ -39,6 +39,7 @@ import {
 } from "@sciencediscovery/orchestration";
 
 import {
+  PROXY_SERVER_LIMIT_CODE,
   SessionStore,
   SessionStoreHttpError,
   isAwaitingQueueSlot,
@@ -7803,6 +7804,29 @@ test("marking a waiting row direct-send touches only that row and is idempotent"
   const running = await store.markSessionRunDirectSend(session.id, second.id);
   assert.equal(running.status, "running");
   assert.equal(running.directSend, undefined, "a running row is returned as it is");
+});
+
+test("the proxy registry rejects a create past 50 entries with the stable limit code and writes nothing", async (context) => {
+  const root = resolve(process.cwd(), ".tmp/r", `proxy-limit-${randomUUID()}`);
+  const store = new SessionStore(root);
+  await store.load();
+  context.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+
+  const initial = store.configurationProxyResources().length;
+  assert.ok(initial <= 50, `the seeded proxy registry starts above the cap: ${initial}`);
+  for (let count = initial; count < 50; count += 1) {
+    await store.createProxyServer({ kind: "system", name: `Cap-${count + 1}` });
+  }
+  assert.equal(store.configurationProxyResources().length, 50, "the 50th proxy server can still be created");
+
+  await assert.rejects(
+    store.createProxyServer({ kind: "system", name: "Cap-51" }),
+    (error: Error & { code?: string }) => error.message === "At most 50 proxy servers can be configured"
+      && error.code === PROXY_SERVER_LIMIT_CODE,
+  );
+  const after = store.configurationProxyResources();
+  assert.equal(after.length, 50, "the rejected create writes no record");
+  assert.equal(after.some(server => server.name === "Cap-51"), false);
 });
 
 test("marking an unknown run or session direct-send is a 404", async (context) => {

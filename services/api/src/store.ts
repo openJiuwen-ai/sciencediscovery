@@ -747,6 +747,9 @@ export class SessionStoreHttpError extends Error {
   }
 }
 
+/** Stable code for the caller-visible 50-server proxy registry cap. */
+export const PROXY_SERVER_LIMIT_CODE = "PROXY_SERVER_LIMIT";
+
 type SessionDeletionErrorCode =
   | "SESSION_DELETION_FENCE_HELD"
   | "SESSION_DELETION_WORKSPACE_BUSY"
@@ -4765,7 +4768,9 @@ export class SessionStore {
       throw new Error("Proxy server kind must be custom_url, environment, or system");
     }
     const name = requiredLabel(input.name, "Proxy server name");
-    if (this.catalog.proxyServers.length >= 50) throw new Error("At most 50 proxy servers can be configured");
+    if (this.catalog.proxyServers.length >= 50) {
+      throw Object.assign(new Error("At most 50 proxy servers can be configured"), { code: PROXY_SERVER_LIMIT_CODE });
+    }
     if (!this.database) throw new Error("Catalog database is not initialized");
     const id = randomUUID();
     let hasUrl = false;
