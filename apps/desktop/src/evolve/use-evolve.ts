@@ -68,8 +68,10 @@ const STATUS_FAILURE_LIMIT = 2;
 
 /** What one status read answered, for the callers that asked for it directly.
  *  `message` is present only on a failure, so an explicit refresh can report
- *  it without the background poll turning every blip into a banner. */
-type StatusRead = { message?: string; ok: boolean };
+ *  it without the background poll turning every blip into a banner. `status`
+ *  is the applied answer on success; a caller deciding whether to send right
+ *  now must read this answer rather than the state captured before the read. */
+type StatusRead = { message?: string; ok: boolean; status?: EvolveStatus };
 
 const UNREADY: EvolveStatus = { canInitialize: false, state: "not_initialized" };
 
@@ -82,8 +84,8 @@ export interface EvolveHandle {
   initialize: () => Promise<void>;
   /** Re-read the run list now — after opening the panel, or after a write. */
   refresh: () => Promise<void>;
-  /** Re-read the runtime status now. */
-  refreshStatus: () => Promise<void>;
+  /** Re-read the runtime status now, returning the answer it read. */
+  refreshStatus: () => Promise<EvolveStatus | undefined>;
   runs: EvolveRun[];
   status: EvolveStatus;
 }
@@ -159,7 +161,7 @@ export function useEvolve(client: ApiClient, sessionId: string | undefined): Evo
         // with no request of ours to notice it, and a status read once was
         // exactly why the dialog kept showing 就绪 over a dead runtime.
         arm(next.state === "ready" ? READY_POLL_MS : STATUS_POLL_MS);
-        return { ok: true };
+        return { ok: true, status: next };
       } catch (reason: unknown) {
         if (!live) return { ok: false };
         failures += 1;
@@ -279,6 +281,7 @@ export function useEvolve(client: ApiClient, sessionId: string | undefined): Evo
     if (read === undefined) return;
     const result = await read();
     if (!result.ok && result.message !== undefined) setError(result.message);
+    return result.status;
   }, []);
 
   const initialize = useCallback(async () => {

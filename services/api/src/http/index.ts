@@ -23,6 +23,7 @@ import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly, refusesMatchingGrant } from "@sciencediscovery/schema";
+import { isEvolveCommand } from "@sciencediscovery/evolve";
 import { handleExecutionReadiness } from "./execution-readiness.js";
 import { prepareSkillSandbox } from "../skill-sandbox.js";
 import { cancelGitSkillImportJob, getGitSkillImportJob, startGitSkillImportJob } from "../skill-import-jobs.js";
@@ -61,6 +62,8 @@ import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-setti
 import { drainRecordingWork } from "../agent-run/recording-wait.js";
 import { dirname, join, resolve } from "node:path";
 import { listSshKeyFiles } from "../ssh-key-files.js";
+
+const EVOLVE_NOT_READY_MESSAGE = "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.";
 
 type ResearchPackageInspectionCacheEntry = {
   projectId: string; directory: string; packageFile: string; sizeBytes: number;
@@ -1995,7 +1998,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if ((url.pathname.startsWith("/api/evolve/") || /^\/api\/sessions\/[^/]+\/idea-tree(?:\/|$)/.test(url.pathname))
           && !(request.method === "GET" && /^\/api\/evolve\/runs(?:\/[^/]+\/(?:events|candidates\/[^/]+))?$/.test(url.pathname))
           && (await evolveAvailability.refresh()).state !== "ready") {
-        return sendError(response, 503, "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+        return sendError(response, 503, EVOLVE_NOT_READY_MESSAGE);
       }
 
       if (await handleExecutionReadiness(request, response, url, store, runnerClient, remoteCompute, () => readJson(request))) return;
@@ -6490,6 +6493,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const messagesMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/messages$/);
       if (messagesMatch && request.method === "POST") {
         if (!store.getSession(messagesMatch[1]!)) return sendError(response, 404, "Session not found");
+        const body = await readJson<SendMessageRequest>(request);
+        if (typeof body.content === "string" && isEvolveCommand(body.content)
+            && (await evolveAvailability.refresh()).state !== "ready") {
+          return sendError(response, 503, EVOLVE_NOT_READY_MESSAGE);
+        }
         await streamAgentRun(
           request,
           response,
@@ -6509,7 +6517,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           ideaTreeRepository(messagesMatch[1]!),
           memoryGraphSink,
           messagesMatch[1]!,
-          await readJson<SendMessageRequest>(request),
+          body,
           config,
           memoryGraphClient,
           evolveRuntimeFactory,

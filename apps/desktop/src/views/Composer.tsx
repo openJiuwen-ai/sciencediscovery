@@ -44,6 +44,7 @@ import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
 import { useLoaded } from "../app/use-loaded.js";
 import { isCreditsModel } from "../auth/credits-model.js";
+import { isEvolveCommand } from "../evolve/command.js";
 import { ideaTaskMissing, isIdeaTreeCommand } from "../idea/command.js";
 import type { EffectiveThinking } from "../app/model-thinking.js";
 import { TEXT } from "../text.js";
@@ -215,6 +216,10 @@ interface Props {
    *  while a send prepares an account session; `false` means the send was
    *  dropped and the draft stays. */
   onSend: (content: string, command?: string, direction?: EvolveDirectionInput) => boolean | void | Promise<boolean | void>;
+  /** Checks the Evolve runtime at send time for a `/evolve-design` draft.
+   *  Resolves true only when a fresh status read says ready; omitted where the
+   *  surface has no runtime to check. */
+  onCheckEvolveReady?: () => Promise<boolean>;
   /** Reports the whole draft, not only whether the field has text: the shell
    *  keeps it under this surface's key, so leaving the page and coming back
    *  restores the sentence (and the command token) the reader was holding.
@@ -1487,6 +1492,7 @@ export function Composer({
   onSelectProject,
   onSelectSpecialist,
   onSend,
+  onCheckEvolveReady,
   onDraftChange,
   onSeedRefused,
   onStop,
@@ -1547,6 +1553,11 @@ export function Composer({
   /** True while a send awaits the account session. The draft stays in the
    *  field, so a slow refresh cannot look like a press that was dropped. */
   const [sending, setSending] = useState(false);
+  /** True while a design send is asking the runtime for a fresh status. */
+  const [checkingEvolve, setCheckingEvolve] = useState(false);
+  /** The last design send was refused because the runtime was not ready; the
+   *  sentence stays while the preserved draft is still an evolve command. */
+  const [evolveNotReady, setEvolveNotReady] = useState(false);
   /** The field text as of the latest commit. The seed effect below cannot list
    *  `text` as a dependency without reapplying itself on every keystroke, and a
    *  report published from a passive effect can lag a refresh that resolves in
@@ -1694,7 +1705,13 @@ export function Composer({
     ? ideaTaskMissing(text)
     : isIdeaTreeCommand(command) && text.trim() === "";
   const ideaTaskHint = missingIdeaTask && readOnlyReason === undefined && jwBlocked === undefined;
-  const canSend = text.trim() !== "" && !missingIdeaTask && !sending && jwBlocked === undefined
+  const busy = sending || checkingEvolve;
+  const draftIsEvolve = command === undefined ? isEvolveCommand(text) : isEvolveCommand(command);
+  const evolveReadyHint = evolveNotReady && draftIsEvolve;
+  const describedBy = ideaTaskHint
+    ? "composer-idea-task-hint"
+    : evolveReadyHint ? "composer-evolve-not-ready-hint" : undefined;
+  const canSend = text.trim() !== "" && !missingIdeaTask && !busy && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
   /** Why the send button cannot be pressed, in the order the reader can act on
    *  it: a read-only session first, then a connection that is not ready, then a
@@ -1706,7 +1723,7 @@ export function Composer({
   const sendBlockedReason = readOnlyReason
     ?? jwBlocked
     ?? (selected === undefined ? TEXT.composer.sendNoModel : undefined)
-    ?? (sending ? TEXT.composer.sendBusy : undefined);
+    ?? (busy ? TEXT.composer.sendBusy : undefined);
 
   // Grow with the content up to the CSS max-height, then scroll. Done by hand
   // because a textarea cannot size to its content.
@@ -1820,6 +1837,7 @@ export function Composer({
     seedCommand.current = ownSeed.command;
     setCommand(ownSeed.command);
     setDirection(ownSeed.direction);
+    setEvolveNotReady(false);
     setText(ownSeed.text);
     if (!node) return;
     return focusAtEnd(node);
@@ -1856,7 +1874,33 @@ export function Composer({
     // The token and the sentence are one message; the parameters the dialog
     // confirmed belong to that token, so they leave with it and with nothing
     // else.
-    void sendDraft(text, command, command === undefined ? undefined : direction);
+    const content = text;
+    const selectedCommand = command;
+    const carried = command === undefined ? undefined : direction;
+    if (!draftIsEvolve || onCheckEvolveReady === undefined) {
+      void sendDraft(content, selectedCommand, carried);
+      return;
+    }
+    if (checkingEvolve) return;
+    setCheckingEvolve(true);
+    void (async () => {
+      try {
+        let ready = false;
+        try {
+          ready = await onCheckEvolveReady();
+        } catch {
+          ready = false;
+        }
+        if (!ready) {
+          setEvolveNotReady(true);
+          return;
+        }
+        setEvolveNotReady(false);
+        await sendDraft(content, selectedCommand, carried);
+      } finally {
+        setCheckingEvolve(false);
+      }
+    })();
   };
 
   /** Drop the dialog's flags and keep the sentence: the reader changed their
@@ -1864,6 +1908,7 @@ export function Composer({
   const clearCommand = () => {
     setCommand(undefined);
     setDirection(undefined);
+    setEvolveNotReady(false);
     onClearCommand?.();
   };
 
@@ -1956,10 +2001,13 @@ export function Composer({
           </button>
         </span>}
         <textarea
-          aria-describedby={ideaTaskHint ? "composer-idea-task-hint" : undefined}
-          disabled={sending || jwBlocked !== undefined || readOnlyReason !== undefined}
+          aria-describedby={describedBy}
+          disabled={busy || jwBlocked !== undefined || readOnlyReason !== undefined}
           id="composer-textarea"
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            setText(event.target.value);
+            setEvolveNotReady(false);
+          }}
           onKeyDown={(event) => {
             // The palette claims the keys it navigates with before the
             // composer reads Enter as send — but only while it is showing
@@ -2036,6 +2084,11 @@ export function Composer({
       {ideaTaskHint ? (
         <p className="composer-hint" id="composer-idea-task-hint" role="status">
           {TEXT.composer.ideaTreeTaskMissing}
+        </p>
+      ) : null}
+      {evolveReadyHint ? (
+        <p className="composer-hint" id="composer-evolve-not-ready-hint" role="status">
+          {TEXT.composer.evolveRuntimeNotReady}
         </p>
       ) : null}
       <div className="composer-footer">

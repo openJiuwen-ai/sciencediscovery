@@ -694,6 +694,9 @@ export const EN: Text = {
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "Add the research task to send: a bare Idea Tree command cannot start a research.",
+    /** Shown beside a preserved design draft when the send was refused because
+     *  the evolve runtime is not ready. */
+    evolveRuntimeNotReady: "The evolution runtime is not ready yet. Your design draft is kept; prepare the runtime, then try again.",
     send: "Send",
     sendNoModel: "Choose a model before sending",
     sendBusy: "Sending, one moment",

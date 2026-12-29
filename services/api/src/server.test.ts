@@ -1623,6 +1623,74 @@ test("Evolve draft validates task and model, and records usable and unusable moc
   }
 });
 
+test("POST messages refuses /evolve-design while Evolve is unready without side effects, and ordinary chat still runs", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `evolve-message-gate-${randomUUID()}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const requests: Array<{ messages?: Array<{ content?: unknown; role?: string }>; model?: string }> = [];
+  const modelServer = await startTextModel(context, false, {
+    requests,
+    responseText: "Ordinary chat answered.",
+  });
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin, {
+    baseUrl: modelServer.baseUrl,
+    model: "evolve-message-gate-model",
+    name: "Evolve message gate model",
+  });
+  const headers = { ...authorization, "content-type": "application/json" };
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve message gate" }),
+    headers,
+    method: "POST",
+  });
+  assert.equal(project.response.status, 201);
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Evolve message gate session" }),
+    headers,
+    method: "POST",
+  });
+  assert.equal(session.response.status, 201);
+  const sessionId = session.body.id;
+
+  const evolveResponse = await fetch(`${origin}/api/sessions/${sessionId}/messages`, {
+    body: JSON.stringify({ content: "/evolve-design --algorithm puct 让压缩比更高" }),
+    headers,
+    method: "POST",
+  });
+  assert.equal(evolveResponse.status, 503);
+  assert.match(await evolveResponse.text(),
+    /Evolve is not initialized or unavailable\. Select Init Evolve or check the configured service\./);
+  // Give any stray fire-and-forget scheduling a beat before checking the side
+  // effects: a refused evolve design must create no message, run, or model call.
+  await new Promise((resolveDelay) => setTimeout(resolveDelay, 150));
+  const before = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+  assert.deepEqual(before.body.messages, [], "the refused evolve design wrote no message");
+  const runsBefore = await jsonRequest<SessionRun[]>(`${origin}/api/sessions/${sessionId}/runs`, {
+    headers: authorization,
+  });
+  assert.deepEqual(runsBefore.body, [], "the refused evolve design created no run");
+  assert.equal(requests.length, 0, "the refused evolve design made no model call");
+
+  const ordinaryResponse = await fetch(`${origin}/api/sessions/${sessionId}/messages`, {
+    body: JSON.stringify({ content: "普通聊天消息" }),
+    headers,
+    method: "POST",
+  });
+  assert.equal(ordinaryResponse.status, 200, "ordinary chat is not blocked by evolve readiness");
+  const events = parseSseEvents(await ordinaryResponse.text());
+  const queued = events.find((event) => event.type === "run.queued") as { run?: SessionRun } | undefined;
+  assert.ok(queued?.run?.id, "ordinary chat queued a run");
+  const completed = await waitForRunStatus(origin, sessionId, queued.run.id, "completed");
+  assert.equal(completed.status, "completed");
+  const after = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+  assert.ok(after.body.messages.some((message) => message.role === "user" && message.content === "普通聊天消息"),
+    "ordinary chat still wrote its user message");
+  assert.ok(requests.some((request) => request.messages?.some((message) =>
+      message.role === "user" && typeof message.content === "string" && message.content.includes("普通聊天消息"))),
+  "ordinary chat still reached the model");
+});
+
 test("authenticated proxy REST returns complete settings URLs and manages MCP policies", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `proxy-api-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
