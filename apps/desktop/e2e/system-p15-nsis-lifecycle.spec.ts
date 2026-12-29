@@ -3,12 +3,12 @@
 /**
  * E2E-META
  * Purpose: P15 Dimension 10 Windows NSIS install/upgrade/uninstall lifecycle verification
- *   (installed layout & metadata, clean-exit process teardown, artifact manifest integrity,
+ *   (installed layout & metadata, forced-restart health, artifact manifest integrity,
  *   and CI-gated old-to-new silent inplace upgrade preserving user data).
  * Cases: E2E-P15-NSIS-01, E2E-P15-NSIS-02, E2E-P15-NSIS-03, E2E-P15-NSIS-04.
  * Steps:
  *   1. Inspect installed ScienceDiscovery.exe layout, version.json, and uninstaller binary presence.
- *   2. Restart and verify no orphaned processes remain on the old origin port after clean exit.
+ *   2. Force-restart the isolated app process tree and verify the UI and health endpoint recover.
  *   3. When SD_UPDATE_ARTIFACT_DIR or SD_OLD_INSTALLER_EXE/SD_NEW_INSTALLER_EXE are provided in packaging CI, verify manifest sha512 and silent inplace upgrade data retention.
  * Environment: Installed Windows ScienceDiscovery.exe desktop client attached via CDP with Hyperbot backend.
  * Type: mocked
@@ -18,7 +18,7 @@
  * MCP: None.
  * OtherExternal: Optional packaging CI NSIS installers via SD_OLD_INSTALLER_EXE/SD_NEW_INSTALLER_EXE/SD_UPDATE_ARTIFACT_DIR.
  * Credentials: None.
- * CostSideEffects: Uses isolated temporary directories only.
+ * CostSideEffects: Uses an isolated install directory and a unique userData marker in the packaging CI profile.
  */
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -55,7 +55,7 @@ test.describe("P15 Dimension 10 Windows NSIS lifecycle", { tag: [...P0_TAGS] }, 
     expect(meta.platform).toBe("win32-x64");
   });
 
-  test("E2E-P15-NSIS-02 clean restart leaves app healthy with no duplicate stale error state", async ({ installedState }) => {
+  test("E2E-P15-NSIS-02 UI and API recover after the fixture force-restarts the installed app", async ({ installedState }) => {
     const { product } = installedState;
     const before = await product.api("/api/health") as { status?: string; ok?: boolean };
     expect(before).toBeTruthy();
@@ -84,31 +84,39 @@ test.describe("P15 Dimension 10 Windows NSIS lifecycle", { tag: [...P0_TAGS] }, 
     expect(computed).toBe(shaMatch![1].trim());
   });
 
-  test("E2E-P15-NSIS-04 silent inplace upgrade from old NSIS installer to new preserves userData and uninstalls cleanly", async () => {
+  test("E2E-P15-NSIS-04 silent in-place upgrade preserves userData and silent uninstall removes the executable", async () => {
     const oldExe = process.env.SD_OLD_INSTALLER_EXE?.trim();
     const newExe = process.env.SD_NEW_INSTALLER_EXE?.trim();
     test.skip(!oldExe || !newExe, "Requires SD_OLD_INSTALLER_EXE and SD_NEW_INSTALLER_EXE from Windows upgrade CI");
+    test.setTimeout(540_000);
     expect(existsSync(oldExe!)).toBe(true);
     expect(existsSync(newExe!)).toBe(true);
 
-    const sandbox = await mkdtemp(join(tmpdir(), "sd-nsis-upgrade-"));
-    const installDir = join(sandbox, "app");
-    const markerDir = join(sandbox, "userData");
-    const markerFile = join(markerDir, "upgrade-marker.txt");
+    // Use the packaged Electron userData path also referenced by installer.nsh.
+    // The installer and uninstaller run in the same Windows packaging CI profile.
+    const appData = process.env.APPDATA;
+    if (!appData) throw new Error("Windows packaging CI did not provide APPDATA");
+    const markerDir = join(appData, "sd-shell");
     const marker = `NSIS_UPGRADE_OK_${randomUUID()}`;
+    const markerFile = join(markerDir, `${marker}.txt`);
+    const sandbox = await mkdtemp(join(process.env.SD_E2E_TEMP_ROOT || tmpdir(), "sd-nsis-"));
+    const installDir = join(sandbox, "app");
+    const exe = join(installDir, "ScienceDiscovery.exe");
+    const uninstaller = join(installDir, "Uninstall ScienceDiscovery.exe");
+    let uninstallAttempted = false;
     try {
       // 1. Silent install old version into isolated /D= directory
       execFileSync(oldExe!, ["/S", `/D=${installDir}`], { timeout: 180_000 });
-      expect(existsSync(join(installDir, "ScienceDiscovery.exe"))).toBe(true);
+      expect(existsSync(exe)).toBe(true);
       const oldMeta = JSON.parse(await readFile(join(installDir, "resources", "version.json"), "utf8")) as { appVersion?: string };
 
       // 2. Seed userData marker file simulating pre-upgrade user state
       await mkdir(markerDir, { recursive: true });
-      await writeFile(markerFile, marker, "utf8");
+      await writeFile(markerFile, marker, { encoding: "utf8", flag: "wx" });
 
       // 3. Silent inplace upgrade to new version into same /D= directory
       execFileSync(newExe!, ["/S", `/D=${installDir}`], { timeout: 180_000 });
-      expect(existsSync(join(installDir, "ScienceDiscovery.exe"))).toBe(true);
+      expect(existsSync(exe)).toBe(true);
       const newMeta = JSON.parse(await readFile(join(installDir, "resources", "version.json"), "utf8")) as { appVersion?: string };
       expect(newMeta.appVersion).toBeTruthy();
       expect(oldMeta.appVersion).toBeTruthy();
@@ -117,11 +125,19 @@ test.describe("P15 Dimension 10 Windows NSIS lifecycle", { tag: [...P0_TAGS] }, 
       expect(await readFile(markerFile, "utf8")).toBe(marker);
 
       // 5. Silent uninstall and confirm exe removal
-      const uninstaller = join(installDir, "Uninstall ScienceDiscovery.exe");
       expect(existsSync(uninstaller)).toBe(true);
+      uninstallAttempted = true;
       execFileSync(uninstaller, ["/S"], { timeout: 120_000 });
+      await expect.poll(() => existsSync(exe)).toBe(false);
     } finally {
-      await rm(sandbox, { recursive: true, force: true }).catch(() => {});
+      try {
+        if (!uninstallAttempted && existsSync(uninstaller)) {
+          execFileSync(uninstaller, ["/S"], { timeout: 120_000 });
+        }
+      } finally {
+        await rm(markerFile, { force: true });
+        await rm(sandbox, { recursive: true, force: true, maxRetries: 5 });
+      }
     }
   });
 });
