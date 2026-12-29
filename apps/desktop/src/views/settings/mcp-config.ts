@@ -138,13 +138,121 @@ export function inputOf(draft: Draft): CustomMcpServerInput {
   };
 }
 
+function isJsonWhitespace(char: string | undefined): boolean {
+  return char === " " || char === "\t" || char === "\n" || char === "\r";
+}
+
+function skipJsonWhitespace(text: string, index: number): number {
+  while (index < text.length && isJsonWhitespace(text[index])) index++;
+  return index;
+}
+
+function skipJsonString(text: string, index: number): number {
+  let cursor = index + 1;
+  while (cursor < text.length) {
+    const char = text[cursor];
+    if (char === "\\") { cursor += 2; continue; }
+    if (char === "\"") return cursor + 1;
+    cursor++;
+  }
+  return cursor;
+}
+
+function skipJsonValue(text: string, index: number): number {
+  const first = text[index];
+  if (first === "\"") return skipJsonString(text, index);
+  if (first !== "{" && first !== "[") {
+    let cursor = index;
+    while (cursor < text.length
+      && !isJsonWhitespace(text[cursor])
+      && text[cursor] !== ","
+      && text[cursor] !== "}"
+      && text[cursor] !== "]") cursor++;
+    return cursor;
+  }
+  let depth = 0;
+  let cursor = index;
+  while (cursor < text.length) {
+    const char = text[cursor];
+    if (char === "\"") { cursor = skipJsonString(text, cursor); continue; }
+    if (char === "{" || char === "[") depth++;
+    else if (char === "}" || char === "]") {
+      depth--;
+      if (depth === 0) return cursor + 1;
+    }
+    cursor++;
+  }
+  return cursor;
+}
+
+function jsonKeyAt(text: string, index: number): { key: string; end: number } | undefined {
+  const end = skipJsonString(text, index);
+  try {
+    const key: unknown = JSON.parse(text.slice(index, end));
+    return typeof key === "string" ? { key, end } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** JSON.parse keeps the last duplicate member and discards the earlier ones.
+ *  Scan the raw top-level mcpServers object so a repeated server key is
+ *  reported instead of silently losing its earlier definition. Escaped keys
+ *  are decoded the way JSON.parse decodes them. */
+function duplicateMcpServerKey(text: string): string | undefined {
+  let cursor = skipJsonWhitespace(text, 0);
+  if (text[cursor] !== "{") return undefined;
+  cursor = skipJsonWhitespace(text, cursor + 1);
+  let serversStart: number | undefined;
+  if (text[cursor] !== "}") {
+    while (cursor < text.length) {
+      if (text[cursor] !== "\"") return undefined;
+      const property = jsonKeyAt(text, cursor);
+      if (!property) return undefined;
+      cursor = skipJsonWhitespace(text, property.end);
+      if (text[cursor] !== ":") return undefined;
+      const valueStart = skipJsonWhitespace(text, cursor + 1);
+      if (property.key === "mcpServers") serversStart = valueStart;
+      cursor = skipJsonWhitespace(text, skipJsonValue(text, valueStart));
+      if (text[cursor] === ",") {
+        cursor = skipJsonWhitespace(text, cursor + 1);
+        continue;
+      }
+      break;
+    }
+  }
+  if (serversStart === undefined || text[serversStart] !== "{") return undefined;
+  cursor = skipJsonWhitespace(text, serversStart + 1);
+  if (text[cursor] === "}") return undefined;
+  const seen = new Set<string>();
+  while (cursor < text.length) {
+    if (text[cursor] !== "\"") return undefined;
+    const property = jsonKeyAt(text, cursor);
+    if (!property) return undefined;
+    if (seen.has(property.key)) return property.key;
+    seen.add(property.key);
+    cursor = skipJsonWhitespace(text, property.end);
+    if (text[cursor] !== ":") return undefined;
+    cursor = skipJsonWhitespace(text, skipJsonValue(text, cursor + 1));
+    if (text[cursor] === ",") {
+      cursor = skipJsonWhitespace(text, cursor + 1);
+      continue;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 /** JSON is only a source of drafts. Persisting them uses the ordinary form. */
 export function parseMcpDrafts(text: string): { drafts: Draft[]; error?: string } {
   const t = TEXT.settings.system.mcp;
   if (new TextEncoder().encode(text).byteLength > 1_500_000) return { drafts: [], error: t.importFileTooLarge };
+  const normalized = text.replace(/^\uFEFF/, "");
   let value: unknown;
-  try { value = JSON.parse(text.replace(/^\uFEFF/, "")); }
+  try { value = JSON.parse(normalized); }
   catch { return { drafts: [], error: t.importInvalidJson }; }
+  const duplicate = duplicateMcpServerKey(normalized);
+  if (duplicate !== undefined) return { drafts: [], error: t.importDuplicateServer(duplicate) };
   const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
   if (!object(value) || !object(value.mcpServers) || Object.keys(value.mcpServers).length === 0) return { drafts: [], error: t.importNoServers };
   const entries = Object.entries(value.mcpServers);
