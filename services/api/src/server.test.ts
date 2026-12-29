@@ -134,6 +134,7 @@ import {
 } from "./server.js";
 import { waitUntil } from "../../../test/helpers/wait-until.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
+import { discoverOwnedModelTool } from "./http.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "./agent-run/jiuwenswarm-agent.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
 import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type NativeAgentOptions } from "./native-agent/index.js";
@@ -1788,8 +1789,12 @@ test("a Session's thinking controls are those of the model its next run resolves
 async function startToolModel(context: TestContext): Promise<{
   authorizations: string[];
   baseUrl: string;
+  requests: Array<{ emitted?: string; offered: string[] }>;
 }> {
   const authorizations: string[] = [];
+  const requests: Array<{ emitted?: string; offered: string[] }> = [];
+  const declarePlanned = { name: "declare_artifact" };
+  const discoveryAttempts = new WeakSet<object>();
   const analysisCode = [
     "from pathlib import Path",
     "raw = Path('input.csv').read_text(encoding='utf-8')",
@@ -1805,10 +1810,21 @@ async function startToolModel(context: TestContext): Promise<{
     authorizations.push(request.headers.authorization ?? "");
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { messages?: Array<{ role?: string }> };
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      messages?: Array<{ role?: string; tool_call_id?: string }>;
+      tools?: Array<{ function?: { name?: string } }>;
+    };
     const toolResultCount = body.messages?.filter((message) => message.role === "tool").length ?? 0;
-    const completionId = toolResultCount >= 2 ? "chatcmpl-result" : `chatcmpl-tool-${toolResultCount}`;
-    const responseChunks = toolResultCount >= 2
+    const offered = (body.tools ?? []).flatMap(tool => tool.function?.name ? [tool.function.name] : []);
+    const hasRunShellResult = body.messages?.some((message) => message.role === "tool" && message.tool_call_id === "call-run-python") === true;
+    const hasDeclareResult = body.messages?.some((message) => message.role === "tool" && message.tool_call_id === "call-declare-outputs") === true;
+    const discovery = hasRunShellResult && !hasDeclareResult
+      ? discoverOwnedModelTool(body as unknown as Record<string, unknown>, declarePlanned, discoveryAttempts)
+      : undefined;
+    const emitted = hasDeclareResult ? undefined : discovery ? discovery.name : hasRunShellResult ? "declare_artifact" : "run_shell";
+    requests.push({ ...(emitted ? { emitted } : {}), offered });
+    const completionId = hasDeclareResult ? "chatcmpl-result" : `chatcmpl-tool-${toolResultCount}`;
+    const responseChunks = hasDeclareResult
       ? [{
           choices: [{ delta: { reasoning_content: "The calculation completed, so I can report the generated artifacts." }, finish_reason: null, index: 0 }],
           created: 1,
@@ -1822,7 +1838,30 @@ async function startToolModel(context: TestContext): Promise<{
           model: "test-tool-model",
           object: "chat.completion.chunk",
         }]
-      : toolResultCount === 1 ? [{
+      : discovery ? [{
+          choices: [{
+            delta: {
+              reasoning_content: "I need to discover declare_artifact before calling it.",
+              role: "assistant",
+              tool_calls: [{
+                function: {
+                  arguments: JSON.stringify(discovery.arguments),
+                  name: discovery.name,
+                },
+                id: "call-discover-declare-artifact",
+                index: 0,
+                type: "function",
+              }],
+            },
+            finish_reason: null,
+            index: 0,
+          }],
+          created: 1,
+          id: completionId,
+          model: "test-tool-model",
+          object: "chat.completion.chunk",
+        }]
+      : hasRunShellResult ? [{
           choices: [{
             delta: {
               reasoning_content: "I should declare both useful outputs in the Project catalog.",
@@ -1866,7 +1905,7 @@ async function startToolModel(context: TestContext): Promise<{
           object: "chat.completion.chunk",
         }];
     const finish = {
-      choices: [{ delta: {}, finish_reason: toolResultCount >= 2 ? "stop" : "tool_calls", index: 0 }],
+      choices: [{ delta: {}, finish_reason: hasDeclareResult ? "stop" : "tool_calls", index: 0 }],
       created: 1,
       id: completionId,
       model: "test-tool-model",
@@ -1885,6 +1924,7 @@ async function startToolModel(context: TestContext): Promise<{
   return {
     authorizations,
     baseUrl: `http://127.0.0.1:${(modelServer.address() as AddressInfo).port}/v1`,
+    requests,
   };
 }
 
@@ -6488,11 +6528,23 @@ test("API runs a configured OpenAI-compatible model through the gateway and Pyth
       }
     }
   });
-  // At least the run's own 3 calls (initial, after the tool result, and after Python's second tool
-  // call); the session's first-run title refinement (see "Session title refinement persists when the
-  // naming model finishes after the run stream closes") shares this same model and can add a 4th,
-  // asynchronously, any time after the run starts — including after this assertion runs under a slow
-  // executor whose real per-turn round trips give that background call more time to land first.
+  const declareRequests = toolModel.requests.filter((request) => request.emitted === "declare_artifact");
+  assert.ok(declareRequests.length > 0, "the scripted model must call declare_artifact");
+  assert.ok(declareRequests.every((request) => request.offered.includes("declare_artifact")),
+    "the scripted model never calls declare_artifact before it is offered");
+  if (onJiuwenSwarm) {
+    const emitted = toolModel.requests.flatMap((request) => request.emitted ? [request.emitted] : []);
+    const discoveryIndex = emitted.indexOf("tool_search");
+    const declareIndex = emitted.indexOf("declare_artifact");
+    assert.ok(discoveryIndex >= 0 && discoveryIndex < declareIndex,
+      `expected tool_search discovery before declare_artifact on JiuwenSwarm: ${JSON.stringify(emitted)}`);
+  }
+  // At least the run's own 3 calls (initial, after the run_shell result, and after the
+  // declare_artifact result), plus one discovery call when declare_artifact is deferred; the session's
+  // first-run title refinement (see "Session title refinement persists when the naming model finishes
+  // after the run stream closes") shares this same model and can add another asynchronously, any time
+  // after the run starts — including after this assertion runs under a slow executor whose real
+  // per-turn round trips give that background call more time to land first.
   assert.ok(toolModel.authorizations.length >= 3, `expected at least 3 calls, got ${toolModel.authorizations.length}`);
   assert.ok(toolModel.authorizations.every((header) => header === "Bearer ephemeral-test-token"));
 
