@@ -77,13 +77,19 @@ function importedSnapshot(id: string): SessionDetail {
 function copyClient(
   sourceId: string,
   read: { state: "copying" | "ready" },
-  options: { startReady?: boolean; startGate?: Promise<void> } = {},
+  options: { failStarts?: number; startReady?: boolean; startGate?: Promise<void> } = {},
 ) {
   const calls: string[] = [];
+  const startRequestIds: string[] = [];
+  let startAttempts = 0;
   const client = {
-    request: async (path: string, init?: { method?: string }) => {
+    request: async (path: string, init?: { method?: string; body?: string }) => {
       calls.push(`${init?.method ?? "GET"} ${path}`);
       if (init?.method === "POST" && path === `/api/sessions/${sourceId}/research-continuations`) {
+        startAttempts += 1;
+        const requestId = JSON.parse(String(init.body ?? "{}")).requestId as string | undefined;
+        if (requestId) startRequestIds.push(requestId);
+        if (options.failStarts && startAttempts <= options.failStarts) throw new Error("continuation start failed");
         if (options.startGate) await options.startGate;
         return {
           createdAt: "2026-01-01T00:00:00.000Z",
@@ -105,7 +111,7 @@ function copyClient(
       return {};
     },
   };
-  return { calls, client: client as never };
+  return { calls, client: client as never, startRequestIds };
 }
 
 async function flushPromises(rounds = 12): Promise<void> {
@@ -251,6 +257,51 @@ test("a continuation start that finishes ready for the reader still on the snaps
     assert.ok(calls.includes("POST /api/sessions/source-1/research-continuations"), "the start request was made");
     assert.equal(refreshed, 1, "the finished start refreshes the session list");
     assert.deepEqual(opened, ["entry-1"], "the finished start opens its copy for the reader still on the snapshot");
+  } finally {
+    act(() => { view?.unmount(); });
+    restoreDocument();
+  }
+});
+
+test("a retried continuation start that returns ready after a session switch refreshes the list without navigating", async () => {
+  const restoreDocument = stubDocument();
+  let releaseStart!: () => void;
+  const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
+  const { client, startRequestIds } = copyClient("source-1", { state: "copying" }, {
+    failStarts: 1,
+    startGate,
+    startReady: true,
+  });
+  const opened: string[] = [];
+  let refreshed = 0;
+  let view!: ReturnType<typeof create>;
+  const element = (current: SessionDetail) => React.createElement(ResearchPackage, {
+    client,
+    detail: current,
+    onOpen: (id: string) => { opened.push(id); },
+    onRefresh: async () => { refreshed += 1; },
+    projects: [],
+  });
+  try {
+    await act(async () => { view = create(element(importedSnapshot("source-1"))); });
+    await flushPromises();
+    await startContinuation(view);
+    await flushPromises();
+    assert.equal(startRequestIds.length, 1, "the first start attempt was sent");
+
+    // The retry reuses the same requestId and is still in flight when the reader switches away.
+    await startContinuation(view);
+    await flushPromises();
+    await act(async () => { view.update(element(detail("opened-1"))); });
+    await flushPromises();
+
+    await act(async () => { releaseStart(); });
+    await flushPromises(20);
+
+    assert.equal(startRequestIds.length, 2, "the UI retried the start");
+    assert.equal(startRequestIds[0], startRequestIds[1], "the retry reuses the requestId");
+    assert.equal(refreshed, 1, "the retried start still refreshes the session list");
+    assert.deepEqual(opened, [], "the retry-ready completion must not navigate away from the Session the user opened");
   } finally {
     act(() => { view?.unmount(); });
     restoreDocument();
