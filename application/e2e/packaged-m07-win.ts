@@ -22,7 +22,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -147,11 +147,46 @@ export async function health(client: PackagedClientHandle): Promise<Record<strin
   return response.json as Record<string, unknown>;
 }
 
+function packagedResourcesRoot(executablePath: string): string {
+  const executableDir = dirname(executablePath);
+  return process.platform === "darwin"
+    ? resolve(executableDir, "..", "Resources")
+    : join(executableDir, "resources");
+}
+
+/** Locate the built Store/CAS modules without assuming a repo build exists.
+ * Windows L4 runs only the downloaded installer plus Playwright, so the
+ * packaged backend under the installed app's resources is the canonical
+ * source; a local built checkout remains a fallback for developer runs. */
+function resolveStoreModules(): { casModule: string; cwd: string; storeModule: string } {
+  const executable = resolvePackagedExecutable();
+  const packagedRoot = executable === null ? undefined : join(packagedResourcesRoot(executable), "backend");
+  const candidates = [
+    ...(packagedRoot === undefined ? [] : [{
+      casModule: join(packagedRoot, "node_modules", "@sciencediscovery", "cas", "dist", "index.js"),
+      cwd: packagedRoot,
+      storeModule: join(packagedRoot, "services", "api", "dist", "store.js"),
+    }]),
+    {
+      casModule: resolve(REPO_ROOT, "packages/cas/dist/index.js"),
+      cwd: REPO_ROOT,
+      storeModule: resolve(REPO_ROOT, "services/api/dist/store.js"),
+    },
+  ];
+  const resolved = candidates.find((candidate) => existsSync(candidate.storeModule) && existsSync(candidate.casModule));
+  expect(
+    resolved,
+    `Store/CAS modules not found; checked ${candidates.map((candidate) => candidate.storeModule).join(", ")}`,
+  ).toBeDefined();
+  return resolved!;
+}
+
 /** Run an offline production-Store/CAS script while the installed client is stopped. */
 export function runStoreScript<T>(dataDir: string, operation: string): T {
+  const modules = resolveStoreModules();
   const source = [
-    `import { SessionStore } from ${JSON.stringify(pathToFileURL(resolve(REPO_ROOT, "services/api/dist/store.js")).href)};`,
-    `import { CasStore } from ${JSON.stringify(pathToFileURL(resolve(REPO_ROOT, "packages/cas/dist/index.js")).href)};`,
+    `import { SessionStore } from ${JSON.stringify(pathToFileURL(modules.storeModule).href)};`,
+    `import { CasStore } from ${JSON.stringify(pathToFileURL(modules.casModule).href)};`,
     "import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';",
     "import { dirname, join, resolve, basename } from 'node:path';",
     `const store = new SessionStore(${JSON.stringify(dataDir)});`,
@@ -165,7 +200,7 @@ export function runStoreScript<T>(dataDir: string, operation: string): T {
     "} finally { await store.whenWritesSettle(); store.close(); }",
   ].join("\n");
   const result = spawnSync(process.execPath, ["--input-type=module"], {
-    cwd: REPO_ROOT, encoding: "utf8", timeout: 120_000, input: source,
+    cwd: modules.cwd, encoding: "utf8", timeout: 120_000, input: source,
   });
   expect(result.status, `offline Store script failed: ${result.stderr}\n${result.stdout}`).toBe(0);
   const match = /__RESULT__([\s\S]*?)__END__/.exec(result.stdout);

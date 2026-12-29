@@ -243,9 +243,9 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       });
       expect(mirrored.status, mirrored.text).toBe(200);
 
-      const win = launched.win;
-      const dialog = win.locator(".artifact-dialog");
-      const prov = dialog.locator(".memory-artifact-provenance");
+      let win = launched.win;
+      let dialog = win.locator(".artifact-dialog");
+      let prov = dialog.locator(".memory-artifact-provenance");
       const downloads: Array<{ bytes: Buffer; name: string }> = [];
       const collect = async (action: () => Promise<void>) => {
         const download = await collectUiDownload(win, action);
@@ -348,7 +348,9 @@ test.describe("packaged-installed M07-01 provenance (windows-amd64)", { tag: tag
       // Cold restart: same version selection, bytes, scripts and environments.
       await client.close();
       client = await relaunchClient(client, { dataDir, portEpoch: epoch, userDataDir });
-      await openLocaleWindow(client);
+      win = await openLocaleWindow(client);
+      dialog = win.locator(".artifact-dialog");
+      prov = dialog.locator(".memory-artifact-provenance");
       await openAlias("artifact1");
       await expect(dialog.getByRole("combobox", { name: "产物版本" })).toHaveValue(seeded.v1Id);
       await verifyVersion(seeded.v1Id, {
