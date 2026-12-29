@@ -148,6 +148,60 @@ test("a downloaded ZIP can be reinstalled as a separate named skill while the so
   assert.equal((await versions(api, skill.id))[0]?.revision, 2);
 });
 
+test("file mutation routes reject invalid expectedRevision with HTTP 400 without changing the Skill", async t => {
+  const api = await apiFixture(t);
+  const path = "references/data.md";
+  const skill = await seed(api, "owned-invalid-revision", [{ path, content: "original" }]);
+  const markdown = await api.request(url(skill.id) + "/skill-md")
+    .then(response => read<{ content: string; revision: number }>(response));
+  const invalidCases: Array<{ label: string; expectedRevision?: unknown }> = [
+    { label: "zero", expectedRevision: 0 },
+    { label: "negative", expectedRevision: -1 },
+    { label: "fraction", expectedRevision: 1.5 },
+    { label: "string", expectedRevision: "1" },
+    { label: "missing" },
+  ];
+  for (const invalid of invalidCases) {
+    const revision = invalid.label === "missing" ? {} : { expectedRevision: invalid.expectedRevision };
+    const calls = [
+      {
+        body: { content: markdown.content.replace("Read the accompanying observations.", "Changed."), ...revision },
+        method: "PUT",
+        name: "skill-markdown",
+        path: url(skill.id) + "/skill-md",
+      },
+      { body: { content: "changed", ...revision }, method: "PUT", name: "update-file", path: editUrl(skill.id, path) },
+      { body: revision, method: "DELETE", name: "delete-file", path: editUrl(skill.id, path) },
+      { body: { to: "references/renamed.md", ...revision }, method: "POST", name: "rename-file", path: editUrl(skill.id, path) + "/rename" },
+    ];
+    for (const call of calls) {
+      const response = await api.json(call.path, call.body, call.method);
+      const body = await response.text();
+      assert.equal(response.status, 400, `${call.name}/${invalid.label}: ${body}`);
+      assert.match(body, /expectedRevision must be a positive integer/u, `${call.name}/${invalid.label}`);
+    }
+  }
+
+  for (const call of [
+    { body: { content: markdown.content, expectedRevision: 7 }, method: "PUT", name: "skill-markdown", path: url(skill.id) + "/skill-md" },
+    { body: { content: "changed", expectedRevision: 7 }, method: "PUT", name: "update-file", path: editUrl(skill.id, path) },
+    { body: { expectedRevision: 7 }, method: "DELETE", name: "delete-file", path: editUrl(skill.id, path) },
+    { body: { expectedRevision: 7, to: "references/renamed.md" }, method: "POST", name: "rename-file", path: editUrl(skill.id, path) + "/rename" },
+  ]) {
+    const response = await api.json(call.path, call.body, call.method);
+    const body = await response.text();
+    assert.equal(response.status, 409, `${call.name}: ${body}`);
+    assert.match(body, /expected 7, current 1/u, call.name);
+  }
+
+  assert.deepEqual((await versions(api, skill.id)).map(row => row.revision), [1]);
+  assert.equal((await resource(api, skill.id, path)).content, "original");
+  assert.equal((await read<{ content: string; revision: number }>(await api.request(url(skill.id) + "/skill-md"))).content, markdown.content);
+
+  const updated = await read<SkillDetail>(await api.json(editUrl(skill.id, path), { content: "updated", expectedRevision: 1 }));
+  assert.equal(updated.currentRevision, 2);
+});
+
 test("skill version provenance keeps separate source sessions for initial authoring and later edits", async t => {
   const api = await apiFixture(t);
   const owner = await read<CreateProjectResponse>(await api.json("/api/projects", { name: "Owned provenance project" }, "POST"), 201);
