@@ -748,8 +748,13 @@ export class ScheduleService {
     }
     const stateChanged = nextState !== row.state;
     const updated = stateChanged ? this.nextUpdated(row, now) : Number(row.updated);
-    this.db.prepare("UPDATE schedules SET next_at = ?, rrule_index = ?, state = ?, updated = ? WHERE id = ? AND state = 'active'")
-      .run(nextAt, rruleIndex, nextState, updated, id);
+    // Compare-and-swap on the previously read slot: another process sharing
+    // this SQLite catalog may have claimed the same next_at between our read
+    // and this write. Only the writer whose UPDATE matched that old slot
+    // (changes === 1) may deliver.
+    const claim = this.db.prepare("UPDATE schedules SET next_at = ?, rrule_index = ?, state = ?, updated = ? WHERE id = ? AND state = 'active' AND next_at = ?")
+      .run(nextAt, rruleIndex, nextState, updated, id, row.next_at);
+    if (Number(claim.changes) !== 1) return false;
     // If a concurrent pause/resume/update changed the row, stop before delivery.
     const claimed = this.rowById(id);
     if (!claimed || claimed.state !== nextState || (claimed.next_at ?? null) !== nextAt) return false;

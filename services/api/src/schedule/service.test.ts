@@ -4,7 +4,13 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { ScheduleError, ScheduleTargetUnavailableError } from "./errors.js";
 import {
@@ -579,6 +585,149 @@ test("H5: without a delivery handler due occurrences stay unclaimed and a later 
   assert.equal(late.history(main, task.id).length, 2);
   assert.equal(await late.tick(), 0);
   assert.equal(delivered.length, 2);
+});
+
+test("two processes sharing one SQLite catalog deliver a due slot at most once", { timeout: 30_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sd-schedule-cas-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbPath = join(root, "catalog.sqlite");
+  const dueAt = BASE + 60_000;
+  const seed = new DatabaseSync(dbPath);
+  try {
+    seed.exec("PRAGMA busy_timeout = 5000");
+    const setup = new ScheduleService(seed, {
+      clock: () => BASE,
+      newSessionId: () => "reserved",
+      sessionStatus: () => "active",
+    });
+    setup.create(main, input({ title: "CAS", prompt: "CAS prompt", timing: { kind: "every", seconds: 60 } }));
+  } finally {
+    seed.close();
+  }
+
+  const readyDir = join(root, "ready");
+  mkdirSync(readyDir);
+  const goFile = join(root, "go");
+  const deliveriesFile = join(root, "deliveries.txt");
+  const serviceUrl = new URL("./service.ts", import.meta.url).href;
+  const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
+  const driver = `
+import { existsSync, appendFileSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { ScheduleService } from ${JSON.stringify(serviceUrl)};
+const dbPath = process.env.CAS_DB_PATH;
+const slotId = process.env.CAS_SLOT;
+const peerId = process.env.CAS_PEER;
+const readyDir = process.env.CAS_READY_DIR;
+const goFile = process.env.CAS_GO_FILE;
+const deliveriesFile = process.env.CAS_DELIVERIES;
+const dueAt = Number(process.env.CAS_DUE_AT);
+const db = new DatabaseSync(dbPath);
+db.exec("PRAGMA busy_timeout = 5000");
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+function waitUntil(check, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return true;
+    Atomics.wait(sleepCell, 0, 0, 10);
+  }
+  return false;
+}
+const wrapped = new Proxy(db, {
+  get(target, prop) {
+    if (prop === "prepare") {
+      return (sql) => {
+        const stmt = target.prepare(sql);
+        if (/^\\s*UPDATE schedules SET next_at = \\?, rrule_index = \\?, state = \\?, updated = \\? WHERE id = \\?/.test(sql)) {
+          return new Proxy(stmt, {
+            get(statement, key) {
+              if (key === "run") {
+                return (...args) => {
+                  writeFileSync(readyDir + "/" + slotId, "ready");
+                  if (!waitUntil(() => existsSync(readyDir + "/" + slotId) && existsSync(readyDir + "/" + peerId) && existsSync(goFile))) {
+                    throw new Error("claim barrier timed out");
+                  }
+                  return statement.run(...args);
+                };
+              }
+              const value = statement[key];
+              return typeof value === "function" ? value.bind(statement) : value;
+            },
+          });
+        }
+        return stmt;
+      };
+    }
+    const value = target[prop];
+    return typeof value === "function" ? value.bind(target) : value;
+  },
+});
+const service = new ScheduleService(wrapped, {
+  clock: () => dueAt,
+  newSessionId: () => "reserved",
+  sessionStatus: () => "active",
+  deliver: async (request) => {
+    appendFileSync(deliveriesFile, slotId + "\\n");
+    return { sessionId: request.targetSessionId, runId: "run-" + slotId };
+  },
+});
+const attempts = await service.tick();
+process.stdout.write(JSON.stringify({ attempts }) + "\\n");
+db.close();
+`;
+
+  const spawnWorker = (slotId: string, peerId: string) => {
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", driver], {
+      cwd: repositoryRoot,
+      env: {
+        ...process.env,
+        CAS_DB_PATH: dbPath,
+        CAS_SLOT: slotId,
+        CAS_PEER: peerId,
+        CAS_READY_DIR: readyDir,
+        CAS_GO_FILE: goFile,
+        CAS_DELIVERIES: deliveriesFile,
+        CAS_DUE_AT: String(dueAt),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    const exited = new Promise<{ code: number | null; stdout: string; output: string }>((resolveExit) => {
+      child.once("exit", (code) => resolveExit({ code, stdout, output: `${stdout}\n${stderr}` }));
+    });
+    return { child, exited };
+  };
+
+  const first = spawnWorker("A", "B");
+  const second = spawnWorker("B", "A");
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline && !(existsSync(join(readyDir, "A")) && existsSync(join(readyDir, "B")))) {
+    await delay(10);
+  }
+  assert.ok(existsSync(join(readyDir, "A")) && existsSync(join(readyDir, "B")), "both processes read the due slot before claiming");
+  writeFileSync(goFile, "go");
+  const [firstResult, secondResult] = await Promise.all([first.exited, second.exited]);
+  assert.equal(firstResult.code, 0, firstResult.output);
+  assert.equal(secondResult.code, 0, secondResult.output);
+  assert.equal(
+    JSON.parse(firstResult.stdout.trim()).attempts + JSON.parse(secondResult.stdout.trim()).attempts,
+    1,
+    `exactly one process claims and delivers: ${firstResult.output} ${secondResult.output}`,
+  );
+  const deliveries = existsSync(deliveriesFile) ? readFileSync(deliveriesFile, "utf8").trim().split("\n").filter(Boolean) : [];
+  assert.equal(deliveries.length, 1, "the delivery handler runs exactly once across both processes");
+  const finalDb = new DatabaseSync(dbPath);
+  try {
+    const history = finalDb.prepare("SELECT COUNT(*) AS count FROM schedule_deliveries").get() as { count: number };
+    assert.equal(Number(history.count), 1, "at most one delivery row exists for the due slot");
+    const row = finalDb.prepare("SELECT next_at FROM schedules").get() as { next_at: number };
+    assert.ok(Number(row.next_at) > dueAt, "the claimed slot advanced to the next future occurrence");
+  } finally {
+    finalDb.close();
+  }
 });
 
 test("archiving and deleting a Session pauses or removes its scheduled tasks", (t) => {
