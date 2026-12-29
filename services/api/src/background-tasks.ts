@@ -10,7 +10,7 @@ import {
 } from "@sciencediscovery/schema";
 
 export type BackgroundTaskKind = "evolve" | "idea" | "execution";
-export type BackgroundTaskStatus = "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" | "interrupted";
+export type BackgroundTaskStatus = "queued" | "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" | "interrupted";
 export type BackgroundTaskAction = "stop";
 
 export const BACKGROUND_TASK_KINDS: readonly BackgroundTaskKind[] = ["evolve", "idea", "execution"];
@@ -42,7 +42,8 @@ export interface BackgroundTaskView {
   output?: string;
   title: string;
   status: BackgroundTaskStatus;
-  startedAt: string;
+  /** Actual execution start; absent while a task is waiting in the queue. */
+  startedAt?: string;
   finishedAt?: string;
   elapsedMs?: number;
   summary: string;
@@ -90,7 +91,7 @@ function elapsedMs(startedAt: string | undefined, finishedAt: string | undefined
 }
 
 function activeStatus(status: BackgroundTaskStatus): boolean {
-  return status === "running" || status === "paused" || status === "blocked";
+  return status === "queued" || status === "running" || status === "paused" || status === "blocked";
 }
 
 /** Whether a normalized background task is still in progress. */
@@ -140,7 +141,7 @@ export function executionTaskStatus(state: string): BackgroundTaskStatus {
     case "interrupted": return "interrupted";
     case "paused": return "paused";
     case "blocked": return "blocked";
-    case "queued":
+    case "queued": return "queued";
     case "running":
     case "unknown":
     default: return "running";
@@ -212,9 +213,15 @@ function shellName(command: string | undefined): string | undefined {
 
 export function executionTaskView(execution: AgentShellExecution, options: ViewOptions = {}): BackgroundTaskView {
   const now = options.now ?? Date.now();
-  const startedAt = toIso(execution.startedAt ?? execution.queuedAt) ?? EPOCH_ISO;
-  const finishedAt = toIso(execution.finishedAt);
   const status = executionTaskStatus(execution.state);
+  // A queued execution has not started yet: never invent an execution start
+  // from enqueue time, and do not grow an elapsed timer before the first
+  // workspace lease admits it. Running and terminal records keep the legacy
+  // queuedAt fallback for sparse older data.
+  const startedAt = status === "queued"
+    ? toIso(execution.startedAt)
+    : toIso(execution.startedAt ?? execution.queuedAt) ?? EPOCH_ISO;
+  const finishedAt = status === "queued" ? undefined : toIso(execution.finishedAt);
   const outcome = execution.outcome ?? executionOutcome(execution.state, execution.result);
   const summary = [
     `state ${execution.state}`,
@@ -222,11 +229,12 @@ export function executionTaskView(execution: AgentShellExecution, options: ViewO
     ...(execution.result?.exitCode === undefined ? [] : [`exit ${execution.result.exitCode}`]),
     ...(execution.error ? [execution.error] : []),
   ].join(" · ");
-  const elapsed = elapsedMs(startedAt, finishedAt, now);
+  const elapsed = status === "queued" ? undefined : elapsedMs(startedAt, finishedAt, now);
   return {
     id: execution.id, kind: "execution", title: execution.command ?? `Execution ${execution.id}`,
     ...(execution.command ? { command: execution.command } : {}),
-    ...(shellName(execution.command) ? { shell: shellName(execution.command) } : {}), status, startedAt,
+    ...(shellName(execution.command) ? { shell: shellName(execution.command) } : {}), status,
+    ...(startedAt === undefined ? {} : { startedAt }),
     ...(finishedAt === undefined ? {} : { finishedAt }),
     ...(elapsed === undefined ? {} : { elapsedMs: elapsed }),
     summary,
@@ -270,9 +278,14 @@ export function backgroundTaskCounts(tasks: readonly BackgroundTaskView[]): Back
   return counts;
 }
 
+function startedAtTime(task: BackgroundTaskView): number {
+  const time = task.startedAt === undefined ? Number.NaN : Date.parse(task.startedAt);
+  return Number.isFinite(time) ? time : 0;
+}
+
 function compareStartedAtDesc(left: BackgroundTaskView, right: BackgroundTaskView): number {
-  const rightTime = Date.parse(right.startedAt);
-  const leftTime = Date.parse(left.startedAt);
+  const rightTime = startedAtTime(right);
+  const leftTime = startedAtTime(left);
   if (rightTime !== leftTime) return rightTime - leftTime;
   return left.kind.localeCompare(right.kind) || left.id.localeCompare(right.id);
 }

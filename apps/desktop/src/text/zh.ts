@@ -441,6 +441,7 @@ export const ZH = {
     backgroundStatus: {
       blocked: "需要确认",
       running: "运行中",
+      queued: "排队中",
       paused: "已暂停",
     },
   },
@@ -4049,6 +4050,7 @@ export const ZH = {
       execution: "后台命令",
     },
     status: {
+      queued: "排队中",
       running: "运行中",
       paused: "已暂停",
       blocked: "需要确认",

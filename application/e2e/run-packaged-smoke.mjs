@@ -373,7 +373,7 @@ async function run() {
     }
 
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
-    const m14Expected = 18;
+    const m14Expected = 20;
     const m14Summary = opts.m14 && report ? summarizeReportTests(report) : undefined;
     const expected = opts.m14 ? m14Expected : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
       : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6) : 2;

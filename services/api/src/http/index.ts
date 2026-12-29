@@ -4386,13 +4386,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const executionsBySession = store.shellExecutions.backgroundBySessions(sessionIds);
         const withBackground = sessions.map((session) => {
           const activeRun = activeRuns.get(session.id);
-          const { counts } = buildBackgroundTasks({
+          const { counts, tasks } = buildBackgroundTasks({
             evolveRuns: evolveRunsBySession.get(session.id) ?? [],
             executions: executionsBySession.get(session.id) ?? [],
           });
+          const queued = tasks.filter((task) => task.status === "queued").length;
           return {
             ...(activeRun === undefined ? session : { ...session, activeRun }),
-            background: { active: counts.active, blocked: counts.blocked, paused: counts.paused },
+            background: { active: counts.active, blocked: counts.blocked, paused: counts.paused, queued },
           };
         });
         sendJson(response, 200, withBackground);

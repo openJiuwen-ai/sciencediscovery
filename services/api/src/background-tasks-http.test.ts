@@ -22,6 +22,7 @@ import { cleanupTempDir } from "./testing/temp-dir.js";
 const NOW = "2026-01-01T00:00:00.000Z";
 const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
 const backgroundExecutionId = "exec-active";
+const queuedBackgroundExecutionId = "exec-queued";
 const foregroundExecutionId = "exec-foreground";
 
 function testConfig(dataDir: string, evolveUrl: string): ServerConfig {
@@ -158,6 +159,14 @@ async function startFixture(context: TestContext, options: { ideaUnavailable?: b
     state: "completed", queuedAt: NOW, startedAt: NOW, finishedAt: NOW, accepted: true, background: false,
     provenance: "committed", outcome: "succeeded", result: { exitCode: 0 },
   }));
+  // A same-workspace background command waiting on the workspace lease: it is
+  // queued, has not started, and keeps a live lease so boot does not orphan it.
+  insert.run(queuedBackgroundExecutionId, session.id, "main", JSON.stringify({
+    sessionId: session.id, agentId: "main", id: queuedBackgroundExecutionId, runnerId: "local", workspaceId: "ws", turnId: "turn-1",
+    state: "queued", queuedAt: NOW, accepted: true, background: true, provenance: "pending", command: "echo queued",
+  }));
+  db.prepare("INSERT INTO shell_execution_leases VALUES (?, ?, ?)")
+    .run(queuedBackgroundExecutionId, "test-writer", Date.now() + 300_000);
   db.close();
 
   const api: Server = createApiServer(testConfig(dataDir, engineOrigin), { mcpTransport: offlineMcpTransport });
@@ -224,7 +233,7 @@ test("background task list aggregates evolve, idea and background execution and 
   const body = await response.json() as {
     tasks: Array<{
       id: string; kind: string; status: string; actions: string[]; title: string;
-      startedAt: string; summary: string; detailRef: { kind: string; id: string };
+      startedAt?: string; elapsedMs?: number; summary: string; detailRef: { kind: string; id: string };
     }>;
     counts: { active: number; blocked: number; paused: number; completed: number };
   };
@@ -235,7 +244,7 @@ test("background task list aggregates evolve, idea and background execution and 
     "a foreground execution is not a background task");
   assert.equal(body.tasks.some((task) => task.id === f.terminalEvolveRunId), true);
 
-  const active = body.tasks.filter((task) => ["running", "paused", "blocked"].includes(task.status));
+  const active = body.tasks.filter((task) => ["queued", "running", "paused", "blocked"].includes(task.status));
   assert.deepEqual(body.tasks.slice(0, active.length).map((task) => task.id), active.map((task) => task.id),
     "active tasks sort before terminal tasks");
   const byKind = new Map(body.tasks.filter((task) => task.status === "running").map((task) => [task.kind, task]));
@@ -253,17 +262,25 @@ test("background task list aggregates evolve, idea and background execution and 
   assert.equal(byKind.get("execution")?.status, "running");
   assert.deepEqual(byKind.get("execution")?.actions, ["stop"]);
   assert.deepEqual(byKind.get("execution")?.detailRef, { kind: "execution", id: backgroundExecutionId });
+  const queuedExecution = body.tasks.find((task) => task.id === queuedBackgroundExecutionId)!;
+  assert.equal(queuedExecution.status, "queued", "a waiting execution is queued, not running");
+  assert.equal(queuedExecution.startedAt, undefined, "queuedAt is not exposed as execution start");
+  assert.equal(queuedExecution.elapsedMs, undefined, "a queued task has no growing elapsed time");
+  assert.deepEqual(queuedExecution.actions, ["stop"], "a queued execution can still be stopped");
   const terminal = body.tasks.find((task) => task.id === f.terminalEvolveRunId)!;
   assert.equal(terminal.status, "completed");
   assert.deepEqual(terminal.actions, []);
-  assert.deepEqual(body.counts, { active: 3, blocked: 0, paused: 0, completed: 1 });
-  for (const task of body.tasks) assert.ok(!Number.isNaN(Date.parse(task.startedAt)), `${task.kind} has ISO startedAt`);
+  assert.deepEqual(body.counts, { active: 4, blocked: 0, paused: 0, completed: 1 });
+  for (const task of body.tasks) {
+    if (task.status === "queued") continue;
+    assert.ok(!Number.isNaN(Date.parse(task.startedAt ?? "")), `${task.kind} has ISO startedAt`);
+  }
 
   const listed = await fetch(`${f.origin}/api/projects/${f.projectId}/sessions?state=all`, { headers });
   assert.equal(listed.status, 200);
-  const sessions = await listed.json() as Array<{ id: string; background?: { active: number; blocked: number; paused: number } }>;
-  assert.deepEqual(sessions.find((session) => session.id === f.sessionId)?.background, { active: 2, blocked: 0, paused: 0 },
-    "session counts cover local evolve runs and background executions; Idea Tree is not queried on this path");
+  const sessions = await listed.json() as Array<{ id: string; background?: { active: number; blocked: number; paused: number; queued?: number } }>;
+  assert.deepEqual(sessions.find((session) => session.id === f.sessionId)?.background, { active: 3, blocked: 0, paused: 0, queued: 1 },
+    "session counts cover local evolve runs and background executions (including queued); Idea Tree is not queried on this path");
 });
 
 test("stop actions work for all three kinds, pause and resume are refused with 409", async (context) => {
@@ -353,10 +370,10 @@ test("an unavailable Idea Tree engine hides only its own tasks and keeps local s
   assert.equal(body.tasks.some((task) => task.id === f.evolveRunId), true);
   assert.equal(body.tasks.some((task) => task.id === backgroundExecutionId), true);
   assert.equal(body.tasks.some((task) => task.id === f.terminalEvolveRunId), true);
-  assert.deepEqual(body.counts, { active: 2, blocked: 0, paused: 0, completed: 1 });
+  assert.deepEqual(body.counts, { active: 3, blocked: 0, paused: 0, completed: 1 });
 
   const listed = await fetch(`${f.origin}/api/projects/${f.projectId}/sessions?state=all`, { headers });
   assert.equal(listed.status, 200);
-  const sessions = await listed.json() as Array<{ id: string; background?: { active: number; blocked: number; paused: number } }>;
-  assert.deepEqual(sessions.find((session) => session.id === f.sessionId)?.background, { active: 2, blocked: 0, paused: 0 });
+  const sessions = await listed.json() as Array<{ id: string; background?: { active: number; blocked: number; paused: number; queued?: number } }>;
+  assert.deepEqual(sessions.find((session) => session.id === f.sessionId)?.background, { active: 3, blocked: 0, paused: 0, queued: 1 });
 });

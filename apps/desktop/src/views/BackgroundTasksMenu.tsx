@@ -72,6 +72,15 @@ function readStored(sessionId: string | undefined): { dismissed?: string[]; ende
   try { return JSON.parse(localStorage.getItem(storageKey(sessionId)) ?? "{}") as { dismissed?: string[]; endedOpen?: boolean | null; liveAll?: boolean; endedAll?: boolean }; } catch { return {}; }
 }
 
+function QueuedIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg aria-hidden="true" fill="none" height={size} stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width={size}>
+      <circle cx="12" cy="12" r="8" />
+      <path d="M12 8v4l2.5 1.8" />
+    </svg>
+  );
+}
+
 function KindIcon({ kind }: { kind: BackgroundTaskKind }) {
   if (kind === "evolve") {
     return (
@@ -302,6 +311,7 @@ export function BackgroundTasksMenu({
             title={taskStatusLabel(task.status)}
           >
             {task.status === "running" ? <span aria-hidden="true" className="background-task-dot" /> : null}
+            {task.status === "queued" ? <QueuedIcon /> : null}
             {task.status === "blocked" ? <span aria-hidden="true">!</span> : null}
             {task.status === "paused" ? <span aria-hidden="true">Ⅱ</span> : null}
           </span>
@@ -402,6 +412,8 @@ export function BackgroundTasksMenu({
   const entryAria = visibleCount > 0
     ? TEXT.backgroundTasks.entryAria(visibleCount)
     : TEXT.backgroundTasks.title;
+  const hasExecutingActive = groups.active.some((task) => task.status !== "queued");
+  const hasQueuedActive = groups.active.some((task) => task.status === "queued");
 
   return (
     <div className="background-tasks-anchor" ref={anchorRef}>
@@ -415,8 +427,10 @@ export function BackgroundTasksMenu({
         title={TEXT.backgroundTasks.open}
         type="button"
       >
-        {groups.active.length > 0 ? (
+        {hasExecutingActive ? (
           <span aria-hidden="true" className="background-tasks-entry-spinner" />
+        ) : hasQueuedActive ? (
+          <span aria-hidden="true" className="background-tasks-entry-queued"><QueuedIcon size={14} /></span>
         ) : (
           <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="14">
             <circle cx="12" cy="12" r="8" />

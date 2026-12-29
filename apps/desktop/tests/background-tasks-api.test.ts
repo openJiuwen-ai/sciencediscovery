@@ -135,6 +135,58 @@ test("normalisation keeps only evolve, idea and execution with stop-only actions
   assert.deepEqual(list.counts, { active: 0, blocked: 0, paused: 0, completed: 1 });
 });
 
+test("queued tasks stay distinct, are active, and carry no invented start time or elapsed time", () => {
+  const list = normalizeBackgroundTaskListResponse({
+    tasks: [
+      {
+        actions: ["stop"],
+        detailRef: { kind: "execution", id: "q1" },
+        id: "q1",
+        kind: "execution",
+        status: "queued",
+        summary: "state queued",
+        title: "echo queued",
+      },
+      {
+        actions: ["stop"],
+        detailRef: { kind: "execution", id: "r1" },
+        elapsedMs: 5000,
+        id: "r1",
+        kind: "execution",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        status: "running",
+        summary: "state running",
+        title: "sleep 600",
+      },
+      {
+        actions: ["stop"],
+        detailRef: { kind: "execution", id: "q2" },
+        elapsedMs: 9000,
+        id: "q2",
+        kind: "execution",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        status: "queued",
+        summary: "legacy queued payload",
+        title: "echo queued 2",
+      },
+    ],
+  });
+  const queued = list.tasks.find((task) => task.id === "q1")!;
+  assert.equal(queued.status, "queued", "queued is no longer aliased to running");
+  assert.equal(queued.startedAt, undefined);
+  assert.equal(queued.elapsedMs, undefined);
+  assert.deepEqual(queued.actions, ["stop"]);
+  const queuedWithTiming = list.tasks.find((task) => task.id === "q2")!;
+  assert.equal(queuedWithTiming.status, "queued");
+  assert.equal(queuedWithTiming.startedAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(queuedWithTiming.elapsedMs, 9000, "the API payload is normalized as given; the view suppresses queued elapsed time");
+  const running = list.tasks.find((task) => task.id === "r1")!;
+  assert.equal(running.status, "running");
+  assert.equal(running.startedAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(running.elapsedMs, 5000);
+  assert.deepEqual(list.counts, { active: 3, blocked: 0, paused: 0, completed: 0 });
+});
+
 test("server counts are authoritative, while missing fields are derived", () => {
   const withCounts = normalizeBackgroundTaskListResponse({
     counts: { active: 2, blocked: 1, paused: 0, completed: 4 },
