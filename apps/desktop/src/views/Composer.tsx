@@ -1547,6 +1547,16 @@ export function Composer({
   /** True while a send awaits the account session. The draft stays in the
    *  field, so a slow refresh cannot look like a press that was dropped. */
   const [sending, setSending] = useState(false);
+  /** True from the first press of a send until the draft has been committed
+   *  cleared, or a send the shell dropped/failed has settled. A ref rather than
+   *  render state because two clicks in the same task both read the closure
+   *  from before the first press ever committed anything (#3090). */
+  const sendInFlight = useRef(false);
+  useEffect(() => {
+    if (text === "" && command === undefined && direction === undefined) {
+      sendInFlight.current = false;
+    }
+  }, [command, direction, text]);
   /** The field text as of the latest commit. The seed effect below cannot list
    *  `text` as a dependency without reapplying itself on every keystroke, and a
    *  report published from a passive effect can lag a refresh that resolves in
@@ -1833,22 +1843,40 @@ export function Composer({
   }, [menu]);
 
   const sendDraft = async (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
-    // `false` means the shell took the draft somewhere else — the Idea Tree card
-    // asks for parameters before the command leaves (#1277). The draft stays,
-    // because nothing was sent.
-    const sent = direction ? onSend(content, selectedCommand, direction) : onSend(content, selectedCommand);
-    if (sent === false) return;
-    if (sent instanceof Promise) {
-      setSending(true);
-      try {
-        if (await sent === false) return;
-      } finally {
-        setSending(false);
+    if (sendInFlight.current) return;
+    sendInFlight.current = true;
+    try {
+      // `false` means the shell took the draft somewhere else — the Idea Tree card
+      // asks for parameters before the command leaves (#1277). The draft stays,
+      // because nothing was sent.
+      const sent = direction ? onSend(content, selectedCommand, direction) : onSend(content, selectedCommand);
+      if (sent === false) {
+        sendInFlight.current = false;
+        return;
       }
+      if (sent instanceof Promise) {
+        setSending(true);
+        try {
+          if (await sent === false) {
+            sendInFlight.current = false;
+            return;
+          }
+        } finally {
+          setSending(false);
+        }
+      }
+      setText("");
+      setCommand(undefined);
+      setDirection(undefined);
+      // A successful send releases the guard from the effect above once the
+      // cleared draft has committed; releasing here would let a same-task
+      // second click through before React hides the old draft.
+    } catch {
+      // The click path has no caller to observe the returned promise, so a
+      // failed send must not escape as an unhandled rejection. Keep the draft
+      // and release the guard so the reader can retry.
+      sendInFlight.current = false;
     }
-    setText("");
-    setCommand(undefined);
-    setDirection(undefined);
   };
 
   const submit = () => {
