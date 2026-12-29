@@ -3,9 +3,10 @@
 
 import { randomUUID } from "node:crypto";
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
-import { completeChatRequest } from "@sciencediscovery/model";
+import { completeChatRequest, InvalidModelResponseError } from "@sciencediscovery/model";
 import { EVOLVE_EDITABLE_LIMIT, evolveBaselineFields, evolveFieldIsSelectable, type EvolveDirectionInput, type ModelProfile, type Session } from "@sciencediscovery/schema";
 
+import { ApiStatusError } from "../http/api-status-error.js";
 import { parseProviderUsage } from "../provider-usage.js";
 import type { SessionStore } from "../store.js";
 import { endpointCanDisableThinking } from "./model-thinking.js";
@@ -39,19 +40,31 @@ export async function draftEvolveDirection(
   store: SessionStore, session: Session, model: ModelProfile, apiToken: string, task: string, signal: AbortSignal,
 ): Promise<EvolveDirectionInput | undefined> {
   const startedAt = new Date().toISOString();
-  const reply = await completeChatRequest(
-    { ...model, apiToken, proxy: resolveProxyForUrl(store.resolveProxy(model.proxyPolicy), model.baseUrl) },
-    {
-      messages: [{ role: "system", content: PROMPT }, { role: "user", content: task }],
-      max_tokens: 4096,
-      ...(endpointCanDisableThinking(model) ? { thinking: { type: "disabled" } } : {}),
-    },
-    AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
-    undefined,
-    256 * 1024,
-  );
-  if (!reply.ok) return undefined;
-  const result = await reply.json() as { choices?: Array<{ message?: { content?: string } }>; usage?: unknown };
+  let reply: Response;
+  let result: { choices?: Array<{ message?: { content?: string } }>; usage?: unknown };
+  try {
+    reply = await completeChatRequest(
+      { ...model, apiToken, proxy: resolveProxyForUrl(store.resolveProxy(model.proxyPolicy), model.baseUrl) },
+      {
+        messages: [{ role: "system", content: PROMPT }, { role: "user", content: task }],
+        max_tokens: 4096,
+        ...(endpointCanDisableThinking(model) ? { thinking: { type: "disabled" } } : {}),
+      },
+      AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+      undefined,
+      256 * 1024,
+    );
+    if (!reply.ok) return undefined;
+    result = await reply.json() as typeof result;
+  } catch (error) {
+    if (error instanceof InvalidModelResponseError) {
+      throw new ApiStatusError(502, `The model provider returned an invalid response: ${error.message}`, "model_response_invalid");
+    }
+    if (error instanceof SyntaxError) {
+      throw new ApiStatusError(502, "The model provider returned a non-JSON response.", "model_response_invalid");
+    }
+    throw error;
+  }
   const content = result.choices?.[0]?.message?.content;
   const draft = typeof content === "string" ? parseEvolveDirectionDraft(content) : undefined;
   const usage = parseProviderUsage(result.usage);
