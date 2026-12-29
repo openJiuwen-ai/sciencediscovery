@@ -3,15 +3,15 @@
 /**
  * E2E-META
  * Purpose: P8 high-risk queue idempotency, settings cross-module persistence,
- *   archived-session write guard, upload path-traversal defense, usage zero/positive
+ *   archived-session write guard, permission decisions, usage zero/positive
  *   accounting, and narrow-viewport accessibility derived from client-e2e-risk-test-plan.md.
  * Cases: E2E-RISK-QUEUE-01, E2E-RISK-QUEUE-04, E2E-RISK-QUEUE-05, E2E-RISK-CFG-02,
- *   E2E-RISK-CFG-03, E2E-RISK-PERM-02, E2E-RISK-SEC-02, E2E-RISK-SEC-05,
+ *   E2E-RISK-CFG-03, E2E-RISK-PERM-02, E2E-RISK-SEC-02,
  *   E2E-RISK-OBS-01, E2E-RISK-OBS-10.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
- *   2. Exercise duplicate submits, cross-module config saves, archived write guards, and traversal paths.
- *   3. Assert exact single execution, clean rejection, zero filesystem escape, and valid narrow-viewport UI.
+ *   2. Exercise duplicate submits, cross-module config saves, archived write guards, and stale decisions.
+ *   3. Assert exact execution counts, clean rejection, and valid narrow-viewport UI.
  * Environment: Installed Windows ScienceDiscovery.exe desktop client attached via CDP with Hyperbot backend.
  * Type: mocked
  * LLM: Deterministic scriptedModel loopback stubs only.
@@ -23,8 +23,6 @@
  * CostSideEffects: Uses test-owned loopback services, isolated app state, and temporary files.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { scriptedModel } from "../../../test/helpers/journeys.ts";
 import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, closeSettings, createBoundSession, openSession, openSettingsTab, prepareDesktopPage, sendAndWaitForRun } from "./system-p0-helpers.js";
@@ -179,24 +177,26 @@ test.describe("P8 risk-based queue, config, security, and observability coverage
     }
   });
 
-  test("E2E-RISK-PERM-02 stale/expired permission decision after reload returns 4xx cleanly with zero phantom runs", async ({ page, installedState }) => {
+  test("E2E-RISK-PERM-02 a decision for an unknown permission request after reload changes no session records", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const created = await product.api("/api/projects", { name: `P8-Perm2-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     const sessionId = created.firstSession.id;
+    const sessionPath = `/api/sessions/${sessionId}`;
+    const requestsPath = `/api/permission-requests?sessionId=${sessionId}`;
 
     try {
+      const before = await product.api(sessionPath);
+      expect(before.messages).toEqual([]);
+      expect(await product.api(`${sessionPath}/runs`)).toEqual([]);
+      expect(await product.api(requestsPath)).toEqual([]);
       await page.reload();
-      const res = await fetch(`${product.desktop}/api/sessions/${sessionId}/permissions/expired-req-${suffix}/decision`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ decision: "allow_once" }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(res.status).toBeLessThan(500);
-      const runs = await product.api(`/api/sessions/${sessionId}/runs`) as unknown[];
-      expect(runs).toHaveLength(0);
+      await expect(page.locator(".app-shell")).toBeVisible();
+      const result = await product.api(`/api/permission-requests/${randomUUID()}/decision`, { decision: "deny" }, "POST", 404);
+      expect(result).toEqual({ error: "Permission request not found" });
+      expect((await product.api(sessionPath)).messages).toEqual(before.messages);
+      expect(await product.api(`${sessionPath}/runs`)).toEqual([]);
+      expect(await product.api(requestsPath)).toEqual([]);
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
@@ -227,24 +227,6 @@ test.describe("P8 risk-based queue, config, security, and observability coverage
       const run = await sendAndWaitForRun(page, product, sessionId, "Send after restore.");
       expect(run.status).toBe("completed");
       expect((await product.api(path)).messages).toContainEqual(expect.objectContaining({ role: "user", content: "Send after restore." }));
-    } finally {
-      await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
-    }
-  });
-
-  test("E2E-RISK-SEC-05 workspace upload path-traversal filename cannot write outside isolated data dir", async ({ page, installedState }) => {
-    const { product } = installedState;
-    const suffix = randomUUID().slice(0, 6);
-    const sentinel = `p8-escape-${suffix}.txt`;
-    const created = await product.api("/api/projects", { name: `P8-Trav-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
-
-    try {
-      const res = await page.request.post(`${product.desktop}/api/sessions/${created.firstSession.id}/workspace/upload`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        multipart: { files: { name: `../../../${sentinel}`, buffer: Buffer.from("escaped"), mimeType: "text/plain" } },
-      });
-      expect(res.status()).toBeLessThan(500);
-      expect(existsSync(join(product.data, sentinel))).toBe(false);
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }

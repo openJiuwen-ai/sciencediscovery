@@ -23,10 +23,19 @@
  * CostSideEffects: Uses test-owned loopback services, isolated app state, and temporary files.
  */
 import { randomUUID } from "node:crypto";
+import type { Page } from "@playwright/test";
 import { GUIDE_STORAGE_KEY } from "../src/state/storage.js";
 import { scriptedModel } from "../../../test/helpers/journeys.ts";
 import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, createBoundSession, openSession, prepareDesktopPage, sendAndWaitForRun } from "./system-p0-helpers.js";
+
+async function openFeedbackForm(page: Page) {
+  await page.getByRole("button", { name: "信息反馈", exact: true }).click();
+  await page.getByRole("menuitem", { name: "填写反馈", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "提交反馈", exact: true });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
 
 test.describe("P9 observability, A11y, Markdown preview, and fault recovery", { tag: [...P0_TAGS] }, () => {
   test("CLIENT-GAP-07 clearing guide flag allows dismissing or completing first-run guide without blocking composer", async ({ page, installedState }) => {
@@ -117,19 +126,28 @@ test.describe("P9 observability, A11y, Markdown preview, and fault recovery", { 
     }
   });
 
-  test("CLIENT-GAP-34 feedback modal opens, accepts draft text, and dismisses cleanly without crashing", async ({ page, installedState }) => {
+  test("CLIENT-GAP-34 feedback draft survives closing and reopening the form", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
-    await page.getByRole("button", { name: "我要反馈", exact: true }).click();
-    const dialog = page.getByRole("dialog").filter({ hasText: /反馈|Feedback/ }).last();
-    await expect(dialog).toBeVisible({ timeout: 10_000 });
-    const textarea = dialog.locator("textarea").first();
-    if (await textarea.isVisible().catch(() => false)) {
-      await textarea.fill("P9 feedback draft preservation test");
-      await expect(textarea).toHaveValue("P9 feedback draft preservation test");
+    const draft = `P9 feedback draft ${randomUUID()}`;
+    const dialog = await openFeedbackForm(page);
+    const textarea = dialog.locator("textarea.feedback-body");
+    await expect(textarea).toBeEditable();
+    const before = await textarea.inputValue();
+    try {
+      await textarea.fill(draft);
+      await expect(textarea).toHaveValue(draft);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await openFeedbackForm(page);
+      await expect(textarea).toHaveValue(draft);
+    } finally {
+      if (await dialog.isVisible()) {
+        await textarea.fill(before);
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveCount(0);
+      }
     }
-    await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0, { timeout: 10_000 });
   });
 
   test("CLIENT-GAP-36 completed turn correlates UI text, session run status, and runId consistently", async ({ page, installedState }) => {
@@ -176,9 +194,8 @@ test.describe("P9 observability, A11y, Markdown preview, and fault recovery", { 
 
     try {
       await prepareDesktopPage(page, product);
-      await page.getByRole("button", { name: "我要反馈", exact: true }).click();
-      const feedback = page.getByRole("dialog").filter({ hasText: /反馈|Feedback/ });
-      const close = feedback.getByRole("button", { name: /关闭|Close/i });
+      const feedback = await openFeedbackForm(page);
+      const close = feedback.getByRole("button", { name: "关闭", exact: true });
       await expect(close).toBeVisible();
       await close.click();
       await expect(feedback).toHaveCount(0);
@@ -210,13 +227,15 @@ test.describe("P9 observability, A11y, Markdown preview, and fault recovery", { 
     try {
       await prepareDesktopPage(page, product);
       await page.reload();
-      const row = page.getByRole("button", { name, exact: true }).first();
+      const row = page.locator(".side-project").filter({ has: page.getByRole("button", { name, exact: true }) });
       await expect(row).toBeVisible({ timeout: 15_000 });
+      const actions = row.locator(".side-actions");
+      await expect(actions).toHaveCSS("opacity", "0");
       await row.hover();
-      const box = await row.boundingBox();
-      expect(box).toBeTruthy();
-      expect(box!.width).toBeGreaterThan(20);
-      expect(box!.height).toBeGreaterThan(10);
+      await expect(actions).toHaveCSS("opacity", "1");
+      await expect(actions).toHaveCSS("pointer-events", "auto");
+      await expect(actions.getByRole("button", { name: `在「${name}」中新建会话`, exact: true })).toBeVisible();
+      await expect(actions.getByRole("button", { name: "项目菜单", exact: true })).toBeVisible();
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }

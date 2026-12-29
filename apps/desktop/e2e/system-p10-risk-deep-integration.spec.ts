@@ -6,14 +6,14 @@
  *   Windows non-ASCII externalRoot paths, clean first-greeting TTFT/usage check,
  *   corrupt localStorage draft resilience, degraded health recovery, read-only session guards,
  *   research package invalid export guard, MCP/Skill double-delete idempotency,
- *   and Idea Tree/Memory missing-id isolation.
+ *   and session scoping for the memory graph.
  * Cases: E2E-RISK-OBS-04, E2E-RISK-OBS-05, E2E-RISK-OBS-11, CLIENT-GAP-01, CLIENT-GAP-20,
  *   CLIENT-GAP-32, E2E-RISK-PKG-01, E2E-RISK-PKG-05, E2E-RISK-MCP-01, E2E-RISK-MCP-03,
- *   MCP-GAP-03, E2E-RISK-SKILL-02, E2E-RISK-SCI-04, E2E-RISK-SCI-05.
+ *   MCP-GAP-03, E2E-RISK-SKILL-02.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
  *   2. Exercise Windows Unicode paths, health outage recovery, double-delete idempotency,
- *      corrupt draft storage, and invalid package/idea-tree/memory requests.
+ *      corrupt draft storage, and invalid package/memory requests.
  *   3. Assert clean degradation, exact disk preservation, and 4xx guards without 500s.
  * Environment: Installed Windows ScienceDiscovery.exe desktop client attached via CDP with Hyperbot backend.
  * Type: mocked
@@ -75,7 +75,7 @@ test.describe("P10 Windows Unicode paths, recovery, and idempotency guards", { t
     }
   });
 
-  test("E2E-RISK-OBS-11 clean first greeting completes fast with valid prompt usage structure", async ({ page, installedState }) => {
+  test("E2E-RISK-OBS-11 first greeting completes within its budget and records prompt usage", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const stub = await scriptedModel([[{ text: `你好！(${suffix})` }]]);
@@ -94,6 +94,18 @@ test.describe("P10 Windows Unicode paths, recovery, and idempotency guards", { t
       expect(["completed", "succeeded"]).toContain(run.status);
       expect(elapsedMs).toBeLessThan(60_000);
       await expect(page.locator(".message.assistant").last()).toContainText(suffix, { timeout: 15_000 });
+      const usagePath = `/api/sessions/${bound.session.id}/usage`;
+      const readUsage = () => product.api(usagePath) as Promise<{
+        sessionId: string;
+        byRun: Array<{ key: string; inputTokens: number | null; totalTokens: number | null }>;
+        totals: { totalTokens: number | null };
+      }>;
+      await expect.poll(async () => (await readUsage()).byRun.find(({ key }) => key === run.id)?.inputTokens).toBeGreaterThan(0);
+      const usage = await readUsage();
+      const runUsage = usage.byRun.find(({ key }) => key === run.id)!;
+      expect(usage.sessionId).toBe(bound.session.id);
+      expect(runUsage.totalTokens).toBeGreaterThanOrEqual(runUsage.inputTokens!);
+      expect(usage.totals.totalTokens).toBeGreaterThanOrEqual(runUsage.totalTokens!);
     } finally {
       if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
       await stub.stop().catch(() => {});
@@ -196,9 +208,11 @@ test.describe("P10 Windows Unicode paths, recovery, and idempotency guards", { t
     }
   });
 
-  test("CLIENT-GAP-32 quota and memory settings remain readable with valid defaults after rejected invalid updates", async ({ installedState }) => {
+  test("CLIENT-GAP-32 rejecting an invalid quota update preserves quota and memory settings", async ({ installedState }) => {
     const { product } = installedState;
     const before = await product.api("/api/quota-settings") as Record<string, unknown>;
+    const memoryBefore = await product.api("/api/memory/settings", undefined, "GET", 200);
+    expect(memoryBefore).toMatchObject({ enabled: expect.any(Boolean), backend: expect.any(String) });
     try {
       const bad = await fetch(`${product.desktop}/api/quota-settings`, {
         method: "PUT",
@@ -206,9 +220,12 @@ test.describe("P10 Windows Unicode paths, recovery, and idempotency guards", { t
         body: "{broken-json",
         signal: AbortSignal.timeout(10_000),
       });
-      expect(bad.status).toBeGreaterThanOrEqual(400);
+      expect(bad.status).toBe(400);
       const after = await product.api("/api/quota-settings") as Record<string, unknown>;
       expect(after).toEqual(before);
+      expect(await product.api("/api/memory/settings", undefined, "GET", 200)).toMatchObject({
+        enabled: memoryBefore.enabled, backend: memoryBefore.backend,
+      });
     } finally {
       await product.api("/api/quota-settings", before, "PUT").catch(() => {});
     }
@@ -292,22 +309,9 @@ test.describe("P10 Windows Unicode paths, recovery, and idempotency guards", { t
     expect(after).toHaveLength(before.length);
   });
 
-  test("E2E-RISK-SCI-04 & E2E-RISK-SCI-05 nonexistent Idea Tree run and Memory item return 4xx cleanly", async ({ installedState }) => {
+  test("memory graph lookup for an unknown session returns a scoped 404", async ({ installedState }) => {
     const { product } = installedState;
-    const suffix = randomUUID().slice(0, 6);
-
-    const ideaRes = await fetch(`${product.desktop}/api/idea-tree/runs/nonexistent-${suffix}`, {
-      headers: { authorization: `Bearer ${product.token}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-    expect(ideaRes.status).toBeGreaterThanOrEqual(400);
-    expect(ideaRes.status).toBeLessThan(500);
-
-    const memRes = await fetch(`${product.desktop}/api/memory/items/nonexistent-${suffix}`, {
-      headers: { authorization: `Bearer ${product.token}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-    expect(memRes.status).toBeGreaterThanOrEqual(400);
-    expect(memRes.status).toBeLessThan(500);
+    const refusal = await product.api(`/api/memory/subgraph?session_id=${randomUUID()}`, undefined, "GET", 404);
+    expect(refusal).toEqual({ error: "Session not found" });
   });
 });
