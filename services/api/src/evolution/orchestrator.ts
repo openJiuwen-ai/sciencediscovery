@@ -44,7 +44,7 @@ import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { committedWorkspaceSnapshot, isExternalWorkspaceRoot, materializeWorkspaceSnapshot, type VersionStore } from "@sciencediscovery/cas";
 
-import type { EvolveBudget, EvolveEvent, EvolveEventRecord, EvolveGoal, EvolveRun, EvolveRunFailure } from "@sciencediscovery/schema";
+import type { EvolveBudget, EvolveEvent, EvolveEventRecord, EvolveGoal, EvolveRun, EvolveRunFailure, EvolveScorecard } from "@sciencediscovery/schema";
 import { isEvolveRunActive } from "@sciencediscovery/schema";
 
 import { apiLog } from "../logging.js";
@@ -192,39 +192,96 @@ export const BUDGET_STOP_TIMEOUT_FLOOR_MS = 30_000;
  *  and terminal-event flush before the orchestrator treats the run as wedged. */
 export const BUDGET_STOP_TIMEOUT_MARGIN_MS = 15_000;
 
-/** Worst-case grace the sidecar adds around one evaluation timeout: dataset
- *  candidates use `timeout + 10s` (`candidates.py` `_GRACE_SECONDS`), while
- *  test-gate and script evaluators use `timeout + 30s`. The worst case bounds
- *  every mode. */
-export const EVOLVE_EVALUATION_GRACE_MS = 30_000;
+/** Worst-case grace the sidecar adds around one dataset-shard candidate
+ *  execution: `candidates.py` `_GRACE_SECONDS` adds 10s to the candidate
+ *  timeout. */
+export const EVOLVE_DATASET_EVALUATION_GRACE_MS = 10_000;
 
-/** Maximum bounded held-out evaluations after a token/cost budget stop.
- *  Both PUCT and OpenEvolve allow up to two attempts; PUCT test-gate mode also
- *  scores the paired baseline inside a successful attempt, so the supported
- *  worst case is three full evaluations (candidate + paired baseline + retry). */
-export const EVOLVE_FINALIZATION_MAX_EVALUATIONS = 3;
+/** Worst-case grace the sidecar adds around one test-gate or script evaluation:
+ *  `test_gate_domain.py` and `script_domain.py` add 30s to the candidate
+ *  timeout. */
+export const EVOLVE_SUITE_EVALUATION_GRACE_MS = 30_000;
+
+/** Both engines allow up to two bounded held-out attempts after a token/cost
+ *  budget stop (`puct_engine.py` / `openevolve_engine.py` `_final_held_out`). */
+export const EVOLVE_FINALIZATION_ATTEMPTS = 2;
+
+/** Conservative number of full held-out evaluations for a test-gate card:
+ *  candidate + paired baseline + one retry. */
+export const EVOLVE_TEST_GATE_FINALIZATION_EVALUATIONS = 3;
+
+/** Conservative number of full held-out evaluations for a custom-script card:
+ *  the evaluator plus one retry. */
+export const EVOLVE_SCRIPT_FINALIZATION_EVALUATIONS = 2;
+
+type BudgetStopShape = Pick<EvolveScorecard, "criteria"> | Pick<EvolveGoal, "scorecard">;
+
+function shapeCriteria(input?: BudgetStopShape): EvolveScorecard["criteria"] {
+  if (!input) return [];
+  if ("criteria" in input && Array.isArray(input.criteria)) return input.criteria;
+  return "scorecard" in input && input.scorecard ? input.scorecard.criteria ?? [] : [];
+}
 
 /** How long a budget stop waits for the sidecar's terminal event before the
  *  orchestrator aborts the stream and settles the run itself.
  *
  *  A budget trip must always drive the run to `budget_exhausted`, but it must
  *  not cut off a healthy sidecar's finalization. After a token/cost budget
- *  stop the sidecar may run up to two bounded held-out attempts (each
- *  `candidateTimeoutSeconds` plus the domain's outer grace), and PUCT
- *  test-gate can score a paired baseline in the same attempt. The timer is
- *  armed before awaiting `/stop`, so the deadline also covers the bounded
- *  `/stop` request (`STOP_TIMEOUT_MS`) and a flush margin. This is a backstop
- *  for a wedged sidecar, separate from the `/stop` request timeout itself. */
-export function budgetStopDeadlineMs(candidateTimeoutSeconds: number): number {
+ *  stop the sidecar may run up to two bounded held-out attempts; the shape of
+ *  the scorecard decides how many sequential executions one attempt can take:
+ *
+ *  * dataset-backed criteria (`dataset_metric`, except the derived `seconds`
+ *    metric) execute one `run_candidate` per test-shard group, each bounded by
+ *    `candidateTimeoutSeconds + 10s` grace;
+ *  * test-gate cards can score the candidate, its paired baseline and one retry
+ *    (three full evaluations), each bounded by `candidateTimeoutSeconds + 30s`;
+ *  * custom-script cards run the evaluator plus one retry (two evaluations),
+ *    each bounded by `candidateTimeoutSeconds + 30s`.
+ *
+ *  Mixed/unknown shapes take the most conservative bound. The timer is armed
+ *  before awaiting `/stop`, so the deadline also covers the bounded `/stop`
+ *  request (`STOP_TIMEOUT_MS`) and a flush margin. This is a backstop for a
+ *  wedged sidecar, separate from the `/stop` request timeout itself. */
+export function budgetStopDeadlineMs(
+  candidateTimeoutSeconds: number,
+  shape?: BudgetStopShape,
+): number {
   const candidateSeconds = Number.isFinite(candidateTimeoutSeconds) && candidateTimeoutSeconds > 0
     ? candidateTimeoutSeconds
     : 60; // same default the sidecar applies when the field is absent
-  const perEvaluationMs = Math.ceil(candidateSeconds * 1000) + EVOLVE_EVALUATION_GRACE_MS;
+  const candidateMs = Math.ceil(candidateSeconds * 1000);
+  const datasetMs = candidateMs + EVOLVE_DATASET_EVALUATION_GRACE_MS;
+  const suiteMs = candidateMs + EVOLVE_SUITE_EVALUATION_GRACE_MS;
+  const criteria = shapeCriteria(shape);
+  const kinds = new Set(criteria.map((criterion) => criterion.measure.kind));
+  const bounds: number[] = [];
+
+  if (kinds.has("dataset_metric")) {
+    let groups = 0;
+    for (const criterion of criteria) {
+      if (criterion.measure.kind !== "dataset_metric") continue;
+      if (criterion.measure.metric.name === "seconds") continue;
+      const shards = criterion.measure.split.testShards;
+      if (Number.isFinite(shards) && shards > 0) groups += Math.floor(shards);
+    }
+    bounds.push(EVOLVE_FINALIZATION_ATTEMPTS * groups * datasetMs);
+  }
+  if (kinds.has("test_gate")) {
+    bounds.push(EVOLVE_TEST_GATE_FINALIZATION_EVALUATIONS * suiteMs);
+  }
+  if (kinds.has("custom_script")) {
+    bounds.push(EVOLVE_SCRIPT_FINALIZATION_EVALUATIONS * suiteMs);
+  }
+  if (kinds.has("llm_judge") || kinds.has("npu_job")) {
+    // These do not expose a candidate-timeout shard loop to the control plane;
+    // keep the conservative full-finalization bound.
+    bounds.push(EVOLVE_TEST_GATE_FINALIZATION_EVALUATIONS * suiteMs);
+  }
+  const windowMs = bounds.length ? Math.max(...bounds) : EVOLVE_TEST_GATE_FINALIZATION_EVALUATIONS * suiteMs;
+
   return Math.max(
     BUDGET_STOP_TIMEOUT_FLOOR_MS,
-    STOP_TIMEOUT_MS
-      + EVOLVE_FINALIZATION_MAX_EVALUATIONS * perEvaluationMs
-      + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    STOP_TIMEOUT_MS + windowMs + BUDGET_STOP_TIMEOUT_MARGIN_MS,
   );
 }
 
@@ -267,8 +324,8 @@ export interface EvolveOrchestratorOptions {
   /** How long a budget-stopped run may wait for the sidecar's terminal event
    *  after `/stop` was accepted before the orchestrator aborts the stream and
    *  settles the run as `budget_exhausted`. Defaults to
-   *  `budgetStopDeadlineMs(run.goal.budget.candidateTimeoutSeconds)`; tests
-   *  lower it so a hung sidecar converges quickly. */
+   *  `budgetStopDeadlineMs(run.goal.budget.candidateTimeoutSeconds, run.goal.scorecard)`;
+   *  tests lower it so a hung sidecar converges quickly. */
   budgetStopTimeoutMs?: number;
 }
 
@@ -936,6 +993,7 @@ export class EvolveOrchestrator {
         run.id,
         `wall-clock budget reached (${seconds}s)`,
         run.goal.budget.candidateTimeoutSeconds,
+        run.goal.scorecard,
         "wall_clock",
       );
     }, seconds * 1000);
@@ -951,6 +1009,7 @@ export class EvolveOrchestrator {
     runId: string,
     gate: string,
     candidateTimeoutSeconds: number,
+    scorecard: EvolveScorecard,
     cause: EvolveStopReason["cause"] = "budget",
   ): Promise<void> {
     const entry = this.inFlight.get(runId);
@@ -960,16 +1019,19 @@ export class EvolveOrchestrator {
     // Arm the fallback before awaiting `/stop`: a stalled sidecar must not
     // leave the run `running` at the cost watermark. The timer is cleared in
     // `drive`'s finally once the run settles.
-    this.armBudgetStopDeadline(runId, entry, candidateTimeoutSeconds);
+    this.armBudgetStopDeadline(runId, entry, candidateTimeoutSeconds, scorecard);
     await this.stop(runId, { cause, reason: gate });
   }
 
   /** Bound how long a budget-stopped run may wait for a terminal event. */
   private armBudgetStopDeadline(
-    runId: string, entry: InFlight, candidateTimeoutSeconds: number,
+    runId: string,
+    entry: InFlight,
+    candidateTimeoutSeconds: number,
+    scorecard: EvolveScorecard,
   ): void {
     if (entry.budgetStopTimer) return;
-    const timeoutMs = this.options.budgetStopTimeoutMs ?? budgetStopDeadlineMs(candidateTimeoutSeconds);
+    const timeoutMs = this.options.budgetStopTimeoutMs ?? budgetStopDeadlineMs(candidateTimeoutSeconds, scorecard);
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
     entry.budgetStopTimer = setTimeout(() => {
       void this.convergeBudgetStop(runId, entry);
@@ -1002,13 +1064,29 @@ export class EvolveOrchestrator {
   }
 
   /** Check the spend gates after a cost event. */
-  private async checkSpendBudget(runId: string, budget: EvolveBudget, tokens: number, cents: number): Promise<void> {
+  private async checkSpendBudget(
+    runId: string,
+    budget: EvolveBudget,
+    scorecard: EvolveScorecard,
+    tokens: number,
+    cents: number,
+  ): Promise<void> {
     if (budget.maxTokens > 0 && tokens >= budget.maxTokens) {
-      await this.tripBudget(runId, `token budget reached (${budget.maxTokens})`, budget.candidateTimeoutSeconds);
+      await this.tripBudget(
+        runId,
+        `token budget reached (${budget.maxTokens})`,
+        budget.candidateTimeoutSeconds,
+        scorecard,
+      );
       return;
     }
     if (budget.maxCostCents > 0 && cents >= budget.maxCostCents) {
-      await this.tripBudget(runId, `cost budget reached (${budget.maxCostCents} cents)`, budget.candidateTimeoutSeconds);
+      await this.tripBudget(
+        runId,
+        `cost budget reached (${budget.maxCostCents} cents)`,
+        budget.candidateTimeoutSeconds,
+        scorecard,
+      );
     }
   }
 
@@ -1023,7 +1101,7 @@ export class EvolveOrchestrator {
       case "cost": {
         await this.store.patchRun(runId, { costCents: event.cents, tokens: event.tokens });
         const run = await this.store.readRun(runId);
-        if (run) await this.checkSpendBudget(runId, run.goal.budget, event.tokens, event.cents);
+        if (run) await this.checkSpendBudget(runId, run.goal.budget, run.goal.scorecard, event.tokens, event.cents);
         return false;
       }
       case "log": {

@@ -44,8 +44,11 @@ import { RunTokenRegistry } from "./llm-proxy.js";
 import {
   BUDGET_STOP_TIMEOUT_FLOOR_MS,
   BUDGET_STOP_TIMEOUT_MARGIN_MS,
-  EVOLVE_EVALUATION_GRACE_MS,
-  EVOLVE_FINALIZATION_MAX_EVALUATIONS,
+  EVOLVE_DATASET_EVALUATION_GRACE_MS,
+  EVOLVE_FINALIZATION_ATTEMPTS,
+  EVOLVE_SCRIPT_FINALIZATION_EVALUATIONS,
+  EVOLVE_SUITE_EVALUATION_GRACE_MS,
+  EVOLVE_TEST_GATE_FINALIZATION_EVALUATIONS,
   EvolveOrchestrator,
   budgetStopDeadlineMs,
 } from "./orchestrator.js";
@@ -100,6 +103,24 @@ function goal(expansions = 2, budget: Partial<EvolveGoal["budget"]> = {}): Evolv
     schemaVersion: 2,
     statement: "Push the score up",
     target: { entrypoint: "main.py", kind: "program", programId: "p" },
+  };
+}
+
+/** The default goal's dataset scorecard with a chosen number of test shards. */
+function datasetScorecard(testShards: number): EvolveGoal["scorecard"] {
+  const base = goal().scorecard;
+  const criterion = base.criteria[0]!;
+  const measure = criterion.measure;
+  if (measure.kind !== "dataset_metric") throw new Error("test fixture must be dataset_metric");
+  return {
+    ...base,
+    criteria: [{
+      ...criterion,
+      measure: {
+        ...measure,
+        split: { ...measure.split, testShards },
+      },
+    }],
   };
 }
 
@@ -1040,42 +1061,116 @@ test("a budget stop with no terminal event falls back to budget_exhausted and ab
   assert.equal(tokens.size, 0, "no paid token outlived the budget-stop fallback");
 });
 
-test("the budget-stop fallback covers the sidecar worst-case finalization window", () => {
-  // Both engines allow up to two held-out attempts after a token/cost budget
-  // stop. Each evaluation is bounded by candidateTimeoutSeconds plus the
-  // domain's outer grace (10s for dataset candidates, 30s for test-gate and
-  // script), and PUCT test-gate can also score the paired baseline inside an
-  // attempt, so the supported worst case is three full evaluations plus the
-  // bounded `/stop` request and flush margin. The timer is armed before
-  // awaiting `/stop`, so STOP_TIMEOUT_MS must be included.
-  const worstCaseHoldMs = (candidateTimeoutSeconds: number) =>
+test("the budget-stop fallback covers dataset shard groups and suite worst-case finalization", () => {
+  const suiteWorstCaseMs = (candidateTimeoutSeconds: number) =>
     STOP_TIMEOUT_MS
-    + EVOLVE_FINALIZATION_MAX_EVALUATIONS * (candidateTimeoutSeconds * 1000 + EVOLVE_EVALUATION_GRACE_MS)
+    + EVOLVE_TEST_GATE_FINALIZATION_EVALUATIONS
+      * (candidateTimeoutSeconds * 1000 + EVOLVE_SUITE_EVALUATION_GRACE_MS)
     + BUDGET_STOP_TIMEOUT_MARGIN_MS;
 
+  // No shape (or test-gate shape) keeps the conservative three-evaluation bound.
   for (const candidateTimeoutSeconds of [60, 180, 300]) {
     assert.equal(
       budgetStopDeadlineMs(candidateTimeoutSeconds),
-      worstCaseHoldMs(candidateTimeoutSeconds),
-      `candidateTimeoutSeconds=${candidateTimeoutSeconds} must cover the sidecar worst-case hold`,
+      suiteWorstCaseMs(candidateTimeoutSeconds),
+      `candidateTimeoutSeconds=${candidateTimeoutSeconds} must cover the conservative suite hold`,
     );
   }
+  assert.ok(budgetStopDeadlineMs(60) >= 295_000, "60s conservative bound must be at least 295s");
+  assert.ok(budgetStopDeadlineMs(60) > 135_000, "the previous under-covering 135s formula must fail");
+  assert.ok(budgetStopDeadlineMs(180) >= 655_000, "180s conservative bound must be at least 655s");
+  assert.ok(budgetStopDeadlineMs(180) > 375_000, "the previous under-covering 375s formula must fail");
+
+  // Dataset scorecards execute one candidate per test-shard group, up to two
+  // attempts, each bounded by candidateTimeoutSeconds + 10s dataset grace.
+  for (const testShards of [2, 4]) {
+    const shape = datasetScorecard(testShards);
+    const expected = (candidateTimeoutSeconds: number) =>
+      STOP_TIMEOUT_MS
+      + EVOLVE_FINALIZATION_ATTEMPTS * testShards
+        * (candidateTimeoutSeconds * 1000 + EVOLVE_DATASET_EVALUATION_GRACE_MS)
+      + BUDGET_STOP_TIMEOUT_MARGIN_MS;
+    for (const candidateTimeoutSeconds of [60, 180]) {
+      assert.equal(
+        budgetStopDeadlineMs(candidateTimeoutSeconds, shape),
+        expected(candidateTimeoutSeconds),
+        `${testShards}-shard dataset at ${candidateTimeoutSeconds}s must cover its shard multiplier`,
+      );
+    }
+  }
   assert.ok(
-    budgetStopDeadlineMs(60) >= 295_000,
-    "60s candidate timeout must cover STOP_TIMEOUT_MS + 3*(60s+30s) + 15s",
+    budgetStopDeadlineMs(180, datasetScorecard(2)) >= 760_000 + STOP_TIMEOUT_MS + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "2-shard dataset at 180s must cover 2 attempts * 2 shards * 190s + stop + margin",
   );
   assert.ok(
-    budgetStopDeadlineMs(60) > 135_000,
-    "the previous under-covering 135s formula must fail this bound",
+    budgetStopDeadlineMs(180, datasetScorecard(4)) >= 1_520_000 + STOP_TIMEOUT_MS + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "4-shard dataset at 180s must cover 2 attempts * 4 shards * 190s + stop + margin",
   );
   assert.ok(
-    budgetStopDeadlineMs(180) >= 655_000,
-    "180s candidate timeout must cover STOP_TIMEOUT_MS + 3*(180s+30s) + 15s",
+    budgetStopDeadlineMs(180, datasetScorecard(4)) > 655_000,
+    "the fixed three-evaluation suite bound must fail a 4-shard dataset shape",
   );
   assert.ok(
-    budgetStopDeadlineMs(180) > 375_000,
-    "the previous under-covering 375s formula must fail this bound",
+    budgetStopDeadlineMs(60, datasetScorecard(2)) >= 280_000 + STOP_TIMEOUT_MS + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "2-shard dataset at 60s must cover 2 attempts * 2 shards * 70s + stop + margin",
   );
+  assert.ok(
+    budgetStopDeadlineMs(60, datasetScorecard(4)) >= 560_000 + STOP_TIMEOUT_MS + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "4-shard dataset at 60s must cover 2 attempts * 4 shards * 70s + stop + margin",
+  );
+
+  // Multiple dataset criteria sum their test-shard groups.
+  const base = datasetScorecard(2);
+  const twoCriteria = {
+    ...base,
+    criteria: [base.criteria[0]!, { ...base.criteria[0]!, id: "f2", name: "f2" }],
+  };
+  assert.equal(
+    budgetStopDeadlineMs(180, twoCriteria),
+    STOP_TIMEOUT_MS
+      + EVOLVE_FINALIZATION_ATTEMPTS * 4 * (180_000 + EVOLVE_DATASET_EVALUATION_GRACE_MS)
+      + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "dataset criteria groups add up across the scorecard",
+  );
+
+  // Test-gate keeps candidate + paired baseline + retry; script keeps two runs.
+  const baseScorecard = goal().scorecard;
+  const testGateShape = {
+    ...baseScorecard,
+    criteria: [{
+      ...baseScorecard.criteria[0]!,
+      measure: {
+        caseSplit: { gateGroups: 1, rolloutGroups: 1, testGroups: 1 },
+        entrypoint: ["main.py"],
+        frozen: ["test.py"],
+        kind: "test_gate" as const,
+        testCmd: ["pytest"],
+      },
+    }],
+  };
+  assert.equal(budgetStopDeadlineMs(60, testGateShape), suiteWorstCaseMs(60));
+  const baseMeasure = datasetScorecard(1).criteria[0]!.measure;
+  if (baseMeasure.kind !== "dataset_metric") throw new Error("test fixture must be dataset_metric");
+  const scriptShape = {
+    ...baseScorecard,
+    criteria: [{
+      ...baseScorecard.criteria[0]!,
+      measure: {
+        kind: "custom_script" as const,
+        scriptCas: "sha256:script",
+        split: baseMeasure.split,
+        timeoutSeconds: 60,
+      },
+    }],
+  };
+  assert.equal(
+    budgetStopDeadlineMs(60, scriptShape),
+    STOP_TIMEOUT_MS
+      + EVOLVE_SCRIPT_FINALIZATION_EVALUATIONS * (60_000 + EVOLVE_SUITE_EVALUATION_GRACE_MS)
+      + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "custom-script cards cover two full evaluator runs",
+  );
+
   assert.ok(
     budgetStopDeadlineMs(1) >= BUDGET_STOP_TIMEOUT_FLOOR_MS,
     "very small candidate timeouts still include the per-evaluation grace and safe floor",
@@ -1135,13 +1230,14 @@ test("a budget stop arms the derived deadline and accepts a slow legitimate fina
     assert.equal(sidecar.disconnected(), false, "the healthy finalization was not aborted");
     assert.deepEqual(published, [], "a budget-stopped run still publishes no winner");
     assert.equal(tokens.size, 0, "the budget stop revoked model access");
+    const expectedDeadline = budgetStopDeadlineMs(60, goal().scorecard);
     assert.ok(
-      armedDelays.includes(budgetStopDeadlineMs(60)),
-      `the orchestrator armed ${JSON.stringify(armedDelays)}, not the derived worst-case deadline`,
+      expectedDeadline >= 585_000,
+      "the default 4-shard dataset scorecard at 60s must derive at least 585s",
     );
     assert.ok(
-      armedDelays.every((delay) => delay >= 295_000),
-      "no armed budget-stop deadline may fall below the worst-case finalization bound",
+      armedDelays.includes(expectedDeadline),
+      `the orchestrator armed ${JSON.stringify(armedDelays)}, not the derived ${expectedDeadline}ms deadline`,
     );
   } finally {
     globalThis.setTimeout = originalSetTimeout;
