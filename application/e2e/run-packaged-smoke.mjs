@@ -29,6 +29,11 @@
  * --m08-path-local runs only PKG-POS-02 and --m08-race-local runs only PKG-RACE-01,
  * both with the local deterministic model through the real HyperBot tool loop
  * and needing no live-model credentials.
+ *   node application/e2e/run-packaged-smoke.mjs --m11-persist --exe <binary>
+ *
+ * --m11-persist runs the M11 DATA packaged suite (IDEA-PERSIST-01) with the
+ * local deterministic model through the real HyperBot tool loop and needs no
+ * live-model credentials.
  *
  * --m11-state runs the M11 STATE packaged suite (IDEA-LIFE-01 and IDEA-LIFE-03)
  * with the local deterministic model through the real HyperBot tool loop and
@@ -127,7 +132,7 @@ function summarizeReportTests(report) {
 function parseArgs(argv) {
   const opts = {
     installer: "", exe: "", tier: "l4", biomni: false, drb59: false, gaia: false,
-    m14: false, m08Path: false, m08PathLocal: false, m11State: false, m08RaceLocal: false,
+    m14: false, m08Path: false, m08PathLocal: false, m11State: false, m08RaceLocal: false, m11Persist: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--installer" && argv[i + 1]) opts.installer = resolve(argv[++i]);
@@ -141,6 +146,7 @@ function parseArgs(argv) {
     else if (argv[i] === "--m08-path-local") { opts.m08PathLocal = true; opts.tier = "l5"; }
     else if (argv[i] === "--m11-state") { opts.m11State = true; opts.tier = "l5"; }
     else if (argv[i] === "--m08-race-local") { opts.m08RaceLocal = true; opts.tier = "l5"; }
+    else if (argv[i] === "--m11-persist") opts.m11Persist = true;
   }
   return opts;
 }
@@ -208,9 +214,9 @@ function writeSummary(resultDir, payload) {
 
 async function run() {
   const opts = parseArgs(process.argv.slice(2));
-  if (opts.tier === "l5") loadRealLlmEnvFromDotEnv();
-  if ([opts.biomni, opts.drb59, opts.gaia, opts.m08Path, opts.m08PathLocal, opts.m11State, opts.m08RaceLocal].filter(Boolean).length > 1) {
-    console.error("Choose at most one of --biomni, --drb59, --gaia, --m08-path, --m08-path-local, --m11-state and --m08-race-local.");
+  if (opts.tier === "l5" && !opts.m11Persist) loadRealLlmEnvFromDotEnv();
+  if ([opts.biomni, opts.drb59, opts.gaia, opts.m08Path, opts.m08PathLocal, opts.m11State, opts.m08RaceLocal, opts.m11Persist].filter(Boolean).length > 1) {
+    console.error("Choose at most one of --biomni, --drb59, --gaia, --m08-path, --m08-path-local, --m11-state, --m08-race-local and --m11-persist.");
     return 2;
   }
   const resultsRoot = resolve(process.env.CI_RESULTS_DIR || ".ci-results");
@@ -245,7 +251,13 @@ async function run() {
     return 2;
   }
 
-  if (opts.tier === "l5" && !opts.m08PathLocal && !opts.m11State && !opts.m08RaceLocal) {
+  if (opts.m11Persist && process.platform !== "win32") {
+    const reason = `M11 DATA packaged suite requires Windows (current: ${process.platform})`;
+    console.error(`BLOCKED: ${reason}`);
+    writeSummary(resultsRoot, { mode: "packaged", status: "blocked", result: "BLOCKED", reason, exitCode: 2 });
+    return 2;
+  }
+  if (opts.tier === "l5" && !opts.m08PathLocal && !opts.m11State && !opts.m08RaceLocal && !opts.m11Persist) {
     const missing = ["E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN"].filter((k) => !process.env[k]?.trim());
     if (opts.drb59 || opts.gaia) {
       if (process.platform !== "win32") missing.push("Windows host");
@@ -355,15 +367,16 @@ async function run() {
 
     const reportPath = resolve(runDir, "playwright-results.json");
     const osTag = process.platform === "win32" ? "@os:windows" : "@os:macos";
-    const tierTag = opts.m14 ? "@suite:m14" : opts.tier === "l5" ? "@tier:l5" : "@tier:l4";
+    const tierTag = opts.m11Persist ? "" : opts.m14 ? "@suite:m14" : opts.tier === "l5" ? "@tier:l5" : "@tier:l4";
     const drbTag = "@benchmark:drb59";
-    const selection = opts.drb59 ? `(?=.*${drbTag})`
+    const selection = opts.m11Persist ? "(?=.*@suite:m11-persist)" : opts.drb59 ? `(?=.*${drbTag})`
       : opts.biomni ? "(?=.*Windows BiomniBench-)" : opts.gaia ? "(?=.*@benchmark:gaia)"
         : opts.m14 ? "(?=.*@suite:m14)" : "";
     const runGaia = opts.tier === "l5" && process.platform === "win32" && !opts.drb59 && !opts.biomni
-      && Boolean(process.env.GAIA_INPUT_DIR?.trim());
+      && !opts.m11Persist && Boolean(process.env.GAIA_INPUT_DIR?.trim());
     const gaiaFilter = runGaia ? "" : "(?!.*@benchmark:gaia)";
-    const grepPattern = `^${gaiaFilter}(?=.*${osTag})(?=.*${tierTag})${selection}`;
+    const tierLookahead = tierTag ? `(?=.*${tierTag})` : "";
+    const grepPattern = `^${gaiaFilter}(?=.*${osTag})${tierLookahead}${selection}`;
     const suiteConfig = opts.m08Path || opts.m08PathLocal
       ? "application/e2e/research-package-path/playwright.config.ts"
       : opts.m11State
@@ -384,7 +397,9 @@ async function run() {
         ? "M08 PATH local"
         : opts.m11State
           ? "M11 STATE local"
-          : opts.m08RaceLocal ? "M08 RACE local" : `${osTag} ${tierTag}`;
+          : opts.m08RaceLocal
+            ? "M08 RACE local"
+            : opts.m11Persist ? "M11 DATA local" : `${osTag}${tierTag ? ` ${tierTag}` : ""}`;
 
     console.log(`[packaged-smoke] Running Playwright Electron suite (${suiteLabel}) against ${exePath}`);
     const pw = spawnSync(
@@ -392,7 +407,7 @@ async function run() {
       [
         cli, "test", "--config", config, ...grepArgs,
         "--output", resolve(runDir, "test-results"),
-        ...(opts.tier === "l5" && !suiteConfig ? ["--workers=2"] : []),
+        ...(opts.tier === "l5" && !suiteConfig && !opts.m11Persist ? ["--workers=2"] : []),
       ],
       {
         stdio: "inherit",
@@ -431,7 +446,7 @@ async function run() {
     const m14Summary = opts.m14 && report ? summarizeReportTests(report) : undefined;
     const expected = opts.m14 ? m14Expected
       : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m11State ? 2 : opts.m08RaceLocal ? 1
-        : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
+        : opts.m11Persist ? 1 : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
           : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
             : process.platform === "win32" ? 24 : 2;
     const passed = opts.m14
