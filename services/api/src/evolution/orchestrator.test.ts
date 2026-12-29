@@ -44,11 +44,13 @@ import { RunTokenRegistry } from "./llm-proxy.js";
 import {
   BUDGET_STOP_TIMEOUT_FLOOR_MS,
   BUDGET_STOP_TIMEOUT_MARGIN_MS,
+  EVOLVE_EVALUATION_GRACE_MS,
+  EVOLVE_FINALIZATION_MAX_EVALUATIONS,
   EvolveOrchestrator,
   budgetStopDeadlineMs,
 } from "./orchestrator.js";
 import type { EvolveSandboxCapability } from "./sandbox.js";
-import { EvolveSidecarClient } from "./sidecar.js";
+import { EvolveSidecarClient, STOP_TIMEOUT_MS } from "./sidecar.js";
 import { EvolutionStore } from "./store.js";
 
 function temporaryDataDir(name: string): string {
@@ -1018,25 +1020,45 @@ test("a budget stop with no terminal event falls back to budget_exhausted and ab
   assert.equal(tokens.size, 0, "no paid token outlived the budget-stop fallback");
 });
 
-test("the budget-stop fallback scales with candidate timeout instead of a 30s ceiling", () => {
-  // The sidecar may run one held-out evaluation plus one retry after a
-  // token/cost budget stop, each bounded by the run's candidateTimeoutSeconds.
-  // The old hardcoded 30s ceiling cut off a default 60s candidate finalization.
-  assert.equal(
-    budgetStopDeadlineMs(60),
-    2 * 60_000 + BUDGET_STOP_TIMEOUT_MARGIN_MS,
-    "the default 60s candidate timeout gets two bounded attempts plus margin",
+test("the budget-stop fallback covers the sidecar worst-case finalization window", () => {
+  // Both engines allow up to two held-out attempts after a token/cost budget
+  // stop. Each evaluation is bounded by candidateTimeoutSeconds plus the
+  // domain's outer grace (10s for dataset candidates, 30s for test-gate and
+  // script), and PUCT test-gate can also score the paired baseline inside an
+  // attempt, so the supported worst case is three full evaluations plus the
+  // bounded `/stop` request and flush margin. The timer is armed before
+  // awaiting `/stop`, so STOP_TIMEOUT_MS must be included.
+  const worstCaseHoldMs = (candidateTimeoutSeconds: number) =>
+    STOP_TIMEOUT_MS
+    + EVOLVE_FINALIZATION_MAX_EVALUATIONS * (candidateTimeoutSeconds * 1000 + EVOLVE_EVALUATION_GRACE_MS)
+    + BUDGET_STOP_TIMEOUT_MARGIN_MS;
+
+  for (const candidateTimeoutSeconds of [60, 180, 300]) {
+    assert.equal(
+      budgetStopDeadlineMs(candidateTimeoutSeconds),
+      worstCaseHoldMs(candidateTimeoutSeconds),
+      `candidateTimeoutSeconds=${candidateTimeoutSeconds} must cover the sidecar worst-case hold`,
+    );
+  }
+  assert.ok(
+    budgetStopDeadlineMs(60) >= 295_000,
+    "60s candidate timeout must cover STOP_TIMEOUT_MS + 3*(60s+30s) + 15s",
   );
-  assert.ok(budgetStopDeadlineMs(60) > 30_000, "the old hardcoded 30s ceiling is gone");
-  assert.equal(
-    budgetStopDeadlineMs(300),
-    2 * 300_000 + BUDGET_STOP_TIMEOUT_MARGIN_MS,
-    "test-gate runs with longer candidate timeouts scale up too",
+  assert.ok(
+    budgetStopDeadlineMs(60) > 135_000,
+    "the previous under-covering 135s formula must fail this bound",
   );
-  assert.equal(
-    budgetStopDeadlineMs(1),
-    BUDGET_STOP_TIMEOUT_FLOOR_MS,
-    "very small candidate timeouts keep the safe minimum",
+  assert.ok(
+    budgetStopDeadlineMs(180) >= 655_000,
+    "180s candidate timeout must cover STOP_TIMEOUT_MS + 3*(180s+30s) + 15s",
+  );
+  assert.ok(
+    budgetStopDeadlineMs(180) > 375_000,
+    "the previous under-covering 375s formula must fail this bound",
+  );
+  assert.ok(
+    budgetStopDeadlineMs(1) >= BUDGET_STOP_TIMEOUT_FLOOR_MS,
+    "very small candidate timeouts still include the per-evaluation grace and safe floor",
   );
   assert.equal(
     budgetStopDeadlineMs(Number.NaN),
@@ -1045,7 +1067,7 @@ test("the budget-stop fallback scales with candidate timeout instead of a 30s ce
   );
 });
 
-test("a budget stop accepts a slow legitimate finalization instead of aborting it early", async () => {
+test("a budget stop arms the derived deadline and accepts a slow legitimate finalization", async () => {
   const sidecar = await startFakeSidecar({
     events: [
       { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
@@ -1067,17 +1089,43 @@ test("a budget stop accepts a slow legitimate finalization instead of aborting i
     publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
   });
 
-  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
-  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the delayed terminal");
-  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+  // Observe the actual timer the orchestrator arms without waiting minutes for
+  // it. The fake sidecar's small timers stay untouched.
+  const originalSetTimeout = globalThis.setTimeout;
+  const armedDelays: number[] = [];
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const timeout = args[1];
+    if (typeof timeout === "number" && timeout >= 60_000) armedDelays.push(timeout);
+    return originalSetTimeout(...args);
+  }) as typeof setTimeout;
+  try {
+    // maxSeconds=0 disables the wall-clock timer, isolating the budget-stop
+    // deadline as the only long timer this run arms.
+    const run = await orchestrator.start({
+      goal: goal(6, { maxSeconds: 0, maxTokens: 1_000 }),
+      sessionId: "s1",
+    });
+    await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the delayed terminal");
+    await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
 
-  const settled = await store.readRun(run.id);
-  assert.equal(settled?.status, "budget_exhausted");
-  assert.equal(settled?.lastSeq, 5, "the delayed search_finished record was still applied");
-  assert.equal(settled?.bestNodeIndex, 1);
-  assert.equal(sidecar.disconnected(), false, "the healthy finalization was not aborted");
-  assert.deepEqual(published, [], "a budget-stopped run still publishes no winner");
-  assert.equal(tokens.size, 0, "the budget stop revoked model access");
+    const settled = await store.readRun(run.id);
+    assert.equal(settled?.status, "budget_exhausted");
+    assert.equal(settled?.lastSeq, 5, "the delayed search_finished record was still applied");
+    assert.equal(settled?.bestNodeIndex, 1);
+    assert.equal(sidecar.disconnected(), false, "the healthy finalization was not aborted");
+    assert.deepEqual(published, [], "a budget-stopped run still publishes no winner");
+    assert.equal(tokens.size, 0, "the budget stop revoked model access");
+    assert.ok(
+      armedDelays.includes(budgetStopDeadlineMs(60)),
+      `the orchestrator armed ${JSON.stringify(armedDelays)}, not the derived worst-case deadline`,
+    );
+    assert.ok(
+      armedDelays.every((delay) => delay >= 295_000),
+      "no armed budget-stop deadline may fall below the worst-case finalization bound",
+    );
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
 });
 
 test("a user stop accepted before a cost event stays stopped, not budget_exhausted", async () => {

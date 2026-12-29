@@ -55,7 +55,7 @@ import { DatasetStagingError, casHash, needsData, stageDataset, type DatasetSour
 import type { RunTokenRegistry } from "./llm-proxy.js";
 import { isolationIssues } from "./preflight.js";
 import { probeEvolveSandbox, toSidecarCapability, type EvolveSandboxCapability } from "./sandbox.js";
-import { EvolveSidecarError, type EvolveSidecarClient, type EvolveStopReason } from "./sidecar.js";
+import { EvolveSidecarError, STOP_TIMEOUT_MS, type EvolveSidecarClient, type EvolveStopReason } from "./sidecar.js";
 import type { EvolutionStore } from "./store.js";
 
 export type EvolveRunSubscriber = (record: EvolveEventRecord) => void;
@@ -188,29 +188,43 @@ const STUB_ENGINE = "stub";
 /** Minimum budget-stop fallback, even for a run with a tiny candidate timeout. */
 export const BUDGET_STOP_TIMEOUT_FLOOR_MS = 30_000;
 
-/** Margin after the sidecar's bounded finalization attempts for transport and
- *  terminal-event flush before the orchestrator treats the run as wedged. */
+/** Margin after the sidecar's bounded finalization attempts, `/stop` request,
+ *  and terminal-event flush before the orchestrator treats the run as wedged. */
 export const BUDGET_STOP_TIMEOUT_MARGIN_MS = 15_000;
+
+/** Worst-case grace the sidecar adds around one evaluation timeout: dataset
+ *  candidates use `timeout + 10s` (`candidates.py` `_GRACE_SECONDS`), while
+ *  test-gate and script evaluators use `timeout + 30s`. The worst case bounds
+ *  every mode. */
+export const EVOLVE_EVALUATION_GRACE_MS = 30_000;
+
+/** Maximum bounded held-out evaluations after a token/cost budget stop.
+ *  Both PUCT and OpenEvolve allow up to two attempts; PUCT test-gate mode also
+ *  scores the paired baseline inside a successful attempt, so the supported
+ *  worst case is three full evaluations (candidate + paired baseline + retry). */
+export const EVOLVE_FINALIZATION_MAX_EVALUATIONS = 3;
 
 /** How long a budget stop waits for the sidecar's terminal event before the
  *  orchestrator aborts the stream and settles the run itself.
  *
  *  A budget trip must always drive the run to `budget_exhausted`, but it must
  *  not cut off a healthy sidecar's finalization. After a token/cost budget
- *  stop the sidecar may run one bounded held-out evaluation plus one bounded
- *  retry, each bounded by the run's `candidateTimeoutSeconds` (see
- *  `services/evolve/.../puct_engine.py` `_final_held_out` and
- *  `openevolve_engine.py` `_final_held_out`). This backstop therefore covers
- *  two candidate-timeout windows plus a margin, with a safe floor for very
- *  small configurations. It is separate from the sidecar's own bounded
- *  `/stop` request timeout. */
+ *  stop the sidecar may run up to two bounded held-out attempts (each
+ *  `candidateTimeoutSeconds` plus the domain's outer grace), and PUCT
+ *  test-gate can score a paired baseline in the same attempt. The timer is
+ *  armed before awaiting `/stop`, so the deadline also covers the bounded
+ *  `/stop` request (`STOP_TIMEOUT_MS`) and a flush margin. This is a backstop
+ *  for a wedged sidecar, separate from the `/stop` request timeout itself. */
 export function budgetStopDeadlineMs(candidateTimeoutSeconds: number): number {
   const candidateSeconds = Number.isFinite(candidateTimeoutSeconds) && candidateTimeoutSeconds > 0
     ? candidateTimeoutSeconds
     : 60; // same default the sidecar applies when the field is absent
+  const perEvaluationMs = Math.ceil(candidateSeconds * 1000) + EVOLVE_EVALUATION_GRACE_MS;
   return Math.max(
     BUDGET_STOP_TIMEOUT_FLOOR_MS,
-    Math.ceil(candidateSeconds * 2 * 1000 + BUDGET_STOP_TIMEOUT_MARGIN_MS),
+    STOP_TIMEOUT_MS
+      + EVOLVE_FINALIZATION_MAX_EVALUATIONS * perEvaluationMs
+      + BUDGET_STOP_TIMEOUT_MARGIN_MS,
   );
 }
 
