@@ -134,10 +134,11 @@ function filterToolsKeepingTaskCatalog<T extends { name: string }>(
   tools: readonly T[], options: { toolPolicy?: ToolFilterPolicy; compactFixedPrompt?: boolean },
 ): T[] {
   const filtered = filterTools(tools, options.toolPolicy);
-  if (options.compactFixedPrompt !== true
-    || options.toolPolicy?.disallowed?.includes("list_specialists")
-    || !filtered.some(tool => tool.name === "task")
-    || filtered.some(tool => tool.name === "list_specialists")) return filtered;
+  if (options.compactFixedPrompt !== true) return filtered;
+  const hasTask = filtered.some(tool => tool.name === "task");
+  const hasCatalog = filtered.some(tool => tool.name === "list_specialists");
+  if (!hasTask) return hasCatalog ? filtered.filter(tool => tool.name !== "list_specialists") : filtered;
+  if (options.toolPolicy?.disallowed?.includes("list_specialists") || hasCatalog) return filtered;
   const catalog = tools.find(tool => tool.name === "list_specialists");
   return catalog ? [...filtered, catalog] : filtered;
 }
@@ -1329,6 +1330,9 @@ function renderGeneratedSkillMarkdown(input: {
 
 export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceToolOptions): AgentTool[] {
   const emptyParameters = Type.Object({});
+  const policyAllows = (name: string) => filterTools([{ name }], options.toolPolicy).length > 0;
+  const editFileVisible = policyAllows("edit_file");
+  const runShellVisible = options.executeShell !== undefined && policyAllows("run_shell");
   const readFileParameters = Type.Object({
     limit: Type.Optional(Type.Integer({
       description: "Maximum number of lines to return; the page is additionally capped at 40 KB.",
@@ -1559,7 +1563,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       version: Type.Optional(Type.Integer({ minimum: 1 })),
     });
     const readArtifact: AgentTool<typeof parameters> = {
-      description: "Read a Project artifact by artifact_id or name, optionally selecting a version. At least one identifier is required. Text versions return one UTF-8 page (at most 2000 lines or 40 KB) plus a page range; use offset and limit to read the rest. Binary versions return only binary=true with the media type and size — their content is never inlined, so process them with run_shell instead.",
+      description: `Read a Project artifact by artifact_id or name, optionally selecting a version. At least one identifier is required. Text versions return one UTF-8 page (at most 2000 lines or 40 KB) plus a page range; use offset and limit to read the rest. Binary versions return only binary=true with the media type and size — their content is never inlined, so process them with ${runShellVisible ? "run_shell" : "another workspace tool"} instead.`,
       execute: async (_toolCallId, params) => {
         if (!params.artifact_id && !params.name) throw new Error("artifact_id or name is required");
         const result = await options.readArtifact!({
@@ -1732,10 +1736,15 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       description: "Further ordered replacements in the same file; all must succeed before writing. Batch known corrections here.",
     })),
   });
-  const editFileVisible = filterTools([{ name: "edit_file" }], options.toolPolicy).length > 0;
+  const writeFileGuidance = runShellVisible
+    ? "Use write_file instead of run_shell (cat/echo/tee) to create scripts or text files; "
+      + (editFileVisible ? "use edit_file for targeted changes to an existing file." : "use run_shell transformations for targeted changes to an existing file.")
+    : editFileVisible
+      ? "Use edit_file for targeted changes to an existing file."
+      : "Rewrite the file with write_file for targeted changes.";
   const writeWorkspaceFile: AgentTool<typeof writeFileParameters> = {
-    description: "Create or overwrite a UTF-8 text file in the current writable workspace, creating parent directories if needed. Use write_file instead of run_shell (cat/echo/tee) to create scripts or text files; "
-      + (editFileVisible ? "use edit_file for targeted changes to an existing file." : "use run_shell transformations for targeted changes to an existing file."),
+    description: "Create or overwrite a UTF-8 text file in the current writable workspace, creating parent directories if needed. "
+      + writeFileGuidance,
     execute: async (_toolCallId, params) => {
       const { fullPath, relativePath } = await resolveWritableWorkspacePath(workspaceRoot, params.path);
       await mkdir(dirname(fullPath), { recursive: true });
@@ -2394,7 +2403,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     tools.push(check, wait);
   }
   if (options.executeShell) {
-    const ptcEnabled = options.ptcSourcesEnabled === true || (options.mcpTools?.some((tool) => tool.ptcEligible === true) ?? false);
+    const ptcEnabled = options.ptcSourcesEnabled === true
+      || (options.mcpTools?.some((tool) => tool.ptcEligible === true && filterTools([tool], options.toolPolicy).length > 0) ?? false);
     const shellParameters = Type.Object({
       recovery_metadata_path: Type.Optional(Type.String({ minLength: 1, maxLength: 1000, description: options.compactFixedPrompt ? "Optional adapter recovery metadata path." : "Workspace-relative adapter JSON written by this execution for optional recovery evidence after failure." })),
       recovery_context: Type.Optional(Type.Object({

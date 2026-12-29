@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ConservativeTokenEstimator, DurableContextStore, estimateModelInputTokens } from "@sciencediscovery/context";
+import { listSubagentPresets } from "@sciencediscovery/orchestration";
 import { CITATION_CHAIN_TOOL_NAMES, createWorkspaceTools } from "@sciencediscovery/workspace";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
@@ -281,6 +282,29 @@ test("PTC schema eligibility follows mounted MCP tools through buildTools, regis
   assert.equal("ptc_sources" in shellSchema(restrictedShell), false,
     "an allowlist that excludes the mounted MCP tool removes PTC from run_shell");
   assert.doesNotMatch(restrictedShell.description, /ptc_sources/u);
+  const directRestricted = createWorkspaceTools(root, {
+    ...baseOptions, toolPolicy: { allowed: ["run_shell"] }, mcpTools: [mcpTool(true)],
+  });
+  const directRestrictedShell = directRestricted.find(tool => tool.name === "run_shell");
+  assert.ok(directRestrictedShell);
+  assert.equal("ptc_sources" in shellSchema(directRestrictedShell), false,
+    "createWorkspaceTools applies toolPolicy to its mounted-MCP PTC fallback");
+  assert.doesNotMatch(directRestrictedShell.description, /ptc_sources/u);
+  const directDenied = createWorkspaceTools(root, {
+    ...baseOptions, toolPolicy: { allowed: ["run_shell", "mcp__arxiv__search"], disallowed: ["mcp__arxiv__search"] },
+    mcpTools: [mcpTool(true)],
+  });
+  const directDeniedShell = directDenied.find(tool => tool.name === "run_shell");
+  assert.ok(directDeniedShell);
+  assert.equal("ptc_sources" in shellSchema(directDeniedShell), false,
+    "createWorkspaceTools applies a denylist to its mounted-MCP PTC fallback");
+  const directAllowed = createWorkspaceTools(root, {
+    ...baseOptions, toolPolicy: { allowed: ["run_shell", "mcp__arxiv__search"] }, mcpTools: [mcpTool(true)],
+  });
+  const directAllowedShell = directAllowed.find(tool => tool.name === "run_shell");
+  assert.ok(directAllowedShell);
+  assert.ok("ptc_sources" in shellSchema(directAllowedShell),
+    "createWorkspaceTools keeps PTC when its allowlist includes the mounted MCP tool");
   const deniedBuilt = buildTools({
     ...baseOptions, toolPolicy: { allowed: ["run_shell", "mcp__arxiv__search"], disallowed: ["mcp__arxiv__search"] },
     mcpTools: [mcpTool(true)],
@@ -342,8 +366,12 @@ test("compact task catalog stays available with task through allowlists and empt
   assert.match(plain.find(tool => tool.name === "write_file")?.description ?? "", /use edit_file for targeted changes/u,
     "compact write_file points directly to the eager edit_file");
   const writeOnly = compactTools({ toolPolicy: { allowed: ["write_file"] } });
-  assert.match(writeOnly.find(tool => tool.name === "write_file")?.description ?? "", /use run_shell transformations/u,
-    "write_file does not point to an edit_file hidden by its allowlist");
+  const writeOnlyDescription = writeOnly.find(tool => tool.name === "write_file")?.description ?? "";
+  assert.equal(writeOnly.some(tool => tool.name === "run_shell"), false);
+  assert.doesNotMatch(writeOnlyDescription, /\brun_shell\b|\bedit_file\b/u,
+    "write_file never points to run_shell or edit_file hidden by its allowlist");
+  assert.match(writeOnlyDescription, /Rewrite the file with write_file for targeted changes/u,
+    "write_file falls back to rewriting the file when run_shell and edit_file are hidden");
   const allowedTask = compactTools({ toolPolicy: { allowed: ["task"] } });
   assert.ok(allowedTask.find(tool => tool.name === "task"));
   assert.ok(allowedTask.find(tool => tool.name === "list_specialists"),
@@ -352,9 +380,80 @@ test("compact task catalog stays available with task through allowlists and empt
   assert.equal(deniedTask.some(tool => tool.name === "task"), false);
   assert.equal(deniedTask.some(tool => tool.name === "list_specialists"), false,
     "the catalog tool is not offered when task is filtered out");
+  const deniedByList = compactTools({ toolPolicy: { disallowed: ["task", "propose_remote_job"] } });
+  assert.equal(deniedByList.some(tool => tool.name === "task"), false);
+  assert.equal(deniedByList.some(tool => tool.name === "list_specialists"), false,
+    "a denylist that removes task also removes its catalog tool");
   const disallowedCatalog = compactTools({ toolPolicy: { disallowed: ["list_specialists"] } });
   assert.ok(disallowedCatalog.find(tool => tool.name === "task"));
   assert.equal(disallowedCatalog.some(tool => tool.name === "list_specialists"), false);
   assert.doesNotMatch(disallowedCatalog.find(tool => tool.name === "task")?.description ?? "", /list_specialists/u,
     "task drops the catalog hint when the catalog tool is explicitly disallowed");
+});
+
+test("compact Hyperbot subagent catalogs expose neither task nor list_specialists", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-subagent-catalog-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const specialists = [{
+    builtIn: true, id: "builtin-literature-searcher", name: "literature-searcher",
+    description: "Searches academic sources.", enabledSkillIds: [], connectorIds: [],
+  }];
+  const presets = listSubagentPresets();
+  assert.ok(presets.length > 0, "the repository declares at least one subagent preset");
+  for (const preset of presets) {
+    const tools = await prepareHyperbotTools({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: root },
+      sessionId: `subagent-${preset.name}`, workspaceRoot: root,
+      enabledConnectorIds: [], executePython: unused, executeShell: unused,
+      runSubagent: unused as never, specialists, subagent: { name: preset.name, instructions: preset.systemPrompt },
+      toolPolicy: { disallowed: [...preset.disallowedTools] },
+    }, new AbortController().signal, () => {});
+    try {
+      assert.equal(tools.catalog.some(tool => tool.name === "task"), false,
+        `${preset.name} subagent catalog must not expose task`);
+      assert.equal(tools.catalog.some(tool => tool.name === "list_specialists"), false,
+        `${preset.name} subagent catalog must not expose list_specialists`);
+      assert.match(tools.systemPrompt, /Delegation is unavailable in this run\./u);
+    } finally {
+      await tools.dispose();
+    }
+  }
+});
+
+test("compact prompt omits run_shell cues when toolPolicy hides run_shell", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-no-shell-prompt-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const base = {
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: root },
+    workspaceRoot: root, enabledConnectorIds: [], executePython: unused, executeShell: unused,
+    toolPolicy: { allowed: ["write_file"] },
+  };
+  const withEnvironments = await prepareHyperbotTools({
+    ...base, sessionId: "no-shell-envs", environmentManagement: {
+      create: unused, delete: unused, install: unused, list: unused, setup: unused, uninstall: unused,
+    }, environments: [{ id: "env1" } as never], workspaceExternalRoot: root,
+    runSubagent: unused as never,
+    specialists: [{ builtIn: true, id: "builtin-literature-searcher", name: "literature-searcher", description: "Searches sources.", enabledSkillIds: [], connectorIds: [] }],
+    workflowProfiles: [{ skillId: "science-research-team", profiles: [{ id: "knowledge", description: "Retrieve literature." }] }],
+  }, new AbortController().signal, () => {});
+  try {
+    assert.equal(withEnvironments.catalog.some(tool => tool.name === "run_shell"), false);
+    assert.doesNotMatch(withEnvironments.systemPrompt, /\brun_shell\b/u,
+      "compact prompt never names run_shell hidden by toolPolicy");
+    for (const spec of withEnvironments.catalog.filter(tool => tool.discover !== true)) {
+      assert.doesNotMatch(spec.description, /\brun_shell\b|\bedit_file\b/u,
+        `visible tool ${spec.name} must not recommend a tool hidden by toolPolicy`);
+    }
+  } finally {
+    await withEnvironments.dispose();
+  }
+  const withoutEnvironments = await prepareHyperbotTools({ ...base, sessionId: "no-shell-no-env" }, new AbortController().signal, () => {});
+  try {
+    assert.doesNotMatch(withoutEnvironments.systemPrompt, /\brun_shell\b/u,
+      "the compact no-environment fallback omits run_shell when hidden");
+    assert.match(withoutEnvironments.systemPrompt, /No managed or external scientific environments are reported available/u);
+    assert.match(withoutEnvironments.systemPrompt, /Discover environment setup or status tools with tool_search/u);
+  } finally {
+    await withoutEnvironments.dispose();
+  }
 });
