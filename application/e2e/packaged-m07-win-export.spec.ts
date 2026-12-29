@@ -131,12 +131,33 @@ async function exportExpectingError(
   targetPath: string,
 ): Promise<void> {
   const errorToasts = win.locator(".toast.toast-error").filter({ hasText: "导出轨迹失败" });
-  const beforeToasts = await errorToasts.count();
+  // Repeated identical failures coalesce into one row whose badge counts them
+  // (#1828), so a new failure raises the row count rather than always adding a row.
+  const errorToastTotal = async () => {
+    const rowCount = await errorToasts.count();
+    let total = 0;
+    for (let index = 0; index < rowCount; index += 1) {
+      const badge = errorToasts.nth(index).locator(".toast-count");
+      const text = await badge.count() ? (await badge.innerText()).trim() : "";
+      const match = /^×(\d+)$/u.exec(text);
+      total += match ? Number(match[1]) : 1;
+    }
+    return total;
+  };
+  const beforeToasts = await errorToastTotal();
   await setSaveDialogPlan(client.app, [{ kind: "path", path: targetPath }]);
   await exportTrajectoryFrom(win, title);
-  await expect.poll(async () => (await errorToasts.count()) > beforeToasts, { timeout: 60_000 }).toBe(true);
+  await expect.poll(async () => (await errorToastTotal()) > beforeToasts, { timeout: 60_000 }).toBe(true);
   await expect(errorToasts.last()).toBeVisible({ timeout: 60_000 });
   await expect(errorToasts.last()).toHaveCSS("opacity", "1");
+}
+
+function exportLinesWithoutCaptureTime(bytes: Buffer): string[] {
+  return bytes.toString("utf8").split("\n").filter(Boolean).map((line) => {
+    const row = JSON.parse(line) as Record<string, unknown>;
+    if (row.type === "trajectory" || row.type === "complete") delete row.capturedAt;
+    return JSON.stringify(row);
+  });
 }
 
 async function historyList(client: PackagedClientHandle): Promise<Array<{
@@ -275,9 +296,9 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
    * Steps:
    *   1. Seed one Session with a real stub turn, complete it, create an existing target file with old bytes and install the save-dialog stubs.
    *   2. Inject API 404/500/aborted responses and fail on directory, missing-parent, read-only, ACL-denied and cross-process locked targets; after each check error toast, unchanged target, no .part, no extra files and unchanged history.
-   *   3. Remove the faults and retry to the existing target; verify complete NDJSON bytes equal the API export and history gains exactly one successful row.
+   *   3. Remove the faults and retry to the existing target; verify complete NDJSON records equal the API export apart from the per-export capturedAt timestamp and history gains exactly one successful row.
    *   4. Confirm the app stays usable for a subsequent export without credentials in errors/DOM/logs.
-   *   5. Inject API 401 on the export request and verify the global auth gate clears the token and returns to the rejected login page while the target/history stay unchanged and no success toast is shown.
+   *   5. Inject API 401 on the export request and verify the packaged shell's auth gate switches to its token-entry fallback page while the target/history stay unchanged and no success toast is shown.
    * Environment: Installed NSIS client + HyperBot; isolated userData/dataDir/exportDir; local deterministic stub model.
    * Type: mocked
    * LLM: deterministic local OpenAI-compatible stub; no real model endpoint.
@@ -358,9 +379,11 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       if (process.platform === "win32") {
         restoreAcl = denyWriteAcl(deniedDir);
         await exportExpectingError(client, win, "失败恢复导出会话", join(deniedDir, "acl.ndjson"));
-        expect(readdirSync(deniedDir)).toEqual([]);
+        // The deny-write ACE also blocks this process from enumerating the
+        // directory; restore it before checking that no file was written.
         restoreAcl();
         restoreAcl = undefined;
+        expect(readdirSync(deniedDir)).toEqual([]);
         await assertClean("acl target");
       }
 
@@ -369,31 +392,38 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       filesBefore.splice(0, filesBefore.length, ...readdirSync(exportDir).sort());
       lockedFile = await lockFileExclusive(lockedTarget);
       await exportExpectingError(client, win, "失败恢复导出会话", lockedTarget);
-      expect(readFileSync(lockedTarget, "utf8")).toBe("old");
+      // The exclusive lock that forced the export failure also blocks this
+      // process from reading the target until the lock process exits.
       lockedFile.release();
       lockedFile = undefined;
+      await expect.poll(() => {
+        try { return readFileSync(lockedTarget, "utf8"); } catch { return "<locked>"; }
+      }, { timeout: 15_000 }).toBe("old");
       expect(readFileSync(target, "utf8")).toBe("old");
       expect(partsIn(exportDir)).toEqual([]);
       expect(await historyList(client)).toHaveLength(historyBefore);
 
       // Retry to the existing target succeeds; history gains one row.
       await exportTo(client, win, "失败恢复导出会话", target);
-      expect(readFileSync(target).equals(apiA)).toBe(true);
+      expect(exportLinesWithoutCaptureTime(readFileSync(target))).toEqual(exportLinesWithoutCaptureTime(apiA));
       expect(parseNdjson(readFileSync(target)).header.sessionId).toBe(idA);
       expect(await historyList(client)).toHaveLength(historyBefore + 1);
       expect(partsIn(exportDir)).toEqual([]);
       // App and exporter remain usable afterwards.
       const followUp = join(exportDir, "follow-up.ndjson");
       await exportTo(client, win, "后续导出对照", followUp);
-      expect(readFileSync(followUp).equals(await apiExport(client, idB))).toBe(true);
+      expect(exportLinesWithoutCaptureTime(readFileSync(followUp))).toEqual(
+        exportLinesWithoutCaptureTime(await apiExport(client, idB)),
+      );
       const errorTexts = await win.locator(".toast.toast-error").allInnerTexts();
       assertNoSecretText([errorTexts.join("\n"), await win.locator("body").innerText()], [client.apiToken, stub.apiToken]);
       const logHits = scanLogDirsForSecrets([join(dataDir, "logs"), join(userDataDir, "logs")], [client.apiToken, stub.apiToken]);
       expect(logHits).toEqual([]);
 
-      // API 401 belongs to the global auth gate: it clears the token and
-      // returns to the rejected-token login page; no export error toast is
-      // expected, while the target and history stay untouched.
+      // API 401 belongs to the packaged shell's auth gate: the main process
+      // sees the 401 and switches the window to its token-entry fallback page;
+      // no export error toast is expected, while the target and history stay
+      // untouched.
       const targetBefore401 = readFileSync(target);
       const historyBefore401 = (await historyList(client)).length;
       const filesBefore401 = readdirSync(exportDir).sort();
@@ -407,8 +437,9 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       await setSaveDialogPlan(client.app, [{ kind: "path", path: target }]);
       await exportTrajectoryFrom(win, "失败恢复导出会话");
       await expect.poll(async () => apiHits > hitsBefore401, { timeout: 60_000 }).toBe(true);
-      await expect(win.locator(".login-page")).toBeVisible({ timeout: 60_000 });
-      await expect(win.locator(".login-token-rejected")).toBeVisible();
+      await expect.poll(() => win.url(), { timeout: 60_000 }).toMatch(/fallback\.html$/u);
+      await expect(win.locator("h1", { hasText: "需要本地服务访问令牌" })).toBeVisible();
+      await expect(win.locator("#token")).toBeVisible();
       expect(readFileSync(target).equals(targetBefore401)).toBe(true);
       expect(await historyList(client)).toHaveLength(historyBefore401);
       expect(partsIn(exportDir)).toEqual([]);
