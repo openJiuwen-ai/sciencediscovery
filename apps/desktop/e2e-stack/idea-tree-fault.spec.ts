@@ -246,7 +246,7 @@ async function panelEvidence(page: Page): Promise<PanelEvidence> {
 async function assertFailureUi(page: Page, reason: string): Promise<Record<string, unknown>> {
   const expected = normalize(reasonLabel(reason));
   const cards = await waitForResearchCard(page, "interrupted");
-  const card = cards.last();
+  const card = cards.first();
   await expect(card).toHaveClass(/is-idea-failed/u);
   await expect(card.locator(".idea-run-state")).toHaveText("生成失败", { timeout: DESKTOP_UI_TIMEOUT });
   const failureText = normalize(await card.locator(".idea-run-failure-text").innerText());
@@ -275,7 +275,7 @@ async function assertFailureUi(page: Page, reason: string): Promise<Record<strin
 /** The paused card and panel controls after a user pause. */
 async function assertPausedUi(page: Page): Promise<Record<string, unknown>> {
   const cards = await waitForResearchCard(page, "paused");
-  const card = cards.last();
+  const card = cards.first();
   await expect(card).toHaveClass(/is-paused/u);
   await expect(card).not.toHaveClass(/is-idea-failed/u);
   await expect(card.locator(".idea-run-state")).toHaveText("已暂停", { timeout: DESKTOP_UI_TIMEOUT });
@@ -301,7 +301,7 @@ async function assertPausedUi(page: Page): Promise<Record<string, unknown>> {
 /** The ended card and panel controls after a user end. */
 async function assertEndedUi(page: Page): Promise<Record<string, unknown>> {
   const cards = await waitForResearchCard(page, "ended");
-  const card = cards.last();
+  const card = cards.first();
   await expect(card).toHaveClass(/is-ended/u);
   await expect(card).not.toHaveClass(/is-idea-failed/u);
   await expect(card.locator(".idea-run-state")).toHaveText("已结束", { timeout: DESKTOP_UI_TIMEOUT });
@@ -327,7 +327,7 @@ async function assertEndedUi(page: Page): Promise<Record<string, unknown>> {
 /** The completed card and panel after a recovered or normal exploration. */
 async function assertCompletedUi(page: Page): Promise<Record<string, unknown>> {
   const cards = await waitForResearchCard(page, "completed");
-  const card = cards.last();
+  const card = cards.first();
   await expect(card).toHaveClass(/is-completed/u);
   await expect(card.locator(".idea-run-state")).toHaveText("已完成", { timeout: DESKTOP_UI_TIMEOUT });
   await expect(card.locator(".idea-run-failure-line")).toHaveCount(0);
@@ -1367,7 +1367,7 @@ test.describe("Idea Tree provider faults and lifecycle control", () => {
         expect(ui.reason).toBe(normalize(emptyReason));
         expect(ui.detailCount).toBe(0);
         assertButtons(ui.footerButtons as string[], ["继续", "结束"]);
-        const failureText = normalize(await waitForResearchCard(page, "interrupted").then((cards) => cards.last().locator(".idea-run-failure-text").innerText()));
+        const failureText = normalize(await waitForResearchCard(page, "interrupted").then((cards) => cards.first().locator(".idea-run-failure-text").innerText()));
         expect(failureText).toContain(normalize(emptyReason));
         await screenshot(testInfo, page, `${prefix}-empty.png`, "empty-interrupted-ui");
         await record(testInfo, `${prefix}-empty-ui.json`, {
