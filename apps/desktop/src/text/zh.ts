@@ -2904,6 +2904,7 @@ export const ZH = {
         toolCatalogId: "目录 ID",
         toolCatalogVersion: "目录版本",
         toolCatalogHint: "启用后 Hyperbot 服务可以调用 ScienceDiscovery 的工具。",
+        toolCatalogIncomplete: "请同时填写目录 ID 和目录版本，或同时清空两者以移除工具目录。",
         unlimitedModelTurns: "无限模型轮次（可选）",
         advanced: "高级",
         save: "保存",
