@@ -236,13 +236,9 @@ export async function prepareHyperbotTools(
       );
       return description === tool.description ? tool : { ...tool, description };
     });
-    // A mounted connector is a capability the user already chose, so its tools stay
-    // first-turn visible: hiding them behind tool_search only buys a round trip.
-    // Unready connectors are submitted as placeholders below instead.
-    const mounted = catalog.map((spec) => spec.name.startsWith("mcp__") && spec.discover
-      ? { description: spec.description, name: spec.name, parameters: spec.parameters,
-        ...(spec.concurrencySafe ? { concurrencySafe: true as const } : {}) }
-      : spec);
+    // Mounted connectors follow the shared discovery policy; unready connectors
+    // are submitted as searchable placeholders below instead.
+    const mounted = catalog;
     const placeholders = connectorPlaceholders(options, mounted);
     const submittedCatalog = [...mounted, ...placeholders.specs];
     // A tool the model was never offered must not run. Keeping it unpromoted lets
@@ -281,7 +277,7 @@ export async function prepareHyperbotTools(
     });
     const names = new Set(submittedCatalog.map(({ name }) => name));
     const { systemPrompt: workspacePrompt } = composeSystemPrompt(
-      { ...options, projectArtifactReadTool,
+      { ...options, projectArtifactReadTool, compactFixedPrompt: !options.eagerToolNames?.size,
         runContract: undefined, specialists: undefined, disclosedToolNames: eagerNames },
       names,
       [],
@@ -303,10 +299,12 @@ export async function prepareHyperbotTools(
       nativePageReader && "Use fetch_webpage for public page text. When a page is unavailable, try another public source or report the gap.",
       "Load Skill instructions only with Hyperbot's read_skill (name=<skill name>). Use search_skills when you need to discover a name. For attached resources, call read_skill again with the same name and that path. Never load a Skill via read_file, run_shell, cat, or $SCIENCEDISCOVERY_SKILLS_DIR/…/SKILL.md — those paths are not the Skill loader. Do not call a host read_skill or read_skill_resource tool.",
       "Use read_tool_result only when a response explicitly supplies a result_id and a non-null next_offset. Copy the result_id and pass next_offset as offset.",
-      names.has(projectArtifactReadTool) && `Use ${projectArtifactReadTool} for ScienceDiscovery Project artifact IDs and versions, including artifacts declared by a subagent. Use Hyperbot's read_artifact for native task attachment IDs.`,
+      eagerNames.has(projectArtifactReadTool)
+        ? `Use ${projectArtifactReadTool} for ScienceDiscovery Project artifact IDs and versions, including artifacts declared by a subagent. Use Hyperbot's read_artifact for native task attachment IDs.`
+        : "Discover the ScienceDiscovery Project artifact reader with tool_search for Project artifact IDs and versions, including artifacts declared by a subagent. Use Hyperbot's read_artifact for native task attachment IDs.",
       "After fetch_webpage returns status partial, continue that same result with read_tool_result instead of fetching the URL again. Each fetch receipt reports remainingPages: when it is low (for example 2 or fewer), stop opening new pages and synthesize from the sources already read. After retrieval_budget_exhausted, stop fetching and use the sources already read. If fetch_webpage returns retryable:false, do not repeat that URL; try web_search for the title/DOI and an accessible copy, or another official/preprint source. State the evidence gap only if none works; do not claim the page was read.",
-      "A page you read with fetch_webpage is a WebPage even when its URL is a DOI or publisher link: pass source_webpage_link to declare_evidence. source_paper_link only resolves a Paper already in the graph (for example from a literature connector); otherwise it returns source_paper_not_found.",
-      "Keep later turns cache-friendly: prefer paged reads (offset/limit, read_tool_result, execution_logs cursor) over dumping whole files or full stdout into chat; write large working data to workspace files and return paths/summaries; do not re-read the same artifact or report for verification when a short excerpt or checksum already confirms it.",
+      "A page you read with fetch_webpage is a WebPage even when its URL is a DOI or publisher link: pass source_webpage_link to the evidence declaration tool (discover it with tool_search first). source_paper_link only resolves a Paper already in the graph (for example from a literature connector); otherwise it returns source_paper_not_found.",
+      "Keep later turns cache-friendly: prefer paged reads (offset/limit, read_tool_result, execution log cursors) over dumping whole files or full stdout into chat; write large working data to workspace files and return paths/summaries; do not re-read the same artifact or report for verification when a short excerpt or checksum already confirms it.",
       names.has("task")
         ? "Use the platform task tool to delegate and collect results."
         : "Delegation is unavailable in this run.",
