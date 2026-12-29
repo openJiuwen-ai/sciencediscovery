@@ -133,39 +133,51 @@ test.describe("P11 MCP OAuth clear/re-auth, package guards, permission isolation
         signal: AbortSignal.timeout(10_000),
       });
       expect(res.status, `badUrl=${badUrl}`).toBeGreaterThanOrEqual(400);
+      expect(res.status, `badUrl=${badUrl}`).toBeLessThan(500);
     }
     const after = await product.api("/api/mcp/servers") as Array<{ id: string }>;
-    expect(after).toHaveLength(before.length);
+    expect(after).toEqual(before);
   });
 
   test("E2E-RISK-PKG-02 truncated research package upload fails cleanly without polluting project list", async ({ installedState }) => {
     const { product } = installedState;
     const before = await product.api("/api/projects") as Array<{ id: string }>;
-    const form = new FormData();
-    form.append("file", new Blob([Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xff])], { type: "application/octet-stream" }), "truncated.sdresearch");
-    const res = await fetch(`${product.desktop}/api/research-package/inspect`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${product.token}` },
-      body: form,
-      signal: AbortSignal.timeout(10_000),
-    });
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    const after = await product.api("/api/projects") as Array<{ id: string }>;
-    expect(after).toHaveLength(before.length);
+    const created = await product.api("/api/projects", { name: `P11-Inspect-${randomUUID()}` });
+    try {
+      const baseline = await product.api("/api/projects");
+      const res = await fetch(`${product.desktop}/api/projects/${created.project.id}/research-package/inspect`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/octet-stream" },
+        body: Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xff]),
+        signal: AbortSignal.timeout(10_000),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: expect.stringMatching(/research package|gzip|archive|truncat/i) });
+      expect(await product.api("/api/projects")).toEqual(baseline);
+    } finally {
+      await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE");
+    }
+    expect(await product.api("/api/projects")).toEqual(before);
   });
 
-  test("E2E-RISK-PKG-03 & E2E-RISK-PKG-04 research package preview with missing project does not 500 or leak other projects", async ({ installedState }) => {
+  test("E2E-RISK-PKG-03 & E2E-RISK-PKG-04 missing project or session preview does not reveal another preview", async ({ installedState }) => {
     const { product } = installedState;
-    const suffix = randomUUID().slice(0, 6);
-    const res = await fetch(`${product.desktop}/api/projects/missing-${suffix}/research-package/preview?sessionId=missing-${suffix}&defaults=1`, {
-      headers: { authorization: `Bearer ${product.token}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-    // Known backend bug #2834: currently returns 200 instead of 404 for missing projectId/sessionId.
-    // Assert it never returns 500 and never echoes back another project's data.
-    expect(res.status).toBeLessThan(500);
-    const text = await res.text();
-    expect(text.length).toBeGreaterThanOrEqual(0);
+    const name = `P11-Preview-${randomUUID()}`;
+    const owned = await product.api("/api/projects", { name });
+    const projectId = owned.project.id as string;
+    const sessionId = owned.firstSession.id as string;
+    try {
+      const previewPath = (project: string, session: string) => `/api/projects/${project}/research-package/preview?sessionId=${session}`;
+      const missingProject = await product.api(previewPath(randomUUID(), sessionId), undefined, "GET", 404);
+      expect(missingProject).toEqual({ error: "Project not found" });
+
+      for (const path of [previewPath(randomUUID(), sessionId), previewPath(projectId, randomUUID())]) {
+        const snapshot = await product.api(`${path}&defaults=1`, undefined, "GET", 200);
+        expect(snapshot).toEqual({ state: "deleted" });
+      }
+    } finally {
+      await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE");
+    }
   });
 
   test("E2E-RISK-PERM-04 changing approvalMode on session A does not mutate sibling session B", async ({ installedState }) => {

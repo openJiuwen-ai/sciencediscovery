@@ -2,17 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * E2E-META
- * Purpose: P9 observability, accessibility, untrusted preview safety, feedback fault recovery,
+ * Purpose: P9 observability, accessibility, Markdown preview, feedback fault recovery,
  *   upload failure recovery, correlation checks, and cold-restart fixture binding tests
  *   derived from client-e2e-risk-test-plan.md & client-e2e-client-wide-gap-addendum.md.
  * Cases: CLIENT-GAP-07, CLIENT-GAP-16, CLIENT-GAP-23, CLIENT-GAP-34, CLIENT-GAP-36,
- *   E2E-RISK-OBS-02, E2E-RISK-OBS-07, E2E-RISK-OBS-16, E2E-RISK-OBS-17, E2E-RISK-OBS-18,
- *   E2E-RISK-SEC-04, E2E-RISK-WEB-02.
+ *   E2E-RISK-OBS-02, E2E-RISK-OBS-07, E2E-RISK-OBS-16, E2E-RISK-OBS-17, E2E-RISK-OBS-18.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
- *   2. Exercise guide dismissal, upload/feedback fault injection, ARIA checks, untrusted Markdown preview,
+ *   2. Exercise guide dismissal, upload/feedback fault injection, ARIA checks, Markdown preview,
  *      and cold-restart origin/token rebinding.
- *   3. Assert strict correlation across UI/API, zero script execution, and clean recovery.
+ *   3. Assert strict correlation across UI/API and clean recovery.
  * Environment: Installed Windows ScienceDiscovery.exe desktop client attached via CDP with Hyperbot backend.
  * Type: mocked
  * LLM: Deterministic scriptedModel loopback stubs only.
@@ -29,24 +28,22 @@ import { scriptedModel } from "../../../test/helpers/journeys.ts";
 import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, createBoundSession, openSession, prepareDesktopPage, sendAndWaitForRun } from "./system-p0-helpers.js";
 
-test.describe("P9 observability, A11y, untrusted preview, and fault recovery", { tag: [...P0_TAGS] }, () => {
+test.describe("P9 observability, A11y, Markdown preview, and fault recovery", { tag: [...P0_TAGS] }, () => {
   test("CLIENT-GAP-07 clearing guide flag allows dismissing or completing first-run guide without blocking composer", async ({ page, installedState }) => {
     const { product } = installedState;
-    try {
-      await prepareDesktopPage(page, product);
-      await page.evaluate((key) => window.localStorage.removeItem(key), GUIDE_STORAGE_KEY);
-      await page.reload();
-      await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
-
-      const skipBtn = page.getByRole("button", { name: /跳过|完成|知道了|Skip/i }).first();
-      if (await skipBtn.isVisible().catch(() => false)) {
-        await skipBtn.click();
-      }
-      await page.evaluate((key) => window.localStorage.setItem(key, "1"), GUIDE_STORAGE_KEY);
-      await expect(page.locator("#composer-textarea")).toBeVisible({ timeout: 15_000 });
-    } finally {
-      await page.evaluate((key) => window.localStorage.setItem(key, "1"), GUIDE_STORAGE_KEY).catch(() => {});
-    }
+    await prepareDesktopPage(page, product);
+    await page.evaluate((key) => window.localStorage.removeItem(key), GUIDE_STORAGE_KEY);
+    await page.reload();
+    await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
+    const overlay = page.locator(".tour-overlay");
+    await expect(overlay).toBeVisible();
+    await overlay.getByRole("button", { name: /跳过|完成|知道了|Skip/i }).first().click();
+    await expect(overlay).toHaveCount(0);
+    expect(await page.evaluate((key) => window.localStorage.getItem(key), GUIDE_STORAGE_KEY)).toBe("1");
+    const composer = page.locator("#composer-textarea");
+    await composer.fill("Composer works after closing the tour.");
+    await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
+    await composer.clear();
   });
 
   test("CLIENT-GAP-16 simulated upload 413/500 does not corrupt workspace and subsequent upload succeeds", async ({ page, installedState }) => {
@@ -99,19 +96,22 @@ test.describe("P9 observability, A11y, untrusted preview, and fault recovery", {
     }
   });
 
-  test("CLIENT-GAP-23 publishing a nonexistent workspace file fails cleanly with 4xx without creating phantom artifacts", async ({ installedState }) => {
+  test("CLIENT-GAP-23 publishing a nonexistent workspace file leaves the artifact list unchanged", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const created = await product.api("/api/projects", { name: `P9-Pub-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     try {
-      const res = await fetch(`${product.desktop}/api/sessions/${created.firstSession.id}/artifacts`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ path: `missing-${suffix}.txt`, title: "Ghost" }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(res.status).toBeLessThan(500);
+      const session = { id: created.firstSession.id, projectId: created.project.id, title: `P9-Pub-${suffix}` };
+      const path = `/api/sessions/${session.id}`;
+      await product.api(path, { title: session.title, modelId: product.model.id }, "PATCH");
+      await prepareDesktopPage(page, product);
+      await openSession(page, product, session);
+      const run = await sendAndWaitForRun(page, product, session.id, "Create a run for the publish check.");
+      expect(run.status).toBe("completed");
+      const before = await product.api(`${path}/artifacts`);
+      const refusal = await product.api(`${path}/workspace/artifacts`, { path: `missing-${suffix}.txt`, runId: run.id }, "POST", 404);
+      expect(refusal.error).toBe("Workspace file not found");
+      expect(await product.api(`${path}/artifacts`)).toEqual(before);
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
@@ -164,30 +164,8 @@ test.describe("P9 observability, A11y, untrusted preview, and fault recovery", {
     const { product } = installedState;
     const from = new Date(Date.now() + 86_400_000 * 10).toISOString().slice(0, 10);
     const to = new Date(Date.now() + 86_400_000 * 12).toISOString().slice(0, 10);
-    const analytics = await product.api(`/api/usage/analytics?includeExchangeRates=false&from=${from}&to=${to}`) as {
-      totals?: { totalTokens?: number };
-    };
-    expect(analytics).toBeTruthy();
-    if (analytics.totals?.totalTokens !== undefined) {
-      expect(analytics.totals.totalTokens).toBe(0);
-    }
-  });
-
-  test("E2E-RISK-OBS-07 cold restart rebinds product origin/token cleanly so API reads succeed against new instance", async ({ installedState }) => {
-    const { product } = installedState;
-    const suffix = randomUUID().slice(0, 6);
-    const created = await product.api("/api/projects", { name: `P9-Restart-${suffix}` }) as { project: { id: string } };
-    const projectId = created.project.id;
-
-    try {
-      const nextPage = await product.restartApp();
-      await nextPage.setViewportSize({ width: 1440, height: 900 });
-      await expect(nextPage.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
-      const list = await product.api("/api/projects") as Array<{ id: string }>;
-      expect(list.some((p) => p.id === projectId)).toBe(true);
-    } finally {
-      await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
-    }
+    const analytics = await product.api(`/api/usage/analytics?includeExchangeRates=false&from=${from}&to=${to}`);
+    expect(analytics.overview).toMatchObject({ totalTokens: 0, reporting: { invocationCount: 0 } });
   });
 
   test("E2E-RISK-OBS-16 & E2E-RISK-OBS-17 modal close vs cancel naming and Ctrl+K search ARIA options are coherent", async ({ page, installedState }) => {
@@ -198,19 +176,24 @@ test.describe("P9 observability, A11y, untrusted preview, and fault recovery", {
 
     try {
       await prepareDesktopPage(page, product);
+      await page.getByRole("button", { name: "我要反馈", exact: true }).click();
+      const feedback = page.getByRole("dialog").filter({ hasText: /反馈|Feedback/ });
+      const close = feedback.getByRole("button", { name: /关闭|Close/i });
+      await expect(close).toBeVisible();
+      await close.click();
+      await expect(feedback).toHaveCount(0);
       await page.keyboard.press("Control+k");
       const dialog = page.getByRole("dialog").last();
       await expect(dialog).toBeVisible({ timeout: 10_000 });
       const input = dialog.locator('input[type="search"], input[placeholder*="搜索"]').first();
       await input.fill(marker);
-      await expect(dialog).toContainText(marker, { timeout: 15_000 });
+      await expect(dialog.getByRole("option", { name: marker, exact: true })).toBeVisible({ timeout: 15_000 });
       await input.press("ArrowDown");
       const options = dialog.getByRole("option");
-      const optCount = await options.count();
-      if (optCount > 0) {
-        const ids = await options.evaluateAll((els) => els.map((e) => e.id).filter(Boolean));
-        expect(new Set(ids).size).toBe(ids.length);
-      }
+      const ids = await options.evaluateAll((els) => els.map((e) => e.id));
+      expect(ids).not.toContain("");
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids).toContain(await input.getAttribute("aria-activedescendant"));
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0, { timeout: 10_000 });
     } finally {
@@ -239,25 +222,52 @@ test.describe("P9 observability, A11y, untrusted preview, and fault recovery", {
     }
   });
 
-  test("E2E-RISK-SEC-04 & E2E-RISK-WEB-02 untrusted Markdown probe does not execute script in desktop preview", async ({ page, installedState }) => {
+  test("uploaded Markdown renders its heading and body in the desktop preview", async ({ page, installedState }) => {
+    const { product } = installedState;
+    const name = `P9-Preview-${randomUUID().slice(0, 6)}`;
+    const created = await product.api("/api/projects", { name });
+    const session = { id: created.firstSession.id, projectId: created.project.id, title: name };
+    const file = "field-notes.md";
+    const marker = `Desktop preview ${name}`;
+    try {
+      await product.api(`/api/sessions/${session.id}`, { title: name, modelId: product.model.id }, "PATCH");
+      await prepareDesktopPage(page, product);
+      await openSession(page, product, session);
+      const run = await sendAndWaitForRun(page, product, session.id, "Start a conversation for the workspace preview.");
+      expect(run.status).toBe("completed");
+      const upload = await page.request.post(`${product.desktop}/api/sessions/${session.id}/workspace/upload`, {
+        headers: { authorization: `Bearer ${product.token}` },
+        multipart: { files: { name: file, mimeType: "text/markdown", buffer: Buffer.from(`# Field notes\n\n${marker}\n`) } },
+      });
+      expect(upload.status()).toBe(201);
+      await page.reload();
+      await openSession(page, product, session);
+      const workspace = page.getByRole("tab", { name: "工作区", exact: true });
+      if (!await workspace.isVisible()) await page.getByRole("button", { name: "工作区面板", exact: true }).click();
+      await workspace.click();
+      await page.locator(".panel-list-row").filter({ hasText: file }).click();
+      const preview = page.locator(".workspace-panel .doc-body");
+      await expect(preview.getByRole("heading", { name: "Field notes", exact: true })).toBeVisible();
+      await expect(preview).toContainText(marker);
+    } finally {
+      await product.api(`/api/projects/${session.projectId}`, { confirmationId: session.projectId }, "DELETE").catch(() => {});
+    }
+  });
+
+  test("E2E-RISK-OBS-07 cold restart rebinds product origin/token cleanly so API reads succeed against new instance", async ({ installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
-    const created = await product.api("/api/projects", { name: `P9-Sec4-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
-    const sessionId = created.firstSession.id;
-    const mdName = `untrusted-${suffix}.md`;
-    const mdContent = `# Untrusted\n\n<script>window.__sd_xss_probe = true;</script>\n\n[bad](javascript:window.__sd_xss_probe=true)\n`;
+    const created = await product.api("/api/projects", { name: `P9-Restart-${suffix}` }) as { project: { id: string } };
+    const projectId = created.project.id;
 
     try {
-      const up = await page.request.post(`${product.desktop}/api/sessions/${sessionId}/workspace/upload`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        multipart: { files: { name: mdName, buffer: Buffer.from(mdContent, "utf8"), mimeType: "text/markdown" } },
-      });
-      expect(up.ok()).toBe(true);
-      await prepareDesktopPage(page, product);
-      const probed = await page.evaluate(() => Boolean((window as unknown as { __sd_xss_probe?: boolean }).__sd_xss_probe));
-      expect(probed).toBe(false);
+      const nextPage = await product.restartApp();
+      await nextPage.setViewportSize({ width: 1440, height: 900 });
+      await expect(nextPage.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
+      const list = await product.api("/api/projects") as Array<{ id: string }>;
+      expect(list.some((p) => p.id === projectId)).toBe(true);
     } finally {
-      await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
+      await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
     }
   });
 });

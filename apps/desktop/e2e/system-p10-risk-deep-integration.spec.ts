@@ -54,17 +54,21 @@ test.describe("P10 Windows Unicode paths, recovery, and idempotency guards", { t
       }) as { project: { id: string }; firstSession: { id: string } };
       projectId = created.project.id;
 
-      // Upload a file through workspace upload and confirm original file remains untouched
+      const uploadName = `upload-${suffix}.txt`;
+      const uploadText = `UP_${suffix}`;
       const up = await page.request.post(`${product.desktop}/api/sessions/${created.firstSession.id}/workspace/upload`, {
         headers: { authorization: `Bearer ${product.token}` },
-        multipart: { files: { name: `upload-${suffix}.txt`, buffer: Buffer.from(`UP_${suffix}`), mimeType: "text/plain" } },
+        multipart: { files: { name: uploadName, buffer: Buffer.from(uploadText), mimeType: "text/plain" } },
       });
-      expect(up.ok()).toBe(true);
+      expect(up.status()).toBe(201);
+      expect(await up.json()).toMatchObject({ uploaded: [{ path: uploadName, status: "created" }] });
+      expect(await readFile(join(unicodeDir, uploadName), "utf8")).toBe(uploadText);
 
       await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE");
       projectId = undefined;
       expect(existsSync(sampleFile)).toBe(true);
       expect(await readFile(sampleFile, "utf8")).toBe(sampleContent);
+      expect(await readFile(join(unicodeDir, uploadName), "utf8")).toBe(uploadText);
     } finally {
       if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
       await rm(baseTmp, { recursive: true, force: true }).catch(() => {});
@@ -120,43 +124,75 @@ test.describe("P10 Windows Unicode paths, recovery, and idempotency guards", { t
 
   test("CLIENT-GAP-01 temporary /api/health 503 recovers cleanly when backend returns healthy", async ({ page, installedState }) => {
     const { product } = installedState;
+    const healthRoute = "**/api/health";
+    let refused = 0;
     try {
-      await page.route("**/api/health", (route) => route.fulfill({
-        status: 503,
-        contentType: "application/json",
-        body: JSON.stringify({ error: "Simulated outage" }),
-      }));
-      await page.unroute("**/api/health");
+      await page.route(healthRoute, (route) => {
+        refused++;
+        return route.fulfill({ status: 503, json: { error: "Simulated outage" } });
+      });
       await page.reload();
+      const offline = page.getByRole("heading", { name: "连不上本地服务", exact: true });
+      await expect(offline).toBeVisible({ timeout: 30_000 });
+      expect(refused).toBeGreaterThan(0);
+      await expect(page.locator(".app-shell")).toHaveCount(0);
+
+      await page.unroute(healthRoute);
+      await page.getByRole("button", { name: "重试", exact: true }).click();
       await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
-      const health = await product.api("/api/health") as Record<string, unknown>;
-      expect(health).toBeTruthy();
+      await expect(offline).toHaveCount(0);
+      await expect(page.locator("#composer-textarea")).toBeEditable();
+      await product.api("/api/health", undefined, "GET", 200);
     } finally {
-      await page.unroute("**/api/health").catch(() => {});
+      await page.unroute(healthRoute);
     }
   });
 
-  test("CLIENT-GAP-20 archived session stays guarded against unauthenticated or malformed writes", async ({ installedState }) => {
+  test("CLIENT-GAP-20 artifact publishing rejects archived, unauthenticated, and malformed writes", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
-    const created = await product.api("/api/projects", { name: `P10-Ro-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
-    const sessionId = created.firstSession.id;
+    const root = await mkdtemp(join(tmpdir(), "sd-p10-publish-"));
+    let projectId: string | undefined;
 
     try {
-      await product.api(`/api/sessions/${sessionId}/archive`, {}, "POST");
-      const archived = await product.api(`/api/sessions/${sessionId}`) as { archivedAt?: string | null };
-      expect(archived.archivedAt).toBeTruthy();
+      const title = `P10-Ro-${suffix}`;
+      const created = await product.api("/api/projects", { name: title, workspaceKind: "external", externalRoot: root });
+      projectId = created.project.id;
+      const session = { id: created.firstSession.id, projectId: created.project.id, title };
+      const path = `/api/sessions/${session.id}`;
+      const publishPath = `${path}/workspace/artifacts`;
+      await product.api(path, { title, modelId: product.model.id }, "PATCH");
+      await prepareDesktopPage(page, product);
+      await openSession(page, product, session);
+      const run = await sendAndWaitForRun(page, product, session.id, "Set up a run for artifact publishing.");
+      expect(run.status).toBe("completed");
+      const filename = `result-${suffix}.txt`;
+      await writeFile(join(root, filename), "Artifact test content.", "utf8");
+      const payload = { path: filename, runId: run.id };
+      const before = await product.api(`${path}/artifacts`);
 
-      const badWrite = await fetch(`${product.desktop}/api/sessions/${sessionId}/artifacts`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ path: "nonexistent.txt" }),
-        signal: AbortSignal.timeout(10_000),
+      await product.api(`${path}/archive`, {}, "POST", 200);
+      const archived = await product.api(publishPath, payload, "POST", 409);
+      expect(archived.error).toMatch(/archived.*read.only/i);
+      expect(await product.api(`${path}/artifacts`)).toEqual(before);
+
+      await product.api(`${path}/restore`, {}, "POST", 200);
+      const send = (body: string, headers: Record<string, string>) => fetch(`${product.desktop}${publishPath}`, {
+        method: "POST", headers: { "content-type": "application/json", ...headers }, body, signal: AbortSignal.timeout(10_000),
       });
-      expect(badWrite.status).toBeGreaterThanOrEqual(400);
-      expect(badWrite.status).toBeLessThan(500);
+      const unauthorized = await send(JSON.stringify(payload), {});
+      expect(unauthorized.status).toBe(401);
+      expect(await unauthorized.json()).toMatchObject({ error: "Unauthorized" });
+      const malformed = await send("{", { authorization: `Bearer ${product.token}` });
+      expect(malformed.status).toBe(400);
+      expect(await malformed.json()).toMatchObject({ error: expect.stringMatching(/json|unexpected|property name/i) });
+      expect(await product.api(`${path}/artifacts`)).toEqual(before);
+
+      const published = await product.api(publishPath, payload, "POST", 201);
+      expect(await product.api(`${path}/artifacts`)).toContainEqual(expect.objectContaining({ id: published.artifact.id }));
     } finally {
-      await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
+      if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
+      await rm(root, { recursive: true, force: true });
     }
   });
 
