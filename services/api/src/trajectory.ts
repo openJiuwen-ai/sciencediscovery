@@ -269,8 +269,25 @@ export async function sessionTrajectory(
   const archivedRuns = new Set(archived?.runIds ?? []);
   const agentAliases: Record<string, string> = Object.create(null);
   const mainId = `main:${sessionId}`, children = store.listSubagents(sessionId);
+  const subagentIds = new Set(children.map(child => child.id));
+  const parentTurnById = new Map(children.map(child => [child.id, child.parentTurnId] as const));
+  // A stored sub-agent's lineage points at the Session run that created it.
+  // When that run id is another sub-agent of this Session, preserve the nested
+  // parent; unknown ids and cycles attach to the main Agent instead.
+  const parentIdOf = (child: (typeof children)[number]): string => {
+    const parentTurnId = child.parentTurnId;
+    if (!subagentIds.has(parentTurnId) || parentTurnId === child.id) return mainId;
+    const visited = new Set<string>([child.id]);
+    let cursor: string | undefined = parentTurnId;
+    while (cursor !== undefined && subagentIds.has(cursor)) {
+      if (visited.has(cursor)) return mainId;
+      visited.add(cursor);
+      cursor = parentTurnById.get(cursor);
+    }
+    return `subagent:${parentTurnId}`;
+  };
   const agents: TrajectoryAgent[] = [{ id: mainId, label: "Main Agent" }, ...children.map(child => ({
-    id: `subagent:${child.id}`, label: child.input.description || child.id, parentId: mainId, parentRunId: child.parentTurnId,
+    id: `subagent:${child.id}`, label: child.input.description || child.id, parentId: parentIdOf(child), parentRunId: child.parentTurnId,
     // The child's own usage record, when it reported one; never summed or estimated.
     ...(child.usage === undefined ? {} : { usage: subagentUsageOf({ usage: child.usage }) }),
   }))];

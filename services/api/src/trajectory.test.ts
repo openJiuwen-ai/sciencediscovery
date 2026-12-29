@@ -457,3 +457,29 @@ test("nested PTC MCP invocations attribute to their owning subagent via parentTo
   assert.equal((subagentDetail?.value as { parentToolCallId?: string })?.parentToolCallId, "shell-call-parent");
   assert.equal((subagentDetail?.value as { ptcExecutionId?: string })?.ptcExecutionId, "ptc-exec-sub");
 });
+
+test("stored nested sub-agent lineage derives parentId from parentTurnId with safe fallbacks", async (context) => {
+  const { store, session, runIds } = await sessionWithRuns(context, 1, 1);
+  const runId = runIds[0]!;
+  const child = await store.createSubagent(session.id, runId, { description: "Child agent", prompt: "Child work" });
+  const grandchild = await store.createSubagent(session.id, child.id, { description: "Grandchild agent", prompt: "Grandchild work" });
+  const unknown = await store.createSubagent(session.id, "missing-parent", { description: "Unknown parent", prompt: "Orphan work" });
+  const cycleA = await store.createSubagent(session.id, "temporary-parent-a", { description: "Cycle A", prompt: "Cycle A work" });
+  const cycleB = await store.createSubagent(session.id, cycleA.id, { description: "Cycle B", prompt: "Cycle B work" });
+  await store.updateSubagent({ ...cycleA, parentTurnId: cycleB.id });
+
+  const view = await sessionTrajectory(store, session.id, signal());
+  const agent = (id: string) => view.index.agents.find((candidate) => candidate.id === id);
+  const mainId = `main:${session.id}`;
+  assert.equal(agent(`subagent:${child.id}`)?.parentId, mainId);
+  assert.equal(agent(`subagent:${child.id}`)?.parentRunId, runId);
+  assert.equal(agent(`subagent:${grandchild.id}`)?.parentId, `subagent:${child.id}`,
+    "a sub-agent whose parentTurnId is another sub-agent keeps the nested parent");
+  assert.equal(agent(`subagent:${grandchild.id}`)?.parentRunId, child.id);
+  assert.equal(agent(`subagent:${unknown.id}`)?.parentId, mainId,
+    "an unknown parentTurnId falls back to the main Agent");
+  assert.equal(agent(`subagent:${cycleA.id}`)?.parentId, mainId,
+    "a cyclic parent lineage falls back to the main Agent");
+  assert.equal(agent(`subagent:${cycleB.id}`)?.parentId, mainId,
+    "every Agent on a cycle falls back to the main Agent");
+});
