@@ -1243,6 +1243,11 @@
           "source": "apps/desktop/tests/model-form-combo.test.tsx",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/tests/model-form-secret.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
