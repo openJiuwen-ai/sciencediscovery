@@ -93,8 +93,17 @@ export function SpecialistsSettings({ client, onConfirm, onSubpageChange, onTry 
   const setAll = async (next: boolean) => {
     if (!loaded.value) return;
     setBusy(true); setNotice(undefined);
-    try { for (const specialist of loaded.value.specialists) if ((specialist.enabled !== false) !== next) await updateSpecialist(client, specialist.id, { enabled: next }); }
-    catch (reason) { report(reason); } finally { loaded.reload(); setBusy(false); }
+    const failed: string[] = [];
+    try {
+      for (const specialist of loaded.value.specialists) {
+        if ((specialist.enabled !== false) === next) continue;
+        try { await updateSpecialist(client, specialist.id, { enabled: next }); }
+        catch { failed.push(specialist.name); }
+      }
+    } finally {
+      loaded.reload(); setBusy(false);
+    }
+    if (failed.length > 0) setNotice({ error: true, message: labels.bulkFailed(failed.join(", ")) });
   };
   const remove = (specialist: Specialist) => onConfirm({ accept: TEXT.menu.delete, body: labels.deleteBody(specialist.name), eyebrow: labels.heading, title: labels.deleteTitle(specialist.name), onAccept: () => {
     setBusy(true); setNotice(undefined);

@@ -354,14 +354,14 @@ test.describe("专家", () => {
     });
   });
 
-  test("a partial bulk failure reloads the rows already saved", async ({ page, journey }) => {
-    await installMockApi(page, { ...data(), specialists: [specialist({ id: "custom-a", name: "先保存的专家" }), specialist({ id: "custom-b", name: "失败的专家" })], fail: { message: "Bulk save refused", method: "PUT", path: "/api/specialists/custom-b", status: 500 } });
+  test("a failed first specialist does not stop the remaining bulk saves", async ({ page, journey }) => {
+    await installMockApi(page, { ...data(), specialists: [specialist({ id: "custom-a", name: "先失败的专家" }), specialist({ id: "custom-b", name: "后保存的专家" })], fail: { message: "Bulk save refused", method: "PUT", path: "/api/specialists/custom-a", status: 500 } });
     const settings = await openSettings(page, "专家");
-    await journey.step("1. Bulk disable with a partial failure", "Saved cards refresh even though the later write failed.", async () => {
+    await journey.step("1. Bulk disable with a partial failure", "The remaining card still saves, refreshes from the server, and the alert names only the failure.", async () => {
       await settings.getByRole("button", { name: "一键关闭", exact: true }).click();
-      await expect(settings.getByRole("alert")).toContainText("Bulk save refused");
-      await expect(settings.locator(".specialist-card").filter({ hasText: "先保存的专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "false");
-      await expect(settings.locator(".specialist-card").filter({ hasText: "失败的专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "true");
+      await expect(settings.getByRole("alert")).toContainText("以下专家更新失败：先失败的专家。可重试更新剩余专家。");
+      await expect(settings.locator(".specialist-card").filter({ hasText: "先失败的专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "true");
+      await expect(settings.locator(".specialist-card").filter({ hasText: "后保存的专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "false");
     });
   });
 

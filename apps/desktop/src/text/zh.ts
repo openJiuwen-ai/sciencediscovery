@@ -2774,6 +2774,7 @@ export const ZH = {
         view: (name: string) => `查看专家「${name}」`, back: "返回", details: "专家详情",
         created: "专家创建成功！", updated: "专家已保存。", deleted: "专家已删除。",
         retry: "点击重试", saving: "正在保存…",
+        bulkFailed: (names: string) => `以下专家更新失败：${names}。可重试更新剩余专家。`,
         emptySpecific: "未选择任何技能或 MCP 服务：该专家将不使用这些能力。",
         confirm: "确定", selectedCount: (count: number) => `已选中 ${count} 个`,
         unavailableCapability: (id: string) => `不可用能力：${id}`,
