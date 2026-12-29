@@ -34,7 +34,6 @@ import { execFile } from "node:child_process";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 import {
-  annotateBlocked,
   annotateNote,
   api,
   apiOk,
@@ -308,7 +307,7 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       // Auxiliary: the real availability control plane deduplicates concurrent
       // prepare requests and recovers after a failed prepare.
       await runAvailabilityConcurrencyAux();
-      annotateNote(info, "installed external-URL mode has canInitialize:false; concurrent init is exercised on the real EvolveAvailability control-plane path (product confirmation #1).");
+      annotateNote(info, "installed external-URL mode has canInitialize:false; concurrent init is exercised on the real EvolveAvailability control-plane path.");
 
       // Real minimal design/search probe after the concurrent operations.
       const title = "M10 REQ-01 运行时探测";
@@ -316,26 +315,19 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       await openSeededSession(win, title);
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-01 最小运行时探测" });
       const run = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-01 runtime probe", 180_000);
-      if (run) {
-        await waitForRunExpanded(client, run.id, 180_000);
-        const card = win.locator(".evolve-runs .evolve-run-open").first();
-        await expect(card).toBeVisible({ timeout: 60_000 });
-        await card.click();
-        await expect(win.locator("#evolve-panel-title")).toBeVisible({ timeout: 60_000 });
-        await stopRunIfActive(client, sessionId, run.id);
-        const terminal = await waitForRunTerminal(client, sessionId, run.id, 180_000);
-        expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
-        const events = await apiOk(client, `/api/evolve/runs/${encodeURIComponent(run.id)}/events`) as any[];
-        expect(events.some((record) => record.event?.type === "search_started")).toBe(true);
-        expect(events.some((record) => record.event?.type === "expanded")).toBe(true);
-        const runsNow = await listEvolveRuns(client, sessionId);
-        expect(runsNow.filter((entry) => entry.id === run.id)).toHaveLength(1);
-      } else {
-        const dialog = await openEvolveDialog(win);
-        await dialog.getByLabel("任务描述").fill("REQ-01 探测能力受限");
-        await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeEnabled();
-        await dialog.getByRole("button", { name: "取消", exact: true }).click();
-      }
+      await waitForRunExpanded(client, run.id, 180_000);
+      const card = win.locator(".evolve-runs .evolve-run-open").first();
+      await expect(card).toBeVisible({ timeout: 60_000 });
+      await card.click();
+      await expect(win.locator("#evolve-panel-title")).toBeVisible({ timeout: 60_000 });
+      await stopRunIfActive(client, sessionId, run.id);
+      const terminal = await waitForRunTerminal(client, sessionId, run.id, 180_000);
+      expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
+      const events = await apiOk(client, `/api/evolve/runs/${encodeURIComponent(run.id)}/events`) as any[];
+      expect(events.some((record) => record.event?.type === "search_started")).toBe(true);
+      expect(events.some((record) => record.event?.type === "expanded")).toBe(true);
+      const runsNow = await listEvolveRuns(client, sessionId);
+      expect(runsNow.filter((entry) => entry.id === run.id)).toHaveLength(1);
       expect(tracker.initPosts).toHaveLength(0);
 
       // Restart the primary instance on the same dataDir: status, history and
@@ -429,7 +421,7 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       await expect(win.locator("#composer-textarea")).toHaveValue("REQ-02 已填草稿");
 
       // Stop only the evolve sidecar; API/HyperBot stay alive.
-      const killed = killEvolveSidecar();
+      const killed = killEvolveSidecar(epoch!);
       expect(killed.pids.length, "an evolve sidecar process was identified").toBeGreaterThan(0);
       await waitForEvolveState(client, "error", 120_000);
       const errorStatus = await api(client, "/api/evolve/status");
@@ -504,18 +496,14 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       await expect(recoveredDialog).toBeHidden();
       await win.getByRole("button", { name: "发送", exact: true }).click();
       const run = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-02 recovery probe", 180_000);
-      if (run) {
-        await waitForRunExpanded(client, run.id, 180_000);
-        await stopRunIfActive(client, sessionId, run.id);
-        const terminal = await waitForRunTerminal(client, sessionId, run.id, 180_000);
-        expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
-        const runs = await listEvolveRuns(client, sessionId);
-        expect(runs.filter((entry) => entry.id === run.id)).toHaveLength(1);
-      } else {
-        await expect(win.locator(".app-shell")).toBeVisible();
-      }
+      await waitForRunExpanded(client, run.id, 180_000);
+      await stopRunIfActive(client, sessionId, run.id);
+      const terminal = await waitForRunTerminal(client, sessionId, run.id, 180_000);
+      expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
+      const runs = await listEvolveRuns(client, sessionId);
+      expect(runs.filter((entry) => entry.id === run.id)).toHaveLength(1);
       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
-      annotateNote(info, "Installed external-URL mode cannot construct not_initialized/installing; mock E2E-M10-01/03/04 cover those state flows (product confirmation #1).");
+      annotateNote(info, "Installed external-URL mode cannot construct not_initialized/installing; mock E2E-M10-01/03/04 cover those state flows.");
     } finally {
       await closeClient(client, stub, workRoot).catch(() => undefined);
       if (epoch !== undefined) await waitForEpochFree(epoch, 30_000).catch(() => undefined);
@@ -627,26 +615,22 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       const sentPayload = JSON.parse(messagePosts[0]!) as { content?: string };
       expect((sentPayload.content?.split("--allow-direct").length ?? 0) - 1, "the sent command carries the flag once").toBe(1);
       const run = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-04 confirmed direct run", 180_000);
-      if (run) {
-        const events = await waitForEvents(client, run.id, (list) => list.some((record) => record.event?.type === "expanded"), 180_000);
-        expect(events.some((record) => record.event?.type === "evaluated")).toBe(true);
-        const marker = await (async () => {
-          for (let attempt = 0; attempt < 120; attempt += 1) {
-            const text = await readFile(markerPath, "utf8").catch(() => "");
-            if (text.trim() !== "") return text;
-            await sleep(500);
-          }
-          return "";
-        })();
-        expect(marker, "the confirmed direct candidate executed in the isolated workRoot").toContain("shard");
-        await stopRunIfActive(client, sessionId, run.id);
-        const terminal = await waitForRunTerminal(client, sessionId, run.id, 180_000);
-        expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
-        const runJson = await readRunJson(dataDir, run.id);
-        expect(runJson.goal?.allowUnisolated, "the goal records the per-run direct consent").toBe(true);
-      } else {
-        annotateBlocked(info, "REQ-04 direct candidate execution was not observable because loopback create_evolve_run did not create a run");
-      }
+      const events = await waitForEvents(client, run.id, (list) => list.some((record) => record.event?.type === "expanded"), 180_000);
+      expect(events.some((record) => record.event?.type === "evaluated")).toBe(true);
+      const marker = await (async () => {
+        for (let attempt = 0; attempt < 120; attempt += 1) {
+          const text = await readFile(markerPath, "utf8").catch(() => "");
+          if (text.trim() !== "") return text;
+          await sleep(500);
+        }
+        return "";
+      })();
+      expect(marker, "the confirmed direct candidate executed in the isolated workRoot").toContain("shard");
+      await stopRunIfActive(client, sessionId, run.id);
+      const terminal = await waitForRunTerminal(client, sessionId, run.id, 180_000);
+      expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
+      const runJson = await readRunJson(dataDir, run.id);
+      expect(runJson.goal?.allowUnisolated, "the goal records the per-run direct consent").toBe(true);
       // After sending, no residual authorization is stored in the draft store.
       await win.waitForTimeout(500);
       expect(await storageContains(win, "--allow-direct")).toBe(false);
@@ -792,7 +776,6 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
         timeout: 30_000,
       }).toBeGreaterThanOrEqual(1);
       const run1 = await waitForLiveRunOrBlock(client, sessionA, info, "REQ-15 double-click start", 180_000);
-      if (!run1) return;
       await win.waitForTimeout(1_500);
       const runsAfterStart = await listEvolveRuns(client, sessionA);
       if (runsAfterStart.length !== 1) violations.push(`double-click produced ${runsAfterStart.length} evolve runs`);
@@ -1084,7 +1067,7 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       if (await snapshotSettings.isVisible().catch(() => false)) {
         const snapshotDialog = await openEvolveDialog(win);
         if (await snapshotDialog.locator(".evolve-create-blocked").count() === 0) {
-          annotateNote(info, "Evidence snapshot create dialog allows placing a task before send is refused with a read-only toast (product confirmation #7); no message/run/candidate is started.");
+          annotateNote(info, "Evidence snapshot create dialog allows placing a task before send is refused with a read-only toast; no message/run/candidate is started.");
         }
         await snapshotDialog.getByLabel("任务描述").fill("快照新实验");
         if (await snapshotDialog.getByRole("button", { name: "填入输入框" }).isEnabled().catch(() => false)) {

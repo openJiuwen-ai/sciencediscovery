@@ -26,7 +26,6 @@ import { join } from "node:path";
 import { expect, test, type TestInfo } from "@playwright/test";
 
 import {
-  annotateBlocked,
   annotateNote,
   api,
   apiOk,
@@ -126,7 +125,6 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
       const sessionId = await createUiSession(win, client, profileId, title);
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-10 真实预算用尽任务" });
       const run = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-10 budget run", 240_000);
-      if (!run) return;
       const terminal = await waitForRunTerminal(client, sessionId, run.id, 300_000);
       expect(terminal.status, "the real token gate ends as budget_exhausted").toBe("budget_exhausted");
       expect(["succeeded", "failed", "stopped"]).not.toContain(terminal.status);
@@ -191,7 +189,7 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
       expect(await listEvolveRuns(client, sessionId)).toHaveLength(runsAtTerminal.length);
       expect(stub.calls(), "reloaded history performs no model call").toBe(callsAtTerminal);
       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
-      annotateNote(info, "Whether budget_exhausted may be retried manually is pending product confirmation #4; no automatic retry or new run is asserted.");
+      annotateNote(info, "Manual retry of a budget_exhausted run is not asserted; no automatic retry or new run is observed.");
     } finally {
       await closeClient(client, stub, workRoot).catch(() => undefined);
       if (epoch !== undefined) await waitForEpochFree(epoch, 30_000).catch(() => undefined);
@@ -233,7 +231,6 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
       const sessionId = await createUiSession(win, client, profileId, title);
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-11 断流重连任务" });
       const run = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-11 stream run", 240_000);
-      if (!run) return;
       await waitForEvents(client, run.id, (events) => events.some((record) => record.event?.type === "expanded"), 180_000);
       // A run started from the UI opens its panel automatically, which mounts
       // the stream subscription. Collapse it so the route below observes the
@@ -392,13 +389,12 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
       // Phase A: only the evolve sidecar is killed mid-search.
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-12 sidecar 中断任务" });
       const run1 = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-12 sidecar run", 240_000);
-      if (!run1) return;
       const partialEvents = await waitForEvents(client, run1.id, (events) =>
         events.some((record) => record.event?.type === "expanded" && typeof record.event?.codeHash === "string"), 180_000);
       const firstExpanded = partialEvents.find((record) => record.event?.type === "expanded")!.event;
       const candidateBefore = String((await api(client, `/api/evolve/runs/${encodeURIComponent(run1.id)}/candidates/${encodeURIComponent(firstExpanded.codeHash)}`)).body?.source ?? "");
       await waitForSessionTurnTerminal(client, sessionId, 120_000);
-      const killed = killEvolveSidecar();
+      const killed = killEvolveSidecar(epoch!);
       expect(killed.pids.length, "the evolve sidecar process was identified").toBeGreaterThan(0);
       const terminal1 = await waitForRunTerminal(client, sessionId, run1.id, 180_000);
       expect(terminal1.status, "a dead sidecar fails the active run instead of faking success").toBe("failed");
@@ -502,7 +498,7 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
       // project id across the crash.
       const detailAfter = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { projectId?: string };
       expect(detailAfter.projectId).toBe(projectId);
-      annotateBlocked(info, "Windows sleep/wake adoption is capability-gated on this runner and was not simulated; the explicit restart and force-kill adopt paths were asserted.");
+      annotateNote(info, "Windows sleep/wake adoption was not simulated on this runner; the explicit restart and force-kill adopt paths were asserted.");
       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
     } finally {
       await closeClient(client, stub, workRoot).catch(() => undefined);
@@ -593,7 +589,6 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
         task: "REQ-13 第一次失败任务",
       });
       const run1 = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-13 failing run 1", 240_000);
-      if (!run1) return;
       const terminal1 = await waitForRunTerminal(client, sessionId, run1.id, 240_000);
       expect(terminal1.status, "a real evaluator crash fails the run").toBe("failed");
       const events1 = await apiOk(client, `/api/evolve/runs/${encodeURIComponent(run1.id)}/events`) as any[];
@@ -832,8 +827,7 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       const callsAtSeeded = stub.calls();
 
       // Corrupt run.json: list/read stays usable and retrying creates no dirty
-      // run. The strict clean-4xx refusal is tracked by issue #3085 and
-      // archived in issue-tests-m10-final.
+      // run. The strict clean-4xx refusal is tracked by issue #3085.
       const edgeRuns = await apiOk(client, `/api/evolve/runs?sessionId=${encodeURIComponent(edgeSession)}`) as Array<{ id: string }>;
       expect(edgeRuns.some((run) => run.id === f1.runId)).toBe(true);
       const runsBeforeCorruptRetry = edgeRuns.length;
@@ -917,7 +911,7 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       expect(pageErrors).toEqual([]);
       scanSecrets(await win2.locator("body").innerText(), [client.apiToken, stub.apiToken]);
       scanSecrets(JSON.stringify([corruptRetry, edgeRuns, edgeEvents]), [client.apiToken, stub.apiToken]);
-      annotateNote(info, "The corrupt run.json lacks scorecard.criteria; the strict clean-4xx retry refusal is tracked by issue #3085 and archived in issue-tests-m10-final.");
+      annotateNote(info, "The corrupt run.json lacks scorecard.criteria; the strict clean-4xx retry refusal is tracked by issue #3085.");
       if (corruptRunFile && process.platform === "win32") spawnSync("attrib", ["-R", corruptRunFile], { windowsHide: true });
     } finally {
       if (corruptRunFile && process.platform === "win32") spawnSync("attrib", ["-R", corruptRunFile], { windowsHide: true });
@@ -974,7 +968,6 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       // active search alive; reopening shows the same progress.
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-14 隐藏到托盘任务" });
       const run1 = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-14 tray run", 240_000);
-      if (!run1) return;
       await waitForEvents(client, run1.id, (events) => events.some((record) => record.event?.type === "expanded"), 180_000);
       const liveCard = win.locator(".evolve-run-card").filter({ hasText: "M10 REQ-14" }).first();
       await expect(liveCard.locator(".evolve-run-state")).toHaveText("正在优化", { timeout: 30_000 });
@@ -1087,7 +1080,7 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       expect((await listEvolveRuns(client, sessionId)).filter((run) => run.retryOfRunId === run2!.id)).toHaveLength(1);
       expect((await listEvolveRuns(client, sessionId)).find((run) => run.id === run2!.id)?.status).toBe("failed");
       expect(directChildProcesses(oldPid2).length, "no orphan child processes remain after the crash").toBe(0);
-      annotateBlocked(info, "Windows sleep/wake lifecycle is capability-gated on this runner and was not simulated; tray hide, explicit exit and force kill were exercised.");
+      annotateNote(info, "Windows sleep/wake lifecycle was not simulated on this runner; tray hide, explicit exit and force kill were exercised.");
 
       // Phase D: seeded stopped/failed/budget/retry history stays consistent
       // across restart and renders six-state controls without new execution.

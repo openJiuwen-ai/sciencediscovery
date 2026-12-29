@@ -23,7 +23,6 @@ import { readdirSync } from "node:fs";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 import {
-  annotateBlocked,
   annotateNote,
   api,
   apiOk,
@@ -280,10 +279,6 @@ test.describe("packaged-m10-evolve-windows-design (windows-amd64)", { tag: tags 
       expect(inputA.baseline).toBe(baselineA);
       expect(inputA.editable).toEqual(["window"]);
       const runA = await waitForLiveRunOrBlock(client, sessionA, info, "REQ-03 Session A run", 180_000);
-      if (!runA) {
-        expect(postsA).toHaveLength(1);
-        return;
-      }
       await waitForRunExpanded(client, runA.id, 180_000);
       await stopRunIfActive(client, sessionA, runA.id, 180_000);
       const terminalA = await waitForRunTerminal(client, sessionA, runA.id, 240_000);
@@ -322,10 +317,6 @@ test.describe("packaged-m10-evolve-windows-design (windows-amd64)", { tag: tags 
       expect(inputB.baseline).toBe(baselineB);
       expect(inputB.editable).toEqual(["capacity"]);
       const runB = await waitForLiveRunOrBlock(client, sessionB, info, "REQ-03 Session B run", 240_000);
-      if (!runB) {
-        expect(postsB).toHaveLength(1);
-        return;
-      }
       await waitForRunExpanded(client, runB.id, 240_000);
       await stopRunIfActive(client, sessionB, runB.id, 180_000);
       const terminalB = await waitForRunTerminal(client, sessionB, runB.id, 240_000);
@@ -587,7 +578,7 @@ test.describe("packaged-m10-evolve-windows-design (windows-amd64)", { tag: tags 
       await waitIdle();
 
       // 3) Non-progressing increasing steps must stop within a bounded number
-      // of automatic paid turns (threshold pending product confirmation #3).
+      // of automatic paid turns; the paid-turn bound itself is tracked by issue #3084.
       let autoTurns = 0;
       stub.setResponder((messages) => {
         const last = lastUserText(messages);
@@ -693,18 +684,14 @@ test.describe("packaged-m10-evolve-windows-design (windows-amd64)", { tag: tags 
       });
       await sendDesignViaDialog(win, { confirm: false, task: "搜索出现边界" });
       const searchRun = await waitForLiveRunOrBlock(client, searchSession, info, "REQ-05 search appeared", 180_000);
-      if (searchRun) {
-        await expect.poll(() => searchContents().filter((post) => post.clientOrigin === "auto_continue").length, { timeout: 60_000 }).toBe(1);
-        await expect(win.locator('.evolve-stall[data-reason="stopped"]')).toHaveCount(0);
-        await win.waitForTimeout(1_000);
-        expect(searchContents().filter((post) => post.clientOrigin === "auto_continue")).toHaveLength(1);
-        await stopRunIfActive(client, searchSession, searchRun.id, 120_000);
-      } else {
-        annotateBlocked(info, "search appeared after auto card was not observable because loopback create_evolve_run did not create a run");
-      }
+      await expect.poll(() => searchContents().filter((post) => post.clientOrigin === "auto_continue").length, { timeout: 60_000 }).toBe(1);
+      await expect(win.locator('.evolve-stall[data-reason="stopped"]')).toHaveCount(0);
+      await win.waitForTimeout(1_000);
+      expect(searchContents().filter((post) => post.clientOrigin === "auto_continue")).toHaveLength(1);
+      await stopRunIfActive(client, searchSession, searchRun.id, 120_000);
       expect(violations, violations.join("; ")).toEqual([]);
       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
-      annotateNote(info, "The global paid automatic-turn bound is tracked by issue #3084 and its strict assertion is archived in issue-tests-m10-final.");
+      annotateNote(info, "The global paid automatic-turn bound is tracked by issue #3084.");
     } finally {
       await closeClient(client, stub, workRoot).catch(() => undefined);
       if (epoch !== undefined) await waitForEpochFree(epoch, 30_000).catch(() => undefined);

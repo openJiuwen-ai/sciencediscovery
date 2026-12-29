@@ -98,14 +98,6 @@ export function requireWindowsProcessTools(info: TestInfo): void {
   }
 }
 
-/** Mark a sub-step that could not be exercised because a capability was not
- *  observed (for example loopback tool calling or a sidecar child process).
- *  The rest of the case still runs and asserts whatever it can. */
-export function annotateBlocked(info: TestInfo, reason: string): void {
-  info.annotations.push({ type: "BLOCKED", description: reason });
-  console.log(`M10 BLOCKED substep: ${reason}`);
-}
-
 export function annotateNote(info: TestInfo, description: string): void {
   info.annotations.push({ type: "NOTE", description });
 }
@@ -1068,17 +1060,23 @@ ConvertTo-Json -InputObject $items -Compress -Depth 3`;
   return Array.isArray(parsed) ? parsed as Array<{ CommandLine?: string; Name?: string; ParentProcessId?: number; ProcessId?: number }> : [parsed as { CommandLine?: string; Name?: string; ParentProcessId?: number; ProcessId?: number }];
 }
 
-export function evolveSidecarProcesses(): Array<{ CommandLine?: string; Name?: string; ParentProcessId?: number; ProcessId?: number }> {
+export function evolveSidecarProcesses(epoch: number): Array<{ CommandLine?: string; Name?: string; ParentProcessId?: number; ProcessId?: number }> {
+  requireWindowsProcessToolsForCall();
+  const port = portsForEpoch(epoch).evolvePort;
   return queryWindowsProcesses(
-    "$_.CommandLine -and ($_.CommandLine -match 'sciencediscovery_evolve\\.server' -or ($_.Name -match '^sd-services(\\.exe)?$' -and $_.CommandLine -match '(?i)\\b(evolve|sciencediscovery_evolve)\\b'))",
+    `$_.ProcessId -in @(Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique) -and $_.CommandLine -and ($_.CommandLine -match 'sciencediscovery_evolve\\.server' -or ($_.Name -match '^sd-services(\\.exe)?$' -and $_.CommandLine -match '(?i)\\b(evolve|sciencediscovery_evolve)\\b'))`,
   );
 }
 
-/** Kill only the frozen Evolve sidecar process tree; the API/Runner/shell are
- *  left alone. Returns the pids it matched (empty if none were found). */
-export function killEvolveSidecar(): { pids: number[]; processes: Array<{ Name?: string; ProcessId?: number }> } {
+/** Kill only the frozen Evolve sidecar process tree owned by the current test
+ *  launch (the listener on this epoch's evolve port); the API/Runner/shell and
+ *  any sidecar from another ScienceDiscovery instance are left alone. Returns
+ *  the pids it matched (empty if none were found). */
+export function killEvolveSidecar(epoch: number): { pids: number[]; processes: Array<{ Name?: string; ProcessId?: number }> } {
   requireWindowsProcessToolsForCall();
-  const script = `$matches = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and ($_.CommandLine -match 'sciencediscovery_evolve\\.server' -or ($_.Name -match '^sd-services(\\.exe)?$' -and $_.CommandLine -match '(?i)\\b(evolve|sciencediscovery_evolve)\\b')) })
+  const port = portsForEpoch(epoch).evolvePort;
+  const script = `$listeners = @(Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+$matches = @(Get-CimInstance Win32_Process | Where-Object { $listeners -contains $_.ProcessId -and $_.CommandLine -and ($_.CommandLine -match 'sciencediscovery_evolve\\.server' -or ($_.Name -match '^sd-services(\\.exe)?$' -and $_.CommandLine -match '(?i)\\b(evolve|sciencediscovery_evolve)\\b')) })
 $items = @($matches | ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; ParentProcessId = $_.ParentProcessId; Name = $_.Name; CommandLine = $_.CommandLine } })
 foreach ($proc in $matches) { & taskkill.exe /PID $proc.ProcessId /T /F | Out-Null }
 ConvertTo-Json -InputObject $items -Compress -Depth 3`;
@@ -1491,15 +1489,15 @@ export function scriptedLiveStub(options: ScriptedLiveOptions): StubResponder {
   };
 }
 
-/** Wait for a live design turn to create its evolve run. If the loopback tool
- *  path is not available, record a BLOCKED substep and return undefined. */
+/** Wait for a live design turn to create its evolve run. The loopback model is
+ *  test-owned, so a missing run is a failure rather than a passing subtrace. */
 export async function waitForLiveRunOrBlock(
   client: PackagedClientHandle,
   sessionId: string,
   info: TestInfo,
   label: string,
   timeoutMs = 180_000,
-): Promise<any | undefined> {
+): Promise<any> {
   const deadline = Date.now() + timeoutMs;
   let lastSessionStatus = "";
   while (Date.now() < deadline) {
@@ -1512,14 +1510,16 @@ export async function waitForLiveRunOrBlock(
       if (["completed", "failed", "cancelled", "interrupted"].includes(String(latest.status))) {
         const again = await listEvolveRuns(client, sessionId).catch(() => []);
         if (again.length > 0) return again[0];
-        annotateBlocked(info, `${label}: loopback create_evolve_run created no run (design turn ${lastSessionStatus})`);
-        return undefined;
+        const reason = `${label}: loopback create_evolve_run created no run (design turn ${lastSessionStatus})`;
+        info.annotations.push({ type: "FAILURE", description: reason });
+        throw new Error(reason);
       }
     }
     await sleep(1_500);
   }
-  annotateBlocked(info, `${label}: no evolve run appeared within ${timeoutMs}ms (last session run ${lastSessionStatus || "none"})`);
-  return undefined;
+  const reason = `${label}: no evolve run appeared within ${timeoutMs}ms (last session run ${lastSessionStatus || "none"})`;
+  info.annotations.push({ type: "FAILURE", description: reason });
+  throw new Error(reason);
 }
 
 export function readCasText(dataDir: string, rawHash: string): string | undefined {
