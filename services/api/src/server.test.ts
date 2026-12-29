@@ -5839,6 +5839,68 @@ test("a refused upload answers with the count and the package shape, not just th
   assert.deepEqual(shape.details?.refusal, { reason: "missing-root" });
 });
 
+test("POST /api/skills/import answers 400 for empty files and malformed multipart uploads", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `skill-import-malformed-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+
+  const cases: Array<{ contentType?: string; expected: string; payload: string }> = [
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import file is empty",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"empty.zip\"\r\nContent-Type: application/zip\r\n\r\n\r\n--skill-boundary--\r\n",
+    },
+    {
+      contentType: "multipart/form-data",
+      expected: "Skill import must be multipart/form-data with a valid boundary",
+      payload: "garbled upload without a boundary",
+    },
+    {
+      contentType: "text/plain",
+      expected: "Skill import must be multipart/form-data with a valid boundary",
+      payload: "not multipart at all",
+    },
+    {
+      contentType: `multipart/form-data; boundary=${"b".repeat(201)}`,
+      expected: "Skill import must be multipart/form-data with a valid boundary",
+      payload: "--abc\r\n",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import multipart body is malformed",
+      payload: "--skill-boundaryX",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import multipart headers are malformed",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skill.zip\"",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import multipart body has no closing boundary",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skill.zip\"\r\n\r\nzip-bytes",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import must contain one file field",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\nmetadata\r\n--skill-boundary--\r\n",
+    },
+  ];
+
+  for (const { contentType, expected, payload } of cases) {
+    const headers: Record<string, string> = { ...authorization };
+    if (contentType !== undefined) headers["content-type"] = contentType;
+    const response = await fetch(`${origin}/api/skills/import`, { body: payload, headers, method: "POST" });
+    const text = await response.text();
+    const body = JSON.parse(text) as { error?: string };
+    assert.equal(response.status, 400, `${contentType ?? "no content-type"}: ${text}`);
+    assert.equal(body.error, expected);
+    assert.deepEqual(Object.keys(body), ["error"]);
+    assert.doesNotMatch(text, /\n\s+at\s/);
+  }
+});
+
 test("ART-001 a missing artifact version answers 404 on provenance and diff like content", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `artifact-version-missing-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
