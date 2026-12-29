@@ -53,6 +53,7 @@ const RETRYABLE_RUN_FAILURES: ReadonlySet<string> = new Set([
   "stream-dropped",
   "stream-unreadable",
   "transport-error",
+  "evolve-unavailable",
   "invalid-tool-call",
   "unauthorized",
 ]);

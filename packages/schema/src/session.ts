@@ -970,6 +970,7 @@ export const RUN_FAILURE_CODES = [
   "SESSION_MODEL_UNAVAILABLE",
   "content-policy",
   "context-window-exceeded",
+  "evolve-unavailable",
   "invalid-tool-call",
   "model-credential-missing",
   "hyperbot-unconfigured",

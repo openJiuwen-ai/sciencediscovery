@@ -1747,20 +1747,29 @@ test("a queued /evolve-design run fails before dispatch without a model call whe
   assert.equal(failed.prompt, evolveContent, "the queued prompt remains on the failed record for retry");
   assert.equal(failed.startedAt, undefined, "the refused run never started executing");
   assert.ok(failed.finishedAt, "the failed run has a terminal timestamp");
-  assert.equal(failed.userMessageId, undefined, "no message was written for the refused design");
+  assert.ok(failed.userMessageId, "the failed run names the persisted user message for retry");
   assert.equal(failed.sendNowRequestedAt, undefined);
   assert.equal(requests.length, 1, "the refused evolve design made no model call");
   assert.ok(!requests.some((request) => request.messages?.some((message) =>
     message.role === "user" && typeof message.content === "string" && message.content.includes("/evolve-design"))),
   "the evolve command was never handed to the model");
   const detail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
-  assert.ok(!detail.body.messages.some((message) => message.content.includes("/evolve-design")),
-    "no transcript row was written for the refused design");
+  const persisted = detail.body.messages.filter((message) => message.id === failed.userMessageId);
+  assert.equal(persisted.length, 1, "the refused question was persisted exactly once");
+  assert.equal(persisted[0]?.role, "user");
+  assert.equal(persisted[0]?.content, evolveContent);
+  assert.equal(persisted[0]?.kind, "message");
+  assert.equal(detail.body.messages.filter((message) => message.content.includes("/evolve-design")).length, 1,
+    "no duplicate transcript row was written for the refused design");
   const events = await listRunEvents(origin, sessionId, queued.id);
   assert.ok(!events.some((record) => record.event.type === "run.started"),
     "the scheduler never moved the refused design to running");
-  assert.ok(events.some((record) => record.event.type === "run.status" && record.event.status === "failed"),
-    "the queued run's wire reports a terminal failure");
+  const failedEvent = events.find((record) => record.event.type === "run.failed")?.event;
+  assert.equal(failedEvent?.type === "run.failed" ? failedEvent.errorCode : undefined, "evolve-unavailable",
+    "the failure event carries the dedicated readiness class");
+  assert.ok(events.some((record) => record.event.type === "run.status" && record.event.status === "failed"
+    && record.event.run?.userMessageId === failed.userMessageId),
+  "the queued run's wire reports a terminal failure naming the persisted message");
   const ended = await Promise.race([
     queuedWireText.then((text) => ({ text, ended: true })),
     delay(5000).then(() => ({ text: "", ended: false })),
@@ -1769,7 +1778,7 @@ test("a queued /evolve-design run fails before dispatch without a model call whe
   assert.ok(parseSseEvents(ended.text).some((event) => event.type === "run.status" && event.status === "failed"));
 });
 
-test("a queued /evolve-design boundary delivery fails without writing a message or calling the model when unready", async (context) => {
+test("a queued /evolve-design boundary delivery persists its question and fails without a model call when unready", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `evolve-delivery-gate-${randomUUID()}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -1821,13 +1830,19 @@ test("a queued /evolve-design boundary delivery fails without writing a message 
   assert.equal(failed.body.error,
     "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
   assert.equal(failed.body.prompt, evolveContent, "the queued prompt stays recoverable on the failed record");
-  assert.equal(failed.body.userMessageId, undefined, "no delivered message was written");
+  assert.ok(failed.body.userMessageId, "the failed delivery names the persisted user message");
   assert.equal(failed.body.deliveryMessageId, undefined, "the claimed delivery id was cleared");
   assert.equal(failed.body.sendNowRequestedAt, undefined);
   assert.equal(failed.body.consumedByRunId, undefined, "the active turn did not consume the design");
   const detail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
-  assert.ok(!detail.body.messages.some((message) => message.content.includes("/evolve-design")),
-    "the boundary delivery wrote no transcript row");
+  const persisted = detail.body.messages.filter((message) => message.id === failed.body.userMessageId);
+  assert.equal(persisted.length, 1, "the refused delivery persisted its question exactly once");
+  assert.equal(persisted[0]?.role, "user");
+  assert.equal(persisted[0]?.content, evolveContent);
+  assert.equal(detail.body.messages.filter((message) => message.content.includes("/evolve-design")).length, 1,
+    "the boundary delivery did not duplicate the transcript row");
+  const events = await listRunEvents(origin, sessionId, queued.body.id);
+  assert.ok(events.some((record) => record.event.type === "run.failed" && record.event.errorCode === "evolve-unavailable"));
   assert.equal(requests.length, 1, "no model call was made for the refused delivery");
 
   modelServer.release();
@@ -1887,6 +1902,14 @@ test("send-now dispatch of a queued /evolve-design run fails before execution wh
     "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
   assert.equal(failed.prompt, evolveContent, "send-now preserves the queued prompt on the failed record");
   assert.equal(failed.startedAt, undefined, "send-now did not start the refused design");
+  assert.ok(failed.userMessageId, "send-now names the persisted user message for retry");
+  const detail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+  const persisted = detail.body.messages.filter((message) => message.id === failed.userMessageId);
+  assert.equal(persisted.length, 1, "send-now persisted the question once");
+  assert.equal(persisted[0]?.content, evolveContent);
+  assert.equal(detail.body.messages.filter((message) => message.content.includes("/evolve-design")).length, 1);
+  const events = await listRunEvents(origin, sessionId, queued.body.id);
+  assert.ok(events.some((record) => record.event.type === "run.failed" && record.event.errorCode === "evolve-unavailable"));
   assert.equal(requests.length, 1, "send-now made no model call for the refused design");
 });
 

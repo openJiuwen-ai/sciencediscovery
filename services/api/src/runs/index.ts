@@ -1124,27 +1124,44 @@ async function evolveDispatchRefusal(
   }
 }
 
-/** Fail a queued run before execution with a recorded reason. The prompt and
- *  request stay on the record for retry; no message is written and no model
- *  turn starts. */
+/** Fail a queued run before execution with a recorded reason.
+ *
+ *  The question is persisted under the message id the failed run names — the
+ *  same persistence a normal execution performs (references, annotations and
+ *  client-origin kind) — so the transcript anchors the failure, Desktop offers
+ *  its Retry control, and a pressed delivery bubble can retire. The message
+ *  write is idempotent by id, and only the caller that atomically moved the run
+ *  out of `queued` writes it or publishes terminal events. No model turn starts. */
 async function failQueuedRunBeforeExecution(
   store: SessionStore,
   sessionId: string,
-  runId: string,
+  queuedRun: SessionRun,
   message: string,
 ): Promise<SessionRun | undefined> {
-  const failed = await store.failQueuedSessionRun(sessionId, runId, message);
+  const failed = await store.failQueuedSessionRun(sessionId, queuedRun.id, message);
   if (failed === undefined) return undefined;
-  endChatTiming(runId);
-  runLog.warn("run_failed_before_execution", { errorMessage: message, runId, sessionId });
+  const content = failed.automaticWake || failed.configurationContinuation || failed.configurationResume
+    ? ""
+    : failed.prompt.trim();
+  const kind: ChatMessage["kind"] = failed.configurationContinuation || failed.configurationResume
+    ? "configuration_notice"
+    : failed.notificationDelivery !== undefined && content === ""
+      ? "wake_notice"
+      : failed.clientOrigin === undefined ? "message" : "auto_continue_notice";
+  // Persist before any terminal event so a reader that reacts to run.failed /
+  // run.status already finds the user row and its userMessageId on the record.
+  await store.appendMessage(sessionId, "user", content, undefined,
+    failed.references, failed.annotationIds, kind, undefined, undefined, undefined, failed.userMessageId);
+  endChatTiming(failed.id);
+  runLog.warn("run_failed_before_execution", { errorMessage: message, runId: failed.id, sessionId });
   try {
-    await publishRunEvent(store, sessionId, runId, {
+    await publishRunEvent(store, sessionId, failed.id, {
       error: message,
-      errorCode: classifyRunFailure(new Error(message)),
+      errorCode: "evolve-unavailable",
       files: await terminalWorkspaceFiles(store, sessionId),
       type: "run.failed",
     });
-    await publishRunEvent(store, sessionId, runId, {
+    await publishRunEvent(store, sessionId, failed.id, {
       reason: message,
       run: failed,
       status: failed.status,
@@ -1153,7 +1170,7 @@ async function failQueuedRunBeforeExecution(
   } catch (error) {
     runLog.warn("run_failure_event_publish_failed", {
       errorMessage: shortErrorMessage(runFailureMessage(error)),
-      runId,
+      runId: failed.id,
       sessionId,
     });
   }
@@ -2201,7 +2218,7 @@ async function executeAgentRun(
           if (claimed === undefined || claimed.deliveryMessageId === undefined) continue;
           const evolveRefusal = await evolveDispatchRefusal(evolve, entry.prompt);
           if (evolveRefusal !== undefined) {
-            await failQueuedRunBeforeExecution(store, sessionId, entry.id, evolveRefusal);
+            await failQueuedRunBeforeExecution(store, sessionId, claimed, evolveRefusal);
             continue;
           }
           // A queued message consumed by the running answer never starts its own
@@ -5243,7 +5260,7 @@ export async function deliverSessionRunBySteer(
     }
     const evolveRefusal = await evolveDispatchRefusal(evolve, target.prompt);
     if (evolveRefusal !== undefined) {
-      const failed = await failQueuedRunBeforeExecution(store, sessionId, runId, evolveRefusal);
+      const failed = await failQueuedRunBeforeExecution(store, sessionId, target, evolveRefusal);
       if (failed !== undefined) return failed;
       const current = await store.getSessionRun(sessionId, runId);
       if (!current) throw new ApiStatusError(404, "Run not found");
@@ -5787,7 +5804,7 @@ export function scheduleSessionRuns(
         if (!next) return;
         const evolveRefusal = await evolveDispatchRefusal(evolve, queuedRunMessage(next).content);
         if (evolveRefusal !== undefined) {
-          await failQueuedRunBeforeExecution(store, sessionId, next.id, evolveRefusal);
+          await failQueuedRunBeforeExecution(store, sessionId, next, evolveRefusal);
           currentRun = undefined;
           continue;
         }

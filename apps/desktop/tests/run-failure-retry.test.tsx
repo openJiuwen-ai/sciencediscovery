@@ -160,7 +160,8 @@ describe("retry on a failed run (#1844)", () => {
     // Every class whose own copy advises a retry must also offer the control:
     // a card that says "retry" while withholding the button contradicts itself.
     const retryable = ["timeout", "rate-limited", "semantic-error", "server-error",
-      "stream-dropped", "stream-unreadable", "transport-error", "invalid-tool-call", "unauthorized"];
+      "stream-dropped", "stream-unreadable", "transport-error", "evolve-unavailable",
+      "invalid-tool-call", "unauthorized"];
     for (const code of retryable) {
       assert.equal(isRetryableRunFailure(code), true, code);
     }
@@ -348,6 +349,49 @@ describe("retry on a failed run (#1844)", () => {
     assert.ok(control !== undefined, "no retry control on a live run with a pending message");
     await act(async () => { control.props.onClick(); });
     assert.deepEqual(sent, ["把三次测量做成一张图"]);
+  });
+
+  it("offers Retry on a pre-dispatch Evolve readiness failure anchored to its persisted question", async () => {
+    const question: ChatMessage = {
+      content: "/evolve-design --algorithm puct 让压缩比更高",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      id: "q1",
+      kind: "message",
+      role: "user",
+    };
+    const failedRun = {
+      ...emptyRunStream(),
+      error: {
+        code: "evolve-unavailable",
+        message: "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.",
+      },
+      modelName: "m",
+      runId: "r1",
+      status: "failed" as const,
+      terminal: true,
+    };
+    const sent: string[] = [];
+    let renderer: ReactTestRenderer | undefined;
+    await act(async () => {
+      renderer = create(
+        <Conversation
+          client={client}
+          detail={{ id: "session-1", messages: [question] } as unknown as SessionDetail}
+          loading={false}
+          onDecidePermission={() => Promise.resolve()}
+          onRetryMessage={(content: string) => { sent.push(content); }}
+          replays={[{ runId: "r1", state: failedRun, userMessageId: "q1" }]}
+          run={emptyRunStream()}
+          workspaceFiles={[]}
+        />,
+      );
+    });
+    assert.ok(renderer !== undefined);
+    const control = renderer.root.findAll((node) =>
+      node.type === "button" && node.props.className === "run-failure-retry")[0];
+    assert.ok(control !== undefined, "a readiness refusal anchored to its persisted question must offer Retry");
+    await act(async () => { control.props.onClick(); });
+    assert.deepEqual(sent, [question.content]);
   });
 
   it("wires the control to the failed run's own message, and withholds it otherwise", async () => {

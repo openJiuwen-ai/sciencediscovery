@@ -284,6 +284,15 @@ test("a class this build has no wording for is not read at all", () => {
   );
 });
 
+test("the Evolve readiness refusal classifies as evolve-unavailable, not a generic failure", () => {
+  assert.equal(
+    classifyRunFailure(new Error("Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.")),
+    "evolve-unavailable",
+  );
+  const typed = Object.assign(new Error("Evolve runtime is not ready"), { code: "evolve-unavailable" });
+  assert.equal(classifyRunFailure(typed), "evolve-unavailable");
+});
+
 test("what the text names outranks the class the adapter reported", () => {
   // Both signals are computed from the same sentence. A cause the text itself names is
   // the more specific answer, so the reported class is read last and only as a fallback.

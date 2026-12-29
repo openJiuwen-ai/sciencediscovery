@@ -638,7 +638,25 @@ async function recoverAfterRestart(root: string): Promise<SessionStore> {
 test("steer delivery of a queued evolve design fails the row with the readiness error without steering the active turn", async (context) => {
   const fixture = await steerRecoveryFixture(context, "evolve-unready");
   const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
-  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, { prompt: evolveContent });
+  const artifact = await fixture.store.createArtifactVersion({
+    content: { hash: "a".repeat(64), size: 10 },
+    kind: "figure",
+    logicalName: "plot.svg",
+    mediaType: "image/svg+xml",
+    sessionId: fixture.session.id,
+  });
+  const annotation = await fixture.store.createArtifactAnnotation(fixture.session.id, artifact.version.id, {
+    note: "Keep the label readable", x: 0.4, y: 0.6,
+  });
+  const reference = {
+    id: "/tmp/notes.txt", kind: "local_path" as const, label: "notes.txt", path: "/tmp/notes.txt", pathKind: "file" as const,
+  };
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, {
+    annotationIds: [annotation.id],
+    clientOrigin: "auto_continue",
+    prompt: evolveContent,
+    references: [reference],
+  });
   const inbox = new SteerInbox(() => {});
   registerSteerInbox(fixture.active.id, inbox);
   try {
@@ -649,16 +667,31 @@ test("steer delivery of a queued evolve design fails the row with the readiness 
       "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
     assert.equal(delivered.prompt, evolveContent, "the queued prompt remains on the failed record for retry");
     assert.equal(delivered.consumedByRunId, undefined, "the active turn did not consume the design");
-    assert.equal(delivered.userMessageId, undefined, "no steer message was written");
+    assert.ok(delivered.userMessageId, "the failed run names its persisted user question");
     assert.equal(delivered.deliveryMessageId, undefined);
     assert.equal(delivered.sendNowRequestedAt, undefined);
     const messages = await fixture.store.readMessages(fixture.session.id);
-    assert.equal(messages.length, 0, "no steer or user message reached the active turn");
+    assert.equal(messages.length, 1, "the refused question is persisted once as a user message");
+    assert.equal(messages[0]?.id, delivered.userMessageId);
+    assert.equal(messages[0]?.role, "user");
+    assert.equal(messages[0]?.kind, "auto_continue_notice", "the queued client origin is preserved on the persisted row");
+    assert.equal(messages[0]?.content, evolveContent);
+    assert.deepEqual(messages[0]?.references, [reference], "composer references survive the refusal");
+    assert.equal(messages[0]?.annotations?.[0]?.id, annotation.id, "the pending annotation attaches to the persisted row");
+    assert.equal(messages[0]?.annotations?.[0]?.status, "attached");
+    assert.equal(fixture.store.listArtifactAnnotations(fixture.session.id, artifact.version.id)[0]?.attachedMessageId,
+      delivered.userMessageId);
     assert.equal(inbox.pending().length, 0, "nothing was queued into the active steering inbox");
     const events = await fixture.store.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(events.some((record) => record.event.type === "run.failed" && record.event.errorCode === "evolve-unavailable"));
     assert.ok(events.some((record) => record.event.type === "run.status"
-      && record.event.status === "failed" && record.event.reason === delivered.error));
+      && record.event.status === "failed" && record.event.reason === delivered.error
+      && record.event.run?.userMessageId === delivered.userMessageId));
     assert.ok(!events.some((record) => record.event.type === "run.steer.applied"));
+    const retried = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id, evolve);
+    assert.equal(retried.status, "failed");
+    assert.equal(retried.userMessageId, delivered.userMessageId, "a retried refusal keeps the same message anchor");
+    assert.equal((await fixture.store.readMessages(fixture.session.id)).length, 1, "a retry does not duplicate the question");
   } finally {
     releaseSteerInbox(fixture.active.id);
     fixture.store.close();

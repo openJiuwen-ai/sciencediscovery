@@ -9879,7 +9879,12 @@ export class SessionStore {
    *  runtime is not ready). The prompt and the rest of the queued request stay
    *  on the failed record so the message remains recoverable; only the
    *  delivery press marks are spent, because a failed row no longer waits in
-   *  the queue. Returns undefined when the run already left the queue. */
+   *  the queue. The failed record carries the `userMessageId` its question will
+   *  be persisted under — reusing an existing delivery/steer message id when
+   *  one was already claimed — so the caller can append that message with the
+   *  same idempotent identity before publishing terminal events. Returns
+   *  undefined when the run already left the queue, so racing refusal paths
+   *  cannot write a second copy or terminal event. */
   async failQueuedSessionRun(sessionId: string, runId: string, error: string): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
     const failed = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
@@ -9887,8 +9892,10 @@ export class SessionStore {
       if (index < 0) throw new SessionStoreHttpError("Run not found", 404);
       const run = runs[index]!;
       if (run.status !== "queued") return undefined;
+      const messageId = run.userMessageId ?? run.deliveryMessageId ?? randomUUID();
       delete run.sendNowRequestedAt;
       delete run.deliveryMessageId;
+      run.userMessageId = messageId;
       run.error = error;
       run.finishedAt = new Date().toISOString();
       run.status = "failed";
@@ -11049,6 +11056,13 @@ export class SessionStore {
     messageId?: string,
   ): Promise<ChatMessage> {
     const session = this.assertSessionWritable(sessionId);
+    // A caller that names the message id (queued delivery/steer/failure
+    // recovery) may retry after a partial write. An existing row with that id
+    // is the same message: return it instead of appending a duplicate.
+    if (messageId !== undefined) {
+      const existing = (await this.readMessages(sessionId)).find((entry) => entry.id === messageId);
+      if (existing) return existing;
+    }
     const message: ChatMessage = {
       content,
       createdAt: new Date().toISOString(),
@@ -11062,9 +11076,32 @@ export class SessionStore {
       ...(runId ? { runId } : {}),
     };
     if (role === "user" && annotationIds?.length) {
-      message.annotations = await this.attachArtifactAnnotations(sessionId, annotationIds, message.id);
+      try {
+        message.annotations = await this.attachArtifactAnnotations(sessionId, annotationIds, message.id);
+      } catch (error) {
+        // A concurrent writer may have won the same id and attached the
+        // annotations; return that row rather than failing the retry.
+        if (messageId !== undefined) {
+          const existing = (await this.readMessages(sessionId)).find((entry) => entry.id === messageId);
+          if (existing) return existing;
+        }
+        throw error;
+      }
     }
-    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => { messages.push(message); });
+    const written = await this.mutateArray<ChatMessage, { appended: boolean; message: ChatMessage }>(
+      this.messagesPath(sessionId),
+      (messages) => {
+        if (messageId !== undefined) {
+          const existing = messages.find((entry) => entry.id === messageId);
+          if (existing) return { appended: false, message: structuredClone(existing) };
+        }
+        messages.push(message);
+        return { appended: true, message: structuredClone(message) };
+      },
+    );
+    // Another writer with the same id won the array write: its row is the
+    // message, and this call has no new catalog update to make.
+    if (!written.appended) return written.message;
     // The first message names the Session. A run names it as it is queued, but
     // a message can also arrive without a run — an Idea Tree research started
     // from the composer is one — and an unnamed Session that holds messages is
@@ -11079,7 +11116,7 @@ export class SessionStore {
     }
     session.updatedAt = message.createdAt;
     await this.saveCatalog();
-    return message;
+    return written.message;
   }
 
   /** Append the message a claimed press becomes, under the id the claim decided.

@@ -148,6 +148,24 @@ describe("model credential failure", () => {
   });
 });
 
+describe("Evolve readiness failure", () => {
+  it("names the Evolve runtime and the retry path in both languages", () => {
+    setLanguage("en");
+    assert.equal(formatRunFailureTitle("evolve-unavailable"), "Evolve runtime not ready");
+    assert.equal(
+      formatRunFailure("evolve-unavailable"),
+      "The Evolve runtime is not ready, so this queued design did not start. Prepare the Evolve runtime, then retry this turn.",
+    );
+
+    setLanguage("zh-CN");
+    assert.equal(formatRunFailureTitle("evolve-unavailable"), "演化运行时尚未就绪");
+    assert.equal(
+      formatRunFailure("evolve-unavailable"),
+      "演化运行时尚未就绪，这条排队的设计任务没有启动。请准备好演化运行时后再重试本轮。",
+    );
+  });
+});
+
 describe("failure titles and timeout guidance", () => {
   beforeEach(() => setLanguage("zh-CN"));
 
@@ -160,6 +178,7 @@ describe("failure titles and timeout guidance", () => {
       unauthorized: "模型鉴权失败",
       "content-policy": "内容可能包含敏感信息",
       "context-window-exceeded": "超出模型上下文窗口",
+      "evolve-unavailable": "演化运行时尚未就绪",
       "rate-limited": "模型请求受限",
       "transport-error": "模型服务连接失败",
       "server-error": "模型服务异常",
@@ -359,7 +378,7 @@ describe("settings action for a failed run", () => {
   };
   // These name a retry, a provider quota, the technical details, or the
   // composer's model chooser — none is a Settings pane.
-  const noAction = ["SESSION_MODEL_UNAVAILABLE", "content-policy", "context-window-exceeded", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
+  const noAction = ["SESSION_MODEL_UNAVAILABLE", "content-policy", "context-window-exceeded", "evolve-unavailable", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
 
   it("maps exactly the classes whose own sentence names a settings pane", () => {
     const covered = [...Object.keys(action), ...noAction].sort();

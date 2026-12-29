@@ -24,6 +24,7 @@
 
 import { isContentPolicyRejection, isModelInputTooLargeError } from "@sciencediscovery/model";
 import { RUN_FAILURE_CODES, type RunFailureCode } from "@sciencediscovery/schema";
+import { EVOLVE_NOT_READY_MESSAGE } from "./evolution/availability.js";
 
 /** The gateway's own classification of a failed model stream, as it appears in a
  *  terminal error the run appended it to. Keep in step with
@@ -107,12 +108,22 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
   if (error instanceof Error && "code" in error && error.code === "context-window-exceeded") {
     return "context-window-exceeded";
   }
+  // The Evolve runtime is not ready (or the queue refused dispatch for that
+  // reason): callers may set the typed code, or pass the readiness message
+  // through the generic failure path. Recognise both before the prose markers,
+  // because the readiness sentence says "unavailable" but is not a transport
+  // failure and must stay actionable as a retry after the runtime recovers.
+  if (error instanceof Error && "code" in error
+    && (error.code === "evolve-unavailable" || error.code === "EVOLVE_UNAVAILABLE")) {
+    return "evolve-unavailable";
+  }
   // Read from the message as written: a code is an identifier, and one of them
   // (`SESSION_MODEL_UNAVAILABLE`) is upper snake, so lowercasing before this would make
   // it unrecognisable. Everything below reads the lowered copy it always has.
   const raw = error instanceof Error ? error.message : String(error ?? "");
   const reported = reportedFailureOf(raw);
   const message = raw.toLowerCase();
+  if (message.includes(EVOLVE_NOT_READY_MESSAGE.toLowerCase())) return "evolve-unavailable";
   // The provider answered; the model's own tool call could not be read. Checked first: the tool
   // names this message lists are arbitrary and may contain words the classes below look for.
   if (message.includes("model returned invalid tool arguments")) return "invalid-tool-call";
