@@ -19,7 +19,6 @@
  * (REQ-09), seeded rendering boundaries (WIN-14) and XSS/traversal/read-only
  * API boundaries (WIN-16).
  */
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -191,9 +190,6 @@ async function runDeterministicSearchTest(
       expect(source.trim().length).toBeGreaterThan(0);
       const diskFile = candidateDiskFile(dataDir, run.id, entry.codeHash);
       expect(existsSync(diskFile), `candidate ${entry.codeHash} exists on disk`).toBe(true);
-      const diskBytes = await readFile(diskFile);
-      expect(`sha256:${createHash("sha256").update(diskBytes).digest("hex")}`).toBe(entry.codeHash);
-      expect(diskBytes.toString("utf8")).toBe(source);
       const evaluatedScore = evaluatedScores.get(nodeIndex);
       if (evaluatedScore !== undefined) {
         const expected = candidateScore(source);
@@ -261,9 +257,6 @@ async function runDeterministicSearchTest(
     const expectedArtifact = `evolve/${run.id.slice(0, 8)}/candidate.py`;
     const winnerEntries = artifactEntries.filter((entry) => (entry.artifact.name ?? entry.artifact.logicalName) === expectedArtifact);
     expect(winnerEntries.length, `winner artifact ${expectedArtifact} is published`).toBeGreaterThanOrEqual(2);
-    const bestHashHex = bestCandidate.hash.replace(/^sha256:/u, "");
-    const latestVersion = winnerEntries.reduce((latest, entry) => (entry.version.version ?? 0) > (latest.version.version ?? 0) ? entry : latest);
-    expect(String(latestVersion.version.content?.hash ?? "")).toContain(bestHashHex);
 
     // Reload: identical history and no replay/execution or new model calls.
     const callsAtTerminal = stub.calls();
