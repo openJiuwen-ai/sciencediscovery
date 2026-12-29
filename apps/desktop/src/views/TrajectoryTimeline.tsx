@@ -23,6 +23,8 @@ import { TEXT } from "../text.js";
 interface Lane {
   id: string;
   label: string;
+  /** Full attribution when the visible label is shortened for the column. */
+  title?: string;
 }
 
 interface Props {
@@ -209,7 +211,7 @@ export function TrajectoryTimeline({
             : selectionBox(placed, selection, actualDuration, xOf);
           return (
           <div className="trajectory-timeline-lane" key={lane.id}>
-            <span className="trajectory-timeline-label" title={lane.label}>{lane.label}</span>
+            <span className="trajectory-timeline-label" title={lane.title ?? lane.label}>{lane.label}</span>
             <div className="trajectory-timeline-track">
               {placed.map(({ block, x, width: blockWidth }) => (
                 <div

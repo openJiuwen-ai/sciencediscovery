@@ -412,6 +412,127 @@ describe("trajectory board", () => {
   }
 });
 
+  it("expands, searches and plots second-level sub-agents under their parent", async () => {
+    const mainId = "main:s", childId = "subagent:child", grandId = "subagent:grand";
+    const nestedIndex = {
+      schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T10:05:00.000Z",
+      agents: [
+        { id: mainId, label: "Main" },
+        { id: childId, label: "核查结构", parentId: mainId, parentRunId: "run-1" },
+        { id: grandId, label: "二级子任务", parentId: childId, parentRunId: "run-2", usage: { input: 9, output: 2 } },
+      ],
+      entries: [
+        { id: "main-task", agentId: mainId, kind: "tool", eventType: "tool.started", label: "task",
+          timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1", callId: "task-1" },
+        { id: "main-task-result", agentId: mainId, kind: "tool", eventType: "tool.completed", label: "task",
+          timestamp: "2026-12-04T10:00:08.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1", callId: "task-1" },
+        { id: "main-out", agentId: mainId, kind: "output", eventType: "model.completed", label: "model.completed",
+          timestamp: "2026-12-04T10:00:09.000Z", turn: 1, contextId: "context:one", preview: "主回答", usage: { input: 11, output: 7 } },
+        { id: "child-task", agentId: childId, kind: "tool", eventType: "tool.started", label: "task",
+          timestamp: "2026-12-04T10:00:02.000Z", turn: 1, contextId: "context:sub", runId: "agent-run-2", requestExecutionId: "run-2", callId: "task-2" },
+        { id: "child-task-result", agentId: childId, kind: "tool", eventType: "tool.completed", label: "task",
+          timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:sub", runId: "agent-run-2", requestExecutionId: "run-2", callId: "task-2" },
+        { id: "child-out", agentId: childId, kind: "output", eventType: "model.completed", label: "model.completed",
+          timestamp: "2026-12-04T10:00:07.000Z", turn: 1, contextId: "context:sub", preview: "子回答" },
+        { id: "grand-out", agentId: grandId, kind: "output", eventType: "model.completed", label: "model.completed",
+          timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:grand", preview: "二级回答", usage: { input: 4, output: 3 } },
+        { id: "grand-tool", agentId: grandId, kind: "tool", eventType: "tool.started", label: "grand_probe_tool",
+          timestamp: "2026-12-04T10:00:04.000Z", turn: 1, contextId: "context:grand", callId: "grand-call",
+          preview: 'grand_probe_tool {"x":1}' },
+        { id: "grand-tool-result", agentId: grandId, kind: "tool", eventType: "tool.completed", label: "grand_probe_tool",
+          timestamp: "2026-12-04T10:00:05.000Z", turn: 1, contextId: "context:grand", callId: "grand-call",
+          resultPreview: "grand result" },
+      ],
+      warnings: [],
+    };
+    const mainInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [{ id: "context:one", agentId: mainId, turn: 1, first: true, systemPrompt: "rules", toolCount: 1, messageCount: 1,
+        rows: [{ kind: "user", text: "主问题", position: 0 }] }],
+    };
+    const childInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [{ id: "context:sub", agentId: childId, turn: 1, first: true, systemPrompt: "child rules", toolCount: 1, messageCount: 1,
+        rows: [{ kind: "user", text: "子问题", position: 0 }] }],
+    };
+    const grandInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [{ id: "context:grand", agentId: grandId, turn: 1, first: true, systemPrompt: "grand rules", toolCount: 1, messageCount: 1,
+        rows: [{ kind: "user", text: "二级问题", position: 0 }] }],
+    };
+    const stub = new StubClient().reply(nestedIndex).reply(mainInputs).reply(childInputs).reply(grandInputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      assert.equal(markup(view).includes("二级子任务"), false, "a nested Agent stays folded until its parent opens");
+
+      await act(async () => {
+        view.root.findAll((node) => node.props?.className === "trajectory-expand")[0]!.props.onClick({ stopPropagation: () => undefined });
+      });
+      await settle();
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.subagentTitle("核查结构")));
+      const isRow = (node: { props?: Record<string, unknown> }): boolean =>
+        typeof node.props?.className === "string" && node.props.className.includes("trajectory-row");
+      const childRow = view.root.findAll((node) => isRow(node) && node.props?.["data-row-key"] === "entry:child-task")[0];
+      assert.ok(childRow, "the child delegation row is drawn under its own ledger");
+      const childExpand = childRow.findAll((node) => node.props?.className === "trajectory-expand")[0];
+      assert.ok(childExpand, "a nested delegation keeps its own expand control");
+      await act(async () => { childExpand.props.onClick({ stopPropagation: () => undefined }); });
+      await settle();
+      const painted = markup(view);
+      assert.match(painted, new RegExp(TEXT.trajectoryView.subagentTitle("二级子任务")));
+      assert.match(painted, /二级回答/);
+      assert.match(painted, /grand_probe_tool/);
+      assert.match(painted, /grand result/);
+
+      const grandRow = view.root.findAll((node) => isRow(node) && node.props?.["data-row-key"] === "entry:grand-out")[0];
+      assert.ok(grandRow, "the grandchild reply is drawn");
+      assert.equal(grandRow.props["data-depth"], 2);
+      assert.equal(grandRow.props["data-subagent"], grandId);
+      const grandTokens = grandRow.findAll((node) => node.props?.className === "trajectory-tokens")
+        .map((node) => node.children.join(""));
+      assert.deepEqual(grandTokens, ["4", "3", "—"], "the nested reply keeps its own usage cells");
+
+      const laneSpans = view.root.findAll((node) => node.props?.className === "trajectory-timeline-label");
+      const laneLabels = laneSpans.map((node) => node.children.join(""));
+      assert.deepEqual(laneLabels, ["主 Agent", "核查结构", "↳ 二级子任务"],
+        "a nested lane keeps its own label with a depth marker");
+      assert.equal(laneSpans[2]!.props.title, "核查结构 / 二级子任务",
+        "the nested lane's hover title names its parent chain");
+      const grandBlock = view.root.findAll((node) => node.props?.className === "trajectory-timeline-block"
+        && node.props?.["data-row-key"] === "entry:grand-out");
+      assert.equal(grandBlock.length, 1, "the grandchild reply has its own timeline block");
+      await act(async () => { grandBlock[0]!.props.onClick({ stopPropagation: () => undefined }); });
+      await settle();
+      assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-inspector").length, 1);
+      const selectedGrand = view.root.findAll((node) => isRow(node) && node.props?.["data-row-key"] === "entry:grand-out")[0];
+      assert.equal(selectedGrand?.props["data-selected"], true, "the timeline selects the nested row");
+
+      await act(async () => {
+        buttonWith(view, TEXT.trajectoryView.subCalls)[0]!.props.onClick();
+      });
+      await settle();
+      assert.equal(markup(view).includes("grand_probe_tool"), false);
+      await type(view, "grand_probe_tool");
+      assert.match(markup(view), /grand_probe_tool/);
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.subagentTitle("核查结构")));
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.subagentTitle("二级子任务")));
+      const searchedLanes = view.root.findAll((node) => node.props?.className === "trajectory-timeline-label")
+        .map((node) => node.children.join(""));
+      assert.deepEqual(searchedLanes, ["主 Agent", "核查结构", "↳ 二级子任务"],
+        "search opens the nested lane chain while the query is active");
+      await type(view, "");
+      assert.equal(markup(view).includes("grand_probe_tool"), false);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
   it("filters the ledger by what a row says and opens the fold that hides a hit", async () => {
     const stub = client();
     const host = keyboardHost();

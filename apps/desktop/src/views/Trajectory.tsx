@@ -68,6 +68,8 @@ interface FlatItem {
   reason?: "search";
   /** The gap row's count of requests that are not loaded. */
   count?: number;
+  /** How many sub-agent levels deep this row sits (1 for a direct child). */
+  depth?: number;
 }
 
 const ROW_HEIGHT = 30;
@@ -504,39 +506,6 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
   }, [reload]);
 
   const ledger = useMemo(() => (index === undefined ? undefined : buildLedger(index, inputs, { headerRequest })), [headerRequest, index, inputs]);
-  const timeline = useMemo(() => {
-    const blocks: TimeBlock[] = [];
-    const rowByKey = new Map<string, LedgerRow>();
-    const timed = new Set(["request", "assistant", "tool", "tool-result", "mcp"]);
-    const add = (rows: readonly LedgerRow[], lane: string): void => {
-      for (const row of rows) {
-        if (row.time === null || !timed.has(row.kind)) continue;
-        const start = Date.parse(row.time);
-        if (!Number.isFinite(start)) continue;
-        const end = row.endTime === undefined ? start : Date.parse(row.endTime);
-        blocks.push({
-          key: `${lane}:${row.key}`, lane, start,
-          end: Math.max(start, Number.isFinite(end) ? end : start),
-          rowKey: row.key, kind: row.kind, label: row.text || row.kind,
-        });
-        rowByKey.set(row.key, row);
-      }
-    };
-    for (const turn of ledger?.turns ?? []) add(turn.rows, "main");
-    const open = [...subLedgers].filter(([id]) => expanded.has(id));
-    for (const [id, state] of open) {
-      if (state.ledger === undefined) continue;
-      for (const turn of state.ledger.turns) add(turn.rows, id);
-    }
-    return {
-      blocks, rowByKey,
-      lanes: [
-        { id: "main", label: TEXT.trajectoryView.laneMain },
-        ...open.filter(([, state]) => state.ledger !== undefined)
-          .map(([id]) => ({ id, label: ledger?.subagents.find((subagent) => subagent.id === id)?.label ?? id })),
-      ],
-    };
-  }, [expanded, ledger, subLedgers]);
   const focusOf = (row: LedgerRow): "inside" | "outside" | undefined => {
     if (timelineSelection === undefined || row.time === null) return undefined;
     const start = Date.parse(row.time);
@@ -596,9 +565,117 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     }
     return ids;
   }, [entriesByAgent, ledger, query, searching]);
-  // A one-letter query can match many sub-agents. Opening every one of them
-  // would start a read per match, so only the first few open themselves.
-  const autoOpened = useMemo(() => new Set([...matchedSubagents].slice(0, AUTO_OPEN_SUBAGENTS)), [matchedSubagents]);
+  const subagentById = useMemo(
+    () => new Map((ledger?.subagents ?? []).map((subagent) => [subagent.id, subagent] as const)),
+    [ledger],
+  );
+  /** Ancestor Agents of every search hit, so their delegation rows stay visible. */
+  const matchedAncestors = useMemo(() => {
+    const ids = new Set<string>();
+    if (!searching) return ids;
+    for (const id of matchedSubagents) {
+      let parentId = subagentById.get(id)?.parentId;
+      const seen = new Set<string>([id]);
+      while (parentId !== undefined && !seen.has(parentId)) {
+        const parent = subagentById.get(parentId);
+        if (parent === undefined) break;
+        seen.add(parent.id);
+        ids.add(parent.id);
+        parentId = parent.parentId;
+      }
+    }
+    return ids;
+  }, [matchedSubagents, searching, subagentById]);
+  /** A hit inside a nested Agent opens its parent chain as well as itself. */
+  const autoOpened = useMemo(() => {
+    const ids = new Set<string>();
+    if (!searching) return ids;
+    let opened = 0;
+    for (const id of matchedSubagents) {
+      if (opened >= AUTO_OPEN_SUBAGENTS) break;
+      opened += 1;
+      const visited = new Set<string>();
+      let cursor: string | undefined = id;
+      while (cursor !== undefined && !visited.has(cursor)) {
+        const subagent = subagentById.get(cursor);
+        if (subagent === undefined) break;
+        visited.add(cursor);
+        ids.add(cursor);
+        cursor = subagent.parentId;
+      }
+    }
+    return ids;
+  }, [matchedSubagents, searching, subagentById]);
+  const timeline = useMemo(() => {
+    const blocks: TimeBlock[] = [];
+    const rowByKey = new Map<string, LedgerRow>();
+    const timed = new Set(["request", "assistant", "tool", "tool-result", "mcp"]);
+    const add = (rows: readonly LedgerRow[], lane: string): void => {
+      for (const row of rows) {
+        if (row.time === null || !timed.has(row.kind)) continue;
+        const start = Date.parse(row.time);
+        if (!Number.isFinite(start)) continue;
+        const end = row.endTime === undefined ? start : Date.parse(row.endTime);
+        blocks.push({
+          key: `${lane}:${row.key}`, lane, start,
+          end: Math.max(start, Number.isFinite(end) ? end : start),
+          rowKey: row.key, kind: row.kind, label: row.text || row.kind,
+        });
+        rowByKey.set(row.key, row);
+      }
+    };
+    for (const turn of ledger?.turns ?? []) add(turn.rows, "main");
+    const subagents = ledger?.subagents ?? [];
+    const subagentById = new Map(subagents.map((subagent) => [subagent.id, subagent] as const));
+    // A nested lane is only drawn when its parent lane is open too. Its
+    // visible label keeps the nested Agent's own name (with a depth marker)
+    // while the hover title carries the full parent chain.
+    const laneParts = (id: string): string[] => {
+      const parts: string[] = [];
+      const seen = new Set<string>();
+      let current = subagentById.get(id);
+      while (current !== undefined && !seen.has(current.id)) {
+        seen.add(current.id);
+        parts.unshift(current.label);
+        current = current.parentId === undefined ? undefined : subagentById.get(current.parentId);
+      }
+      return parts;
+    };
+    const laneLabel = (id: string): string => {
+      const parts = laneParts(id);
+      return parts.length === 0 ? id : parts.at(-1)!;
+    };
+    const laneTitle = (id: string): string => {
+      const parts = laneParts(id);
+      return parts.length === 0 ? id : parts.join(" / ");
+    };
+    const laneText = (id: string): string => {
+      const subagent = subagentById.get(id);
+      return subagent?.parentId !== undefined && subagentById.has(subagent.parentId)
+        ? `↳ ${laneLabel(id)}` : laneLabel(id);
+    };
+    const open: [string, { inputs?: TrajectoryInputRows; ledger?: Ledger; loading?: boolean; error?: string }][] = [];
+    const openIds = new Set<string>();
+    for (const subagent of subagents) {
+      if (!expanded.has(subagent.id) && !autoOpened.has(subagent.id)) continue;
+      const parentId = subagent.parentId;
+      if (parentId !== undefined && subagentById.has(parentId) && !openIds.has(parentId)) continue;
+      const state = subLedgers.get(subagent.id);
+      if (state?.ledger === undefined) continue;
+      openIds.add(subagent.id);
+      open.push([subagent.id, state]);
+    }
+    for (const [id, state] of open) {
+      for (const turn of state.ledger!.turns) add(turn.rows, id);
+    }
+    return {
+      blocks, rowByKey,
+      lanes: [
+        { id: "main", label: TEXT.trajectoryView.laneMain },
+        ...open.map(([id]) => ({ id, label: laneText(id), title: laneTitle(id) })),
+      ],
+    };
+  }, [autoOpened, expanded, ledger, subLedgers]);
   const loadedIds = useMemo(() => new Set((inputs?.requests ?? [])
     .filter((request) => request.missing !== true)
     .map((request) => request.id)), [inputs]);
@@ -936,12 +1013,60 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     const flat: FlatItem[] = [];
     if (ledger === undefined) return flat;
     const folded = callsCollapsed && !searching;
-    // A delegation row stays visible when its sub-agent holds the hit.
+    const subtreeMatched = (subagentId: string): boolean =>
+      matchedSubagents.has(subagentId) || matchedAncestors.has(subagentId);
+    // A delegation row stays visible when its sub-agent or a nested descendant
+    // holds the hit.
     const rowShown = (row: LedgerRow, agentLabel?: string): boolean => {
       if (folded && foldsWithCall(row)) return false;
       if (!searching) return true;
       if (matchRow(row, agentLabel)) return true;
-      return row.subagentId !== undefined && matchedSubagents.has(row.subagentId);
+      return row.subagentId !== undefined && subtreeMatched(row.subagentId);
+    };
+    const pushSubagent = (row: LedgerRow, subagentId: string, path: string, depth: number): void => {
+      flat.push({ key: `${path}:title`, type: "subagent-title", row, subagentId, depth });
+      const state = subLedgers.get(subagentId);
+      if (state?.ledger === undefined) {
+        flat.push({
+          key: `${path}:state`, type: "sub-state", subagentId, depth,
+          loading: state?.loading === true, error: state?.error,
+        });
+        return;
+      }
+      const numbers = new Map<string, number>();
+      state.ledger.requestIds.forEach((id, position) => numbers.set(id, position + 1));
+      const subLabel = subagentById.get(subagentId)?.label ?? row.subagentLabel;
+      let matchedRows = 0;
+      const emitRows = (rows: readonly LedgerRow[]): void => {
+        for (const subRow of rows) {
+          if (folded && foldsWithCall(subRow)) continue;
+          const subMatches = searching && matchRow(subRow, subLabel, numbers.get(subRow.requestId ?? ""));
+          const childMatched = subRow.subagentId !== undefined && subtreeMatched(subRow.subagentId);
+          if (searching && !subMatches && !childMatched) continue;
+          matchedRows += 1;
+          const rowPath = `${path}/${subRow.key}`;
+          flat.push({
+            key: rowPath, type: "sub-row", row: subRow, subagentId,
+            requestNumber: numbers.get(subRow.requestId ?? ""), depth,
+          });
+          // A nested delegation row expands its own child ledger the same way.
+          if (subRow.subagentId !== undefined && (expanded.has(subRow.subagentId) || autoOpened.has(subRow.subagentId))) {
+            pushSubagent(subRow, subRow.subagentId, rowPath, depth + 1);
+          }
+        }
+      };
+      for (const subTurn of state.ledger.turns) emitRows(subTurn.rows);
+      const subLoaded = new Set((state.inputs?.requests ?? [])
+        .filter((request) => request.missing !== true)
+        .map((request) => request.id));
+      // While a query is active the loaded window may not hold the hit; the
+      // earlier page is the only way to reach it, so its control stays.
+      if (earlierRequestWindow(state.ledger.requestIds, subLoaded) !== undefined) {
+        flat.push({
+          key: `${path}:earlier`, type: "sub-earlier", subagentId, depth,
+          ...(searching && matchedRows === 0 ? { reason: "search" as const } : {}),
+        });
+      }
     };
     for (const row of ledger.headerRows) {
       if (rowShown(row)) flat.push({ key: row.key, type: "header", row });
@@ -960,42 +1085,11 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
         flat.push({ key: row.key, type: "row", row });
         const subagentId = row.subagentId;
         if (subagentId === undefined || !(expanded.has(subagentId) || autoOpened.has(subagentId))) continue;
-        flat.push({ key: `sub-title:${row.key}`, type: "subagent-title", row, subagentId });
-        const state = subLedgers.get(subagentId);
-        if (state?.ledger === undefined) {
-          flat.push({ key: `sub-state:${row.key}`, type: "sub-state", subagentId, loading: state?.loading === true, error: state?.error });
-          continue;
-        }
-        const numbers = new Map<string, number>();
-        state.ledger.requestIds.forEach((id, position) => numbers.set(id, position + 1));
-        const subLabel = ledger.subagents.find((subagent) => subagent.id === subagentId)?.label;
-        let matchedRows = 0;
-        for (const subTurn of state.ledger.turns) {
-          for (const subRow of subTurn.rows) {
-            if (folded && foldsWithCall(subRow)) continue;
-            if (searching && !matchRow(subRow, subLabel, numbers.get(subRow.requestId ?? ""))) continue;
-            matchedRows += 1;
-            flat.push({
-              key: `sub:${subRow.key}`, type: "sub-row", row: subRow, subagentId,
-              requestNumber: numbers.get(subRow.requestId ?? ""),
-            });
-          }
-        }
-        const subLoaded = new Set((state.inputs?.requests ?? [])
-          .filter((request) => request.missing !== true)
-          .map((request) => request.id));
-        // While a query is active the loaded window may not hold the hit; the
-        // earlier page is the only way to reach it, so its control stays.
-        if (earlierRequestWindow(state.ledger.requestIds, subLoaded) !== undefined) {
-          flat.push({
-            key: `sub-earlier:${subagentId}`, type: "sub-earlier", subagentId,
-            ...(searching && matchedRows === 0 ? { reason: "search" as const } : {}),
-          });
-        }
+        pushSubagent(row, subagentId, `sub:${row.key}`, 1);
       }
     }
     return flat;
-  }, [autoOpened, callsCollapsed, collapsed, expanded, gap, ledger, matchRow, searching, subLedgers]);
+  }, [autoOpened, callsCollapsed, collapsed, expanded, gap, ledger, matchRow, matchedAncestors, matchedSubagents, searching, subagentById, subLedgers]);
 
   // Filtering or folding shortens the list; keep the scroll position inside it.
   useEffect(() => {
@@ -1384,11 +1478,14 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                 if (item.type === "subagent-title") {
                   // A static heading: the delegation row above owns the only
                   // collapse control for this sub-agent.
+                  const indent = Math.max(0, (item.depth ?? 1) - 1) * 18;
                   return (
                     <div
                       className="trajectory-subagent-title"
+                      data-depth={item.depth}
                       data-subagent={item.subagentId}
                       key={item.key}
+                      style={item.depth === undefined ? undefined : { paddingLeft: 38 + indent }}
                     >
                       <span className="trajectory-kind" data-kind="context">{TEXT.trajectoryView.inspector.subagent}</span>
                       <span className="trajectory-text">{TEXT.trajectoryView.subagentTitle(item.row?.subagentLabel ?? "")}</span>
@@ -1398,9 +1495,10 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                 }
                 if (item.type === "sub-earlier") {
                   const sub = subLedgers.get(item.subagentId ?? "");
+                  const indent = Math.max(0, (item.depth ?? 1) - 1) * 18;
                   return (
-                    <div className="trajectory-row trajectory-sub-row trajectory-status-row" data-subagent={item.subagentId} key={item.key}>
-                      <span className="trajectory-event">
+                    <div className="trajectory-row trajectory-sub-row trajectory-status-row" data-depth={item.depth} data-subagent={item.subagentId} key={item.key}>
+                      <span className="trajectory-event" style={item.depth === undefined ? undefined : { paddingLeft: 22 + indent }}>
                         {item.reason === "search" ? <span className="trajectory-text">{TEXT.trajectoryView.searchEarlier}</span> : null}
                         <button
                           className="trajectory-button"
@@ -1416,9 +1514,10 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                   );
                 }
                 if (item.type === "sub-state") {
+                  const indent = Math.max(0, (item.depth ?? 1) - 1) * 18;
                   return (
-                    <div className="trajectory-row trajectory-sub-row trajectory-status-row" data-subagent={item.subagentId} key={item.key}>
-                      <span className="trajectory-event">
+                    <div className="trajectory-row trajectory-sub-row trajectory-status-row" data-depth={item.depth} data-subagent={item.subagentId} key={item.key}>
+                      <span className="trajectory-event" style={item.depth === undefined ? undefined : { paddingLeft: 22 + indent }}>
                         <span className="trajectory-kind" data-kind="context">{TEXT.trajectoryView.inspector.subagent}</span>
                         <span className="trajectory-text">
                           {item.loading === true ? TEXT.trajectoryView.subagentLoading
@@ -1433,11 +1532,13 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                 const sub = item.type === "sub-row";
                 const requestNumber = sub ? item.requestNumber : requestNumbers.get(row.requestId ?? "");
                 const request = requestRows.get(row.requestId ?? "");
+                const indent = Math.max(0, (item.depth ?? 1) - 1) * 18;
                 return (
                   <div
                     className={sub ? "trajectory-row trajectory-sub-row" : "trajectory-row"}
+                    data-depth={item.depth}
                     data-kind={row.kind}
-                    data-row-key={item.key}
+                    data-row-key={row.key}
                     data-selected={selected?.key === row.key || undefined}
                     data-subagent={item.subagentId}
                     data-timeline-focus={focusOf(row)}
@@ -1452,7 +1553,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                       if (event.key === "ArrowLeft" && expanded.has(row.subagentId)) { event.preventDefault(); toggleSubagent(row.subagentId); }
                     }}
                   >
-                    <span className="trajectory-event">
+                    <span className="trajectory-event" style={item.depth === undefined ? undefined : { paddingLeft: 22 + indent }}>
                       {row.requestStart === true ? (
                         <>
                           <button
@@ -1498,7 +1599,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                       ) : rowText(row) !== "" ? (
                         <span className="trajectory-text">{rowText(row)}</span>
                       ) : null}
-                      {!sub && row.subagentId !== undefined ? (
+                      {row.subagentId !== undefined ? (
                         <button
                           className="trajectory-expand"
                           onClick={(event) => { event.stopPropagation(); toggleSubagent(row.subagentId ?? ""); }}
