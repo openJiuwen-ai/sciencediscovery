@@ -71,7 +71,7 @@ import { useBackgroundTasks } from "./app/use-background-tasks.js";
 import { useJiuwenReadiness, jwReadyFromBridge, reportUiPainted, wizardIntroHandled } from "./app/shell-bridge.js";
 import type { ToolDetail } from "./app/tool-io.js";
 import { followSubagent } from "./app/follow-subagent.js";
-import { openSubagentActivity, resolveOpenSubagent } from "./app/open-subagent.js";
+import { findOpenSubagentSnapshots, openSubagentActivity, resolveOpenSubagent, type OpenSubagentSnapshot } from "./app/open-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
 import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
@@ -98,7 +98,6 @@ import { composeIdeaMessage, IDEA_TREE_TEAM_COMMAND, ideaCommandOf, ideaTaskOf, 
 import { stepAwaitingIdea } from "./idea/awaiting.js";
 import { taskTabKept } from "./idea/task-tab.js";
 import { useEvolve } from "./evolve/use-evolve.js";
-import { allSubagents } from "./run-stream/model.js";
 import { mergedSubagentSteps } from "./run-stream/subagent.js";
 import {
   GUIDE_STORAGE_KEY,
@@ -768,22 +767,23 @@ export function App({ initialToken }: Props) {
   }, []);
 
   /** A subagent may be in the live run or in any replayed one; both are the
-   *  same view of the session, so the lookup spans both. */
-  const foundSubagent = useMemo(() => {
-    if (openSubagentId === undefined) return undefined;
-    const candidates = [
-      ...allSubagents(state.run),
-      ...state.replays.flatMap((replay) => allSubagents(replay.state)),
-    ];
-    return candidates.find((subagent) => subagent.id === openSubagentId);
-  }, [openSubagentId, state.replays, state.run]);
+   *  same view of the session, but their provenance matters. A live snapshot
+   *  can be a continuation that reopened a finished child on the same id. */
+  const { live: liveSubagent, replay: replaySubagent } = useMemo(
+    () => findOpenSubagentSnapshots(state.run, state.replays, openSubagentId),
+    [openSubagentId, state.replays, state.run],
+  );
   // A settled run moves from `run` to `replays` in the same tick it is
   // refreshed, and a lookup that failed for that one render would blank the
   // panel the user is reading. Keeping the last resolved copy bridges it.
-  const lastSubagent = useRef<Subagent | undefined>(undefined);
+  const lastSubagent = useRef<OpenSubagentSnapshot | undefined>(undefined);
   useEffect(() => {
-    if (foundSubagent !== undefined) lastSubagent.current = foundSubagent;
-  }, [foundSubagent]);
+    if (liveSubagent !== undefined) {
+      lastSubagent.current = { source: "live", subagent: liveSubagent };
+    } else if (replaySubagent !== undefined) {
+      lastSubagent.current = { source: "replay", subagent: replaySubagent };
+    }
+  }, [liveSubagent, replaySubagent]);
 
   /** The run's event log stores subagent snapshots without their steps, so a
    *  replayed child arrives empty. The catalog has them, and is re-read when
@@ -805,10 +805,18 @@ export function App({ initialToken }: Props) {
   const [subagentStale, setSubagentStale] = useState(false);
   const catalogSubagent = subagentCatalog?.id === openSubagentId ? subagentCatalog : undefined;
   // A cached replay may still call the child running after the catalog settled;
-  // its terminal record is authoritative for the panel and for polling/follow.
+  // its terminal record is authoritative there. A live running snapshot is
+  // different: a wake turn can reopen the same child id, so it wins and keeps
+  // polling and following the run in progress.
   const resolvedSubagent = useMemo(
-    () => resolveOpenSubagent({ catalog: catalogSubagent, last: lastSubagent.current, openSubagentId, snapshot: foundSubagent }),
-    [catalogSubagent, foundSubagent, openSubagentId],
+    () => resolveOpenSubagent({
+      catalog: catalogSubagent,
+      last: lastSubagent.current,
+      live: liveSubagent,
+      openSubagentId,
+      replay: replaySubagent,
+    }),
+    [catalogSubagent, liveSubagent, openSubagentId, replaySubagent],
   );
   const { followRunId: followedRunId, pollCatalog } = openSubagentActivity(resolvedSubagent);
   useEffect(() => {

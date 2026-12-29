@@ -13,6 +13,8 @@
 // limitations under the License.
 
 import type { Subagent } from "../api/types.js";
+import { allSubagents, type RunStreamState } from "../run-stream/model.js";
+import type { RunReplay } from "../run-stream/replay.js";
 
 const TERMINAL_SUBAGENT_STATUSES: ReadonlySet<Subagent["status"]> = new Set([
   "cancelled",
@@ -26,39 +28,79 @@ export function isTerminalSubagentStatus(status: Subagent["status"] | undefined)
   return status !== undefined && TERMINAL_SUBAGENT_STATUSES.has(status);
 }
 
+export type SubagentSnapshotSource = "live" | "replay";
+
+/** A snapshot plus whether it came from the streaming run or a cached replay. */
+export interface OpenSubagentSnapshot {
+  source: SubagentSnapshotSource;
+  subagent: Subagent;
+}
+
+export interface OpenSubagentSnapshots {
+  replay: Subagent | undefined;
+  live: Subagent | undefined;
+}
+
+/** Locate the open child in the live run and in cached replays, keeping provenance. */
+export function findOpenSubagentSnapshots(
+  run: RunStreamState,
+  replays: readonly RunReplay[],
+  openSubagentId: string | undefined,
+): OpenSubagentSnapshots {
+  if (openSubagentId === undefined) return { live: undefined, replay: undefined };
+  return {
+    live: allSubagents(run).find((subagent) => subagent.id === openSubagentId),
+    replay: replays
+      .flatMap((replay) => allSubagents(replay.state))
+      .find((subagent) => subagent.id === openSubagentId),
+  };
+}
+
 export interface ResolveOpenSubagentOptions {
   catalog: Subagent | undefined;
-  last: Subagent | undefined;
+  last: OpenSubagentSnapshot | undefined;
+  /** Snapshot from the run that is streaming now (`state.run`). */
+  live: Subagent | undefined;
+  /** Snapshot from a finished/cached replay (`state.replays`). */
+  replay: Subagent | undefined;
   openSubagentId: string | undefined;
-  snapshot: Subagent | undefined;
 }
 
 /**
  * Pick the record the open child panel shows.
  *
- * A cached replay can keep an old `running` snapshot for a child that later
- * settled — including under a wake turn, where the terminal record lives in
- * the catalog rather than the original run's events. The catalog is
- * authoritative, so its terminal record overrides a stale running snapshot.
- * A snapshot that is already terminal stays in front of a running catalog
- * copy, and its steps stay on the record for `mergedSubagentSteps` to fold
- * without duplicating ids.
+ * The provenance of the snapshot matters. A wake continuation reopens a
+ * finished child on the same id and emits a live `running` snapshot on the
+ * streaming run; that snapshot is fresher than any cached terminal catalog
+ * record and must win so the panel keeps polling and following the running
+ * child.
+ *
+ * A cached replay is different: it can keep an old `running` snapshot after
+ * the child settled under a wake turn, where the terminal record lives in the
+ * catalog rather than the original run's events. There the catalog terminal
+ * record overrides the stale running snapshot. A replay snapshot that is
+ * already terminal stays in front of a running catalog copy, and its steps
+ * stay on the record for `mergedSubagentSteps` to fold without duplicating
+ * ids.
  */
 export function resolveOpenSubagent(options: ResolveOpenSubagentOptions): Subagent | undefined {
-  const { catalog, last, openSubagentId, snapshot } = options;
+  const { catalog, last, live, replay, openSubagentId } = options;
   if (openSubagentId === undefined) return undefined;
-  const found = snapshot?.id === openSubagentId ? snapshot : undefined;
   const current = catalog?.id === openSubagentId ? catalog : undefined;
-  const held = last?.id === openSubagentId ? last : undefined;
-  const base = found ?? current ?? held;
-  if (base === undefined) return undefined;
-  if (found !== undefined
+  const liveFound = live?.id === openSubagentId ? live : undefined;
+  if (liveFound !== undefined) return liveFound;
+  const replayFound = replay?.id === openSubagentId ? replay : undefined;
+  const held = last?.subagent.id === openSubagentId ? last : undefined;
+  const found = replayFound ?? held?.subagent;
+  if (found === undefined) return current;
+  const source = replayFound !== undefined ? "replay" : held!.source;
+  if (source === "live") return found;
+  if (current !== undefined
     && found.status === "running"
-    && current !== undefined
     && isTerminalSubagentStatus(current.status)) {
     return { ...found, ...current, steps: found.steps };
   }
-  return base;
+  return found;
 }
 
 export interface OpenSubagentActivity {
