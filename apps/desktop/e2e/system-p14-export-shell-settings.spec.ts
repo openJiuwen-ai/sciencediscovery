@@ -67,20 +67,15 @@ test.describe("P14 native export, Electron shell security, environment mirrors, 
     expect(res.forgetRes).toBeTruthy();
   });
 
-  test("E2E-P14-EXP-04 exportFile abort on unknown stream token fails cleanly without dirty state", async ({ page, installedState }) => {
+  test("E2E-P14-EXP-04 exportFile abort acknowledges an unknown stream token as a no-op", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
-    const outcome = await page.evaluate(async () => {
-      const ef = (window as any).sdShell?.exportFile;
-      if (!ef?.streamAbort) return { available: false };
-      try {
-        const res = await ef.streamAbort(`unknown-stream-${Date.now()}`);
-        return { available: true, threw: false, res };
-      } catch (err) {
-        return { available: true, threw: true, message: String(err) };
-      }
-    });
-    expect(outcome).toBeTruthy();
+    const outcome = await page.evaluate((token) => {
+      const exportFile = (window as any).sdShell?.exportFile;
+      if (typeof exportFile?.streamAbort !== "function") throw new Error("Missing sdShell.exportFile.streamAbort");
+      return exportFile.streamAbort(token);
+    }, `unknown-stream-${randomUUID()}`);
+    expect(outcome).toEqual({ ok: true });
     await expect(page.locator(".app-shell")).toBeVisible();
   });
 
@@ -101,21 +96,25 @@ test.describe("P14 native export, Electron shell security, environment mirrors, 
     expect(sec.hashHasToken).toBe(false);
   });
 
-  test("E2E-P14-SHELL-02 update card shadow root host (if mounted) stays isolated from SPA DOM", async ({ page, installedState }) => {
+  test("E2E-P14-SHELL-02 update card mounts inside the preload shadow root", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
-    const cardState = await page.evaluate(async () => {
+    await expect(page.locator("#sd-update-card-host")).toHaveCount(1);
+    const cardState = await page.evaluate(() => {
       const upd = (window as any).sdShell?.update;
-      const model = upd?.get ? await upd.get() : null;
       const host = document.getElementById("sd-update-card-host");
+      const cardSelector = ".card:has(.title):has(button.action):has(button.close):has(.track .fill)";
       return {
-        hasUpdateBridge: Boolean(upd),
-        model,
-        hostHasShadow: host ? Boolean(host.shadowRoot) : true,
+        hasUpdateBridge: typeof upd?.get === "function",
+        hasShadowCard: Boolean(host?.shadowRoot?.querySelector(cardSelector)),
+        lightDomChildren: host?.childElementCount,
+        hostInsideApp: Boolean(host?.closest(".app-shell")),
+        hasLightDomCard: Boolean(document.querySelector(cardSelector)),
       };
     });
-    expect(cardState.hasUpdateBridge).toBe(true);
-    expect(cardState.hostHasShadow).toBe(true);
+    expect(cardState).toEqual({
+      hasUpdateBridge: true, hasShadowCard: true, lightDomChildren: 0, hostInsideApp: false, hasLightDomCard: false,
+    });
   });
 
   test("E2E-P14-SHELL-03 update channel bridge switches cleanly between release and daily and persists", async ({ page, installedState }) => {
@@ -137,17 +136,31 @@ test.describe("P14 native export, Electron shell security, environment mirrors, 
     }
   });
 
-  test("E2E-P14-SHELL-04 cold restart cleans up old session surface and rebinds healthy API", async ({ installedState }) => {
-    const { product } = installedState;
-    const oldOrigin = product.desktop;
-    const restarted = await product.restartApp();
-    await expect(restarted.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
-    const health = await fetch(`${product.desktop}/api/health`);
-    expect(health.ok).toBe(true);
-    // Verify API works cleanly against the restarted instance regardless of port epoch
-    const projects = await product.api("/api/projects");
-    expect(Array.isArray(projects.projects ?? projects)).toBe(true);
-    expect(oldOrigin.startsWith("http://127.0.0.1:")).toBe(true);
+  test("E2E-P14-SHELL-04 restart clears transient session settings and the saved session can reopen", async ({ installedState }) => {
+    const { page, product } = installedState;
+    const title = `P14-restart-${randomUUID().slice(0, 6)}`;
+    const { project, firstSession } = await product.api("/api/projects", { name: title }) as {
+      project: { id: string }; firstSession: { id: string };
+    };
+    const session = { id: firstSession.id, projectId: project.id, title };
+    try {
+      await product.api(`/api/sessions/${session.id}`, { title }, "PATCH");
+      await prepareDesktopPage(page, product);
+      await openSession(page, product, session);
+      const settings = page.getByRole("button", { name: "会话设置", exact: true });
+      await settings.click();
+      await expect(settings).toHaveAttribute("aria-expanded", "true");
+
+      const restarted = await product.restartApp();
+      await expect(restarted.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
+      expect(page.isClosed()).toBe(true);
+      expect((await fetch(`${product.desktop}/api/health`)).ok).toBe(true);
+      await openSession(restarted, product, session);
+      const restoredSettings = restarted.getByRole("button", { name: "会话设置", exact: true });
+      await expect(restoredSettings).toHaveAttribute("aria-expanded", "false");
+    } finally {
+      await product.api(`/api/projects/${project.id}`, { confirmationId: project.id }, "DELETE");
+    }
   });
 
   test("E2E-P14-ENV-01 environment mirror sources persist conda/pip updates across readback", async ({ page, installedState }) => {
@@ -243,7 +256,7 @@ test.describe("P14 native export, Electron shell security, environment mirrors, 
       const mdRes = await product.api(`/api/skills/${encodeURIComponent(skillId!)}/skill-md`);
       expect(JSON.stringify(mdRes)).toContain(`V2 ${suffix}`);
     } finally {
-      if (skillId) await product.api(`/api/jiuwenswarm/skills-by-id/${encodeURIComponent(skillId)}`, undefined, "DELETE").catch(() => {});
+      if (skillId) await product.api(`/api/skills/${encodeURIComponent(skillId)}`, undefined, "DELETE");
     }
   });
 
