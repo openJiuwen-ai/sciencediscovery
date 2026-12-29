@@ -28,7 +28,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, isMac, isWindows,
+  absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, handleHyperbotStartupFailure, isMac, isWindows,
   loadDotEnv, portAvailability, portOccupant, probeTcp, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
 import { applyHyperbotConnectionEnv } from "./lib/hyperbot-connection.mjs";
@@ -807,13 +807,7 @@ try {
       Object.assign(process.env, await hyperbot.ready);
       perf("hyperbot-ready");
     } catch (error) {
-      // macOS keeps the old contract: a bundled runtime that cannot start is a
-      // fatal installation fault. Windows and Linux continue without it so the
-      // control API comes up and the shell can show the Hyperbot connection
-      // guide instead of a dead "retry" page (#2173).
-      if (isMac) throw error;
-      say(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
-        + "continuing so the Hyperbot connection guide can open.");
+      handleHyperbotStartupFailure(error, say);
       hyperbot = undefined;
     }
   } else {

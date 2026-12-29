@@ -17,12 +17,20 @@ import type { PayloadManifest } from "./payload-manifest.js";
 const exec = promisify(execFile);
 const HYPERBOT_READY_PREFIX = "Hyperbot API listening at ";
 
+// A timed-out local Worker needs a fresh launch, not remote credentials.
+export function handleHyperbotStartupFailure(error: unknown, log: (message: string) => void, stopping: boolean): void {
+  if (stopping || (error instanceof Error && error.name === "TimeoutError")) throw error;
+  log(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
+    + "continuing so the Hyperbot connection guide can open.");
+}
+
 export interface BundledHyperbotOptions {
   payloadRoot: string;
   manifest: PayloadManifest;
   dataDir: string;
   python: string;
   publicPort: number;
+  signal?: AbortSignal;
   log?: (message: string) => void;
 }
 
@@ -59,7 +67,7 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
   const directory = join(options.dataDir, "hyperbot");
   const log = options.log ?? (() => undefined);
 
-  const { stdout } = await exec(node, [identity, home, directory], { timeout: 30_000 });
+  const { stdout } = await exec(node, [identity, home, directory], { timeout: 30_000, signal: options.signal });
   const { botId, token, gatewayToken, ownerToken, bindingFile, database } = JSON.parse(stdout) as {
     botId: string; token: string; gatewayToken: string; ownerToken?: string; bindingFile: string; database: string;
   };
@@ -74,6 +82,7 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
     SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION: "1",
   };
 
+  options.signal?.throwIfAborted();
   const child = spawn(node, [join(home, "server", "dist", "headless.js"), "serve"], {
     cwd: directory,
     stdio: ["ignore", "pipe", "inherit"],
@@ -109,11 +118,21 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
   });
   child.stdout?.pipe(process.stdout, { end: false });
   const lines = createInterface({ input: child.stdout! });
-  const startupSeconds = 90;
-  const deadline = AbortSignal.timeout(startupSeconds * 1_000);
+  // Match the desktop budget: 300s for the Worker and 60s for the API.
+  const startupSeconds = 360;
+  const timeout = AbortSignal.timeout(startupSeconds * 1_000);
+  const deadline = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const stop = async (): Promise<void> => {
+    if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+      child.kill("SIGTERM");
+      const force = setTimeout(() => child.kill("SIGKILL"), 10_000);
+      try { await exited; } finally { clearTimeout(force); }
+    }
+  };
   let onTimeout: (() => void) | undefined;
   const listening = new Promise<string>((resolve, reject) => {
-    onTimeout = () => reject(new Error(`Bundled Hyperbot did not become ready in ${startupSeconds} seconds`));
+    onTimeout = () => reject(options.signal?.aborted ? options.signal.reason
+      : new DOMException(`Bundled Hyperbot did not become ready in ${startupSeconds} seconds`, "TimeoutError"));
     deadline.addEventListener("abort", onTimeout, { once: true });
     lines.on("line", (line) => {
       if (!line.startsWith(HYPERBOT_READY_PREFIX)) return;
@@ -125,7 +144,10 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
   try {
     const address = await Promise.race([
       listening,
-      exited.then((status) => { throw new Error(`Bundled Hyperbot exited during startup (${status})`); }),
+      exited.then((status) => {
+        if (status === 124) throw new DOMException("Bundled Hyperbot worker timed out after 300 seconds", "TimeoutError");
+        throw new Error(`Bundled Hyperbot exited during startup (${status})`);
+      }),
     ]);
     log(`Bundled Hyperbot is ready at ${address}`);
     const env: NodeJS.ProcessEnv = {
@@ -139,23 +161,10 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
       HYPERBOT_HOME: home,
       HYPERBOT_PYTHON: options.python,
     };
-    return {
-      child,
-      env,
-      stop: async () => {
-        if (child.exitCode !== null || child.signalCode !== null) {
-          await exited;
-          return;
-        }
-        child.kill("SIGTERM");
-        await Promise.race([
-          exited,
-          new Promise<void>((resolve) => setTimeout(resolve, 10_000)),
-        ]);
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-        await exited;
-      },
-    };
+    return { child, env, stop };
+  } catch (error) {
+    await stop();
+    throw error;
   } finally {
     if (onTimeout) deadline.removeEventListener("abort", onTimeout);
     lines.close();

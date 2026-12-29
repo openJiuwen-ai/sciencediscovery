@@ -4968,7 +4968,7 @@ test("G7: the Hyperbot-only guard rows wear the 新增 marker; long-standing row
     writeFileSync(join(dir, "perf-3-cold-start-win.json"), JSON.stringify({
       machine: "ci-test", generatedAt: "t", kind: "cold-start", exitCode: 0,
       rows: [
-        { component: "hyperbot-ready", durationMs: 12600, verdict: "observed", budget: 160000, sessionKind: "first" },
+        { component: "hyperbot-ready", durationMs: 12600, verdict: "observed", budget: 420000, sessionKind: "first" },
       ],
     }));
     // [SD-PERF-小指标] The chat segments are api-domain rows: they live in the
@@ -5069,7 +5069,7 @@ test("G7: the current-test table carries 起止打点 (real event pair) and 备�
       machine: "ci-test", generatedAt: "t", kind: "cold-start", exitCode: 0,
       rows: [
         { component: "runner-ready", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" },
-        { component: "hyperbot-ready", durationMs: 12600, verdict: "observed", budget: 160000, sessionKind: "first" },
+        { component: "hyperbot-ready", durationMs: 12600, verdict: "observed", budget: 420000, sessionKind: "first" },
         { component: "api-ready", durationMs: 3000, verdict: "ok", budget: 8000, sessionKind: "first", note: "cross-domain pair 豁免" },
         { component: "jw-ready", durationMs: null, verdict: "skipped", budget: 20000, sessionKind: "first", note: "jw-skipped 豁免" },
       ],

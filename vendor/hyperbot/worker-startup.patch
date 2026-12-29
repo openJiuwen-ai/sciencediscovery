@@ -1,0 +1,40 @@
+diff --git a/apps/server/src/child-services.ts b/apps/server/src/child-services.ts
+index 16acbea..5a68ecd 100644
+--- a/apps/server/src/child-services.ts
++++ b/apps/server/src/child-services.ts
+@@ -14,11 +14,13 @@ export function launch(command: string, file: string, env: NodeJS.ProcessEnv, ar
+   return { child, exited };
+ }
+
++export class StartupTimeout extends Error {}
++
+ export async function ready({ child, exited }: ReturnType<typeof launch>, label: string, stopping: AbortSignal) {
+   const result = Promise.withResolvers<string>();
+-  const signal = AbortSignal.any([stopping, AbortSignal.timeout(120_000)]);
++  const signal = AbortSignal.any([stopping, AbortSignal.timeout(label === "Hyperbot worker" ? 300_000 : 120_000)]);
+   signal.throwIfAborted();
+-  const abort = () => result.reject(new Error(`${label} did not finish starting.`));
++  const abort = () => result.reject(new StartupTimeout(`${label} did not finish starting.`));
+   const lines = createInterface({ input: child.stdout });
+   lines.on("line", (line) => {
+     const prefix = `${label} listening at `;
+diff --git a/apps/server/src/headless.ts b/apps/server/src/headless.ts
+index c5f51aa..5f70498 100644
+--- a/apps/server/src/headless.ts
++++ b/apps/server/src/headless.ts
+@@ -2,7 +2,7 @@
+ import { randomBytes } from "node:crypto";
+ import { existsSync } from "node:fs";
+ import { fileURLToPath } from "node:url";
+-import { launch, ready, stop } from "./child-services.js";
++import { launch, ready, StartupTimeout, stop } from "./child-services.js";
+
+ process.umask(0o077);
+
+@@ -83,5 +83,5 @@ try {
+   else console.log("Usage: hyperbot-headless [serve|doctor]");
+ } catch (error) {
+   console.error(error instanceof Error ? error.message : error);
+-  process.exitCode = 1;
++  process.exitCode = error instanceof StartupTimeout ? 124 : 1;
+ }

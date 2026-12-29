@@ -32,7 +32,7 @@ import { startEvolveControl, type EvolveControl } from "./evolve-runtime.js";
 import { runBootstrap } from "./bootstrap.js";
 import { planMemoryGraph, startMemoryGraph } from "./memory-graph.js";
 import { adapterServiceDefinition, ensureInstance, jiuwenswarmServiceDefinition, waitForGateway } from "./jiuwenswarm.js";
-import { bundledHyperbotAvailable, startBundledHyperbot, type BundledHyperbotHandle } from "./hyperbot.js";
+import { bundledHyperbotAvailable, handleHyperbotStartupFailure, startBundledHyperbot, type BundledHyperbotHandle } from "./hyperbot.js";
 import type { PayloadManifest } from "./payload-manifest.js";
 import { runPreflight } from "./preflight.js";
 import { Supervisor, type ServiceDefinition } from "./supervisor.js";
@@ -322,7 +322,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
 
   let evolveControl: EvolveControl | undefined;
   let hyperbotControl: BundledHyperbotHandle | undefined;
-  const evolveAbort = new AbortController();
+  const startupAbort = new AbortController();
   const services = planServices({ ...context, credentials });
 
   const supervisor = new Supervisor({ log });
@@ -332,7 +332,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
   const shutdown = (signal: NodeJS.Signals): void => {
     if (stopping) return;
     stopping = true;
-    evolveAbort.abort();
+    startupAbort.abort();
     log(`\nReceived ${signal}; stopping the ScienceDiscovery stack...`);
     void supervisor.stop().then(() => Promise.all([
       memorySupervisor.stop(),
@@ -347,7 +347,7 @@ export async function serve(context: ServeContext, log: (message: string) => voi
     const [runnerService, apiService, memoryService] = services;
     if (!context.baseEnv.SCIENCE_AGENT_EVOLVE_URL?.trim()) {
       evolveControl = await startEvolveControl({ dataDir: settings.dataDir, payloadRoot: context.payloadRoot,
-        manifest, env: context.baseEnv, log, signal: evolveAbort.signal });
+        manifest, env: context.baseEnv, log, signal: startupAbort.signal });
       Object.assign(apiService!.env, evolveControl.env);
     }
 
@@ -368,13 +368,13 @@ export async function serve(context: ServeContext, log: (message: string) => voi
           dataDir: settings.dataDir,
           python: payloadPath(context.payloadRoot, manifest.python.path),
           publicPort: settings.port,
+          signal: startupAbort.signal,
           log,
         });
         Object.assign(apiService!.env, hyperbotControl.env);
         Object.assign(context.baseEnv, hyperbotControl.env);
       } catch (error) {
-        log(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
-          + "continuing so the Hyperbot connection guide can open.");
+        handleHyperbotStartupFailure(error, log, stopping);
         hyperbotControl = undefined;
       }
     }
