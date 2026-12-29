@@ -180,6 +180,12 @@ export interface EnvironmentStoreConfig {
   provisionerPath?: string;
   root: string;
   runnerVersion: string;
+  /**
+   * Windows AppContainer launcher (sdbox.exe). Declared here because the
+   * layer-2 launch tests construct the store with it; the in-container
+   * utility probe that consumes it lands with layer 3 (W21).
+   */
+  sdboxPath?: string;
   /** Resolved sandbox provider; capability follows the provider actually in use. */
   sandboxProvider?: "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   /** macOS sandbox-exec; defaults to /usr/bin/sandbox-exec. */
