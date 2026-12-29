@@ -56,5 +56,15 @@ The stack entry also drives the migrated deterministic research journeys through
 | `swarm-research.spec.ts` | Child tool failure recovery and parent artifact delivery |
 | `swarm-tool-failure.spec.ts` | Validation, HTTP 503, and disconnect recovery with concurrent child survival |
 | `swarm-specialist-mcp.spec.ts` | Custom Specialist instructions, dedicated MCP access, and citation isolation |
+| `idea-tree-race.spec.ts` | R layer: Idea Tree double-submit, pause/end/continue race, late response isolation across Sessions, and duplicate terminal SSE de-duplication under Hyperbot with a local deterministic model |
+
+The `idea-tree-race.spec.ts` R-layer journey requires the Hyperbot backend and a provisioned Hyperbot runtime (`SCIENCE_E2E_HYPERBOT_HOME`). Its `requireStack()` gate also requires `agentExecutor=hyperbot`, a configured and enabled HyperBot connection with a Bot and tool catalog, `backend=hyperbot` skills, and a ready Runner. With that runtime available, run it through the isolated stack wrapper:
+
+```bash
+CI_E2E_BACKEND=hyperbot bash .ci/run-desktop-research.sh --mocked \
+  node .e2e/node_modules/playwright/cli.js test \
+  --config apps/desktop/e2e-stack/playwright.config.ts \
+  apps/desktop/e2e-stack/idea-tree-race.spec.ts
+```
 
 The benchmark-specific real journeys live in `../e2e-real`. This stack entry is the manual service-backed Desktop path for deterministic cases and is separate from the in-browser API-mocked suite.
