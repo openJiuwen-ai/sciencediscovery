@@ -23,7 +23,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -83,8 +83,10 @@ import {
   waitForEpochFree,
   waitForEvents,
   waitForEvolveRuns,
+  waitForSessionTurnTerminal,
   waitForEvolveState,
   waitForLiveRunOrBlock,
+  waitForRunExpanded,
   waitForRelaunchedShell,
   waitForRunTerminal,
   waitForShell,
@@ -315,6 +317,7 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-01 最小运行时探测" });
       const run = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-01 runtime probe", 180_000);
       if (run) {
+        await waitForRunExpanded(client, run.id, 180_000);
         const card = win.locator(".evolve-runs .evolve-run-open").first();
         await expect(card).toBeVisible({ timeout: 60_000 });
         await card.click();
@@ -545,6 +548,7 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       await win.getByRole("button", { name: "发送", exact: true }).click();
       const run = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-02 recovery probe", 180_000);
       if (run) {
+        await waitForRunExpanded(client, run.id, 180_000);
         await stopRunIfActive(client, sessionId, run.id);
         const terminal = await waitForRunTerminal(client, sessionId, run.id, 180_000);
         expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
@@ -569,6 +573,7 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
     const userDataDir = join(workRoot, "userData");
     const dataDir = join(workRoot, "data");
     const markerPath = join(workRoot, "隔离 工作区", "marker.txt");
+    mkdirSync(dirname(markerPath), { recursive: true });
     const baseline = constantCandidate(0.4, "M10_REQ04_ROOT");
     const proposal = loopbackProposal({
       algorithm: "puct",
@@ -893,9 +898,12 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       const activeAfterSecond = (await listEvolveRuns(client, sessionA)).filter((run) => ["pending", "running"].includes(run.status));
       if (activeAfterSecond.length > 1) violations.push(`more than one active run after second start: ${activeAfterSecond.length}`);
       if (run2) await stopRunIfActive(client, sessionA, run2.id, 180_000);
+      await waitForSessionTurnTerminal(client, sessionA, 120_000);
 
       // Phase 5: archived Session refuses startup through both UI and API.
       await apiOk(client, `/api/sessions/${encodeURIComponent(sessionA)}/archive`, { body: {}, method: "POST" });
+      await win.reload({ waitUntil: "domcontentloaded" });
+      await waitForShell(win);
       await openArchivedSession(win, titleA);
       const dialogArchived = await openEvolveDialog(win);
       await expect(dialogArchived.locator(".evolve-create-blocked")).toBeVisible({ timeout: 20_000 });
@@ -945,6 +953,7 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       const archivedSource = "def solve(x):\n    return 0.5 # M16_ARCHIVED\n";
       const archivedBaseline = "def solve(x):\n    return 0.4 # M16_ROOT\n";
       const snapshotSource = "def solve(x):\n    return 0.6 # M16_SNAPSHOT\n";
+      const snapshotRoot = "def solve(x):\n    return 0.5 # M16_SNAPSHOT_ROOT\n";
       await seedSessionData(dataDir, sessionA, {
         archive: true,
         messages: [{
@@ -994,7 +1003,7 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
       const snapshotRun = await seedRun(dataDir, profileId, sessionS, projectId, {
         events: [
           { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
-          { baselineScore: 0.3, codeHash: hashSource(snapshotSource), nodeIndex: 0, type: "seeded" },
+          { baselineScore: 0.5, codeHash: hashSource(snapshotRoot), nodeIndex: 0, type: "seeded" },
           {
             changeSummary: "快照候选",
             codeHash: hashSource(snapshotSource),
@@ -1015,7 +1024,10 @@ test.describe("packaged-m10-evolve-windows-runtime (windows-amd64)", { tag: tags
         origin: "snapshot",
         patch: { bestNodeIndex: 1, candidates: 2 },
         sourceRunId: "original-run-16",
-        sources: [{ hash: hashSource(snapshotSource), source: snapshotSource }],
+        sources: [
+          { hash: hashSource(snapshotRoot), source: snapshotRoot },
+          { hash: hashSource(snapshotSource), source: snapshotSource },
+        ],
       });
       const archivedRunJsonPath = join(dataDir, "evolution", "runs", archivedRun.runId, "run.json");
       const snapshotRunJsonPath = join(dataDir, "evolution", "runs", snapshotRun.runId, "run.json");

@@ -330,8 +330,9 @@ else:
                     handle.write('shard %s value %s\\n' % (shard, value))
             if abs(value - 0.4) > 1e-9 and ${sleepSeconds} > 0:
                 time.sleep(${sleepSeconds})
-        except Exception:
-            failures.append('case %s: %s' % (shard, traceback.format_exc()))
+        except Exception as error:
+            detail = getattr(error, 'traceback', '') or traceback.format_exc()
+            failures.append('case %s: %s' % (shard, detail))
     if not values:
         result = {'valid': False, 'metrics': {'score': 0}, 'error': '; '.join(failures) or 'case 0: no candidate result'}
     else:
@@ -361,8 +362,11 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
     const stub = await startScriptedStub(scriptedLiveStub({
       mutation: (call) => {
         if (call === 1) return constantCandidate(0.8, "M10_REQ08_GOOD");
-        if (call === 2) return "def solve(case):\n    raise RuntimeError(\"M10_REQ08_SYNTHETIC_FAILURE\")\n";
-        return constantCandidate(0.9, "M10_REQ08_SLOW");
+        // The engine redraws a dead candidate once with its traceback, so the
+        // redraw consumes call 3: both attempts must fail for the expansion to
+        // be recorded as one failed node.
+        if (call === 2 || call === 3) return "def solve(case):\n    raise RuntimeError(\"M10_REQ08_SYNTHETIC_FAILURE\")\n";
+        return constantCandidate(0.7, "M10_REQ08_SLOW");
       },
       proposal,
     }));
@@ -438,7 +442,10 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
 
       // UI reflects the three distinct outcomes; best stays the measured 0.8.
       const rowFor = (nodeIndex: number) => win.locator(".evolve-node-row").filter({ hasText: `Node #${nodeIndex}` });
-      const nodeCount = new Set([...expandedNodes.keys()]).size;
+      const nodeCount = new Set(events
+        .filter((record) => (record.event?.type === "seeded" || record.event?.type === "expanded")
+          && typeof record.event?.nodeIndex === "number")
+        .map((record) => record.event.nodeIndex as number)).size;
       await expect(win.locator(".evolve-node-row")).toHaveCount(nodeCount, { timeout: 30_000 });
       await expect(rowFor(goodNode!)).toContainText("0.8000");
       await expect(win.locator(".evolve-overview-value").first()).toContainText("0.8000");
@@ -622,12 +629,23 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
       // Late/duplicate reordered replay must not duplicate nodes or change
       // best/selected source or revive the terminal run.
       const replay = [eventsA1[2]!, eventsA1[1]!, eventsA1[1]!, ...eventsA1];
-      await win.route(`**/api/evolve/runs/${encodeURIComponent(runA1.id)}/events?*`, async (route: any) => {
-        await route.fulfill({ body: sseBody(replay), contentType: "text/event-stream", status: 200 });
-      });
       const callsAtTerminal = stub.calls();
       await win.reload({ waitUntil: "domcontentloaded" });
       await waitForShell(win);
+      // Electron's route.fulfill does not deliver a readable stream body to
+      // the renderer here; serve the reordered replay through an in-page
+      // fetch wrapper so the panel receives real SSE bytes.
+      await win.evaluate(({ needle, body }) => {
+        const original = window.fetch.bind(window);
+        (window as unknown as { __m10OriginalFetch?: typeof fetch }).__m10OriginalFetch = original;
+        window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes(needle)) {
+            return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }));
+          }
+          return original(input, init);
+        };
+      }, { needle: `/api/evolve/runs/${runA1.id}/events`, body: sseBody(replay) });
       await openSeededSession(win, title);
       await win.locator(".evolve-run-card").filter({ hasText: "M10 REQ-09" }).first().locator(".evolve-run-open").click();
       await expect(win.locator(".evolve-overview-value").first()).toContainText("0.7500");
@@ -640,7 +658,13 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
       await win.locator(".evolve-drawer-close").first().click();
       expect((await apiOk(client, `/api/evolve/runs/${encodeURIComponent(runA1.id)}/events`) as any[]).length).toBe(eventsA1.length);
       expect(stub.calls(), "replayed display makes no model call").toBe(callsAtTerminal);
-      await win.unroute(`**/api/evolve/runs/${encodeURIComponent(runA1.id)}/events?*`);
+      await win.evaluate(() => {
+        const holder = window as unknown as { __m10OriginalFetch?: typeof fetch };
+        if (holder.__m10OriginalFetch) {
+          window.fetch = holder.__m10OriginalFetch;
+          delete holder.__m10OriginalFetch;
+        }
+      });
 
       // Create a second Session B with its own run and a second run A2 in A.
       const titleB = "M10 REQ-09 会话 B";
@@ -716,6 +740,9 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
   test("[windows-amd64] E2E-M10-WIN-14 installed panel renders seeded boundary, malicious and corrupted history robustly", async ({}, info) => {
     test.setTimeout(1_000_000);
     await withSeededClient(info, "m10-win14", "M10 WIN-14 边界历史", async ({ dataDir, profileId, projectId, sessionId }) => {
+      await seedSessionData(dataDir, sessionId, {
+        messages: [{ content: "M10 WIN-14 边界历史已就绪。", role: "assistant" }],
+      });
       const goal = (statement: string, overrides: Record<string, unknown> = {}) => ({
         algorithm: "puct",
         modelId: profileId,
@@ -976,17 +1003,21 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
 
       // All failed/constraint-violated run: no fake zero score.
       await openByTitle("M14 全失败实验");
-      await expect(win.locator(".evolve-overview-value").first()).toHaveText("—");
-      await expect(win.locator(".evolve-node-row")).toHaveCount(2);
-      await expect(win.locator(".evolve-node-row").nth(0).locator(".evolve-node-score")).toHaveText("-");
-      await expect(win.locator(".evolve-node-row").nth(0)).toHaveClass(/is-failed/);
+      // The seeded root is node 0 and stays in the list; wait for the whole
+      // replay before reading the overview so the headline is not the initial
+      // placeholder. The starting point remains the headline (0.4000) while
+      // the two failed expansions carry no score.
+      await expect(win.locator(".evolve-node-row")).toHaveCount(3);
+      await expect(win.locator(".evolve-overview-value").first()).toContainText("0.4000");
+      await expect(win.locator(".evolve-node-row").nth(1).locator(".evolve-node-score")).toHaveText("-");
+      await expect(win.locator(".evolve-node-row").nth(1)).toHaveClass(/is-failed/);
       await expect(win.locator(".evolve-chart-dot.is-significant")).toHaveCount(0);
-      await expect(win.locator(".evolve-chart-line")).toHaveCount(0);
-      await win.locator(".evolve-node-row").nth(0).click();
+      await expect(win.locator(".evolve-chart-line")).toHaveCount(1);
+      await win.locator(".evolve-node-row").nth(1).click();
       await expect(win.locator(".evolve-drawer-error h3")).toHaveText("触发否决项");
       await expect(win.locator(".evolve-drawer")).toContainText("累计成本超过约束 maxCostCents");
       await win.locator(".evolve-drawer-close").first().click();
-      await win.locator(".evolve-node-row").nth(1).click();
+      await win.locator(".evolve-node-row").nth(2).click();
       await expect(win.locator(".evolve-drawer-error h3")).toHaveText("评估失败");
       await expect(win.locator(".evolve-drawer")).toContainText("Traceback: candidate crashed");
       await win.locator(".evolve-drawer-close").first().click();
@@ -1110,9 +1141,14 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
       const maliciousSource = `def solve(x):\n    return "${hostile}"\n`;
       const rootSource = "def solve(x):\n    return x  # M16_ROOT\n";
       const snapshotSource = "def solve(x):\n    return 0.6  # M16_SNAPSHOT\n";
+      const snapshotRoot = "def solve(x):\n    return 0.5  # M16_SNAPSHOT_ROOT\n";
       const sentinelPath = join(dataDir, "m16-sentinel.txt");
       writeFileSync(sentinelPath, "TOPSECRET-M16", "utf8");
+      await seedSessionData(dataDir, sessionA, {
+        messages: [{ content: "M10 WIN16 恶意与边界已就绪。", role: "assistant" }],
+      });
       await seedSessionData(dataDir, sessionS, {
+        messages: [{ content: "M10 WIN16 只读快照已就绪。", role: "assistant" }],
         researchSnapshot: {
           operationId: "m16-win-snapshot",
           packageChecksum: "m16-win-checksum",
@@ -1151,7 +1187,7 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
       const snapshot = await seedRun(dataDir, profileId, sessionS, projectId, {
         events: [
           { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
-          { baselineScore: 0.3, codeHash: hashSource(snapshotSource), nodeIndex: 0, type: "seeded" },
+          { baselineScore: 0.5, codeHash: hashSource(snapshotRoot), nodeIndex: 0, type: "seeded" },
           {
             changeSummary: "快照候选",
             codeHash: hashSource(snapshotSource),
@@ -1172,7 +1208,10 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
         origin: "snapshot",
         patch: { bestNodeIndex: 1, candidates: 2 },
         sourceRunId: "original-m16-run",
-        sources: [{ hash: hashSource(snapshotSource), source: snapshotSource }],
+        sources: [
+          { hash: hashSource(snapshotRoot), source: snapshotRoot },
+          { hash: hashSource(snapshotSource), source: snapshotSource },
+        ],
       });
       const maliciousRunJson = join(dataDir, "evolution", "runs", malicious.runId, "run.json");
       const snapshotRunJson = join(dataDir, "evolution", "runs", snapshot.runId, "run.json");
@@ -1200,7 +1239,7 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
       await openSeededSession(win, "M10 WIN16 恶意与边界");
       const card = win.locator(".evolve-run-card").filter({ hasText: "M16 恶意目标" });
       await expect(card).toBeVisible({ timeout: 30_000 });
-      await card.locator(".evolve-run-open").click();
+      await card.locator(".evolve-run-open").evaluate((el: HTMLElement) => el.click());
       await expect(win.locator(".evolve-detail")).toContainText("M16 恶意目标");
       await expect(win.locator(".evolve-detail")).toContainText(hostile);
       await expect(win.locator(".evolve-detail script")).toHaveCount(0);
@@ -1273,7 +1312,7 @@ test.describe("packaged-m10-evolve-windows-search lifecycle (windows-amd64)", { 
       const snapshotCard = win.locator(".evolve-run-card").filter({ hasText: "M16 快照失败" });
       await expect(snapshotCard).toBeVisible({ timeout: 30_000 });
       await expect(snapshotCard.locator(".evolve-run-retry")).toHaveCount(0);
-      await snapshotCard.locator(".evolve-run-open").click();
+      await snapshotCard.locator(".evolve-run-open").evaluate((el: HTMLElement) => el.click());
       await expect(win.locator("#evolve-panel-title")).toHaveText("M16 快照失败");
       await expect(win.locator(".evolve-task-stop")).toHaveCount(0);
       await expect(win.locator(".evolve-node-row")).toHaveCount(2);

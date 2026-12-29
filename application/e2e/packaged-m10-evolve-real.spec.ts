@@ -459,12 +459,14 @@ async function sendComposerPrompt(
   const area = win.locator("#composer-textarea");
   await expect(area).toBeEditable({ timeout: 30_000 });
   const sendButton = win.locator(".composer").getByRole("button", { name: "发送", exact: true });
-  await expect(sendButton).toBeVisible({ timeout: 30_000 });
-  await expect(sendButton).toBeEnabled({ timeout: 30_000 });
   if (options.fill !== false) {
+    // The send button only enables once the composer has text; fill first so
+    // an empty composer can be used for a scripted prompt.
     await area.fill(text);
     await expect(area).toHaveValue(text);
   }
+  await expect(sendButton).toBeVisible({ timeout: 30_000 });
+  await expect(sendButton).toBeEnabled({ timeout: 30_000 });
   const beforeRuns = new Set((await listSessionRuns(client, sessionId)).map((run) => run.id));
   const beforePosts = messagePosts.length;
   await sendButton.click();
@@ -749,7 +751,7 @@ test.describe("packaged-m10-evolve-real (windows-amd64)", { tag: [...realTags] }
     let sessionId: string | undefined;
     let searchId: string | undefined;
     try {
-      client = await launchIsolated(workRoot, 12);
+      client = await launchIsolated(workRoot, 2);
       const profileId = await ensureRealModelShell(client, config);
       const win = client.window;
       await expect.poll(async () => (await api(client!, "/api/evolve/status")).body?.state, {
@@ -981,7 +983,7 @@ test.describe("packaged-m10-evolve-real (windows-amd64)", { tag: [...realTags] }
     let sessionId: string | undefined;
     let searchId: string | undefined;
     try {
-      client = await launchIsolated(workRoot, 14);
+      client = await launchIsolated(workRoot, 6);
       const profileId = await ensureRealModelShell(client, config);
       let win = client.window;
       await expect.poll(async () => (await api(client!, "/api/evolve/status")).body?.state, {
@@ -1078,7 +1080,11 @@ test.describe("packaged-m10-evolve-real (windows-amd64)", { tag: [...realTags] }
       // confirm checkpoint still waits for the reader and no cascade POST appears.
       const nextWaitingCard = await visibleConfirmCard(win);
       if (nextWaitingCard) {
-        expect(nextWaitingCard.step, "the next checkpoint is a later step").toBeGreaterThan(1);
+        // A live model may answer an adjustment by re-issuing a revised
+        // checkpoint 1 instead of moving to step 2; either way it must be a
+        // numbered confirm card that still waits for the reader.
+        expect(nextWaitingCard.step, "a waiting checkpoint is a numbered step").toBeGreaterThan(0);
+        expect(nextWaitingCard.pace, "a waiting checkpoint asks for confirmation").toBe("confirm");
         await expect(nextWaitingCard.card).toContainText("检查点等待确认");
         await expect(nextWaitingCard.card.getByRole("button", { name: "确认，继续", exact: true })).toBeEnabled({ timeout: 30_000 });
       }
@@ -1272,7 +1278,7 @@ test.describe("packaged-m10-evolve-real (windows-amd64)", { tag: [...realTags] }
       // terminal status, candidate bytes and non-duplication survive a restart.
       await client.close();
       client = undefined;
-      client = await launchIsolated(workRoot, 14);
+      client = await launchIsolated(workRoot, 6);
       win = client.window;
       const relaunchProfileId = await ensureRealModelShell(client, config);
       expect(relaunchProfileId).toBe(profileId);

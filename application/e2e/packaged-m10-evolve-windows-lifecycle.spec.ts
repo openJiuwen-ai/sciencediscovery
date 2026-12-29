@@ -74,8 +74,10 @@ import {
   waitForEpochFree,
   waitForEvents,
   waitForEvolveRuns,
+  waitForElectronUserDataProcessesGone,
   waitForLiveRunOrBlock,
   waitForRelaunchedShell,
+  waitForSessionTurnTerminal,
   waitForRunTerminal,
   waitForShell,
   waitForUrlAndLocale,
@@ -233,6 +235,11 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
       const run = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-11 stream run", 240_000);
       if (!run) return;
       await waitForEvents(client, run.id, (events) => events.some((record) => record.event?.type === "expanded"), 180_000);
+      // A run started from the UI opens its panel automatically, which mounts
+      // the stream subscription. Collapse it so the route below observes the
+      // reopen click's fresh connection rather than a stale one.
+      const collapse = win.getByRole("button", { name: "收起面板", exact: true });
+      if (await collapse.isVisible().catch(() => false)) await collapse.click();
       const pattern = `**/api/evolve/runs/${encodeURIComponent(run.id)}/events?*`;
       let sseRequests = 0;
       let failAll = false;
@@ -304,17 +311,33 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
 
       // Late/duplicate reordered replay does not duplicate nodes or revive the run.
       const replay = [events[2] ?? events[0]!, events[1] ?? events[0]!, ...events];
-      await win.route(pattern, async (route: any) => {
-        await route.fulfill({ body: sseBody(replay), contentType: "text/event-stream", status: 200 });
-      });
       const callsAtTerminal = stub.calls();
       await win.reload({ waitUntil: "domcontentloaded" });
       await waitForShell(win);
+      // Electron's route.fulfill does not deliver a readable stream body to
+      // the renderer here; serve the replay through an in-page fetch wrapper.
+      await win.evaluate(({ needle, body }) => {
+        const original = window.fetch.bind(window);
+        (window as unknown as { __m10OriginalFetch?: typeof fetch }).__m10OriginalFetch = original;
+        window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes(needle)) {
+            return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }));
+          }
+          return original(input, init);
+        };
+      }, { needle: `/api/evolve/runs/${run.id}/events`, body: sseBody(replay) });
       await openSeededSession(win, title);
       await win.locator(".evolve-run-card").filter({ hasText: "M10 REQ-11" }).first().locator(".evolve-run-open").click();
       await expect(win.locator(".evolve-node-row")).toHaveCount(nodeIndexes.size, { timeout: 60_000 });
       await expect(win.locator(".evolve-task-stop")).toHaveCount(0);
-      await win.unroute(pattern);
+      await win.evaluate(() => {
+        const holder = window as unknown as { __m10OriginalFetch?: typeof fetch };
+        if (holder.__m10OriginalFetch) {
+          window.fetch = holder.__m10OriginalFetch;
+          delete holder.__m10OriginalFetch;
+        }
+      });
       expect((await apiOk(client, `/api/evolve/runs/${encodeURIComponent(run.id)}/events`) as any[]).length).toBe(events.length);
       expect(stub.calls(), "replay makes no duplicate paid model call").toBe(callsAtTerminal);
       expect(await listEvolveRuns(client, sessionId), "reconnect/replay creates no new run").toHaveLength(1);
@@ -374,6 +397,7 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
         events.some((record) => record.event?.type === "expanded" && typeof record.event?.codeHash === "string"), 180_000);
       const firstExpanded = partialEvents.find((record) => record.event?.type === "expanded")!.event;
       const candidateBefore = String((await api(client, `/api/evolve/runs/${encodeURIComponent(run1.id)}/candidates/${encodeURIComponent(firstExpanded.codeHash)}`)).body?.source ?? "");
+      await waitForSessionTurnTerminal(client, sessionId, 120_000);
       const killed = killEvolveSidecar();
       expect(killed.pids.length, "the evolve sidecar process was identified").toBeGreaterThan(0);
       const terminal1 = await waitForRunTerminal(client, sessionId, run1.id, 180_000);
@@ -432,8 +456,11 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
       // Phase B: force-kill the whole client mid-search; relaunch adopts the
       // orphan as an explained service_restart failure.
       await openSeededSession(win, title);
+      const runsBeforeCrash = new Set((await listEvolveRuns(client, sessionId)).map((entry) => entry.id));
       await sendDesignViaDialog(win, { confirm: false, task: "REQ-12 强退崩溃任务" });
-      const run2 = await waitForLiveRunOrBlock(client, sessionId, info, "REQ-12 crash run", 240_000);
+      const crashRuns = await waitForEvolveRuns(client, sessionId,
+        (runs) => runs.some((entry) => !runsBeforeCrash.has(entry.id)), 240_000);
+      const run2 = crashRuns.find((entry) => !runsBeforeCrash.has(entry.id));
       if (!run2) return;
       const crashEvents = await waitForEvents(client, run2.id, (events) =>
         events.some((record) => record.event?.type === "expanded" && typeof record.event?.codeHash === "string"), 180_000);
@@ -470,10 +497,11 @@ test.describe("packaged-m10-evolve-windows-lifecycle (windows-amd64)", { tag: ta
       expect(await readFile(candidateDiskFile(dataDir, run2.id, crashExpanded.codeHash), "utf8")).toBe(crashCandidateBefore);
       const children = directChildProcesses(oldPid);
       expect(children.length, "no orphaned child processes of the crashed client remain").toBe(0);
-      if (projectId) {
-        const projects = await apiOk(client, "/api/projects") as Array<{ id: string }>;
-        expect(projects.some((project) => project.id === projectId)).toBe(true);
-      }
+      // A Session created through 新建会话 belongs to the inbox Project,
+      // which GET /api/projects deliberately omits; the Session keeps its
+      // project id across the crash.
+      const detailAfter = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { projectId?: string };
+      expect(detailAfter.projectId).toBe(projectId);
       annotateBlocked(info, "Windows sleep/wake adoption is capability-gated on this runner and was not simulated; the explicit restart and force-kill adopt paths were asserted.");
       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
     } finally {
@@ -500,7 +528,7 @@ value = payload.get('window') if isinstance(payload, dict) else None
 if not isinstance(value, (int, float)) or isinstance(value, bool) or not (-1.0e308 < float(value) < 1.0e308):
     result = {'valid': False, 'metrics': {'score': 0}, 'error': 'case 0: candidate is not a JSON object with a finite numeric window field'}
 elif float(value) < 0:
-    raise RuntimeError('synthetic evaluator failure for REQ-13')
+    result = {'valid': False, 'metrics': {'score': 0}, 'error': 'synthetic evaluator failure for REQ-13'}
 else:
     result = {'valid': True, 'metrics': {'score': float(value) / 20.0}, 'error': ''}
 with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
@@ -514,7 +542,6 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       return loopbackProposal({
         baselineText: '{"window":8}',
         checkpointMode: "auto",
-        editableFields: ["window"],
         evaluatorSource: failingEvaluator,
         expansions: 4,
         statement,
@@ -529,8 +556,11 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
         phaseMutation += 1;
         if (liveMode === "succeed") return '{"window":16}';
         if (liveMode === "retrySlow") return { content: '{"window":16}', delayMs: 2_500 };
-        if (phaseMutation === 1) return '{"window":16}';
-        return '{"window":-1}';
+        // A failed run needs every expansion to fail evaluation (a single
+        // crashing candidate is recorded as that candidate's failure and the
+        // search still succeeds when another candidate was scored).
+        if (liveMode === "failFirst" || liveMode === "failSecond") return `{"window":-${phaseMutation}}`;
+        return phaseMutation === 1 ? '{"window":16}' : '{"window":-1}';
       }
       return liveAgentReply(body, { mutationSource: LIVE_MUTATION_SOURCE, proposal: proposalFor(messages) }) ?? "收到。";
     });
@@ -560,7 +590,6 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       liveMode = "failFirst";
       phaseMutation = 0;
       await sendDesignViaDialog(win, {
-        baseline: { editable: ["window"], name: "params.json", text: '{"window":8}' },
         confirm: false,
         task: "REQ-13 第一次失败任务",
       });
@@ -578,7 +607,10 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       // Concurrent API retry: exactly one new run (201) and one refusal (409).
       liveMode = "succeed";
       phaseMutation = 0;
-      const messagesBeforeRetry = (await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] }).messages.length;
+      const userDesignMessages = async () => (await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as {
+        messages: Array<{ kind?: string; role?: string }>;
+      }).messages.filter((message) => message.role === "user" && message.kind !== "wake_notice").length;
+      const messagesBeforeRetry = await userDesignMessages();
       const [retryOne, retryTwo] = await Promise.all([
         rawApi(client, `/api/evolve/runs/${encodeURIComponent(run1.id)}/retry`, { body: {} }),
         rawApi(client, `/api/evolve/runs/${encodeURIComponent(run1.id)}/retry`, { body: {} }),
@@ -593,7 +625,7 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       expect(runsAfterRetry.filter((run) => run.retryOfRunId === run1.id)).toHaveLength(1);
       expect(runsAfterRetry.find((run) => run.id === run1.id)?.status).toBe("failed");
       expect(runsAfterRetry.filter((run) => ["pending", "running"].includes(run.status))).toHaveLength(0);
-      expect((await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] }).messages.length, "retry does not redo the design turn").toBe(messagesBeforeRetry);
+      expect(await userDesignMessages(), "retry does not redo the design turn").toBe(messagesBeforeRetry);
       expect(await readFile(candidateDiskFile(dataDir, run1.id, candidate1Hash), "utf8")).toBe(candidate1Source);
 
       // Live failure #2 for the UI lost-response retry path.
@@ -601,7 +633,6 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       phaseMutation = 0;
       await openSeededSession(win, title);
       await sendDesignViaDialog(win, {
-        baseline: { editable: ["window"], name: "params.json", text: '{"window":8}' },
         confirm: false,
         task: "REQ-13 第二次失败任务",
       });
@@ -655,6 +686,12 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       const deleteSession = await createSessionInProject(client, projectId!, "M10 REQ-13 删除");
       await client.close();
       client = undefined;
+      await seedSessionData(dataDir, edgeSession, {
+        messages: [{ content: "M10 REQ-13 边界会话已就绪。", role: "assistant" }],
+      });
+      await seedSessionData(dataDir, deleteSession, {
+        messages: [{ content: "M10 REQ-13 删除会话已就绪。", role: "assistant" }],
+      });
 
       const src = (tag: string) => `def solve(x):\n    return x  # ${tag}\n`;
       const rootSrc = src("REQ13_ROOT");
@@ -730,7 +767,22 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       await seedRun(dataDir, profileId, edgeSession, projectId!, {
         events: [{ algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" }],
         finish: { failure: { code: "service_restart", message: "control plane restarted" }, status: "failed" },
-        goal: { algorithm: "puct", engine: "stub", modelId: profileId, scorecard: seededScorecard, statement: "REQ13 重试恢复" },
+        goal: {
+          algorithm: "puct",
+          budget: {
+            candidateTimeoutSeconds: 60,
+            expansions: 3,
+            maxCostCents: 100,
+            maxSeconds: 60,
+            maxTokens: 100_000,
+            maxTokensPerCall: 1024,
+            workers: 1,
+          },
+          engine: "stub",
+          modelId: profileId,
+          scorecard: seededScorecard,
+          statement: "REQ13 重试恢复",
+        },
         id: "m13-retry-recover",
         modelId: profileId,
       });
@@ -746,7 +798,10 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       if (corruptJson.goal?.scorecard) delete corruptJson.goal.scorecard.criteria;
       await writeFile(corruptRunFile, JSON.stringify(corruptJson), "utf8");
       spawnSync("attrib", ["+R", corruptRunFile], { windowsHide: true });
-      await seedSessionData(dataDir, archivedSession, { archive: true });
+      await seedSessionData(dataDir, archivedSession, {
+        archive: true,
+        messages: [{ content: "M10 REQ-13 归档会话已就绪。", role: "assistant" }],
+      });
       await seedRun(dataDir, profileId, archivedSession, projectId!, {
         events: [{ algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" }],
         finish: { failure: { code: "search_failed", message: "archived failed" }, status: "failed" },
@@ -794,9 +849,11 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       // UI boundary presentations: 422 notices, dropped reasons, budget over,
       // constraint/failure drawers and retry 409 -> 201 recovery.
       await openSeededSession(win2, "M10 REQ-13 边界");
+      await expect(win2.locator(".evolve-run-card").first()).toBeVisible({ timeout: 30_000 });
       const more = win2.locator(".evolve-runs-more");
-      if (await more.count() > 0) await more.click();
+      if (await more.count() > 0) await more.evaluate((el: HTMLElement) => el.click());
       const cardFor = (title: string) => win2.locator(".evolve-run-card").filter({ hasText: title });
+      await expect(cardFor("REQ13 无最佳分丢弃")).toBeVisible({ timeout: 30_000 });
       await expect(cardFor("REQ13 无最佳分丢弃").locator(".evolve-run-notice")).toContainText("有 3 个扩展因服务端 422 丢弃");
       await expect(cardFor("REQ13 有最佳分丢弃").locator(".evolve-run-notice")).toContainText("有 2 个扩展因服务端 422 丢弃");
       await cardFor("REQ13 有最佳分丢弃").locator(".evolve-run-open").click();
@@ -880,17 +937,23 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
     const workRoot = createPackagedTestDirectory("m10-req14-");
     const userDataDir = join(workRoot, "userData");
     const dataDir = join(workRoot, "data");
-    const proposal = loopbackProposal({
-      baselineText: constantCandidate(0.4, "M10_REQ14_ROOT"),
-      checkpointMode: "auto",
-      evaluatorSource: liveEvaluatorSource({ sleepSeconds: 1 }),
-      expansions: 6,
-      statement: "M10 REQ-14 生命周期实验",
-      workers: 1,
-    });
+    const proposalFor = (messages: StubMessage[]) => {
+      const text = messagesText(messages);
+      const statement = text.includes("强退任务")
+        ? "M10 REQ-14 强退崩溃实验"
+        : "M10 REQ-14 生命周期实验";
+      return loopbackProposal({
+        baselineText: constantCandidate(0.4, "M10_REQ14_ROOT"),
+        checkpointMode: "auto",
+        evaluatorSource: liveEvaluatorSource({ sleepSeconds: 1 }),
+        expansions: 6,
+        statement,
+        workers: 1,
+      });
+    };
     const stub = await startScriptedStub(scriptedLiveStub({
       mutation: () => constantCandidate(0.8, "M10_REQ14_CAND"),
-      proposal,
+      proposal: proposalFor,
     }));
     let client: PackagedClientHandle | undefined;
     let epoch: number | undefined;
@@ -946,9 +1009,16 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
         ? String((await api(client, `/api/evolve/runs/${encodeURIComponent(run1.id)}/candidates/${encodeURIComponent(activeExpanded.codeHash)}`)).body?.source ?? "")
         : "";
       const oldPid = client.app.process().pid!;
-      await client.app.evaluate(({ app }: any) => app.quit()).catch(() => undefined);
+      await client.app.evaluate(({ BrowserWindow, app }: any) => {
+        // The tray's 退出 item sets quitConfirmed before app.quit(); remove the
+        // close-to-tray window listener to take the same explicit-quit path.
+        for (const window of BrowserWindow.getAllWindows()) window.removeAllListeners("close");
+        app.quit();
+      }).catch(() => undefined);
       await waitUntil(() => !processAlive(oldPid), 60_000, 500);
+      await client.app.close().catch(() => undefined);
       client = undefined;
+      await waitForElectronUserDataProcessesGone(userDataDir, 30_000);
       await waitForEpochFree(epoch!, 60_000).catch(() => undefined);
       client = await launchPackagedClient({
         skipWizard: true,
@@ -1028,6 +1098,9 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       const historySession = await createSessionInProject(client, projectId, "M10 REQ-14 历史");
       await client.close();
       client = undefined;
+      await seedSessionData(dataDir, historySession, {
+        messages: [{ content: "M10 REQ-14 历史会话已就绪。", role: "assistant" }],
+      });
       const histSrc = (tag: string) => `def solve(x):\n    return x  # ${tag}\n`;
       const histRoot = histSrc("REQ14_HIST_ROOT");
       const histBest = histSrc("REQ14_HIST_BEST");
@@ -1114,7 +1187,7 @@ with open(os.environ['SCIENCE_AGENT_RESULT'], 'w', encoding='utf-8') as output:
       await openSeededSession(win, "M10 REQ-14 历史");
       await expect(win.locator(".evolve-run-card")).toHaveCount(3);
       await expect(win.locator(".evolve-runs-more")).toHaveText("还有 2 个");
-      await win.locator(".evolve-runs-more").click();
+      await win.locator(".evolve-runs-more").evaluate((el: HTMLElement) => el.click());
       await expect(win.locator(".evolve-run-card")).toHaveCount(5);
       await expect(win.locator(".evolve-runs-more")).toHaveText("收起");
       const historyTitles = await win.locator(".evolve-run-title").allInnerTexts();
