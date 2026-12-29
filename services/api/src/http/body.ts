@@ -120,7 +120,7 @@ export async function readMultipartSkill(request: IncomingMessage): Promise<{ by
   const contentType = request.headers["content-type"] ?? "";
   const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
   const boundary = boundaryMatch?.[1] ?? boundaryMatch?.[2];
-  if (!boundary || boundary.length > 200) throw new Error("Skill import must be multipart/form-data with a valid boundary");
+  if (!boundary || boundary.length > 200) throw new ApiStatusError(400, "Skill import must be multipart/form-data with a valid boundary");
   const body = await readBytes(request, MAX_SKILL_IMPORT_BODY_BYTES, "Skill import");
   const delimiter = Buffer.from(`--${boundary}`);
   const nextDelimiter = Buffer.from(`\r\n--${boundary}`);
@@ -129,24 +129,24 @@ export async function readMultipartSkill(request: IncomingMessage): Promise<{ by
     cursor += delimiter.length;
     if (body.subarray(cursor, cursor + 2).equals(Buffer.from("--"))) break;
     if (!body.subarray(cursor, cursor + 2).equals(Buffer.from("\r\n"))) {
-      throw new Error("Skill import multipart body is malformed");
+      throw new ApiStatusError(400, "Skill import multipart body is malformed");
     }
     const headerStart = cursor + 2;
     const headerEnd = body.indexOf(Buffer.from("\r\n\r\n"), headerStart);
-    if (headerEnd < 0) throw new Error("Skill import multipart headers are malformed");
+    if (headerEnd < 0) throw new ApiStatusError(400, "Skill import multipart headers are malformed");
     const headers = body.subarray(headerStart, headerEnd).toString("utf8");
     const contentDisposition = headers.split("\r\n").find((line) => /^content-disposition:/i.test(line));
     const fieldName = contentDisposition?.match(/\bname="([^"]+)"/i)?.[1];
     const filename = contentDisposition?.match(/\bfilename="([^"]*)"/i)?.[1];
     const contentStart = headerEnd + 4;
     const contentEnd = body.indexOf(nextDelimiter, contentStart);
-    if (contentEnd < 0) throw new Error("Skill import multipart body has no closing boundary");
+    if (contentEnd < 0) throw new ApiStatusError(400, "Skill import multipart body has no closing boundary");
     if (fieldName === "file" && filename) {
       const bytes = Buffer.from(body.subarray(contentStart, contentEnd));
-      if (!bytes.length) throw new Error("Skill import file is empty");
+      if (!bytes.length) throw new ApiStatusError(400, "Skill import file is empty");
       return { bytes, filename };
     }
     cursor = contentEnd + 2;
   }
-  throw new Error("Skill import must contain one file field");
+  throw new ApiStatusError(400, "Skill import must contain one file field");
 }
