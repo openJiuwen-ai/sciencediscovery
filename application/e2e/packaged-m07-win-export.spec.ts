@@ -274,9 +274,10 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
    * Purpose: Verify installed-client export failures from API 401/404/500/aborted streams and native directory/missing-parent/read-only/ACL/locked targets leave no partial file, no history row and preserve the original target, and that retry recovers (E2E-M07-WIN-19).
    * Steps:
    *   1. Seed one Session with a real stub turn, complete it, create an existing target file with old bytes and install the save-dialog stubs.
-   *   2. Inject API 401/404/500/aborted responses and fail on directory, missing-parent, read-only, ACL-denied and cross-process locked targets; after each check error toast, unchanged target, no .part, no extra files and unchanged history.
+   *   2. Inject API 404/500/aborted responses and fail on directory, missing-parent, read-only, ACL-denied and cross-process locked targets; after each check error toast, unchanged target, no .part, no extra files and unchanged history.
    *   3. Remove the faults and retry to the existing target; verify complete NDJSON bytes equal the API export and history gains exactly one successful row.
    *   4. Confirm the app stays usable for a subsequent export without credentials in errors/DOM/logs.
+   *   5. Inject API 401 on the export request and verify the global auth gate clears the token and returns to the rejected login page while the target/history stay unchanged and no success toast is shown.
    * Environment: Installed NSIS client + HyperBot; isolated userData/dataDir/exportDir; local deterministic stub model.
    * Type: mocked
    * LLM: deterministic local OpenAI-compatible stub; no real model endpoint.
@@ -320,8 +321,8 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
         expect(readdirSync(exportDir).sort(), `${label}: no stray files`).toEqual(filesBefore);
       };
 
-      // API failures.
-      let apiMode: "401" | "404" | "500" | "abort" = "401";
+      // API failures (401 is handled below by the global auth gate).
+      let apiMode: "404" | "500" | "abort" = "404";
       let apiHits = 0;
       const exportPattern = /\/api\/sessions\/[^/]+\/trajectory\/export$/u;
       await win.route(exportPattern, async (route) => {
@@ -329,7 +330,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
         if (apiMode === "abort") { await route.abort("failed"); return; }
         await route.fulfill({ contentType: "application/json", status: Number(apiMode), body: JSON.stringify({ error: `api-${apiMode}` }) });
       });
-      for (const mode of ["401", "404", "500", "abort"] as const) {
+      for (const mode of ["404", "500", "abort"] as const) {
         apiMode = mode;
         const hitsBefore = apiHits;
         await exportExpectingError(client, win, "失败恢复导出会话", target);
@@ -389,6 +390,31 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       assertNoSecretText([errorTexts.join("\n"), await win.locator("body").innerText()], [client.apiToken, stub.apiToken]);
       const logHits = scanLogDirsForSecrets([join(dataDir, "logs"), join(userDataDir, "logs")], [client.apiToken, stub.apiToken]);
       expect(logHits).toEqual([]);
+
+      // API 401 belongs to the global auth gate: it clears the token and
+      // returns to the rejected-token login page; no export error toast is
+      // expected, while the target and history stay untouched.
+      const targetBefore401 = readFileSync(target);
+      const historyBefore401 = (await historyList(client)).length;
+      const filesBefore401 = readdirSync(exportDir).sort();
+      const successToasts = win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u });
+      const successCountBefore401 = await successToasts.count();
+      await win.route(exportPattern, async (route) => {
+        apiHits += 1;
+        await route.fulfill({ contentType: "application/json", status: 401, body: JSON.stringify({ error: "api-401" }) });
+      });
+      const hitsBefore401 = apiHits;
+      await setSaveDialogPlan(client.app, [{ kind: "path", path: target }]);
+      await exportTrajectoryFrom(win, "失败恢复导出会话");
+      await expect.poll(async () => apiHits > hitsBefore401, { timeout: 60_000 }).toBe(true);
+      await expect(win.locator(".login-page")).toBeVisible({ timeout: 60_000 });
+      await expect(win.locator(".login-token-rejected")).toBeVisible();
+      expect(readFileSync(target).equals(targetBefore401)).toBe(true);
+      expect(await historyList(client)).toHaveLength(historyBefore401);
+      expect(partsIn(exportDir)).toEqual([]);
+      expect(readdirSync(exportDir).sort()).toEqual(filesBefore401);
+      expect(await successToasts.count()).toBeLessThanOrEqual(successCountBefore401);
+      await win.unroute(exportPattern).catch(() => undefined);
     } finally {
       try { restoreAcl?.(); } catch { /* primary failure */ }
       try { lockedFile?.release(); } catch { /* primary failure */ }
