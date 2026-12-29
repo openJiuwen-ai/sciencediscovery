@@ -200,19 +200,23 @@ test.describe("P11 MCP OAuth clear/re-auth, package guards, permission isolation
     }
   });
 
-  test("E2E-RISK-PERM-05 invalid decision value on permission endpoint is rejected with 4xx", async ({ installedState }) => {
+  test("E2E-RISK-PERM-05 invalid decision leaves an existing permission request pending", async ({ installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const created = await product.api("/api/projects", { name: `P11-Perm5-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     try {
-      const res = await fetch(`${product.desktop}/api/sessions/${created.firstSession.id}/permissions/req-${suffix}/decision`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ decision: "allow_everything_forever" }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(res.status).toBeLessThan(500);
+      const sessionId = created.firstSession.id;
+      const { request } = await product.api(`/api/sessions/${sessionId}/permission-requests`, {
+        action: "code", resource: "workspace-code", summary: "Check a permission decision",
+      }, "POST", 201);
+      expect(request).toMatchObject({ id: expect.any(String), state: "pending" });
+      const path = `/api/permission-requests?sessionId=${sessionId}`;
+      const before = await product.api(path);
+      expect(before).toContainEqual(expect.objectContaining({ id: request.id, state: "pending" }));
+      const refusal = await product.api(`/api/permission-requests/${request.id}/decision`, { decision: "invalid-decision" }, "POST", 400);
+      expect(refusal).toEqual({ error: "Invalid permission decision" });
+      expect(await product.api(path)).toEqual(before);
+      await product.api(`/api/permission-requests/${request.id}/decision`, { decision: "deny" }, "POST", 200);
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
@@ -295,16 +299,28 @@ test.describe("P11 MCP OAuth clear/re-auth, package guards, permission isolation
   test("QUOTA-GAP-03 updating quota settings does not corrupt existing project/session records", async ({ installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
-    const before = await product.api("/api/quota-settings") as Record<string, unknown>;
+    const before = await product.api("/api/quota-settings");
     const created = await product.api("/api/projects", { name: `P11-Q3-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
 
     try {
-      await product.api("/api/quota-settings", { ...before, maxConcurrentSubagents: 4 }, "PUT");
-      const sess = await product.api(`/api/sessions/${created.firstSession.id}`) as { id: string };
-      expect(sess.id).toBe(created.firstSession.id);
+      const sessionPath = `/api/sessions/${created.firstSession.id}`;
+      const readProject = async () => (await product.api("/api/projects") as Array<{ id: string; name: string }>)
+        .find(({ id }) => id === created.project.id);
+      const project = await readProject();
+      expect(project).toMatchObject({ id: created.project.id, name: `P11-Q3-${suffix}` });
+      const session = await product.api(sessionPath);
+      expect(session).toMatchObject({ id: created.firstSession.id, projectId: created.project.id });
+      const updatedQuota = { ...before, maxConcurrentSubagents: before.maxConcurrentSubagents === 4 ? 5 : 4 };
+      await product.api("/api/quota-settings", updatedQuota, "PUT", 200);
+      expect(await product.api("/api/quota-settings")).toEqual(updatedQuota);
+      expect(await readProject()).toEqual(project);
+      expect(await product.api(sessionPath)).toEqual(session);
     } finally {
-      await product.api("/api/quota-settings", before, "PUT").catch(() => {});
-      await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
+      try {
+        await product.api("/api/quota-settings", before, "PUT", 200);
+      } finally {
+        await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE");
+      }
     }
   });
 });

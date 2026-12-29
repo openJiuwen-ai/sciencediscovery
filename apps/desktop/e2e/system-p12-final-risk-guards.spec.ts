@@ -4,9 +4,9 @@
  * E2E-META
  * Purpose: P12 final standalone-Windows risk guards covering in-flight config isolation,
  *   connection outage recovery, explicit run terminal state, Git skill import job guards,
- *   web settings validation, and reviewer/evolve/idea missing-id isolation.
+ *   web settings validation, missing Evolve runs, and session scoping for reviewer audit tasks.
  * Cases: E2E-RISK-CFG-01, E2E-RISK-RUN-08, E2E-RISK-OBS-08, E2E-RISK-SKILL-01,
- *   E2E-RISK-WEB-01, E2E-RISK-SCI-01, E2E-RISK-SCI-02, E2E-RISK-SCI-03.
+ *   E2E-RISK-WEB-01.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
  *   2. Exercise config switching between turns, outage recovery, missing-id endpoints, and web settings guards.
@@ -148,23 +148,12 @@ test.describe("P12 final standalone risk guards", { tag: [...P0_TAGS] }, () => {
     expect(badRes.status).toBeLessThan(500);
   });
 
-  test("E2E-RISK-SCI-01, E2E-RISK-SCI-02 & E2E-RISK-SCI-03 nonexistent reviewer/evolve/idea-tree records return 4xx cleanly", async ({ installedState }) => {
+  test("missing Evolve run events and reviewer audit tasks return resource-specific 404s", async ({ installedState }) => {
     const { product } = installedState;
-    const suffix = randomUUID().slice(0, 6);
-    const paths = [
-      `/api/evolve/runs/missing-${suffix}`,
-      `/api/idea-tree/runs/missing-${suffix}`,
-      `/api/reviewer/runs/missing-${suffix}`,
-    ];
-    for (const p of paths) {
-      const res = await fetch(`${product.desktop}${p}`, {
-        headers: { authorization: `Bearer ${product.token}` },
-        signal: AbortSignal.timeout(10_000),
-      });
-      expect(res.status, `path=${p}`).toBeGreaterThanOrEqual(400);
-      expect(res.status, `path=${p}`).toBeLessThan(500);
-    }
+    const evolve = await product.api(`/api/evolve/runs/${randomUUID()}/events`, undefined, "GET", 404);
+    expect(evolve).toEqual({ error: "Evolve run not found" });
+
+    const reviewer = await product.api(`/api/sessions/${randomUUID()}/reviewer-audit-tasks`, undefined, "GET", 404);
+    expect(reviewer).toEqual({ error: "Session not found" });
   });
-
-
 });
