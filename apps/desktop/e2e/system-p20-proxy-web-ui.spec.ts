@@ -27,6 +27,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer as createNetServer } from "node:net";
 import { fileURLToPath } from "node:url";
+import type { CustomMcpServerDetails, ProxyServer, ProxySettingsDetails, SandboxNetworkSettings, WebSettings } from "@sciencediscovery/schema";
 import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, closeSettings, openSettingsTab, prepareDesktopPage } from "./system-p0-helpers.js";
 
@@ -35,6 +36,7 @@ async function startEchoServer(): Promise<{ child: ChildProcess; url: string }> 
   const port = await new Promise<number>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("MCP echo server startup timed out")), 30_000);
     child.once("error", (err) => { clearTimeout(timer); reject(err); });
+    child.once("exit", (code) => { clearTimeout(timer); reject(new Error(`MCP echo server exited (${code})`)); });
     child.stderr?.on("data", (chunk) => {
       for (const line of String(chunk).split(/\r?\n/)) {
         if (!line.trim()) continue;
@@ -44,8 +46,27 @@ async function startEchoServer(): Promise<{ child: ChildProcess; url: string }> 
         } catch { /* ignore */ }
       }
     });
-  });
+  }).catch((error: unknown) => { child.kill(); throw error; });
   return { child, url: `http://127.0.0.1:${port}/mcp` };
+}
+
+async function startRejectingProxy() {
+  let requests = 0;
+  const proxy = createNetServer((socket) => {
+    socket.once("data", () => {
+      requests++;
+      socket.end("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"p20\"\r\nContent-Length: 0\r\n\r\n");
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", resolve);
+  });
+  return {
+    url: `http://127.0.0.1:${(proxy.address() as { port: number }).port}`,
+    requests: () => requests,
+    stop: () => new Promise<void>((done) => proxy.close(() => done())),
+  };
 }
 
 test.describe("P20 Proxy, Web Search, and Sandbox Network real-UI coverage", { tag: [...P0_TAGS] }, () => {
@@ -81,24 +102,47 @@ test.describe("P20 Proxy, Web Search, and Sandbox Network real-UI coverage", { t
   test("E2E-P20-PROXY-02 loopback 407 proxy connectivity check surfaces failure cleanly without leaking password", async ({ page, installedState }) => {
     const { product } = installedState;
     const secret = `p20Pass_${randomUUID().slice(0, 8)}`;
-    const proxy = createNetServer((socket) => {
-      socket.once("data", () => {
-        socket.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"p20\"\r\nContent-Length: 0\r\n\r\n");
-        socket.end();
-      });
-    });
-    await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
-    const port = (proxy.address() as { port: number }).port;
+    const proxy = await startRejectingProxy();
+    const name = `P20 connection ${randomUUID().slice(0, 6)}`;
+    let proxyId: string | undefined;
     try {
       await prepareDesktopPage(page, product);
-      const res = await product.api("/api/proxy/test", {
-        mode: "url",
-        url: `http://user:${secret}@127.0.0.1:${port}`,
-      }, "POST") as { ok: boolean; message?: string };
-      expect(res.ok).toBe(false);
-      expect(JSON.stringify(res)).not.toContain(secret);
+      const created = await product.api("/api/proxy/servers", {
+        kind: "custom_url", name, url: proxy.url.replace("://", `://user:${secret}@`),
+      }, "POST") as ProxyServer;
+      proxyId = created.id;
+      const settings = await openSettingsTab(page, product, "网络代理");
+      const row = settings.locator(".proxy-server-row").filter({ hasText: name });
+      await expect(row).toContainText("已配置凭据");
+      const testPath = "**/api/proxy/test";
+      // Keep the built-in environment row from making a live network probe.
+      await page.route(testPath, (route) => {
+        const input = route.request().postDataJSON() as { mode: string };
+        return input.mode === "environment"
+          ? route.fulfill({ status: 200, json: { ok: false, message: "Environment probe disabled for this fixture" } })
+          : route.continue();
+      });
+      try {
+        const response = page.waitForResponse((reply) => new URL(reply.url()).pathname === "/api/proxy/test"
+          && reply.request().postDataJSON()?.mode === "url");
+        await settings.getByRole("button", { name: "测试连接", exact: true }).click();
+        const result = await response;
+        expect(result.status()).toBe(200);
+        const body = await result.json() as { ok: boolean; message?: string };
+        expect(body.ok).toBe(false);
+        expect(body.message).toBeTruthy();
+        expect(JSON.stringify(body)).not.toContain(secret);
+        await expect(row.locator(".proxy-status.is-failed")).toContainText("连接失败");
+        await expect(row.locator(".proxy-status-reason")).toHaveText(body.message!);
+        await expect(row).not.toContainText(secret);
+        expect(proxy.requests()).toBeGreaterThan(0);
+      } finally {
+        await page.unroute(testPath);
+        await closeSettings(page, settings);
+      }
     } finally {
-      await new Promise<void>((done) => proxy.close(() => done()));
+      await proxy.stop();
+      if (proxyId) await product.api(`/api/proxy/servers/${encodeURIComponent(proxyId)}`, undefined, "DELETE");
     }
   });
 
@@ -112,8 +156,9 @@ test.describe("P20 Proxy, Web Search, and Sandbox Network real-UI coverage", { t
       await dialog.getByRole("button", { name: "新增代理", exact: true }).click();
       await dialog.getByRole("textbox", { name: /名称/ }).fill(`bad-${randomUUID().slice(0, 5)}`);
       await dialog.getByRole("textbox", { name: /地址|URL/ }).fill("ftp://invalid-proxy.example");
-      const saveBtn = dialog.getByRole("button", { name: "保存", exact: true });
-      if (await saveBtn.isEnabled().catch(() => false)) await saveBtn.click();
+      const form = page.getByRole("dialog", { name: "新增代理", exact: true });
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      await expect(form.getByRole("alert")).toContainText(/http.*https.*socks5/i);
       const after = await product.api("/api/proxy/settings") as { servers?: unknown[] };
       expect(after.servers?.length ?? 0).toBe(beforeLen);
     } finally {
@@ -126,37 +171,82 @@ test.describe("P20 Proxy, Web Search, and Sandbox Network real-UI coverage", { t
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const proxyName = `p20-del-${suffix}`;
-    const created = await product.api("/api/proxy/servers", { kind: "custom_url", name: proxyName, url: "http://127.0.0.1:18081" }, "POST") as { id?: string; server?: { id: string } };
-    const id = created.id ?? created.server?.id;
-    expect(id).toBeTruthy();
-    await product.api(`/api/proxy/servers/${encodeURIComponent(id!)}`, undefined, "DELETE");
-    await prepareDesktopPage(page, product);
-    await page.reload();
-    const state = await product.api("/api/proxy/settings") as { servers?: Array<{ id: string }> };
-    expect((state.servers ?? []).some((s) => s.id === id)).toBe(false);
+    const created = await product.api("/api/proxy/servers", { kind: "custom_url", name: proxyName, url: "http://127.0.0.1:18081" }, "POST") as ProxyServer;
+    let deleted = false;
+    try {
+      await prepareDesktopPage(page, product);
+      const settings = await openSettingsTab(page, product, "网络代理");
+      const row = settings.locator(".proxy-server-row").filter({ hasText: proxyName });
+      await row.getByRole("button", { name: `${proxyName} · 删除`, exact: true }).click();
+      const confirm = page.getByRole("dialog", { name: `删除代理「${proxyName}」？` });
+      await confirm.getByRole("button", { name: "删除", exact: true }).click();
+      await expect(row).toHaveCount(0);
+      deleted = true;
+      await page.reload();
+      const reopened = await openSettingsTab(page, product, "网络代理");
+      await expect(reopened.locator(".proxy-server-list")).toBeVisible();
+      await expect(reopened.locator(".proxy-server-row").filter({ hasText: proxyName })).toHaveCount(0);
+      const state = await product.api("/api/proxy/settings") as ProxySettingsDetails;
+      expect(state.servers.some((server) => server.id === created.id)).toBe(false);
+      await closeSettings(page, reopened);
+    } finally {
+      if (!deleted) await product.api(`/api/proxy/servers/${encodeURIComponent(created.id)}`, undefined, "DELETE");
+    }
   });
 
-  test("E2E-P20-PROXY-05 noProxy bypass allows loopback MCP connection test to succeed", async ({ installedState }) => {
+  test("E2E-P20-PROXY-05 configured bypass persists and loopback MCP stays direct under an active proxy", async ({ installedState }) => {
     const { product } = installedState;
-    const echo = await startEchoServer();
-    const suffix = randomUUID().slice(0, 6);
-    const before = await product.api("/api/proxy/settings") as { defaultPolicy?: string; noProxy?: string };
+    const before = await product.api("/api/proxy/settings") as ProxySettingsDetails;
+    const proxy = await startRejectingProxy();
+    let echo: Awaited<ReturnType<typeof startEchoServer>> | undefined;
+    let proxyId: string | undefined;
     let serverId: string | undefined;
     try {
-      await product.api("/api/proxy/settings", { noProxy: "127.0.0.1,localhost,::1" }, "PUT").catch(() => {});
-      const mcp = await product.api("/api/mcp/servers", {
-        enabled: true,
-        name: `p20-noproxy-${suffix}`,
+      echo = await startEchoServer();
+      const suffix = randomUUID().slice(0, 6);
+      const saved = await product.api("/api/proxy/servers", {
+        kind: "custom_url", name: `P20 bypass relay ${suffix}`, url: proxy.url,
+      }, "POST") as ProxyServer;
+      proxyId = saved.id;
+      const active = { defaultPolicy: `proxy:${proxyId}`, noProxy: "127.0.0.1,localhost,::1" };
+      expect(await product.api("/api/proxy/settings", active, "PUT", 200)).toMatchObject(active);
+      expect(await product.api("/api/proxy/settings")).toMatchObject(active);
+      const input = {
+        enabled: false,
+        name: `P20 bypass MCP ${suffix}`,
         transport: "http",
-        url: echo.url,
-      }, "POST") as { id?: string; server?: { id: string } };
-      serverId = mcp.id ?? mcp.server?.id;
-      const testRes = await product.api(`/api/mcp/servers/${encodeURIComponent(serverId!)}/test`, {}, "POST") as { ok?: boolean; tools?: unknown[] };
-      expect(testRes.ok !== false && (testRes.tools?.length ?? 0) >= 1).toBe(true);
+        url: "http://p20-route.invalid/mcp",
+      };
+      const mcp = await product.api("/api/mcp/servers", input, "POST") as CustomMcpServerDetails;
+      serverId = mcp.id;
+      const endpoint = `/api/mcp/servers/${encodeURIComponent(serverId)}`;
+      const probe = () => product.api(`${endpoint}/test`, {}, "POST") as Promise<CustomMcpServerDetails>;
+      await probe();
+      const proxied = proxy.requests();
+      expect(proxied).toBeGreaterThan(0);
+      await product.api(endpoint, { ...input, enabled: true, url: echo.url }, "PUT");
+      const direct = await probe();
+      expect(direct.status, direct.error).toBe("ready");
+      expect(direct.tools).toContainEqual(expect.objectContaining({ name: "echo" }));
+      expect(proxy.requests()).toBe(proxied);
     } finally {
-      if (serverId) await product.api(`/api/mcp/servers/${encodeURIComponent(serverId)}`, undefined, "DELETE").catch(() => {});
-      await product.api("/api/proxy/settings", { noProxy: before.noProxy ?? "" }, "PUT").catch(() => {});
-      echo.child.kill();
+      try {
+        if (serverId) await product.api(`/api/mcp/servers/${encodeURIComponent(serverId)}`, undefined, "DELETE");
+      } finally {
+        try {
+          if (proxyId) {
+            await product.api("/api/proxy/settings", { defaultPolicy: before.defaultPolicy, noProxy: before.noProxy ?? "" }, "PUT", 200);
+            await product.api(`/api/proxy/servers/${encodeURIComponent(proxyId)}`, undefined, "DELETE");
+            const restored = await product.api("/api/proxy/settings") as ProxySettingsDetails;
+            expect({ defaultPolicy: restored.defaultPolicy, noProxy: restored.noProxy }).toEqual({
+              defaultPolicy: before.defaultPolicy, noProxy: before.noProxy,
+            });
+          }
+        } finally {
+          echo?.child.kill();
+          await proxy.stop();
+        }
+      }
     }
   });
 
@@ -245,39 +335,48 @@ test.describe("P20 Proxy, Web Search, and Sandbox Network real-UI coverage", { t
     }
   });
 
-  test("E2E-P20-WEB-03 concurrent valid web settings updates stay readable without 500", async ({ installedState }) => {
+  test("E2E-P20-WEB-03 concurrent web settings writes persist both distinct changes", async ({ installedState }) => {
     const { product } = installedState;
-    const [r1, r2] = await Promise.all([
-      fetch(`${product.desktop}/api/web/settings`, {
-        method: "PUT",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ providers: undefined }),
-      }),
-      fetch(`${product.desktop}/api/web/settings`, {
-        method: "GET",
-        headers: { authorization: `Bearer ${product.token}` },
-      }),
-    ]);
-    expect(r1.status).toBeLessThan(500);
-    expect(r2.ok).toBe(true);
+    const path = "/api/web/settings";
+    const before = await product.api(path) as WebSettings;
+    const fetchChange = { fetchProvider: before.fetchProvider === "jina" ? "tavily" : "jina" };
+    const searchChange = { freeSearchEngines: { ...before.freeSearchEngines, duckduckgo: !before.freeSearchEngines.duckduckgo } };
+    try {
+      const writes = await Promise.allSettled([
+        product.api(path, fetchChange, "PUT", 200),
+        product.api(path, searchChange, "PUT", 200),
+      ]);
+      for (const write of writes) if (write.status === "rejected") throw write.reason;
+      expect(await product.api(path)).toMatchObject({ ...fetchChange, ...searchChange });
+    } finally {
+      await product.api(path, { fetchProvider: before.fetchProvider, freeSearchEngines: before.freeSearchEngines }, "PUT", 200);
+    }
   });
 
   test("E2E-P20-NET-01 Sandbox Network mode switches persist across reopen", async ({ page, installedState }) => {
     const { product } = installedState;
-    const before = await product.api("/api/sandbox-network-settings") as { mode?: string; allowedDomains?: string[] };
+    const path = "/api/sandbox-network-settings";
+    const before = await product.api(path) as SandboxNetworkSettings;
+    const nextMode = before.mode === "none" ? "domain-allowlist" : "none";
+    const label = nextMode === "none" ? "无网络" : "域名白名单";
     try {
-      await product.api("/api/sandbox-network-settings", { mode: "none", allowedDomains: [] }, "PUT");
+      if (nextMode === "domain-allowlist" && before.allowedDomains.length === 0) {
+        await product.api(path, { ...before, allowedDomains: ["example.invalid"] }, "PUT", 200);
+      }
       await prepareDesktopPage(page, product);
       const dialog = await openSettingsTab(page, product, "沙箱网络");
-      await expect(dialog).toBeVisible({ timeout: 10_000 });
-      const check1 = await product.api("/api/sandbox-network-settings") as { mode?: string };
-      expect(check1.mode).toBe("none");
+      const card = dialog.getByRole("button", { name: label, exact: true });
+      await expect(card).toHaveAttribute("aria-pressed", "false");
+      await card.click();
+      await expect(card).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(async () => (await product.api(path)).mode).toBe(nextMode);
       await closeSettings(page, dialog);
+      await page.reload();
+      const reopened = await openSettingsTab(page, product, "沙箱网络");
+      await expect(reopened.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true");
+      await closeSettings(page, reopened);
     } finally {
-      await product.api("/api/sandbox-network-settings", {
-        mode: before.mode ?? "domain-allowlist",
-        allowedDomains: before.allowedDomains ?? [],
-      }, "PUT").catch(() => {});
+      await product.api(path, before, "PUT", 200);
     }
   });
 
@@ -294,18 +393,25 @@ test.describe("P20 Proxy, Web Search, and Sandbox Network real-UI coverage", { t
     expect(after.mode).toBe(before.mode);
   });
 
-  test("E2E-P20-NET-03 Sandbox Network mode none never blocks local desktop API health checks", async ({ installedState }) => {
+  test("E2E-P20-NET-03 the desktop Control API still creates and reads projects with sandbox mode none", async ({ installedState }) => {
     const { product } = installedState;
-    const before = await product.api("/api/sandbox-network-settings") as { mode?: string; allowedDomains?: string[] };
+    const path = "/api/sandbox-network-settings";
+    const before = await product.api(path) as SandboxNetworkSettings;
+    let projectId: string | undefined;
     try {
-      await product.api("/api/sandbox-network-settings", { mode: "none", allowedDomains: [] }, "PUT");
-      const health = await fetch(`${product.desktop}/api/health`);
-      expect(health.ok).toBe(true);
+      await product.api(path, { ...before, mode: "none" }, "PUT", 200);
+      expect(await product.api(path)).toMatchObject({ mode: "none" });
+      const name = `P20 local project ${randomUUID().slice(0, 6)}`;
+      const created = await product.api("/api/projects", { name }, "POST", 201) as { project: { id: string } };
+      projectId = created.project.id;
+      const projects = await product.api("/api/projects") as Array<{ id: string; name: string }>;
+      expect(projects).toContainEqual(expect.objectContaining({ id: projectId, name }));
     } finally {
-      await product.api("/api/sandbox-network-settings", {
-        mode: before.mode ?? "domain-allowlist",
-        allowedDomains: before.allowedDomains ?? [],
-      }, "PUT").catch(() => {});
+      try {
+        if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE");
+      } finally {
+        await product.api(path, before, "PUT", 200);
+      }
     }
   });
 });

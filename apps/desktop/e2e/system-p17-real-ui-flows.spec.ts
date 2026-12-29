@@ -48,7 +48,8 @@ test.describe("P17 real-UI flows for uncovered desktop views", { tag: [...P0_TAG
       await expect(trajTab).toBeVisible({ timeout: 10_000 });
       await trajTab.click();
       await expect(trajTab).toHaveAttribute("aria-pressed", "true");
-      await expect(page.locator(".trajectory-timeline, .trajectory-view, .trajectory-notice, main.main-area").first()).toBeVisible();
+      await expect(page.locator(".trajectory-timeline")).toBeVisible();
+      await expect(page.getByRole("button", { name: new RegExp(`助手 TRAJ_UI_${suffix}`) })).toBeVisible();
 
       const chatTab = page.getByRole("button", { name: "对话", exact: true }).first();
       await chatTab.click();
@@ -74,15 +75,17 @@ test.describe("P17 real-UI flows for uncovered desktop views", { tag: [...P0_TAG
       await sendAndWaitForRun(page, product, bound.session.id, "Think step by step.");
       await expect(page.locator(".message.assistant").last()).toContainText(`THINK_DONE_${suffix}`, { timeout: 20_000 });
 
-      const block = page.locator("details.msg-collapse.thinking").last();
-      if (await block.isVisible().catch(() => false)) {
-        await block.locator("summary").click();
-        await expect(block).toHaveAttribute("open", "");
-        await expect(block).toContainText(`THINK_STEP_${suffix}`);
-        await block.locator("summary").click();
-        await expect(block).not.toHaveAttribute("open", "");
-      }
-      await expect(page.locator(".app-shell")).toBeVisible();
+      const turn = page.locator(".message.assistant").last();
+      await turn.locator("details.run-fold > summary").click();
+      const block = turn.locator("details.msg-collapse.thinking");
+      const step = block.locator(".thinking-list li").filter({ hasText: `THINK_STEP_${suffix}` });
+      await expect(block).toBeVisible();
+      await expect(step).toHaveCount(1);
+      await expect(step).toBeHidden();
+      await block.locator("summary").click();
+      await expect(step).toBeVisible();
+      await block.locator("summary").click();
+      await expect(step).toBeHidden();
     } finally {
       if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
       await stub.stop().catch(() => {});
@@ -93,24 +96,30 @@ test.describe("P17 real-UI flows for uncovered desktop views", { tag: [...P0_TAG
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const stub = await scriptedModel([
-      [{ tool: "list_files", arguments: { path: "." } }, { text: `TOOL_UI_DONE_${suffix}` }],
+      [{ tool: "read_file", arguments: { path: "observation.txt" } }, { text: `TOOL_UI_DONE_${suffix}` }],
     ]);
     let projectId: string | undefined;
     try {
       const bound = await createBoundSession(product, stub, `p17-tool-${suffix}`, { forceStub: true });
       projectId = bound.session.projectId;
+      await product.api(`/api/sessions/${bound.session.id}/files`, {
+        path: "observation.txt", content: `TOOL_RESULT_${suffix}`,
+      }, "POST", 201);
       await prepareDesktopPage(page, product);
       await openSession(page, product, bound.session);
 
-      const run = await sendAndWaitForRun(page, product, bound.session.id, "List files in workspace.");
+      const run = await sendAndWaitForRun(page, product, bound.session.id, "Read observation.txt in the workspace.");
       expect(["completed", "succeeded"]).toContain(run.status);
       await expect(page.locator(".message.assistant").last()).toContainText(`TOOL_UI_DONE_${suffix}`, { timeout: 20_000 });
 
-      const toolToggle = page.locator(".tool-card, details.msg-collapse, button:has-text('展开')").first();
-      if (await toolToggle.isVisible().catch(() => false)) {
-        await toolToggle.click();
-      }
-      await expect(page.locator(".app-shell")).toBeVisible();
+      const turn = page.locator(".message.assistant").last();
+      await turn.locator("details.run-fold > summary").click();
+      const tool = turn.locator("details.tool-card.is-completed").filter({ has: page.locator('[title="read_file"]') });
+      await expect(tool).toBeVisible();
+      await tool.locator("summary").click();
+      const output = tool.locator(".collapse-body");
+      await expect(output).toContainText(`TOOL_RESULT_${suffix}`);
+      await expect(output).toBeVisible();
     } finally {
       if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
       await stub.stop().catch(() => {});
@@ -158,17 +167,15 @@ test.describe("P17 real-UI flows for uncovered desktop views", { tag: [...P0_TAG
       await dialog.getByRole("button", { name: /添加技能|新增/ }).first().click();
       await page.getByRole("menuitem", { name: /GitHub|Git/i }).first().click();
 
-      const modal = dialog.locator(".skill-dialog").or(page.getByRole("dialog").last()).first();
-      const urlInput = modal.getByRole("textbox").first();
+      const modal = dialog.locator(".skill-git");
+      const urlInput = modal.locator(".skill-git-url-row").getByRole("textbox");
       await expect(urlInput).toBeVisible({ timeout: 10_000 });
       await urlInput.fill("not-a-valid-github-url");
 
-      const submitBtn = modal.getByRole("button", { name: /检查|扫描|解析|读取|下一步|导入|获取/ }).last();
-      if (await submitBtn.isVisible().catch(() => false) && await submitBtn.isEnabled().catch(() => false)) {
-        await submitBtn.click();
-        await expect(modal.locator('[role="alert"], .row-note.is-error').or(page.locator('[role="alert"], .row-note.is-error')).first()).toBeVisible({ timeout: 10_000 });
-      }
-      await expect(page.locator(".app-shell")).toBeVisible();
+      const inspect = modal.getByRole("button", { name: "检查", exact: true });
+      await expect(inspect).toBeEnabled();
+      await inspect.click();
+      await expect(modal.getByRole("alert")).toHaveText("URL格式不正确，请重新输入");
     } finally {
       await page.keyboard.press("Escape");
       await closeSettings(page, dialog);
@@ -190,26 +197,22 @@ test.describe("P17 real-UI flows for uncovered desktop views", { tag: [...P0_TAG
     try {
       await prepareDesktopPage(page, product);
       const dialog = await openSettingsTab(page, product, "技能");
-      const card = dialog.locator(".skill-card, .settings-card, button, li").filter({ hasText: skillName }).first();
+      const card = dialog.locator(".settings-card").filter({ hasText: skillName }).locator(".settings-card-main");
       await expect(card).toBeVisible({ timeout: 15_000 });
       await card.click();
 
-      const editBtn = dialog.getByRole("button", { name: /编辑/ }).first();
-      if (await editBtn.isVisible().catch(() => false)) {
-        await editBtn.click();
-        const editor = dialog.locator("textarea").first();
-        await expect(editor).toBeVisible({ timeout: 10_000 });
-        const cur = await editor.inputValue();
-        await editor.fill(`${cur}\nUI_EDITED_MARKER_${suffix}`);
-        await dialog.getByRole("button", { name: /保存/ }).first().click();
-        await expect.poll(async () => {
-          const md = await product.api(`/api/skills/${encodeURIComponent(skillId!)}/skill-md`);
-          return JSON.stringify(md);
-        }, { timeout: 15_000 }).toContain(`UI_EDITED_MARKER_${suffix}`);
-      }
+      await dialog.locator(".skill-detail-page-actions").getByRole("button", { name: "编辑", exact: true }).click();
+      const editor = dialog.locator(".skill-editor-page").getByRole("textbox", { name: "内容", exact: true });
+      await expect(editor).toBeVisible();
+      await editor.fill(`${await editor.inputValue()}\nUI_EDITED_MARKER_${suffix}`);
+      await dialog.locator(".skill-editor-page").getByRole("button", { name: "保存", exact: true }).click();
+      await expect.poll(async () => {
+        const md = await product.api(`/api/skills/${encodeURIComponent(skillId!)}/skill-md`);
+        return JSON.stringify(md);
+      }, { timeout: 15_000 }).toContain(`UI_EDITED_MARKER_${suffix}`);
       await closeSettings(page, dialog);
     } finally {
-      if (skillId) await product.api(`/api/jiuwenswarm/skills-by-id/${encodeURIComponent(skillId)}`, undefined, "DELETE").catch(() => {});
+      if (skillId) await product.api(`/api/skills/${encodeURIComponent(skillId)}`, undefined, "DELETE");
     }
   });
 
@@ -222,12 +225,20 @@ test.describe("P17 real-UI flows for uncovered desktop views", { tag: [...P0_TAG
       await dialog.getByRole("button", { name: /添加|新增/ }).first().click();
       await dialog.getByRole("menuitem", { name: /手动/ }).first().click();
 
-      await dialog.getByRole("textbox", { name: /名称|Name/ }).fill("");
-      await dialog.getByRole("textbox", { name: /URL|地址/ }).fill("ftp://invalid-scheme");
-      const saveBtn = dialog.getByRole("button", { name: /确认添加|保存|创建|确定/ }).first();
-      if (await saveBtn.isEnabled().catch(() => false)) {
-        await saveBtn.click();
-      }
+      const form = page.getByRole("dialog", { name: "新增 MCP 服务器", exact: true });
+      const name = form.getByRole("textbox", { name: "名称", exact: true });
+      const save = form.getByRole("button", { name: "确认添加", exact: true });
+      const url = form.getByRole("textbox", { name: /URL|地址/ });
+      await url.fill("http://127.0.0.1:18881/mcp");
+      await name.fill("   ");
+      await save.click();
+      await expect(form.getByRole("alert")).toContainText(/名称/);
+      await name.fill("Invalid MCP draft");
+      await url.fill("not-a-url");
+      await save.click();
+      await expect(form).toBeVisible();
+      await expect(url).toBeFocused();
+      expect(await url.evaluate((input: HTMLInputElement) => input.validity.typeMismatch && Boolean(input.validationMessage))).toBe(true);
       const after = await product.api("/api/mcp/servers") as Array<{ id: string }>;
       expect(after.length).toBe(before.length);
     } finally {
@@ -243,14 +254,10 @@ test.describe("P17 real-UI flows for uncovered desktop views", { tag: [...P0_TAG
     await prepareDesktopPage(page, product);
     const dialog = await openSettingsTab(page, product, "模型");
     try {
-      const addBtn = dialog.getByRole("button", { name: /添加模型|新增|自定义/ }).first();
-      if (await addBtn.isVisible().catch(() => false)) {
-        await addBtn.click();
-        const saveBtn = dialog.getByRole("button", { name: /保存|确认|添加/ }).last();
-        if (await saveBtn.isEnabled().catch(() => false)) {
-          await saveBtn.click();
-        }
-      }
+      await dialog.getByRole("button", { name: "添加模型", exact: true }).click();
+      const form = page.getByRole("dialog", { name: "添加模型", exact: true });
+      await form.getByRole("button", { name: "保存", exact: true }).click();
+      await expect(form.locator(".test-result.is-fail")).toContainText(/请先填写 API key|请先选择或填写模型名/);
       const after = await product.api("/api/models") as { models?: unknown[] } | unknown[];
       const countAfter = Array.isArray(after) ? after.length : (after.models?.length ?? 0);
       expect(countAfter).toBe(countBefore);
@@ -260,26 +267,27 @@ test.describe("P17 real-UI flows for uncovered desktop views", { tag: [...P0_TAG
     }
   });
 
-  test("E2E-P17-UI-OFFLINE-01 temporary renderer /api/health 503 recovers cleanly once backend resumes", async ({ page, installedState }) => {
+  test("E2E-P17-UI-OFFLINE-01 a failed boot health check shows an offline screen and Retry restores the workspace", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
-    await page.route("**/api/health", (route) => route.fulfill({
+    const health = "**/api/health";
+    await page.route(health, (route) => route.fulfill({
       status: 503,
       contentType: "application/json",
       body: JSON.stringify({ error: "unavailable" }),
     }));
-    const failStatus = await page.evaluate(async (base) => {
-      try {
-        return (await fetch(`${base}/api/health`)).status;
-      } catch {
-        return 0;
-      }
-    }, product.desktop);
-    expect([503, 0]).toContain(failStatus);
-
-    await page.unroute("**/api/health");
-    const okStatus = await page.evaluate(async (base) => (await fetch(`${base}/api/health`)).status, product.desktop);
-    expect(okStatus).toBe(200);
+    const offline = page.locator(".boot-card.is-offline");
+    try {
+      await page.reload();
+      await expect(offline.getByRole("heading", { name: "连不上本地服务" })).toBeVisible();
+      await expect(page.locator(".app-shell")).toHaveCount(0);
+    } finally {
+      await page.unroute(health);
+    }
+    const healthy = page.waitForResponse(response => response.url() === `${product.desktop}/api/health`);
+    await offline.getByRole("button", { name: "重试", exact: true }).click();
+    expect((await healthy).status()).toBe(200);
     await expect(page.locator(".app-shell")).toBeVisible();
+    await expect(offline).toHaveCount(0);
   });
 });

@@ -9,7 +9,7 @@
  *   E2E-P19-SHELL-AUTH-01, E2E-P19-SHELL-QUIT-01.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
- *   2. Verify getJiuwenState returns structured readiness state and sessionWake listeners clean up cleanly.
+ *   2. Verify getJiuwenState returns structured readiness state and sessionWake exposes a callable unsubscribe.
  *   3. Perform synthetic accountSessionStorage setItem/getItem/removeItem round-trip and accountSignIn begin/cancel.
  *   4. Restart the installed client and confirm single healthy /api/health endpoint responds 200.
  * Environment: Installed Windows ScienceDiscovery.exe desktop client attached via CDP with Hyperbot backend.
@@ -40,12 +40,10 @@ test.describe("P19 Electron shell lifecycle, wake, safeStorage, and loopback sig
     });
     expect(state.hasGetState).toBe(true);
     expect(state.hasRetry).toBe(true);
-    if (state.value !== null) {
-      expect(typeof state.value.ready).toBe("boolean");
-    }
+    expect(state.value).toEqual(expect.objectContaining({ ready: expect.any(Boolean) }));
   });
 
-  test("E2E-P19-SHELL-WAKE-01 sessionWake onWake subscribes and unsubscribes cleanly", async ({ page, installedState }) => {
+  test("E2E-P19-SHELL-WAKE-01 sessionWake bridge returns a callable unsubscribe", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
     const ok = await page.evaluate(() => {
@@ -68,31 +66,25 @@ test.describe("P19 Electron shell lifecycle, wake, safeStorage, and loopback sig
 
     const storageResult = await page.evaluate(({ k, v }) => {
       const store = (window as any).sdShell?.accountSessionStorage;
-      if (!store) return { available: false };
+      if (!store) throw new Error("Missing sdShell.accountSessionStorage");
+      const missing = store.getItem(`missing-${k}`);
+      let readBack: string | null;
       try {
-        const missing = store.getItem(`missing-${k}`);
         store.setItem(k, v);
-        const readBack = store.getItem(k);
+        readBack = store.getItem(k);
+      } finally {
         store.removeItem(k);
-        const afterRemove = store.getItem(k);
-        return { available: true, missing, readBack, afterRemove };
-      } catch (err) {
-        return { available: true, error: String(err) };
       }
+      return { missing, readBack, afterRemove: store.getItem(k) };
     }, { k: key, v: value });
 
-    expect(storageResult.available).toBe(true);
-    if (!storageResult.error) {
-      expect(storageResult.missing).toBeNull();
-      expect(storageResult.readBack).toBe(value);
-      expect(storageResult.afterRemove).toBeNull();
-    }
+    expect(storageResult).toEqual({ missing: null, readBack: value, afterRemove: null });
 
     const signInResult = await page.evaluate(async () => {
       const si = (window as any).sdShell?.accountSignIn;
       if (!si?.begin || !si?.cancel) return { available: false };
       const began = await si.begin();
-      await si.cancel();
+      await si.cancel(began.flowId);
       return { available: true, callbackUrl: began?.callbackUrl ?? "" };
     });
     expect(signInResult.available).toBe(true);
