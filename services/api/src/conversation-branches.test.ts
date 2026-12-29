@@ -225,6 +225,61 @@ test("trajectory ownership resolves request IDs and exact contexts instead of tr
   assert.ok(output.omissions?.some((item) => item.includes("轨迹") && item.includes("请求归属")));
   assert.deepEqual(input, original);
 });
+test("a branch resolves subagent trajectories through their parent Session run", async () => {
+  const { input, source } = branchFixture();
+  const oldTime = source.messages[1]!.createdAt;
+  const template = structuredClone(source.trajectory.details[0]!);
+  const agentId = "subagent:child-source";
+  source.subagents = [{
+    id: "child-source", sessionId: source.session.id, parentTurnId: "run-source", finishedAt: oldTime,
+    status: "completed",
+  } as never];
+  source.trajectory.index.agents.push({
+    id: agentId, label: "Delegated child", parentId: `main:${source.session.id}`, parentRunId: "run-source",
+  });
+  const add = (id: string, fields: Partial<typeof template.entry>) => {
+    const entry = { ...template.entry, id, agentId, timestamp: oldTime, runId: undefined,
+      requestExecutionId: undefined, contextId: undefined, ...fields };
+    (entry.timestamp ? source.trajectory.index.entries : source.trajectory.index.untimedEntries!).push(entry);
+    source.trajectory.details.push({ ...structuredClone(template), entry });
+  };
+  source.trajectory.index.untimedEntries = [];
+  add("child-journal", { runId: "child-agent-run", requestExecutionId: "child-source", contextId: "child-context" });
+  add("child-input", { runId: "child-agent-run", contextId: "child-context", timestamp: null });
+  add("child-after", { runId: "child-agent-run", requestExecutionId: "child-source", contextId: "child-context",
+    timestamp: new Date(Date.parse(oldTime) + 3_600_000).toISOString() });
+  const original = structuredClone(input);
+  const output = await buildConversationBranch(input, source.session.id, "fixture-answer", async () => { throw new Error("missing"); }, countExport);
+  const copy = (output.records as Records).sessions[0]!;
+  assert.deepEqual(copy.trajectory.details.map((row) => row.entry.id), ["input-source", "thinking-source",
+    "child-journal", "child-input"]);
+  assert.ok(!output.omissions?.some((item) => item.includes("请求归属")),
+    "a resolvable subagent parent does not report an ownership omission");
+  assert.deepEqual(input, original);
+});
+
+test("a branch discloses an unresolved subagent parent instead of dropping its trajectory silently", async () => {
+  const { input, source } = branchFixture();
+  const oldTime = source.messages[1]!.createdAt;
+  const template = structuredClone(source.trajectory.details[0]!);
+  const agentId = "subagent:orphan";
+  // The agent is part of this branch's source set, but its trajectory index
+  // parent edge names no Session Run in the package, so ownership is unresolved.
+  source.subagents = [{ id: "orphan", sessionId: source.session.id, parentTurnId: "run-source",
+    finishedAt: oldTime, status: "completed" } as never];
+  source.trajectory.index.agents.push({
+    id: agentId, label: "Orphaned child", parentId: `main:${source.session.id}`, parentRunId: "missing-parent-run",
+  });
+  const entry = { ...template.entry, id: "unknown-parent", agentId, timestamp: oldTime, runId: undefined,
+    requestExecutionId: "orphan-execution", contextId: undefined };
+  source.trajectory.index.entries.push(entry);
+  source.trajectory.details.push({ ...structuredClone(template), entry });
+  const output = await buildConversationBranch(input, source.session.id, "fixture-answer", async () => { throw new Error("missing"); }, countExport);
+  const copy = (output.records as Records).sessions[0]!;
+  assert.deepEqual(copy.trajectory.details.map((row) => row.entry.id), ["input-source", "thinking-source"]);
+  assert.ok(output.omissions?.some((item) => item.includes("轨迹") && item.includes("请求归属")));
+});
+
 test("a branch of a split package carries its own details, not the source's members", async () => {
   // #1539 F1: `buildResearchPackageInput` returns split records (details: [], pointers)
   // plus the members. The branch prunes `trajectory.details`, so on a split input that
