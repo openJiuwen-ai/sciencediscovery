@@ -361,6 +361,11 @@ function detailDialog(root: ReactTestInstance): ReactTestInstance {
   return root.findAll((node) => node.props.role === "dialog" && node.props["aria-label"] === t.details)[0]!;
 }
 
+function switchByLabel(root: ReactTestInstance, label: string): ReactTestInstance {
+  return root.findAll((node) => node.type === "button" && node.props.role === "switch"
+    && node.props["aria-label"] === label)[0]!;
+}
+
 function menuTrigger(root: ReactTestInstance, name: string): ReactTestInstance {
   return root.findByProps({ "aria-label": t.more(name) });
 }
@@ -483,6 +488,114 @@ test("the details sheet shows its row saving inline and stays closable", async (
     await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
     assert.equal(detailDialog(renderer.root).findAll((node) => node.props.className === "mcp-card-saving").length, 0);
     assert.equal(detailDialog(renderer.root).findByProps({ "aria-label": TEXT.dialog.close }).props.disabled, false);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("Use by default waits for an Enable service save in the details sheet and works afterwards", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha")] });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Alpha") }).props.onClick(); await flush(); });
+    const dialog = detailDialog(renderer.root);
+    const service = switchByLabel(dialog, `Alpha · ${t.enableService}`);
+    assert.equal(service.props["aria-checked"], true);
+
+    await act(async () => { service.props.onClick(); await flush(); });
+    assert.equal(api.gates.length, 1);
+    assert.equal(api.gates[0]!.id, "custom-a");
+
+    const updated = detailDialog(renderer.root);
+    const useByDefault = switchByLabel(updated, t.useByDefault);
+    assert.equal(useByDefault.props["aria-checked"], false);
+    assert.equal(useByDefault.props.disabled, true, "Use by default is disabled while Enable service saves");
+    assert.equal(updated.findAll((node) => node.props.className === "mcp-card-saving").length, 1, "the saving indicator stays visible");
+    await act(async () => { useByDefault.props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 0, "clicking during the save sends no settings request");
+    assert.equal(api.calls.some((call) => call.method === "PUT" && call.path === "/api/settings"), false);
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(30); });
+    const settled = detailDialog(renderer.root);
+    const enabledDefault = switchByLabel(settled, t.useByDefault);
+    assert.equal(enabledDefault.props.disabled, false, "Use by default re-enables once the save completes");
+    assert.equal(enabledDefault.props["aria-checked"], false);
+
+    await act(async () => { enabledDefault.props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1);
+    assert.deepEqual(
+      (api.calls.find((call) => call.method === "PUT" && call.path === "/api/settings")!.body as { enabledConnectorIds: string[] }).enabledConnectorIds,
+      ["custom-a"],
+    );
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(30); });
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(effective, ["custom-a"], "the enabled default is persisted on the server");
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props["aria-checked"], true);
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props.disabled, false);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a builtin source's details default switch is disabled while its own save is in flight", async () => {
+  const api = fakeClient({ servers: [], sources: [builtin("web", "Web")] });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Web") }).props.onClick(); await flush(); });
+    const hero = () => switchByLabel(detailDialog(renderer.root), `Web · ${t.useByDefault}`);
+    assert.equal(hero().props["aria-checked"], false);
+
+    await act(async () => { hero().props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1);
+    assert.equal(hero().props["aria-checked"], true);
+    assert.equal(hero().props.disabled, true, "the builtin hero switch waits for its save");
+    assert.equal(detailDialog(renderer.root).findAll((node) => node.props.className === "mcp-card-saving").length, 1);
+    await act(async () => { hero().props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1, "a second press during the save does not queue another write");
+
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(30); });
+    assert.equal(hero().props.disabled, false);
+    assert.equal(hero().props["aria-checked"], true);
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(effective, ["web"]);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a refused Enable service save rolls back and releases Use by default", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha")], updateError: "Alpha is busy" });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Alpha") }).props.onClick(); await flush(); });
+    await act(async () => { switchByLabel(detailDialog(renderer.root), `Alpha · ${t.enableService}`).props.onClick(); await flush(); });
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props.disabled, true);
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(30); });
+    const dialog = detailDialog(renderer.root);
+    assert.equal(switchByLabel(dialog, `Alpha · ${t.enableService}`).props["aria-checked"], true, "a refused enable rolls back");
+    assert.equal(switchByLabel(dialog, t.useByDefault).props.disabled, false, "Use by default is usable again after the failure");
+    assert.match(dialog.findAll((node) => node.props.role === "alert").map((node) => text(node)).join(" "), /Alpha is busy/);
+
+    await act(async () => { switchByLabel(detailDialog(renderer.root), t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1);
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(30); });
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(effective, ["custom-a"]);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a refused details Use by default toggle rolls back and keeps the failure text", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha")], settingsError: "Default refused" });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Alpha") }).props.onClick(); await flush(); });
+    await act(async () => { switchByLabel(detailDialog(renderer.root), t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1);
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(30); });
+    const dialog = detailDialog(renderer.root);
+    assert.equal(switchByLabel(dialog, t.useByDefault).props["aria-checked"], false, "a refused toggle rolls back");
+    assert.match(dialog.findAll((node) => node.props.role === "alert").map((node) => text(node)).join(" "), /Default refused/);
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(effective, []);
   } finally { await act(async () => renderer.unmount()); }
 });
 

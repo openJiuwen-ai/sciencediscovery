@@ -40,7 +40,7 @@ export function McpServerDetails({ server, source, status, selected, busy, savin
     <div className="mcp-detail-body">
       <div className="mcp-detail-hero">
         <span className={`mcp-source-mark${source ? " is-builtin" : ""}`} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
-        <div className="mcp-detail-name"><h3>{name}</h3><Switch label={`${name} · ${source ? t.useByDefault : t.enableService}`} value={server?.enabled ?? selected} disabled={busy || switchDisabled} onChange={onToggleEnabled} /></div>
+        <div className="mcp-detail-name"><h3>{name}</h3><Switch label={`${name} · ${source ? t.useByDefault : t.enableService}`} value={server?.enabled ?? selected} disabled={busy || switchDisabled || Boolean(source && saving)} onChange={onToggleEnabled} /></div>
         <small className="mcp-kind">{source ? t.builtin : t.custom}</small>
         <p>{server?.description || source?.manifest.description || t.noDescription}</p>
         {saving ? <span className="mcp-card-saving" role="status">
@@ -67,7 +67,7 @@ export function McpServerDetails({ server, source, status, selected, busy, savin
         </> : field(t.publisher, [source?.manifest.publisher, source?.manifest.version].filter(Boolean).join(" · "))}
         {server ? field(t.timeout, String(server.timeoutSeconds)) : null}
         {server ? field(t.enableService, server.enabled ? t.serviceEnabled : t.statusDisabled) : null}
-        {server ? field(t.useByDefault, <Switch label={t.useByDefault} value={selected} disabled={busy} onChange={onToggleDefault} />) : null}
+        {server ? field(t.useByDefault, <Switch label={t.useByDefault} value={selected} disabled={busy || saving} onChange={onToggleDefault} />) : null}
         {field(t.testedResult, status)}
         {field(t.checkedAt, checkedAt || t.neverChecked)}
       </dl>
