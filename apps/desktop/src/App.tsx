@@ -657,9 +657,10 @@ export function App({ initialToken }: Props) {
   useEffect(() => {
     if (panelGroup !== "task" || activeAutomationTask !== undefined) return;
     const selected = idea.views.some((view) => view.research.id === ideaResearchId);
-    if (taskTabKept(evolve.runs.length, selected)) return;
+    const legacyTreeOpen = legacyOpen && legacy.graph !== undefined;
+    if (taskTabKept(evolve.runs.length, selected, legacyTreeOpen)) return;
     setPanelGroup("artifacts");
-  }, [activeAutomationTask, evolve.runs.length, idea.views, ideaResearchId, panelGroup]);
+  }, [activeAutomationTask, evolve.runs.length, idea.views, ideaResearchId, legacy.graph, legacyOpen, panelGroup]);
 
   // A search is created by the server while the agent's turn is running, and
   // the list is not polled until one is active. The created event is therefore
