@@ -84,6 +84,33 @@ test("environment source settings preserve upstream compatibility and validate p
   );
 });
 
+test("environment source settings strict rejections carry the stable client-input code", () => {
+  for (const value of [
+    { pipSource: "unknown" },
+    { condaSource: "huawei" },
+    { extraSourceField: "bad", pipSource: "upstream" },
+    "not-an-object",
+  ]) {
+    assert.throws(
+      () => normalizeEnvironmentSourceSettings(value),
+      (error: unknown) => {
+        assert.equal((error as { code?: string }).code, "INVALID_ENVIRONMENT_SOURCE_SETTINGS");
+        return true;
+      },
+    );
+  }
+  // Non-strict catalog migrations still ignore unknown keys and fall back to
+  // known presets instead of rejecting old stored data.
+  assert.deepEqual(
+    normalizeEnvironmentSourceSettings({
+      condaSource: "removed-mirror",
+      extraSourceField: "bad",
+      pipSource: "upstream",
+    }, false),
+    DEFAULT_ENVIRONMENT_SOURCE_SETTINGS,
+  );
+});
+
 test("install source resolution applies global mirrors and one-time pip override", () => {
   const settings = { condaSource: "tsinghua", pipSource: "huawei" } as const;
   assert.deepEqual(resolveEnvironmentInstallRequest({
