@@ -343,12 +343,14 @@ export async function startPluginScope(
   durable: DurableContextStore,
   signal: AbortSignal,
   runSubagent?: WorkspaceAgentOptions["runSubagent"],
+  deferTool?: (name: string) => boolean,
 ) {
   const plugins = await createRuntimePluginScope<WireMessage>({
     scope: options.contextScope ?? (options.subagent?.name === "Reviewer Specialist" ? "reviewer" : options.subagent ? "subagent" : "main"),
     planStore: options.planStore,
     evolve: options.evolve,
-    workspace: { ...options, ...(runSubagent ?? options.runSubagent ? { runSubagent: runSubagent ?? options.runSubagent } : {}) },
+    workspace: { ...options, ...(runSubagent ?? options.runSubagent ? { runSubagent: runSubagent ?? options.runSubagent } : {}),
+      ...(deferTool ? { deferTool } : {}) },
     durable,
   }, options.disabledPlugins, options.pluginSettings);
   await plugins.start(signal);
@@ -372,7 +374,7 @@ export function createToolRegistry(
   durable: DurableContextStore,
   hooks: { deferTool?: (name: string) => boolean; onProgress?: (call: import("@sciencediscovery/runtime-core").RuntimeToolCall, chunk: string) => void; recordResult?: (input: Parameters<NonNullable<ConstructorParameters<typeof ToolRegistry<WireMessage>>[1]["recordResult"]>>[0]) => Promise<void> } = {},
 ): ToolRegistry<WireMessage> {
-  const executionTools = buildTools(options);
+  const executionTools = buildTools(options, hooks.deferTool);
   const notices = new Map<string, ToolResultNotice>();
   const withNotice = (tool: AgentTool): AgentTool => !options.prepareToolResultNotice ? tool : {
     ...tool,
@@ -391,7 +393,9 @@ export function createToolRegistry(
     },
   };
   const errorGuidance = executionTools.some((tool) => tool.name === "configuration")
-    ? "Repeated tool failures: reassess the original task and the actual errors before retrying. If a setting change could help, discover the configuration tool with tool_search and consider configuration(search) using a query based on your own analysis; other repairs remain valid. This reminder does not diagnose the cause or authorize any setting change."
+    ? hooks.deferTool?.("configuration") === true
+      ? "Repeated tool failures: reassess the original task and the actual errors before retrying. If a setting change could help, discover the configuration tool with tool_search and consider configuration(search) using a query based on your own analysis; other repairs remain valid. This reminder does not diagnose the cause or authorize any setting change."
+      : "Repeated tool failures: reassess the original task and the actual errors before retrying. If a setting change could help, consider configuration(search) using a query based on your own analysis; other repairs remain valid. This reminder does not diagnose the cause or authorize any setting change."
     : undefined;
   // Retained per Session, not per AgentRun: a bounded result stays in the
   // replayed history of later runs, so its ref has to keep resolving for as
@@ -1380,11 +1384,12 @@ function toolOutputStoreFor(options: NativeAgentOptions): ToolOutputStore {
   return store;
 }
 
-export function buildTools(options: NativeAgentOptions): AgentTool[] {
+export function buildTools(options: NativeAgentOptions, deferTool?: (name: string) => boolean): AgentTool[] {
   const ptcSourcesEnabled = options.mcpTools?.some(tool => tool.ptcEligible === true
     && filterTools([tool], options.toolPolicy).length > 0) ?? false;
   return createWorkspaceTools(options.workspaceRoot, {
     analysisPreflightEnabled: options.analysisPreflightEnabled,
+    ...(deferTool ? { deferTool } : {}),
     workflowProfiles: options.workflowProfiles,
     projectArtifactReadTool: options.projectArtifactReadTool,
     ...(options.compactFixedPrompt ? { compactFixedPrompt: true } : {}),

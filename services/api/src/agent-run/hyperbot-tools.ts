@@ -192,7 +192,8 @@ export async function prepareHyperbotTools(
   // and the skill plugin; mark a load only after its native pages are complete.
   const loadedSkillIds = options.loadedSkillIds ?? new Set<string>();
   const hyperbotOptions: NativeAgentOptions = { ...options, projectArtifactReadTool, compactFixedPrompt: true };
-  const plugins = await startPluginScope({ ...hyperbotOptions, loadedSkillIds }, durable, signal);
+  const hyperbotDeferTool = toolDeferral(hyperbotOptions.eagerToolNames);
+  const plugins = await startPluginScope({ ...hyperbotOptions, loadedSkillIds }, durable, signal, undefined, hyperbotDeferTool);
   /** One disposition per proposed model call for this run (#2468 A10-01). */
   const dispositions = new ToolDispositionLedger();
   /** Creation targets refused before dispatch, for a narrow later hint (#2468 A9-04). */
@@ -207,7 +208,7 @@ export async function prepareHyperbotTools(
       ...hyperbotOptions, loadedSkillIds, restrictSkillPackageReads: true,
       webSearch: nativeSearch ? undefined : hyperbotOptions.webSearch, ...(nativePageReader && { webFetch: undefined }),
     }, plugins, durable, {
-      deferTool: toolDeferral(hyperbotOptions.eagerToolNames),
+      deferTool: hyperbotDeferTool,
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
     });
     // Hyperbot's agent-native-skills plugin already offers read_skill. Submitting

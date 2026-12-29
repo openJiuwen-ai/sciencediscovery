@@ -179,6 +179,33 @@ test("execution tool ceilings filter SDK-native tools and preserve the permitted
   } finally { await g.close(); }
 });
 
+test("a compact task allowlist keeps list_specialists alongside task through gateway filtering and execution", async () => {
+  const { calls, streamer } = fakeStreamer(answer({
+    assistantMessage: { role: "assistant", content: "",
+      tool_calls: [{ id: "catalog", type: "function", function: { name: "list_specialists", arguments: "{}" } }] },
+    toolCalls: [{ id: "catalog", name: "list_specialists", args: {} }],
+  }));
+  const batches: string[][] = [];
+  const g = await gatewayWithLifecycle(streamer, {
+    progress() {}, toolPolicy: { allowed: ["task"] }, keepTaskCatalogWithTask: true,
+    onToolBatch(batch) { batches.push(batch.map(call => call.name)); },
+  });
+  try {
+    const response = await post(g, {
+      messages: [{ role: "user", content: "List specialists" }],
+      tools: ["task", "list_specialists", "write_file"].map(name => ({
+        type: "function", function: { name, parameters: { type: "object" } },
+      })),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(calls[0]?.tools.map(tool => (tool as { name: string }).name).sort(), ["list_specialists", "task"],
+      "the model sees list_specialists alongside task under an allowlist naming only task");
+    assert.deepEqual(batches, [["list_specialists"]],
+      "the gateway admits the catalog call instead of rejecting it as outside the execution policy");
+    assert.match(await response.text(), /list_specialists/);
+  } finally { await g.close(); }
+});
+
 test("a model cannot bypass an execution ceiling by returning an unoffered native tool call", async () => {
   for (const stream of [false, true]) {
     for (const toolPolicy of [{ allowed: ["mcp__signoff__deliverable_check"] }, { allowed: null, disallowed: ["run_shell"] }, { allowed: [] }]) {

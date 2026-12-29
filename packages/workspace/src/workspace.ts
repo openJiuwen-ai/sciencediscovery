@@ -130,7 +130,7 @@ export function filterTools<T extends { name: string }>(tools: readonly T[], pol
 }
 
 /** Task and its compact on-demand specialist catalog travel together through policy filtering. */
-function filterToolsKeepingTaskCatalog<T extends { name: string }>(
+export function filterToolsKeepingTaskCatalog<T extends { name: string }>(
   tools: readonly T[], options: { toolPolicy?: ToolFilterPolicy; compactFixedPrompt?: boolean },
 ): T[] {
   const filtered = filterTools(tools, options.toolPolicy);
@@ -575,6 +575,9 @@ export interface WorkspaceToolOptions {
   ptcSourcesEnabled?: boolean;
   /** Hyperbot's compact fixed-prompt profile: defer tool names to discovery guidance. */
   compactFixedPrompt?: boolean;
+  /** Whether this executor hides the named tool behind discovery for the run.
+   *  Absent means every built tool is offered eagerly (the native executor). */
+  deferTool?: (name: string) => boolean;
   /** Persist a child's oversized final text so the parent can read it back.
    *  `read_tool_output(ref, offset, limit)` already exists on the tool-output
    *  store; this is the only seam the workspace layer needs to publish a ref
@@ -1331,6 +1334,10 @@ function renderGeneratedSkillMarkdown(input: {
 export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceToolOptions): AgentTool[] {
   const emptyParameters = Type.Object({});
   const policyAllows = (name: string) => filterTools([{ name }], options.toolPolicy).length > 0;
+  const toolDeferred = (name: string) => options.deferTool?.(name) === true;
+  const joinToolNames = (names: readonly string[]) => names.length <= 1
+    ? names[0] ?? ""
+    : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
   const editFileVisible = policyAllows("edit_file");
   const runShellVisible = options.executeShell !== undefined && policyAllows("run_shell");
   const readFileParameters = Type.Object({
@@ -2461,13 +2468,40 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       })),
       ...machineParameter,
     });
+    const authorizationToolNames = [
+      ...(options.sandboxNetwork && policyAllows("request_sandbox_network") ? ["request_sandbox_network"] : []),
+      ...(options.directoryAccess && policyAllows("request_directory_access") ? ["request_directory_access"] : []),
+    ];
+    const deferredAuthorization = authorizationToolNames.filter(toolDeferred);
+    const eagerAuthorization = authorizationToolNames.filter(name => !toolDeferred(name));
+    const authorizationGuidance = authorizationToolNames.length === 0
+      ? "Respect network/filesystem policy; denied retrieval must be reported as blocked instead of substituting web_search success."
+      : `Respect network/filesystem policy: ${
+        deferredAuthorization.length === 0
+          ? `use ${joinToolNames(eagerAuthorization)} before requesting access`
+          : eagerAuthorization.length === 0
+            ? "discover the sandbox-network or directory authorization tool with tool_search before requesting access"
+            : `use ${joinToolNames(eagerAuthorization)} and discover ${joinToolNames(deferredAuthorization)} with tool_search before requesting access`
+      }; one-use tokens authorize one NEW execution, and denied retrieval must be reported as blocked instead of substituting web_search success.`;
+    const executionToolNames = options.shellExecutions
+      ? ["execution_status", "execution_logs", "execution_cancel"].filter(policyAllows)
+      : [];
+    const deferredExecution = executionToolNames.filter(toolDeferred);
+    const eagerExecution = executionToolNames.filter(name => !toolDeferred(name));
+    const executionGuidance = executionToolNames.length === 0
+      ? ""
+      : deferredExecution.length === 0
+        ? ` Retain executionId and use ${joinToolNames(eagerExecution)} to inspect logs or cancel.`
+        : eagerExecution.length === 0
+          ? " Retain executionId and discover the execution management tools with tool_search to inspect logs or cancel."
+          : ` Retain executionId, use ${joinToolNames(eagerExecution)} to inspect logs or cancel, and discover ${joinToolNames(deferredExecution)} with tool_search.`;
     const runShell: AgentTool<typeof shellParameters> = {
       description: "Run code, tests or batched MCP lookups in a fresh Runner Shell."
         + (ptcEnabled ? " For multiple read-only lookups on a local Runner, set ptc_sources and use sd_tools.batch_call in Python." : "")
         + " Supply exactly one of command or scriptPath. scriptPath only accepts Bash scripts with /usr/bin/bash; run Python/R through command with explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". Copy exact runner_id or environment_id from its catalog (omit environment_id unless needed). cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell state does not persist. Linux/macOS background children stop when the command ends. Same-workspace shell calls serialize: background:true only for independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. "
         + (options.compactFixedPrompt ? "The discovered Runner capability record is authoritative for platform, sandbox, Shell and utilities." : "The target check_runner capability is authoritative for platform, sandbox, Shell and utilities.")
-        + " Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc. Respect network/filesystem policy: discover the sandbox-network or directory authorization tool with tool_search before requesting access; one-use tokens authorize one NEW execution, and denied retrieval must be reported as blocked instead of substituting web_search success. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
-        + (options.shellExecutions ? ` Foreground waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command; stopping the run cancels non-terminal executions. Retain executionId and discover the execution management tools with tool_search to inspect logs or cancel.` : ""),
+        + ` Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc. ${authorizationGuidance} Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output.`
+        + (options.shellExecutions ? ` Foreground waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command; stopping the run cancels non-terminal executions.${executionGuidance}` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         // #2468 A8: the wait bound is enforced here, not by the schema. The
         // schema used to reject an out-of-range wait_ms before this function
@@ -3307,10 +3341,11 @@ function analysisTaskHandoff(task: Subagent) {
 const emptyCatalogParameters = Type.Object({});
 
 /** Default delegation preserves the established request/result and budget semantics. */
-export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "listSubagentArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "compactFixedPrompt" | "analysisPreflightEnabled" | "workflowProfiles">): AgentTool[] {
+export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "listSubagentArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "compactFixedPrompt" | "analysisPreflightEnabled" | "workflowProfiles" | "deferTool">): AgentTool[] {
   const tools: AgentTool[] = [];
   const compactCatalog = options.compactFixedPrompt === true;
   const compactOnDemandCatalog = compactCatalog && !options.toolPolicy?.disallowed?.includes("list_specialists");
+  const isDeferred = (name: string) => options.deferTool?.(name) === true;
   if (options.runSubagent) {
     const specialistSummary = compactOnDemandCatalog ? undefined : summarizeSpecialistsForTaskTool(options.specialists);
     const specialistLiterals = options.specialists?.map((specialist) => Type.Literal(specialist.id)) ?? [];
@@ -3433,8 +3468,8 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
           + "Revisions deliver accepted data, code and summary together, not an earlier parent summary."
         : [
           "Run one focused subagent task and wait for its terminal result. If the user requests an available specialist, delegate to that specialistId before doing the work, even for a short answer; independent calls may run concurrently and nesting is disabled by default.",
-          `The child workspace is isolated: deliver inputs via inputPaths. For long deliverables request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps (discover declare_artifact with tool_search first if it is not visible); read artifacts with ${projectArtifactReadTool} (discover it with tool_search if it is not visible) or copy with workspace_transfer (discover it if needed). Child paths are not parent-local and undeclared paths are not artifact references. Request full inline output only when the user needs it.`,
-          "Use inputSources for retained files from finished tasks; discover subagent_files with tool_search after interruption for paths/checkpoints. Revisions deliver accepted data, code and summary together, not an earlier parent summary.",
+          `The child workspace is isolated: deliver inputs via inputPaths. For long deliverables request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps ${isDeferred("declare_artifact") ? "(discover declare_artifact with tool_search first if it is not visible)" : "(use declare_artifact directly)"}; read artifacts with ${projectArtifactReadTool}${isDeferred("read_artifact") || isDeferred(projectArtifactReadTool) ? " (discover it with tool_search if it is not visible)" : ""} or copy with workspace_transfer${isDeferred("workspace_transfer") ? " (discover it with tool_search if needed)" : ""}. Child paths are not parent-local and undeclared paths are not artifact references. Request full inline output only when the user needs it.`,
+          `Use inputSources for retained files from finished tasks; ${isDeferred("subagent_files") ? "discover subagent_files with tool_search" : "use subagent_files"} after interruption for paths/checkpoints. Revisions deliver accepted data, code and summary together, not an earlier parent summary.`,
         ].join(" "),
       execute: async (toolCallId, params, signal) => {
         // A call without its instructions never starts a subagent. It is
