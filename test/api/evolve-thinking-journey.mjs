@@ -31,6 +31,7 @@ import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startFakeSwarmAdapter } from '../../services/api/dist/testing/fake-swarm-adapter.fixture.js';
 
 export async function runEvolveThinkingJourney({ pythonExecutable } = {}) {
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -42,7 +43,7 @@ const root = resolve(repoRoot, '.tmp', `evolve-thinking-${randomUUID()}`), data 
 await mkdir(root, { recursive: true });
 const token = randomUUID(), internal = randomUUID(), providerKey = randomUUID();
 const children = [], steps = [], requests = [];
-let origin, model, project, scenario, outcome = 'FAIL', providerFailure;
+let origin, model, project, scenario, adapter, outcome = 'FAIL', providerFailure;
 const redact = value => String(value).replaceAll(token, '[redacted]').replaceAll(internal, '[redacted]').replaceAll(providerKey, '[redacted]');
 async function until(check, timeout = 30000) {
   const end = Date.now() + timeout;
@@ -130,14 +131,20 @@ const provider = createServer(async (request, response) => {
       const history = body.messages.slice(lastUser + 1);
       const results = history.filter(m => m.role === 'tool');
       assert.ok(!JSON.stringify(results).includes('refusedBecause'), JSON.stringify(results));
-      const call = results.length === 0 ? { name: 'get_evolve_budget', arguments: {} }
-        : results.length === 1 ? { name: 'create_evolve_run', arguments: {
+      // Under JiuwenSwarm the evolve tools sit behind tool_search: promote them
+      // before the scripted model calls them.
+      const offered = new Set((body.tools ?? []).map(t => t.function?.name));
+      const called = new Set(results.map(m => m.name));
+      const call = !offered.has('get_evolve_budget')
+        ? { name: 'tool_search', arguments: { query: 'select:get_evolve_budget,create_evolve_run' } }
+        : !called.has('get_evolve_budget') ? { name: 'get_evolve_budget', arguments: {} }
+        : !called.has('create_evolve_run') ? { name: 'create_evolve_run', arguments: {
           algorithm: scenario.algorithm, mode: 'custom_script', statement: 'Improve deterministic bounded score',
           howScored: 'Mean solve value on held-out cases', startingPointPath: baselinePath,
           evaluatorSource, split: { gateShards: 8, rolloutShards: 4, testShards: 2, seed: 0, shardRows: 1, trainRows: null },
           expansions: 4, workers: 1,
         } } : undefined;
-      if (results.length === 1) assert.match(JSON.stringify(results), /low/);
+      if (called.has('get_evolve_budget')) assert.match(JSON.stringify(results), /low/);
       sse(response, call ? { role: 'assistant', tool_calls: [{ index: 0, id: randomUUID(), type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
         : { role: 'assistant', content: 'Background search submitted.' }, call ? 'tool_calls' : 'stop');
       return;
@@ -205,7 +212,10 @@ try {
       }, /Uvicorn running on (http:\/\/127\.0\.0\.1:\d+)/, 'memory-graph');
     const reservation = createServer(); await new Promise(done => reservation.listen(0, '127.0.0.1', done));
     const port = reservation.address().port; await new Promise(done => reservation.close(done));
+    adapter = await startFakeSwarmAdapter();
     origin = await start(process.execPath, [resolve(repoRoot, 'services/api/dist/server.js')], { SCIENCE_AGENT_DATA_DIR: data, SCIENCE_AGENT_AUTH_TOKEN: token,
+      SCIENCE_AGENT_EXECUTOR: 'jiuwenswarm', SCIENCE_AGENT_ADAPTER_URL: adapter.url,
+      SCIENCE_AGENT_JIUWENSWARM_TOOLS: 'ours', SCIENCE_AGENT_JIUWENSWARM_SKILLS: 'ours', SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: 'task',
       SCIENCE_AGENT_PORT: String(port), SCIENCE_AGENT_HOST: '127.0.0.1', SCIENCE_AGENT_EVOLVE_URL: sidecar, SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: internal,
       SCIENCE_AGENT_RUNNER_URL: 'http://127.0.0.1:1', SCIENCE_AGENT_MEMORY_GRAPH_URL: memory,
       SCIENCE_AGENT_MEMORY_GRAPH_INTERNAL_TOKEN: internal, SCIENCE_AGENT_SAMPLE_SESSION: '0',
@@ -281,6 +291,7 @@ try {
     if (!state.closed) state.child.kill('SIGKILL');
     await writeFile(resolve(root, `${state.name}.log`), state.log);
   }
+  if (adapter) await adapter.close();
   provider.closeAllConnections(); await new Promise(done => provider.close(done));
   await writeFile(resolve(root, 'report.md'), `# Evolution thinking API journey: ${outcome}\n\nSHA: ${sha}\nWorktree: ${repoRoot}\nDriver: node test/api/evolve-thinking-journey.mjs ${python}\n\n${steps.map(s => `${s.name}: ${s.status}\nExpected: ${s.expected}\nActual: ${s.actual}\n`).join('\n')}`);
   await writeFile(resolve(root, 'steps.json'), JSON.stringify({ sha, outcome, steps, requests }, null, 2));

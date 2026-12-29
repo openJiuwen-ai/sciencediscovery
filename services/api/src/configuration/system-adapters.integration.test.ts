@@ -10,13 +10,13 @@ import { SessionStore } from "../store.js";
 import { configurationFramework, type ConversationalConfigurationFramework } from "./framework.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "arch:amd64", "arch:arm64"] });
 
-async function harness(context: { after(action: () => Promise<void>): void }, nativeExecutor = true) {
+async function harness(context: { after(action: () => Promise<void>): void }, liveToolWait = true) {
   const parent = resolve(process.cwd(), ".tmp"); const root = resolve(parent, `configuration-system-${randomUUID()}`);
   const store = new SessionStore(root); await store.load();
   context.after(async () => { store.close(); assert.ok(root.startsWith(`${parent}${sep}`)); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); });
   const project = await store.createProject("System settings");
   const session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor, connector: () => undefined });
+  const framework = configurationFramework(store, { liveToolWait, connector: () => undefined });
   return { store, session, framework };
 }
 async function approve(framework: ConversationalConfigurationFramework, view: ConfigurationRequestView) {

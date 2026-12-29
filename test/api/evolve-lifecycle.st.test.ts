@@ -33,6 +33,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
+import { startFakeSwarmAdapter } from "../../services/api/src/testing/fake-swarm-adapter.fixture.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const pythonOverride = process.env.SCIENCEDISCOVERY_EVOLVE_PYTHON?.trim();
@@ -104,6 +105,7 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
   await mkdir(data, { recursive: true });
   const token = randomUUID(), internal = randomUUID(), providerKey = randomUUID();
   const children: Service[] = [];
+  const adapter = await startFakeSwarmAdapter();
   const redact = (value: unknown): string => String(value).replaceAll(token, "[redacted]")
     .replaceAll(internal, "[redacted]").replaceAll(providerKey, "[redacted]");
   const logs = (): string => children.map((state) => `--- ${state.name} ---\n${state.log.slice(-4000)}`).join("\n");
@@ -193,24 +195,30 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
           return;
         }
         const results = body.messages.slice(lastUser + 1).filter((message: { role: string }) => message.role === "tool");
-        const intent = results.length === 0
-          ? { name: "get_evolve_budget", arguments: {} }
-          : results.length === 1
-            ? {
-              name: "create_evolve_run",
-              arguments: {
-                algorithm: scenario.algorithm,
-                mode: "custom_script",
-                statement: "Improve the deterministic bounded score",
-                howScored: "Mean solve value on held-out cases",
-                startingPointPath: baselinePath,
-                evaluatorSource,
-                split: { gateShards: 8, rolloutShards: 4, testShards: 2, seed: 0, shardRows: 1, trainRows: null },
-                expansions: 4,
-                workers: 1,
-              },
-            }
-            : undefined;
+        // Under JiuwenSwarm the evolve tools sit behind tool_search: promote
+        // them before the scripted model calls them.
+        const offered = new Set((body.tools ?? []).map((tool) => tool.function?.name));
+        const called = new Set(results.map((message) => message.name));
+        const intent = !offered.has("get_evolve_budget")
+          ? { name: "tool_search", arguments: { query: "select:get_evolve_budget,create_evolve_run" } }
+          : !called.has("get_evolve_budget")
+            ? { name: "get_evolve_budget", arguments: {} }
+            : !called.has("create_evolve_run")
+              ? {
+                name: "create_evolve_run",
+                arguments: {
+                  algorithm: scenario.algorithm,
+                  mode: "custom_script",
+                  statement: "Improve the deterministic bounded score",
+                  howScored: "Mean solve value on held-out cases",
+                  startingPointPath: baselinePath,
+                  evaluatorSource,
+                  split: { gateShards: 8, rolloutShards: 4, testShards: 2, seed: 0, shardRows: 1, trainRows: null },
+                  expansions: 4,
+                  workers: 1,
+                },
+              }
+              : undefined;
         sse(response, intent
           ? { role: "assistant", tool_calls: [{ index: 0, id: randomUUID(), type: "function", function: { name: intent.name, arguments: JSON.stringify(intent.arguments) } }] }
           : { role: "assistant", content: "Background search submitted." }, intent ? "tool_calls" : "stop");
@@ -258,6 +266,11 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
     const port = (reservation.address() as import("node:net").AddressInfo).port;
     await new Promise<void>((done) => reservation.close(() => done()));
     origin = await start(process.execPath, [resolve(repoRoot, "services/api/dist/server.js")], {
+      SCIENCE_AGENT_EXECUTOR: "jiuwenswarm",
+      SCIENCE_AGENT_ADAPTER_URL: adapter.url,
+      SCIENCE_AGENT_JIUWENSWARM_TOOLS: "ours",
+      SCIENCE_AGENT_JIUWENSWARM_SKILLS: "ours",
+      SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: "task",
       SCIENCE_AGENT_DATA_DIR: data,
       SCIENCE_AGENT_AUTH_TOKEN: token,
       SCIENCE_AGENT_PORT: String(port),
@@ -431,6 +444,7 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
       }
     } finally {
       try {
+        await adapter.close();
         provider.closeAllConnections();
         await new Promise<void>((done) => provider.close(() => done()));
       } finally {

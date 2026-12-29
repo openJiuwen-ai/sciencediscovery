@@ -23,7 +23,7 @@ import type { RunnerClient } from "@sciencediscovery/executor";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { ProvenanceRecorder } from "@sciencediscovery/provenance";
 import { createWorkspaceExecutionBindings } from "../agent-run/workspace-bindings.js";
-import { buildTools, composeSystemPrompt, type NativeAgentOptions } from "../native-agent/index.js";
+import { buildTools, composeSystemPrompt, type AgentRuntimeOptions } from "../agent-run/agent-runtime.js";
 import type { SessionStore } from "../store.js";
 import { subagentExternalWorkspaceOptions } from "./index.js";
 
@@ -48,7 +48,7 @@ test("a subagent in an external-workspace Project hides direct tools and keeps i
       start: async () => { throw new Error("must not run direct execution"); },
     },
     ...inherited.workspace,
-  } as NativeAgentOptions;
+  } as AgentRuntimeOptions;
   const tools = buildTools(agentOptions);
   const toolNames = new Set(tools.map((tool) => tool.name));
   assert.equal(toolNames.has("request_direct_execution"), false);

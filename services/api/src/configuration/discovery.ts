@@ -96,7 +96,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
   store.assertSessionWritable(sessionId);
   const framework = configurationFramework(store);
   const settings = store.getSessionSettings(sessionId);
-  const native = framework.options.nativeExecutor;
+  const sameRunSupported = framework.supportsSameRunConfiguration;
   const webBackend = framework.webBackend;
   const query = normalizedQuery(input.query, action === "search" && !input.diagnosticCode);
   const diagnosis = input.diagnosticCode ? configurationDiagnostic(string(input.diagnosticCode, "diagnosticCode", 100)) : undefined;
@@ -108,7 +108,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
     return connectorCache = configurationConnectorDirectory({ registrations: framework.options.connectors?.(sessionId) ?? [],
       runtimeEnabledConnectorIds: run ? nativeRuntimeConnectorIds(store, sessionId, runId) : undefined,
       sessionEnabledConnectorIds: settings.effective.enabledConnectorIds, runtimePlugins: run?.settingsSnapshot.plugins,
-      sessionPlugins: settings.effective.plugins, nativeExecutor: native || framework.options.liveToolWait === true, runBound: true });
+      sessionPlugins: settings.effective.plugins, sameRunActivationSupported: sameRunSupported, runBound: true });
   };
   let modelCache: Row[] | undefined;
   let skillCache: ReturnType<SessionStore["configurationSkillResources"]> | undefined;
@@ -143,7 +143,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
   const availability = async (id: ConfigurationCapabilityId): Promise<Row> => {
     const cached = availabilityCache.get(id);
     if (cached) return cached;
-    const unsupportedReason = ["skill.select", "thinking.configure", "review.configure"].includes(id) && !native && !framework.options.liveToolWait ? "CONFIGURATION_BACKEND_UNSUPPORTED"
+    const unsupportedReason = ["skill.select", "thinking.configure", "review.configure"].includes(id) && !sameRunSupported ? "CONFIGURATION_BACKEND_UNSUPPORTED"
       : id === "connector.enable" && !(await connectors()).some(row => row.canPropose) ? "NO_READY_CONFIGURABLE_CONNECTOR"
       : id === "skill.select" && !skills().selectionAvailable ? "SHARED_SKILL_CATALOG"
       : id === "thinking.configure" && !thinkingChoices(store.getModel(settings.effective.modelId)).modes.length ? "MODEL_THINKING_UNSUPPORTED" : undefined;

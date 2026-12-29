@@ -7,7 +7,7 @@ import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestr
 import { toolDeferral, type ToolSpec } from "@sciencediscovery/tools";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
-import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
+import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type AgentRuntimeOptions } from "./agent-runtime.js";
 import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RejectedCreationHints } from "./rejected-creation-hints.js";
@@ -161,7 +161,7 @@ export function deferredSchemaDisclosure(spec: { description: string; name: stri
  * connector and ask for access, instead of silently working around the gap or
  * inventing a result. A mounted tool always wins over its placeholder.
  */
-function connectorPlaceholders(options: NativeAgentOptions, mounted: ReadonlyArray<{ name: string }>) {
+function connectorPlaceholders(options: AgentRuntimeOptions, mounted: ReadonlyArray<{ name: string }>) {
   const mountedNames = new Set(mounted.map((spec) => spec.name));
   const sources = new Map<string, string>();
   const specs: Array<ToolSpec & { discover?: true }> = [];
@@ -177,7 +177,7 @@ function connectorPlaceholders(options: NativeAgentOptions, mounted: ReadonlyArr
 }
 
 export async function prepareHyperbotTools(
-  options: NativeAgentOptions, signal: AbortSignal, emit: (event: AgentEvent) => void,
+  options: AgentRuntimeOptions, signal: AbortSignal, emit: (event: AgentEvent) => void,
   trajectory?: ExternalAgentTrajectory,
   nativeWebTools?: ReadonlySet<string>,
   /** Whether the model was offered this tool in any model request of the run.

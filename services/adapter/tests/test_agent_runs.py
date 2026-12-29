@@ -1061,7 +1061,7 @@ async def get(app, path, headers=None):
 async def test_info_says_which_backend_runs_and_whether_jiuwenswarm_answers(harness):
     app, *_ = harness
     body = (await get(app, "/agent/info")).json()
-    assert body["adapter"] is True and body["executor"] == "native"
+    assert body["adapter"] is True and body["executor"] == "jiuwenswarm"
     assert body["jiuwenswarm"]["reachable"] is True and body["jiuwenswarm"]["managementUrl"] == "ws://gw/ws"
     assert body["toolTimeoutSeconds"] == 3600
 

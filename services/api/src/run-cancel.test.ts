@@ -27,9 +27,10 @@ import type { CancelRunResult, ModelProfile, Project, RunnerHealth, Session, Ses
 
 import { DEFAULT_WAIT_TIMEOUT_MS, waitUntil } from "../../../test/helpers/wait-until.js";
 import { watchDataDirQuiet } from "./testing/data-dir-quiet.js";
-import { AgentVersionRecorder } from "./native-agent/versioning.js";
+import { AgentVersionRecorder } from "./agent-run/versioning.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import { closeApiServer, createApiServer, type ServerConfig } from "./server.js";
+import { startFakeSwarmAdapter } from "./testing/fake-swarm-adapter.fixture.js";
 
 const authorization = { authorization: "Bearer test-token" };
 const jsonHeaders = { ...authorization, "content-type": "application/json" };
@@ -213,41 +214,6 @@ function startBlockingPermissionGateway(context: TestContext): Promise<{ origin:
   });
 }
 
-/** The scripted model proposes a settings change, so the run parks on a real
- *  configuration decision instead of a permission question. */
-function startBlockingConfigurationGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
-  let runCount = 0;
-  const server = createHttpServer(async (request, response) => {
-    if (request.url === "/chat/completions" && request.method === "POST") {
-      if (!await isSessionTurn(request, response)) return;
-      runCount += 1;
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      writeSseEvent(response, {
-        choices: [{ delta: { tool_calls: [{ index: 0, id: `call-config-${runCount}`, type: "function", function: { name: "configuration", arguments: JSON.stringify({
-          action: "propose",
-          capabilityId: "timeouts.configure",
-          values: { gatewayIdleTimeoutMs: 50 },
-          reason: "Use the shorter gateway timeout the user asked for.",
-        }) } }] } }],
-      });
-      writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
-      response.write("data: [DONE]\n\n");
-      response.end();
-      return;
-    }
-    response.writeHead(404).end();
-  });
-  context.after(() => new Promise<void>((done) => {
-    server.close(() => done());
-    server.closeAllConnections();
-  }));
-  return new Promise((ready) => {
-    server.listen(0, "127.0.0.1", () => ready({
-      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-      runCount: () => runCount,
-    }));
-  });
-}
 
 function startBlockingPermissionUsageGateway(context: TestContext): Promise<{ origin: string; runCount: () => number }> {
   let runCount = 0;
@@ -343,6 +309,25 @@ function startUsageGateway(context: TestContext): Promise<{ origin: string; runC
  * answers "Done" at once (a directly sent message, or a delivery that Stop
  * kept). The `runCount` tells how many turns actually reached the gateway.
  */
+/**
+ * What the user said in a captured model request. JiuwenSwarm hands the model
+ * a user message inside its own envelope (`你收到一条消息：{"source": ...,
+ * "content": "..."}`, or its English form); the text is its `content`.
+ * Anything else is the message itself.
+ */
+function latestUserText(messages: Array<{ content?: unknown; role?: string }>): string | undefined {
+  const raw = messages.filter((message) => message.role === "user").map((message) => String(message.content)).at(-1);
+  if (raw === undefined) return undefined;
+  const envelope = raw.match(/^[^\n{]{0,40}[:：]\s*(\{[\s\S]*\})\s*$/);
+  if (!envelope) return raw;
+  try {
+    const parsed = JSON.parse(envelope[1]!) as { content?: unknown };
+    return typeof parsed.content === "string" ? parsed.content : raw;
+  } catch {
+    return raw;
+  }
+}
+
 function startHoldFirstTurnGateway(context: TestContext): Promise<{
   origin: string;
   requests: Array<Array<{ content?: unknown; role?: string }>>;
@@ -786,6 +771,44 @@ async function startApi(
   };
 }
 
+/**
+ * Route the API's agent turns through the in-process fake adapter for this test.
+ *
+ * Queue semantics are executor-agnostic. With the real JiuwenSwarm, a run that
+ * finishes a Stop must wait out the adapter's cancel drain before the next run
+ * may bind the session (a hanging turn can outlast that ceiling under load),
+ * which turns an API queue assertion into a race against executor teardown.
+ * Real adapter cancellation is covered by the `swarm:required` cases.
+ */
+async function useFakeSwarmAdapter(context: TestContext): Promise<void> {
+  const previous = {
+    executor: process.env.SCIENCE_AGENT_EXECUTOR,
+    adapter: process.env.SCIENCE_AGENT_ADAPTER_URL,
+    tools: process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS,
+    skills: process.env.SCIENCE_AGENT_JIUWENSWARM_SKILLS,
+    subagents: process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS,
+  };
+  const fakeAdapter = await startFakeSwarmAdapter();
+  process.env.SCIENCE_AGENT_EXECUTOR = "jiuwenswarm";
+  process.env.SCIENCE_AGENT_ADAPTER_URL = fakeAdapter.url;
+  process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS = "ours";
+  process.env.SCIENCE_AGENT_JIUWENSWARM_SKILLS = "ours";
+  process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS = "task";
+  context.after(async () => {
+    await fakeAdapter.close();
+    for (const [name, value] of [
+      ["SCIENCE_AGENT_EXECUTOR", previous.executor],
+      ["SCIENCE_AGENT_ADAPTER_URL", previous.adapter],
+      ["SCIENCE_AGENT_JIUWENSWARM_TOOLS", previous.tools],
+      ["SCIENCE_AGENT_JIUWENSWARM_SKILLS", previous.skills],
+      ["SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS", previous.subagents],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+}
+
 function wakeStopped(api: TestApi, sessionId: string): boolean {
   const db = new DatabaseSync(resolve(api.dataDir, "catalog.sqlite"), { readOnly: true });
   try { return Boolean(db.prepare("SELECT stopped FROM agent_wake_gates WHERE session = ?").get(sessionId)?.stopped); }
@@ -1043,38 +1066,6 @@ test("a blocked run holds its Session queue until the user decides permission", 
   }
 });
 
-test("a blocked configuration wait reports the request it waits for", async (context) => {
-  const api = await startApi(context, "blocked-configuration", startBlockingConfigurationGateway);
-  const sessionId = await createSession(api, "Blocked configuration");
-
-  const run = await createRun(api, sessionId, "Change the timeout and wait for approval");
-  try {
-    await waitForGatewayTurn(api, 1);
-    const waiting = await waitForRunStatus(api, sessionId, run.id, "blocked");
-    assert.equal(waiting.configurationWait, true);
-    assert.equal(waiting.blockedReason?.kind, "configuration");
-    assert.ok(waiting.configurationCheckpoint?.requestId);
-    assert.equal(waiting.blockedReason?.requestId, waiting.configurationCheckpoint.requestId,
-      "the recorded reason names the pending configuration request");
-
-    // The same record served by GET /runs distinguishes this wait from the
-    // permission wait in the test above.
-    const listed = (await listRuns(api, sessionId)).find((candidate) => candidate.id === run.id);
-    assert.deepEqual(listed?.blockedReason, waiting.blockedReason);
-    assert.notEqual(listed?.blockedReason?.kind, "permission");
-
-    assert.equal((await cancelRunById(api, sessionId, run.id)).status, 200);
-    const cancelled = await waitForRunStatus(api, sessionId, run.id, "cancelled");
-    assert.equal(cancelled.blockedReason, undefined, "a terminal run no longer claims to be waiting");
-  } finally {
-    for (const current of await listRuns(api, sessionId)) {
-      if (["queued", "running", "blocked"].includes(current.status)) {
-        await cancelRunById(api, sessionId, current.id);
-        await waitForRunStatus(api, sessionId, current.id, "cancelled");
-      }
-    }
-  }
-});
 
 test("GET runs serves a blocked record written before blockedReason existed", { tags: ["swarm:required"] }, async (context) => {
   const api = await startApi(context, "legacy-blocked-record", startUsageGateway);
@@ -1311,6 +1302,7 @@ test("an idle Stop on an empty queue still lets the next message run", { tags: [
 });
 
 test("sending a message while the queue is paused runs it directly and leaves the queue held", async (context) => {
+  await useFakeSwarmAdapter(context);
   // #2622: a message sent while the queue is held is sent directly — it runs
   // on its own, it does not wait behind the old rows, and it does not reopen
   // the gate. The old waiting rows stay exactly where they are.
@@ -1358,8 +1350,7 @@ test("sending a message while the queue is paused runs it directly and leaves th
   assert.equal(wakeStopped(api, sessionId), true, "sending while held leaves the gate closed");
   assert.equal((await getSession(api, sessionId)).queuePaused, true, "the queue is still held");
 
-  const prompts = gateway.requests.map((messages) =>
-    messages.filter((message) => message.role === "user").map((message) => String(message.content)).at(-1));
+  const prompts = gateway.requests.map(latestUserText);
   assert.equal(prompts[0], "First turn hangs");
   assert.equal(prompts[1], "Direct message while held", "the second turn answers the message sent while held, not the queue");
 
@@ -1378,6 +1369,7 @@ test("sending a message while the queue is paused runs it directly and leaves th
 });
 
 test("sending a waiting row now runs it alone while the rest of the queue stays held", async (context) => {
+  await useFakeSwarmAdapter(context);
   const gateway = await startHoldFirstTurnGateway(context);
   const api = await startApi(context, "paused-queue-send-now", startHangingGateway, { gateway });
   const sessionId = await createSession(api, "Send one row now");
@@ -1410,8 +1402,7 @@ test("sending a waiting row now runs it alone while the rest of the queue stays 
   assert.equal(sentRun.sendNowRequestedAt, undefined, "it is not the running-state press");
   await waitForRunStatus(api, sessionId, picked.id, "completed", true);
   assert.equal(gateway.runCount(), 2, "only the picked row reached the gateway");
-  const prompts = gateway.requests.map((messages) =>
-    messages.filter((message) => message.role === "user").map((message) => String(message.content)).at(-1));
+  const prompts = gateway.requests.map(latestUserText);
   assert.equal(prompts[1], "Row sent directly", "the picked row is the turn the gateway answered");
 
   // The head row is still waiting and held; the gate was never reopened.
@@ -1454,6 +1445,10 @@ test("Stop keeps sent deliveries and answers them once", async (context) => {
   // row stays queued with its message in the transcript, and the scheduler
   // still answers it — exactly once and without writing the message again.
   // Another untouched waiting row behind it stays held.
+  // API queue semantics are executor-agnostic: use the in-process fake adapter
+  // so Stop does not race the real JiuwenSwarm cancel/drain ceiling. Real
+  // adapter cancellation is covered by the swarm:required cases in this file.
+  await useFakeSwarmAdapter(context);
   for (const via of ["current", "run-id"] as const) {
     const gateway = await startHoldFirstTurnGateway(context);
     const api = await startApi(context, `stop-keeps-delivery-${via}`, startHangingGateway, { gateway });
@@ -1526,6 +1521,7 @@ test("Stop keeps sent deliveries and answers them once", async (context) => {
 });
 
 test("a held queue stays held across a restart", async (context) => {
+  await useFakeSwarmAdapter(context);
   const gateway = await startHoldFirstTurnGateway(context);
   const api = await startApi(context, "paused-queue-restart", startHangingGateway, { gateway });
   const sessionId = await createSession(api, "Held across restart");
@@ -1634,7 +1630,7 @@ test("a run cancelled before it writes anything reports an empty file list", { t
   assert.ok((await activeStream).includes("run.cancelled"));
 });
 
-test("a failed run reports the workspace files it left behind", async (context) => {
+test("a failed run reports the workspace files it left behind", { tags: ["swarm:required"] }, async (context) => {
   // The issue's driver-cap case ends as a failure in this build, not as a
   // cancellation, so the same notice has to reach the reader from `run.failed`.
   const api = await startApi(context, "failed-files", startRejectingGateway);

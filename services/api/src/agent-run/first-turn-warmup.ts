@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { setTimeout as delay } from "node:timers/promises";
 import { apiLog } from "../logging.js";
-import { harnessBuildDigest } from "../native-agent/versioning.js";
+import { harnessBuildDigest } from "./versioning.js";
 import { listJiuwenSwarmSkills } from "./jiuwenswarm-skills.js";
 import type { JiuwenSwarmAgentConfig } from "./jiuwenswarm-agent.js";
 

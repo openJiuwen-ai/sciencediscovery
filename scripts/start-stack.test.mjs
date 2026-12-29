@@ -47,7 +47,7 @@ async function createLauncherRoot() {
 function launch(root, bin, extraArgs) {
   const child = spawn(
     process.execPath,
-    [join(root, "scripts", "start-stack.mjs"), "--mode", "local", "--no-jiuwenswarm", "--no-node-build", ...extraArgs],
+    [join(root, "scripts", "start-stack.mjs"), "--mode", "local", "--hyperbot", "--no-node-build", ...extraArgs],
     {
       cwd: root,
       env: {

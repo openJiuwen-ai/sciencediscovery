@@ -33,7 +33,7 @@ const stub = createServer(async (req, res) => {
   let raw = ""; for await (const chunk of req) raw += chunk;
   assert.equal(raw.includes(key), false);
   const stage = active.stage++;
-  const calls = stage === 0 ? active.specialists.map(specialist => ({ name: "configure_specialist_runtime", arguments: { specialistId: specialist.id, settings: { model: "fixture-model", fallback: active.fallback } } }))
+  const calls = stage === 0 ? active.specialists.map(specialist => ({ name: "configure_specialist_runtime", arguments: { specialistId: specialist.id, settings: { model: "fixture-model" } } }))
     : stage === 1 ? active.specialists.map(specialist => ({ name: "task", arguments: { specialistId: specialist.id, description: specialist.runtime.kind,
       prompt: active.cancel && specialist.runtime.kind === "acp" ? "[hold]" : "Create and declare result.txt, keep scratch.txt private.", max_turns: 4 } })) : [];
   const delta = calls.length ? { role: "assistant", tool_calls: calls.map((call, index) => ({ index, id: `call_${randomUUID()}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } })) } : { role: "assistant", content: "Both delegations settled." };
@@ -84,20 +84,20 @@ try {
     assert.equal((await fetch(`${api}/health`)).status, 200); return "API and Runner healthy";
   });
   const model = await json("/api/models", { name: "Phase3 lead", model: "lead", apiToken: token, baseUrl: endpoint });
-  for (const mode of ["handoff", "cancel", "fallback"]) {
-    const cancel = mode === "cancel"; const fallback = mode === "fallback";
+  for (const mode of ["handoff", "cancel"]) {
+    const cancel = mode === "cancel"; const fallback = false;
     project = await json("/api/projects", { name: "Phase3 independent runtimes" });
     await step(`${steps.length + 1}. ${cancel ? "Cancel ACP while Claude completes" : fallback ? "ACP unavailable with counted native recovery" : "Concurrent Claude/ACP handoff"}`, "Two pending children overlap, credentials stay private, independent results settle", async () => {
       const specialists = [];
       for (const kind of ["claude-code", "acp"]) specialists.push(await json("/api/specialists", { name: kind, description: "Phase3", instructions: "Use only platform tools", runtime: { kind, timeoutSeconds: 30 } }));
-      active = { stage: 0, cancel, fallback, specialists };
+      active = { stage: 0, cancel, specialists };
       const session = await json(`/api/projects/${project.id}/sessions`, { title: cancel ? "Cancel sibling" : "Concurrent handoff", modelId: model.id, approvalMode: "always_allow" });
-      const response = await fetch(`${api}/api/sessions/${session.id}/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ content: `Configure both specialists with fixture-model and fallback=${fallback}, then delegate independent tasks concurrently.` }) });
+      const response = await fetch(`${api}/api/sessions/${session.id}/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ content: "Configure both specialists with fixture-model, then delegate independent tasks concurrently." }) });
       assert.equal(response.status, 200); const stream = response.text();
       const children = await until(async () => { const list = await json(`/api/sessions/${session.id}/subagents`); return list.length === 2 && list.every(child => child.runtimeInput?.state === "pending") && list; });
       assert.notEqual(children[0].id, children[1].id);
       for (const child of children) {
-        assert.equal(child.runtimeOptions.model, "fixture-model"); assert.equal(child.runtimeOptions.fallback, fallback);
+        assert.equal(child.runtimeOptions.model, "fixture-model"); assert.equal(child.runtimeOptions.fallback, undefined);
         await json(`/api/subagents/${child.id}/runtime-config`, { inputId: child.runtimeInput.id, apiKey: fallback && child.runtimeOptions.kind === "acp" ? "rejected-fixture-secret" : key });
       }
       if (cancel) {

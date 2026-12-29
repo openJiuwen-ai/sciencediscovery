@@ -11,7 +11,7 @@ This page describes the current implementation. Requirements are tracked in
 runtime behavior, see [Agent backend](agent-backend.md),
 [Subagent orchestration](subagent-orchestration.md), and [CAS](cas.md).
 
-The diagram below shows the **native executor's** in-process AgentLoop and ContextAssembler. In the JiuwenSwarm and Hyperbot backends, the API still composes product plugins and ToolRegistry, but the model loop and context run in the executor (through the adapter for JiuwenSwarm). See [Agent backends](../reference/agent-backends.md).
+The diagram below shows how the API composes product plugins and the ToolRegistry. JiuwenSwarm and Hyperbot run the model loop and context in their own process (JiuwenSwarm through the adapter); see [Agent backends](../reference/agent-backends.md).
 
 ## 1. How the platform and plugins work together
 
@@ -19,7 +19,7 @@ The diagram below shows the **native executor's** in-process AgentLoop and Conte
 installation catalog + global/project/session configuration
                   │ validation, capability negotiation, frozen Run composition
                   ▼
-             NativeAgent / plugin host
+             API host / plugin host
                   │ inject domain Ports, create → start → dispose
          ┌────────┼───────────┬───────────────┐
          ▼        ▼           ▼               ▼
@@ -41,7 +41,7 @@ Web plugin entry points → settings, Project panels, Artifact views
 | Owner | Maintenance responsibility | Code entry points |
 | --- | --- | --- |
 | Platform | AgentLoop stop/tool loop; ToolRegistry execution, permissions, and result commit; ContextAssembler budgets, projections, and validation | `packages/runtime-core`, `packages/tools`, `packages/context` |
-| API host | NativeAgent composition, domain Ports, configuration freezing, state checkpoints, and Recorder wiring | `services/api/src/native-agent/`, `services/api/src/plugins/` |
+| API host | agent runtime composition, domain Ports, configuration freezing, state checkpoints, and Recorder wiring | `services/api/src/agent-run/agent-runtime.ts`, `services/api/src/plugins/` |
 | SDK | manifest, lifecycle, service contracts, configuration validation, Bridge, and runtime-contribution types | `packages/plugin-sdk/src/` |
 | Installation catalog | States which trusted packages ship with the product; never executes user-supplied entry strings | `services/api/src/plugins/catalog.ts` |
 | Desktop host | Registers settings, Project views, and preview entries; provides UI capabilities and an authenticated Bridge | `apps/desktop/src/plugins/` |
@@ -173,16 +173,15 @@ composition revision. `StateView` validates unique IDs and versions and isolates
 references. Contributors restrict reads through `stateReads`. Missing required state fails
 instead of reading newer data during context construction.
 
-Before invoking the assembler, NativeAgent captures a checkpoint and passes the frozen view
+Before invoking the assembler, the runtime captures a checkpoint and passes the frozen view
 to `DynamicContextAssembler`; contributors then generate content from that same view.
 Recorder uses the matching state and context record rather than rereading live state after a
-model invocation. See `packages/context/src/{state-view,state-coordinator,dynamic-assembler}.ts`
-and `services/api/src/native-agent/`.
+model invocation. See `packages/context/src/{state-view,state-coordinator,dynamic-assembler}.ts`.
 
 **Compatibility boundary:** Plan's `createPlanContextFactory(scopes)` no longer receives a
-store and fails without `StateView`. Some generic contributors in `durable-state.ts` and
-NativeAgent's `tools.capabilities` retain old no-StateView branches. Production dynamic
-composition supplies StateView and does not use them. New plugins must not copy the live
+store and fails without `StateView`. Some generic contributors in `durable-state.ts` retain
+old no-StateView branches. Production composition supplies StateView and does not use them.
+New plugins must not copy the live
 fallback, and independent consumers of old contributors must not claim their results are
 frozen checkpoint projections.
 
@@ -191,8 +190,8 @@ frozen checkpoint projections.
 Web delivers host-registered component/view factories through its independent `./web`
 entry. The settings host provides forms, translation, and icons; Project views and Artifact
 previews compose through their corresponding registration entries. This is not “upload any
-React file and execute it”, and it does not give a browser database, credentials, or a
-NativeAgent instance.
+React file and execute it”, and it does not give a browser database, credentials, or an
+agent instance.
 
 Bridge reuses existing API bearer authentication and the single-user control plane. Its path
 is `/api/projects/:projectId/plugins`, and `?sessionId=...` scopes a Session. Path and
@@ -299,8 +298,7 @@ rewrites, model training, and complete automatic evolution are outside this impl
    views.
 2. **Define manifest and Ports.** A separate manifest export declares stable ID,
    dependency/service versions, permissions, configuration fields, and when changes take
-   effect. Factories receive only needed domain Ports. Do not expose an entire SessionStore
-   or NativeAgent.
+   effect. Factories receive only needed domain Ports. Do not expose an entire SessionStore.
 3. **Implement lifecycle and state.** `create()` returns contributions and optional
    `start`/`dispose`; all asynchronous work accepts cancellation. State is serializable and
    versioned; commands/capture use consistent boundaries. A context factory declares

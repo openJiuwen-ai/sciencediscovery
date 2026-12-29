@@ -1,8 +1,8 @@
 # 动态上下文组装
 
-本文描述 **Node native executor**。JiuwenSwarm 与 Hyperbot executor 自行管理模型历史、压缩与动态上下文；下述 native 装配模式不会切换它们的实现。详见 [Agent 后端](../reference/agent-backends.md)。
+曾驱动下述动态上下文组装的进程内 **native executor** 已移除；JiuwenSwarm 与 Hyperbot 自行管理模型历史、压缩与动态上下文。`packages/context` 的组装机制仍为能力包和测试保留，但它不是两个后端的开关。详见 [Agent 后端](../reference/agent-backends.md)。
 
-ScienceDiscovery 完全在 Node 进程内组装模型上下文。`packages/runtime-core` 只依赖稳定的
+`packages/context` 在 Node 进程内组装模型上下文。`packages/runtime-core` 只依赖稳定的
 `ContextAssembler` 端口；提示词策略、动态 contributor、预算、历史窗口和校验则由
 `packages/context` 实现。
 
@@ -108,7 +108,7 @@ Attachment 被包装为隐藏、调用局部的消息，带有明确的 `source`
 
 ### 注册包 Contributor
 
-能力包公开 `ContextContributorFactory`，而不导入或修改 `NativeAgent`：
+能力包公开 `ContextContributorFactory`，而不导入或修改 agent runtime：
 
 ```ts
 import type { ContextContributorFactory } from "@sciencediscovery/context";
@@ -250,14 +250,8 @@ pnpm --filter @sciencediscovery/api test
 预算、trace phase、`ProviderModelClient` 收到的精确输入，以及超过压缩阈值后仍保留 Plan 和 Skill reference
 而不重复 Skill 正文的历史。
 
-使用以下命令导出三个可复现示例：
-
-```bash
-SCIENCE_AGENT_CONTEXT_EXAMPLE_DIR=.tmp/context-examples \
-  node --test services/api/dist/native-agent/context-assembly.integration.test.js
-```
-
-见[上下文组装示例](context-assembly-examples.md)。
+随 native executor 删除的示例生成器（`context-assembly.integration.test.js`）已不存在；包自身的测试在
+`packages/context/src` 下。见[上下文组装示例](context-assembly-examples.md)。
 
 ## 交付边界
 

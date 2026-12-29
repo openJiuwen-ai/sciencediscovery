@@ -19,7 +19,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }) {
   const project = await store.createProject("Bounded discovery");
   const model = await store.createModel({ name: "Private fixture model", model: "fixture", baseUrl: "http://127.0.0.1:9/v1", apiToken: "do-not-project-secret", apiProtocol: "openai-chat-completions", apiVariant: "deepseek" });
   const session = await store.createSession(project.id, "Discovery", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => ({ name: "PubMed", ready: true }), connectors: () => [
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => ({ name: "PubMed", ready: true }), connectors: () => [
     { id: "pubmed", name: "PubMed", ready: true, readiness: "ready", sameRunSupported: true },
     { id: "arxiv", name: "arXiv", ready: false, readiness: "unavailable", sameRunSupported: true },
   ] });

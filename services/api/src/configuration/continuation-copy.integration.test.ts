@@ -32,7 +32,7 @@ async function fixture(context: { after(action: () => Promise<void>): void }, en
   if (enabledConnectorIds) await store.updateSession(session.id, { enabledConnectorIds });
   const run = await store.createSessionRun({ sessionId: session.id, prompt: "Owned configuration diagnostic", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
   const scheduled: Array<{ sessionId: string; requestId: string }> = [];
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined, resume: async (sessionId, requestId) => { scheduled.push({ sessionId, requestId }); return run; } });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined, resume: async (sessionId, requestId) => { scheduled.push({ sessionId, requestId }); return run; } });
   const createBroker = (registry: ConstructorParameters<typeof McpGovernanceBroker>[2], catalog: McpSourceCatalog, gateway: McpTransportClient) => {
     broker = new McpGovernanceBroker(root, store, registry, catalog, gateway);
     return broker;

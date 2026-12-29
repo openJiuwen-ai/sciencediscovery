@@ -43,7 +43,7 @@ export function SpecialistForm({ client, connectors, onCancel, onSaved, skills, 
     ?? (specialist !== undefined && skillIds.length + connectorIds.length > 0 ? "specific" : "all"));
   const all = access === "all";
   // Whether the kind or model was edited; an untouched runtime is not written,
-  // so its advanced options (fallback, timeoutSeconds, reasoningEffort,
+  // so its advanced options (timeoutSeconds, reasoningEffort,
   // execution) are left to the stored record.
   const [runtimeChanged, setRuntimeChanged] = useState(false);
   const [examples, setExamples] = useState<string[]>([...(specialist?.promptExamples ?? [])]);
@@ -71,7 +71,7 @@ export function SpecialistForm({ client, connectors, onCancel, onSaved, skills, 
     setBusy(true); setFailure(undefined);
     try {
       const nextModel = model.trim();
-      // An edit merges into the stored object so fallback, timeoutSeconds,
+      // An edit merges into the stored object so timeoutSeconds,
       // reasoningEffort and execution survive; clearing the model drops only
       // `model`, and an untouched runtime is omitted entirely.
       const runtimeBody: SpecialistRuntime | undefined = !runtimeChanged ? undefined : runtime === "native"

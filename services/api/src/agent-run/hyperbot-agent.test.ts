@@ -36,12 +36,12 @@ import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv, hyperbotFetchResult, hyperbotWebSearchAvailable } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { describeWithRules, NativeSkillReads, prepareHyperbotTools } from "./hyperbot-tools.js";
-import { composeSystemPrompt, formatRunContract } from "../native-agent/index.js";
+import { composeSystemPrompt, formatRunContract } from "./agent-runtime.js";
 import { configureApiLogging } from "../logging.js";
 import { waitForPermissionDecision } from "../permissions/index.js";
 import { timeoutFailure } from "../timeouts/index.js";
 import type { SessionStore } from "../store.js";
-import type { AgentStateSnapshot, ContextAssemblyRecord, ModelContextSnapshot } from "../native-agent/versioning.js";
+import type { AgentStateSnapshot, ContextAssemblyRecord, ModelContextSnapshot } from "./versioning.js";
 import type { TrajectoryStep } from "@sciencediscovery/cas";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -2286,10 +2286,18 @@ test("Hyperbot gateway rewrites a switched-off selected MCP tool rejection on th
   }
 });
 
-test("Hyperbot is opt-in and protects the application token from cleartext non-loopback endpoints", () => {
-  assert.equal(configuredAgentExecutor({}).name, "native");
+test("Hyperbot is the default executor and protects the application token from cleartext non-loopback endpoints", () => {
+  const unset = configuredAgentExecutor({});
+  assert.equal(unset.name, "hyperbot");
+  assert.throws(() => unset.factory({} as never), /Hyperbot needs/);
+  for (const blank of ["", "   "]) {
+    const selected = configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: blank });
+    assert.equal(selected.name, "hyperbot");
+    assert.throws(() => selected.factory({} as never), /Hyperbot needs/);
+  }
+  assert.throws(() => configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "native" }), /SCIENCE_AGENT_EXECUTOR=native has been removed/);
   assert.equal(configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://127.0.0.1" }).name, "jiuwenswarm");
-  assert.throws(() => configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "hyperbot-typo" }), /SCIENCE_AGENT_EXECUTOR/);
+  assert.throws(() => configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "hyperbot-typo" }), /SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot/);
   assert.equal(hyperbotConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }), undefined);
   // Selected but unconfigured: no connection settings is not a startup error.
   assert.equal(hyperbotConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }), undefined);

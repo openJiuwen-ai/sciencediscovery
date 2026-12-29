@@ -132,8 +132,8 @@ export interface UpdateWebSettingsRequest extends Partial<WebSettings> {
 
 export interface WebSettingsDetails extends WebSettings {
   providers: WebProviderState[];
-  /** Which implementation runs agent turns: the executor, not the Web implementation. */
-  backend?: WebBackend | "hyperbot";
+  /** Which implementation runs agent turns: the executor, not the Web implementation. Omitted when no executor is configured. */
+  backend?: "jiuwenswarm" | "hyperbot";
   /**
    * Which implementation answers Web search and fetch: `native` whenever the product Web tools are the ones that
    * run, including under JiuwenSwarm with `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=ours`. The Web settings page uses

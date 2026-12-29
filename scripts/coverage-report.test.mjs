@@ -173,7 +173,7 @@ test("a report is attributed to the directory it measures", () => {
   assert.equal(groupOf("apps/desktop/src/App.tsx"), "apps/desktop");
   assert.equal(groupOf("services/paper/paper_worker.py"), "services/paper");
   assert.equal(groupOf("skills/literature-searcher/scripts/search.py"), "skills");
-  assert.equal(groupOf("test/api/agent_loop_smoke.ts"), undefined);
+  assert.equal(groupOf("test/api/swarm-process.st.test.ts"), undefined);
 });
 
 test("only product source counts, whichever test reached it", () => {
@@ -204,8 +204,8 @@ test("UT and ST merge into one count per source line, and each keeps its own", a
   const st = await uploaded({
     "manifest.json": manifest({ slice: "st", planned: 1, executed: 1, passed: 1, python: { report: false, processes: { started: 0, measured: 0, unmeasured: [] } } }),
     // A system test reaches the package through its public entry, from outside it.
-    "node/b.lcov": record("test/api/agent_loop_smoke.ts", "packages/cas/src/a.ts", { hit: [3], miss: [1, 2] })
-      + record("test/api/agent_loop_smoke.ts", "services/api/src/agent.ts", { hit: [1] }),
+    "node/b.lcov": record("test/api/swarm-process.st.test.ts", "packages/cas/src/a.ts", { hit: [3], miss: [1, 2] })
+      + record("test/api/swarm-process.st.test.ts", "services/api/src/agent.ts", { hit: [1] }),
   });
   try {
     await withOutput(async (output) => {

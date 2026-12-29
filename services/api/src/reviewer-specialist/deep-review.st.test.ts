@@ -24,10 +24,11 @@ import type {
 import type { NativeWebProviderClient } from "@sciencediscovery/data-source";
 import { reviewerLog } from "@sciencediscovery/provenance";
 import { createApiServer, closeApiServer } from "../http/index.js";
+import { startFakeSwarmAdapter } from "../testing/fake-swarm-adapter.fixture.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "../agent-run/jiuwenswarm-agent.js";
-import type { NativeAgentOptions } from "../native-agent/index.js";
+import type { AgentRuntimeOptions } from "../agent-run/agent-runtime.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock"],
@@ -143,6 +144,18 @@ function scriptedProvider(input: WireRequest, state: {
   }
   // Main Agent: ask for the checkpoint once, then finish.
   if (input.tools?.length) {
+    // Under JiuwenSwarm review_checkpoint sits behind tool_search; promote it
+    // first, the way a real model has to before it can call the tool.
+    const offered = (input.tools ?? []).map((tool) => tool.function?.name ?? "");
+    if (!offered.includes("review_checkpoint") && offered.includes("tool_search")) {
+      return {
+        tool: {
+          args: { query: "select:review_checkpoint" },
+          id: "deep-review-search",
+          name: "tool_search",
+        },
+      };
+    }
     if (!completedToolCalls.has(CHECKPOINT_TOOL_CALL_ID)) {
       return {
         tool: {
@@ -160,15 +173,25 @@ function scriptedProvider(input: WireRequest, state: {
   return { text: "Fixture title" };
 }
 
-async function fixture(context: TestContext, options: { executor?: "native" | "jiuwenswarm" } = {}) {
+async function fixture(context: TestContext, options: { mockExecute?: boolean } = {}) {
   const tmp = resolve(process.cwd(), ".tmp");
   await mkdir(tmp, { recursive: true });
   const root = await mkdtemp(resolve(tmp, "reviewer-deep-st-"));
-  const oldExecutor = process.env.SCIENCE_AGENT_EXECUTOR;
-  const oldAdapter = process.env.SCIENCE_AGENT_ADAPTER_URL;
-  process.env.SCIENCE_AGENT_EXECUTOR = options.executor ?? "native";
-  if (options.executor === "jiuwenswarm") process.env.SCIENCE_AGENT_ADAPTER_URL = "http://unused.test";
-  else delete process.env.SCIENCE_AGENT_ADAPTER_URL;
+  const adapter = options.mockExecute ? undefined : await startFakeSwarmAdapter();
+  const oldEnv = {
+    SCIENCE_AGENT_EXECUTOR: process.env.SCIENCE_AGENT_EXECUTOR,
+    SCIENCE_AGENT_ADAPTER_URL: process.env.SCIENCE_AGENT_ADAPTER_URL,
+    SCIENCE_AGENT_JIUWENSWARM_TOOLS: process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS,
+    SCIENCE_AGENT_JIUWENSWARM_SKILLS: process.env.SCIENCE_AGENT_JIUWENSWARM_SKILLS,
+    SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: process.env.SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS,
+  };
+  Object.assign(process.env, {
+    SCIENCE_AGENT_EXECUTOR: "jiuwenswarm",
+    SCIENCE_AGENT_ADAPTER_URL: adapter ? adapter.url : "http://unused.test",
+    SCIENCE_AGENT_JIUWENSWARM_TOOLS: "ours",
+    SCIENCE_AGENT_JIUWENSWARM_SKILLS: "ours",
+    SCIENCE_AGENT_JIUWENSWARM_SUBAGENTS: "task",
+  });
 
   const state = { reportVersionId: "", reviewPrompts: [] as string[] };
   const requests: WireRequest[] = [];
@@ -277,12 +300,13 @@ async function fixture(context: TestContext, options: { executor?: "native" | "j
     try {
       if (api) await closeApiServer(api);
     } finally {
+      await adapter?.close();
       await close(provider);
       await close(runner);
-      if (oldExecutor === undefined) delete process.env.SCIENCE_AGENT_EXECUTOR;
-      else process.env.SCIENCE_AGENT_EXECUTOR = oldExecutor;
-      if (oldAdapter === undefined) delete process.env.SCIENCE_AGENT_ADAPTER_URL;
-      else process.env.SCIENCE_AGENT_ADAPTER_URL = oldAdapter;
+      for (const [k, v] of Object.entries(oldEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
       assert.ok(root.startsWith(tmp + sep));
       await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
@@ -435,7 +459,7 @@ test("R-ST-01 Deep review runs through the real sub-agent loop and lands in the 
 });
 
 test("manual Deep reviewer workspace carries disabled selected custom MCP sources", async (context) => {
-  const f = await fixture(context, { executor: "jiuwenswarm" });
+  const f = await fixture(context, { mockExecute: true });
   const disabled = await f.ok<{ id: string; name: string }>("/api/mcp/servers", {
     name: "Disabled reviewer MCP",
     url: "http://127.0.0.1:1/mcp",
@@ -451,10 +475,10 @@ test("manual Deep reviewer workspace carries disabled selected custom MCP source
     level: "deep",
   }, "PUT", 200);
   const prototype = Object.getPrototypeOf(
-    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as NativeAgentOptions),
+    createJiuwenSwarmAgentFactory({ adapterUrl: "http://unused.test" })({} as AgentRuntimeOptions),
   );
-  const reviewerOptions: NativeAgentOptions[] = [];
-  context.mock.method(prototype, "execute", async function(this: { options: NativeAgentOptions }) {
+  const reviewerOptions: AgentRuntimeOptions[] = [];
+  context.mock.method(prototype, "execute", async function(this: { options: AgentRuntimeOptions }) {
     const options = this.options;
     assert.equal(options.contextScope, "reviewer", "manual Deep review must run only its reviewer subagent");
     reviewerOptions.push(options);

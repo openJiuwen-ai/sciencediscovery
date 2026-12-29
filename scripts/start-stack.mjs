@@ -4,7 +4,7 @@
 // [windows-desktop] Cross-platform Node equivalent of start-stack.sh for
 // local (host-process) mode.
 // Usage: node scripts/start-stack.mjs --mode local [--no-build] [--no-node-build]
-//           [--jiuwenswarm | --no-jiuwenswarm | --hyperbot]
+//           [--jiuwenswarm | --hyperbot]
 // The original bash script stays untouched (Linux/macOS and Docker users are
 // unaffected). Every platform fork lives in scripts/lib/stack-platform.mjs.
 //
@@ -92,7 +92,7 @@ function parseArgs(argv) {
     } else if (arg === "--no-build") options.noBuild = true;
     else if (arg === "--no-node-build") options.noNodeBuild = true;
     else if (arg === "--jiuwenswarm") options.backend = "jiuwenswarm";
-    else if (arg === "--no-jiuwenswarm") options.backend = "native";
+    else if (arg === "--no-jiuwenswarm") fail("--no-jiuwenswarm has been removed with the native executor; use --jiuwenswarm or --hyperbot.");
     else if (arg === "--hyperbot") options.backend = "hyperbot";
     else if (["-h", "--help"].includes(arg)) { usage(); process.exit(0); }
     else { usage(process.stderr); fail(`Unknown option: ${arg}`); }
@@ -113,7 +113,6 @@ function usage(stream = process.stdout) {
   --no-node-build       skip pnpm install/build, still sync Python environments
   --jiuwenswarm         run agent turns on JiuwenSwarm; needs
                         \`node scripts/jiuwenswarm.mjs setup\` once
-  --no-jiuwenswarm      run agent turns on the native loop
   --hyperbot            use Hyperbot (default for local source mode and Hyperbot packages)
 
 Environment mirrors start-stack.sh, notably:
@@ -150,13 +149,14 @@ if (backend === "jiuwenswarm") {
   useJiuwenswarm = true;
   process.env.SCIENCE_AGENT_ADAPTER = "1";
   process.env.SCIENCE_AGENT_EXECUTOR = "jiuwenswarm";
-} else if (backend === "native" || backend === "hyperbot") {
+} else if (backend === "hyperbot") {
   useJiuwenswarm = false;
   delete process.env.SCIENCE_AGENT_ADAPTER;
-  if (backend === "hyperbot") process.env.SCIENCE_AGENT_EXECUTOR = backend;
-  else delete process.env.SCIENCE_AGENT_EXECUTOR;
+  process.env.SCIENCE_AGENT_EXECUTOR = "hyperbot";
+} else if (backend === "native") {
+  fail("SCIENCE_AGENT_EXECUTOR=native has been removed; SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot.");
 } else {
-  fail(`SCIENCE_AGENT_EXECUTOR must be jiuwenswarm, native, or hyperbot, got ${backend}.`);
+  fail(`SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot, got ${backend}.`);
 }
 
 const swarm = useJiuwenswarm ? await import("./jiuwenswarm.mjs") : undefined;

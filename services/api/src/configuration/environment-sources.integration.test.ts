@@ -18,7 +18,7 @@ async function fixture(t: { after(action: () => Promise<void>): void }) {
   t.after(async () => { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); });
   const project = await store.createProject("Package sources");
   const session = await store.createSession(project.id, "Configuration", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: Record<string, string> = {}) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "environment.sources", values });
   const decide = async (view: ConfigurationRequestView, decision: "apply" | "dismiss" = "apply") => {
     if (decision === "dismiss") view = await framework.preview(session.id, view.id, { expectedRevision: view.revision, values: {}, selectedOptionId: "dismiss" });

@@ -12,7 +12,7 @@ export function mainRuntimeConfigTool(store: SessionStore): AgentTool {
     name: "configure_specialist_runtime", label: "Configure Specialist runtime",
     description: "Apply runtime settings requested by the user before delegating task(specialistId). Ask the user to enter tokens in the runtime's private configuration card when the task starts; never copy credentials into Specialist instructions, arguments, or settings. Changes apply to future tasks; active tasks keep their snapshot. Native specialists cannot be changed here.",
     parameters: Type.Object({ specialistId: Type.String(), settings: Type.Object({
-      model: Type.Optional(Type.String()), fallback: Type.Optional(Type.Boolean()),
+      model: Type.Optional(Type.String()),
       timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 86400 })),
       reasoningEffort: Type.Optional(Type.Union([Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh")])),
     }, { additionalProperties: false }) }, { additionalProperties: false }),

@@ -15,21 +15,20 @@ import { gate, route } from './tier-policy.mjs';
 
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const entry = (source, id = source, runner = 'node', tags = []) => ({ source, id, key: id, runner, tags });
-const smoke = entry('test/api/agent_loop_smoke.ts');
 const command = entry('test/support/tagged/checks.mjs', 'guard', 'command');
 const cases = Array.from({ length: 24 }, (_, index) => entry(`services/api/src/file-${index}.st.test.ts`));
 
 test('affected main ST retains all high-priority groups without capping and keeps heuristic budget', () => {
-  const entries = [smoke, command, ...cases];
+  const entries = [command, ...cases];
   const sameProject = selectMainSt(entries, ['services/api/src/http/index.ts'], { entries: [] });
   assert.equal(sameProject.budget, 15);
   assert.equal(sameProject.groupCount, 15);
-  assert.equal(sameProject.deferred.length, 10);
+  assert.equal(sameProject.deferred.length, 9);
   const direct = selectMainSt(entries, cases.map(test => test.source), { entries: [] });
-  assert.equal(direct.groupCount, 25);
-  assert.equal(planGroups(direct.entries).length, 25);
+  assert.equal(direct.groupCount, 24);
+  assert.equal(planGroups(direct.entries).length, 24);
   assert.equal(direct.deferred.length, 0);
-  assert.ok(direct.entries.includes(smoke) && direct.entries.includes(command));
+  assert.ok(direct.entries.includes(command));
   assert.deepEqual(new Set([...direct.entries.map(test => test.key), ...direct.deferred]), new Set(entries.map(test => test.key)));
 });
 
@@ -59,11 +58,11 @@ test('source maps select cross-module regressions and Python uses the actual sch
   const mapped = entry('packages/feedback-worker/src/feedback-concurrency.st.test.ts');
   const python = [entry('services/evolve/tests/test_one.py', 'one', 'python'), entry('services/evolve/tests/test_two.py', 'two', 'python')];
   const source = 'services/api/src/feedback.ts';
-  const result = selectMainSt([smoke, mapped, ...python], [source, ...python.map(test => test.source)], {
+  const result = selectMainSt([mapped, ...python], [source, ...python.map(test => test.source)], {
     entries: [{ source, risk: 'P0', tests: [{ source: mapped.source, layer: 'st' }] }],
   });
-  assert.equal(result.groupCount, 3);
-  assert.deepEqual(result.entries, [smoke, mapped, ...python]);
+  assert.equal(result.groupCount, 2);
+  assert.deepEqual(result.entries, [mapped, ...python]);
 });
 
 test('background completion and wake source changes select child-process scientific journeys at default budget', async () => {
@@ -83,7 +82,7 @@ test('background completion and wake source changes select child-process scienti
     'services/api/src/shell-executions.ts',
     'services/api/src/store.ts',
   ]) {
-    const result = selectMainSt([smoke, paired, lifecycle], [path], sourceMap);
+    const result = selectMainSt([paired, lifecycle], [path], sourceMap);
     assert.equal(result.budget, 15, path);
     for (const expected of [paired, lifecycle]) {
       assert.ok(result.entries.includes(expected), `${path}: expected ${expected.source} selected; unrelated=${JSON.stringify(result.unrelated)}`);
@@ -192,7 +191,7 @@ test('static reverse import graph and domain routes select targeted STs without 
   const unrelatedSt = entry('services/api/src/paper-review-bounds.st.test.ts');
 
   const result = selectMainSt(
-    [smoke, crossPackageSt, nonSwarmHyperbotSt, unrelatedSt],
+    [crossPackageSt, nonSwarmHyperbotSt, unrelatedSt],
     ['packages/tools/src/custom-helper.ts'],
     { entries: [] },
     {
@@ -206,7 +205,7 @@ test('static reverse import graph and domain routes select targeted STs without 
   assert.ok(!result.entries.includes(unrelatedSt));
 
   const hyperbotResult = selectMainSt(
-    [smoke, nonSwarmHyperbotSt, swarmOnlySt, unrelatedSt],
+    [nonSwarmHyperbotSt, swarmOnlySt, unrelatedSt],
     ['vendor/hyperbot/server.py'],
     { entries: [] },
   );
@@ -372,7 +371,7 @@ test('domainRoutes table-driven selection and bounded direct/transitive hub budg
   const apiLauncherSt = entry('services/api/src/launcher-run-input-lifecycle.st.test.ts');
   const appSt = entry('application/test/startup.st.test.ts');
   const unrelatedSt = entry('services/api/src/paper-review-bounds.st.test.ts');
-  const all = [smoke, launcherSt, apiLauncherSt, appSt, unrelatedSt];
+  const all = [launcherSt, apiLauncherSt, appSt, unrelatedSt];
 
   const cases = [
     { path: 'services/launcher/src/runtime-shim.mjs', expect: [launcherSt, apiLauncherSt], reject: [unrelatedSt] },
@@ -386,7 +385,7 @@ test('domainRoutes table-driven selection and bounded direct/transitive hub budg
 
   // F3: both transitive and direct-import hubs stay bounded at <= 35 groups.
   const manyHub = Array.from({ length: 60 }, (_, index) => entry(`services/api/src/hub-${index}.st.test.ts`));
-  const boundedTransitive = selectMainSt([smoke, ...manyHub], ['packages/tools/src/tool-visibility.ts'], { entries: [] }, {
+  const boundedTransitive = selectMainSt([...manyHub], ['packages/tools/src/tool-visibility.ts'], { entries: [] }, {
     dependencyGraph: {
       directImports: new Map(),
       transitiveImports: new Map([['packages/tools/src/tool-visibility.ts', new Set(manyHub.map(e => e.source))]]),
@@ -396,7 +395,7 @@ test('domainRoutes table-driven selection and bounded direct/transitive hub budg
   assert.ok(boundedTransitive.groupCount <= 35, `expected <= 35 transitive groups, got ${boundedTransitive.groupCount}`);
   assert.ok(boundedTransitive.deferred.length > 0);
 
-  const boundedDirect = selectMainSt([smoke, ...manyHub], ['services/api/src/http.fixture.ts'], { entries: [] }, {
+  const boundedDirect = selectMainSt([...manyHub], ['services/api/src/http.fixture.ts'], { entries: [] }, {
     dependencyGraph: {
       directImports: new Map([['services/api/src/http.fixture.ts', new Set(manyHub.map(e => e.source))]]),
       transitiveImports: new Map(),
@@ -406,11 +405,11 @@ test('domainRoutes table-driven selection and bounded direct/transitive hub budg
   assert.ok(boundedDirect.groupCount <= 35, `expected <= 35 direct hub groups, got ${boundedDirect.groupCount}`);
   assert.ok(boundedDirect.deferred.length > 0);
 
-  // P0-3: 1 smoke + 34 directImports + 1 explicit P0 mapping -> P0 mapping is never crowded out.
-  const direct34 = Array.from({ length: 34 }, (_, index) => entry(`services/api/src/direct-${index}.st.test.ts`));
+  // P0-3: 35 directImports + 1 explicit P0 mapping -> P0 mapping is never crowded out.
+  const direct34 = Array.from({ length: 35 }, (_, index) => entry(`services/api/src/direct-${index}.st.test.ts`));
   const p0Mapped = entry('services/api/src/p0-critical.st.test.ts', 'p0-critical-case-id');
   const p0Preserved = selectMainSt(
-    [smoke, ...direct34, p0Mapped],
+    [...direct34, p0Mapped],
     ['packages/tools/src/tool-visibility.ts'],
     { entries: [{ source: 'packages/tools/src/tool-visibility.ts', risk: 'P0', tests: [{ source: p0Mapped.source, layer: 'st' }] }] },
     {
@@ -429,7 +428,7 @@ test('domainRoutes table-driven selection and bounded direct/transitive hub budg
 
   // P1-1: file-level P0 mapping must beat identity-level P1 mapping when id !== source.
   const p0AndP1 = selectMainSt(
-    [smoke, ...direct34, p0Mapped],
+    [...direct34, p0Mapped],
     ['packages/tools/src/tool-visibility.ts', 'packages/tools/src/other.ts'],
     {
       entries: [
@@ -462,7 +461,7 @@ test('retains multi-hop barrel re-export edge when target is in changedPaths aft
   await writeFile(join(tmp, 'services/api/src/clean-c-consumer.st.test.ts'), "import { cleanC } from '../../../packages/tools/src/clean-index.ts';\n");
   const consumerEntry = entry('services/api/src/clean-c-consumer.st.test.ts');
   const removedSidefx = selectMainSt(
-    [smoke, consumerEntry],
+    [consumerEntry],
     ['packages/tools/src/deleted-a.ts', 'packages/tools/src/clean-b.ts'],
     { entries: [] },
     { repositoryRoot: tmp },
@@ -475,14 +474,14 @@ test('retains multi-hop barrel re-export edge when target is in changedPaths aft
   await writeFile(join(tmp, 'packages/tools/src/iface-b.mts'), 'export interface Marker { ok: boolean; }\n');
   await writeFile(join(tmp, 'packages/tools/src/clean-mid.ts'), "export * from './empty-b.mjs';\nexport * from './iface-b.mts';\n");
   const removedToEmpty = selectMainSt(
-    [smoke, consumerEntry],
+    [consumerEntry],
     ['packages/tools/src/deleted-a.ts', 'packages/tools/src/empty-b.mjs'],
     { entries: [] },
     { repositoryRoot: tmp },
   );
   assert.ok(removedToEmpty.entries.includes(consumerEntry));
   const removedToIface = selectMainSt(
-    [smoke, consumerEntry],
+    [consumerEntry],
     ['packages/tools/src/iface-b.mts'],
     { entries: [] },
     { repositoryRoot: tmp },

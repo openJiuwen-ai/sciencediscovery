@@ -346,7 +346,7 @@ test("advanced settings requested in the conversation reach the next SDK turn", 
   const root = await mkdtemp(join(tmpdir(), "sd-settings-"));
   try {
     const models: (string | undefined)[] = [];
-    const turns = [events(decision("configure_specialist_runtime", JSON.stringify({ model: "new-model", reasoningEffort: "low", timeoutSeconds: 30, fallback: false }))), events(decision())];
+    const turns = [events(decision("configure_specialist_runtime", JSON.stringify({ model: "new-model", reasoningEffort: "low", timeoutSeconds: 30 }))), events(decision())];
     let configured: unknown;
     const create = codexAgentFactory({ maxTurns: 3, credential: async () => "test-secret", onRuntimeEvent: async () => {},
       configure: async value => { configured = value; },
@@ -356,77 +356,32 @@ test("advanced settings requested in the conversation reach the next SDK turn", 
       }),
     });
     const handle = create({ config: { baseUrl: "http://unused", model: "unused", dataDir: root }, workspaceRoot: root, sessionId: "settings", enabledConnectorIds: [], executePython: async () => { throw Error("unused"); }, executeShell: async () => { throw Error("unused"); } });
-    const result = await handle.execute("Use new-model, low reasoning, 30 seconds and disable fallback.");
+    const result = await handle.execute("Use new-model, low reasoning and 30 seconds.");
     assert.equal(result.finalMessages.at(-1)?.content, "Finished");
-    assert.deepEqual(configured, { kind: "codex", model: "new-model", reasoningEffort: "low", timeoutSeconds: 30, fallback: false });
+    assert.deepEqual(configured, { kind: "codex", model: "new-model", reasoningEffort: "low", timeoutSeconds: 30 });
     assert.deepEqual(models, [undefined, "new-model"]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("fallback handles runtime unavailability, respects opt-out, and never swallows cancellation or task failure", async () => {
+test("external runtime failures reject explicitly without silent fallback", async () => {
   const { SpecialistUnavailableError, CodexRuntimeError } = await import("./codex.js");
   const root = await mkdtemp(join(tmpdir(), "sd-fallback-"));
   try {
     const options = { config: { baseUrl: "http://unused", model: "unused", dataDir: root }, workspaceRoot: root, sessionId: "fallback", enabledConnectorIds: [], executePython: async () => { throw Error("unused"); }, executeShell: async () => { throw Error("unused"); } };
-    for (const [error, enabled, expected] of [
-      [new SpecialistUnavailableError("Auth unavailable"), true, true],
-      [new SpecialistUnavailableError("Process unavailable"), false, false],
-      [new CodexRuntimeError("turn budget"), true, false],
-      [new DOMException("cancelled", "AbortError"), true, false],
-      [new DOMException("deadline", "TimeoutError"), true, false],
+    for (const error of [
+      new SpecialistUnavailableError("Auth unavailable"),
+      new SpecialistUnavailableError("Process unavailable"),
+      new CodexRuntimeError("turn budget"),
+      new DOMException("cancelled", "AbortError"),
+      new DOMException("deadline", "TimeoutError"),
     ] as const) {
-      let calls = 0;
       const observed: SpecialistRuntimeEvent[] = [];
-      const create = codexAgentFactory({ runtime: { kind: "codex", fallback: enabled }, maxTurns: 2, credential: async () => "test-secret",
+      const create = codexAgentFactory({ runtime: { kind: "codex" }, maxTurns: 2, credential: async () => "test-secret",
         adapter: { invoke: async () => { throw error; } }, onRuntimeEvent: async event => { observed.push(event); },
-        fallbackFactory: () => ({ execute: async () => { calls++; return { finalMessages: [{ role: "assistant", content: "Native recovery" }] }; },
-          prompt: async () => {}, abort: () => {}, beginExternalWait: () => () => {}, subscribe: () => () => {} }),
       });
-      if (expected) assert.equal((await create(options).execute("Task")).finalMessages.at(-1)?.content, "Native recovery");
-      else await assert.rejects(create(options).execute("Task"), error);
-      assert.equal(calls, expected ? 1 : 0);
-      assert.equal(observed.some(event => event.type === "fallback"), expected);
+      await assert.rejects(create(options).execute("Task"), error);
+      assert.equal(observed.some(event => event.type === "failure"), true);
     }
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
-
-test("a specialist fallback names the ceiling the native loop enforced, not the configured budget", async () => {
-  const { SpecialistUnavailableError } = await import("./codex.js");
-  const { effectiveModelTurns } = await import("@sciencediscovery/runtime-core");
-  const root = await mkdtemp(join(tmpdir(), "sd-fallback-bound-"));
-  try {
-    const store = new SessionStore(root); await store.load();
-    const project = await store.createProject("Fallback bound");
-    const session = await store.createSession(project.id, "Bounds", {}, {}, { allowUnconfiguredModel: true });
-    const child = await store.createSubagent(session.id, "lead", { description: "Codex task", prompt: "Produce output" });
-    const workspaceRoot = store.agentWorkspacePath(session.id, child.id);
-    let fallbackConfigured: number | undefined;
-    const createAgent = codexAgentFactory({
-      runtime: { kind: "codex" }, maxTurns: 300,
-      credential: async () => "test-secret",
-      adapter: { invoke: async () => { throw new SpecialistUnavailableError("Auth unavailable"); } },
-      onRuntimeEvent: async () => {},
-      fallbackFactory: options => {
-        fallbackConfigured = options.maxModelTurns;
-        return {
-          abort() {}, beginExternalWait: () => () => undefined,
-          // The engine composes the bound the fallback loop really enforces.
-          enforcedMaxModelTurns: effectiveModelTurns(options.maxModelTurns),
-          async execute() { return { finalMessages: [{ role: "assistant", content: "Native recovery" }] }; },
-          async prompt() {}, subscribe: () => () => undefined,
-        };
-      },
-    });
-    const handle = runSubagentTask({ bindings: { createAgent, workspace: {
-      config: { baseUrl: "http://unused.test", dataDir: root, model: "unused" }, enabledConnectorIds: [], workspaceRoot,
-      executePython: async () => { throw Error("unused"); }, executeShell: async () => { throw Error("unused"); },
-    } }, profile: createSubagentProfile({ connectorIds: [], deniedToolNames: ["task"], gatewayThreadId: child.id, maxModelTurns: 300, presetId: "general-purpose", runTimeoutMs: 30000, workspaceRoot }),
-      prompt: "delegated brief", requestExecutionId: child.id });
-    // Until the external runtime answers, nothing has enforced a ceiling of its own.
-    assert.equal(handle.enforcedMaxModelTurns, undefined, "the external runtime names no ceiling before it runs");
-    await handle.execute();
-    assert.equal(fallbackConfigured, 300, "the fallback receives the declared budget");
-    assert.equal(handle.enforcedMaxModelTurns, 128, "the record can now name the bound the fallback loop enforced");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -458,18 +413,19 @@ test("unavailable tools before dispatch can request recovery without treating or
   await assert.rejects(new CodexSpecialistAdapter(factory([events(decision("run_shell")), events(decision("report_runtime_unavailable"))])).invoke(request({ tools }), async () => {}), SpecialistUnavailableError);
 });
 
-test("cancellation while publishing recovery prevents native fallback from starting", async () => {
+test("unavailable external specialist fails explicitly without native fallback", async () => {
   const { SpecialistUnavailableError } = await import("./codex.js");
-  const root = await mkdtemp(join(tmpdir(), "sd-cancel-recovery-"));
+  const root = await mkdtemp(join(tmpdir(), "sd-unavailable-no-fallback-"));
   try {
-    let handle: ReturnType<ReturnType<typeof codexAgentFactory>>;
+    const observed: SpecialistRuntimeEvent[] = [];
     const create = codexAgentFactory({ maxTurns: 2, credential: async () => "test-secret",
       adapter: { invoke: async () => { throw new SpecialistUnavailableError("unavailable"); } },
-      onRuntimeEvent: async event => { if (event.type === "fallback") handle.abort(); },
-      fallbackFactory: () => { assert.fail("cancelled recovery must not start a new agent"); },
+      onRuntimeEvent: async event => { observed.push(event); },
     });
-    handle = create({ config: { dataDir: root, baseUrl: "http://unused", model: "unused" }, sessionId: "cancel", workspaceRoot: root, enabledConnectorIds: [],
+    const handle = create({ config: { dataDir: root, baseUrl: "http://unused", model: "unused" }, sessionId: "unavail", workspaceRoot: root, enabledConnectorIds: [],
       executePython: async () => { throw Error("unused"); }, executeShell: async () => { throw Error("unused"); } });
-    await assert.rejects(handle.execute("Task"), { name: "AbortError" });
+    await assert.rejects(handle.execute("Task"), SpecialistUnavailableError);
+    assert.equal(handle.enforcedMaxModelTurns, undefined);
+    assert.equal(observed.some(event => event.type === "failure" && event.reason === "unavailable"), true);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

@@ -59,7 +59,7 @@ function fixture(executionProof = false) {
     store: fakeStore, repository, credentials: { sweep: () => {} }, phaseQueues: new Map(),
     service: { getRecord: (_: string, id: string) => repository.get(id)!, get: (_: string, id: string) => repository.get(id)!.view,
       reconcileLifecycle: async () => {} },
-    options: { nativeExecutor: true, connector: () => ({ name: "PubMed", ready: true }), activate: prepare },
+    options: { checkpointContinuation: true, connector: () => ({ name: "PubMed", ready: true }), activate: prepare },
   }) as unknown as ConversationalConfigurationFramework;
   return { database, repository, registry, catalog, record, receipt, store: fakeStore, run, tools, verify, prepare, framework,
     stop: () => { generation++; }, resourceVersions, sourceVersions };

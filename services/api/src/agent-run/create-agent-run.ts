@@ -28,19 +28,18 @@ import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-ag
 import { hyperbotConnectionMissing, resolveHyperbotConnection } from "./hyperbot-connection.js";
 import { sdPerfApiMark } from "./sd-perf.js";
 import {
-  createNativeAgent,
-  type NativeAgentHandle,
-  type NativeAgentOptions,
-} from "../native-agent/index.js";
+  type AgentRuntimeHandle,
+  type AgentRuntimeOptions,
+} from "./agent-runtime.js";
 import type { SteerControl } from "../runs/steer.js";
 
 export interface AgentRunBindings {
-  takeResearchGuidance?: NativeAgentOptions["takeResearchGuidance"];
-  prepareToolResultNotice?: NativeAgentOptions["prepareToolResultNotice"];
+  takeResearchGuidance?: AgentRuntimeOptions["takeResearchGuidance"];
+  prepareToolResultNotice?: AgentRuntimeOptions["prepareToolResultNotice"];
   pluginSettings?: import("@sciencediscovery/plugin-sdk").PluginSettingsMap;
   disabledPlugins?: readonly string[];
   abortSignal?: AbortSignal;
-  createAgent?: (options: NativeAgentOptions) => NativeAgentHandle;
+  createAgent?: (options: AgentRuntimeOptions) => AgentRuntimeHandle;
   contextContributorFactories?: readonly ContextContributorFactory<AgentHistoryMessage>[];
   observer?: (event: AgentEvent) => void;
   recordEvent?: (event: import("@sciencediscovery/schema").RunStreamEvent) => Promise<void>;
@@ -73,11 +72,9 @@ export interface AgentRunHandle {
   partialHistory(): AgentHistoryMessage[];
   /** Whether the agent this run created will pull pressed messages at a turn
    *  boundary. Absent means the backend does not report it, which is read as
-   *  "no" — see `NativeAgentHandle.deliversPendingUserMessages`. */
+   *  "no" — see `AgentRuntimeHandle.deliversPendingUserMessages`. */
   deliversPendingUserMessages(): boolean;
-  /** The turn bound the executor actually enforced, when it can name one. A
-   *  native loop reports its composed bound; an external runtime cannot, so the
-   *  caller keeps the configured value there (#1113 review). */
+  /** The turn bound the executor actually enforced, when it can name one. */
   readonly enforcedMaxModelTurns?: number;
 }
 
@@ -108,18 +105,26 @@ export function configuredAgentExecutor(
   env: NodeJS.ProcessEnv = process.env,
   options: { dataDir?: string; repositoryRoot?: string } = {},
 ) {
-  const selected = env.SCIENCE_AGENT_EXECUTOR?.trim();
-  if (selected && !["native", "jiuwenswarm", "hyperbot"].includes(selected)) {
-    throw new Error("SCIENCE_AGENT_EXECUTOR must be native, jiuwenswarm, or hyperbot");
+  const requested = env.SCIENCE_AGENT_EXECUTOR?.trim();
+  if (requested === "native") {
+    throw new Error("SCIENCE_AGENT_EXECUTOR=native has been removed; SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot");
   }
+  if (requested && !["jiuwenswarm", "hyperbot"].includes(requested)) {
+    throw new Error("SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot");
+  }
+  // An unset executor means Hyperbot, the product's default. Missing connection
+  // settings still do not stop the API from starting: creating a run then fails
+  // with `hyperbot-unconfigured`, the operator-facing hint to configure them.
+  const selected = requested || "hyperbot";
+  const selectedEnv = requested === "jiuwenswarm" ? env : { ...env, SCIENCE_AGENT_EXECUTOR: "hyperbot" };
   // The connection may come from the product's settings file instead of the
   // environment. Reading it here (per call, not once at startup) is what makes
   // a save from the settings page apply to the next message.
   const dataDir = options.dataDir ?? env.SCIENCE_DISCOVERY_DATA_DIR?.trim() ?? env.SCIENCE_AGENT_DATA_DIR?.trim();
-  let hyperbotEnv = env;
+  let hyperbotEnv = selectedEnv;
   let connectionError: string | undefined;
   if (selected === "hyperbot" && dataDir) {
-    const resolved = resolveHyperbotConnection({ dataDir, env, ...(options.repositoryRoot ? { repositoryRoot: options.repositoryRoot } : {}) });
+    const resolved = resolveHyperbotConnection({ dataDir, env: selectedEnv, ...(options.repositoryRoot ? { repositoryRoot: options.repositoryRoot } : {}) });
     hyperbotEnv = resolved.env;
     connectionError = resolved.error;
   }
@@ -138,11 +143,11 @@ export function configuredAgentExecutor(
   };
   if (selected === "hyperbot") {
     // Hyperbot selected without connection settings: keep reporting hyperbot
-    // (never fall through to JiuwenSwarm/native) and fail only when a run is
+    // (never fall through to JiuwenSwarm) and fail only when a run is
     // created, with the configuration error the operator can act on.
     return {
       name: "hyperbot" as const,
-      factory: (): NativeAgentHandle => {
+      factory: (_options: AgentRuntimeOptions): AgentRuntimeHandle => {
         throw hyperbotUnconfiguredError(connectionError, hyperbotEnv);
       },
       steerSupported: false,
@@ -150,8 +155,8 @@ export function configuredAgentExecutor(
     };
   }
   const jiuwenswarm = jiuwenSwarmConfigFromEnv(env);
-  return jiuwenswarm
-    ? {
+  if (jiuwenswarm) {
+    return {
       name: "jiuwenswarm" as const,
       factory: createJiuwenSwarmAgentFactory(jiuwenswarm),
       steerSupported: true,
@@ -162,10 +167,11 @@ export function configuredAgentExecutor(
       // the channel in that mode. The collector asks the agent on every
       // collect; nothing writes a message on the strength of this flag.
       deliverySupported: true,
-    }
-    // The native loop gets its own steer path in a follow-up; until then the
-    // route must reject rather than accept a message it can never deliver.
-    : { name: "native" as const, factory: createNativeAgent, steerSupported: false, deliverySupported: true };
+    };
+  }
+  // `jiuwenSwarmConfigFromEnv` throws when the adapter URL is missing, so every
+  // selected executor above either returns a backend or throws before here.
+  throw new Error("SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot");
 }
 
 export function createAgentRun(
@@ -248,15 +254,15 @@ export function createAgentRun(
     // Unwrapped from the native handle rather than added to `Agent`: an external
     // backend (JiuwenSwarm) has no local loop to read and answers `[]`, which is
     // the honest answer for a run that settled inside another process.
-    partialHistory: () => (agent as NativeAgentHandle).partialHistory?.() ?? [],
-    deliversPendingUserMessages: () => (agent as NativeAgentHandle).deliversPendingUserMessages?.() ?? false,
+    partialHistory: () => (agent as AgentRuntimeHandle).partialHistory?.() ?? [],
+    deliversPendingUserMessages: () => (agent as AgentRuntimeHandle).deliversPendingUserMessages?.() ?? false,
     // Read the bound from the executor every time instead of snapshotting it
     // here: a specialist whose external runtime reports itself unavailable only
     // builds its native fallback inside `execute()`, so a value captured at this
     // point would be missing for exactly the path that enforces the ceiling
     // (#1113 review).
     get enforcedMaxModelTurns() {
-      return (agent as NativeAgentHandle).enforcedMaxModelTurns;
+      return (agent as AgentRuntimeHandle).enforcedMaxModelTurns;
     },
     async execute() {
       if (executed) throw new Error(`AgentRun ${input.agentRunId} has already been executed`);

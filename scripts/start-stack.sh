@@ -23,8 +23,8 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm | --hyperbot] [--no-build] [--no-node-build]
-       ./scripts/start-stack.sh --mode docker [--jiuwenswarm | --no-jiuwenswarm | --hyperbot] [--no-build]
+Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --hyperbot] [--no-build] [--no-node-build]
+       ./scripts/start-stack.sh --mode docker [--jiuwenswarm | --hyperbot] [--no-build]
 
   --mode local    read .env, optionally install/build, and use data/envs
                   (Hyperbot by default)
@@ -43,9 +43,6 @@ Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm |
                   setup first; the Docker image bakes it in — first
                   start still creates the instance under the bind-mounted
                   data directory. See docs/en/getting-started/deployment.md.
-  --no-jiuwenswarm
-                  run agent turns on the native loop instead in either mode.
-                  Also settable as SCIENCE_AGENT_EXECUTOR=native.
   --hyperbot      use Hyperbot (default); Docker can start the bundled runtime.
 
 Environment:
@@ -100,8 +97,8 @@ while [[ "$#" -gt 0 ]]; do
       shift
       ;;
     --no-jiuwenswarm)
-      backend_option=native
-      shift
+      echo "--no-jiuwenswarm has been removed with the native executor; use --jiuwenswarm or --hyperbot." >&2
+      exit 2
       ;;
     --hyperbot)
       backend_option=hyperbot
@@ -138,15 +135,15 @@ configure_backend() {
       export SCIENCE_AGENT_ADAPTER=1 SCIENCE_AGENT_EXECUTOR=jiuwenswarm
       ;;
     native)
-      use_jiuwenswarm=0
-      unset SCIENCE_AGENT_ADAPTER SCIENCE_AGENT_EXECUTOR
+      echo "SCIENCE_AGENT_EXECUTOR=native has been removed; SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot." >&2
+      exit 2
       ;;
     hyperbot)
       use_jiuwenswarm=0
       unset SCIENCE_AGENT_ADAPTER
       export SCIENCE_AGENT_EXECUTOR=hyperbot
       ;;
-    *) echo "SCIENCE_AGENT_EXECUTOR must be jiuwenswarm, native, or hyperbot, got $selected." >&2; exit 2 ;;
+    *) echo "SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot, got $selected." >&2; exit 2 ;;
   esac
 }
 

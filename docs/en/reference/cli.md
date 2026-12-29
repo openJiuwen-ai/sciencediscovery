@@ -37,9 +37,9 @@ Common options:
 | `--no-scientific-envs` | off | Do not initialize managed scientific environments |
 | `--jiuwenswarm` | off | Use the embedded JiuwenSwarm runtime (overrides the package default) |
 | `--hyperbot` | off | Use Hyperbot (starts the bundled runtime when the package embeds it; overrides the package default) |
-| `--no-jiuwenswarm` | off | Use the native Agent loop; equivalent to `SCIENCE_AGENT_EXECUTOR=native` |
+| `--no-jiuwenswarm` | removed | The native Agent loop was removed; this flag is rejected with an error |
 
-Without `--jiuwenswarm`, `--hyperbot`, or `--no-jiuwenswarm`, `serve` uses the backend declared by the package (Hyperbot in the official 0.4.x installers and Linux binaries); local source started through `scripts/start-stack.sh` also defaults to Hyperbot. See [Configuration reference](configuration.md) for complete environment variables, ports, and storage layout.
+Without `--jiuwenswarm` or `--hyperbot`, `serve` uses the backend declared by the package (Hyperbot in the official 0.4.x installers and Linux binaries); local source started through `scripts/start-stack.sh` also defaults to Hyperbot. See [Configuration reference](configuration.md) for complete environment variables, ports, and storage layout.
 
 The API and Runner bind to loopback by default. If you must expose the API, replace `SCIENCE_AGENT_AUTH_TOKEN` first and use `--host 0.0.0.0` only on a protected network.
 

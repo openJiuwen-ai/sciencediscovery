@@ -91,8 +91,8 @@ const step = (command) => [command[0], command.slice(1)];
  * for (`pnpm ci:ut -- --profile daily --coverage`). They belong to the shared
  * runner, which may sit behind a wrapper that only provides its environment;
  * its own arguments always end the step, so that is where these go. A step
- * that does not run the shared runner — `st-real`'s install and build —
- * gets none, since a planner flag would break it.
+ * that does not run the shared runner gets none, since a planner flag would
+ * break it.
  */
 export function stepArguments([command, args], forwarded) {
   const full = [command, ...args];
@@ -107,9 +107,8 @@ const buildStep = ["pnpm", ["build"]];
  *
  * The hermetic layers carry no install or build step: the shared runner
  * prepares the workspace and the relevant service virtualenvs before it
- * freezes a plan. The opt-in live layer `st-real`, drives its own script and keeps
- * its install and build; `st-npu` needs neither, because it runs a slice of the
- * same shared plan and the runner prepares it.
+ * freezes a plan. `st-npu` needs neither, because it runs a slice of the same
+ * shared plan and the runner prepares it.
  *
  * Desktop browser suites are deliberately not here. `pnpm ci:e2e` uses the
  * dedicated Desktop runner, which owns its Playwright plan and result files.
@@ -125,7 +124,6 @@ export const layers = {
   // stay in .ci/run-layer.mjs, and the policy is in no hermetic profile, so this
   // layer never joins the PR or merge-queue gate.
   "st-npu": [step([...sharedProfileSlice("npu", "st"), "--label", "st-npu"])],
-  "st-real": [installStep, buildStep, ["bash", ["test/api/run_real_smoke.sh"]]],
   ut: [step(sharedSlice("ut"))],
 };
 
@@ -169,30 +167,12 @@ export const testCases = [
   },
   {
     id: "st.agent-loop-mocked",
-    description: "Node-native agent loop through a deterministic local model stub",
+    description: "Hermetic ST suite through deterministic local model and adapter stubs, including JiuwenSwarm agent-loop and service-layer coverage",
     command: ["pnpm", "ci:st"],
     resultPath: "st",
     tags: [
       "arch:amd64", "arch:arm64", "container:supported", "layer:st",
       "llm:stub", "network:local", "npu:none", "sandbox:none",
-    ],
-  },
-  {
-    id: "st.agent-loop-real",
-    description: "Node-native agent loop against an explicitly authorized live model",
-    command: ["pnpm", "ci:st:real"],
-    gates: {
-      allowEnv: "CI_ALLOW_REAL",
-      requiredEnv: [
-        "SCIENCE_AGENT_LLM_BASE_URL",
-        "SCIENCE_AGENT_LLM_MODEL",
-        "SCIENCE_AGENT_LLM_API_TOKEN",
-      ],
-    },
-    resultPath: "st-real",
-    tags: [
-      "arch:amd64", "arch:arm64", "container:conditional", "layer:st",
-      "llm:real", "network:external", "npu:none", "sandbox:none",
     ],
   },
   {

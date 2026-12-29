@@ -20,7 +20,7 @@ async function harness(context: { after(action: () => Promise<void>): void }) {
     endpointFacts: { contextWindow: 32_768 },
   });
   const project = await store.createProject("Model API identity"), session = await store.createSession(project.id, "Target", {}, {}, { allowUnconfiguredModel: true });
-  const framework = configurationFramework(store, { nativeExecutor: true, connector: () => undefined });
+  const framework = configurationFramework(store, { checkpointContinuation: true, connector: () => undefined });
   const propose = (values: ConfigurationValues = { apiModel: "owned-new-model" }) => framework.propose(session.id, { protocolVersion: 3, capabilityId: "model.api_identity", values: { modelId: model.id, ...values } });
   const consent = (card: ConfigurationRequestView) => framework.confirmEndpoint(session.id, card.id, { revision: card.revision, endpointTarget: card.endpointAuthorization!.endpointTarget });
   return { store, root, provider, model, sibling, project, session, framework, propose, consent };

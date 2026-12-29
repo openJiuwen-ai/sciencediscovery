@@ -2,21 +2,20 @@
 
 本文只描述**当前代码路径**。历史迁移方案不作为实现依据；遇到冲突时，以 `scripts/start-stack.sh`、`services/api/src/agent-run/create-agent-run.ts`、`services/adapter/`、`services/runner/` 和架构检查脚本为准。
 
-## 1. 三种 Agent executor，共用一个控制面
+## 1. 可插拔 Agent executor，共用一个控制面
 
-ScienceDiscovery 的 Project、Session、权限、工具实现、Artifact、溯源和运行事件仍由 Node 控制面 `services/api` 持有。Agent executor 有三条实现：
+ScienceDiscovery 的 Project、Session、权限、工具实现、Artifact、溯源和运行事件仍由 Node 控制面 `services/api` 持有。Agent executor 有两条实现：
 
 | Executor | 选择方式 | Agent loop 在哪里 | 公共入口 |
 | --- | --- | --- | --- |
 | Hyperbot | `--mode local`、Docker 与发行包的默认值；`--hyperbot` 或 `SCIENCE_AGENT_EXECUTOR=hyperbot` | Hyperbot headless 服务；Docker 和发行包内嵌，本地源码连接外部服务 | API 直接监听 `:4310` |
 | JiuwenSwarm | `--jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` | JiuwenSwarm；ScienceDiscovery adapter 负责协议适配 | adapter `:4310`，API 退到 `:4410` |
-| Native | `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native` | `services/api/src/native-agent/` | API 直接监听 `:4310` |
 
-关键点：**切换 executor 不会把业务权威状态迁出 API。** `createAgentRun()` 通过 `configuredAgentExecutor()` 在 `createHyperbotAgentFactory`、`createJiuwenSwarmAgentFactory` 与 `createNativeAgent` 之间选择。
+关键点：**切换 executor 不会把业务权威状态迁出 API。** `createAgentRun()` 通过 `configuredAgentExecutor()`（`services/api/src/agent-run/create-agent-run.ts`）选择已配置的 executor：`jiuwenswarm`（工厂 `createJiuwenSwarmAgentFactory`）或 `hyperbot`（工厂 `createHyperbotAgentFactory`）。未配置或已移除的（`native`）executor 会报错，不会回落。
 
 ## 2. 当前进程拓扑
 
-### 2.1 Native 模式
+### 2.1 API 直连模式
 
 ```text
 Browser
@@ -24,7 +23,6 @@ Browser
    ▼
 services/api
    ├─ Agent run orchestration
-   ├─ native-agent loop
    ├─ tools / permissions / provenance / artifacts
    ├─ MCP clients / data sources
    └──────────────▶ services/runner :4311 ──▶ sandbox processes
@@ -95,12 +93,10 @@ Docker 和默认发行包内嵌 Hyperbot 运行时，并由启动器作为受监
 | --- | --- | --- | --- |
 | `--mode local` | Hyperbot | 不启动 | 4310 |
 | `--mode local --jiuwenswarm` | JiuwenSwarm | 4310 | 4410 |
-| `--mode local --no-jiuwenswarm` | native | 不启动 | 4310 |
 | `--mode docker` | Hyperbot | 不启动 | 4310 |
 | `--mode docker --jiuwenswarm` | JiuwenSwarm | 4310 | 4410 |
-| `--mode docker --no-jiuwenswarm` | native | 不启动 | 4310 |
 
-发行单文件启动器运行其 payload 打包时选定的后端：默认的 `--backend hyperbot` 包运行 Hyperbot，`--backend jiuwenswarm` 包运行 JiuwenSwarm。`--hyperbot`、`--jiuwenswarm` 与 `--no-jiuwenswarm` 可覆盖打包或启动栈的默认值。使用 Docker Compose 时，设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 可选择 JiuwenSwarm。
+发行单文件启动器运行其 payload 打包时选定的后端：默认的 `--backend hyperbot` 包运行 Hyperbot，`--backend jiuwenswarm` 包运行 JiuwenSwarm。`--hyperbot` 与 `--jiuwenswarm` 可覆盖打包或启动栈的默认值。使用 Docker Compose 时，设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 可选择 JiuwenSwarm。
 
 无论选择哪种 executor，Runner 默认只监听回环 `:4311`。
 
@@ -160,7 +156,6 @@ pnpm architecture:check
 | --- | --- |
 | API 进程 | `services/api/src/server.ts` → `http/index.ts` |
 | Agent Run | `services/api/src/agent-run/create-agent-run.ts` |
-| Native executor | `services/api/src/native-agent/` |
 | JiuwenSwarm executor | `services/api/src/agent-run/jiuwenswarm-agent.ts` |
 | Hyperbot executor | `services/api/src/agent-run/hyperbot-agent.ts` |
 | Hyperbot model gateway | `services/api/src/agent-run/hyperbot-model-gateway.ts` |

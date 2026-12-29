@@ -51,9 +51,8 @@ Node 控制面。它负责把 capability package 组合成产品：
 | --- | --- |
 | `src/server.ts` | 进程入口 |
 | `src/http/index.ts` | HTTP composition root / 路由主装配 |
-| `src/agent-run/create-agent-run.ts` | executor seam（Hyperbot、JiuwenSwarm、native） |
+| `src/agent-run/create-agent-run.ts` | executor seam（`jiuwenswarm` / `hyperbot`） |
 | `src/agent-run/orchestrators.ts` | 主/子 Agent run 编排 |
-| `src/native-agent/` | native executor 实现 |
 | `src/plugins/` | plugin 与宿主装配 |
 | `src/store.ts`, `src/store/` | 产品目录与权威状态 |
 
@@ -150,7 +149,6 @@ pnpm architecture:check
 | --- | --- |
 | 本地 Hyperbot（默认） | `scripts/start-stack.sh --mode local` |
 | 本地 JiuwenSwarm | `scripts/start-stack.sh --mode local --jiuwenswarm` |
-| 本地 native | `scripts/start-stack.sh --mode local --no-jiuwenswarm` |
 | Docker | `scripts/start-stack.sh --mode docker` |
 | API dev | `pnpm dev` |
 | 全仓 build | `pnpm build` |
@@ -180,7 +178,7 @@ pnpm architecture:check
 1. 从用户可观察入口找到 HTTP / tool / plugin manifest。
 2. 确认 owning package。
 3. 找 API composition/binding，而不是先改 API policy。
-4. 若涉及 executor，分别检查受影响的 native、JiuwenSwarm 与 Hyperbot 路径。
+4. 若涉及 executor，分别检查受影响的 JiuwenSwarm 与 Hyperbot 路径。
 5. 找同目录或 package 下测试。
 6. 运行 architecture check，再运行目标 package test。
 7. 用户行为变化补 E2E。

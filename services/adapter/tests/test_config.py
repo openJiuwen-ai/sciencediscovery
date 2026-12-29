@@ -4,9 +4,9 @@ import pytest
 pytestmark = pytest.mark.science_tags(category='ut', os='linux', arch=('amd64', 'arm64'))
 
 
-def test_defaults_are_the_native_backend_on_the_documented_ports():
+def test_defaults_leave_executor_unconfigured_on_the_documented_ports():
     settings = Settings.from_env({})
-    assert (settings.port, settings.legacy_url, settings.executor) == (4310, "http://127.0.0.1:4410", "native")
+    assert (settings.port, settings.legacy_url, settings.executor) == (4310, "http://127.0.0.1:4410", "unconfigured")
     assert settings.tool_timeout_s == 3600 and settings.agent_token == ""
 
 
@@ -14,7 +14,11 @@ def test_the_executor_is_read_from_the_same_variable_the_api_reads():
     endpoints = {"SCIENCE_AGENT_JIUWENSWARM_OVERRIDES": "1", "JIUWENSWARM_GATEWAY_URL": "ws://h:1/tui", "JIUWENSWARM_MGMT_URL": "ws://h:2/ws"}
     assert Settings.from_env({**endpoints, "SCIENCE_AGENT_EXECUTOR": "jiuwenswarm"}).executor == "jiuwenswarm"
     assert Settings.from_env({**endpoints, "SCIENCE_AGENT_EXECUTOR": " jiuwenswarm "}).executor == "jiuwenswarm"
-    assert Settings.from_env({"SCIENCE_AGENT_EXECUTOR": "something-else"}).executor == "native"
+    assert Settings.from_env({"SCIENCE_AGENT_EXECUTOR": "hyperbot"}).executor == "hyperbot"
+    with pytest.raises(ValueError, match="SCIENCE_AGENT_EXECUTOR=native has been removed"):
+        Settings.from_env({"SCIENCE_AGENT_EXECUTOR": "native"})
+    with pytest.raises(ValueError, match="SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or hyperbot"):
+        Settings.from_env({"SCIENCE_AGENT_EXECUTOR": "something-else"})
 
 
 def test_ports_urls_token_and_tool_timeout_come_from_the_environment():
