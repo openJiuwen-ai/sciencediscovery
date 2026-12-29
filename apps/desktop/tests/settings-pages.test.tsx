@@ -1633,6 +1633,30 @@ describe("the specialists page reads the stored capability mode", () => {
     }
   });
 
+  it("shows a removed connector as unavailable and keeps available connector names", async () => {
+    const { renderer, restore } = await paint(
+      role({ connectorIds: ["missing-mcp", "mcp-a"] }),
+      {
+        connectors: [{ displayName: "检索 MCP", id: "mcp-a" } as ConnectorManifest],
+      },
+    );
+    try {
+      const copy = TEXT.settings.system.specialists;
+      await openDetail(renderer, "来源审查员");
+      const detail = JSON.stringify(renderer.toJSON());
+      assert.ok(
+        detail.includes(copy.unavailableCapability("missing-mcp")),
+        "a removed connector id is rendered as a bare id instead of an unavailable capability",
+      );
+      assert.ok(!detail.includes('"missing-mcp"'), "the removed connector id still renders as a bare label");
+      assert.ok(detail.includes("检索 MCP"), "an available connector lost its display name");
+      assert.ok(!detail.includes(copy.unavailableCapability("mcp-a")), "an available connector is labelled unavailable");
+    } finally {
+      await act(async () => renderer.unmount());
+      restore();
+    }
+  });
+
   it("shows an all role with its own list as inheriting them and adding these", async () => {
     const { renderer, restore } = await paint(
       role({ capabilityAccess: "all", connectorIds: ["mcp-a"], enabledSkillIds: ["skill-a"] }),
