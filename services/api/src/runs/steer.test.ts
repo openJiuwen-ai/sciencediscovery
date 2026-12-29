@@ -698,6 +698,60 @@ test("steer delivery of a queued evolve design fails the row with the readiness 
   }
 });
 
+test("a refused evolve run whose message write fails after annotation attach rolls back and still emits terminal events", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "evolve-write-fails");
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  const artifact = await fixture.store.createArtifactVersion({
+    content: { hash: "b".repeat(64), size: 10 },
+    kind: "figure",
+    logicalName: "plot.svg",
+    mediaType: "image/svg+xml",
+    sessionId: fixture.session.id,
+  });
+  const annotation = await fixture.store.createArtifactAnnotation(fixture.session.id, artifact.version.id, {
+    note: "Keep the label readable", x: 0.4, y: 0.6,
+  });
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, {
+    annotationIds: [annotation.id],
+    prompt: evolveContent,
+  });
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  const originalAppend = fixture.store.appendMessage.bind(fixture.store);
+  try {
+    fixture.store.appendMessage = async (...args) => {
+      const messageId = args[10];
+      const annotationIds = args[5];
+      if (messageId !== undefined && annotationIds?.length) {
+        await fixture.store.attachArtifactAnnotations(fixture.session.id, annotationIds, messageId);
+      }
+      throw new Error("simulated transcript write failure");
+    };
+    const evolve: EvolveRuntimeFactory = Object.assign(() => undefined, { ensureReady: async () => false });
+    const delivered = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id, evolve);
+    assert.equal(delivered.status, "failed");
+    assert.equal(delivered.error,
+      "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+    assert.equal(delivered.prompt, evolveContent, "the prompt remains on the failed record");
+    assert.equal(delivered.userMessageId, undefined, "no dangling message anchor remains after the failed write");
+    assert.equal((await fixture.store.readMessages(fixture.session.id)).length, 0, "no transcript row was written");
+    const annotationAfter = fixture.store.listArtifactAnnotations(fixture.session.id, artifact.version.id)[0];
+    assert.equal(annotationAfter?.status, "pending", "the annotation attached before the failure returns to pending");
+    assert.equal(annotationAfter?.attachedMessageId, undefined, "and no longer points at the missing message");
+    assert.equal(inbox.pending().length, 0, "nothing was pushed into the active steering inbox");
+    const events = await fixture.store.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(events.some((record) => record.event.type === "run.failed" && record.event.errorCode === "evolve-unavailable"));
+    const statusRecord = events.find((record) => record.event.type === "run.status" && record.event.status === "failed");
+    assert.ok(statusRecord, "the terminal run.status event was still published");
+    assert.equal(statusRecord.event.type === "run.status" ? statusRecord.event.run?.userMessageId : "unexpected", undefined);
+    assert.ok(!events.some((record) => record.event.type === "run.steer.applied"));
+  } finally {
+    fixture.store.appendMessage = originalAppend;
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
+
 test("restart recovery requeues a steer-claimed row when the process died before writing the steer", async (context) => {
   const fixture = await steerRecoveryFixture(context, "claim-before-message");
   const messageId = "steer-never-written";

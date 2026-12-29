@@ -8049,6 +8049,21 @@ export class SessionStore {
     return structuredClone(annotation);
   }
 
+  /** Return artifact annotations attached to a message id that was never
+   *  persisted (for example because the transcript write failed after the
+   *  attachment step) to their pending, unattached state. */
+  async releaseArtifactAnnotationsForMessage(sessionId: string, messageId: string): Promise<number> {
+    let released = 0;
+    for (const annotation of this.catalog.artifactAnnotations) {
+      if (annotation.sessionId !== sessionId || annotation.attachedMessageId !== messageId) continue;
+      delete annotation.attachedMessageId;
+      annotation.status = "pending";
+      released += 1;
+    }
+    if (released > 0) await this.saveCatalog();
+    return released;
+  }
+
   async attachArtifactAnnotations(sessionId: string, annotationIds: string[], messageId: string): Promise<ArtifactAnnotation[]> {
     if (annotationIds.length > 16) throw new Error("A message can attach at most 16 artifact annotations");
     const uniqueIds = [...new Set(annotationIds)];
@@ -9903,6 +9918,27 @@ export class SessionStore {
     });
     if (failed !== undefined) this.indexActiveRun(sessionId, failed);
     return failed;
+  }
+
+  /** Clear the message anchor left on a failed queue row when its user
+   *  message could not be persisted. Only the exact failed claim's
+   *  `userMessageId` is removed; status, error, finishedAt and prompt stay as
+   *  the failure record. */
+  async clearFailedQueuedRunUserMessage(
+    sessionId: string,
+    runId: string,
+    messageId: string,
+  ): Promise<SessionRun | undefined> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    const repaired = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (run.status !== "failed" || run.userMessageId !== messageId) return undefined;
+      delete run.userMessageId;
+      return structuredClone(run);
+    });
+    if (repaired !== undefined) this.indexActiveRun(sessionId, repaired);
+    return repaired;
   }
 
   /** The queue row's ↑ key. Marks a still-queued run as wanted now.

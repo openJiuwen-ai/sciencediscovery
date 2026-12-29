@@ -1148,33 +1148,105 @@ async function failQueuedRunBeforeExecution(
     : failed.notificationDelivery !== undefined && content === ""
       ? "wake_notice"
       : failed.clientOrigin === undefined ? "message" : "auto_continue_notice";
+  let finalRun = failed;
   // Persist before any terminal event so a reader that reacts to run.failed /
   // run.status already finds the user row and its userMessageId on the record.
-  await store.appendMessage(sessionId, "user", content, undefined,
-    failed.references, failed.annotationIds, kind, undefined, undefined, undefined, failed.userMessageId);
-  endChatTiming(failed.id);
-  runLog.warn("run_failed_before_execution", { errorMessage: message, runId: failed.id, sessionId });
+  // A persistence failure must not leave a dangling anchor, an attached
+  // annotation pointing at no message, or an open SSE: roll the partial write
+  // back and still publish the terminal failure below.
   try {
-    await publishRunEvent(store, sessionId, failed.id, {
+    await store.appendMessage(sessionId, "user", content, undefined,
+      failed.references, failed.annotationIds, kind, undefined, undefined, undefined, failed.userMessageId);
+  } catch (error) {
+    const messageId = failed.userMessageId;
+    runLog.warn("queued_failure_message_persist_failed", {
+      errorMessage: shortErrorMessage(runFailureMessage(error)),
+      messageId,
+      runId: failed.id,
+      sessionId,
+    });
+    if (messageId !== undefined) {
+      try {
+        const released = await store.releaseArtifactAnnotationsForMessage(sessionId, messageId);
+        if (released > 0) {
+          runLog.warn("queued_failure_annotations_released", { messageId, released, runId: failed.id, sessionId });
+        }
+      } catch (releaseError) {
+        runLog.warn("queued_failure_annotations_release_failed", {
+          errorMessage: shortErrorMessage(runFailureMessage(releaseError)),
+          messageId,
+          runId: failed.id,
+          sessionId,
+        });
+      }
+      try {
+        const repaired = await store.clearFailedQueuedRunUserMessage(sessionId, failed.id, messageId);
+        if (repaired !== undefined) {
+          finalRun = repaired;
+        } else {
+          const current = await store.getSessionRun(sessionId, failed.id);
+          if (current !== undefined && current.userMessageId !== messageId) {
+            finalRun = current;
+          } else {
+            finalRun = current === undefined ? { ...failed } : { ...current };
+            delete finalRun.userMessageId;
+          }
+        }
+      } catch (repairError) {
+        runLog.warn("queued_failure_run_repair_failed", {
+          errorMessage: shortErrorMessage(runFailureMessage(repairError)),
+          messageId,
+          runId: failed.id,
+          sessionId,
+        });
+        finalRun = { ...failed };
+        delete finalRun.userMessageId;
+      }
+    }
+  }
+  endChatTiming(failed.id);
+  runLog.warn("run_failed_before_execution", { errorMessage: message, runId: finalRun.id, sessionId });
+  let files: WorkspaceFile[] | undefined;
+  try {
+    files = await terminalWorkspaceFiles(store, sessionId);
+  } catch (error) {
+    runLog.warn("run_failure_files_listing_failed", {
+      errorMessage: shortErrorMessage(runFailureMessage(error)),
+      runId: finalRun.id,
+      sessionId,
+    });
+  }
+  try {
+    await publishRunEvent(store, sessionId, finalRun.id, {
       error: message,
       errorCode: "evolve-unavailable",
-      files: await terminalWorkspaceFiles(store, sessionId),
+      ...(files === undefined ? {} : { files }),
       type: "run.failed",
     });
-    await publishRunEvent(store, sessionId, failed.id, {
+  } catch (error) {
+    runLog.warn("run_failure_event_publish_failed", {
+      errorMessage: shortErrorMessage(runFailureMessage(error)),
+      runId: finalRun.id,
+      sessionId,
+      type: "run.failed",
+    });
+  }
+  try {
+    await publishRunEvent(store, sessionId, finalRun.id, {
       reason: message,
-      run: failed,
-      status: failed.status,
+      run: finalRun,
+      status: finalRun.status,
       type: "run.status",
     });
   } catch (error) {
     runLog.warn("run_failure_event_publish_failed", {
       errorMessage: shortErrorMessage(runFailureMessage(error)),
-      runId: failed.id,
+      runId: finalRun.id,
       sessionId,
+      type: "run.status",
     });
   }
-  return failed;
+  return finalRun;
 }
 
 /** What the capability needs from the turn that is running it. */

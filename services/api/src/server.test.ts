@@ -35,6 +35,7 @@ import { ModelCatalogFetchError } from "@sciencediscovery/model";
 import { PermissionWaitExpiredError, resolveModelFacts } from "@sciencediscovery/schema";
 import type {
   ApiError,
+  ArtifactAnnotation,
   ArtifactDerivation,
   ArtifactReviewRun,
   ArtifactVersionProvenance,
@@ -1911,6 +1912,111 @@ test("send-now dispatch of a queued /evolve-design run fails before execution wh
   const events = await listRunEvents(origin, sessionId, queued.body.id);
   assert.ok(events.some((record) => record.event.type === "run.failed" && record.event.errorCode === "evolve-unavailable"));
   assert.equal(requests.length, 1, "send-now made no model call for the refused design");
+});
+
+test("a queued /evolve-design refusal still fails terminally when its question cannot be persisted", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `evolve-unpersisted-refusal-${randomUUID()}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const requests: Array<{ messages?: Array<{ content?: unknown; role?: string }>; model?: string }> = [];
+  const modelServer = await startTextModel(context, true, { requests, responseText: "Active run answered." });
+  const control = await startEvolveControlFixture(context);
+  const { origin } = await startTestApi(context, tempRoot, undefined, {
+    evolve: { url: "", internalToken: "", controlUrl: control.controlUrl, controlToken: control.controlToken },
+  });
+  const model = await createTestModel(origin, {
+    baseUrl: modelServer.baseUrl,
+    model: "evolve-unpersisted-refusal-model",
+    name: "Evolve unpersisted refusal model",
+  });
+  const headers = { ...authorization, "content-type": "application/json" };
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve unpersisted refusal" }), headers, method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Evolve unpersisted refusal session" }), headers, method: "POST",
+  });
+  const sessionId = session.body.id;
+
+  // A valid pending annotation alongside a missing one forces the refused
+  // run's message persistence step to fail while the annotation must remain
+  // pending and unattached.
+  const saved = await fetch(`${origin}/api/sessions/${sessionId}/files`, {
+    body: JSON.stringify({ content: "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>", path: "plot.svg" }),
+    headers, method: "POST",
+  });
+  assert.equal(saved.status, 201);
+  const artifacts = await jsonRequest<ScientificArtifact[]>(`${origin}/api/sessions/${sessionId}/artifacts`, { headers: authorization });
+  const chart = artifacts.body.find((artifact) => artifact.logicalName === "plot.svg");
+  assert.ok(chart, "the figure artifact exists for annotation creation");
+  const versions = await jsonRequest<ScientificArtifactVersion[]>(
+    `${origin}/api/sessions/${sessionId}/artifacts/${chart.id}/versions`, { headers: authorization });
+  const version = versions.body[0];
+  assert.ok(version);
+  const annotation = await jsonRequest<ArtifactAnnotation>(
+    `${origin}/api/sessions/${sessionId}/artifact-versions/${version.id}/annotations`,
+    { body: JSON.stringify({ note: "Keep the label readable", x: 0.4, y: 0.6 }), headers, method: "POST" },
+  );
+  assert.equal(annotation.response.status, 201);
+  assert.equal(annotation.body.status, "pending");
+
+  const active = await jsonRequest<SessionRun>(`${origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content: "Hold the active turn." }), headers, method: "POST",
+  });
+  assert.equal(active.response.status, 201);
+  await waitForRunStatus(origin, sessionId, active.body.id, "running");
+  await modelServer.requested;
+
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  const queuedWire = await fetch(`${origin}/api/sessions/${sessionId}/messages`, {
+    body: JSON.stringify({ annotationIds: [annotation.body.id, "missing-annotation-id"], content: evolveContent }),
+    headers, method: "POST",
+  });
+  assert.equal(queuedWire.status, 200);
+  const queuedWireText = queuedWire.text();
+  const listed = await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${sessionId}/runs`, { headers: authorization }),
+    ({ body }) => body.some((run) => run.prompt === evolveContent),
+    { description: "the evolve design run to queue behind the active turn", describe: ({ body }) => JSON.stringify(body) },
+  );
+  const queued = listed.body.find((run) => run.prompt === evolveContent)!;
+  assert.equal(queued.status, "queued");
+
+  control.setReady(false);
+  modelServer.release();
+  await waitForRunStatus(origin, sessionId, active.body.id, "completed");
+  const failed = await waitForRunStatus(origin, sessionId, queued.id, "failed");
+  assert.equal(failed.error,
+    "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+  assert.equal(failed.userMessageId, undefined, "a failed message write leaves no dangling userMessageId");
+  assert.equal(failed.prompt, evolveContent, "the prompt stays available on the failed record");
+  assert.equal(failed.startedAt, undefined, "the refused run never started");
+  assert.ok(failed.finishedAt, "the failed record has a terminal timestamp");
+  assert.equal(requests.length, 1, "persistence failure still makes no model call");
+
+  const detail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+  assert.ok(!detail.body.messages.some((message) => message.content.includes("/evolve-design")),
+    "no partial user message was written");
+  const annotations = await jsonRequest<ArtifactAnnotation[]>(
+    `${origin}/api/sessions/${sessionId}/artifact-versions/${version.id}/annotations`, { headers: authorization });
+  const currentAnnotation = annotations.body.find((entry) => entry.id === annotation.body.id);
+  assert.equal(currentAnnotation?.status, "pending", "the valid annotation stays pending");
+  assert.equal(currentAnnotation?.attachedMessageId, undefined, "and remains unattached to the missing message");
+
+  const events = await listRunEvents(origin, sessionId, queued.id);
+  assert.ok(!events.some((record) => record.event.type === "run.started"));
+  const failedEvent = events.find((record) => record.event.type === "run.failed")?.event;
+  assert.equal(failedEvent?.type === "run.failed" ? failedEvent.errorCode : undefined, "evolve-unavailable");
+  const statusRecord = events.find((record) => record.event.type === "run.status" && record.event.status === "failed");
+  assert.ok(statusRecord, "the terminal run.status event was still published");
+  assert.equal(statusRecord.event.type === "run.status" ? statusRecord.event.run?.userMessageId : "unexpected",
+    undefined, "the terminal run snapshot carries no dangling message anchor");
+  const ended = await Promise.race([
+    queuedWireText.then((text) => ({ text, ended: true })),
+    delay(5000).then(() => ({ text: "", ended: false })),
+  ]);
+  assert.ok(ended.ended, "the queued submit's SSE still closes on the terminal failure");
+  assert.ok(parseSseEvents(ended.text).some((event) => event.type === "run.status" && event.status === "failed"));
 });
 
 test("authenticated proxy REST returns complete settings URLs and manages MCP policies", async (context) => {
