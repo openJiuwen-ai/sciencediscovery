@@ -6212,6 +6212,26 @@ async function recoverUnappliedSteerDeliveries(store: SessionStore, sessionId: s
         });
       }
     }
+    // A rejected steer that had attached the row's annotations must hand them
+    // back before the row's own run writes its fresh message and attaches them.
+    // `message` is the readMessages snapshot: markSteerRejected above only
+    // mutates the store, so a steer that was newly rejected here still reads
+    // steerStatus undefined locally. Every steer reaching this point is
+    // rejected (the applied case already continued), so release for any
+    // steer message, and do it before requeueing so a crash between the two
+    // writes cannot leave a queued row whose annotations are still attached.
+    if (target.annotationIds?.length && message?.kind === "steer") {
+      try {
+        await store.releaseArtifactAnnotations(sessionId, target.annotationIds, message.id);
+      } catch (releaseError) {
+        runLog.warn("run_steer_annotation_release_failed", {
+          errorMessage: shortErrorMessage(runFailureMessage(releaseError)),
+          messageId: message.id,
+          runId: target.consumedByRunId,
+          sessionId,
+        });
+      }
+    }
     const requeued = await store.updateSessionRun(sessionId, target.id, {
       consumedByRunId: undefined,
       deliveryMessageId: undefined,
@@ -6221,25 +6241,6 @@ async function recoverUnappliedSteerDeliveries(store: SessionStore, sessionId: s
       status: "queued",
       userMessageId: undefined,
     });
-    // A rejected steer that had attached the row's annotations must hand them
-    // back before the row's own run writes its fresh message and attaches them.
-    if (target.annotationIds?.length) {
-      const rejectedMessageId = message?.kind === "steer" && message.steerStatus === "rejected"
-        ? message.id
-        : undefined;
-      if (rejectedMessageId !== undefined) {
-        try {
-          await store.releaseArtifactAnnotations(sessionId, target.annotationIds, rejectedMessageId);
-        } catch (releaseError) {
-          runLog.warn("run_steer_annotation_release_failed", {
-            errorMessage: shortErrorMessage(runFailureMessage(releaseError)),
-            messageId: rejectedMessageId,
-            runId: target.consumedByRunId,
-            sessionId,
-          });
-        }
-      }
-    }
     await publishRunEvent(store, sessionId, target.id, {
       reason: "The steer was not carried before the process exited; the queued message runs next",
       run: requeued,

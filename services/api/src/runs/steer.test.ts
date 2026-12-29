@@ -1145,3 +1145,43 @@ test("a queued row with webForceRefresh stays queued; a configured skill-library
     perMessage.store.close();
   }
 });
+
+test("restart recovery hands a rejected steer's attached annotation back so the requeued row can attach it", async (context) => {
+  const fixture = await annotatedQueuedRowFixture(context, "recovery-annotation");
+  const messageId = "steer-recovery-annotation";
+  // The queued row is claimed and its steer message is written with the
+  // annotation attached; the process then dies before any model request
+  // applied the steer (no run.steer.applied event).
+  await fixture.store.claimSessionRunForSteerDelivery(fixture.session.id, fixture.target.id, fixture.active.id, messageId);
+  await fixture.store.appendMessage(fixture.session.id, "user", "Queued annotated question", undefined,
+    undefined, [fixture.annotation.id], "steer", undefined, undefined, fixture.active.id, messageId);
+  assert.equal(fixture.store.listArtifactAnnotations(fixture.session.id)[0]?.status, "attached",
+    "the persisted steer holds the annotation before the crash");
+  fixture.store.close();
+
+  const recovered = await recoverAfterRestart(fixture.root);
+  try {
+    const target = await recovered.getSessionRun(fixture.session.id, fixture.target.id);
+    assert.equal(target?.status, "queued", "the unapplied steer row goes back to the queue");
+    assert.equal(target?.consumedByRunId, undefined);
+    assert.equal(target?.userMessageId, undefined);
+    assert.deepEqual(target?.annotationIds, [fixture.annotation.id], "the row keeps its annotation ids");
+    const released = recovered.listArtifactAnnotations(recovered.getSession(fixture.session.id)!.id)[0];
+    assert.equal(released?.status, "pending", "restart recovery handed the annotation back");
+    assert.equal(released?.attachedMessageId, undefined);
+    const messages = await recovered.readMessages(fixture.session.id);
+    const rejectedNotice = messages.find((entry) => entry.id === messageId);
+    assert.equal(rejectedNotice?.steerStatus, "rejected");
+    assert.deepEqual(rejectedNotice?.annotations?.map((entry) => entry.id), [fixture.annotation.id],
+      "the rejected notice keeps its annotation snapshot for the transcript");
+    const fresh = await recovered.appendMessage(fixture.session.id, "user", "Queued annotated question",
+      undefined, undefined, target!.annotationIds);
+    assert.deepEqual(fresh.annotations?.map((entry) => entry.id), [fixture.annotation.id],
+      "the requeued row's own run attaches the annotation to its fresh message");
+    const attached = recovered.listArtifactAnnotations(recovered.getSession(fixture.session.id)!.id)[0];
+    assert.equal(attached?.status, "attached");
+    assert.equal(attached?.attachedMessageId, fresh.id);
+  } finally {
+    recovered.close();
+  }
+});
