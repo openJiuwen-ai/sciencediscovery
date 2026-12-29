@@ -547,6 +547,7 @@ test.describe("IDEA-PERSIST-01 terminal persistence across a packaged restart", 
         modelId: model.id,
       });
       endedRef.sessionId = createdEnded.session.id;
+      const endedDesignBaseline = firstDesignCount();
       const startedEnded = await startResearchThroughUi(client, endedRef.objective);
       endedRef.researchId = startedEnded.researchId;
       writeEvidence(info, "controls/ended-start.json", startedEnded);
@@ -554,7 +555,7 @@ test.describe("IDEA-PERSIST-01 terminal persistence across a packaged restart", 
         timeout: 120_000,
         intervals: [200, 500, 1_000],
         message: "ended: the first design call is dispatched",
-      }).toBeGreaterThanOrEqual(1);
+      }).toBeGreaterThan(endedDesignBaseline);
       const endedDesignBeforeRelease = firstDesignCount();
       stub.releaseDesignOne();
       await expect.poll(() => scoredDoneCount(endedRef), {
@@ -761,6 +762,9 @@ test.describe("IDEA-PERSIST-01 terminal persistence across a packaged restart", 
       expect(pausedSnapshot.recommended.length, "paused: the scored candidate is recommended").toBeGreaterThan(0);
       expect(endedSnapshot.recommended.length, "ended: the scored candidate is recommended").toBeGreaterThan(0);
       expect(budgetSnapshot.nodeCount, "budget: the persisted tree keeps its root node").toBeGreaterThanOrEqual(1);
+      for (const snapshot of [pausedSnapshot, endedSnapshot, budgetSnapshot]) {
+        expect(snapshot.duplicateNodeIds, `${snapshot.name}: the persisted tree has no duplicate node IDs`).toBe(0);
+      }
       expect(budgetSnapshot.settings?.maxTokens, "budget: persisted research settings keep maxTokens=1").toBe(1);
       expect(budgetSnapshot.summary?.research.status, "budget: the persisted summary projection reports budget_exhausted")
         .toBe("budget_exhausted");
