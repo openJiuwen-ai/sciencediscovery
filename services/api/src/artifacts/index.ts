@@ -328,6 +328,27 @@ export async function artifactVersionProvenance(
   return artifactVersionProvenanceFromStore(store, recorder, sessionId, sourceSessionId, version);
 }
 
+const GRAPH_EXECUTION_STATUS: Record<string, ExecutionRun["status"]> = {
+  cancelled: "cancelled",
+  // The memory-graph sidecar unifies its display vocabulary on `completed`
+  // (`_normalise_subtask_status` maps a run's `succeeded` to `completed`).
+  completed: "succeeded",
+  failed: "failed",
+  succeeded: "succeeded",
+  unconfirmed: "unconfirmed",
+};
+
+/** Map the graph mirror's status vocabulary onto the schema's ExecutionRun status.
+ * Unknown or absent graph values fall back to the canonical stored run status so
+ * the response never leaks a non-contract value. */
+function executionStatusFromGraph(
+  graphStatus: string | null | undefined,
+  runStatus: ExecutionRun["status"],
+): ExecutionRun["status"] {
+  if (!graphStatus) return runStatus;
+  return GRAPH_EXECUTION_STATUS[graphStatus] ?? runStatus;
+}
+
 /** Provenance assembled from the graph's addressing info (graph = directory).
  * Each field's hash/routing key comes from the graph; the bodies are fetched
  * from CAS/store the same way as the store path, so the bytes match. */
@@ -365,7 +386,7 @@ async function artifactVersionProvenanceFromGraph(
     finishedAt: graph.finishedAt ?? run.finishedAt,
     processEnvironment: await readProcessEnvironment(recorder, run.envSnapshot),
     runId: run.id,
-    status: (graph.status ?? run.status) as ExecutionRun["status"],
+    status: executionStatusFromGraph(graph.status, run.status),
     stderr: stderrHash ? (await recorder.cas.read(stderrHash)).toString("utf8") : "",
     stdout: stdoutHash ? (await recorder.cas.read(stdoutHash)).toString("utf8") : "",
     workingDirectory: run.workingDirectory ?? "unavailable",
