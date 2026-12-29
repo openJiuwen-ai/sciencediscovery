@@ -1,0 +1,275 @@
+--- a/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
++++ b/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
+@@ -420,6 +420,11 @@
+       await expect(win.locator(".composer-command")).toContainText("/evolve-design");
+       await expect(win.locator("#composer-textarea")).toHaveValue("REQ-02 已填草稿");
+ 
++      const violations: string[] = [];
++      const detailBefore = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] };
++      const chatRunsBefore = await listSessionRuns(client, sessionId);
++      const modelCallsBefore = stub.calls();
++
+       // Stop only the evolve sidecar; API/HyperBot stay alive.
+       const killed = killEvolveSidecar(epoch!);
+       expect(killed.pids.length, "an evolve sidecar process was identified").toBeGreaterThan(0);
+@@ -429,7 +434,21 @@
+       expect(errorStatus.body?.state).toBe("error");
+       expect(errorStatus.text).not.toContain(client.apiToken);
+ 
+-      // Entry 1: reopen the create dialog from 会话设置; it refreshes status
++      // Entry 1: the already-placed composer draft.
++      const sendButton = win.getByRole("button", { name: "发送", exact: true });
++      if (await sendButton.isVisible().catch(() => false) && await sendButton.isEnabled().catch(() => false)) {
++        await sendButton.click().catch(() => undefined);
++        await win.waitForTimeout(2_000);
++        const messagesNow = (await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] }).messages.length;
++        const chatRunsNow = await listSessionRuns(client, sessionId);
++        if (messagesNow > detailBefore.messages.length || chatRunsNow.length > chatRunsBefore.length || stub.calls() > modelCallsBefore) {
++          violations.push(
++            `already-filled composer draft started a paid turn while unready (messages ${detailBefore.messages.length}->${messagesNow}, chat runs ${chatRunsBefore.length}->${chatRunsNow.length}, model calls ${modelCallsBefore}->${stub.calls()})`,
++          );
++        }
++      }
++
++      // Entry 2: reopen the create dialog from 会话设置; it refreshes status
+       // and refuses the start.
+       const dialog2 = await openEvolveDialog(win);
+       await expect(dialog2.locator(".evolve-create-runtime")).toBeVisible({ timeout: 30_000 });
+@@ -440,7 +459,7 @@
+       await dialog2.getByRole("button", { name: "取消", exact: true }).click();
+       await expect(dialog2).toBeHidden();
+ 
+-      // Entry 2: typing a slash command and pressing Enter opens the same
++      // Entry 3: typing a slash command and pressing Enter opens the same
+       // blocked dialog instead of sending.
+       const clear = win.locator(".composer-command-clear");
+       if (await clear.count() > 0) await clear.click();
+@@ -454,6 +473,30 @@
+       await dialog3.getByRole("button", { name: "取消", exact: true }).click();
+       await expect(dialog3).toBeHidden();
+ 
++      // Entry 5: direct message API with a design command while unavailable.
++      const messagesBeforeApi = (await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] }).messages.length;
++      const chatRunsBeforeApi = (await listSessionRuns(client, sessionId)).length;
++      const callsBeforeApi = stub.calls();
++      const messageResponse = await rawApi(client, `/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
++        body: { content: "/evolve-design --algorithm puct --no-confirm REQ-02 未就绪 API" },
++      });
++      await win.waitForTimeout(2_500);
++      const messagesAfterApi = (await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] }).messages.length;
++      const chatRunsAfterApi = (await listSessionRuns(client, sessionId)).length;
++      if (messageResponse.status < 400) violations.push(`messages endpoint accepted a design while runtime error: ${messageResponse.status}`);
++      if (messagesAfterApi > messagesBeforeApi || chatRunsAfterApi > chatRunsBeforeApi) {
++        violations.push(`design message was stored/started while runtime error (messages ${messagesBeforeApi}->${messagesAfterApi}, runs ${chatRunsBeforeApi}->${chatRunsAfterApi})`);
++      }
++      if (stub.calls() > callsBeforeApi) violations.push(`design message called the model while runtime error (calls ${callsBeforeApi}->${stub.calls()})`);
++
++      // Entry 4: direct draft API while the runtime is unavailable.
++      const callsBeforeDraft = stub.calls();
++      const draft = await rawApi(client, `/api/sessions/${encodeURIComponent(sessionId)}/evolve/draft`, {
++        body: { task: "REQ-02 未就绪草稿" },
++      });
++      if (draft.status !== 503) violations.push(`draft endpoint accepted/answered ${draft.status} while runtime error (expected 503)`);
++      if (stub.calls() > callsBeforeDraft) violations.push(`draft endpoint called the model while runtime error (calls ${callsBeforeDraft}->${stub.calls()})`);
++
+       // History stays readable while the runtime is down; no runs are written.
+       const runsWhileDown = await api(client, `/api/evolve/runs?sessionId=${encodeURIComponent(sessionId)}`);
+       expect(runsWhileDown.status).toBe(200);
+@@ -502,6 +545,7 @@
+       expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
+       const runs = await listEvolveRuns(client, sessionId);
+       expect(runs.filter((entry) => entry.id === run.id)).toHaveLength(1);
++      expect(violations, violations.join("; ")).toEqual([]);
+       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
+       annotateNote(info, "Installed external-URL mode cannot construct not_initialized/installing; mock E2E-M10-01/03/04 cover those state flows.");
+     } finally {
+@@ -777,7 +821,9 @@
+       }).toBeGreaterThanOrEqual(1);
+       const run1 = await waitForLiveRunOrBlock(client, sessionA, info, "REQ-15 double-click start", 180_000);
+       await win.waitForTimeout(1_500);
++      const designPosts = messagePostsA.filter((body) => (JSON.parse(body) as { content?: string }).content?.includes("/evolve-design") === true);
+       const runsAfterStart = await listEvolveRuns(client, sessionA);
++      if (designPosts.length !== 1) violations.push(`double-click produced ${designPosts.length} design message posts`);
+       if (runsAfterStart.length !== 1) violations.push(`double-click produced ${runsAfterStart.length} evolve runs`);
+       const activeAfterStart = runsAfterStart.filter((run) => ["pending", "running"].includes(run.status));
+       if (activeAfterStart.length > 1) violations.push(`more than one active run after start: ${activeAfterStart.length}`);
+@@ -984,6 +1030,7 @@
+       });
+       win = await waitForRelaunchedShell(client);
+       const modelCallsBefore = stub.calls();
++      const violations: string[] = [];
+ 
+       // Archived session: history, candidates and the checkpoint stay readable.
+       await openArchivedSession(win, "M10 REQ16 归档会话");
+@@ -1051,6 +1098,7 @@
+       await expect(snapshotCard.locator(".evolve-run-retry")).toHaveCount(0);
+       await snapshotCard.locator(".evolve-run-open").click();
+       await expect(win.locator("#evolve-panel-title")).toHaveText("快照失败实验");
++      await expect(win.locator(".evolve-task-stop")).toHaveCount(0);
+       await expect(win.locator(".evolve-node-row")).toHaveCount(2);
+       await win.locator(".evolve-node-row").filter({ hasText: "Node #1" }).click();
+       await expect(win.locator(".evolve-drawer")).toContainText("M16_SNAPSHOT");
+@@ -1137,6 +1185,7 @@
+       await expect.poll(async () => (await listSessionRuns(client!, sessionW)).length, { timeout: 60_000 }).toBeGreaterThanOrEqual(1);
+       expect(stub.calls() - modelCallsBefore, "normal Session message is the only model caller").toBeGreaterThanOrEqual(0);
+       annotateNote(info, "Snapshot role was seeded through the real SessionStore (A9). The full .sdresearch package import/cancel path is covered by the existing research-package System ST (merged case 52); no model/sidecar/candidate executes on the read-only and retry paths asserted here.");
++      expect(violations, violations.join("; ")).toEqual([]);
+     } finally {
+       await closeClient(client, stub, workRoot).catch(() => undefined);
+       if (epoch !== undefined) await waitForEpochFree(epoch, 30_000).catch(() => undefined);
+--- a/application/e2e/packaged-m10-evolve-windows-design.spec.ts
++++ b/application/e2e/packaged-m10-evolve-windows-design.spec.ts
+@@ -602,6 +602,9 @@
+       await sleep(1_500);
+       const autoPosts = contents().slice(postsBeforeCap).filter((post) => post.clientOrigin === "auto_continue");
+       expect(autoPosts.length, "scripted non-progressing sequence was actually observed").toBeGreaterThanOrEqual(2);
++      if (autoPosts.length > 8) {
++        violations.push(`auto-continue followed ${autoPosts.length} non-progressing steps with no global paid-turn bound (limit 8)`);
++      }
+       expect(contents().slice(postsBeforeCap).filter((post) => post.clientOrigin === "auto_continue").length).toBe(autoPosts.length);
+       await waitIdle();
+ 
+@@ -691,7 +694,7 @@
+       await stopRunIfActive(client, searchSession, searchRun.id, 120_000);
+       expect(violations, violations.join("; ")).toEqual([]);
+       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
+-      annotateNote(info, "The global paid automatic-turn bound is tracked by issue #3084.");
++      annotateNote(info, "The strict bound of 8 paid automatic turns is asserted above.");
+     } finally {
+       await closeClient(client, stub, workRoot).catch(() => undefined);
+       if (epoch !== undefined) await waitForEpochFree(epoch, 30_000).catch(() => undefined);
+@@ -703,7 +706,7 @@
+     const workRoot = createPackagedTestDirectory("m10-win04-");
+     const userDataDir = join(workRoot, "userData");
+     const dataDir = join(workRoot, "data");
+-    let draftMode: "valid" | "401" | "429" = "valid";
++    let draftMode: "valid" | "401" | "429" | "nonjson" = "valid";
+     const proposal = loopbackProposal({
+       baselineText: constantCandidate(0.4, "M10_WIN04_ROOT"),
+       checkpointMode: "auto",
+@@ -714,6 +717,7 @@
+     });
+     const stub = await startScriptedStub((messages, request) => {
+       if (isDraftRequest(messages)) {
++        if (draftMode === "nonjson") return { nonJson: true };
+         if (draftMode === "401") return { httpStatus: 401 };
+         if (draftMode === "429") return { httpStatus: 429 };
+         return '{"baseline":{"a":1,"b":2},"editable":["a","b"]}';
+@@ -885,7 +889,7 @@
+ 
+       // Real installed API draft contract: 400 for blank/over-limit task,
+       // 409 for a tokenless model, 200 for a valid 8000-char task, 502 for
+-      // provider HTTP failures, and no dirty message/run/goal.
++      // unusable provider replies, and no dirty message/run/goal.
+       const project = await apiOk(client, "/api/projects", { body: { name: `M10 WIN04 ${Date.now()}` }, method: "POST" }) as any;
+       const projectId = project.project?.id ?? project.id;
+       const draftSession = await createSessionInProject(client, projectId, "WIN04 draft session", { modelId: profileId });
+@@ -933,7 +937,7 @@
+       const usage = await apiOk(client, `/api/sessions/${encodeURIComponent(draftSession)}/usage`) as { invocations: Array<{ invocationKind?: string; outcome?: string }> };
+       expect(usage.invocations.some((entry) => entry.invocationKind === "evolve" && entry.outcome === "completed")).toBe(true);
+ 
+-      for (const mode of ["401", "429"] as const) {
++      for (const mode of ["nonjson", "401", "429"] as const) {
+         draftMode = mode;
+         const response = await rawApi(client, `/api/sessions/${encodeURIComponent(draftSession)}/evolve/draft`, {
+           body: { task: "Tune policy" },
+@@ -943,6 +947,10 @@
+         const detail = await apiOk(client, `/api/sessions/${encodeURIComponent(draftSession)}`) as { messages: unknown[] };
+         expect(detail.messages, `${mode} writes no message`).toHaveLength(0);
+         expect(await listEvolveRuns(client, draftSession)).toHaveLength(0);
++        if (mode === "nonjson") {
++          const failedUsage = await apiOk(client, `/api/sessions/${encodeURIComponent(draftSession)}/usage`) as { invocations: Array<{ invocationKind?: string; outcome?: string }> };
++          expect(failedUsage.invocations.some((entry) => entry.invocationKind === "evolve" && entry.outcome === "failed")).toBe(true);
++        }
+       }
+       draftMode = "valid";
+ 
+--- a/application/e2e/packaged-m10-evolve-windows-lifecycle.spec.ts
++++ b/application/e2e/packaged-m10-evolve-windows-lifecycle.spec.ts
+@@ -579,6 +579,7 @@
+       const detail = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[]; projectId?: string };
+       const projectId = detail.projectId;
+       expect(projectId, "the Session belongs to a Project").toBeTruthy();
++      const violations: string[] = [];
+ 
+       // Live failure #1: a real candidate is produced, then the evaluator
+       // crashes on the next candidate and the run ends failed.
+@@ -826,12 +827,15 @@
+       });
+       const callsAtSeeded = stub.calls();
+ 
+-      // Corrupt run.json: list/read stays usable and retrying creates no dirty
+-      // run. The strict clean-4xx refusal is tracked by issue #3085.
++      // Corrupt run.json: list/read must not crash (500); a retry must be
++      // refused cleanly (4xx) and create no dirty run.
+       const edgeRuns = await apiOk(client, `/api/evolve/runs?sessionId=${encodeURIComponent(edgeSession)}`) as Array<{ id: string }>;
+       expect(edgeRuns.some((run) => run.id === f1.runId)).toBe(true);
+       const runsBeforeCorruptRetry = edgeRuns.length;
+       const corruptRetry = await rawApi(client, "/api/evolve/runs/m13-corrupt-criteria/retry", { body: {} });
++      if (corruptRetry.status >= 500 || corruptRetry.status < 300) {
++        violations.push(`corrupt run.json without scorecard.criteria retry returned ${corruptRetry.status} instead of a clean 4xx refusal`);
++      }
+       const edgeRunsAfter = await apiOk(client, `/api/evolve/runs?sessionId=${encodeURIComponent(edgeSession)}`) as Array<{ id: string }>;
+       expect(edgeRunsAfter.length, "a corrupt failed run creates no dirty retry run").toBe(runsBeforeCorruptRetry);
+       const edgeEvents = await apiOk(client, `/api/evolve/runs/m13-drop-best/events`) as any[];
+@@ -911,7 +915,8 @@
+       expect(pageErrors).toEqual([]);
+       scanSecrets(await win2.locator("body").innerText(), [client.apiToken, stub.apiToken]);
+       scanSecrets(JSON.stringify([corruptRetry, edgeRuns, edgeEvents]), [client.apiToken, stub.apiToken]);
+-      annotateNote(info, "The corrupt run.json lacks scorecard.criteria; the strict clean-4xx retry refusal is tracked by issue #3085.");
++      expect(violations, violations.join("; ")).toEqual([]);
++      annotateNote(info, "The corrupt run.json lacks scorecard.criteria; a clean 4xx refusal without a dirty retry is asserted.");
+       if (corruptRunFile && process.platform === "win32") spawnSync("attrib", ["-R", corruptRunFile], { windowsHide: true });
+     } finally {
+       if (corruptRunFile && process.platform === "win32") spawnSync("attrib", ["-R", corruptRunFile], { windowsHide: true });
+--- a/application/e2e/packaged-m10-evolve-windows-search.spec.ts
++++ b/application/e2e/packaged-m10-evolve-windows-search.spec.ts
+@@ -19,6 +19,7 @@
+  * (REQ-09), seeded rendering boundaries (WIN-14) and XSS/traversal/read-only
+  * API boundaries (WIN-16).
+  */
++import { createHash } from "node:crypto";
+ import { readFile } from "node:fs/promises";
+ import { dirname, join } from "node:path";
+ 
+@@ -188,6 +189,9 @@
+       expect(source.trim().length).toBeGreaterThan(0);
+       const diskFile = candidateDiskFile(dataDir, run.id, entry.codeHash);
+       expect(existsSync(diskFile), `candidate ${entry.codeHash} exists on disk`).toBe(true);
++      const diskBytes = await readFile(diskFile);
++      expect(`sha256:${createHash("sha256").update(diskBytes).digest("hex")}`).toBe(entry.codeHash);
++      expect(diskBytes.toString("utf8")).toBe(source);
+       const evaluatedScore = evaluatedScores.get(nodeIndex);
+       if (evaluatedScore !== undefined) {
+         const expected = candidateScore(source);
+@@ -255,6 +259,9 @@
+     const expectedArtifact = `evolve/${run.id.slice(0, 8)}/candidate.py`;
+     const winnerEntries = artifactEntries.filter((entry) => (entry.artifact.name ?? entry.artifact.logicalName) === expectedArtifact);
+     expect(winnerEntries.length, `winner artifact ${expectedArtifact} is published`).toBeGreaterThanOrEqual(2);
++    const bestHashHex = bestCandidate.hash.replace(/^sha256:/u, "");
++    const latestVersion = winnerEntries.reduce((latest, entry) => (entry.version.version ?? 0) > (latest.version.version ?? 0) ? entry : latest);
++    expect(String(latestVersion.version.content?.hash ?? "")).toContain(bestHashHex);
+ 
+     // Reload: identical history and no replay/execution or new model calls.
+     const callsAtTerminal = stub.calls();
+--- a/application/e2e/packaged-m10-evolve-real.spec.ts
++++ b/application/e2e/packaged-m10-evolve-real.spec.ts
+@@ -841,6 +841,9 @@
+       expect(candidateSource.trim().length, "the candidate source is not empty").toBeGreaterThan(0);
+       const diskCandidate = join(client.dataDir, "evolve-candidates", searchId, `${firstHash.replace(/^sha256:/u, "")}.py`);
+       expect(existsSync(diskCandidate), "the candidate source exists on disk").toBe(true);
++      const diskBytes = readFileSync(diskCandidate);
++      expect(createHash("sha256").update(diskBytes).digest("hex")).toBe(firstHash.replace(/^sha256:/u, ""));
++      expect(diskBytes.toString("utf8")).toBe(candidateSource);
+ 
+       // API run, disk run.json and the event log agree.
+       const runJsonPath = join(client.dataDir, "evolution", "runs", searchId, "run.json");
+@@ -1218,6 +1221,8 @@
+         expect(existsSync(diskFile), `candidate ${hash} exists on disk`).toBe(true);
+         const diskBytes = readFileSync(diskFile);
+         const diskHash = createHash("sha256").update(diskBytes).digest("hex");
++        expect(diskHash).toBe(hash.replace(/^sha256:/u, ""));
++        expect(diskBytes.toString("utf8")).toBe(source);
+         candidateSnapshots.push({ diskHash, hash, sourceLength: source.length });
+       }
+       const nodeIndexes = new Set<number>();

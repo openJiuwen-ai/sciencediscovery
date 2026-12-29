@@ -1,0 +1,21 @@
+--- a/application/e2e/packaged-m10-evolve-windows-design.spec.ts
++++ b/application/e2e/packaged-m10-evolve-windows-design.spec.ts
+@@ -602,6 +602,9 @@
+       await sleep(1_500);
+       const autoPosts = contents().slice(postsBeforeCap).filter((post) => post.clientOrigin === "auto_continue");
+       expect(autoPosts.length, "scripted non-progressing sequence was actually observed").toBeGreaterThanOrEqual(2);
++      if (autoPosts.length > 8) {
++        violations.push(`auto-continue followed ${autoPosts.length} non-progressing steps with no global paid-turn bound (limit 8)`);
++      }
+       expect(contents().slice(postsBeforeCap).filter((post) => post.clientOrigin === "auto_continue").length).toBe(autoPosts.length);
+       await waitIdle();
+ 
+@@ -691,7 +694,7 @@
+       await stopRunIfActive(client, searchSession, searchRun.id, 120_000);
+       expect(violations, violations.join("; ")).toEqual([]);
+       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
+-      annotateNote(info, "The global paid automatic-turn bound is tracked by issue #3084.");
++      annotateNote(info, "The strict bound of 8 paid automatic turns is asserted above.");
+     } finally {
+       await closeClient(client, stub, workRoot).catch(() => undefined);
+       if (epoch !== undefined) await waitForEpochFree(epoch, 30_000).catch(() => undefined);
