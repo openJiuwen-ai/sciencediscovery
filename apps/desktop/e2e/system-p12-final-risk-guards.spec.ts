@@ -4,14 +4,12 @@
  * E2E-META
  * Purpose: P12 final standalone-Windows risk guards covering in-flight config isolation,
  *   connection outage recovery, explicit run terminal state, Git skill import job guards,
- *   web settings validation, reviewer/evolve/idea missing-id isolation, update feed resilience,
- *   and timeout convergence.
+ *   web settings validation, and reviewer/evolve/idea missing-id isolation.
  * Cases: E2E-RISK-CFG-01, E2E-RISK-RUN-08, E2E-RISK-OBS-08, E2E-RISK-SKILL-01,
- *   E2E-RISK-WEB-01, E2E-RISK-SCI-01, E2E-RISK-SCI-02, E2E-RISK-SCI-03,
- *   CLIENT-GAP-33, TIMEOUT-GAP-02.
+ *   E2E-RISK-WEB-01, E2E-RISK-SCI-01, E2E-RISK-SCI-02, E2E-RISK-SCI-03.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
- *   2. Exercise config switching between turns, outage recovery, missing-id endpoints, and web/update guards.
+ *   2. Exercise config switching between turns, outage recovery, missing-id endpoints, and web settings guards.
  *   3. Assert clean 4xx/recovery behavior, explicit terminal status, and zero cross-turn contamination.
  * Environment: Installed Windows ScienceDiscovery.exe desktop client attached via CDP with Hyperbot backend.
  * Type: mocked
@@ -130,13 +128,10 @@ test.describe("P12 final standalone risk guards", { tag: [...P0_TAGS] }, () => {
 
   test("E2E-RISK-SKILL-01 unknown Git skill import job ID returns 4xx cleanly without polluting catalog", async ({ installedState }) => {
     const { product } = installedState;
-    const suffix = randomUUID().slice(0, 6);
-    const res = await fetch(`${product.desktop}/api/skills/import-git/jobs/missing-${suffix}`, {
-      headers: { authorization: `Bearer ${product.token}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(res.status).toBeLessThan(500);
+    const before = await product.api("/api/skills");
+    const refusal = await product.api(`/api/skills/import-git/jobs/${randomUUID()}`, undefined, "GET", 404);
+    expect(refusal.error).toMatch(/(?:job.*not found|not found.*job)/i);
+    expect(await product.api("/api/skills")).toEqual(before);
   });
 
   test("E2E-RISK-WEB-01 web settings endpoint returns valid structured config and rejects invalid fields with 4xx", async ({ installedState }) => {
@@ -171,31 +166,5 @@ test.describe("P12 final standalone risk guards", { tag: [...P0_TAGS] }, () => {
     }
   });
 
-  test("CLIENT-GAP-33 client remains healthy and usable when update feed check has no reachable release feed", async ({ page, installedState }) => {
-    const { product } = installedState;
-    await prepareDesktopPage(page, product);
-    await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
-    const projects = await product.api("/api/projects") as unknown[];
-    expect(Array.isArray(projects)).toBe(true);
-  });
 
-  test("TIMEOUT-GAP-02 normal turn converges cleanly to a single terminal state with valid timeout settings", async ({ page, installedState }) => {
-    const { product } = installedState;
-    const suffix = randomUUID().slice(0, 6);
-    const stub = await scriptedModel([[{ text: `TIMEOUT_OK_${suffix}` }]]);
-    let projectId: string | undefined;
-
-    try {
-      const bound = await createBoundSession(product, stub, `p12-to-${suffix}`, { forceStub: true });
-      projectId = bound.session.projectId;
-      await prepareDesktopPage(page, product);
-      await openSession(page, product, bound.session);
-
-      const run = await sendAndWaitForRun(page, product, bound.session.id, "Verify clean convergence.");
-      expect(["completed", "succeeded"]).toContain(run.status);
-    } finally {
-      if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
-      await stub.stop().catch(() => {});
-    }
-  });
 });

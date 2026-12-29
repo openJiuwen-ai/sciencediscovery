@@ -27,42 +27,45 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { scriptedModel } from "../../../test/helpers/journeys.ts";
 import { expect, test } from "./installed-fixture.js";
-import { P0_TAGS, createBoundSession, openSession, prepareDesktopPage, sendAndWaitForRun } from "./system-p0-helpers.js";
+import { P0_TAGS, closeSettings, createBoundSession, openSession, openSettingsTab, prepareDesktopPage, sendAndWaitForRun } from "./system-p0-helpers.js";
 
 test.describe("P8 risk-based queue, config, security, and observability coverage", { tag: [...P0_TAGS] }, () => {
   test("E2E-RISK-QUEUE-01 sending while run is active keeps composer usable and preserves distinct runs", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
-    const created = await product.api("/api/projects", { name: `P8-Q1-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
-    const sessionId = created.firstSession.id;
+    const release = Promise.withResolvers<void>();
+    const first = `FIRST_REPLY_${suffix}`;
+    const second = `SECOND_REPLY_${suffix}`;
+    const stub = await scriptedModel([[{ text: first, waitFor: release.promise }], [{ text: second }]]);
+    let projectId: string | undefined;
 
     try {
-      await product.api(`/api/sessions/${sessionId}`, { title: `P8-Q1-${suffix}`, modelId: product.model.id }, "PATCH");
+      const { session } = await createBoundSession(product, stub, `p8-q1-${suffix}`, { forceStub: true });
+      projectId = session.projectId;
+      const path = `/api/sessions/${session.id}/runs`;
       await prepareDesktopPage(page, product);
-      await openSession(page, product, { id: sessionId, projectId: created.project.id, title: `P8-Q1-${suffix}` });
+      await openSession(page, product, session);
 
-      product.protocol.hold = true;
       const composer = page.locator("#composer-textarea");
       await composer.fill(`HOLD_FIRST_${suffix}`);
       await page.getByRole("button", { name: "发送", exact: true }).click();
-      await expect.poll(async () => {
-        const runs = await product.api(`/api/sessions/${sessionId}/runs`) as Array<{ status: string }>;
-        return runs.length;
-      }, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
+      await expect.poll(() => stub.calls.length).toBe(1);
+      await expect(page.getByRole("button", { name: "停止", exact: true })).toBeVisible();
 
-      // Composer remains writable during active run
-      await expect(composer).toBeEnabled();
       await composer.fill(`DRAFT_DURING_RUN_${suffix}`);
-      await expect(composer).toHaveValue(`DRAFT_DURING_RUN_${suffix}`);
-      product.protocol.release();
-
-      await expect.poll(async () => {
-        const runs = await product.api(`/api/sessions/${sessionId}/runs`) as Array<{ status: string }>;
-        return runs.every((r) => r.status !== "queued" && r.status !== "running");
-      }, { timeout: 60_000 }).toBe(true);
+      await composer.press("Enter");
+      await expect(composer).toHaveValue("");
+      release.resolve();
+      await expect.poll(async () => (await product.api(path) as Array<{ status: string }>).map(({ status }) => status), { timeout: 60_000 })
+        .toEqual(["completed", "completed"]);
+      const runs = await product.api(path) as Array<{ id: string }>;
+      expect(runs[0]!.id).not.toBe(runs[1]!.id);
+      await expect(page.locator(".message.assistant").filter({ hasText: first })).toHaveCount(1);
+      await expect(page.locator(".message.assistant").filter({ hasText: second })).toHaveCount(1);
     } finally {
-      product.protocol.release();
-      await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
+      release.resolve();
+      if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
+      await stub.stop();
     }
   });
 
@@ -102,28 +105,41 @@ test.describe("P8 risk-based queue, config, security, and observability coverage
   test("E2E-RISK-CFG-02 saving model config A then updating to B keeps B after reload without reverting to A", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
+    const nameA = `P8 Model A ${suffix}`;
+    const nameB = `P8 Model B ${suffix}`;
     const modelA = await product.api("/api/models", {
       apiToken: "key-a",
       apiVariant: "openai",
       baseUrl: "http://127.0.0.1:19991/v1",
       model: `model-a-${suffix}`,
-      name: `P8 Model A ${suffix}`,
+      name: nameA,
     }) as { id: string };
     const modelB = await product.api("/api/models", {
       apiToken: "key-b",
       apiVariant: "openai",
       baseUrl: "http://127.0.0.1:19992/v1",
       model: `model-b-${suffix}`,
-      name: `P8 Model B ${suffix}`,
+      name: nameB,
     }) as { id: string };
     const created = await product.api("/api/projects", { name: `P8-Cfg2-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
 
     try {
-      await product.api(`/api/sessions/${created.firstSession.id}`, { modelId: modelA.id }, "PATCH");
-      await product.api(`/api/sessions/${created.firstSession.id}`, { modelId: modelB.id }, "PATCH");
+      const path = `/api/sessions/${created.firstSession.id}`;
+      const session = { id: created.firstSession.id, projectId: created.project.id, title: `P8-Cfg2-${suffix}` };
+      await product.api(path, { title: session.title }, "PATCH");
+      await prepareDesktopPage(page, product);
       await page.reload();
-      const fetched = await product.api(`/api/sessions/${created.firstSession.id}`) as { modelId?: string };
-      expect(fetched.modelId).toBe(modelB.id);
+      await openSession(page, product, session);
+      const modelControl = page.getByRole("button", { name: "选择模型", exact: true });
+      for (const [name, model] of [[nameA, modelA], [nameB, modelB]] as const) {
+        await modelControl.click();
+        await page.getByRole("button", { name, exact: true }).click();
+        await expect.poll(async () => (await product.api(path)).settingsOverrides?.modelId).toBe(model.id);
+      }
+      await page.reload();
+      await openSession(page, product, session);
+      await expect(modelControl).toContainText(nameB);
+      expect((await product.api(path)).settingsOverrides?.modelId).toBe(modelB.id);
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
       await product.api(`/api/models/${modelA.id}`, undefined, "DELETE").catch(() => {});
@@ -131,22 +147,35 @@ test.describe("P8 risk-based queue, config, security, and observability coverage
     }
   });
 
-  test("E2E-RISK-CFG-03 independent updates to quota and memory settings persist without clobbering each other", async ({ installedState }) => {
+  test("E2E-RISK-CFG-03 quota changes from Settings and memory configuration persist independently", async ({ page, installedState }) => {
     const { product } = installedState;
     const beforeQuota = await product.api("/api/quota-settings") as Record<string, unknown>;
     const beforeMem = await product.api("/api/memory/settings") as { enabled: boolean };
 
     try {
-      await product.api("/api/quota-settings", { ...beforeQuota, maxConcurrentSubagents: 6 }, "PUT");
+      await prepareDesktopPage(page, product);
+      const dialog = await openSettingsTab(page, product, "运行配额");
+      const subagents = dialog.getByRole("spinbutton", { name: "并行子智能体", exact: true });
+      const quota = beforeQuota.maxConcurrentSubagents === 6 ? 7 : 6;
+      await subagents.fill(String(quota));
+      await subagents.blur();
+      await expect.poll(async () => (await product.api("/api/quota-settings")).maxConcurrentSubagents).toBe(quota);
+      await closeSettings(page, dialog);
       await product.api("/api/memory/settings", { enabled: !beforeMem.enabled }, "PUT");
 
       const afterQuota = await product.api("/api/quota-settings") as { maxConcurrentSubagents?: number };
       const afterMem = await product.api("/api/memory/settings") as { enabled: boolean };
-      expect(afterQuota.maxConcurrentSubagents).toBe(6);
+      expect(afterQuota).toEqual({ ...beforeQuota, maxConcurrentSubagents: quota });
       expect(afterMem.enabled).toBe(!beforeMem.enabled);
+      await page.reload();
+      const reopened = await openSettingsTab(page, product, "运行配额");
+      await expect(reopened.getByRole("spinbutton", { name: "并行子智能体", exact: true })).toHaveValue(String(quota));
+      await closeSettings(page, reopened);
     } finally {
-      await product.api("/api/quota-settings", beforeQuota, "PUT").catch(() => {});
-      await product.api("/api/memory/settings", { enabled: beforeMem.enabled }, "PUT").catch(() => {});
+      await Promise.all([
+        product.api("/api/quota-settings", beforeQuota, "PUT", 200),
+        product.api("/api/memory/settings", { enabled: beforeMem.enabled }, "PUT", 200),
+      ]);
     }
   });
 
@@ -173,26 +202,31 @@ test.describe("P8 risk-based queue, config, security, and observability coverage
     }
   });
 
-  test("E2E-RISK-SEC-02 archived session blocks new message writes until restored", async ({ installedState }) => {
+  test("E2E-RISK-SEC-02 archived session blocks new message writes until restored", async ({ page, installedState }) => {
     const { product } = installedState;
     const suffix = randomUUID().slice(0, 6);
     const created = await product.api("/api/projects", { name: `P8-ArchSec-${suffix}` }) as { project: { id: string }; firstSession: { id: string } };
     const sessionId = created.firstSession.id;
+    const path = `/api/sessions/${sessionId}`;
 
     try {
-      await product.api(`/api/sessions/${sessionId}/archive`, {}, "POST");
-      const sendRes = await fetch(`${product.desktop}/api/sessions/${sessionId}/messages`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${product.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ content: "Should be blocked while archived" }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      // Archived session must either refuse the write (4xx) or never leave server in 500
-      expect(sendRes.status).toBeLessThan(500);
-      if (sendRes.ok) {
-        const archived = await product.api(`/api/sessions/${sessionId}`) as { archivedAt?: string | null };
-        expect(archived.archivedAt).toBeTruthy();
-      }
+      const session = { id: sessionId, projectId: created.project.id, title: `P8-ArchSec-${suffix}` };
+      await product.api(path, { title: session.title, modelId: product.model.id }, "PATCH");
+      await product.api(`${path}/archive`, {}, "POST", 200);
+      const before = await product.api(path);
+      const runs = await product.api(`${path}/runs`);
+      expect(before.archivedAt).toBeTruthy();
+      const refusal = await product.api(`${path}/messages`, { content: "Should be blocked while archived" }, "POST", 409);
+      expect(refusal.error).toMatch(/archived.*read.only/i);
+      expect((await product.api(path)).messages).toEqual(before.messages);
+      expect(await product.api(`${path}/runs`)).toEqual(runs);
+
+      await product.api(`${path}/restore`, {}, "POST", 200);
+      await prepareDesktopPage(page, product);
+      await openSession(page, product, session);
+      const run = await sendAndWaitForRun(page, product, sessionId, "Send after restore.");
+      expect(run.status).toBe("completed");
+      expect((await product.api(path)).messages).toContainEqual(expect.objectContaining({ role: "user", content: "Send after restore." }));
     } finally {
       await product.api(`/api/projects/${created.project.id}`, { confirmationId: created.project.id }, "DELETE").catch(() => {});
     }
@@ -231,12 +265,11 @@ test.describe("P8 risk-based queue, config, security, and observability coverage
       const run = await sendAndWaitForRun(page, product, bound.session.id, "Check usage numbers.");
       expect(["completed", "succeeded"]).toContain(run.status);
 
-      const usage = await product.api(`/api/sessions/${bound.session.id}/usage`) as { totals?: { totalTokens?: number | null }; byRun?: Array<{ totalTokens?: number | null }> };
-      const total = usage.totals?.totalTokens;
-      if (total !== null && total !== undefined) {
-        expect(Number.isFinite(total)).toBe(true);
-        expect(total).toBeGreaterThanOrEqual(0);
-      }
+      const usagePath = `/api/sessions/${bound.session.id}/usage`;
+      await expect.poll(async () => (await product.api(usagePath)).totals?.totalTokens).toBeGreaterThanOrEqual(0);
+      const usage = await product.api(usagePath);
+      expect(Number.isFinite(usage.totals?.totalTokens)).toBe(true);
+      expect(usage.byRun).toContainEqual(expect.objectContaining({ key: run.id, totalTokens: expect.any(Number) }));
     } finally {
       if (projectId) await product.api(`/api/projects/${projectId}`, { confirmationId: projectId }, "DELETE").catch(() => {});
       await stub.stop().catch(() => {});
