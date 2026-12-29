@@ -133,6 +133,14 @@ async function startFakeSidecar(options: {
   status?: number;
   /** A stop the sidecar refuses; the orchestrator has to record the outcome. */
   stopStatus?: number;
+  /** A sidecar that never answers `/stop` at all. */
+  stopHangs?: boolean;
+  /** A stream that stays open after events even once `/stop` was accepted,
+   *  never emitting a terminal event. */
+  holdOpenAfterStop?: boolean;
+  /** Spacing between ordinary event writes, for tests that need a stop to land
+   *  between two records. */
+  eventDelayMs?: number;
   /** The discrimination probe's answer; `/probe` is JSON, not NDJSON. */
   probeResponse?: Record<string, unknown>;
 }): Promise<FakeSidecar> {
@@ -175,6 +183,10 @@ async function startFakeSidecar(options: {
       } else {
         stops.push({});
       }
+      if (options.stopHangs) {
+        // Consumed the request body, then never answer: a stalled sidecar.
+        return;
+      }
       if (options.stopStatus && options.stopStatus >= 400) {
         response.writeHead(options.stopStatus, { "content-type": "application/json" });
         response.end(JSON.stringify({ detail: { code: "stop_refused" } }));
@@ -201,9 +213,14 @@ async function startFakeSidecar(options: {
       return;
     }
     let sequence = 0;
-    for (const event of options.events ?? []) {
+    const events = options.events ?? [];
+    for (let index = 0; index < events.length; index += 1) {
+      if (options.eventDelayMs && index > 0) {
+        await new Promise((done) => setTimeout(done, options.eventDelayMs));
+      }
+      if (response.destroyed || response.writableEnded) return;
       sequence += 1;
-      response.write(`${JSON.stringify({ createdAt: new Date().toISOString(), event, sequence })}\n`);
+      response.write(`${JSON.stringify({ createdAt: new Date().toISOString(), event: events[index], sequence })}\n`);
     }
     if (options.holdUntilStop) {
       // Wait for the stop, then close with a terminal event — exactly what the
@@ -220,6 +237,7 @@ async function startFakeSidecar(options: {
       response.on("close", () => clearInterval(timer));
       return;
     }
+    if (options.holdOpenAfterStop) return;
     response.end();
   });
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
@@ -254,13 +272,21 @@ async function harness(sidecarUrl: string, name: string, options: {
   sandbox?: () => Promise<EvolveSandboxCapability>;
   workspacePath?: (sessionId: string) => string;
   workspaceVersions?: VersionStore;
+  /** Bound the sidecar `/stop` request and the terminal fallback, so a hung
+   *  sidecar test converges in milliseconds instead of the production bound. */
+  stopTimeoutMs?: number;
+  budgetStopTimeoutMs?: number;
 } = {}) {
   const dataDir = temporaryDataDir(name);
   const store = new EvolutionStore(dataDir);
   await store.initialize();
   const orchestrator = new EvolveOrchestrator(
     store,
-    new EvolveSidecarClient({ internalToken: "test", url: sidecarUrl }),
+    new EvolveSidecarClient({
+      internalToken: "test",
+      url: sidecarUrl,
+      ...(options.stopTimeoutMs !== undefined ? { stopTimeoutMs: options.stopTimeoutMs } : {}),
+    }),
     null,
     options.sandbox,
     options.runTokens ?? null,
@@ -825,6 +851,158 @@ test("a user stop is still reported as a stop, not as a budget", async () => {
   assert.deepEqual(sidecar.stops(), [{ cause: "user" }]);
 });
 
+
+test("a fast cost event and succeeded terminal event still settle as budget_exhausted and publish no winner", async () => {
+  // The race the Windows E2E hit: a stub emits its first cost over budget and
+  // immediately finishes before the orchestrator's stop request lands. The
+  // terminal event claims `succeeded`; the run must still converge to
+  // `budget_exhausted`, publish nothing, and leave no live spending token.
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.5, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
+      { cents: 14, tokens: 1_460, type: "cost" },
+      FINISHED("succeeded", 1),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-fast-budget-stop", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the budget terminal");
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "budget_exhausted");
+  assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
+  assert.deepEqual(published, [], "a budget-stopped run must not publish a winner");
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+  const llm = sidecar.requests()[0]?.llm as { token?: string } | undefined;
+  assert.ok(llm?.token, "the run issued a model token");
+  assert.equal(tokens.resolve(run.id, llm.token), undefined, "the budget stop revoked model access");
+  assert.equal(tokens.size, 0, "no paid token outlived the budget stop");
+});
+
+test("a fast budget-stop race whose stop is refused maps the abort to budget_exhausted, not failed", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
+      { cents: 14, tokens: 1_460, type: "cost" },
+      FINISHED("succeeded", 1),
+    ],
+    // The sidecar already dropped the search and refuses `/stop`; the
+    // orchestrator aborts the stream rather than waiting on it.
+    stopStatus: 404,
+  });
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-fast-budget-refused", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the budget terminal");
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "budget_exhausted");
+  assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
+  assert.doesNotMatch(settled?.error ?? "", /aborted/i);
+  assert.deepEqual(published, [], "an aborted budget stop must not publish a winner");
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+  assert.equal(tokens.size, 0, "the refused stop still revoked model access");
+});
+
+test("a budget stop converges within a bounded time when the sidecar never answers /stop", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 14, tokens: 1_460, type: "cost" },
+    ],
+    holdUntilStop: true,
+    stopHangs: true,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-budget-stop-hangs", {
+    stopTimeoutMs: 60,
+    budgetStopTimeoutMs: 1_000,
+  });
+
+  const started = Date.now();
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the budget terminal");
+  const elapsed = Date.now() - started;
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "budget_exhausted");
+  assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
+  assert.ok(elapsed < 1_500, `the budget stop waited ${elapsed}ms for a stalled /stop`);
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+});
+
+test("a budget stop with no terminal event falls back to budget_exhausted and aborts the stream", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 14, tokens: 1_460, type: "cost" },
+    ],
+    // `/stop` is accepted, but the stream stays open and never emits a
+    // terminal event.
+    holdOpenAfterStop: true,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-budget-stop-fallback", {
+    stopTimeoutMs: 500,
+    budgetStopTimeoutMs: 80,
+  });
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the budget fallback");
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+  await waitFor(() => sidecar.disconnected(), "the stream to be aborted");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "budget_exhausted");
+  assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+});
+
+test("a user stop accepted before a cost event stays stopped, not budget_exhausted", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 14, tokens: 1_460, type: "cost" },
+      FINISHED("stopped", 1),
+    ],
+    eventDelayMs: 120,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-user-stop-wins");
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.lastSeq === 1, "the first event");
+  assert.equal(await orchestrator.stop(run.id), true);
+  await waitFor(async () => (await store.readRun(run.id))?.status === "stopped", "the user stop");
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "stopped");
+  assert.equal(settled?.error, undefined, "a user stop must not carry a budget error");
+  assert.deepEqual(sidecar.stops(), [{ cause: "user" }],
+    "the cost event after the accepted user stop must not send a second budget stop");
+});
 
 test("the sidecar is told what to grade with, not only what the scorecard is called", async () => {
   const sidecar = await startFakeSidecar({ events: [EXPANDED, FINISHED("succeeded", 1)] });

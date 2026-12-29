@@ -185,6 +185,17 @@ function mergedOptions(
 
 const STUB_ENGINE = "stub";
 
+/** How long a budget stop waits for the sidecar's terminal event before the
+ *  orchestrator aborts the stream and settles the run itself.
+ *
+ *  A budget trip must always drive the run to `budget_exhausted`. The sidecar
+ *  answers `/stop` immediately and may still run one bounded held-out
+ *  evaluation before emitting `search_finished`; this is the backstop for the
+ *  path where that terminal event never arrives (a wedged process, a dropped
+ *  connection that never closes the response). It is separate from the
+ *  sidecar's own bounded `/stop` request timeout. */
+export const BUDGET_STOP_TIMEOUT_MS = 30_000;
+
 export interface EvolveOrchestratorOptions {
   /** Absolute origin the sidecar reaches this process at, for the model proxy.
    *  Sent rather than guessed: the sidecar cannot know how this server was
@@ -221,6 +232,12 @@ export interface EvolveOrchestratorOptions {
   /** Told whenever a run reaches a terminal status, including boots that
    *  adopt an orphaned run. Used by background watches. */
   onRunSettled?: (runId: string, status: EvolveRun["status"]) => void;
+  /** How long a budget-stopped run may wait for the sidecar's terminal event
+   *  after `/stop` was accepted before the orchestrator aborts the stream and
+   *  settles the run as `budget_exhausted`. Defaults to
+   *  `BUDGET_STOP_TIMEOUT_MS`; tests lower it so a hung sidecar converges
+   *  quickly. */
+  budgetStopTimeoutMs?: number;
 }
 
 export interface StartEvolveRunInput {
@@ -239,14 +256,24 @@ interface InFlight {
    *  "stopped" terminal event into `budget_exhausted`, so the dashboard can say
    *  "you ran out of tokens" rather than "someone pressed stop". */
   budgetGate?: string;
+  /** First stop cause accepted for this run. The sidecar keeps the first cause
+   *  too, and a user stop must stay authoritative: a cost event read after the
+   *  person pressed stop cannot relabel their run as `budget_exhausted`. */
+  stopCause?: EvolveStopReason["cause"];
   /** Set once a stop has been requested so a second stop is a no-op. */
   stopping: boolean;
+  /** Set when the orchestrator aborted the stream itself because the sidecar
+   *  refused/timed out `/stop` or the budget-stop deadline fired. */
+  stopAborted?: boolean;
   /** The sidecar's last `level: "error"` log, used as the reason when the run
    *  then reports `failed` without a sentence of its own. */
   lastError?: string;
   /** Cleared when the run settles; a wall-clock gate that fires after the run
    *  is over would stop an unrelated search with the same id. */
   wallClockTimer?: NodeJS.Timeout;
+  /** Terminal fallback armed when a budget gate trips; cleared when the run
+   *  settles or the stream closes. */
+  budgetStopTimer?: NodeJS.Timeout;
 }
 
 export class EvolveOrchestrator {
@@ -664,8 +691,12 @@ export class EvolveOrchestrator {
   async stop(runId: string, why: EvolveStopReason = { cause: "user" }): Promise<boolean> {
     const entry = this.inFlight.get(runId);
     if (!entry) return false;
+    // First cause wins, matching the sidecar's StopGate. A second stop is
+    // acknowledged as a no-op so a user click cannot overwrite the reason a
+    // budget gate already recorded (and vice versa).
     if (entry.stopping) return true;
     entry.stopping = true;
+    entry.stopCause = why.cause;
     // Stop paid model work immediately, including calls waiting for headers.
     this.runTokens?.revoke(runId);
     const stopped = await this.sidecar.stop(runId, why);
@@ -673,6 +704,7 @@ export class EvolveOrchestrator {
       // The sidecar does not know this search (it may have just finished, or
       // the process restarted). Abort the stream so the run cannot hang.
       apiLog.warn("evolve_stop_not_accepted", { runId });
+      entry.stopAborted = true;
       entry.abort.abort();
     }
     return true;
@@ -778,29 +810,56 @@ export class EvolveOrchestrator {
         // The stream ended without a terminal event: the sidecar died, or was
         // killed mid-run. Either way the run is over and must say so.
         const gate = entry.budgetGate;
-        if (gate) await this.finish(run.id, "budget_exhausted", gate);
+        if (gate && entry.stopCause !== "user") await this.finish(run.id, "budget_exhausted", gate);
+        else if (entry.stopCause === "user" && entry.stopping) await this.finish(run.id, "stopped");
         else await this.finish(run.id, "failed", {
           code: "sidecar_disconnected",
           message: "the search sidecar disconnected before finishing; no terminal event arrived",
         });
       }
     } catch (error) {
-      const failure = failureFrom(error);
-      apiLog.warn("evolve_run_failed", { reason: failure.message, runId: run.id });
+      const gate = entry.budgetGate;
+      const budgetWon = gate !== undefined && entry.stopCause !== "user";
+      const current = await this.store.readRun(run.id).catch(() => undefined);
       // Whatever ended the loop, the search behind it is no longer being
-      // recorded. A failure to persist a record used to leave the sidecar
-      // expanding and spending with nobody reading it; aborting closes the
-      // connection, which is the sidecar's wind-down signal.
+      // recorded. Abort the connection so the sidecar winds down with nobody
+      // reading it.
       abort.abort();
-      await this.finish(run.id, "failed", failure).catch((reason: unknown) => {
-        // The run is failed in memory but not on disk. Saying so beats a
-        // silent swallow, which is what made a stuck "running" run look like
-        // a live one.
-        apiLog.warn("evolve_run_settle_failed", {
-          reason: reason instanceof Error ? reason.message : String(reason),
-          runId: run.id,
+      if (current && !isEvolveRunActive(current.status)) {
+        // A terminal event or the budget-stop fallback already settled the
+        // run. The abort it caused must not rewrite a settled budget stop as
+        // a failure.
+      } else if (budgetWon) {
+        apiLog.info("evolve_budget_stop_aborted", { gate, runId: run.id });
+        await this.finish(run.id, "budget_exhausted", gate).catch((reason: unknown) => {
+          apiLog.warn("evolve_run_settle_failed", {
+            reason: reason instanceof Error ? reason.message : String(reason),
+            runId: run.id,
+          });
         });
-      });
+      } else if (entry.stopCause === "user" && entry.stopAborted) {
+        // A person asked for the spending to stop and the sidecar refused or
+        // could not be reached, so the abort closes the run as their stop
+        // rather than as a generic failure.
+        await this.finish(run.id, "stopped").catch((reason: unknown) => {
+          apiLog.warn("evolve_run_settle_failed", {
+            reason: reason instanceof Error ? reason.message : String(reason),
+            runId: run.id,
+          });
+        });
+      } else {
+        const failure = failureFrom(error);
+        apiLog.warn("evolve_run_failed", { reason: failure.message, runId: run.id });
+        await this.finish(run.id, "failed", failure).catch((reason: unknown) => {
+          // The run is failed in memory but not on disk. Saying so beats a
+          // silent swallow, which is what made a stuck "running" run look like
+          // a live one.
+          apiLog.warn("evolve_run_settle_failed", {
+            reason: reason instanceof Error ? reason.message : String(reason),
+            runId: run.id,
+          });
+        });
+      }
     } finally {
       // Revoked before anyone is told the run is over, not after. "Settled"
       // has to mean the tokens are already dead: a subscriber that reacts to
@@ -815,6 +874,7 @@ export class EvolveOrchestrator {
       // normally has already published it.
       this.notifySettled(run.id, (await this.store.readRun(run.id))?.status ?? "failed");
       if (entry.wallClockTimer) clearTimeout(entry.wallClockTimer);
+      if (entry.budgetStopTimer) clearTimeout(entry.budgetStopTimer);
       // A run that died without a terminal event still has buffered records.
       this.graph?.flushSearchProgress(run.id);
       this.inFlight.delete(run.id);
@@ -850,10 +910,49 @@ export class EvolveOrchestrator {
     runId: string, gate: string, cause: EvolveStopReason["cause"] = "budget",
   ): Promise<void> {
     const entry = this.inFlight.get(runId);
-    if (!entry || entry.budgetGate) return;
+    if (!entry || entry.budgetGate || entry.stopping) return;
     entry.budgetGate = gate;
     apiLog.info("evolve_budget_exhausted", { cause, gate, runId });
+    // Arm the fallback before awaiting `/stop`: a stalled sidecar must not
+    // leave the run `running` at the cost watermark. The timer is cleared in
+    // `drive`'s finally once the run settles.
+    this.armBudgetStopDeadline(runId, entry);
     await this.stop(runId, { cause, reason: gate });
+  }
+
+  /** Bound how long a budget-stopped run may wait for a terminal event. */
+  private armBudgetStopDeadline(runId: string, entry: InFlight): void {
+    if (entry.budgetStopTimer) return;
+    const timeoutMs = this.options.budgetStopTimeoutMs ?? BUDGET_STOP_TIMEOUT_MS;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
+    entry.budgetStopTimer = setTimeout(() => {
+      void this.convergeBudgetStop(runId, entry);
+    }, timeoutMs);
+  }
+
+  /** Settle a budget-stopped run when the sidecar never sends a terminal
+   *  event. Revokes spending and aborts the stream before/with the terminal
+   *  write so no further paid work can happen after this bound. */
+  private async convergeBudgetStop(runId: string, entry: InFlight): Promise<void> {
+    if (this.inFlight.get(runId) !== entry) return;
+    const gate = entry.budgetGate;
+    if (!gate || entry.stopCause === "user") return;
+    const current = await this.store.readRun(runId).catch(() => undefined);
+    if (current && !isEvolveRunActive(current.status)) return;
+    apiLog.warn("evolve_budget_stop_timeout", { gate, runId });
+    this.runTokens?.revoke(runId);
+    this.runnerGrants.revoke(runId);
+    entry.stopAborted = true;
+    try {
+      await this.finish(runId, "budget_exhausted", gate);
+    } catch (reason) {
+      apiLog.warn("evolve_run_settle_failed", {
+        reason: reason instanceof Error ? reason.message : String(reason),
+        runId,
+      });
+    } finally {
+      entry.abort.abort();
+    }
   }
 
   /** Check the spend gates after a cost event. */
@@ -894,6 +993,7 @@ export class EvolveOrchestrator {
       case "search_finished": {
         const entry = this.inFlight.get(runId);
         const gate = entry?.budgetGate;
+        const budgetWon = gate !== undefined && entry?.stopCause !== "user";
         // The run record has always counted expansions dispatched, and the
         // sidecar now names that same population explicitly as `attempts`.
         // Prefer it at the terminal event: a resumed or replayed stream can
@@ -912,9 +1012,12 @@ export class EvolveOrchestrator {
           });
         }
         const reported = event.status === "running" || event.status === "pending" ? "failed" : event.status;
-        // A budget-tripped run reaches the sidecar as an ordinary stop; the
-        // control plane is the only side that knows why it was asked to stop.
-        const status = gate && reported === "stopped" ? "budget_exhausted" : reported;
+        // A budget-tripped run reaches the sidecar as an ordinary stop — or,
+        // when the cost event and completion race, as `succeeded`/`failed`
+        // because the sidecar had already finished. The control plane is the
+        // only side that knows a budget gate fired, so it owns the terminal
+        // status. A user stop that was accepted first is not relabelled.
+        const status = budgetWon ? "budget_exhausted" : reported;
         // Every expansion lost to the provider is a different failure from a
         // search that ran and found nothing: the card must be able to say which.
         // Attempts, not planned: a budget stop leaves planned slots that were
@@ -935,7 +1038,9 @@ export class EvolveOrchestrator {
               ?? gate
               ?? (event.stopReason ? `the search stopped: ${event.stopReason}` : "the search failed before finishing"),
           }
-          : gate;
+          : status === "budget_exhausted"
+            ? gate
+            : undefined;
         await this.finish(runId, status, failure, event.bestNodeIndex ?? undefined);
         return true;
       }
@@ -950,6 +1055,14 @@ export class EvolveOrchestrator {
     failure?: string | EvolveRunFailure,
     bestNodeIndex?: number,
   ): Promise<void> {
+    const entry = this.inFlight.get(runId);
+    // A tripped budget gate must never settle as success (and therefore must
+    // never publish a winner), even if a terminal event raced ahead of the
+    // status mapping above. A user stop accepted first is exempt.
+    if (status === "succeeded" && entry?.budgetGate && entry.stopCause !== "user") {
+      status = "budget_exhausted";
+      failure = entry.budgetGate;
+    }
     const current = await this.store.readRun(runId);
     if (current && !isEvolveRunActive(current.status)) return; // already terminal
     if (bestNodeIndex !== undefined) await this.store.patchRun(runId, { bestNodeIndex });
