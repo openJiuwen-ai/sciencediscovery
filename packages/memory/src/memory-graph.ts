@@ -1172,9 +1172,10 @@ export class MemoryGraphClient {
       id: raw.id as string,
       excerpt: (raw.excerpt as string) ?? "",
       // content_hash (Artifact/SourceFile: content_hash; Code: code_hash) →
-      // contentHash. SourceFile has no version; its content_hash is the
-      // immutable snapshot pointer that Evidence source previews resolve
-      // against. Omitted by the sidecar for labels with no body hash.
+      // contentHash. SourceFile has no version; its content_hash is the latest
+      // recorded snapshot hash that Evidence source previews resolve against
+      // (overwriting re-uploads can refresh it). Omitted by the sidecar for
+      // labels with no body hash.
       ...(typeof raw.content_hash === "string" && raw.content_hash
         ? { contentHash: raw.content_hash }
         : {}),
@@ -1303,7 +1304,8 @@ export class MemoryGraphClient {
         // sourcefile cites: alias → file_id for uploaded non-PDF data files
         // that directly support the claim (SourceFile -[:supports]-> Claim).
         // No version companion (SourceFile has no version); its content_hash
-        // identifies the cited snapshot. Absent → no sourcefile cite.
+        // is the latest recorded snapshot hash for the cite (overwrite
+        // re-uploads can refresh it). Absent → no sourcefile cite.
         ...(input.citesSourceFileAliases ? { cites_source_file_aliases: input.citesSourceFileAliases } : {}),
         // dbrecord cites: alias → "source:identifier" for db-search records
         // that directly support the claim (DbRecord -[:supports]-> Claim). No
