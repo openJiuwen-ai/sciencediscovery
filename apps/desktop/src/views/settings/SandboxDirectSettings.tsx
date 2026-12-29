@@ -13,6 +13,9 @@
 // limitations under the License.
 
 import { useSeatbeltStatus, useShellDirectExecution } from "../../app/shell-bridge.js";
+import { useEffect, useState } from "react";
+import { getExecutionProvider, type ExecutionProviderReport } from "../../api/settings.js";
+import type { ApiClient } from "../../api/client.js";
 import { TEXT } from "../../text.js";
 import { Group, Row, Switch } from "./rows.js";
 
@@ -54,19 +57,75 @@ import { Group, Row, Switch } from "./rows.js";
  * status) OR for a win32 shell once the probe answered (status only). A
  * plain browser, Linux and a win32 shell whose probe has not answered yet
  * render nothing — a settings page cannot state a sandbox nobody probed.
+ *
+ * [W2/B5] The row reads the ROUTER's capability as a second input. The
+ * shell verdict is this session's own probe (the fact the user needs),
+ * but the router's aggregate is what the stack's executions actually
+ * route through: a session whose probe passed while the router answers
+ * `sandboxed: false` (a dead launcher the Runner fell back from, a probe
+ * the API-side aggregate never confirmed) must not paint the green
+ * sentence — the row says the router reports no sandbox instead. The
+ * failed verdict and the attached/optedOut modes keep their existing
+ * branch order; only the ok branch consults the router. `client` may be
+ * absent in tests/embedded contexts; the row then stays on the shell
+ * verdict alone (no call, no new failure mode).
  */
-export function SandboxDirectSettings() {
+interface Props {
+  /** The settings API client; when absent the router input is skipped. */
+  client?: ApiClient;
+}
+
+export function SandboxDirectSettings({ client }: Props = {}) {
   const direct = useShellDirectExecution();
   const { status: sandbox } = useSeatbeltStatus();
   const windows = sandbox?.platform === "win32";
+  // W2/B5: the router's live verdict, one read on mount (the probe caches
+  // server-side; a re-read only happens when the page re-mounts). Not
+  // `remember`-cached: a stale cached verdict must never decide this row.
+  // The pull is gated on the block actually rendering: a hidden block
+  // (plain browser, Linux, a shell that has not answered yet) must not
+  // consume a request — a stubbed page hands out answers in queue order,
+  // and a request from a block that paints nothing would starve the next
+  // row of the answer it queued. `direct.available` and `windows` are
+  // read inside the effect too: they are the render gate's own inputs,
+  // so the request's lifecycle follows exactly what the user sees.
+  const shouldRender = direct.available || windows;
+  const [routerReport, setRouterReport] = useState<ExecutionProviderReport | undefined>(undefined);
+  useEffect(() => {
+    if (!client || !shouldRender) return;
+    let cancelled = false;
+    getExecutionProvider(client).then(
+      (report) => { if (!cancelled) setRouterReport(report); },
+      () => { /* an unreachable router leaves the row on the shell verdict */ },
+    );
+    return () => { cancelled = true; };
+  }, [client, shouldRender]);
+  // Only a settled answer counts; a loading/error state must not flip the
+  // row off its verdict — the router input augments, it never gates. The
+  // optional chain also absorbs a malformed report (no `capability`
+  // object): an uninterpretable router answer is no answer, so the row
+  // stays on the shell verdict instead of crashing on a field nobody
+  // promised (old clients, stubbed tests, a future report shape).
+  const routerSandboxed = routerReport?.capability?.sandboxed ?? null;
   const okSentence = windows
     ? TEXT.settings.network.sandbox.status.okWindows
     : TEXT.settings.network.sandbox.status.ok;
   const failedSentence = windows
     ? TEXT.settings.network.sandbox.status.failedWindows
     : TEXT.settings.network.sandbox.status.failed;
+  // [F41] The cause and the attached copy fork by platform: the shared
+  // failCause table carries macOS semantics (sandbox-exec/Seatbelt/MDM),
+  // while Windows spawn-error/exit-code mean a missing launcher and an
+  // inconclusive probe; the attached sentence's stop route must name the
+  // tool the platform has (Task Manager, not Activity Monitor).
+  const failCauseTable = windows
+    ? TEXT.settings.network.sandbox.status.failCauseWindows
+    : TEXT.settings.network.sandbox.status.failCause;
+  const attachedSentence = windows
+    ? TEXT.settings.network.sandbox.status.attachedWindows
+    : TEXT.settings.network.sandbox.status.attached;
 
-  return direct.available || windows ? (
+  return shouldRender ? (
     <Group heading={TEXT.settings.network.sandbox.directExecution.heading}>
       {/* [U5c] The status row. [F16] The row's state is derived from BOTH
           inputs — the probe verdict AND the session's effective mode —
@@ -92,7 +151,7 @@ export function SandboxDirectSettings() {
       {sandbox ? (
         sandbox.kind === "failed" ? (
           <Row
-            hint={`${failedSentence} ${TEXT.settings.network.sandbox.status.failCause[sandbox.detail.failCode] ?? ""}`.trim()}
+            hint={`${failedSentence} ${failCauseTable[sandbox.detail.failCode] ?? ""}`.trim()}
             tone="status"
             title={TEXT.settings.network.sandbox.status.field}
           >
@@ -108,7 +167,7 @@ export function SandboxDirectSettings() {
           </Row>
         ) : sandbox.modeKnown === false ? (
           <Row
-            hint={TEXT.settings.network.sandbox.status.attached}
+            hint={attachedSentence}
             tone="status"
             title={TEXT.settings.network.sandbox.status.field}
           >
@@ -119,6 +178,23 @@ export function SandboxDirectSettings() {
             hint={direct.enabled
               ? TEXT.settings.network.sandbox.status.optedOut
               : TEXT.settings.network.sandbox.status.optedOutSwitchOff}
+            tone="status"
+            title={TEXT.settings.network.sandbox.status.field}
+          >
+            <span className="sandbox-status-dot" data-kind="opted-out" aria-hidden="true" />
+          </Row>
+        ) : routerSandboxed === false ? (
+          // [W2/B5] The session's own probe passed, but the router's live
+          // aggregate says the stack's executions are NOT sandboxed (a
+          // fallen-back Runner, a probe the API-side router never
+          // confirmed). The green sentence would state what the routing
+          // layer disproves; the row says what the router reported
+          // instead, with the way back named by the same repair route as
+          // the failed branch.
+          <Row
+            hint={windows
+              ? TEXT.settings.network.sandbox.status.routerUnsandboxedWindows
+              : TEXT.settings.network.sandbox.status.routerUnsandboxed}
             tone="status"
             title={TEXT.settings.network.sandbox.status.field}
           >

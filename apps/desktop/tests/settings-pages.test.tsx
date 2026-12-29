@@ -728,6 +728,101 @@ describe("[U5c] the sandbox status row (settings-only surface)", () => {
     assert.ok(!json.includes("is-stack"), "the status row must not use the stack layout");
   });
 
+  it("[W2/B5] says router-unsandboxed when the probe passed but the router reports no sandbox", async () => {
+    // The W2 contradiction: this session's own probe passed, yet the routing
+    // layer's live aggregate says the stack's executions run unsandboxed (a
+    // fallen-back Runner). The row must not paint the green sentence — it
+    // reports what the router said. A stub client answers the route with
+    // sandboxed:false; the bridge answer is the passing probe.
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      sdShell: {
+        directExecution: { get: async () => ({ available: false, enabled: false }) },
+        seatbeltStatus: async () => ({ kind: "ok", platform: "win32", directActive: false, modeKnown: true }),
+      },
+    };
+    let tree: import("react-test-renderer").ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        tree = create(<SandboxDirectSettings client={{
+          request: async () => ({ capability: { provider: "windows-direct", sandboxed: false }, providers: [] }),
+        } as never} />);
+      });
+      const json = JSON.stringify(tree?.toJSON());
+      assert.ok(json.includes('"data-kind":"opted-out"'), "the dot must carry the amber tone for a router-unsandboxed stack");
+      assert.ok(json.includes(TEXT.settings.network.sandbox.status.routerUnsandboxedWindows),
+        "the router-unsandboxed sentence is missing from the hint");
+      assert.ok(!json.includes('"data-kind":"ok"'), "the green dot must not render when the router disproves the sandbox");
+      assert.ok(!json.includes(TEXT.settings.network.sandbox.status.okWindows), "the green sentence must not render when the router disproves the sandbox");
+    } finally {
+      (globalThis as { window?: unknown }).window = previousWindow;
+    }
+  });
+
+  it("[W2/B5] keeps the green line when the router confirms the sandbox", async () => {
+    // The agreeing case: probe passed, router's aggregate says sandboxed —
+    // the row is the green sentence, exactly as before the router input
+    // existed. The router input augments the ok branch; it never gates the
+    // failed/attached/optedOut branches.
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      sdShell: {
+        directExecution: { get: async () => ({ available: false, enabled: false }) },
+        seatbeltStatus: async () => ({ kind: "ok", platform: "win32", directActive: false, modeKnown: true }),
+      },
+    };
+    let tree: import("react-test-renderer").ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        tree = create(<SandboxDirectSettings client={{
+          request: async () => ({ capability: { provider: "windows-direct", sandboxed: true }, providers: [] }),
+        } as never} />);
+      });
+      const json = JSON.stringify(tree?.toJSON());
+      assert.ok(json.includes('"data-kind":"ok"'), "the green dot must render when the router confirms the sandbox");
+      assert.ok(json.includes(TEXT.settings.network.sandbox.status.okWindows), "the ok sentence is missing");
+    } finally {
+      (globalThis as { window?: unknown }).window = previousWindow;
+    }
+  });
+
+  it("[W2/B5] no client keeps the verdict-only behavior (the router input never gates the row)", async () => {
+    // Embedded/test contexts render the block without a client: the router
+    // pull rejects, `value` stays undefined, routerSandboxed is null — the
+    // row renders from the shell verdict alone, same as before W2/B5.
+    const json = await renderedStatus({ kind: "ok", platform: "win32", directActive: false, modeKnown: true });
+    assert.ok(json.includes('"data-kind":"ok"'), "the green dot must render without a client");
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.okWindows), "the ok sentence must render without a client");
+  });
+
+  it("[W2/B5] a malformed report (no capability object) does not crash the row", async () => {
+    // The defensive seam the CI crash exposed: a stubbed or legacy client
+    // may answer the route without a `capability` object. An
+    // uninterpretable router answer is no answer — the row must stay on
+    // the shell verdict (green), not throw "reading 'sandboxed' of
+    // undefined" and take the whole worker down with it.
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      sdShell: {
+        directExecution: { get: async () => ({ available: false, enabled: false }) },
+        seatbeltStatus: async () => ({ kind: "ok", platform: "win32", directActive: false, modeKnown: true }),
+      },
+    };
+    let tree: import("react-test-renderer").ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        tree = create(<SandboxDirectSettings client={{
+          request: async () => ({ providers: [] }),
+        } as never} />);
+      });
+      const json = JSON.stringify(tree?.toJSON());
+      assert.ok(json.includes('"data-kind":"ok"'), "the green dot must render when the router answer is uninterpretable");
+      assert.ok(json.includes(TEXT.settings.network.sandbox.status.okWindows), "the ok sentence must render when the router answer is uninterpretable");
+    } finally {
+      (globalThis as { window?: unknown }).window = previousWindow;
+    }
+  });
+
   it("[F16] says opted-out — NOT sandboxed — when the stack runs direct with a passing probe", async () => {
     // The ordinary opt-in path: the switch was on at spawn, the probe
     // passed, the session runs direct. A row that claims "sandboxed" here
@@ -889,6 +984,56 @@ describe("[U5c] the sandbox status row (settings-only surface)", () => {
       directActive: true, modeKnown: true,
     }, false, false);
     assert.ok(json.includes(TEXT.settings.network.sandbox.status.failCause.timeout), "the timeout cause must be localized");
+  });
+
+  // [F41] Windows renders its own cause table: spawn-error on win32 means
+  // the launcher is missing, so the macOS sandbox-exec sentence must not
+  // show, and the Windows sentence must.
+  it("[windows-desktop] a win32 spawn-error renders the Windows cause, never the macOS sandbox-exec one (F41)", async () => {
+    const json = await renderedStatus({
+      kind: "failed", platform: "win32",
+      reason: "r", diagnostics: ["d"],
+      detail: { failCode: "spawn-error", spawnError: "ENOENT sdbox.exe" },
+      directActive: true, modeKnown: true,
+    }, false, false);
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.failCauseWindows["spawn-error"]), "the Windows spawn-error cause must be localized into the hint");
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.status.failCause["spawn-error"]), "the macOS sandbox-exec cause must not show on Windows");
+  });
+
+  // [F41] Same fork for the exit-code cause: on win32 it is an inconclusive
+  // probe, not macOS's MDM/Seatbelt story.
+  it("[windows-desktop] a win32 exit-code renders the Windows cause, never the macOS MDM/Seatbelt one (F41)", async () => {
+    const json = await renderedStatus({
+      kind: "failed", platform: "win32",
+      reason: "r", diagnostics: ["d"],
+      detail: { failCode: "exit-code", exitCode: 3 },
+      directActive: true, modeKnown: true,
+    }, false, false);
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.failCauseWindows["exit-code"]), "the Windows exit-code cause must be localized into the hint");
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.status.failCause["exit-code"]), "the macOS MDM/Seatbelt cause must not show on Windows");
+  });
+
+  // [F41] The attached sentence forks too: a win32 shell that adopted a
+  // running stack must be told to use 任务管理器 (Task Manager), never
+  // Activity Monitor.
+  it("[windows-desktop] a win32 attached verdict names Task Manager, never Activity Monitor (F41)", async () => {
+    const json = await renderedStatus({ kind: "ok", platform: "win32", directActive: false, modeKnown: false }, false, false);
+    assert.ok(json.includes(TEXT.settings.network.sandbox.status.attachedWindows), "the Windows attached sentence is missing");
+    assert.ok(!json.includes(TEXT.settings.network.sandbox.status.attached), "the macOS attached sentence (Activity Monitor) must not show on Windows");
+  });
+
+  // [F41] The green Windows sentence states the evolution truth: candidates
+  // are sandboxed on Windows too, so the ok line must not claim they run
+  // outside it.
+  it("[windows-desktop] the okWindows sentence states evolution candidates run sandboxed, not outside (F41)", async () => {
+    const zhOk = TEXT.settings.network.sandbox.status.okWindows;
+    setLanguage("en");
+    try {
+      const json = await renderedStatus({ kind: "ok", platform: "win32", directActive: false, modeKnown: true }, false, false);
+      assert.ok(json.includes("evolution candidates"), "the ok line still names evolution candidates");
+      assert.ok(!json.includes("run outside"), "[F41] the Windows ok line must not claim evolution candidates run outside the sandbox");
+    } finally { setLanguage("zh-CN"); }
+    assert.ok(!zhOk.includes("不在沙箱内"), "[F41] the zh Windows ok line must not claim candidates run outside the sandbox");
   });
 
   it("[windows-desktop] a win32 shell whose probe has not answered renders nothing", async () => {
