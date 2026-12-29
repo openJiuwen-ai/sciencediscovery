@@ -501,7 +501,7 @@ export function createPlatformServices(
    * probe, pre-flight, the frozen scoring — because the agent is the designer
    * and never the authority on whether its own scoring can rank.
    */
-  const evolveRuntimeFactory: EvolveRuntimeFactory = (turn) => !evolveAvailability.ready ? undefined : ({
+  const createEvolveRuntime: EvolveRuntimeFactory = (turn) => !evolveAvailability.ready ? undefined : ({
     approvalMode: turn.approvalMode,
     // Read before the spend checkpoint. The same function that prices the run
     // answers here, so the number the agent shows the user is the number the
@@ -637,6 +637,10 @@ export function createPlatformServices(
       stop: (id) => evolveOrchestrator.stop(id),
       isActive: isEvolveRunActive,
     }),
+  });
+
+  const evolveRuntimeFactory: EvolveRuntimeFactory = Object.assign(createEvolveRuntime, {
+    ensureReady: async () => (await evolveAvailability.refresh()).state === "ready",
   });
 
   return {

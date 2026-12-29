@@ -15,6 +15,7 @@
 import { randomUUID } from "node:crypto";
 
 export const EVOLVE_UNINITIALIZED = "Evolve is not initialized. Select Init Evolve to download and install it.";
+export const EVOLVE_NOT_READY_MESSAGE = "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.";
 export class EvolveUnavailableError extends Error {
   readonly code = "EVOLVE_UNAVAILABLE";
 }

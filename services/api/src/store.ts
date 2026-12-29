@@ -9873,6 +9873,31 @@ export class SessionStore {
     });
   }
 
+  /** Fail a still-queued run before execution with a recorded reason.
+   *
+   *  Used when dispatch can no longer perform the turn (for example the evolve
+   *  runtime is not ready). The prompt and the rest of the queued request stay
+   *  on the failed record so the message remains recoverable; only the
+   *  delivery press marks are spent, because a failed row no longer waits in
+   *  the queue. Returns undefined when the run already left the queue. */
+  async failQueuedSessionRun(sessionId: string, runId: string, error: string): Promise<SessionRun | undefined> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    const failed = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+      const index = runs.findIndex((entry) => entry.id === runId);
+      if (index < 0) throw new SessionStoreHttpError("Run not found", 404);
+      const run = runs[index]!;
+      if (run.status !== "queued") return undefined;
+      delete run.sendNowRequestedAt;
+      delete run.deliveryMessageId;
+      run.error = error;
+      run.finishedAt = new Date().toISOString();
+      run.status = "failed";
+      return structuredClone(run);
+    });
+    if (failed !== undefined) this.indexActiveRun(sessionId, failed);
+    return failed;
+  }
+
   /** The queue row's ↑ key. Marks a still-queued run as wanted now.
    *
    *  Nothing about the run's place changes: `status` stays `queued` and

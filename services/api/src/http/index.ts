@@ -24,6 +24,7 @@ import { createResearchSnapshots, type ImportedPackageSource } from "../research
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
 import { isEvidenceSessionReadOnly, refusesMatchingGrant } from "@sciencediscovery/schema";
 import { isEvolveCommand } from "@sciencediscovery/evolve";
+import { EVOLVE_NOT_READY_MESSAGE } from "../evolution/availability.js";
 import { handleExecutionReadiness } from "./execution-readiness.js";
 import { prepareSkillSandbox } from "../skill-sandbox.js";
 import { cancelGitSkillImportJob, getGitSkillImportJob, startGitSkillImportJob } from "../skill-import-jobs.js";
@@ -62,8 +63,6 @@ import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-setti
 import { drainRecordingWork } from "../agent-run/recording-wait.js";
 import { dirname, join, resolve } from "node:path";
 import { listSshKeyFiles } from "../ssh-key-files.js";
-
-const EVOLVE_NOT_READY_MESSAGE = "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.";
 
 type ResearchPackageInspectionCacheEntry = {
   projectId: string; directory: string; packageFile: string; sizeBytes: number;
@@ -5627,7 +5626,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               throw new ApiStatusError(409, "This backend cannot deliver or steer queued messages",
                 "DELIVER_NOT_ACCEPTED", { reason: "unsupported_backend" });
             }
-            sendJson(response, 200, await deliverSessionRunBySteer(store, sessionId, runId));
+            sendJson(response, 200, await deliverSessionRunBySteer(store, sessionId, runId, evolveRuntimeFactory));
             return;
           }
         }

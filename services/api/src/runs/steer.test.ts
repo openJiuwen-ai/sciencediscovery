@@ -22,7 +22,7 @@ import type { ChatMessage, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
 import { isRunnableQueuedRun, SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
-import { deliverSessionRunBySteer, isSteerReplayable, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns, rejectUndeliveredSteers, replayableMessages, steerSessionRun } from "./index.js";
+import { deliverSessionRunBySteer, isSteerReplayable, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns, rejectUndeliveredSteers, replayableMessages, steerSessionRun, type EvolveRuntimeFactory } from "./index.js";
 import { getSteerInbox, MAX_STEER_CHARS_PER_RUN, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -634,6 +634,36 @@ async function recoverAfterRestart(root: string): Promise<SessionStore> {
   await recoverSessionRuns(store);
   return store;
 }
+
+test("steer delivery of a queued evolve design fails the row with the readiness error without steering the active turn", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "evolve-unready");
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, { prompt: evolveContent });
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  try {
+    const evolve: EvolveRuntimeFactory = Object.assign(() => undefined, { ensureReady: async () => false });
+    const delivered = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id, evolve);
+    assert.equal(delivered.status, "failed");
+    assert.equal(delivered.error,
+      "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+    assert.equal(delivered.prompt, evolveContent, "the queued prompt remains on the failed record for retry");
+    assert.equal(delivered.consumedByRunId, undefined, "the active turn did not consume the design");
+    assert.equal(delivered.userMessageId, undefined, "no steer message was written");
+    assert.equal(delivered.deliveryMessageId, undefined);
+    assert.equal(delivered.sendNowRequestedAt, undefined);
+    const messages = await fixture.store.readMessages(fixture.session.id);
+    assert.equal(messages.length, 0, "no steer or user message reached the active turn");
+    assert.equal(inbox.pending().length, 0, "nothing was queued into the active steering inbox");
+    const events = await fixture.store.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(events.some((record) => record.event.type === "run.status"
+      && record.event.status === "failed" && record.event.reason === delivered.error));
+    assert.ok(!events.some((record) => record.event.type === "run.steer.applied"));
+  } finally {
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
 
 test("restart recovery requeues a steer-claimed row when the process died before writing the steer", async (context) => {
   const fixture = await steerRecoveryFixture(context, "claim-before-message");

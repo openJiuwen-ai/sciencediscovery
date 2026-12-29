@@ -53,7 +53,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
-import type { EvolveToolRuntime } from "@sciencediscovery/evolve";
+import { isEvolveCommand, type EvolveToolRuntime } from "@sciencediscovery/evolve";
+import { EVOLVE_NOT_READY_MESSAGE } from "../evolution/availability.js";
 import { RefStore, VersionStore, type TrajectoryStep } from "@sciencediscovery/cas";
 import { agentHeadName } from "../native-agent/versioning.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
@@ -1099,7 +1100,65 @@ export function artifactDeclarationBindingOptions(input: {
  * makes that omission a compile error while still letting a deployment without
  * the evolve sidecar pass `undefined` and offer nothing.
  */
-export type EvolveRuntimeFactory = (context: EvolveTurnContext) => EvolveToolRuntime | undefined;
+export type EvolveRuntimeFactory = ((context: EvolveTurnContext) => EvolveToolRuntime | undefined) & {
+  /** Re-read the runtime's availability for queue dispatch gates, so a queued
+   *  design command cannot start a paid model turn after the runtime falls over. */
+  ensureReady?: () => Promise<boolean>;
+};
+
+/** Why a queued evolve command may not start right now, or `undefined` when
+ *  the runtime is ready or the prompt is not an evolve command. */
+async function evolveDispatchRefusal(
+  evolve: EvolveRuntimeFactory | undefined,
+  content: string | undefined,
+): Promise<string | undefined> {
+  if (typeof content !== "string" || !isEvolveCommand(content)) return undefined;
+  if (evolve === undefined) return EVOLVE_NOT_READY_MESSAGE;
+  // A hand-built factory in an embedding/test without the readiness hook keeps
+  // the old behavior; the API's platform factory always attaches it.
+  if (evolve.ensureReady === undefined) return undefined;
+  try {
+    return await evolve.ensureReady() ? undefined : EVOLVE_NOT_READY_MESSAGE;
+  } catch {
+    return EVOLVE_NOT_READY_MESSAGE;
+  }
+}
+
+/** Fail a queued run before execution with a recorded reason. The prompt and
+ *  request stay on the record for retry; no message is written and no model
+ *  turn starts. */
+async function failQueuedRunBeforeExecution(
+  store: SessionStore,
+  sessionId: string,
+  runId: string,
+  message: string,
+): Promise<SessionRun | undefined> {
+  const failed = await store.failQueuedSessionRun(sessionId, runId, message);
+  if (failed === undefined) return undefined;
+  endChatTiming(runId);
+  runLog.warn("run_failed_before_execution", { errorMessage: message, runId, sessionId });
+  try {
+    await publishRunEvent(store, sessionId, runId, {
+      error: message,
+      errorCode: classifyRunFailure(new Error(message)),
+      files: await terminalWorkspaceFiles(store, sessionId),
+      type: "run.failed",
+    });
+    await publishRunEvent(store, sessionId, runId, {
+      reason: message,
+      run: failed,
+      status: failed.status,
+      type: "run.status",
+    });
+  } catch (error) {
+    runLog.warn("run_failure_event_publish_failed", {
+      errorMessage: shortErrorMessage(runFailureMessage(error)),
+      runId,
+      sessionId,
+    });
+  }
+  return failed;
+}
 
 /** What the capability needs from the turn that is running it. */
 export interface EvolveTurnContext {
@@ -2140,6 +2199,11 @@ async function executeAgentRun(
           // leaves the sentence recoverable rather than lost or doubled.
           const claimed = await store.claimSessionRunDelivery(sessionId, entry.id);
           if (claimed === undefined || claimed.deliveryMessageId === undefined) continue;
+          const evolveRefusal = await evolveDispatchRefusal(evolve, entry.prompt);
+          if (evolveRefusal !== undefined) {
+            await failQueuedRunBeforeExecution(store, sessionId, entry.id, evolveRefusal);
+            continue;
+          }
           // A queued message consumed by the running answer never starts its own
           // run, so this is its only chance to register composer local context
           // on the Session. Validate the references again (the targets may have
@@ -5165,6 +5229,7 @@ export async function deliverSessionRunBySteer(
   store: SessionStore,
   sessionId: string,
   runId: string,
+  evolve?: EvolveRuntimeFactory,
 ): Promise<SessionRun> {
   const key = `${sessionId}\n${runId}`;
   const inFlight = queuedSteerDeliveries.get(key);
@@ -5175,6 +5240,14 @@ export async function deliverSessionRunBySteer(
     if (!target) throw new ApiStatusError(404, "Run not found");
     if (target.status !== "queued" || target.userMessageId !== undefined || target.consumedByRunId !== undefined) {
       return target;
+    }
+    const evolveRefusal = await evolveDispatchRefusal(evolve, target.prompt);
+    if (evolveRefusal !== undefined) {
+      const failed = await failQueuedRunBeforeExecution(store, sessionId, runId, evolveRefusal);
+      if (failed !== undefined) return failed;
+      const current = await store.getSessionRun(sessionId, runId);
+      if (!current) throw new ApiStatusError(404, "Run not found");
+      return current;
     }
     const runs = await store.listSessionRuns(sessionId);
     // A blocked turn is still alive and waiting on a decision, not a steer
@@ -5712,6 +5785,12 @@ export function scheduleSessionRuns(
         const canWake = store.notifications.canWake(sessionId);
         const next = runs.find((run) => isRunnableQueuedRun(run, canWake));
         if (!next) return;
+        const evolveRefusal = await evolveDispatchRefusal(evolve, queuedRunMessage(next).content);
+        if (evolveRefusal !== undefined) {
+          await failQueuedRunBeforeExecution(store, sessionId, next.id, evolveRefusal);
+          currentRun = undefined;
+          continue;
+        }
         currentRun = next;
         // [SD-PERF] api run-schedule enter (see the comment block above):
         // fired on every queued run — closed by sdPerfScheduleClose() on

@@ -1691,6 +1691,205 @@ test("POST messages refuses /evolve-design while Evolve is unready without side 
   "ordinary chat still reached the model");
 });
 
+test("a queued /evolve-design run fails before dispatch without a model call when Evolve readiness is lost", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `evolve-queue-gate-${randomUUID()}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const requests: Array<{ messages?: Array<{ content?: unknown; role?: string }>; model?: string }> = [];
+  const modelServer = await startTextModel(context, true, { requests, responseText: "Active run answered." });
+  const control = await startEvolveControlFixture(context);
+  const { origin } = await startTestApi(context, tempRoot, undefined, {
+    evolve: { url: "", internalToken: "", controlUrl: control.controlUrl, controlToken: control.controlToken },
+  });
+  const model = await createTestModel(origin, {
+    baseUrl: modelServer.baseUrl,
+    model: "evolve-queue-gate-model",
+    name: "Evolve queue gate model",
+  });
+  const headers = { ...authorization, "content-type": "application/json" };
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve queue gate" }), headers, method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Evolve queue gate session" }), headers, method: "POST",
+  });
+  const sessionId = session.body.id;
+
+  const active = await jsonRequest<SessionRun>(`${origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content: "Hold the active turn." }), headers, method: "POST",
+  });
+  assert.equal(active.response.status, 201);
+  await waitForRunStatus(origin, sessionId, active.body.id, "running");
+  await modelServer.requested;
+
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  const queuedWire = await fetch(`${origin}/api/sessions/${sessionId}/messages`, {
+    body: JSON.stringify({ content: evolveContent }), headers, method: "POST",
+  });
+  assert.equal(queuedWire.status, 200);
+  const queuedWireText = queuedWire.text();
+  const listed = await waitUntil(
+    () => jsonRequest<SessionRun[]>(`${origin}/api/sessions/${sessionId}/runs`, { headers: authorization }),
+    ({ body }) => body.some((run) => run.prompt === evolveContent),
+    { description: "the evolve design run to queue behind the active turn", describe: ({ body }) => JSON.stringify(body) },
+  );
+  const queued = listed.body.find((run) => run.prompt === evolveContent)!;
+  assert.equal(queued.status, "queued");
+  assert.equal(requests.length, 1, "only the active turn reached the model while the design waited");
+
+  // The runtime falls over before the queued design is dispatched.
+  control.setReady(false);
+  modelServer.release();
+  await waitForRunStatus(origin, sessionId, active.body.id, "completed");
+  const failed = await waitForRunStatus(origin, sessionId, queued.id, "failed");
+  assert.equal(failed.error,
+    "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+  assert.equal(failed.prompt, evolveContent, "the queued prompt remains on the failed record for retry");
+  assert.equal(failed.startedAt, undefined, "the refused run never started executing");
+  assert.ok(failed.finishedAt, "the failed run has a terminal timestamp");
+  assert.equal(failed.userMessageId, undefined, "no message was written for the refused design");
+  assert.equal(failed.sendNowRequestedAt, undefined);
+  assert.equal(requests.length, 1, "the refused evolve design made no model call");
+  assert.ok(!requests.some((request) => request.messages?.some((message) =>
+    message.role === "user" && typeof message.content === "string" && message.content.includes("/evolve-design"))),
+  "the evolve command was never handed to the model");
+  const detail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+  assert.ok(!detail.body.messages.some((message) => message.content.includes("/evolve-design")),
+    "no transcript row was written for the refused design");
+  const events = await listRunEvents(origin, sessionId, queued.id);
+  assert.ok(!events.some((record) => record.event.type === "run.started"),
+    "the scheduler never moved the refused design to running");
+  assert.ok(events.some((record) => record.event.type === "run.status" && record.event.status === "failed"),
+    "the queued run's wire reports a terminal failure");
+  const ended = await Promise.race([
+    queuedWireText.then((text) => ({ text, ended: true })),
+    delay(5000).then(() => ({ text: "", ended: false })),
+  ]);
+  assert.ok(ended.ended, "the queued submit's SSE closes on the terminal failure");
+  assert.ok(parseSseEvents(ended.text).some((event) => event.type === "run.status" && event.status === "failed"));
+});
+
+test("a queued /evolve-design boundary delivery fails without writing a message or calling the model when unready", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `evolve-delivery-gate-${randomUUID()}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const requests: Array<{ messages?: Array<{ content?: unknown; role?: string }>; model?: string }> = [];
+  const modelServer = await startTextModel(context, true, { requests, responseText: "Active run answered." });
+  const control = await startEvolveControlFixture(context);
+  const { origin } = await startTestApi(context, tempRoot, undefined, {
+    evolve: { url: "", internalToken: "", controlUrl: control.controlUrl, controlToken: control.controlToken },
+  });
+  const model = await createTestModel(origin, {
+    baseUrl: modelServer.baseUrl,
+    model: "evolve-delivery-gate-model",
+    name: "Evolve delivery gate model",
+  });
+  const headers = { ...authorization, "content-type": "application/json" };
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve delivery gate" }), headers, method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Evolve delivery gate session" }), headers, method: "POST",
+  });
+  const sessionId = session.body.id;
+
+  const active = await jsonRequest<SessionRun>(`${origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content: "Hold the active turn." }), headers, method: "POST",
+  });
+  assert.equal(active.response.status, 201);
+  await waitForRunStatus(origin, sessionId, active.body.id, "running");
+  await modelServer.requested;
+
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  const queued = await jsonRequest<SessionRun>(`${origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content: evolveContent }), headers, method: "POST",
+  });
+  assert.equal(queued.response.status, 201);
+  assert.equal(queued.body.status, "queued");
+
+  control.setReady(false);
+  const delivery = await jsonRequest<SessionRun>(
+    `${origin}/api/sessions/${sessionId}/runs/${queued.body.id}/deliver`,
+    { headers, method: "POST" },
+  );
+  assert.equal(delivery.response.status, 200);
+  const failed = await waitUntil(
+    () => jsonRequest<SessionRun>(`${origin}/api/sessions/${sessionId}/runs/${queued.body.id}`, { headers: authorization }),
+    ({ body }) => body.status === "failed",
+    { description: "the unready evolve delivery to fail the queued run", describe: ({ body }) => JSON.stringify(body) },
+  );
+  assert.equal(failed.body.error,
+    "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+  assert.equal(failed.body.prompt, evolveContent, "the queued prompt stays recoverable on the failed record");
+  assert.equal(failed.body.userMessageId, undefined, "no delivered message was written");
+  assert.equal(failed.body.deliveryMessageId, undefined, "the claimed delivery id was cleared");
+  assert.equal(failed.body.sendNowRequestedAt, undefined);
+  assert.equal(failed.body.consumedByRunId, undefined, "the active turn did not consume the design");
+  const detail = await jsonRequest<SessionDetail>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+  assert.ok(!detail.body.messages.some((message) => message.content.includes("/evolve-design")),
+    "the boundary delivery wrote no transcript row");
+  assert.equal(requests.length, 1, "no model call was made for the refused delivery");
+
+  modelServer.release();
+  await waitForRunStatus(origin, sessionId, active.body.id, "completed");
+  assert.equal(requests.length, 1, "finishing the active turn still makes no evolve model call");
+});
+
+test("send-now dispatch of a queued /evolve-design run fails before execution while unready", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `evolve-send-now-gate-${randomUUID()}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const requests: Array<{ messages?: Array<{ content?: unknown; role?: string }>; model?: string }> = [];
+  const modelServer = await startTextModel(context, true, { requests, responseText: "Active run answered." });
+  const control = await startEvolveControlFixture(context);
+  const { origin } = await startTestApi(context, tempRoot, undefined, {
+    evolve: { url: "", internalToken: "", controlUrl: control.controlUrl, controlToken: control.controlToken },
+  });
+  const model = await createTestModel(origin, {
+    baseUrl: modelServer.baseUrl,
+    model: "evolve-send-now-gate-model",
+    name: "Evolve send-now gate model",
+  });
+  const headers = { ...authorization, "content-type": "application/json" };
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve send-now gate" }), headers, method: "POST",
+  });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title: "Evolve send-now gate session" }), headers, method: "POST",
+  });
+  const sessionId = session.body.id;
+  const active = await jsonRequest<SessionRun>(`${origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content: "Hold the active turn." }), headers, method: "POST",
+  });
+  assert.equal(active.response.status, 201);
+  await waitForRunStatus(origin, sessionId, active.body.id, "running");
+  await modelServer.requested;
+
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  const queued = await jsonRequest<SessionRun>(`${origin}/api/sessions/${sessionId}/runs`, {
+    body: JSON.stringify({ content: evolveContent }), headers, method: "POST",
+  });
+  assert.equal(queued.response.status, 201);
+  assert.equal(queued.body.status, "queued");
+
+  control.setReady(false);
+  const pressed = await jsonRequest<SessionRun>(
+    `${origin}/api/sessions/${sessionId}/runs/${queued.body.id}/send-now`,
+    { headers, method: "POST" },
+  );
+  assert.equal(pressed.response.status, 200);
+  assert.equal(pressed.body.directSend, true);
+
+  modelServer.release();
+  await waitForRunStatus(origin, sessionId, active.body.id, "completed");
+  const failed = await waitForRunStatus(origin, sessionId, queued.body.id, "failed");
+  assert.equal(failed.error,
+    "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+  assert.equal(failed.prompt, evolveContent, "send-now preserves the queued prompt on the failed record");
+  assert.equal(failed.startedAt, undefined, "send-now did not start the refused design");
+  assert.equal(requests.length, 1, "send-now made no model call for the refused design");
+});
+
 test("authenticated proxy REST returns complete settings URLs and manages MCP policies", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `proxy-api-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
@@ -2286,6 +2485,38 @@ async function startSubagentModel(
       specialistId = id;
     },
     subagentStarted,
+  };
+}
+
+/** A fake Evolve control plane whose reported readiness a case can toggle. */
+async function startEvolveControlFixture(
+  context: TestContext,
+  initialReady = true,
+): Promise<{ controlUrl: string; controlToken: string; setReady: (ready: boolean) => void }> {
+  let ready = initialReady;
+  const control = createHttpServer((request, response) => {
+    if ((request.method === "GET" && request.url === "/status")
+      || (request.method === "POST" && request.url === "/init")) {
+      const state = ready ? "ready" : "not_initialized";
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        canInitialize: true,
+        state,
+        ...(ready ? { connection: { url: "http://127.0.0.1:1", internalToken: "synthetic-evolve" } } : {}),
+      }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>((resolveListen) => control.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => {
+    control.close(() => resolveClose());
+    control.closeAllConnections();
+  }));
+  return {
+    controlUrl: `http://127.0.0.1:${(control.address() as AddressInfo).port}`,
+    controlToken: "synthetic-evolve-control",
+    setReady: (next) => { ready = next; },
   };
 }
 
