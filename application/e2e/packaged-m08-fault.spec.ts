@@ -172,15 +172,17 @@ async function startRun(testInfo: TestInfo, caseId: string): Promise<Run> {
   } catch (error) {
     await client?.close().catch(() => undefined);
     await model?.stop().catch(() => undefined);
+    rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
     throw error;
   }
 }
 
-async function stopRun(run: Pick<Run, "client" | "model"> | undefined): Promise<void> {
+async function stopRun(run: Pick<Run, "root" | "client" | "model"> | undefined): Promise<void> {
   if (!run) return;
   await run.client.close().catch(() => undefined);
   await run.model.stop().catch(() => undefined);
   await waitForM08PortsFree(M08_PORT_EPOCH, 30_000).catch(() => undefined);
+  rmSync(run.root, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
 }
 
 async function assertSourceUnchanged(run: Run): Promise<void> {
