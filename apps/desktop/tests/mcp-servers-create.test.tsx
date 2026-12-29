@@ -113,7 +113,7 @@ function textInputs(root: ReactTestInstance): ReactTestInstance[] {
 }
 
 test("MCP-UI3-02 card enablement persists into editing without losing secrets or legacy arguments", async () => {
-  const api = fakeClient({ servers: [server({ enabled: false, env: { TOKEN: null }, args: ["echo.mjs", "", "  exact  "] })] });
+  const api = fakeClient({ servers: [server({ command: "node", enabled: false, env: { TOKEN: null }, args: ["echo.mjs", "", "  exact  "] })] });
   const renderer = await mount(api);
   try {
     const toggle = () => renderer.root.findAll((node) => node.type === "button" && node.props.role === "switch"
@@ -359,6 +359,83 @@ test("saving the create form without a name says so instead of doing nothing", a
   renderer.unmount();
 });
 
+test("a whitespace-only STDIO command is rejected before creating a server", async () => {
+  const api = fakeClient();
+  const renderer = await mount(api);
+  try {
+    await openManual(renderer);
+    const input = (label: string) => renderer.root.findByProps({ "aria-label": label });
+    await act(async () => { input(t.name).props.onChange({ target: { value: "Files" } }); });
+    await act(async () => { input(t.transport).props.onChange({ target: { value: "stdio" } }); });
+    await act(async () => { input(t.command).props.onChange({ target: { value: "   " } }); });
+    await submitForm(renderer);
+    assert.equal(api.calls.filter((call) => call.method === "POST" || call.method === "PUT").length, 0);
+    assert.equal(renderer.root.findAllByType("form").length, 1);
+    assert.equal(text(renderer.root.findByProps({ role: "alert" })), t.commandRequired);
+    await act(async () => { input(t.command).props.onChange({ target: { value: "  node  " } }); });
+    await submitForm(renderer);
+    const posts = api.calls.filter((call) => call.method === "POST" && call.path === "/api/mcp/servers");
+    assert.equal(posts.length, 1);
+    assert.deepEqual(posts[0]!.body, {
+      args: [], authMode: "headers", command: "node", cwd: "", description: "", enabled: false,
+      env: {}, headers: {}, name: "Files", timeoutSeconds: 60, transport: "stdio", url: "",
+    });
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a whitespace-only STDIO command is rejected before editing a server", async () => {
+  const api = fakeClient({ servers: [server({ command: "node" })] });
+  const renderer = await mount(api);
+  try {
+    await openEdit(renderer);
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.command }).props.onChange({ target: { value: "   " } }); });
+    await submitForm(renderer);
+    assert.equal(api.calls.filter((call) => call.method === "POST" || call.method === "PUT").length, 0);
+    assert.equal(renderer.root.findAllByType("form").length, 1);
+    assert.equal(text(renderer.root.findByProps({ role: "alert" })), t.commandRequired);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a whitespace-only STDIO command is rejected in a single imported configuration", async () => {
+  const api = fakeClient();
+  const renderer = await mount(api);
+  try {
+    await openImport(renderer);
+    await act(async () => renderer.root.findByProps({ "aria-label": t.importJson }).props.onChange({ target: { value: JSON.stringify({ mcpServers: { Echo: { command: "   " } } }) } }));
+    await submitForm(renderer);
+    assert.equal(api.calls.filter((call) => call.method === "POST" || call.method === "PUT").length, 0);
+    assert.equal(renderer.root.findAllByType("form").length, 1);
+    assert.equal(text(renderer.root.findByProps({ role: "alert" })), t.commandRequired);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("valid STDIO and HTTP/SSE URL configurations still submit", async () => {
+  const api = fakeClient();
+  const renderer = await mount(api);
+  try {
+    await openManual(renderer);
+    const input = (label: string) => renderer.root.findByProps({ "aria-label": label });
+    await act(async () => { input(t.name).props.onChange({ target: { value: "Stdio" } }); });
+    await act(async () => { input(t.transport).props.onChange({ target: { value: "stdio" } }); });
+    await act(async () => { input(t.command).props.onChange({ target: { value: " node " } }); });
+    await submitForm(renderer);
+
+    for (const [name, transport, url] of [["Http", "http", "https://mcp.test/http"], ["Sse", "sse", "https://mcp.test/sse"]] as const) {
+      await openManual(renderer);
+      await act(async () => { input(t.name).props.onChange({ target: { value: name } }); });
+      await act(async () => { input(t.transport).props.onChange({ target: { value: transport } }); });
+      await act(async () => { input(t.url).props.onChange({ target: { value: url } }); });
+      await submitForm(renderer);
+    }
+
+    const posts = api.calls.filter((call) => call.method === "POST" && call.path === "/api/mcp/servers");
+    assert.deepEqual(posts.map((call) => {
+      const body = call.body as { command: string; transport: string; url: string };
+      return [body.transport, body.command, body.url];
+    }), [["stdio", "node", ""], ["http", "", "https://mcp.test/http"], ["sse", "", "https://mcp.test/sse"]]);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
 test("授权 detaches the popup from this window, and a blocked popup still leaves a link", async () => {
   const opened: Array<{ opener: unknown }> = [];
   const win = globalThis.window as unknown as { open?: (...args: unknown[]) => unknown };
@@ -553,7 +630,7 @@ test("invalid native form constraints prevent a write", async () => {
 
 test("editing another field preserves spaced and empty legacy MCP arguments", async () => {
   const args = ["/srv/my MCP/echo.mjs", "", "--quiet"];
-  const api = fakeClient({ servers: [server({ args })] });
+  const api = fakeClient({ servers: [server({ command: "node", args })] });
   const renderer = await mount(api);
   await openEdit(renderer);
   assert.equal(renderer.root.findByProps({ "aria-label": t.args }).props.value, args.join("\n"));
