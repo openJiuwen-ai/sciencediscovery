@@ -56,6 +56,7 @@ import {
 } from "./packaged-m07-real.ts";
 import { openNewDraftAndSubmit, openWorkspaceArtifacts, prepareElectronRealSession } from "./packaged-windows-real.ts";
 import { openNewSessionThroughUi, type PackagedClientHandle } from "./support.ts";
+import { processEnvironmentOuterSummary } from "../../test/helpers/artifact-provenance.ts";
 
 const tags = ["@real", "@category:e2e", "@tier:l5", "@os:windows", "@arch:amd64", "@model:real", "@sandbox:none"];
 
@@ -273,7 +274,7 @@ async function assertProvenancePanel(dialog: Locator, marker: string): Promise<v
   await expect(execution.locator(".memory-execution-head")).toContainText("退出码 0");
   const environment = execution.locator(".memory-process-environment");
   await expect(environment).toBeVisible({ timeout: 30_000 });
-  const summary = environment.locator("summary");
+  const summary = processEnvironmentOuterSummary(environment);
   await expect(summary).toHaveText(/进程环境（\d+ 个变量）/u);
   await summary.click();
   await expect(environment.locator(".memory-process-environment-row").first()).toBeVisible({ timeout: 10_000 });
