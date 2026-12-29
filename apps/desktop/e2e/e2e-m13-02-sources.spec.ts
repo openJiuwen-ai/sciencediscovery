@@ -201,6 +201,10 @@ test("E2E-M13-15 connector configuration cards settle their lifecycle, reject in
     }
     const body = request.postDataJSON() as JsonRecord;
     if (operation === "/generic-timeout/preview" && request.method() === "POST") {
+      if (body.unexpectedField !== undefined || body.expectedRevision === undefined) {
+        calls.push({ body, operation, status: 400 });
+        return route.fulfill({ status: 400, json: { error: "unsupported malformed configuration field" } });
+      }
       if (body.expectedRevision !== generic.revision) {
         calls.push({ body, operation, status: 409 });
         return route.fulfill({ status: 409, json: { code: "STALE_PREVIEW", error: "stale revision" } });
@@ -309,9 +313,10 @@ test("E2E-M13-15 connector configuration cards settle their lifecycle, reject in
     await page.locator(".side-session-name", { hasText: "Generic config session" }).click();
     const retryCard = page.locator("#configuration-request-generic-timeout");
     await expect(retryCard).toBeVisible();
+    const previewsBeforeRetry = calls.filter((call) => call.operation === "/generic-timeout/preview").length;
     await retryCard.locator('input[name="runnerExecTimeoutMs"]').fill("94000");
     await expect(retryCard.getByRole("button", { name: "Confirm", exact: true })).toBeEnabled();
-    await expect.poll(() => calls.filter((call) => call.operation === "/generic-timeout/preview").length).toBe(2);
+    await expect.poll(() => calls.filter((call) => call.operation === "/generic-timeout/preview").length).toBe(previewsBeforeRetry + 1);
     const decisionsBefore = calls.filter((call) => call.operation === "/generic-timeout/decision").length;
     await retryCard.getByRole("button", { name: "Confirm", exact: true }).evaluate((button) => {
       (button as HTMLButtonElement).click();

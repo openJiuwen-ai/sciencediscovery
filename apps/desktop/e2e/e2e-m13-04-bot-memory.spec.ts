@@ -119,7 +119,7 @@ function cardFor(page: import("@playwright/test").Page, toolCallId: string): Loc
 }
 
 function errorToast(page: import("@playwright/test").Page): Locator {
-  return page.locator(".toast.toast-error").first();
+  return page.locator(".toast.toast-error").last();
 }
 
 test("E2E-M13-35 a missing text detail renders safely, a failed owner-credential decision is visibly restricted with zero resolves, and a denial lands on its own action", async ({ page }) => {

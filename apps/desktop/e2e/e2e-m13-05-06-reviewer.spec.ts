@@ -183,10 +183,10 @@ test("E2E-M13-47 read-only and seed boundaries, reviewer API negative inputs, fa
       globalEnabled = body.enabled;
       return route.fulfill({ json: { enabled: globalEnabled, feedbackPolicy: "record" } });
     }
-    return route.continue();
+    return route.fallback();
   });
   await page.route(settingsPath, async (route) => {
-    if (route.request().method() !== "PUT") return route.continue();
+    if (route.request().method() !== "PUT") return route.fallback();
     const body = route.request().postDataJSON() as JsonRecord;
     if (!(body.level === "quick" || body.level === "deep")) {
       return route.fulfill({ status: 400, json: { error: "level must be quick or deep" } });
@@ -194,10 +194,10 @@ test("E2E-M13-47 read-only and seed boundaries, reviewer API negative inputs, fa
     if (typeof body.automaticReviewEnabled !== "boolean") {
       return route.fulfill({ status: 400, json: { error: "automaticReviewEnabled must be a boolean" } });
     }
-    return route.continue();
+    return route.fallback();
   });
   await page.route(reviewPath, async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
+    if (route.request().method() !== "POST") return route.fallback();
     const url = new URL(route.request().url());
     const sessionId = decodeURIComponent(url.pathname.split("/")[3] ?? "");
     const body = route.request().postDataJSON() as { messageId?: unknown };
@@ -211,10 +211,10 @@ test("E2E-M13-47 read-only and seed boundaries, reviewer API negative inputs, fa
       failNextReview = false;
       return route.fulfill({ status: 503, json: { error: "review service temporarily unavailable" } });
     }
-    return route.continue();
+    return route.fallback();
   });
   await page.route(cancelPath, async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
+    if (route.request().method() !== "POST") return route.fallback();
     return route.fulfill({ status: 409, json: { error: "No Reviewer Specialist review is active for this session" } });
   });
   try {
