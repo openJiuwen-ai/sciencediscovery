@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 const evidence = process.env.ROUND2_EVIDENCE_DIR || resolve(tmpdir(), "sd-m02-login-linux");
 export default defineConfig({
   testDir: ".",
-  testMatch: "native-linux-login.spec.ts",
+  testMatch: ["native-linux-login.spec.ts", "native-linux-account-outage.spec.ts"],
   workers: 1,
   retries: 0,
   timeout: 180_000,
