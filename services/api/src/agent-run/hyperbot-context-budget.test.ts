@@ -6,24 +6,70 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ConservativeTokenEstimator, estimateModelInputTokens } from "@sciencediscovery/context";
+import { ConservativeTokenEstimator, DurableContextStore, estimateModelInputTokens } from "@sciencediscovery/context";
+import { CITATION_CHAIN_TOOL_NAMES } from "@sciencediscovery/workspace";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { measureModelInput } from "./capability-observations.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
+import { buildTools, createToolRegistry } from "../native-agent/index.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+
+const unused = async (): Promise<never> => { throw new Error("fixture callback unused"); };
+const refuse = (): never => { throw new Error("fixture callback unused"); };
+
+/** Native tools Hyperbot supplies alongside the product host catalog. */
+const nativeModelTools = [
+  {
+    name: "web_search",
+    description: "Search the public web for current information and return snippets with URLs.",
+    parameters: { type: "object", properties: { query: { type: "string" }, count: { type: "integer" } }, required: ["query"] },
+  },
+  {
+    name: "fetch_webpage",
+    description: "Fetch and read the text of a public web page; continue partial results with read_tool_result.",
+    parameters: { type: "object", properties: { url: { type: "string" }, result_id: { type: "string" }, offset: { type: "integer" } }, required: ["url"] },
+  },
+  {
+    name: "read_tool_result",
+    description: "Read a retained tool result page using result_id and next_offset.",
+    parameters: { type: "object", properties: { result_id: { type: "string" }, offset: { type: "integer" } }, required: ["result_id"] },
+  },
+  {
+    name: "read_skill",
+    description: "Load Skill instructions or an attached resource by name and optional path.",
+    parameters: { type: "object", properties: { name: { type: "string" }, path: { type: "string" } }, required: ["name"] },
+  },
+  {
+    name: "search_skills",
+    description: "Search available Skills by name or description.",
+    parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+  },
+];
+
+/** Every deferred product tool named in prompt or visible schemas must carry a discovery cue. */
+function assertDeferredToolMentionsDiscoverable(text: string, deferredNames: ReadonlySet<string>, label: string): void {
+  for (const name of deferredNames) {
+    const pattern = new RegExp(`\\b${name}\\b`, "gu");
+    for (const match of text.matchAll(pattern)) {
+      const index = match.index ?? 0;
+      const contextWindow = text.slice(Math.max(0, index - 180), Math.min(text.length, index + name.length + 180));
+      assert.match(contextWindow, /tool_search/u,
+        `${label} names deferred tool ${name} without a nearby tool_search discovery cue: ${contextWindow}`);
+    }
+  }
+}
 
 test("Hyperbot fresh-session gateway context stays under the Phase 1 ratchet", async context => {
   const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-context-budget-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const unused = async (): Promise<never> => { throw new Error("fixture callback unused"); };
-  const refuse = (): never => { throw new Error("fixture callback unused"); };
   const arxiv = (toolId: string, description: string) => ({
     name: `mcp__arxiv__${toolId}`, displayName: "arXiv", description, sourceId: "arxiv", toolId,
     inputSchema: { type: "object", properties: { query: { type: "string" }, id: { type: "string" }, limit: { type: "integer" } }, required: [] },
     routing: { keywords: ["arxiv"], mode: "prefer" as const, priority: 90 }, execute: unused,
   });
+  const runContract = "Measure fresh-session budget only; keep the cached static prefix stable.";
   const tools = await prepareHyperbotTools({
     config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: root },
     sessionId: "fresh-budget", workspaceRoot: root,
@@ -70,19 +116,25 @@ test("Hyperbot fresh-session gateway context stays under the Phase 1 ratchet", a
     }],
     memoryGraphEnabled: true,
     localRunnerAllowed: true,
-  }, new AbortController().signal, () => {});
+    runContract,
+  }, new AbortController().signal, () => {}, undefined, new Set(["web_search", "fetch_webpage"]));
 
   try {
-    const visible = tools.catalog.filter(tool => tool.discover !== true);
+    const visibleProduct = tools.catalog.filter(tool => tool.discover !== true);
     const discover = new Map(tools.catalog.map(tool => [tool.name, tool.discover === true]));
-    const metrics = measureModelInput(tools.systemPrompt, visible, tools.deferredNames(), 0, "budget-ratchet");
+    const combinedVisible = [...visibleProduct, ...nativeModelTools];
+    const metrics = measureModelInput(tools.systemPrompt, combinedVisible, tools.deferredNames(), 0, "budget-ratchet");
     assert.ok(metrics.systemPromptBytes <= 16_000,
       `systemPromptBytes ${metrics.systemPromptBytes} exceeds the 16,000 byte CI ceiling`);
     assert.ok(metrics.toolsSchemaBytes <= 18_000,
       `toolsSchemaBytes ${metrics.toolsSchemaBytes} exceeds the 18,000 byte CI ceiling`);
-    assert.equal(metrics.visibleToolCount, visible.length);
-    assert.ok(metrics.visibleToolCount <= 10,
-      `eager tool count ${metrics.visibleToolCount} exceeds the Phase 1 ratchet of 10: ${visible.map(tool => tool.name).join(", ")}`);
+    assert.equal(metrics.visibleToolCount, combinedVisible.length);
+    assert.ok(visibleProduct.length <= 10,
+      `product eager tool count ${visibleProduct.length} exceeds the Phase 1 ratchet of 10: ${visibleProduct.map(tool => tool.name).join(", ")}`);
+    assert.ok(metrics.visibleToolCount <= 15,
+      `combined product+native tool count ${metrics.visibleToolCount} exceeds the fresh-session ratchet: ${combinedVisible.map(tool => tool.name).join(", ")}`);
+    assert.equal(new Set(combinedVisible.map(tool => tool.name)).size, combinedVisible.length,
+      "product catalog and native host tools must not expose duplicate tool names");
 
     // Prompt-named eager tools and the minimal workspace file surface stay first-turn visible.
     for (const name of ["task", "run_shell", "read_tool_output", "list_files", "read_file", "write_file"]) {
@@ -92,16 +144,143 @@ test("Hyperbot fresh-session gateway context stays under the Phase 1 ratchet", a
     for (const name of ["mcp__arxiv__search", "declare_artifact", "read_project_artifact", "update_plan"]) {
       assert.equal(discover.get(name), true, `${name} stays behind tool_search`);
     }
-    assert.equal(tools.catalog.some(tool => tool.name === "read_tool_result"), false,
-      "do not expose both read_tool_output and read_tool_result eagerly from the host catalog");
+    const task = tools.catalog.find(tool => tool.name === "task");
+    assert.ok(task, "task tool is offered in the fresh-session fixture");
+    assert.doesNotMatch(task.description, /Available specialists:/u);
+    const taskParameters = JSON.stringify(task.parameters);
+    assert.ok(Buffer.byteLength(taskParameters, "utf8") <= 4_300,
+      `task parameter schema ${Buffer.byteLength(taskParameters, "utf8")} bytes exceeds the reduced-catalog ceiling`);
+    assert.match(taskParameters, /builtin-literature-searcher/u, "specialist ids remain selectable in the compact task schema");
+    assert.match(taskParameters, /science-research-team/u, "workflow skill id remains selectable in the compact task schema");
+    for (const description of [
+      "Searches academic sources across arXiv, PubMed, and CrossRef.",
+      "Retrieve literature and extract evidence; omit if supplied data suffices.",
+    ]) assert.equal(taskParameters.includes(description), false, "catalog prose moves to list_specialists on demand");
+    const listSpecialists = tools.catalog.find(tool => tool.name === "list_specialists");
+    assert.ok(listSpecialists, "the on-demand catalog tool is registered when specialists or workflows exist");
+    assert.equal(listSpecialists.discover, true, "list_specialists stays behind tool_search");
+    assertDeferredToolMentionsDiscoverable(tools.systemPrompt, tools.deferredNames(), "system prompt");
+    assertDeferredToolMentionsDiscoverable(JSON.stringify(visibleProduct), tools.deferredNames(), "visible product catalog");
 
+    // The run contract stays in the per-turn tail and out of the cached static prefix.
+    assert.doesNotMatch(tools.systemPrompt, /<run_contract>|Measure fresh-session budget/u);
+    assert.match(tools.systemPromptTail ?? "", /<run_contract>[\s\S]*Measure fresh-session budget/u);
+    const promptWithTail = `${tools.systemPrompt}\n\n${tools.systemPromptTail ?? ""}`;
     const tokens = estimateModelInputTokens(new ConservativeTokenEstimator(), {
       history: [{ role: "user", content: "Hello!" } as never],
-      systemPrompt: tools.systemPrompt,
-      tools: visible as never,
+      systemPrompt: promptWithTail,
+      tools: combinedVisible as never,
     });
     assert.ok(tokens < 9_000, `fresh-session greeting input estimate ${tokens} tokens exceeds 9,000`);
   } finally {
     await tools.dispose();
+  }
+});
+
+test("Hyperbot compact prompt keeps unavailable environments discoverable", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-no-env-budget-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: root },
+    enabledConnectorIds: [], sessionId: "fresh-no-env", workspaceRoot: root,
+    executeShell: unused, executePython: unused,
+  }, new AbortController().signal, () => {});
+  try {
+    assert.doesNotMatch(tools.systemPrompt, /\benvironment_setup\b|\benvironment_list\b/u);
+    assert.match(tools.systemPrompt, /No managed or external scientific environments are reported available/u);
+    assert.match(tools.systemPrompt, /Discover environment setup or status tools with tool_search/u);
+    assert.doesNotMatch(tools.systemPrompt, /Local managed environments are unavailable/u);
+  } finally {
+    await tools.dispose();
+  }
+});
+
+test("Hyperbot compact report-writer stays inside the prompt and schema ratchet", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-report-budget-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: root },
+    enabledConnectorIds: [], sessionId: "report-budget", workspaceRoot: root,
+    executePython: unused, executeShell: unused,
+    memoryGraphEnabled: true, queryGraph: unused, declareEvidence: unused, declareClaim: unused,
+    readArtifact: unused, listArtifacts: unused, declareArtifact: unused,
+    eagerToolNames: new Set(CITATION_CHAIN_TOOL_NAMES),
+  }, new AbortController().signal, () => {});
+  try {
+    const visible = tools.catalog.filter(tool => tool.discover !== true);
+    const metrics = measureModelInput(tools.systemPrompt, visible, tools.deferredNames(), 0, "report-budget");
+    assert.ok(metrics.systemPromptBytes <= 16_000,
+      `report-writer systemPromptBytes ${metrics.systemPromptBytes} exceeds the 16,000 byte CI ceiling`);
+    assert.ok(metrics.toolsSchemaBytes <= 18_000,
+      `report-writer toolsSchemaBytes ${metrics.toolsSchemaBytes} exceeds the 18,000 byte CI ceiling`);
+    assert.doesNotMatch(tools.systemPrompt, /Citation chain —/u, "report-writer uses the compact citation cue");
+    assert.match(tools.systemPrompt, /For sourced reports/u);
+    for (const name of CITATION_CHAIN_TOOL_NAMES) {
+      assert.equal(tools.catalog.find(tool => tool.name === name)?.discover, undefined,
+        `${name} remains on the report-writer's first turn`);
+    }
+    const baseTools = visible.filter(tool => !CITATION_CHAIN_TOOL_NAMES.includes(tool.name));
+    assert.ok(baseTools.length <= 10,
+      `report-writer non-citation eager tools ${baseTools.length} exceed the base ratchet of 10`);
+  } finally {
+    await tools.dispose();
+  }
+});
+
+test("PTC schema eligibility follows mounted MCP tools through buildTools, registry and Hyperbot", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-ptc-budget-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const mcpTool = (ptcEligible: boolean) => ({
+    name: "mcp__arxiv__search", displayName: "arXiv", description: "Search arXiv papers.",
+    sourceId: "arxiv", toolId: "search", ptcEligible,
+    inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+    routing: { keywords: ["arxiv"], mode: "prefer" as const, priority: 90 }, execute: unused,
+  });
+  const baseOptions = {
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: root },
+    sessionId: "ptc-budget", workspaceRoot: root,
+    enabledConnectorIds: [], executePython: unused, executeShell: unused,
+  };
+  const shellSchema = (tool: ReturnType<typeof buildTools>[number]) =>
+    (tool.parameters as { properties?: Record<string, unknown> }).properties ?? {};
+  const built = buildTools({ ...baseOptions, mcpTools: [mcpTool(true)] });
+  const builtShell = built.find(tool => tool.name === "run_shell");
+  assert.ok(builtShell);
+  assert.ok("ptc_sources" in shellSchema(builtShell), "buildTools forwards PTC eligibility into run_shell");
+  assert.match(builtShell.description, /ptc_sources/u);
+  const plainBuilt = buildTools({ ...baseOptions, mcpTools: [mcpTool(false)] });
+  const plainShell = plainBuilt.find(tool => tool.name === "run_shell");
+  assert.ok(plainShell);
+  assert.equal("ptc_sources" in shellSchema(plainShell), false, "ptc_sources stays absent without an eligible source");
+  assert.doesNotMatch(plainShell.description, /ptc_sources/u);
+
+  const registry = createToolRegistry(
+    { ...baseOptions, mcpTools: [mcpTool(true)] },
+    { contributions: [], batchPolicies: [] } as never,
+    new DurableContextStore(),
+  );
+  const registryShell = registry.catalogSpecs().find(tool => tool.name === "run_shell");
+  assert.ok(registryShell);
+  assert.ok("ptc_sources" in shellSchema(registryShell as never), "createToolRegistry carries PTC eligibility into run_shell");
+
+  const hyperbot = await prepareHyperbotTools({ ...baseOptions, mcpTools: [mcpTool(true)] }, new AbortController().signal, () => {});
+  try {
+    const hyperbotShell = hyperbot.catalog.find(tool => tool.name === "run_shell");
+    assert.ok(hyperbotShell);
+    assert.ok("ptc_sources" in shellSchema(hyperbotShell as never), "Hyperbot gateway run_shell receives ptc_sources");
+    assert.match(hyperbotShell.description, /ptc_sources/u);
+    assert.match(hyperbot.catalog.find(tool => tool.name === "mcp__arxiv__search")?.description ?? "", /ptc_sources/u);
+  } finally {
+    await hyperbot.dispose();
+  }
+  const plainHyperbot = await prepareHyperbotTools({ ...baseOptions, mcpTools: [mcpTool(false)] }, new AbortController().signal, () => {});
+  try {
+    const hyperbotShell = plainHyperbot.catalog.find(tool => tool.name === "run_shell");
+    assert.ok(hyperbotShell);
+    assert.equal("ptc_sources" in shellSchema(hyperbotShell as never), false);
+    assert.doesNotMatch(hyperbotShell.description, /ptc_sources/u);
+    assert.doesNotMatch(plainHyperbot.catalog.find(tool => tool.name === "mcp__arxiv__search")?.description ?? "", /ptc_sources/u);
+  } finally {
+    await plainHyperbot.dispose();
   }
 });

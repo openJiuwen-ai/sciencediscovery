@@ -109,6 +109,36 @@ test("the JiuwenSwarm adapter receives the platform base and the selected Specia
   }
 });
 
+test("JiuwenSwarm non-compact prompt avoids unoffered deferred tools without discovery cues", async () => {
+  const unused = async (): Promise<never> => { throw new Error("fixture callback unused"); };
+  const adapter = await fakeAdapter((_request, response) => {
+    response.writeHead(200);
+    response.end(line({ done: { finalText: "Checked." } }));
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({
+      memoryGraphEnabled: true, queryGraph: unused, declareEvidence: unused, declareClaim: unused,
+      readArtifact: unused, listArtifacts: unused, declareArtifact: unused, materializeArtifact: unused,
+      runSubagent: unused,
+      planStore: { latest: async () => undefined, update: async () => ({ id: "p", steps: [] }) as never },
+    })).execute("Plan and check.");
+    const body = adapter.requests[0]?.body;
+    const visible = new Set((body.tools ?? []).map((tool: { name: string }) => tool.name));
+    // Prompt-named eager tools stay on the first turn in the non-compact Jiuwen prompt.
+    for (const name of ["task", "run_shell", "read_tool_output", "edit_file", "list_files", "read_file", "write_file", "update_plan"]) {
+      assert.equal(visible.has(name), true, `${name} stays visible for JiuwenSwarm without an eager override`);
+    }
+    // Deferred tools that still appear in the non-compact prompt carry a discovery cue.
+    assert.match(body.systemPrompt, /read the Artifact with read_artifact \(discover it with tool_search if it is not already visible\)/u);
+    const taskSpec = (body.tools ?? []).find((tool: { name: string }) => tool.name === "task");
+    assert.match(taskSpec?.description ?? "", /discover declare_artifact with tool_search first if it is not visible/u);
+    assert.match(taskSpec?.description ?? "", /discover it with tool_search if it is not visible/u);
+    assert.match(taskSpec?.description ?? "", /discover subagent_files with tool_search/u);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("JiuwenSwarm external workspace receives no direct-execution tools and the matching prompt rule", async () => {
   const adapter = await fakeAdapter((_request, response) => {
     response.writeHead(200);
@@ -390,7 +420,7 @@ test("plugin-contributed tools (update_plan) are offered to the adapter and run 
     response.end(line({ done: { finalText: "planned" } }));
   });
   try {
-    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never, eagerToolNames: new Set(["update_plan"]) }));
+    const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never }));
     const events = collect(agent);
     await agent.execute("plan it");
     assert.ok(offered.includes("update_plan"), `offered: ${offered.join(", ")}`);
@@ -1669,7 +1699,7 @@ test("two update_plan calls in one response: the earlier one is superseded, as i
   // update_plan is a core tool here, so no discovery turn precedes the two calls.
   const adapter = await respondWithTwoCalls([{ name: "update_plan", args: first }, { name: "update_plan", args: second }]);
   try {
-    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never, eagerToolNames: new Set(["update_plan"]) })).execute("plan");
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never })).execute("plan");
     assert.deepEqual(updates, [{ plan: [{ status: "pending", step: "second" }] }]);
   } finally {
     await adapter.close();

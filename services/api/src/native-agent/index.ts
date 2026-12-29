@@ -390,7 +390,7 @@ export function createToolRegistry(
     },
   };
   const errorGuidance = executionTools.some((tool) => tool.name === "configuration")
-    ? "Repeated tool failures: reassess the original task and the actual errors before retrying. If a setting change could help, consider configuration(search) using a query based on your own analysis; other repairs remain valid. This reminder does not diagnose the cause or authorize any setting change."
+    ? "Repeated tool failures: reassess the original task and the actual errors before retrying. If a setting change could help, discover the configuration tool with tool_search and consider configuration(search) using a query based on your own analysis; other repairs remain valid. This reminder does not diagnose the cause or authorize any setting change."
     : undefined;
   // Retained per Session, not per AgentRun: a bounded result stays in the
   // replayed history of later runs, so its ref has to keep resolving for as
@@ -1393,6 +1393,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     },
     enabledConnectorIds: options.enabledConnectorIds,
     ...(options.extraTools?.length ? { extraTools: options.extraTools } : {}),
+    ...(options.mcpTools?.some(tool => tool.ptcEligible === true) ? { ptcSourcesEnabled: true } : {}),
     ...(options.environments ? { environments: options.environments } : {}),
     ...(options.environmentManagement ? { environmentManagement: options.environmentManagement } : {}),
     executePython: options.executePython,

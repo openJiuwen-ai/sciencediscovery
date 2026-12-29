@@ -681,7 +681,7 @@ test("mounted connectors follow discovery while an unauthorized one is a discove
       assert.equal(mounted.ok, true);
       assert.ok(tools.deferredNames().has("mcp__pubmed__search"));
       assert.ok(tools.deferredNames().has("mcp__arxiv__search"));
-      assert.deepEqual([...tools.deferredNames()].sort(), ["edit_file", "mcp__arxiv__search", "mcp__pubmed__search", "mcp_readiness", "mcp_recovered_call"]);
+      assert.deepEqual([...tools.deferredNames()].sort(), ["mcp__arxiv__search", "mcp__pubmed__search", "mcp_readiness", "mcp_recovered_call"]);
       assert.match(tools.systemPrompt, /list:all/, "Hyperbot provides the names when the model browses the catalog");
       assert.doesNotMatch(tools.systemPrompt, /mcp__pubmed__search/, "the product prompt does not duplicate the catalog");
     } finally {
@@ -721,8 +721,10 @@ test("the tools an Agent's instructions name are on its first turn, and only for
     try {
       const unlisted = await prepareHyperbotTools({ config, ...reportWriter, extraTools, sessionId: "unlisted", workspaceRoot: dataDir }, signal, () => {});
       try {
-        // The report-writer's instructions tell it to call these by name, so it is offered them at once.
-        assert.match(report.systemPrompt, /declare_claim —/);
+        // Hyperbot always uses its compact fixed prompt; the report-writer's instructions still
+        // tell it to call these by name, so they are offered on its first turn.
+        assert.match(report.systemPrompt, /discover the citation tools with tool_search/);
+        assert.doesNotMatch(report.systemPrompt, /Citation chain —/);
         for (const name of cited) {
           assert.equal(behindDiscovery(report, name), false, `${name} is on the report-writer's first turn`);
           assert.equal(behindDiscovery(unlisted, name), true, `${name} stays behind discovery for an Agent without the list`);
@@ -964,7 +966,7 @@ test("Hyperbot prompt drops SD skill catalog and specialist prose while keeping 
         builtIn: true, id: "builtin-literature-searcher", name: "literature-searcher",
         description: specialistDescription, enabledSkillIds: ["literature-searcher"], connectorIds: ["pubmed"],
       }],
-    }, new AbortController().signal, () => {});
+    }, new AbortController().signal, () => {}, undefined, undefined, () => true);
     try {
       assert.doesNotMatch(tools.systemPrompt, /<available_skills>|package_path|package_hash/);
       assert.doesNotMatch(tools.systemPrompt, /Built-in research specialists available for delegation/);
@@ -982,8 +984,14 @@ test("Hyperbot prompt drops SD skill catalog and specialist prose while keeping 
       assert.doesNotMatch(task.description, /Available specialists:/);
       const specialistId = (task.parameters as { properties?: { specialistId?: { description?: string } } })
         ?.properties?.specialistId;
-      assert.match(String(specialistId?.description ?? ""), /Available specialists:/);
-      assert.match(String(specialistId?.description ?? ""), /literature-searcher|builtin-literature-searcher/);
+      assert.match(String(specialistId?.description ?? ""), /discover list_specialists with tool_search/);
+      assert.match(JSON.stringify(specialistId), /builtin-literature-searcher/);
+      const catalogTool = tools.catalog.find((tool) => tool.name === "list_specialists");
+      assert.ok(catalogTool, "the compact task schema defers the specialist catalog to a discovery tool");
+      assert.equal(catalogTool.discover, true);
+      const listed = await tools.execute({ callId: "ls", modelToolCallId: "ls", name: "list_specialists", parameters: {} });
+      assert.equal(listed.ok, true);
+      assert.ok(listed.content.includes(specialistDescription), "list_specialists returns the full specialist catalog on demand");
     } finally {
       await tools.dispose();
     }
@@ -1343,7 +1351,7 @@ test("projects native tool replies when the model gateway and tool status arrive
     for (const input of inputs) {
       if (input.type !== "model_input") continue;
       assert.equal(input.metrics.visibleToolCount, 1);
-      assert.equal(input.metrics.deferredToolCount, 1, "read_tool_output is eager; only the deferred workspace editor stays hidden");
+      assert.equal(input.metrics.deferredToolCount, 0, "no workspace tool in this minimal fixture stays deferred");
       assert.equal(input.metrics.disclosedToolCount, 0, "this run never disclosed a schema");
       assert.ok(input.metrics.toolsSchemaBytes > 0);
       assert.ok(input.metrics.systemPromptBytes > 0);
@@ -1588,9 +1596,9 @@ test("a deferred tool the model calls unoffered is disclosed once, then runs on 
     const inputs = observed.flatMap(event => event.type === "model_input" ? [event.metrics] : []);
     assert.equal(inputs.length, 3, "one gateway model call per attempt");
     assert.equal(inputs[0]!.visibleToolCount, 1);
-    assert.equal(inputs[0]!.deferredToolCount, 2, "the probe and the deferred workspace editor stay hidden");
+    assert.equal(inputs[0]!.deferredToolCount, 1, "only the probe stays hidden");
     assert.equal(inputs[0]!.disclosedToolCount, 0);
-    assert.equal(inputs[1]!.deferredToolCount, 1, "a disclosed tool leaves the hidden count");
+    assert.equal(inputs[1]!.deferredToolCount, 0, "a disclosed tool leaves the hidden count");
     assert.equal(inputs[1]!.disclosedToolCount, 1);
     assert.equal(inputs[2]!.disclosedToolCount, 1, "the disclosure survives the run");
 

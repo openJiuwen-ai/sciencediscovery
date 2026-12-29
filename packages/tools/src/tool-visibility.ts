@@ -38,7 +38,6 @@ export const DEFERRED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "wait_for_runner",
   // Artifact and workspace transfer helpers
   "declare_artifact",
-  "edit_file",
   "read_project_artifact",
   "read_artifact",
   "materialize_artifact",
