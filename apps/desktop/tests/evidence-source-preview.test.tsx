@@ -295,6 +295,54 @@ describe("Evidence source-file preview snapshot semantics", () => {
     }
   });
 
+  it("shows unchanged workspace bytes as the cited snapshot when their SHA-256 matches", async () => {
+    const urls = captureObjectUrls();
+    const { calls, renderer } = await mountProvenance({
+      sourceFile: sourceFile({ content_hash: HASH_V1 }),
+      workspaceFiles: { "data.csv": { body: V1, contentType: "text/csv" } },
+    });
+    try {
+      const text = markup(renderer);
+      assert.ok(text.includes(TEXT.memory.evidenceSource.snapshotNotice), "the snapshot indicator is shown");
+      assert.ok(!text.includes(TEXT.memory.evidenceSource.latestNotice), "the latest indicator is not shown");
+      assert.equal(await previewText(renderer, urls.blobs), V1, "the matching workspace snapshot bytes are previewed");
+      assert.ok(calls.some((call) => call.path.includes("/file?path=data.csv")));
+    } finally {
+      await act(async () => { renderer.unmount(); });
+      urls.restore();
+    }
+  });
+
+  it("normalizes sha256: prefix and uppercase hex when matching the cited artifact version", async () => {
+    const urls = captureObjectUrls();
+    const { calls, renderer } = await mountProvenance({
+      artifacts: [artifact("artifact-data", "data.csv")],
+      artifactContents: {
+        "data-v1": { body: V1, contentType: "text/csv" },
+        "data-v2": { body: V2, contentType: "text/csv" },
+      },
+      sourceFile: sourceFile({ content_hash: `sha256:${HASH_V1.toUpperCase()}` }),
+      versions: {
+        "artifact-data": [
+          version("artifact-data", 1, "data-v1", HASH_V1),
+          version("artifact-data", 2, "data-v2", HASH_V2),
+        ],
+      },
+      workspaceFiles: { "data.csv": { body: V2, contentType: "text/csv" } },
+    });
+    try {
+      const text = markup(renderer);
+      assert.ok(text.includes(TEXT.memory.evidenceSource.snapshotNotice), "the snapshot indicator is shown");
+      assert.ok(!text.includes(TEXT.memory.evidenceSource.latestNotice), "the latest indicator is not shown");
+      assert.equal(await previewText(renderer, urls.blobs), V1, "the cited v1 artifact bytes are previewed");
+      assert.ok(calls.some((call) => call.path.endsWith("/artifact-versions/data-v1/content")));
+      assert.ok(!calls.some((call) => call.path.endsWith("/artifact-versions/data-v2/content")));
+    } finally {
+      await act(async () => { renderer.unmount(); });
+      urls.restore();
+    }
+  });
+
   it("labels the latest view when the workspace file changed and no cited snapshot resolves", async () => {
     const urls = captureObjectUrls();
     const { renderer } = await mountProvenance({
