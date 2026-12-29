@@ -5240,6 +5240,29 @@ test("environment mutations preserve Runner not-found errors, isolate Runner aut
     before.body.map((environment) => [environment.id, environment.currentRevisionId]));
 });
 
+test("environment install routes reject cross-manager arguments with HTTP 400", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `environment-cross-manager-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const installBodies: Array<Record<string, unknown>> = [];
+  const { origin } = await startScientificTestApi(context, tempRoot, (body) => installBodies.push(body));
+  const headers = { ...authorization, "content-type": "application/json" };
+  for (const prefix of ["", "/runners/local"]) {
+    for (const [requestBody, expected] of [
+      [{ manager: "conda", packages: ["numpy"], indexUrl: "https://pypi.org/simple" }, /indexUrl can only be used with manager=pip/u],
+      [{ manager: "pip", packages: ["numpy"], channels: ["conda-forge"] }, /channels can only be used with manager=conda/u],
+    ] as const) {
+      const response = await fetch(`${origin}/api${prefix}/environments/starter-python/install`, {
+        body: JSON.stringify(requestBody), headers, method: "POST",
+      });
+      const text = await response.text();
+      assert.equal(response.status, 400, `${prefix || "built-in"} ${JSON.stringify(requestBody)}: ${text}`);
+      assert.match(text, expected);
+    }
+  }
+  assert.deepEqual(installBodies, [], "invalid cross-manager requests must not reach the Runner");
+});
+
 test("the built-in Runner answers setup queries before its scientific environments exist", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `runner-setup-unconfigured-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

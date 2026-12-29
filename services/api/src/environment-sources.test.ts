@@ -28,6 +28,7 @@ import {
   normalizeEnvironmentSourceSettings,
   resolveEnvironmentInstallRequest,
 } from "./environment-sources.js";
+import { ApiStatusError } from "./http/api-status-error.js";
 
 test("environment source settings preserve upstream compatibility and validate presets", () => {
   assert.deepEqual(
@@ -132,21 +133,27 @@ test("install source resolution applies global mirrors and one-time pip override
 
 test("install source resolution rejects cross-manager and injectable source inputs", () => {
   const settings = DEFAULT_ENVIRONMENT_SOURCE_SETTINGS;
-  assert.throws(
-    () => resolveEnvironmentInstallRequest({
-      indexUrl: "https://pypi.org/simple",
-      manager: "conda",
-      packages: ["numpy"],
-    }, settings),
-    /only be used with manager=pip/,
+  const assertCrossManagerRejection = (
+    input: Parameters<typeof resolveEnvironmentInstallRequest>[0],
+    message: string,
+  ) => {
+    assert.throws(
+      () => resolveEnvironmentInstallRequest(input, settings),
+      (error: unknown) => {
+        assert.ok(error instanceof ApiStatusError, `expected ApiStatusError, got ${String(error)}`);
+        assert.equal(error.statusCode, 400);
+        assert.equal(error.message, message);
+        return true;
+      },
+    );
+  };
+  assertCrossManagerRejection(
+    { indexUrl: "https://pypi.org/simple", manager: "conda", packages: ["numpy"] },
+    "indexUrl can only be used with manager=pip",
   );
-  assert.throws(
-    () => resolveEnvironmentInstallRequest({
-      channels: ["conda-forge"],
-      manager: "pip",
-      packages: ["numpy"],
-    }, settings),
-    /only be used with manager=conda/,
+  assertCrossManagerRejection(
+    { channels: ["conda-forge"], manager: "pip", packages: ["numpy"] },
+    "channels can only be used with manager=conda",
   );
   for (const indexUrl of [
     "http://mirror.example/simple",
