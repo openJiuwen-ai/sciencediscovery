@@ -319,6 +319,43 @@ describe("the Specialist routes answer a rejected input as a client error", () =
       "Specialist connectors are unavailable: nope");
   });
 
+  test("an invalid capabilityAccess on POST is a 400 and creates no Specialist", async () => {
+    for (const capabilityAccess of ["invalid-mode", ""]) {
+      const name = `invalid capability access ${capabilityAccess || "empty"}`;
+      await expectClientRejection("POST", "/api/specialists",
+        specialist(name, { capabilityAccess }),
+        "Specialist capabilityAccess must be all or specific");
+      const listed = await request("GET", "/api/specialists");
+      assert.equal(listed.status, 200);
+      assert.equal((listed.body as unknown as Array<{ name: string }>).some((entry) => entry.name === name), false,
+        "an invalid capabilityAccess must not persist a Specialist");
+    }
+  });
+
+  test("an invalid capabilityAccess on PUT is a 400 and leaves the Specialist unchanged", async () => {
+    const created = await request("POST", "/api/specialists", {
+      capabilityAccess: "specific",
+      connectorIds: ["pubmed"],
+      description: "original description",
+      enabledSkillIds: ["code-engineer"],
+      instructions: "original instructions",
+      name: "invalid capability access PUT subject",
+    });
+    assert.equal(created.status, 201);
+    const path = `/api/specialists/${created.body.id}`;
+    for (const capabilityAccess of ["invalid-mode", ""]) {
+      await expectClientRejection("PUT", path, {
+        capabilityAccess,
+        description: "changed description",
+        name: "changed name",
+      }, "Specialist capabilityAccess must be all or specific");
+      const listed = await request("GET", "/api/specialists");
+      assert.equal(listed.status, 200);
+      const stored = (listed.body as unknown as Array<Record<string, unknown>>).find((entry) => entry.id === created.body.id);
+      assert.deepEqual(stored, created.body, "a rejected PUT must not change the stored Specialist");
+    }
+  });
+
   test("a non-boolean enabled toggle is a 400 that keeps the store's wording", async () => {
     await expectClientRejection("PUT", "/api/specialists/builtin-assessment-screener", { enabled: "yes" },
       "enabled must be a boolean");
@@ -365,6 +402,7 @@ test("a store fault that is not the store's own rejection is never relabelled 40
   assert.equal(specialistErrorStatus(new Error("Specialist name already exists")), 400);
   assert.equal(specialistErrorStatus(new Error("Built-in specialists are read-only; only their enabled flag can be toggled")), 400);
   assert.equal(specialistErrorStatus(new Error("Specialist skills are unavailable: nope")), 400);
+  assert.equal(specialistErrorStatus(new Error("Specialist capabilityAccess must be all or specific")), 400);
   assert.equal(specialistErrorStatus(new Error("enabled must be a boolean")), 400);
   for (const fault of [new Error("Catalog database is not initialized"), new TypeError("database is locked"), new Error("ENOTDIR: not a directory")]) {
     assert.equal(specialistErrorStatus(fault), undefined,
@@ -382,6 +420,7 @@ test("every rejection the Specialist store raises is still a client error", () =
     "Specialist description is required",
     "Specialist description must be 1-500 characters",
     "Specialist instructions must be 1-20000 characters",
+    "Specialist capabilityAccess must be all or specific",
     "Specialist prompt examples must contain at most 10 nonempty strings of 1-1000 characters",
     "Specialist allowedTools must contain at most 128 exact tool names",
     "Specialist allowedTools requires native runtime",
