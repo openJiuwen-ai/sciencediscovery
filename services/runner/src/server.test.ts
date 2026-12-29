@@ -22,7 +22,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "n
 import { request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, resolve } from "node:path";
+import { basename, delimiter, dirname, resolve } from "node:path";
 
 import { fileURLToPath } from "node:url";
 
@@ -39,7 +39,7 @@ import type {
 
 import { waitUntil } from "../../../test/helpers/wait-until.js";
 import { appendBounded, boundedExecutionTimeoutMs, executePython, executeShell, localPythonPackageCandidatePaths, RESOURCE_LIMIT_MODE, sandboxLaunchProfile, truncateToBudget, validatedWorkspace } from "./executor.js";
-import { EnvironmentStore } from "./environment-store.js";
+import { EnvironmentStore, type ProvisionerExecutor } from "./environment-store.js";
 import { ExecutionManager } from "./execution-manager.js";
 import { RunnerReadiness } from "./readiness.js";
 import { EgressGatewayRegistry, MAX_UNIX_SOCKET_PATH_BYTES } from "./egress-gateway.js";
@@ -1078,6 +1078,147 @@ test("remote wheel installation resolves the Runner workspace key instead of a c
     method: "POST", headers, body: JSON.stringify({ runnerWorkspaceKey: "../escape", packages: ["pkg.whl"], manager: "pip" }),
   });
   assert.equal(escaped.status, 400);
+});
+
+async function managedWheelServerFixture(context: { after: (callback: () => Promise<void>) => void }) {
+  const dataDir = resolve(process.cwd(), ".tmp", `runner-managed-${Date.now()}-${process.pid}-${Math.random()}`);
+  const provisionerPath = resolve(dataDir, "micromamba");
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(provisionerPath, "#!/bin/sh\nexit 0\n");
+  await chmod(provisionerPath, 0o755);
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const pipInstalled = new Map<string, Array<{ installer: string; name: string; version: string }>>();
+  const executor: ProvisionerExecutor = async (actualProvisionerPath, arguments_) => {
+    if (actualProvisionerPath !== provisionerPath) {
+      const prefix = dirname(dirname(actualProvisionerPath));
+      if (arguments_.includes("import socks")) return "";
+      if (arguments_.some((argument) => argument.startsWith("import importlib.metadata as m,json"))) {
+        return JSON.stringify(pipInstalled.get(prefix) ?? []);
+      }
+      if (arguments_.includes("pip") && arguments_.includes("install")) {
+        const index = Math.max(arguments_.indexOf("--index-url"), arguments_.indexOf("--find-links"));
+        const packages = arguments_.slice(index + 2).map((value) => {
+          const [name, version = "1.0"] = value.endsWith(".whl") ? basename(value).split("-") : value.split("==");
+          return { installer: "pip", name: name!, version };
+        });
+        pipInstalled.set(prefix, [...(pipInstalled.get(prefix) ?? []), ...packages]);
+      }
+      return "";
+    }
+    const command = arguments_[1];
+    const prefix = arguments_[arguments_.indexOf("--prefix") + 1] ?? "";
+    if (command === "create") {
+      await mkdir(resolve(prefix, "bin"), { recursive: true });
+      await writeFile(resolve(prefix, "bin", "python"), "test python");
+      await writeFile(resolve(prefix, "bin", "R"), "test R");
+      await chmod(resolve(prefix, "bin", "python"), 0o755);
+      await chmod(resolve(prefix, "bin", "R"), 0o755);
+      return "";
+    }
+    if (command === "install" || command === "remove") return "";
+    if (command === "list") {
+      return JSON.stringify([{ build_string: "test_0", name: "python", version: "3.12" }]);
+    }
+    throw new Error(`Unexpected provisioner command: ${command}`);
+  };
+  const storeRoot = resolve(dataDir, "scientific-envs");
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    enabled: true,
+    provisionerPath,
+    root: storeRoot,
+    runnerVersion: "test",
+  }, executor);
+  await store.initialize();
+  await store.setupManagedEnvironments();
+  const environment = await store.createTask("wheel-task", "python");
+  const server = createRunnerServer({ ...config(dataDir), scientificEnvsEnabled: true }, store);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  context.after(() => new Promise<void>((done) => server.close(() => done())));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const headers = { authorization: "Bearer runner-test-token", "content-type": "application/json" };
+  return { dataDir, environment, headers, origin, storeRoot };
+}
+
+test("Runner install accepts an authorized external workspace root and safely copies local wheels", async (context) => {
+  const fixture = await managedWheelServerFixture(context);
+  const workspaceBase = await mkdtemp(resolve(process.cwd(), ".tmp", "runner-external-workspace-"));
+  context.after(() => rm(workspaceBase, { force: true, recursive: true }));
+  const externalRoot = resolve(workspaceBase, "project");
+  const otherRoot = resolve(workspaceBase, "other");
+  const relativeWheel = "wheels/example_pkg-1.2.3-py3-none-any.whl";
+  const wheelBytes = Buffer.from("external wheel bytes");
+  await mkdir(resolve(externalRoot, "wheels"), { recursive: true });
+  await mkdir(otherRoot, { recursive: true });
+  await writeFile(resolve(externalRoot, relativeWheel), wheelBytes);
+  await writeFile(resolve(workspaceBase, "outside_pkg-1.0-py3-none-any.whl"), "outside wheel");
+  const install = (body: Record<string, unknown>) => fetch(
+    `${fixture.origin}/environments/${encodeURIComponent(fixture.environment.id)}/install`,
+    { body: JSON.stringify(body), headers: fixture.headers, method: "POST" },
+  );
+
+  const ungranted = await install({ manager: "pip", packages: ["numpy"], workspaceRoot: externalRoot });
+  assert.equal(ungranted.status, 400);
+  const ungrantedBody = await ungranted.json() as { code?: string; error?: string };
+  assert.equal(ungrantedBody.code, "ENVIRONMENT_WORKSPACE_INVALID");
+  assert.match(ungrantedBody.error ?? "", /workspace must be inside/u);
+
+  const mismatched = await install({
+    manager: "pip",
+    packages: ["numpy"],
+    workspaceExternalRoot: otherRoot,
+    workspaceRoot: externalRoot,
+  });
+  assert.equal(mismatched.status, 400);
+  assert.equal((await mismatched.json() as { code?: string }).code, "ENVIRONMENT_WORKSPACE_INVALID");
+
+  const bothRoots = await install({
+    manager: "pip",
+    packages: ["numpy"],
+    runnerWorkspaceKey: "project/session/agents/child",
+    workspaceExternalRoot: externalRoot,
+    workspaceRoot: externalRoot,
+  });
+  assert.equal(bothRoots.status, 400);
+  assert.equal((await bothRoots.json() as { code?: string }).code, "ENVIRONMENT_WORKSPACE_INVALID");
+
+  const pypi = await install({
+    manager: "pip",
+    packages: ["numpy"],
+    workspaceExternalRoot: externalRoot,
+    workspaceRoot: externalRoot,
+  });
+  const pypiText = await pypi.text();
+  assert.equal(pypi.status, 201, pypiText);
+  assert.ok((JSON.parse(pypiText) as { packages: string[] }).packages.includes("python:numpy==1.0"));
+
+  const wheel = await install({
+    manager: "pip",
+    packages: [relativeWheel],
+    workspaceExternalRoot: externalRoot,
+    workspaceRoot: externalRoot,
+  });
+  const wheelText = await wheel.text();
+  assert.equal(wheel.status, 201, wheelText);
+  const wheelRevision = JSON.parse(wheelText) as {
+    localWheels?: Array<{ content: { hash: string; size: number }; filename: string; sourcePath: string }>;
+    packages: string[];
+  };
+  const retained = wheelRevision.localWheels?.[0];
+  assert.ok(retained);
+  assert.equal(retained.sourcePath, relativeWheel);
+  assert.equal(retained.filename, "example_pkg-1.2.3-py3-none-any.whl");
+  assert.deepEqual(await readFile(resolve(fixture.storeRoot, "wheels", retained.content.hash, retained.filename)), wheelBytes);
+  assert.ok(wheelRevision.packages.includes("python:example_pkg==1.2.3"));
+
+  const escaped = await install({
+    manager: "pip",
+    packages: ["../outside_pkg-1.0-py3-none-any.whl"],
+    workspaceExternalRoot: externalRoot,
+    workspaceRoot: externalRoot,
+  });
+  assert.equal(escaped.status, 400);
+  assert.match((await escaped.json() as { error?: string }).error ?? "", /escapes the Session workspace/u);
 });
 
 test("runner keeps logical remote workspaces persistent and transfers only explicit files", async (context) => {

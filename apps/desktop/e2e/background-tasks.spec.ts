@@ -26,9 +26,27 @@
  * OtherExternal: none. Credentials: fixture token only. CostSideEffects: local fixtures only.
  */
 
-import { expect, test } from "@playwright/test";
+// M14 scope note (stage 4): this file implements 正/态/边 cases only. The following
+// 并/故/权/存 cases are intentionally NOT implemented in this round:
+//   并 (concurrency/idempotency): E2E-M14-12, 13, 30, 31, 32, 51, 52, 53, 67
+//   故 (fault/fallback): E2E-M14-14, 15, 16, 33, 34, 35, 54, 55, 68
+//   权 (permission/isolation): E2E-M14-17, 18, 36, 37, 38, 56, 57 (M14-04 权 exempt per map; E2E-M14-OPT-01 not included)
+//   存 (persistence/consistency): E2E-M14-19, 20, 39, 40, 41, 58, 59, 60, 69, 70
+
+import { randomUUID } from "node:crypto";
+
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+import {
+  backgroundTaskRecord,
+  installBackgroundMock,
+  installClipboardRecorder,
+  m14BackgroundSession,
+  readClipboardWrites,
+  type BackgroundMock,
+  type BackgroundTaskRecord,
+} from "./m14-background-fixture.js";
 
 const LONG_COMMAND = "python -c \"import time; print('background task output with a deliberately long command that overflows the row'); time.sleep(300)\"";
 
@@ -153,4 +171,213 @@ test("English locale renders the background task entry and notice", { tag: ["@ui
   await expect(page.locator(".is-background-notice")).not.toContainText("get_idea_research");
   await expect(page.locator("body")).not.toContainText("not mocked");
   await page.screenshot({ path: "test-results/background-tasks-en.png", fullPage: true });
+});
+
+// ── M14 E2E：后台任务菜单聚合、状态迁移、边界与复制清理（正/态/边维度） ────────
+const M14_BG_TAGS = ["@ui-st", "@category:st", "@os:linux"] as const;
+const M14_BG_SUFFIX = (): string => randomUUID().slice(0, 8);
+
+function m14Stamp(iso: string): string {
+  return new Date(iso).toLocaleString("zh-CN", {
+    year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+  });
+}
+
+function backgroundRow(popover: Locator, key: string): Locator {
+  return popover.locator(`.background-task-row[data-task-key="${key}"]`);
+}
+
+async function openBackgroundMenu(page: Page): Promise<Locator> {
+  const entry = page.locator(".background-tasks-entry");
+  await expect(entry).toBeVisible({ timeout: 15_000 });
+  if (await entry.getAttribute("aria-expanded") !== "true") await entry.click();
+  const popover = page.locator(".background-tasks-popover");
+  await expect(popover).toBeVisible();
+  return popover;
+}
+
+
+async function reloadWithFreshBackgroundUi(page: Page, sessionId: string): Promise<void> {
+  await page.evaluate((id) => localStorage.removeItem(`background-tasks:${id}`), sessionId).catch(() => undefined);
+  await page.reload({ waitUntil: "load" });
+  await expect(page.locator(".task-head-title")).toBeVisible({ timeout: 60_000 });
+}
+
+async function expandBackgroundRow(popover: Locator, key: string): Promise<Locator> {
+  const row = backgroundRow(popover, key);
+  await expect(row).toBeVisible();
+  await row.locator(".background-task-expand").click();
+  return row;
+}
+
+
+test("E2E-M14-49: 畸形与边界负载按源码归一化且空任务不显示入口", { tag: [...M14_BG_TAGS] }, async ({ page }) => {
+  test.setTimeout(180_000);
+  const suffix = M14_BG_SUFFIX();
+  const session = m14BackgroundSession();
+  let mock: BackgroundMock | undefined;
+  try {
+    mock = await installBackgroundMock(page, { session, tasks: [] });
+    // 0 tasks: the header entry disappears instead of showing a zero state.
+    await page.goto("/");
+    await expect(page.locator(".task-head-title")).toHaveText(session.title);
+    await expect(page.locator(".background-tasks-entry")).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText("0 个后台任务");
+    await expect(page.locator("body")).not.toContainText("暂无后台任务");
+
+    // 6 active rows do not fold; 7 fold to five with "显示其余 2 个 / 收起".
+    const activeTasks = (count: number) => Array.from({ length: count }, (_, index) => backgroundTaskRecord({
+      id: `act-${index + 1}`, kind: "execution", title: `运行任务-${index + 1}-${suffix}`,
+      command: `sleep ${index + 1}-${suffix}`, status: "running", actions: ["stop"],
+    }));
+    mock.setTasks(activeTasks(6));
+    await reloadWithFreshBackgroundUi(page, session.id);
+    await expect(page.locator(".background-tasks-entry")).toContainText("6 个后台任务", { timeout: 15_000 });
+    let popover = await openBackgroundMenu(page);
+    await expect(popover).toContainText("进行中 · 6");
+    await expect(popover.locator(".background-task-row")).toHaveCount(6);
+    await expect(popover.locator(".background-tasks-more")).toHaveCount(0);
+    await page.locator(".background-tasks-entry").click();
+
+    mock.setTasks(activeTasks(7));
+    await reloadWithFreshBackgroundUi(page, session.id);
+    await expect(page.locator(".background-tasks-entry")).toContainText("7 个后台任务", { timeout: 15_000 });
+    popover = await openBackgroundMenu(page);
+    await expect(popover).toContainText("进行中 · 7");
+    await expect(popover.locator(".background-task-row")).toHaveCount(5);
+    const moreLive = popover.locator(".background-tasks-more");
+    await expect(moreLive).toHaveText("显示其余 2 个");
+    await moreLive.click();
+    await expect(popover.locator(".background-task-row")).toHaveCount(7);
+    await expect(popover.locator(".background-tasks-more")).toHaveText("收起");
+    await popover.locator(".background-tasks-more").click();
+    await expect(popover.locator(".background-task-row")).toHaveCount(5);
+
+    // Ended rows fold at the same threshold and 20 terminal rows stay consistent.
+    const endedTasks = (count: number) => Array.from({ length: count }, (_, index) => backgroundTaskRecord({
+      id: `end-${index + 1}`, kind: "evolve", title: `结束任务-${index + 1}-${suffix}`,
+      status: "completed", actions: [], summary: "generation 1",
+    }));
+    mock.setTasks(endedTasks(7));
+    await reloadWithFreshBackgroundUi(page, session.id);
+    await expect(page.locator(".background-tasks-entry")).toContainText("7 个后台任务", { timeout: 15_000 });
+    popover = await openBackgroundMenu(page);
+    await expect(popover).toContainText("已结束 · 7");
+    await expect(popover.locator(".background-task-row")).toHaveCount(5);
+    await expect(popover.locator(".background-tasks-more")).toHaveText("显示其余 2 个");
+    await popover.locator(".background-tasks-more").click();
+    await expect(popover.locator(".background-task-row")).toHaveCount(7);
+    await expect(popover.locator(".background-tasks-more")).toHaveText("收起");
+    await page.locator(".background-tasks-entry").click();
+
+    mock.setTasks(endedTasks(20));
+    await reloadWithFreshBackgroundUi(page, session.id);
+    await expect(page.locator(".background-tasks-entry")).toContainText("20 个后台任务", { timeout: 15_000 });
+    popover = await openBackgroundMenu(page);
+    await expect(popover).toContainText("已结束 · 20");
+    await expect(popover.locator(".background-tasks-more")).toHaveText("显示其余 15 个");
+    await popover.locator(".background-tasks-more").click();
+    await expect(popover.locator(".background-task-row")).toHaveCount(20);
+    await page.locator(".background-tasks-entry").click();
+
+    // Sparse, aliased, malformed and unknown items from the boundary payload.
+    const startedAt = "2026-10-01T08:00:00.000Z";
+    const longCommand = `echo ${"x".repeat(300)}`;
+    const malformed = [
+      { id: "sparse-1", kind: "execution", status: "running", actions: ["stop"] },
+      { id: "sparse-2", kind: "evolve", status: "queued", actions: ["stop"] },
+      { id: "unknown-kind", kind: "mystery", title: `未知类型-${suffix}`, status: "running", actions: ["stop"] },
+      { id: "alias-succeeded", kind: "evolve", title: `已完成别名-${suffix}`, status: "succeeded", actions: [] },
+      { id: "alias-cancelled", kind: "evolve", title: `已停止别名-${suffix}`, status: "cancelled", actions: [] },
+      { id: "alias-timedout", kind: "evolve", title: `失败别名-${suffix}`, status: "timed_out", actions: [] },
+      { id: "alias-pausing", kind: "evolve", title: `暂停中别名-${suffix}`, status: "pausing", actions: ["stop"] },
+      { id: "unknown-status", kind: "evolve", title: `未知状态-${suffix}`, status: "weird", actions: ["stop"] },
+      { id: "bad-time", kind: "evolve", title: `非法时间-${suffix}`, status: "completed", startedAt: "not-a-date", finishedAt: "also-bad", actions: [] },
+      { id: "pct-over", kind: "idea", title: `进度超限-${suffix}`, status: "running", progress: { percent: 150 }, startedAt, actions: ["stop"] },
+      { id: "pct-neg", kind: "idea", title: `进度负值-${suffix}`, status: "running", progress: { percent: -5 }, startedAt, actions: ["stop"] },
+      { id: "count-mid", kind: "idea", title: `计数进度-${suffix}`, status: "paused", progress: { current: 3, total: 10 }, startedAt, actions: ["stop"] },
+      { id: "count-over", kind: "idea", title: `计数超限-${suffix}`, status: "running", progress: { current: 12, total: 10 }, startedAt, actions: ["stop"] },
+      { id: "no-total", kind: "idea", title: `缺总数-${suffix}`, status: "running", progress: { current: 2 }, startedAt, actions: ["stop"] },
+      { id: "exit-zero", kind: "execution", title: `零退出-${suffix}`, status: "completed", exitCode: 0, actions: [], startedAt, finishedAt: startedAt },
+      { id: "exit-nonzero", kind: "execution", title: `非零退出-${suffix}`, status: "completed", exitCode: 3, actions: [], startedAt, finishedAt: startedAt },
+      { id: "exit-missing", kind: "execution", title: `缺退出码-${suffix}`, status: "completed", actions: [], startedAt, finishedAt: startedAt },
+      { id: "long-cmd", kind: "execution", title: longCommand, command: longCommand, shell: "bash", status: "running", actions: ["stop"], startedAt },
+      { id: "no-actions", kind: "evolve", title: `无动作-${suffix}`, status: "running", startedAt },
+      { id: "weird-actions", kind: "evolve", title: `非数组动作-${suffix}`, status: "running", actions: "stop", startedAt },
+      { id: "mixed-actions", kind: "evolve", title: `混合动作-${suffix}`, status: "running", actions: ["pause", "stop", "unknown"], startedAt },
+    ];
+    mock.setTasks(malformed as unknown as BackgroundTaskRecord[]);
+    await reloadWithFreshBackgroundUi(page, session.id);
+    // 21 payload entries minus the unknown kind = 20 visible rows.
+    await expect(page.locator(".background-tasks-entry")).toContainText("20 个后台任务", { timeout: 15_000 });
+    popover = await openBackgroundMenu(page);
+    await expect(popover).toContainText("进行中 · 13");
+    await expect(popover).toContainText("已结束 · 7");
+    await expect(popover).not.toContainText(`未知类型-${suffix}`);
+    const activeSection = popover.locator(".background-tasks-group").filter({ hasText: /进行中/ });
+    await activeSection.locator(".background-tasks-more").click();
+    const endedSection = popover.locator(".background-tasks-group").filter({ hasText: /已结束/ });
+    await endedSection.locator(".background-tasks-group-toggle").click();
+    if (await endedSection.locator(".background-tasks-more").count()) {
+      await endedSection.locator(".background-tasks-more").click();
+    }
+    await expect(popover.locator(".background-task-row")).toHaveCount(20);
+
+    // Sparse rows render a safe title/summary without crashing.
+    const sparseExec = await expandBackgroundRow(popover, "execution:sparse-1");
+    await expect(sparseExec.locator(".background-task-title")).toContainText("sparse-1");
+    await expect(sparseExec).toContainText("运行中");
+    const sparseEvolve = backgroundRow(popover, "evolve:sparse-2");
+    await expect(sparseEvolve).toHaveClass(/is-running/);
+    await expect(sparseEvolve.locator(".background-task-title")).toContainText("sparse-2");
+
+    // Status aliases map to the normalized status classes.
+    await expect(backgroundRow(popover, "evolve:alias-succeeded")).toHaveClass(/is-completed/);
+    await expect(backgroundRow(popover, "evolve:alias-cancelled")).toHaveClass(/is-stopped/);
+    await expect(backgroundRow(popover, "evolve:alias-timedout")).toHaveClass(/is-failed/);
+    await expect(backgroundRow(popover, "evolve:alias-pausing")).toHaveClass(/is-running/);
+    await expect(backgroundRow(popover, "evolve:unknown-status")).toHaveClass(/is-running/);
+
+    // Invalid timestamps do not leak NaN.
+    const badTimeRow = backgroundRow(popover, "evolve:bad-time");
+    await expect(badTimeRow).toContainText(`非法时间-${suffix}`);
+    await expect(page.locator("body")).not.toContainText("NaN");
+
+    // Progress clamps to 0..100 and needs both current and total.
+    const pctOver = await expandBackgroundRow(popover, "idea:pct-over");
+    await expect(pctOver.locator(".background-task-progress-text")).toHaveText("100%");
+    const pctNeg = await expandBackgroundRow(popover, "idea:pct-neg");
+    await expect(pctNeg.locator(".background-task-progress-text")).toHaveText("0%");
+    const countMid = await expandBackgroundRow(popover, "idea:count-mid");
+    await expect(countMid.locator(".background-task-progress-text")).toHaveText("3 / 10 · 30%");
+    const countOver = await expandBackgroundRow(popover, "idea:count-over");
+    await expect(countOver.locator(".background-task-progress-text")).toHaveText("12 / 10 · 100%");
+    const noTotal = await expandBackgroundRow(popover, "idea:no-total");
+    await expect(noTotal.locator(".background-task-progress")).toHaveCount(0);
+
+    // Exit codes: zero, non-zero warning and absent.
+    const exitZero = backgroundRow(popover, "execution:exit-zero");
+    await expect(exitZero).toContainText("exit code: 0");
+    await expect(exitZero.locator(".background-task-status-mark.is-warning")).toHaveCount(0);
+    const exitNonZero = backgroundRow(popover, "execution:exit-nonzero");
+    await expect(exitNonZero).toContainText("exit code: 3");
+    await expect(exitNonZero.locator(".background-task-status-mark.is-warning")).toHaveCount(1);
+    await expect(backgroundRow(popover, "execution:exit-missing").locator(".background-task-exit")).toHaveCount(0);
+
+    // Long command keeps its full text in the attribute and expanded details.
+    const longRow = backgroundRow(popover, "execution:long-cmd");
+    await expect(longRow.locator(".background-task-title")).toHaveAttribute("title", longCommand);
+    const expandedLong = await expandBackgroundRow(popover, "execution:long-cmd");
+    await expect(expandedLong.locator(".background-task-command")).toContainText(longCommand);
+
+    // Only active rows whose actions array contains stop offer a stop button.
+    await expect(backgroundRow(popover, "evolve:no-actions").locator(".background-task-stop")).toHaveCount(0);
+    await expect(backgroundRow(popover, "evolve:weird-actions").locator(".background-task-stop")).toHaveCount(0);
+    await expect(backgroundRow(popover, "evolve:mixed-actions").locator(".background-task-stop")).toHaveCount(1);
+    await expect(backgroundRow(popover, "execution:exit-nonzero").locator(".background-task-stop")).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText("not mocked");
+    expect(mock!.routeHits()).toBeGreaterThanOrEqual(1);
+  } finally {
+    await mock?.dispose();
+  }
 });

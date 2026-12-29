@@ -1222,8 +1222,12 @@ export function createWorkspaceExecutionBindings(
           await requireEnvironmentMutation(`Install ${manager} packages in named environment ${environmentId}`,
             { kind: "environment", operation: "install", environmentId, manager, ...(name ? { name } : {}) }, signal, runnerId);
           const target = resolveExecutionTarget(runnerId);
-          const resolved = resolveEnvironmentInstallRequest(input, options.store.getEnvironmentSourceSettings(),
-            target.runnerWorkspaceKey ? undefined : options.workspaceRoot);
+          const resolved = resolveEnvironmentInstallRequest(
+            input,
+            options.store.getEnvironmentSourceSettings(),
+            target.runnerWorkspaceKey ? undefined : options.workspaceRoot,
+            target.runnerWorkspaceKey ? undefined : options.workspaceExternalRoot,
+          );
           const revision = await target.runnerClient.installEnvironment(
             environmentId,
             { ...resolved, ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}) },

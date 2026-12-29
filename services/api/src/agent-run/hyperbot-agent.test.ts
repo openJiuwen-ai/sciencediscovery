@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { RefStore, VersionStore } from "@sciencediscovery/cas";
-import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TURNS, type AgentEvent } from "@sciencediscovery/orchestration";
+import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TURNS, type AgentEvent, type AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import { effectivePermissionWaitMs, MAX_SHELL_FOREGROUND_WAIT_MS, PermissionWaitExpiredError, setModelCatalogSnapshot } from "@sciencediscovery/schema";
 import type { ExternalPermissionWait, PermissionRequest } from "@sciencediscovery/schema";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
@@ -36,7 +36,7 @@ import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv, hyperbotFetchResult, hyperbotWebSearchAvailable } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { describeWithRules, NativeSkillReads, prepareHyperbotTools } from "./hyperbot-tools.js";
-import { composeSystemPrompt } from "../native-agent/index.js";
+import { composeSystemPrompt, formatRunContract } from "../native-agent/index.js";
 import { configureApiLogging } from "../logging.js";
 import { waitForPermissionDecision } from "../permissions/index.js";
 import { timeoutFailure } from "../timeouts/index.js";
@@ -1230,6 +1230,213 @@ test("Hyperbot sends one copy of the lead's first request when it is also the ru
   }
   assert.match(submissions[0]!.input, /^<run_contract>/);
   assert.match(submissions[1]!.input, /^Report only the newly arrived result\./);
+});
+
+test("repeated identical user prompts keep Hyperbot modelContext at the current turn", async (context) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-repeat-prompt-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const gatewayToken = randomUUID();
+  const prompt = "你好";
+  const submissions: Array<{ externalId: string; context: { history: unknown[] } }> = [];
+  let currentHistory: AgentHistoryMessage[] = [];
+  let base: URL;
+  let externalId = "";
+  let state = "queued";
+  let activeReply = "";
+  let pendingRequest: unknown[] = [];
+  const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? activeReply : null } });
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        JSON.parse(Buffer.concat(chunks).toString());
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: activeReply } }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const submission = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string; context: { history: unknown[] } };
+        externalId = submission.externalId;
+        submissions.push(submission);
+        const runNumber = submissions.length;
+        activeReply = `reply ${runNumber}`;
+        // Hyperbot wraps the submitted run contract in internal user messages
+        // instead of replaying the raw user text for the current turn.
+        pendingRequest = [
+          ...currentHistory,
+          { role: "user", content: `【本次执行】类型：新任务；request_id：run-${runNumber}；execution_id：exec-${runNumber}；...` },
+          { role: "user", content: formatRunContract(prompt) },
+        ];
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+          method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: "fixture", messages: [{ role: "system", content: "Fixture" }, ...pendingRequest],
+            tools: [], stream: true }), signal: AbortSignal.timeout(6000),
+        });
+        assert.equal(result.status, 200);
+        assert.match(await result.text(), /data: \[DONE\]/);
+        state = "succeeded";
+        const event = (id: number, entry: Record<string, unknown>) =>
+          `id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, ...entry })}\n\n`;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(event(1, { type: "model.call_started", callId: `model-${submissions.length}`, purpose: "agent", modelId: "fixture" })
+          + event(2, { type: "run.state_changed", state }));
+      } else response.end(JSON.stringify(execution()));
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  context.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const unused = async () => { throw new Error("local tools were invoked"); };
+  const factory = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken });
+  for (let turn = 1; turn <= 3; turn += 1) {
+    const handle = factory({
+      config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir, contextWindow: 32_768 },
+      enabledConnectorIds: [], gatewayHistory: currentHistory, sessionId: "same-prompt", workspaceRoot, runTimeoutMs: 8000,
+      runContract: prompt,
+      versioning: { agentId: "main", trajectoryId: `same-prompt-${turn}`, requestExecutionId: `same-prompt-request-${turn}` },
+      executePython: unused, executeShell: unused,
+    });
+    const result = await handle.execute(prompt);
+    assert.deepEqual(result.finalMessages, [
+      ...currentHistory,
+      { role: "user", content: prompt },
+      { role: "assistant", content: `reply ${turn}` },
+    ], `turn ${turn} keeps prior history once and adds only its own user/assistant pair`);
+    const promptIndex = result.finalMessages.findLastIndex(message => message.role === "user" && message.content === prompt);
+    assert.equal(promptIndex, currentHistory.length, `turn ${turn} anchors promptIndex at the current raw-text user message`);
+    assert.deepEqual(result.finalMessages.slice(promptIndex + 1), [{ role: "assistant", content: `reply ${turn}` }]);
+    assert.doesNotMatch(JSON.stringify(result.finalMessages), /【本次执行】|<run_contract>|No assistant response was recorded/,
+      `turn ${turn} leaks no internal wrapper or synthetic prior reply`);
+    assert.deepEqual(submissions[turn - 1]!.context.history,
+      Array.from({ length: turn - 1 }, (_, index) => ({
+        id: `turn-${index + 1}`, input: prompt, output: `reply ${index + 1}`,
+      })), `turn ${turn} sends only the clean prior turns to Hyperbot`);
+    currentHistory = result.finalMessages;
+  }
+});
+
+test("a repeated prompt with a native tool call keeps the current tool transcript without duplicating the prior turn", async (context) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-repeat-tool-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const gatewayToken = randomUUID();
+  const prompt = "你好";
+  const previousReply = "previous reply";
+  const priorHistory: AgentHistoryMessage[] = [
+    { role: "user", content: prompt },
+    { role: "assistant", content: previousReply },
+  ];
+  const toolCall = {
+    id: "native-page-1",
+    type: "function",
+    function: { name: "read_tool_result", arguments: JSON.stringify({ result_id: "page-result", offset: 12000 }) },
+  };
+  const toolOutput = JSON.stringify({ result_id: "page-result", text: "second page", next_offset: null });
+  const finalReply = "Tool turn finished.";
+  const modelTools = [{ type: "function", function: {
+    name: "read_tool_result", description: "Read a retained tool result page.", parameters: { type: "object", properties: {} },
+  } }];
+  let base: URL;
+  let externalId = "";
+  let state = "queued";
+  const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? finalReply : null } });
+  const requestModel = async (messages: unknown[]) => {
+    const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+      method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "fixture", messages: [{ role: "system", content: "Fixture" }, ...messages],
+        tools: modelTools, stream: true }), signal: AbortSignal.timeout(6000),
+    });
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /data: \[DONE\]/);
+  };
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const { messages } = JSON.parse(Buffer.concat(chunks).toString()) as { messages: Array<{ role: string }> };
+        const followUp = messages.some(message => message.role === "tool");
+        const delta = followUp ? { content: finalReply } : { tool_calls: [{ index: 0, ...toolCall }] };
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: followUp ? "stop" : "tool_calls" }] })}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()));
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        const turnHistory: unknown[] = [
+          ...priorHistory,
+          { role: "user", content: "【本次执行】类型：新任务；request_id：run-tool；execution_id：exec-tool；..." },
+          { role: "user", content: formatRunContract(prompt) },
+        ];
+        await requestModel(turnHistory);
+        await requestModel([
+          ...turnHistory,
+          { role: "assistant", content: "", tool_calls: [toolCall] },
+          { role: "tool", tool_call_id: toolCall.id, content: toolOutput },
+        ]);
+        state = "succeeded";
+        const event = (id: number, entry: Record<string, unknown>) =>
+          `id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, ...entry })}\n\n`;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(event(1, { type: "model.call_started", callId: "model-tool", purpose: "agent", modelId: "fixture" })
+          + event(2, { type: "run.state_changed", state }));
+      } else response.end(JSON.stringify(execution()));
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  context.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const unused = async () => { throw new Error("local tools were invoked"); };
+  const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken })({
+    config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir, contextWindow: 32_768 },
+    enabledConnectorIds: [], gatewayHistory: priorHistory, sessionId: "same-prompt-tool", workspaceRoot, runTimeoutMs: 8000,
+    runContract: prompt,
+    versioning: { agentId: "main", trajectoryId: "same-prompt-tool", requestExecutionId: "same-prompt-tool-request" },
+    executePython: unused, executeShell: unused,
+  });
+  const result = await handle.execute(prompt);
+  const expected = [
+    ...priorHistory,
+    { role: "user", content: prompt },
+    { role: "assistant", content: "", tool_calls: [toolCall] },
+    { role: "tool", tool_call_id: toolCall.id, content: toolOutput },
+    { role: "assistant", content: finalReply },
+  ];
+  assert.deepEqual(result.finalMessages, expected,
+    "the current turn keeps its native tool call/result and does not duplicate the prior turn");
+  const promptIndex = result.finalMessages.findLastIndex(message => message.role === "user" && message.content === prompt);
+  assert.equal(promptIndex, priorHistory.length);
+  const modelContext = result.finalMessages.slice(promptIndex + 1);
+  assert.deepEqual(modelContext, expected.slice(promptIndex + 1));
+  assert.doesNotMatch(JSON.stringify(modelContext), /【本次执行】|<run_contract>/);
+  assert.equal(modelContext.filter(message => message.role === "tool").length, 1,
+    "the native tool result is retained exactly once");
+  assert.equal(JSON.stringify(result.finalMessages).split(previousReply).length - 1, 1,
+    "the prior assistant reply appears only in priorHistory");
 });
 
 test("projects native tool replies when the model gateway and tool status arrive in either order", async () => {

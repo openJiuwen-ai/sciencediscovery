@@ -40,7 +40,15 @@ test("RunnerClient resolves environment proxy for each setup and install operati
   await client.setupScientificEnvironments();
   policy = { mode: "direct" };
   await client.installEnvironment("env", { packages: ["numpy"] } as Parameters<RunnerClient["installEnvironment"]>[1]);
-  assert.deepEqual(bodies.map(body => body.networkProxy), [{ mode: "environment", noProxy: "internal.test" }, { mode: "direct" }]);
+  await client.installEnvironment("env", {
+    manager: "pip",
+    packages: ["wheels/pkg-1.0-py3-none-any.whl"],
+    workspaceExternalRoot: "/Users/example/project",
+    workspaceRoot: "/Users/example/project",
+  });
+  assert.deepEqual(bodies.map(body => body.networkProxy), [{ mode: "environment", noProxy: "internal.test" }, { mode: "direct" }, { mode: "direct" }]);
+  assert.equal(bodies[2]?.workspaceRoot, "/Users/example/project");
+  assert.equal(bodies[2]?.workspaceExternalRoot, "/Users/example/project");
 });
 
 test("RunnerClient retains an HTTP failure status but never copies the remote error text", async (context) => {
@@ -101,6 +109,31 @@ test("an external environment error keeps its allowlisted code and a fixed messa
     assert.equal((error as Error & { code?: string }).code, "ENVIRONMENT_NOT_AUTHORIZED");
     assert.match((error as Error).message, /not authorized for this external environment/u);
     assert.doesNotMatch((error as Error).message, /SENTINEL_SECRET_XYZ/u);
+    return true;
+  });
+});
+
+test("a workspace validation error keeps its allowlisted code and fixed actionable message", async t => {
+  const server = createServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.statusCode = 400;
+    response.end(JSON.stringify({ code: "ENVIRONMENT_WORKSPACE_INVALID", error: "SENTINEL_SECRET_XYZ /private/project" }));
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  t.after(() => new Promise<void>(done => { server.close(() => done()); server.closeAllConnections(); }));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const client = new RunnerClient(`http://127.0.0.1:${address.port}`, "fixture-token");
+  await assert.rejects(client.installEnvironment("ext", {
+    manager: "pip",
+    packages: ["numpy"],
+    workspaceExternalRoot: "/Users/example/project",
+    workspaceRoot: "/Users/example/project",
+  }), (error: unknown) => {
+    assert.equal((error as Error & { code?: string }).code, "ENVIRONMENT_WORKSPACE_INVALID");
+    assert.match((error as Error).message, /workspace for package installation is not authorized on the Runner/u);
+    assert.doesNotMatch((error as Error).message, /SENTINEL_SECRET_XYZ/u);
+    assert.doesNotMatch((error as Error).message, /\/private\/project/u);
     return true;
   });
 });

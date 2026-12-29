@@ -232,8 +232,80 @@ describe("trajectory ledger", () => {
     assert.equal(call?.subagentCount, 2);
     assert.equal(call?.taskResultEntryId, "result");
     assert.deepEqual(ledger.subagents, [{
-      id: "subagent:child", label: "核查结构", parentRunId: "r1", count: 2, matched: true,
+      id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "r1", count: 2, matched: true,
     }]);
+  });
+
+  it("recursively collects second-level and deeper sub-agents for every ledger", () => {
+    const childTask = entry("child-task", {
+      agentId: "subagent:child", kind: "tool", eventType: "tool.started", label: "task",
+      contextId: "context:sub", turn: 1, timestamp: at(2), runId: "agent-run-2", requestExecutionId: "run-2",
+    });
+    const childResult = entry("child-result", {
+      agentId: "subagent:child", kind: "tool", eventType: "tool.completed", label: "task",
+      contextId: "context:sub", turn: 1, timestamp: at(4), runId: "agent-run-2", requestExecutionId: "run-2",
+    });
+    const childOut = entry("child-out", {
+      agentId: "subagent:child", kind: "output", eventType: "model.completed",
+      contextId: "context:sub", turn: 1, timestamp: at(1),
+    });
+    const grandOut = entry("grand-out", {
+      agentId: "subagent:grand", kind: "output", eventType: "model.completed", label: "model.completed",
+      contextId: "context:grand", turn: 1, timestamp: at(3), preview: "二级回答", usage: { input: 4, output: 3 },
+    });
+    const mainCall = entry("main-task", {
+      kind: "tool", eventType: "tool.started", label: "task",
+      contextId: "context:one", turn: 1, timestamp: at(0), runId: "agent-run-1", requestExecutionId: "run-1",
+    });
+    const mainResult = entry("main-result", {
+      kind: "tool", eventType: "tool.completed", label: "task",
+      contextId: "context:one", turn: 1, timestamp: at(5), runId: "agent-run-1", requestExecutionId: "run-1",
+    });
+    const nestedIndex = index([
+      mainCall, mainResult, childOut, childTask, childResult, grandOut,
+    ], [
+      main,
+      { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "run-1" },
+      { id: "subagent:grand", label: "二级子任务", parentId: "subagent:child", parentRunId: "run-2", usage: { input: 9, output: 2 } },
+    ]);
+
+    const mainLedger = buildLedger(nestedIndex, {
+      requests: [request("context:one", 1, { rows: [] })],
+    });
+    assert.equal(mainLedger.agentCount, 3);
+    assert.deepEqual(mainLedger.subagents.map((subagent) => ({
+      id: subagent.id, parentId: subagent.parentId, count: subagent.count, matched: subagent.matched,
+    })), [
+      { id: "subagent:child", parentId: "main:s", count: 3, matched: true },
+      { id: "subagent:grand", parentId: "subagent:child", count: 1, matched: false },
+    ]);
+    const mainRows = mainLedger.turns.flatMap((turn) => turn.rows);
+    assert.equal(mainRows.find((row) => row.subagentId === "subagent:child")?.subagentCount, 3);
+    assert.equal(mainRows.some((row) => row.kind === "subagent-group"), false,
+      "a grandchild is not an unmatched delegation of the main Agent");
+
+    const childLedger = buildLedger(nestedIndex, {
+      requests: [request("context:sub", 1, { rows: [] })],
+    }, { agentId: "subagent:child", includeHeader: false });
+    assert.deepEqual(childLedger.subagents.map((subagent) => ({
+      id: subagent.id, parentId: subagent.parentId, count: subagent.count, matched: subagent.matched,
+    })), [
+      { id: "subagent:grand", parentId: "subagent:child", count: 1, matched: true },
+    ]);
+    const childTaskRow = childLedger.turns.flatMap((turn) => turn.rows)
+      .find((row) => row.subagentId === "subagent:grand");
+    assert.equal(childTaskRow?.subagentLabel, "二级子任务");
+    assert.equal(childTaskRow?.subagentCount, 1);
+    assert.deepEqual(childTaskRow?.subagentUsage, { input: 9, output: 2 });
+    assert.equal(childTaskRow?.taskResultEntryId, "child-result");
+    assert.equal(childLedger.turns.flatMap((turn) => turn.rows).some((row) => row.kind === "subagent-group"), false);
+
+    const grandLedger = buildLedger(nestedIndex, {
+      requests: [request("context:grand", 1, { rows: [] })],
+    }, { agentId: "subagent:grand", includeHeader: false });
+    assert.deepEqual(grandLedger.subagents, []);
+    assert.deepEqual(grandLedger.turns.flatMap((turn) => turn.rows).map((row) => row.text), ["model.completed"]);
+    assert.equal(grandLedger.entryCount, 1, "the grandchild's ledger shows its own reply");
   });
 
   it("keeps a sub-agent with no delegation row as its own group at the end of the turn", () => {

@@ -1084,6 +1084,71 @@ test("environment install forwards the trusted workspace only from the Agent bin
   ]);
 });
 
+test("environment install forwards the external workspace root for a local external workspace Project", async () => {
+  const installs: unknown[] = [];
+  const permissionDescriptions: unknown[] = [];
+  const revision = {
+    channels: ["https://pypi.org/simple"], createdAt: new Date().toISOString(), environmentId: "task-python",
+    id: "rev-external", language: "python", languageVersion: "3.12", packages: [], packageSpecHash: "b".repeat(64),
+    platform: "linux-x64", provisioner: "micromamba", runnerVersion: "test",
+    snapshot: { hash: "b".repeat(64), size: 1 },
+  } as const;
+  const localRunner = {
+    installEnvironment: async (_environmentId: string, input: unknown) => { installs.push(input); return revision; },
+    listEnvironmentRevisions: async () => [],
+    listEnvironments: async () => [],
+  } as unknown as RunnerClient;
+  const bindings = createWorkspaceExecutionBindings({
+    agentId: "main",
+    executionId: "run-1",
+    permission: {
+      getEpoch: () => ({ id: "epoch-1" }),
+      requirePrivilege: async (input: { description?: unknown }) => { permissionDescriptions.push(input.description); },
+    } as unknown as AgentPermissionRuntime,
+    permissionScopeLabel: "in test",
+    provenanceRecorder: { cas: { verify: async () => true } } as unknown as ProvenanceRecorder,
+    runnerClient: localRunner,
+    scientificEnvironments: [],
+    sessionId: "session-1",
+    store: {
+      assertSessionWritable() {}, assertSessionAllowsRunner() {},
+      getEnvironmentSourceSettings: () => ({ condaSource: "tsinghua", pipSource: "ustc" }),
+      listEnvironments: () => [{ id: "task-python", name: "Task Python" }],
+      replaceScientificEnvironmentCatalog: async () => undefined,
+    } as unknown as SessionStore,
+    workspaceRoot: "/Users/example/project",
+    workspaceExternalRoot: "/Users/example/project",
+  });
+
+  await bindings.environmentManagement!.install("task-python", {
+    manager: "pip",
+    packages: ["numpy", "pandas"],
+  }, undefined, "local");
+  await bindings.environmentManagement!.install("task-python", {
+    manager: "pip",
+    packages: ["wheels/example_pkg-1.2.3-py3-none-any.whl"],
+  }, undefined, "local");
+
+  assert.deepEqual(installs, [
+    {
+      indexUrl: "https://mirrors.ustc.edu.cn/pypi/simple",
+      manager: "pip",
+      packages: ["numpy", "pandas"],
+      workspaceExternalRoot: "/Users/example/project",
+      workspaceRoot: "/Users/example/project",
+    },
+    {
+      indexUrl: "https://mirrors.ustc.edu.cn/pypi/simple",
+      manager: "pip",
+      packages: ["wheels/example_pkg-1.2.3-py3-none-any.whl"],
+      workspaceExternalRoot: "/Users/example/project",
+      workspaceRoot: "/Users/example/project",
+    },
+  ]);
+  assert.equal(permissionDescriptions.length, 2);
+  assert.ok(permissionDescriptions.every((description) => (description as { environmentId?: string }).environmentId === "task-python"));
+});
+
 test("NPU broker bindings submit through Runner with permission and enforce Session ownership", async () => {
   const permissionSummaries: string[] = [];
   const submitted: unknown[] = [];

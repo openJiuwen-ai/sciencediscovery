@@ -27,6 +27,9 @@ export interface LoginMockConfig {
   models: string[];
 }
 export interface LoginCall { method: string; path: string; authorization: string | null; body: Record<string, unknown> | undefined }
+export type LoginFaultKind = 'drop' | 'hang' | 'http503' | 'delay';
+export interface LoginFaultRule { method?: string; path?: string; pathPrefix?: string; kind: LoginFaultKind; remaining: number; delayMs?: number; message?: string }
+export type LoginFault = Omit<LoginFaultRule, 'remaining'> & { times?: number };
 interface MockUser { user: Record<string, unknown>; credit: Record<string, unknown>; ledger: Record<string, unknown>[] }
 interface LoginAttempt { state: string; returnUrl: string; flowId: string; user: LoginUserKey; createdAt: number }
 interface IssuedTicket { value: string; user: LoginUserKey; flowId: string; expiresAt: number; used: boolean }
@@ -62,8 +65,12 @@ export class MockLoginAccounts {
   attempts: LoginAttempt[] = [];
   tickets: IssuedTicket[] = [];
   sessions: LoginSession[] = [];
+  faults: LoginFaultRule[] = [];
+  hungRequests: Array<{ method: string; path: string; at: number }> = [];
   private server: ReturnType<typeof createServer>;
   private sequence = 0;
+  private port = 0;
+  private listening = false;
 
   constructor() {
     this.server = createServer((request, response) => { void this.handle(request, response); });
@@ -71,16 +78,30 @@ export class MockLoginAccounts {
   }
 
   async listen(): Promise<void> {
-    await new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve));
+    if (this.listening) return;
+    await new Promise<void>((resolve, reject) => {
+      const failed = (reason: unknown) => { this.server.off('listening', ready); reject(reason); };
+      const ready = () => { this.server.off('error', failed); resolve(); };
+      this.server.once('error', failed); this.server.once('listening', ready); this.server.listen(this.port, '127.0.0.1');
+    });
     const address = this.server.address();
     if (!address || typeof address === 'string') throw new Error('mock account server has no port');
-    (this as { origin: string }).origin = 'http://127.0.0.1:' + String(address.port);
+    this.port = address.port; this.listening = true;
+    if (!this.origin) (this as { origin: string }).origin = 'http://127.0.0.1:' + String(this.port);
   }
 
   async close(): Promise<void> {
+    if (!this.listening) return;
+    this.listening = false;
     this.server.closeAllConnections();
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
   }
+  /** Real process-unavailable boundary: stop accepting connections at the owned origin. */
+  async suspend(): Promise<void> { await this.close(); }
+  /** Restore the same origin after a refused-connection outage. */
+  async resume(): Promise<void> { await this.listen(); }
+  injectFault(rule: LoginFault): void { this.faults.push({ ...rule, remaining: rule.times ?? 1 }); }
+  clearFaults(): void { this.faults = []; }
 
   reset(): void {
     this.config = defaults();
@@ -90,7 +111,10 @@ export class MockLoginAccounts {
     this.attempts = [];
     this.tickets = [];
     this.sessions = [];
+    this.faults = [];
+    this.hungRequests = [];
     this.sequence = 0;
+    USERS.A.user.displayName = 'M02 用户甲'; USERS.B.user.displayName = 'M02 用户乙';
   }
 
   configure(patch: Partial<LoginMockConfig>): void { this.config = { ...this.config, ...patch }; }
@@ -121,6 +145,17 @@ export class MockLoginAccounts {
     response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
     response.end(JSON.stringify(body));
   }
+  private takeFault(method: string, path: string): LoginFaultRule | undefined {
+    for (let index = 0; index < this.faults.length; index += 1) {
+      const rule = this.faults[index]!;
+      if (rule.method && rule.method !== method) continue;
+      if (rule.path && rule.path !== path) continue;
+      if (rule.pathPrefix && !path.startsWith(rule.pathPrefix)) continue;
+      rule.remaining -= 1; if (rule.remaining <= 0) this.faults.splice(index, 1);
+      return rule;
+    }
+    return undefined;
+  }
 
   private async readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
     let raw = '';
@@ -135,6 +170,13 @@ export class MockLoginAccounts {
     const body = request.method === 'POST' || request.method === 'PATCH' ? await this.readJson(request) : undefined;
     const method = request.method ?? 'GET';
     this.calls.push({ method, path: url.pathname + url.search, authorization: typeof request.headers.authorization === 'string' ? request.headers.authorization : null, body });
+    // Record every exchange attempt before transport faults, including a dropped or hung POST that never reaches the route body.
+    if (method === 'POST' && url.pathname === '/v1/auth/ticket') this.exchanges.push(typeof body?.ticket === 'string' ? body.ticket : '');
+    const fault = this.takeFault(method, url.pathname);
+    if (fault?.kind === 'drop') { request.socket.destroy(); return; }
+    if (fault?.kind === 'hang') { this.hungRequests.push({ method, path: url.pathname + url.search, at: Date.now() }); return; }
+    if (fault?.kind === 'http503') { this.send(response, 503, { error: { code: 'service_unavailable', message: fault.message ?? 'owned account maintenance (503)' } }); return; }
+    if (fault?.kind === 'delay') { await new Promise((done) => setTimeout(done, fault.delayMs ?? 500)); if (response.destroyed || response.writableEnded) return; }
 
     if (method === 'GET' && url.pathname === '/v1/auth/huawei/start') {
       const returnUrl = url.searchParams.get('returnUrl') ?? '';
@@ -158,7 +200,6 @@ export class MockLoginAccounts {
     }
     if (method === 'POST' && url.pathname === '/v1/auth/ticket') {
       const value = typeof body?.ticket === 'string' ? body.ticket : '';
-      this.exchanges.push(value);
       if (this.config.exchangeFailures > 0) { this.config.exchangeFailures -= 1; this.send(response, 503, { error: { code: 'temporary_unavailable', message: 'owned account exchange outage' } }); return; }
       const ticket = this.tickets.find((item) => item.value === value);
       if (!ticket || ticket.used || ticket.expiresAt <= Date.now()) { this.send(response, 401, { error: { code: 'invalid_ticket', message: 'owned ticket is invalid, spent or expired' } }); return; }
@@ -184,6 +225,7 @@ export class MockLoginAccounts {
     const session = this.authenticated(request);
     if (!session) { this.send(response, 401, { error: { code: 'invalid_token', message: 'owned access token is missing, expired or revoked' } }); return; }
     const owned = USERS[session.user];
+    if (method === 'PATCH' && url.pathname === '/v1/me') { const next = typeof body?.displayName === 'string' ? body.displayName.trim() : ''; if (!next || next.length > 24) { this.send(response, 400, { error: { code: 'invalid_display_name', message: 'owned invalid display name' } }); return; } owned.user = { ...owned.user, displayName: next }; this.send(response, 200, { user: owned.user }); return; }
     if (method === 'GET' && url.pathname === '/v1/models') { this.send(response, 200, { data: this.config.models.map((id) => ({ id })) }); return; }
     if (method === 'GET' && url.pathname === '/v1/me') { this.send(response, 200, { user: owned.user, credit: owned.credit, checkins: { total: 0, lastDate: null, streak: 0 }, onlineSessions: 1, activeSessions: this.activeSessions().filter((item) => item.user === session.user).length, currentSessionId: session.id }); return; }
     if (method === 'GET' && url.pathname === '/v1/me/sessions') { this.send(response, 200, { currentSessionId: session.id, items: [] }); return; }

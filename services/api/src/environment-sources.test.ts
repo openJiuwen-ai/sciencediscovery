@@ -111,6 +111,16 @@ test("install source resolution applies global mirrors and one-time pip override
     workspaceRoot: "/workspace/session",
   });
   assert.deepEqual(resolveEnvironmentInstallRequest({
+    manager: "pip",
+    packages: ["wheels/example_pkg-1.2.3-py3-none-any.whl"],
+  }, settings, "/Users/example/project", "/Users/example/project"), {
+    indexUrl: "https://mirrors.huaweicloud.com/repository/pypi/simple",
+    manager: "pip",
+    packages: ["wheels/example_pkg-1.2.3-py3-none-any.whl"],
+    workspaceExternalRoot: "/Users/example/project",
+    workspaceRoot: "/Users/example/project",
+  });
+  assert.deepEqual(resolveEnvironmentInstallRequest({
     channels: ["conda-forge"],
     packages: ["numpy"],
   }, settings), {

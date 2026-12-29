@@ -52,7 +52,7 @@ import type {
   UninstallEnvironmentRequest,
 } from "@sciencediscovery/schema";
 
-export type RunnerInstallEnvironmentRequest = InstallEnvironmentRequest & { workspaceRoot?: string; runnerWorkspaceKey?: string; networkProxy?: import("@sciencediscovery/schema").ResolvedProxy };
+export type RunnerInstallEnvironmentRequest = InstallEnvironmentRequest & { workspaceRoot?: string; workspaceExternalRoot?: string; runnerWorkspaceKey?: string; networkProxy?: import("@sciencediscovery/schema").ResolvedProxy };
 
 /**
  * Error codes a Runner response may carry that map to a stable non-retryable
@@ -72,6 +72,7 @@ const RUNNER_ERROR_CODE_MESSAGES: Readonly<Record<string, string>> = {
   ENVIRONMENT_LOCAL_WHEEL: "External environments cannot install workspace wheel files.",
   ENVIRONMENT_SOCKS_UNSUPPORTED: "External environments need PySocks in the environment before installing through a SOCKS proxy, or an HTTP proxy.",
   ENVIRONMENT_NAME_TAKEN: "An environment with this name already exists.",
+  ENVIRONMENT_WORKSPACE_INVALID: "The workspace for package installation is not authorized on the Runner. Use a workspace inside the Runner's projects directory or an external Project folder authorized for this Session.",
   RESULT_DIGEST_MISMATCH: "Runner execution result digest mismatch",
   EXECUTION_RESULT_CONFLICT: "Runner execution result conflict",
   EXECUTION_ID_CONFLICT: "Runner execution identity conflict",

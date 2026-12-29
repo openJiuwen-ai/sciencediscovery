@@ -79,12 +79,14 @@ export function resolveEnvironmentInstallRequest(
   input: InstallEnvironmentRequest,
   settings: EnvironmentSourceSettings,
   workspaceRoot?: string,
+  workspaceExternalRoot?: string,
 ): RunnerInstallEnvironmentRequest {
   const manager = input.manager ?? "conda";
   const base = {
     manager,
     packages: input.packages,
     ...(workspaceRoot ? { workspaceRoot } : {}),
+    ...(workspaceExternalRoot ? { workspaceExternalRoot } : {}),
   };
 
   if (manager === "pip") {

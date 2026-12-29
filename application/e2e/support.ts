@@ -416,11 +416,19 @@ export async function stubSaveDialog(
   }, targetFilePath);
 }
 
+export type LocalOpenAiStubFailure = "none" | "http-500" | "http-503" | "abort";
+
 export interface LocalOpenAiStub {
   baseUrl: string;
   model: string;
   apiToken: string;
   stop(): Promise<void>;
+  /** Control the next chat-completion responses; "none" restores normal replies. */
+  setFailure(mode: LocalOpenAiStubFailure): void;
+  /** Number of completion requests rejected while a failure mode was active. */
+  failureRequests(): number;
+  /** Delay every normal chat-completion response by this many milliseconds. */
+  setDelay(ms: number): void;
 }
 
 /**
@@ -440,6 +448,9 @@ export async function startLocalOpenAiStub(options: {
   const model = options.model ?? "packaged-smoke-model";
   const apiToken = options.apiToken ?? "packaged-smoke-stub-token";
   let seq = 0;
+  let failureMode: LocalOpenAiStubFailure = "none";
+  let failureCount = 0;
+  let responseDelayMs = 0;
 
   const server: Server = createServer((req, res) => {
     const url = req.url ?? "/";
@@ -450,13 +461,30 @@ export async function startLocalOpenAiStub(options: {
     }
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(Buffer.from(c)));
-    req.on("end", () => {
+    req.on("end", async () => {
       let body: { stream?: boolean; model?: string } = {};
       try {
         body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
       } catch {
         body = {};
       }
+      if (failureMode !== "none") {
+        failureCount += 1;
+        if (failureMode === "abort") {
+          req.socket.destroy();
+          return;
+        }
+        const status = failureMode === "http-500" ? 500 : 503;
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          error: { message: `stub injected ${status}`, type: "server_error", code: `stub_${status}` },
+        }));
+        return;
+      }
+      if (responseDelayMs > 0) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, responseDelayMs));
+      }
+      if (res.destroyed) return;
       seq += 1;
       const id = `chatcmpl-packaged-smoke-${seq}`;
       const created = Math.floor(Date.now() / 1000);
@@ -513,6 +541,9 @@ export async function startLocalOpenAiStub(options: {
         server.close(() => resolveClose());
         server.closeAllConnections();
       }),
+    setFailure: (mode: LocalOpenAiStubFailure) => { failureMode = mode; },
+    failureRequests: () => failureCount,
+    setDelay: (ms: number) => { responseDelayMs = Math.max(0, Math.floor(ms)); },
   };
 }
 
@@ -624,14 +655,22 @@ export async function configureModelThroughFirstRunUi(
       && /^\/api\/projects\/[^/]+\/sessions$/.test(new URL(response.url()).pathname),
   { timeout: 90_000 }).catch(() => undefined);
 
-  const probe = win.waitForResponse(response => {
-    const path = new URL(response.url()).pathname;
-    return response.request().method() === "POST"
-      && (path === "/api/providers/test-connection" || /^\/api\/models\/[^/]+\/test$/u.test(path));
-  }, { timeout: 90_000 });
-  const [connection] = await Promise.all([probe, win.getByRole("button", { name: "测试并继续" }).click()]);
-  expect(connection.ok(), `First-run model probe returned HTTP ${connection.status()}`).toBe(true);
-  const verdict = await connection.json() as { ok?: boolean; category?: string; providerStatus?: number };
+  let verdict: { ok?: boolean; category?: string; providerStatus?: number } = {};
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const probe = win.waitForResponse(response => {
+      const path = new URL(response.url()).pathname;
+      return response.request().method() === "POST"
+        && (path === "/api/providers/test-connection" || /^\/api\/models\/[^/]+\/test$/u.test(path));
+    }, { timeout: 90_000 });
+    const [connection] = await Promise.all([probe, win.getByRole("button", { name: "测试并继续" }).click()]);
+    expect(connection.ok(), `First-run model probe returned HTTP ${connection.status()}`).toBe(true);
+    verdict = await connection.json() as { ok?: boolean; category?: string; providerStatus?: number };
+    if (verdict.ok) break;
+    const transient = (verdict.category === "provider_error" && [429, 502, 503, 504].includes(Number(verdict.providerStatus)))
+      || verdict.category === "network" || verdict.category === "timeout";
+    if (!transient || attempt === 5) break;
+    await win.waitForTimeout(5_000);
+  }
   expect(verdict.ok, `First-run model probe: ${verdict.category ?? "unknown"} (provider HTTP ${verdict.providerStatus ?? "n/a"})`)
     .toBe(true);
 
@@ -758,10 +797,21 @@ export async function ensureModelSelectedInWindow(win: Page, modelProfileId: str
   const modelPicker = win.getByRole("button", { name: "选择模型", exact: true });
   await modelPicker.waitFor({ state: "visible", timeout: 20_000 });
   const menu = win.locator(".composer-dropdown.is-models");
-  if (!(await menu.isVisible())) await modelPicker.click();
-
   const option = menu.locator(`.model-option[data-model-id=${JSON.stringify(modelProfileId)}]`);
-  await expect(option, "The configured model profile must be available in the composer").toBeVisible({ timeout: 10_000 });
+  await expect.poll(async () => {
+    if (await option.isVisible().catch(() => false)) return true;
+    if (await menu.isVisible().catch(() => false)) {
+      await win.locator("body").click({ position: { x: 4, y: 4 } }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    await modelPicker.click().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return option.isVisible().catch(() => false);
+  }, {
+    message: "The configured model profile must be available in the composer",
+    timeout: 20_000,
+    intervals: [250, 500, 1_000],
+  }).toBe(true);
   if (await option.getAttribute("aria-current") === "true") {
     await win.locator("body").click({ position: { x: 4, y: 4 } });
   } else {
