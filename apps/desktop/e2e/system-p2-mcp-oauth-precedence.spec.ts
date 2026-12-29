@@ -5,7 +5,7 @@
  * Purpose: Executable P2 API-level contract and UI verification checks for MCP OAuth lifecycle (authorize, cancel/late callback,
  *   PKCE token exchange, tool discovery, server revoke & re-auth), global enable toggle persistence, and
  *   unauthorized MCP tool exclusion. Note: global/project/session override precedence is not covered here.
- * Cases: E2E-MCP-05-01, E2E-MCP-05-02, E2E-MCP-05-03, E2E-MCP-06-01, E2E-MCP-06-02.
+ * Cases: E2E-MCP-05-01, E2E-MCP-05-02, E2E-MCP-05-03, E2E-MCP-06-02.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
  *   2. Execute the user-facing scenario and assert UI state and backend persistence.
@@ -255,7 +255,7 @@ test.describe("P2 MCP OAuth lifecycle, global toggle persistence, and unauthoriz
     }
   });
 
-  test("E2E-MCP-06-01 global MCP server enable/disable toggle persists independently of session updates", async ({ installedState }) => {
+  test("global MCP server enable/disable toggle persists independently of session updates", async ({ installedState }) => {
     const { product } = installedState;
     const provider = await startLocalOAuthProvider();
     const suffix = randomUUID().slice(0, 6);

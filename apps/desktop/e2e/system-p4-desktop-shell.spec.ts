@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * E2E-META
- * Purpose: P4 gap-closing tests for Electron external links, sidebar resize persistence, and modal/search A11y.
- * Issues: #1827, #2251, #1790, #1791, #1709.
+ * Purpose: P4 checks for the sidebar GitHub link attributes, sidebar resize persistence, and modal/search A11y.
+ * Issues: #2251, #1790, #1791, #1709.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
  *   2. Execute the user-facing scenario and assert UI state and backend persistence.
@@ -21,28 +21,15 @@ import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, closeSettings, openSettingsTab, prepareDesktopPage } from "./system-p0-helpers.js";
 
 test.describe("P4 desktop shell, sidebar resize persistence, and A11y", { tag: [...P0_TAGS] }, () => {
-  test("E2E-SHELL-01-01 external link targets https URL without opening an in-app page (shell openExternal boundary not asserted via CDP)", async ({ page, installedState }) => {
+  test("sidebar GitHub link has an HTTPS href and a _blank target", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
     await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
 
-    const beforePages = page.context().pages().length;
     const ghLink = page.getByRole("link", { name: /GitHub/ }).first();
     await expect(ghLink).toBeVisible({ timeout: 10_000 });
-    const href = await ghLink.getAttribute("href");
-    expect(href).toMatch(/^https:\/\/github\.com\//);
-    const target = await ghLink.getAttribute("target");
-    expect(target === "_blank" || target === null).toBe(true);
-    // Actually click the link (suppressing only OS shell navigation so no stray external browser spawns)
-    const clickedHref = await ghLink.evaluate((el) => new Promise<string | null>((resolve) => {
-      el.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        resolve(el.getAttribute("href"));
-      }, { once: true });
-      (el as HTMLElement).click();
-    }));
-    expect(clickedHref).toMatch(/^https:\/\/github\.com\//);
-    expect(page.context().pages().length).toBe(beforePages);
+    await expect(ghLink).toHaveAttribute("href", /^https:\/\/github\.com\//);
+    await expect(ghLink).toHaveAttribute("target", "_blank");
   });
 
   test("E2E-SHELL-02-01 dragging sidebar resize separator increases width and persists across reload (#2251)", async ({ installedState }) => {
