@@ -1,5 +1,18 @@
 import { createServer } from "node:http";
 
+/** The task a real lead passes to create_idea_research, without the runtime
+ * contract envelope or the Idea Tree command token. */
+function researchObjective(content: string): string {
+  const contract = content.match(/<run_contract>([\s\S]*?)<\/run_contract>/)?.[1];
+  let task = content.trim();
+  if (contract !== undefined) {
+    const marker = contract.indexOf("Contract:");
+    task = (marker >= 0 ? contract.slice(marker + "Contract:".length) : contract).trim();
+  }
+  task = task.replace(/^\/(?:idea-tree-team|idea-tree)\b\s*/, "").trim();
+  return task || content.trim();
+}
+
 /** Only the provider is simulated. The API, Python engine and persistence are real. */
 export async function ideaResearchModel() {
   const requests: Array<{ system: string; payload: any }> = [];
@@ -24,6 +37,34 @@ export async function ideaResearchModel() {
         res.end(JSON.stringify({ choices: [{ message, finish_reason: finishReason }], usage }));
       }
     };
+    const rawMessages: any[] = body.messages ?? [];
+    // Runtime metadata and observations are data-only user messages. A
+    // background-task completion arrives as a JSON execution notification;
+    // it must not be mistaken for a new research request.
+    const userTexts = rawMessages
+      .map((message: any, index: number) => ({ message, index }))
+      .filter(({ message }) => message.role === "user")
+      .map(({ message, index }) => ({
+        content: typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? ""),
+        index,
+      }))
+      .filter(({ content }) => !content.startsWith("【本次执行】")
+        && !content.startsWith("<runtime_context_data ")
+        && !content.startsWith("<system-reminder>"));
+    const lastUser = userTexts[userTexts.length - 1];
+    const notification = (() => {
+      const content = lastUser?.content ?? "";
+      if (content.startsWith("[Execution notifications]")) return true;
+      try {
+        const parsed = JSON.parse(content);
+        return typeof parsed?.current_request === "string"
+          && parsed.current_request.includes("[Execution notifications]");
+      } catch { return false; }
+    })();
+    if (notification) {
+      reply({ role: "assistant", content: "研究思路树已完成，请查看研究思路树卡片。" });
+      return;
+    }
     // The lead discovers the schema before handing off to the research engine.
     const hasTool = body.tools?.some((t: any) => t.function?.name === 'create_idea_research');
     if (!hasTool && system.includes('create_idea_research')
@@ -35,10 +76,9 @@ export async function ideaResearchModel() {
     // Streaming is a transport choice for both the lead and research roles.
     // Research calls carry a JSON payload and no lead tool schema.
     if (hasTool) {
-      const lastUser = [...body.messages].reverse().find((m: any) => m.role === 'user');
-      const latestUserIndex = body.messages.lastIndexOf(lastUser);
-      const handedOff = body.messages.slice(latestUserIndex + 1).some((m: any) => m.role === 'tool' && m.tool_call_id === 'create-research');
-      const objective = typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content);
+      const latestUserIndex = lastUser?.index ?? rawMessages.length;
+      const handedOff = rawMessages.slice(latestUserIndex + 1).some((m: any) => m.role === 'tool' && m.tool_call_id === 'create-research');
+      const objective = researchObjective(lastUser?.content ?? "");
       const action = !handedOff;
       const message = action ? {role: 'assistant', tool_calls: [{index: 0, id: 'create-research', type: 'function', function: {name: 'create_idea_research', arguments: JSON.stringify({objective, materials: 'User supplied: near-neutral water, recovery and leaching matter. Retrieval explicitly skipped for this demo.'})}}]} : {role: 'assistant', content: '已启动研究思路树，请查看研究思路树卡片。'};
       reply(message, action ? "tool_calls" : "stop");
