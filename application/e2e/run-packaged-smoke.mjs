@@ -31,10 +31,35 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { verifyFrozenManifest } from "../../scripts/lib/frozen-manifest.mjs";
 
 const startedAt = new Date().toISOString();
+const here = dirname(fileURLToPath(import.meta.url));
+
+/** Fill missing real-model variables from the repository root `.env`; never log values. */
+function loadRealLlmEnvFromDotEnv() {
+  const configured = process.env.SD_E2E_ENV_FILE?.trim();
+  const candidates = [configured, resolve(here, "../..", ".env")].filter(Boolean);
+  const file = candidates.find((candidate) => existsSync(candidate));
+  if (!file) return;
+  let contents;
+  try { contents = readFileSync(file, "utf8"); } catch { return; }
+  const allowed = new Set(["CI_ALLOW_REAL", "E2E_REAL", "E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN", "E2E_LLM_API_VARIANT", "E2E_LLM_VARIANT"]);
+  for (const rawLine of contents.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const assignment = line.startsWith("export ") ? line.slice("export ".length).trim() : line;
+    const separator = assignment.indexOf("=");
+    if (separator <= 0) continue;
+    const key = assignment.slice(0, separator).trim();
+    if (!allowed.has(key) || process.env[key]?.trim()) continue;
+    let value = assignment.slice(separator + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    if (value) process.env[key] = value;
+  }
+}
 
 function parseArgs(argv) {
   const opts = { installer: "", exe: "", tier: "l4", biomni: false, drb59: false, gaia: false };
@@ -112,6 +137,7 @@ function writeSummary(resultDir, payload) {
 
 async function run() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.tier === "l5") loadRealLlmEnvFromDotEnv();
   if ([opts.biomni, opts.drb59, opts.gaia].filter(Boolean).length > 1) {
     console.error("Choose at most one of --biomni, --drb59 and --gaia.");
     return 2;
@@ -296,7 +322,7 @@ async function run() {
 
     const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
     const expected = opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
-      : opts.tier === "l5" ? (process.platform === "win32" ? 3 : 6)
+      : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
         : process.platform === "win32" ? 3 : 2;
     const passed = pw.status === 0 && uninstallOk && installedProcessesStopped && report?.stats?.expected === expected
       && report.stats.unexpected === 0 && report.stats.skipped === 0 && report.stats.flaky === 0;
