@@ -95,8 +95,10 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
     }
     // Pick the earliest planned turn that belongs to this prompt/session instead
     // of always taking the global head; unscoped legacy turns match every prompt.
+    // An unmatched prompt has no queued batch and must not borrow another
+    // session's plan/session just because that plan is still pending.
     const matchingIndex = planned.findIndex(entry => promptMatches(toolsOf(entry), prompt));
-    const queuedIndex = matchingIndex >= 0 ? matchingIndex : planned.length ? 0 : -1;
+    const queuedIndex = matchingIndex >= 0 ? matchingIndex : -1;
     const queued = queuedIndex >= 0 ? planned[queuedIndex] : undefined;
     const batch = toolsOf(queued);
     const declaredSession = batch.find(tool => tool.session)?.session;
