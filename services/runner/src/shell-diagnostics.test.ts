@@ -771,7 +771,9 @@ test("gh recovery respects the Runner platform, workspace and credential scope",
   assert.doesNotMatch(remote.instruction, /GH_TOKEN|Settings ->/);
 
   const mac = shellFailureDiagnostic(1, stderr, "seatbelt", { platform: "darwin" });
-  assert.match(mac?.instruction ?? "", /request_direct_execution.*absolute path to gh.*after approval.*run_direct_shell/);
+  assert.equal(mac?.code, "GITHUB_AUTH_REQUIRED");
+  assert.match(mac.instruction, /request_direct_execution.*exact command and cwd.*after approval.*run_direct_shell/);
+  assert.doesNotMatch(mac.instruction, /\/usr\/bin:\/bin|Homebrew|absolute path to gh/i);
 });
 
 test("generic OAuth errors do not suggest GitHub credentials or host execution", () => {

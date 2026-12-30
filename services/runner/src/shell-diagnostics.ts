@@ -957,7 +957,7 @@ function githubAuthRequired(
       ? "gh is not authenticated. HOME is isolated to the workspace."
       : "gh is not authenticated in the sandbox.");
     if (!context?.externalWorkspace && (!platform || platform === "linux" || platform === "darwin")) {
-      steps.push("If direct execution is available, use request_direct_execution on the same Runner for the exact command and cwd. Direct PATH is /usr/bin:/bin, so include the absolute path to gh for Homebrew or other installations outside it. Only after approval, call run_direct_shell with the approved scope to use that Runner account's login.");
+      steps.push("If direct execution is available, use request_direct_execution on the same Runner for the exact command and cwd. Only after approval, call run_direct_shell with the approved scope to use that Runner account's login.");
     }
     if (context?.remoteRunner) {
       steps.push("Ask the user to check GitHub authentication on the remote Runner. Local GitHub settings are not forwarded.");
