@@ -551,4 +551,284 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
    * Credentials: generated local API token and stub token only.
    * CostSideEffects: temporary userData/dataDir/exportDir removed in finally.
    */
+
+  /**
+   * E2E-META
+   * Purpose: Verify two Sessions exporting concurrently to the same target path (G-M07-12): one complete valid NDJSON is committed atomically, no content mixes, no .part remains, each success adds its own history row, and a concurrent failing exporter does not pollute the successful file or history.
+   * Steps:
+   *   1. Seed two offline Run-stream Sessions with distinct reply markers, launch the client and install the save-dialog stubs.
+   *   2. Hold two save dialogs for Sessions A and B, resolve both to the same target path, and verify the final NDJSON is one Session's complete export with no mixed entries, no .part residue and two history rows.
+   *   3. Make Session A's export request fail while B is exporting to the same target concurrently; verify the final file equals B's export, history gains only B's row and no .part remains.
+   * Environment: Installed NSIS client + HyperBot; isolated userData/dataDir/exportDir; local deterministic stub model.
+   * Type: mocked
+   * LLM: deterministic local OpenAI-compatible stub; no real model endpoint.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: loopback only.
+   * Credentials: generated local API token and stub token only.
+   * CostSideEffects: temporary userData/dataDir/exportDir removed in finally.
+   */
+  test("[windows-amd64] E2E-M07-GAP-12 concurrent exports to one target path commit one complete NDJSON without residue", async ({}, info) => {
+    requireInstalledWindows(info);
+    test.setTimeout(LONG_TIMEOUT);
+    const { workRoot, userDataDir, dataDir, exportDir } = winWorkRoot("m07-gap-12-");
+    const epoch = M07_WIN_EPOCHS[2];
+    const stub = await createStub({ replyText: "M07_GAP12_REPLY", apiToken: "m07-gap12-stub" });
+    let client: PackagedClientHandle | undefined;
+    try {
+      const titles = ["并发同路径A", "并发同路径B"];
+      const seeded = await seedSessions(dataDir, "M07 GAP-12 same target", titles);
+      const idA = seeded.sessions["并发同路径A"]!;
+      const idB = seeded.sessions["并发同路径B"]!;
+      const evid = (agentId: string, runId: string, time: string) => ({
+        agentId, agentRunId: `agent-${runId}`, recordedAt: time, requestExecutionId: runId, turn: 1,
+      });
+      await seedTrajectoryStreams(dataDir, idA, "run-gap12-a", {
+        main: [
+          trajectoryEventLine(1, TIME_W1(1), { type: "context.captured", evidence: evid(`main:${idA}`, "run-gap12-a", TIME_W1(1)) }),
+          trajectoryEventLine(2, TIME_W1(2), {
+            type: "model.completed", evidence: evid(`main:${idA}`, "run-gap12-a", TIME_W1(2)),
+            assistantMessage: { role: "assistant", content: "GAP12-A-REPLY" },
+          }),
+        ],
+      }, { prompt: "GAP12 A", queueOrder: 1 });
+      await seedTrajectoryStreams(dataDir, idB, "run-gap12-b", {
+        main: [
+          trajectoryEventLine(1, TIME_W1(3), { type: "context.captured", evidence: evid(`main:${idB}`, "run-gap12-b", TIME_W1(3)) }),
+          trajectoryEventLine(2, TIME_W1(4), {
+            type: "model.completed", evidence: evid(`main:${idB}`, "run-gap12-b", TIME_W1(4)),
+            assistantMessage: { role: "assistant", content: "GAP12-B-REPLY" },
+          }),
+        ],
+      }, { prompt: "GAP12 B", queueOrder: 1 });
+
+      const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info, skipModelSetup: true });
+      client = launched.client;
+      const win = launched.win;
+      await installExportDialogStubs(client.app);
+      const apiA = await apiExport(client, idA);
+      const apiB = await apiExport(client, idB);
+      expect(parseNdjson(apiA).header.sessionId).toBe(idA);
+      expect(parseNdjson(apiB).header.sessionId).toBe(idB);
+      const target = join(exportDir, "shared-target.ndjson");
+      const successToasts = win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u });
+
+      // 1) Two pending dialogs resolved to the same path.
+      await setSaveDialogPlan(client.app, [{ kind: "pending" }, { kind: "pending" }]);
+      await exportTrajectoryFrom(win, "并发同路径A");
+      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(1);
+      await selectSession(win, "并发同路径B");
+      await exportTrajectoryFrom(win, "并发同路径B");
+      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(2);
+      const dialogCalls = await saveDialogCalls(client.app);
+      expect(String(dialogCalls.at(-2)?.defaultPath)).toContain("并发同路径A_轨迹_");
+      expect(String(dialogCalls.at(-1)?.defaultPath)).toContain("并发同路径B_轨迹_");
+      await Promise.all([
+        resolveSaveDialog(client.app, 0, { canceled: false, filePath: target }),
+        resolveSaveDialog(client.app, 1, { canceled: false, filePath: target }),
+      ]);
+      await expect.poll(async () => (await historyList(client!)).length, { timeout: 60_000 }).toBe(2);
+      await expect(successToasts).toHaveCount(2, { timeout: 60_000 });
+      expect(partsIn(exportDir)).toEqual([]);
+      const committed = readFileSync(target);
+      const parsed = parseNdjson(committed);
+      expect(parsed.footer.entries).toBe(parsed.entries.length);
+      expect(parsed.header.sessionId === idA || parsed.header.sessionId === idB).toBe(true);
+      const committedLines = exportLinesWithoutCaptureTime(committed);
+      const linesA = exportLinesWithoutCaptureTime(apiA);
+      const linesB = exportLinesWithoutCaptureTime(apiB);
+      expect(
+        JSON.stringify(committedLines) === JSON.stringify(linesA)
+        || JSON.stringify(committedLines) === JSON.stringify(linesB),
+        "the final file must be one Session's complete export, never a mix",
+      ).toBe(true);
+      const winnerIsA = parsed.header.sessionId === idA;
+      expect(committed.toString("utf8")).toContain(winnerIsA ? "GAP12-A-REPLY" : "GAP12-B-REPLY");
+      expect(committed.toString("utf8")).not.toContain(winnerIsA ? "GAP12-B-REPLY" : "GAP12-A-REPLY");
+      const rows = await historyList(client);
+      expect(rows).toHaveLength(2);
+      expect(rows.every((row) => row.filename === "shared-target.ndjson")).toBe(true);
+      expect(new Set(rows.map((row) => row.token)).size).toBe(2);
+      expect(rows.map((row) => row.sessionTitle).sort()).toEqual(["并发同路径A", "并发同路径B"]);
+
+      // 2) A concurrent failing exporter must not pollute B's successful target.
+      const historyBeforeFailure = rows.length;
+      const failPattern = new RegExp(`/api/sessions/${idA}/trajectory/export$`, "u");
+      await win.route(failPattern, async (route) => {
+        await route.fulfill({ contentType: "application/json", status: 500, body: JSON.stringify({ error: "gap12-fail" }) });
+      });
+      await setSaveDialogPlan(client.app, [{ kind: "pending" }, { kind: "pending" }]);
+      await exportTrajectoryFrom(win, "并发同路径A");
+      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(1);
+      await selectSession(win, "并发同路径B");
+      await exportTrajectoryFrom(win, "并发同路径B");
+      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(2);
+      await Promise.all([
+        resolveSaveDialog(client.app, 0, { canceled: false, filePath: target }),
+        resolveSaveDialog(client.app, 1, { canceled: false, filePath: target }),
+      ]);
+      await expect.poll(async () => (await historyList(client!)).length, { timeout: 60_000 }).toBe(historyBeforeFailure + 1);
+      await expect(win.locator(".toast.toast-error").filter({ hasText: "导出轨迹失败" }).last()).toBeVisible({ timeout: 60_000 });
+      expect(partsIn(exportDir)).toEqual([]);
+      const afterFailure = readFileSync(target);
+      expect(exportLinesWithoutCaptureTime(afterFailure)).toEqual(linesB);
+      expect(parseNdjson(afterFailure).header.sessionId).toBe(idB);
+      const rowsAfterFailure = await historyList(client);
+      expect(rowsAfterFailure).toHaveLength(historyBeforeFailure + 1);
+      expect(rowsAfterFailure.at(-1)?.sessionTitle).toBe("并发同路径B");
+      await win.unroute(failPattern).catch(() => undefined);
+    } finally {
+      try { await client?.close(); } catch { /* primary failure */ }
+      await stub.stop().catch(() => undefined);
+      removeWorkRoot(workRoot);
+    }
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Verify a Windows export target with an over-long path/component fails cleanly: no partial file or history is left, the error is visible and a shorter target retry exports the complete NDJSON equal to the API (G-M07-11).
+   * Steps:
+   *   1. Seed an offline Run-stream Session, launch the client and install the save-dialog stubs.
+   *   2. Choose a target with a 300-character component (over the Windows path/MAX_PATH limit) and verify the error toast, no file, no .part and no history.
+   *   3. Retry to a short target and verify the complete NDJSON equals the API export and history gains one row.
+   * Environment: Installed NSIS client + HyperBot; isolated userData/dataDir/exportDir; local deterministic stub model.
+   * Type: mocked
+   * LLM: deterministic local OpenAI-compatible stub; no real model endpoint.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: loopback only.
+   * Credentials: generated local API token only.
+   * CostSideEffects: temporary userData/dataDir/exportDir removed in finally.
+   */
+  test("[windows-amd64] E2E-M07-GAP-11 over-long export target fails cleanly and a short retry succeeds", async ({}, info) => {
+    requireInstalledWindows(info);
+    test.setTimeout(LONG_TIMEOUT);
+    const { workRoot, userDataDir, dataDir, exportDir } = winWorkRoot("m07-gap-11-");
+    const epoch = M07_WIN_EPOCHS[2];
+    const stub = await createStub({ replyText: "M07_GAP11_REPLY", apiToken: "m07-gap11-stub" });
+    let client: PackagedClientHandle | undefined;
+    try {
+      const seeded = await seedSessions(dataDir, "M07 GAP-11 long path", ["超长路径导出"]);
+      const id = seeded.sessions["超长路径导出"]!;
+      const main = `main:${id}`;
+      await seedTrajectoryStreams(dataDir, id, "run-gap11", {
+        main: [
+          trajectoryEventLine(1, TIME_W1(1), {
+            type: "context.captured",
+            evidence: { agentId: main, agentRunId: "agent-gap11", recordedAt: TIME_W1(1), requestExecutionId: "run-gap11", turn: 1 },
+          }),
+          trajectoryEventLine(2, TIME_W1(2), {
+            type: "model.completed",
+            evidence: { agentId: main, agentRunId: "agent-gap11", recordedAt: TIME_W1(2), requestExecutionId: "run-gap11", turn: 1 },
+            assistantMessage: { role: "assistant", content: "GAP11-REPLY" },
+          }),
+        ],
+      }, { prompt: "GAP11 PROMPT", queueOrder: 1 });
+      const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info, skipModelSetup: true });
+      client = launched.client;
+      const win = launched.win;
+      await installExportDialogStubs(client.app);
+      const api = await apiExport(client, id);
+
+      const longTarget = join(exportDir, `${"a".repeat(300)}.ndjson`);
+      expect(longTarget.length).toBeGreaterThan(260);
+      await exportExpectingError(client, win, "超长路径导出", longTarget);
+      expect(existsSync(longTarget)).toBe(false);
+      expect(partsIn(exportDir)).toEqual([]);
+      expect(readdirSync(exportDir)).toEqual([]);
+      expect(await historyList(client)).toEqual([]);
+
+      const shortTarget = join(exportDir, "short-retry.ndjson");
+      await exportTo(client, win, "超长路径导出", shortTarget);
+      expect(exportLinesWithoutCaptureTime(readFileSync(shortTarget))).toEqual(exportLinesWithoutCaptureTime(api));
+      expect(parseNdjson(readFileSync(shortTarget)).header.sessionId).toBe(id);
+      expect(partsIn(exportDir)).toEqual([]);
+      const rows = await historyList(client);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.filename).toBe("short-retry.ndjson");
+      expect(rows[0]?.bytes).toBe(readFileSync(shortTarget).byteLength);
+    } finally {
+      try { await client?.close(); } catch { /* primary failure */ }
+      await stub.stop().catch(() => undefined);
+      removeWorkRoot(workRoot);
+    }
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Verify a user-renamed save target keeps the chosen file, history row and reveal location consistent while the toast names the Session's suggested filename (G-M07-20).
+   * Steps:
+   *   1. Seed an offline Run-stream Session with a known title and launch the client with save-dialog/reveal stubs.
+   *   2. Choose a renamed target path through the save dialog, export and verify the bytes equal the API export and the history row uses the chosen basename.
+   *   3. Inspect the success toast's suggested filename and press 打开文件位置 to verify the revealed path is the renamed target.
+   * Environment: Installed NSIS client + HyperBot; isolated userData/dataDir/exportDir; local deterministic stub model.
+   * Type: mocked
+   * LLM: deterministic local OpenAI-compatible stub; no real model endpoint.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: loopback only.
+   * Credentials: generated local API token only.
+   * CostSideEffects: temporary userData/dataDir/exportDir removed in finally.
+   */
+  test("[windows-amd64] E2E-M07-GAP-20 a renamed save target stays consistent across the file, history and reveal", async ({}, info) => {
+    requireInstalledWindows(info);
+    test.setTimeout(LONG_TIMEOUT);
+    const { workRoot, userDataDir, dataDir, exportDir } = winWorkRoot("m07-gap-20-");
+    const epoch = M07_WIN_EPOCHS[2];
+    const stub = await createStub({ replyText: "M07_GAP20_REPLY", apiToken: "m07-gap20-stub" });
+    let client: PackagedClientHandle | undefined;
+    try {
+      const title = "原会话标题";
+      const seeded = await seedSessions(dataDir, "M07 GAP-20 renamed target", [title]);
+      const id = seeded.sessions[title]!;
+      const main = `main:${id}`;
+      await seedTrajectoryStreams(dataDir, id, "run-gap20", {
+        main: [
+          trajectoryEventLine(1, TIME_W1(1), {
+            type: "context.captured",
+            evidence: { agentId: main, agentRunId: "agent-gap20", recordedAt: TIME_W1(1), requestExecutionId: "run-gap20", turn: 1 },
+          }),
+          trajectoryEventLine(2, TIME_W1(2), {
+            type: "model.completed",
+            evidence: { agentId: main, agentRunId: "agent-gap20", recordedAt: TIME_W1(2), requestExecutionId: "run-gap20", turn: 1 },
+            assistantMessage: { role: "assistant", content: "GAP20-REPLY" },
+          }),
+        ],
+      }, { prompt: "GAP20 PROMPT", queueOrder: 1 });
+      const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info, skipModelSetup: true });
+      client = launched.client;
+      const win = launched.win;
+      await installExportDialogStubs(client.app);
+      const api = await apiExport(client, id);
+      const renamedTarget = join(exportDir, "用户改名.ndjson");
+      await exportTo(client, win, title, renamedTarget);
+
+      expect(existsSync(renamedTarget)).toBe(true);
+      expect(exportLinesWithoutCaptureTime(readFileSync(renamedTarget))).toEqual(exportLinesWithoutCaptureTime(api));
+      expect(parseNdjson(readFileSync(renamedTarget)).header.sessionId).toBe(id);
+      const rows = await historyList(client);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.filename).toBe("用户改名.ndjson");
+      expect(rows[0]?.directory).toBe(exportDir);
+      expect(rows[0]?.exists).toBe(true);
+      expect(rows[0]?.sessionTitle).toBe(title);
+      expect(rows[0]?.bytes).toBe(readFileSync(renamedTarget).byteLength);
+      expect(readdirSync(exportDir)).toEqual(["用户改名.ndjson"]);
+
+      // The toast names the suggested filename; its 打开文件位置 action reveals
+      // the user's chosen path, so the saved file stays locatable.
+      const toast = win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" }).last();
+      await expect(toast).toBeVisible({ timeout: 60_000 });
+      await expect(toast).toContainText(new RegExp(`已导出轨迹：${title}_轨迹_\\d{8}_\\d{4}\\.ndjson`, "u"));
+      await toast.getByRole("button", { name: "打开文件位置" }).click();
+      await expect.poll(async () => (await revealedPaths(client!.app)).at(-1)).toBe(renamedTarget);
+    } finally {
+      try { await client?.close(); } catch { /* primary failure */ }
+      await stub.stop().catch(() => undefined);
+      removeWorkRoot(workRoot);
+    }
+  });
 });
